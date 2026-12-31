@@ -244,6 +244,8 @@ writes would then seem to come from the other. So each message says next to its 
 sender is called and since when: `"io.github.orion2809.name": {"name", "at"}`. The newest of these counts wherever
 the app shows a name, whatever the server says. Whoever gives themselves a new name also sends an encrypted event with
 nothing else in it, so that the others know it before the next message. Until somebody has written something, their name is the server's word.
+Such words, and the two kinds below, count from an approved device of an identity that the user has accepted. While
+somebody shows a new identity, they keep the name that they had. A device that the user removed has nothing to say any more.
 A group's name could be swapped with another one's as well, and what was meant for one would go to the other. So whoever
 gives a group its name signs that too, as `named` in the words above, if they may name it.
 It also counts from whoever's invitation this user accepted: they pass on what an admin said who may have left since.
@@ -257,12 +259,15 @@ How long messages stay is a setting on the server, which could write “off” t
 whoever sets it says it encrypted first, and each message in the chat says it again: `"io.github.orion2809.timer":
 {"seconds", "at"}` in its content. The newest from somebody who may set it counts. If the server says something shorter, that
 counts, unless people said it after the server wrote that: it can make messages go earlier, and everyone sees that above
-the text box, but not later.
+the text box, but not later. Who may set it is the server's word, so they also have to belong in the group.
 
 Whoever takes somebody out says so in the chat as well, encrypted, and so does whoever leaves
 (`io.github.orion2809.out`). It counts from the person whose invitation was accepted, from admins, from one's own devices, and from
 the one who is out. If the server hides that they are gone, nothing is sent any more until the user decides, as with
-someone whom nobody let in. If it hides this message, too, the next one says that something is missing (8c).
+someone whom nobody let in. The server could keep this message back for as long as it likes. So the same goes to every device of
+everyone who is left, one by one, and each message in the group says for a month who was taken out of it, up to twenty people. A time at
+which somebody was let in that lies ahead counts as now here, too, or a server with a clock that is years ahead could make a word
+that nobody can take back.
 
 What stays: who is an admin is the server's word. It can hide from this user that somebody became one, and then also
 whom they took out. A member who works together with it can let in whomever they like, as they could pass everything on themselves.
@@ -327,6 +332,11 @@ they do the same. If the server still shows the device an hour later, each of th
 it's theirs. If the user says so, it's one of them again, so whoever has a stolen device can't use this to shut out the
 others for good. Contacts go by the server's list of devices. A server that goes on showing a lost device
 keeps it in the conversation with them until its owner starts over with a new identity.
+
+Whoever holds such a device also keeps the keys of the identity that were on it. With the server's help they can approve
+another device under a new name, and sign what an account says about itself (6c, 8a, 8d). So once a device was removed,
+the app asks about every new one at once and not an hour later, and tells it nothing (8a) before the user has said that it's theirs.
+Only a new identity ends this for good.
 
 ## 8a. Certificates
 
@@ -475,7 +485,8 @@ signed once: somebody else as a contact, or somebody in a group who was taken ou
 new approved one of the same user, it sends that one `io.github.orion2809.known`, encrypted for it: the fingerprints
 of the user's contacts, who belongs in each group (6c), whom the user blocked (8d), how long messages stay (6c) and which
 devices were removed (8). If the
-server shows the new device other people than that, the app asks before anything is sent. What stays: until an older
+server shows the new device other people than that, the app asks before anything is sent. If the server gives no key for the new
+device, the other one tries again until it could tell it. What stays: until an older
 device has been online once more, and for whoever has only one, the server's word is all there is.
 
 The app stores the result of the check and not the certificate, which would be read for each message.

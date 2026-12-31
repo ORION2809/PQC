@@ -86,7 +86,7 @@ pub(crate) async fn set(room: &Room, seconds: u64) -> Result<()> {
     let last = said(room).await?.map_or(0, |last| last.at);
     let said = Said {
         seconds,
-        at: to_sign().max(last + 1),
+        at: to_sign().max(last.saturating_add(1)),
     };
     let told = room.send_raw(NEW_TIMER, json!({ TIMER: &said }));
     match crate::error::soon(told).await {
@@ -104,10 +104,9 @@ pub(crate) async fn read<'a>(
     events: impl IntoIterator<Item = (&'a Raw<AnySyncTimelineEvent>, Option<&'a EncryptionInfo>)>,
 ) -> Result<bool> {
     let all = events.into_iter().filter_map(|(event, info)| {
-        let info = info.filter(|info| crate::names::is_from_them(info))?;
         let content: Value = event.get_field("content").ok()??;
         let said = Said::deserialize(&content[TIMER]).ok()?;
-        Some((info.sender.clone(), said))
+        Some((info?, said))
     });
     let all: Vec<_> = all.collect();
     if all.is_empty() {
@@ -115,8 +114,11 @@ pub(crate) async fn read<'a>(
     }
     let mut newest = said(room).await?;
     let mut is_news = false;
-    for (sender, said) in all {
-        if said.is_news(newest.as_ref(), there()) && may_set(room, &sender).await {
+    for (info, said) in all {
+        if said.is_news(newest.as_ref(), there())
+            && crate::names::is_from_them(&room.client(), info).await
+            && may_set(room, &info.sender).await
+        {
             newest = Some(said);
             is_news = true;
         }
@@ -127,10 +129,14 @@ pub(crate) async fn read<'a>(
     }
 }
 
-/// Who that is, only the server says.
+/// Who has the right to it, only the server says. But whoever has it also has to belong in the chat, or
+/// the server could give it to somebody whom it made up.
 async fn may_set(room: &Room, user: &UserId) -> bool {
     if user == room.own_user_id() {
         return true;
+    }
+    if !crate::let_in::belongs(room, user).await {
+        return false;
     }
     let levels = room.power_levels().await.ok();
     levels.is_some_and(|all| all.user_can_send_state(user, StateEventType::from(DISAPPEARING)))

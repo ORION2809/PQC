@@ -26,13 +26,15 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
+    pin::pin,
     sync::{Arc, LazyLock},
     time::{Duration, Instant},
 };
 
-use futures_util::future::join_all;
+use futures_util::{StreamExt, future::join_all};
 use matrix_sdk::{
     Client, Room, RoomMemberships, RoomState,
+    encryption::identities::Device,
     room::RoomMember,
     ruma::{
         OwnedRoomId, OwnedUserId, RoomId, UserId,
@@ -64,8 +66,12 @@ use crate::{
 const NOTE: &str = "note";
 /// The words of a member are readable for the server, which knows who is in a chat anyway.
 pub(crate) const PEOPLE: &str = "io.github.orion2809.people";
-/// The type of the event that says who is out.
-const OUT: &str = "io.github.orion2809.out";
+/// The type of the event that says who is out, and the name of what each message says about it.
+pub(crate) const OUT: &str = "io.github.orion2809.out";
+/// For how long the messages say it, and of how many people. Whoever was away for longer than that has
+/// missed messages anyway.
+const SAID_FOR: u64 = 30 * 24 * 60 * 60 * 1000;
+const MOST_OUT: usize = 20;
 const BOOK: &str = "nacre.let_in.";
 /// The groups that this device had before it kept books are noted once.
 const STARTED: &[u8] = b"nacre.let_in";
@@ -244,6 +250,20 @@ struct Book {
     /// Those who were in it then.
     #[serde(default)]
     old: BTreeSet<OwnedUserId>,
+    /// Whom this user took out, and what the others hear about it with each message.
+    #[serde(default)]
+    out_here: BTreeMap<OwnedUserId, Out>,
+}
+
+/// Somebody is out of a group.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Out {
+    user: OwnedUserId,
+    /// When they went, by the server's clock.
+    at: u64,
+    /// How often they had been let in by then, if whoever says it knows. That doesn't hang on any clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    often: Option<u64>,
 }
 
 impl Book {
@@ -278,7 +298,7 @@ impl Book {
 
 /// By the server's clock.
 pub(crate) fn right_now() -> u64 {
-    there_for_sure().unwrap_or_else(there)
+    there_for_sure().unwrap_or_else(to_sign)
 }
 
 impl Words {
@@ -321,6 +341,14 @@ impl Words {
     fn left_at(&mut self, user: &UserId, time: u64) {
         if self.at.get(user).is_none_or(|at| *at <= time) {
             self.put_out(user);
+        }
+    }
+
+    /// Whoever was let in so often was taken out after that.
+    fn out_after(&mut self, user: &UserId, often: u64) {
+        let known = self.outside.get(user).copied().unwrap_or(0);
+        if often > known && often <= self.most(user) + STEPS {
+            self.outside.insert(user.to_owned(), often);
         }
     }
 
@@ -496,18 +524,26 @@ async fn newest(room: &Room, user: &UserId) -> Option<u64> {
 
 /// Not later than now, though this device knows the server's time only to about a second. Otherwise
 /// somebody who is let in again right away would seem to have left after that.
-pub(crate) async fn about_now(room: &Room, user: &UserId) -> u64 {
-    let let_in = load::<Book>(&room.client(), &key(room)).await;
-    let let_in = let_in.map_or(0, |book| book.words.at.get(user).copied().unwrap_or(0));
-    right_now().saturating_sub(UNSURE).max(let_in)
+async fn about_now(room: &Room, user: &UserId) -> u64 {
+    let now = right_now().saturating_sub(UNSURE);
+    now.max(let_in_at(room, user).await)
+}
+
+async fn let_in_at(room: &Room, user: &UserId) -> u64 {
+    let book = load::<Book>(&room.client(), &key(room)).await;
+    book.map_or(0, |book| book.words.at.get(user).copied().unwrap_or(0))
 }
 
 /// When this user took them out. The server has just written it down, and whoever lets them in again
-/// goes by that too.
-pub(crate) async fn when_they_went(room: &Room, user: &UserId) -> u64 {
+/// goes by that too. It can't be before they were let in, whatever the server says.
+async fn when_they_went(room: &Room, user: &UserId) -> u64 {
+    let about_now = about_now(room, user).await;
     match newest(room, user).await {
-        Some(time) => time,
-        None => about_now(room, user).await,
+        Some(time) => {
+            let time = time.min(right_now() + CLOCKS_DIFFER);
+            time.max(let_in_at(room, user).await)
+        }
+        None => about_now,
     }
 }
 
@@ -550,7 +586,7 @@ pub(crate) async fn call_it(room: &Room, name: &str) -> Result<()> {
         let last = book.named.as_ref().map_or(0, |named| named.at);
         book.named = Some(Named {
             name: name.trim().to_owned(),
-            at: to_sign().max(last + 1),
+            at: to_sign().max(last.saturating_add(1)),
         });
         book.named_here = true;
     })
@@ -568,7 +604,7 @@ pub(crate) async fn name(room: &Room) -> Option<String> {
 pub(crate) async fn picture_it(room: &Room, picture: Picture) -> Result<()> {
     change(room, |book| {
         let last = book.pictured.as_ref().map_or(0, |known| known.at);
-        let at = to_sign().max(last + 1);
+        let at = to_sign().max(last.saturating_add(1));
         book.pictured = Some(Pictured { picture, at });
         book.pictured_here = true;
     })
@@ -594,22 +630,149 @@ async fn may_set(room: &Room, user: &UserId, what: StateEventType) -> bool {
 
 /// This user took them out.
 pub(crate) async fn put_out(room: &Room, user: &UserId) -> Result<()> {
-    change(room, |book| book.words.put_out(user)).await?;
+    let at = about_now(room, user).await;
+    change(room, |book| {
+        let often = book.words.inside.get(user).copied();
+        let often = often.filter(|_| book.words.has(user));
+        book.words.put_out(user);
+        let user = user.to_owned();
+        book.out_here.insert(user.clone(), Out { user, at, often });
+        // The newest ones are enough, and a message shouldn't get long.
+        while book.out_here.len() > MOST_OUT {
+            let oldest = book.out_here.values().min_by_key(|out| out.at);
+            let Some(oldest) = oldest.map(|out| out.user.clone()) else {
+                break;
+            };
+            book.out_here.remove(&oldest);
+        }
+    })
+    .await?;
     Ok(())
+}
+
+/// Whom this user took out lately. Each message says it: the server can keep one of them to itself, but
+/// then the next one says that it's missing.
+pub(crate) async fn who_is_out(room: &Room) -> Vec<Out> {
+    let Ok(book) = load::<Book>(&room.client(), &key(room)).await else {
+        return Vec::new();
+    };
+    let since = right_now().saturating_sub(SAID_FOR);
+    let out = book.out_here.values();
+    out.filter(|out| out.at >= since && !book.words.has(&out.user))
+        .cloned()
+        .collect()
+}
+
+/// This user took somebody out a moment ago, and everybody has to hear of it.
+pub(crate) async fn tell_who_was_taken_out(room: &Room, user: &UserId) {
+    let at = when_they_went(room, user).await;
+    let noted = change(room, |book| {
+        if let Some(out) = book.out_here.get_mut(user) {
+            out.at = at;
+        }
+    });
+    let out = match noted.await {
+        Ok(book) => book.out_here.get(user).cloned(),
+        Err(error) => {
+            tracing::warn!("It isn't noted when somebody went: {error}");
+            None
+        }
+    };
+    tell_who_is_out(
+        room,
+        out.unwrap_or_else(|| Out {
+            user: user.to_owned(),
+            at,
+            often: None,
+        }),
+    )
+    .await;
+}
+
+/// This user goes.
+pub(crate) async fn tell_that_we_go(room: &Room) {
+    let user = room.own_user_id().to_owned();
+    let at = about_now(room, &user).await;
+    let often = None;
+    tell_who_is_out(room, Out { user, at, often }).await;
 }
 
 /// Tell the others, encrypted, that somebody is out of the group. The server could keep it to itself
 /// that they left, and then everyone else would go on sending them keys.
 ///
-/// `since` is from when they went. This can go out after somebody has let them in again.
-pub(crate) async fn tell_who_is_out(room: &Room, user: &UserId, since: u64) {
+/// This can go out after somebody has let them in again.
+///
+/// If the server shows them to this device too, nothing is sent to the chat, because they'd get the key.
+/// So it also goes to each device of the others.
+async fn tell_who_is_out(room: &Room, out: Out) {
     if rooms::other_person(room).await.is_some() {
         return;
     }
-    let told = room.send_raw(OUT, json!({ "user": user, "at": since }));
-    if let Err(error) = crate::error::soon(told).await {
-        tracing::warn!("The others have only the server's word that someone is out: {error}");
+    let to_the_chat = async {
+        let told = room.send_raw(OUT, json!(out));
+        if let Err(error) = crate::error::soon(told).await {
+            tracing::warn!("The chat doesn't say that someone is out: {error}");
+        }
+    };
+    let to_each = async {
+        let mut devices = match devices_of_the_others(room, &out.user).await {
+            Ok(devices) => devices,
+            Err(error) => {
+                tracing::warn!("Nobody was told directly that someone is out: {error}");
+                return;
+            }
+        };
+        let direct = Direct {
+            room: room.room_id().to_owned(),
+            out: out.clone(),
+        };
+        let Ok(content) = Raw::new(&direct) else {
+            return;
+        };
+        let content = content.cast_unchecked();
+        for wait in [0, 5, 30, 120] {
+            tokio::time::sleep(Duration::from_secs(wait)).await;
+            let encryption = room.client().encryption();
+            crate::calls::send_to(&encryption, OUT, &content, &mut devices).await;
+            if devices.is_empty() {
+                break;
+            }
+        }
+    };
+    tokio::join!(to_the_chat, to_each);
+}
+
+/// The same, for one device.
+#[derive(Serialize, Deserialize)]
+struct Direct {
+    room: OwnedRoomId,
+    #[serde(flatten)]
+    out: Out,
+}
+
+/// The approved devices of those who belong in the group, without this person.
+async fn devices_of_the_others(room: &Room, without: &UserId) -> Result<Vec<Device>> {
+    let encryption = room.client().encryption();
+    let book: Book = load(&room.client(), &key(room)).await?;
+    let mut all = Vec::new();
+    for member in room.members_no_sync(RoomMemberships::JOIN).await? {
+        let user = member.user_id();
+        let is_own = user == room.own_user_id();
+        if user == without || !is_own && !book.words.has(user) {
+            continue;
+        }
+        let identity = encryption.get_user_identity(user).await?;
+        if !is_own && identity.is_none_or(|identity| identity.needs_approval()) {
+            continue;
+        }
+        let devices = encryption.get_user_devices(user).await?;
+        all.extend(devices.devices().filter(|device| {
+            device.is_cross_signed_by_owner()
+                && !device.is_blacklisted()
+                && !(is_own && Some(device.device_id()) == room.client().device_id())
+        }));
     }
+    Ok(all)
 }
 
 /// Look whether that's what a message says.
@@ -621,29 +784,49 @@ pub(crate) async fn read_who_is_out(
     event: &Raw<AnySyncTimelineEvent>,
     info: Option<&EncryptionInfo>,
 ) -> Result<bool> {
-    #[derive(Deserialize)]
-    struct Out {
-        user: OwnedUserId,
-        at: u64,
-    }
-    if event.get_field::<String>("type").ok().flatten().as_deref() != Some(OUT) {
-        return Ok(false);
-    }
-    let Some(info) = info.filter(|info| crate::names::is_from_them(info)) else {
-        return Ok(false);
+    let kind = event.get_field::<String>("type").ok().flatten();
+    let content = event.get_field::<Value>("content").ok().flatten();
+    let content = content.unwrap_or_default();
+    let mut all: Vec<Out> = match kind.as_deref() {
+        Some(OUT) => Out::deserialize(&content).into_iter().collect(),
+        _ => Vec::deserialize(&content[OUT]).unwrap_or_default(),
     };
-    let Ok(Some(Out { user, at })) = event.get_field("content") else {
+    all.truncate(MOST_OUT);
+    let Some(info) = info.filter(|_| !all.is_empty()) else {
         return Ok(false);
     };
     // Nobody can say of a later time that somebody won't belong there then.
     let written = event.get_field::<u64>(WRITTEN).ok().flatten();
-    let at = at.min(written.unwrap_or_else(there));
-    let sender = &info.sender;
-    let before: Book = load(&room.client(), &key(room)).await?;
-    if *sender != user && !before.counts_who_is_out(room, sender, &user).await {
+    note_who_is_out(room, all, info, written.unwrap_or_else(there)).await
+}
+
+async fn note_who_is_out(
+    room: &Room,
+    all: Vec<Out>,
+    info: &EncryptionInfo,
+    until: u64,
+) -> Result<bool> {
+    if !crate::names::is_from_them(&room.client(), info).await {
         return Ok(false);
     }
-    let after = change(room, |book| book.words.left_at(&user, at)).await?;
+    let sender = &info.sender;
+    let before: Book = load(&room.client(), &key(room)).await?;
+    let mut count = Vec::new();
+    for out in all {
+        if *sender == out.user || before.counts_who_is_out(room, sender, &out.user).await {
+            count.push(out);
+        }
+    }
+    let after = change(room, |book| {
+        for Out { user, at, often } in &count {
+            // Whoever goes doesn't know how often others say that they came.
+            if let Some(often) = often.filter(|_| user != sender) {
+                book.words.out_after(user, often);
+            }
+            book.words.left_at(user, (*at).min(until));
+        }
+    })
+    .await?;
     Ok(after.words != before.words)
 }
 
@@ -903,6 +1086,16 @@ async fn adopt(room: &Room) -> Result<Book> {
     };
     note_let_in(room, &people).await?;
     load(&room.client(), &key(room)).await
+}
+
+/// Whether this person belongs in the chat, whatever the server says.
+pub(crate) async fn belongs(room: &Room, user: &UserId) -> bool {
+    if let Some(contact) = rooms::other_person(room).await {
+        return *contact == *user;
+    }
+    let has = |book: Book| book.from_before || book.words.has(user);
+    let known = load::<Book>(&room.client(), &key(room)).await;
+    known.is_ok_and(has) || learn(room).await.is_ok_and(has)
 }
 
 /// The people in a group whom nobody let in who belongs there. Only the server says that they're in it.
@@ -1312,6 +1505,34 @@ impl Engine {
                     }
                 }
             });
+        let tell = changed.clone();
+        let direct = active
+            .client
+            .subscribe_to_custom_to_device_messages(vec![OUT.into()]);
+        let account = Arc::downgrade(active);
+        active.spawn(async move {
+            let mut direct = pin!(direct);
+            while let Some(message) = direct.next().await {
+                let Some(active) = account.upgrade() else {
+                    return;
+                };
+                let Ok(Some(Direct { room, out })) = message.raw.get_field("content") else {
+                    continue;
+                };
+                let room = active.client.get_room(&room);
+                let Some((room, info)) = room.zip(message.encryption_info) else {
+                    continue;
+                };
+                if room.state() != RoomState::Joined {
+                    continue;
+                }
+                match note_who_is_out(&room, vec![out], &info, there()).await {
+                    Ok(false) => (),
+                    Ok(true) => drop(tell.send(room.room_id().to_owned())),
+                    Err(error) => tracing::warn!("It isn't noted who is out: {error}"),
+                }
+            }
+        });
         // What this device couldn't tell before it was closed.
         for room in active.client.joined_rooms() {
             let _ = changed.send(room.room_id().to_owned());

@@ -172,7 +172,7 @@ pub(crate) async fn call_oneself(client: &Client, name: &str, is_new: bool) -> R
 
 /// Later than what was said last, also if the clock went back since.
 fn now_or_later(own: &UserId) -> u64 {
-    to_sign().max(said_by(own, own).map_or(0, |last| last.at + 1))
+    to_sign().max(said_by(own, own).map_or(0, |last| last.at.saturating_add(1)))
 }
 
 /// This user has a new picture, or none any more.
@@ -208,13 +208,37 @@ pub(crate) fn tell(client: &Client) {
     });
 }
 
-/// Without encryption the server could have written it, or let a device say it that isn't theirs.
-pub(crate) fn is_from_them(info: &EncryptionInfo) -> bool {
-    matches!(
+/// Whether what a message says about people and chats comes from its sender.
+///
+/// Without encryption the server could have written it, or let a device say it that isn't theirs. It
+/// could also show another identity in place of theirs: until the user has looked at that, its words
+/// don't count. And a device of anybody's that was removed here has nothing to say any more.
+pub(crate) async fn is_from_them(client: &Client, info: &EncryptionInfo) -> bool {
+    let is_approved = matches!(
         info.verification_state,
         VerificationState::Verified
             | VerificationState::Unverified(VerificationLevel::UnverifiedIdentity)
-    )
+    );
+    if !is_approved {
+        return false;
+    }
+    let encryption = client.encryption();
+    let identity = encryption.get_user_identity(&info.sender).await;
+    if !matches!(identity, Ok(Some(identity)) if !identity.needs_approval()) {
+        return false;
+    }
+    let Some(device) = &info.sender_device else {
+        return true;
+    };
+    // The keys of one that isn't on the server's list any more are forgotten here, its name isn't.
+    if Some(&*info.sender) == client.user_id() {
+        let out = encryption.who_is_kept_out().await;
+        if !out.is_ok_and(|out| !out.contains(device)) {
+            return false;
+        }
+    }
+    let device = encryption.get_device(&info.sender, device).await;
+    device.is_ok_and(|device| device.is_none_or(|device| !device.is_blacklisted()))
 }
 
 /// Look at what a message says about its sender.
@@ -223,7 +247,7 @@ pub(crate) async fn read(
     event: &Raw<AnySyncTimelineEvent>,
     info: Option<&EncryptionInfo>,
 ) -> Result<bool> {
-    let Some(info) = info.filter(|info| is_from_them(info)) else {
+    let Some(info) = info else {
         return Ok(false);
     };
     let Ok(Some(content)) = event.get_field::<Value>("content") else {
@@ -232,6 +256,9 @@ pub(crate) async fn read(
     let Ok(said) = Said::deserialize(&content[NAME]) else {
         return Ok(false);
     };
+    if !is_from_them(client, info).await {
+        return Ok(false);
+    }
     note(client, &info.sender, said).await
 }
 

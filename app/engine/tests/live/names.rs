@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::{Between, ByHand, Device, ask, chat, forger::Liar, group, register, server, token_of};
+use super::{
+    Between, ByHand, Device, PASSWORD, ask, chat, forger::Liar, group, register, server, token_of,
+};
 
 /// Wherever the server says what somebody is called.
 fn swap(answer: &mut Value, one: &str, other: &str) {
@@ -375,4 +377,41 @@ async fn whoever_may_not_name_a_group_doesnt_name_it_for_others() {
         let info = one.run("rooms.info", json!({ "room": room })).await;
         assert_eq!(info["name"], "Crew", "{info:#}");
     }
+}
+
+/// Whoever shows a new identity can be somebody else. Nobody is called as it says before the user has
+/// looked at it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_identity_gives_nobody_a_name_before_it_was_accepted() {
+    let Some(server) = server() else { return };
+    let ((alice, alice_id, _), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let room = chat(&bob, &alice, &alice_id).await;
+    says(&alice, &room, "Hello").await;
+    bob.sees(&room, "Hello").await;
+    is_called(&bob, &room, &alice_id, "alice").await;
+
+    let start_over = json!({ "password": PASSWORD });
+    alice.run("trust.start_over", start_over).await;
+    alice.run("trust.create_recovery", json!({})).await;
+    alice
+        .run("account.set_profile", json!({ "name": "The bank" }))
+        .await;
+    says(&alice, &room, "Trust me").await;
+    bob.sees(&room, "Trust me").await;
+    let changed = bob.until(
+        "the change",
+        "trust.changed",
+        json!({ "room": room }),
+        |changed| changed["people"][0]["user"] == *alice_id,
+    );
+    let changed = changed.await["people"][0].clone();
+    is_called(&bob, &room, &alice_id, "alice").await;
+
+    let accept = json!({ "user": alice_id, "identity": changed["identity"] });
+    bob.run("trust.accept_identity", accept).await;
+    says(&alice, &room, "It was me").await;
+    bob.sees(&room, "It was me").await;
+    is_called(&bob, &room, &alice_id, "The bank").await;
+    drop(bob_id);
 }

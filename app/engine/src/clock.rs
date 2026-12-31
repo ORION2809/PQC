@@ -32,10 +32,15 @@ pub(crate) fn there() -> u64 {
 }
 
 /// The time by the server's clock, whatever this device's clock shows. Nothing if the server hasn't
-/// told it since the start, or if this device slept or its clock was set after that.
+/// told it since the start, or if this device slept or its clock was set after that. And nothing if the
+/// server's clock is ahead by days: what is signed with such a time could never be taken back.
 pub(crate) fn there_for_sure() -> Option<u64> {
-    let ahead = server_clock::ahead().filter(|_| server_clock::ran_on_since())?;
+    let ahead = surely(server_clock::ahead().filter(|_| server_clock::ran_on_since()))?;
     Some(now().saturating_add_signed(ahead))
+}
+
+fn surely(ahead: Option<i64>) -> Option<i64> {
+    ahead.filter(|ahead| *ahead <= TOO_FAR)
 }
 
 /// The time for something that this user signs. What seems to be from tomorrow counts for nobody, and this
@@ -109,6 +114,13 @@ mod tests {
         assert_eq!(believed(Some(6 * 3_600_000)), 6 * 3_600_000);
         assert_eq!(believed(Some(i64::MAX)), 0);
         assert_eq!(believed(Some(-40 * 24 * 3_600_000)), 0);
+    }
+
+    #[test]
+    fn a_server_that_is_years_ahead_doesnt_know_the_time() {
+        assert_eq!(surely(Some(1_200)), Some(1_200));
+        assert_eq!(surely(Some(-TOO_FAR * 30)), Some(-TOO_FAR * 30));
+        assert_eq!(surely(Some(TOO_FAR + 1)), None);
     }
 
     #[test]

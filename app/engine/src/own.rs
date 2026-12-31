@@ -93,7 +93,8 @@ pub(crate) async fn tell_who_is_out(client: &Client) -> Result<()> {
         out,
         ..Known::default()
     };
-    send(client, devices.iter().collect(), &known).await
+    send(client, devices.iter().collect(), &known).await?;
+    Ok(())
 }
 
 /// Everything that a new device should know, in parts that fit into a message.
@@ -140,22 +141,42 @@ async fn all(client: &Client) -> Result<Vec<Known>> {
 }
 
 /// Tell those of the user's approved devices that this one hasn't told yet. To be called whenever they
-/// change, and now and then, because the server may not have taken it.
-pub(crate) async fn tell_new_ones(client: &Client, devices: &[Device]) -> Result<()> {
+/// change, and now and then, because the server may not have taken it. Returns whether all were reached.
+/// The user still has to say whether the `unclear` ones are theirs.
+pub(crate) async fn tell_new_ones(
+    client: &Client,
+    devices: &[&Device],
+    unclear: &[&Device],
+) -> Result<bool> {
     let store = client.state_store();
-    let names: BTreeSet<_> = devices.iter().map(devices::mark).collect();
+    let mut names: BTreeSet<_> = devices.iter().map(|device| devices::mark(device)).collect();
     let told: Option<BTreeSet<String>> = match store.get_custom_value(TOLD).await? {
         Some(told) => Some(serde_json::from_slice(&told)?),
         None => None,
     };
+    if told.is_none() {
+        names.extend(unclear.iter().map(|device| devices::mark(device)));
+    }
+    let mut all_know = true;
     // Those that were there before this one know at least as much.
     if let Some(told) = &told {
         let new = devices
             .iter()
+            .copied()
             .filter(|device| !told.contains(&devices::mark(device)));
-        let new: Vec<_> = new.filter(|device| !device.is_blacklisted()).collect();
+        let (out, new): (Vec<_>, Vec<_>) = new.partition(|device| device.is_blacklisted());
+        // One that wasn't reached isn't told yet, and neither is one that may come back.
+        for device in out {
+            names.remove(&devices::mark(device));
+        }
         if !new.is_empty() {
-            tell(client, new).await?;
+            for missed in tell(client, &new).await? {
+                all_know = false;
+                let missed = new.iter().find(|device| *device.device_id() == missed);
+                if let Some(device) = missed {
+                    names.remove(&devices::mark(device));
+                }
+            }
         }
     }
     if told.as_ref() != Some(&names) {
@@ -163,24 +184,33 @@ pub(crate) async fn tell_new_ones(client: &Client, devices: &[Device]) -> Result
             .set_custom_value(TOLD, serde_json::to_vec(&names)?)
             .await?;
     }
-    Ok(())
+    Ok(all_know)
 }
 
-async fn tell(client: &Client, devices: Vec<&Device>) -> Result<()> {
+/// Those that didn't get all of it.
+async fn tell(client: &Client, devices: &[&Device]) -> Result<BTreeSet<OwnedDeviceId>> {
+    let mut missed = BTreeSet::new();
     for part in all(client).await? {
-        send(client, devices.clone(), &part).await?;
+        missed.extend(send(client, devices.to_vec(), &part).await?);
     }
-    Ok(())
+    Ok(missed)
 }
 
-async fn send(client: &Client, devices: Vec<&Device>, known: &Known) -> Result<()> {
+/// Those that it didn't reach.
+async fn send(client: &Client, devices: Vec<&Device>, known: &Known) -> Result<Vec<OwnedDeviceId>> {
     let content: Raw<AnyToDeviceEventContent> = Raw::new(known)?.cast_unchecked();
     let strategy = CollectStrategy::IdentityBasedStrategy;
-    client
+    let missed = client
         .encryption()
         .encrypt_and_send_raw_to_device(devices, KIND, content, strategy)
         .await?;
-    Ok(())
+    if !missed.is_empty() {
+        tracing::warn!(
+            "{} devices don't hear what this one knows yet",
+            missed.len()
+        );
+    }
+    Ok(missed.into_iter().map(|(_, device)| device).collect())
 }
 
 /// As whom another device of this user knows people.

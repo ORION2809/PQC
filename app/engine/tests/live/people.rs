@@ -284,6 +284,97 @@ async fn the_server_cant_hide_that_somebody_is_out() {
     assert_eq!(says(&bob, &room, "Not for them").await, "not_let_in");
 }
 
+/// The server says to everybody that Carol is still in the group, also to Alice, who took her out.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_cant_keep_somebody_in_for_everybody() {
+    let Some(server) = server() else { return };
+    let line = Between::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&line.address, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol")
+    );
+    let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
+    assert_eq!(says(&bob, &room, "Hello").await, "fine");
+    carol.sees(&room, "Hello").await;
+    // Yes, and nothing happens. And it was long before she came, if anybody asks.
+    line.set(|request| {
+        if request.contains("/kick") {
+            return Some((200, json!({})));
+        }
+        let asks = request.starts_with("GET") && request.contains("/state/m.room.member/");
+        asks.then(|| (200, json!({ "origin_server_ts": 1 })))
+    });
+    let who = json!({ "room": room, "user": carol_id });
+    alice.run("rooms.remove", who).await;
+    for one in [&alice, &bob] {
+        let there = json!({ "room": room });
+        one.until("that Carol is out", "rooms.strangers", there, |said| {
+            said["people"] == json!([carol_id])
+        })
+        .await;
+        assert_eq!(says(one, &room, "Not for Carol").await, "not_let_in");
+    }
+    never_reads(&carol, &room, "Not for Carol").await;
+}
+
+/// The server doesn't take the word that somebody is out, and shows her to Bob as before. Then the next
+/// message says it.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_message_says_who_is_out() {
+    let Some(server) = server() else { return };
+    let (line, to_bob) = (Between::new(&server).await, Liar::new(&server).await);
+    let ((alice, _, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&line.address, "alice"),
+        register(&to_bob.address, "bob"),
+        register(&server, "carol")
+    );
+    let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
+    assert_eq!(says(&bob, &room, "Hello").await, "fine");
+    carol.sees(&room, "Hello").await;
+    let hidden = carol_id.clone();
+    to_bob.tell(move |_, answer| {
+        fn hide(answer: &mut Value, who: &str) {
+            let is_news = |one: &Value| {
+                one["type"] == "m.room.member"
+                    && one["state_key"] == *who
+                    && one["content"]["membership"] != "join"
+            };
+            match answer {
+                Value::Array(all) => {
+                    all.retain(|one| !is_news(one));
+                    all.iter_mut().for_each(|one| hide(one, who));
+                }
+                Value::Object(all) => all.values_mut().for_each(|one| hide(one, who)),
+                _ => (),
+            }
+        }
+        hide(answer, &hidden);
+    });
+    let refuse = |request: &str| {
+        let is_word = request.contains("/send/") || request.contains("/sendToDevice/");
+        let no = json!({ "errcode": "M_FORBIDDEN", "error": "No" });
+        is_word.then_some((403, no))
+    };
+    line.set(refuse);
+    let who = json!({ "room": room, "user": carol_id });
+    alice.run("rooms.remove", who).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let there = json!({ "room": room });
+    let strangers = bob.run("rooms.strangers", there.clone()).await;
+    assert_eq!(
+        strangers["people"],
+        json!([]),
+        "Bob has heard of it already"
+    );
+    line.set(|_| None);
+    assert_eq!(says(&alice, &room, "Only for Bob").await, "fine");
+    bob.sees(&room, "Only for Bob").await;
+    let strangers = bob.run("rooms.strangers", there).await;
+    assert_eq!(strangers["people"], json!([carol_id]));
+    assert_eq!(says(&bob, &room, "Not for Carol").await, "not_let_in");
+}
+
 /// Mallory is no admin, and tells everybody that Bob is out.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_member_cant_say_that_somebody_is_out() {

@@ -23,6 +23,8 @@ const KNOWN: &[u8] = b"nacre.own_devices";
 /// Whoever holds this device right now may be the one who approved the other. So the question comes
 /// when they are likely to have given it back.
 const LATER: u64 = 60 * 60 * 1000;
+/// When a new device couldn't be reached.
+const TELL_AGAIN: Duration = Duration::from_secs(20);
 /// Those that were removed, here or on another device of this user, and when.
 const REMOVED: &[u8] = b"nacre.own_devices.removed";
 
@@ -87,12 +89,27 @@ pub(crate) async fn added(client: &Client) -> Result<impl Fn(&Device) -> Option<
     Ok(move |device: &Device| known.added(&mark(device)))
 }
 
+/// How long the question about a new device waits. Not at all once another one was removed: whoever has
+/// that one still has the keys to approve a third, and they'd get everything until somebody asks. The
+/// removed one itself can still be on the server's list for a moment.
+async fn later(client: &Client) -> Result<impl Fn(&Device) -> u64 + use<>> {
+    let removed = removed(client).await?;
+    Ok(move |device: &Device| {
+        if removed.is_empty() || removed.contains_key(device.device_id()) {
+            LATER
+        } else {
+            0
+        }
+    })
+}
+
 /// The devices to ask the user about.
 pub(crate) async fn to_ask_about(client: &Client) -> Result<Vec<Value>> {
     let added = added(client).await?;
+    let later = later(client).await?;
     let mut all = Vec::new();
     for device in own_other_devices(client).await? {
-        if let Some(at) = added(&device).filter(|at| at + LATER <= now()) {
+        if let Some(at) = added(&device).filter(|at| at + later(&device) <= now()) {
             let name = device.display_name().map(crate::trust::tidy);
             all.push(json!({ "id": device.device_id(), "name": name, "at": at }));
         }
@@ -102,7 +119,7 @@ pub(crate) async fn to_ask_about(client: &Client) -> Result<Vec<Value>> {
 
 /// The user said that these are theirs. If one of them was removed, it's one of them again.
 pub(crate) async fn are_known(active: &Active, ids: &[OwnedDeviceId]) -> Result<()> {
-    let _turn = active.own_devices.lock().await;
+    let turn = active.own_devices.lock().await;
     let client = &active.client;
     let mut known = saved(client).await?.unwrap_or_default();
     for device in own_other_devices(client).await? {
@@ -111,7 +128,12 @@ pub(crate) async fn are_known(active: &Active, ids: &[OwnedDeviceId]) -> Result<
         }
     }
     save(client, &known).await?;
-    client.encryption().let_back_in(ids).await.map_err(internal)
+    let let_in = client.encryption().let_back_in(ids).await;
+    let_in.map_err(internal)?;
+    drop(turn);
+    // They hear now what this device knows.
+    look(active).await?;
+    Ok(())
 }
 
 /// Takes note that these aren't there any more, neither in the list nor among the keys.
@@ -227,14 +249,22 @@ async fn look(active: &Active) -> Result<Option<Duration>> {
     if first || had.as_ref() != Some(&known.0) {
         save(client, &known).await?;
     }
-    if let Err(error) = crate::own::tell_new_ones(client, &devices).await {
+    // Where one was removed before, a new one hears nothing until the user knows it.
+    let later = later(client).await?;
+    let (unclear, clear): (Vec<_>, Vec<_>) = devices
+        .iter()
+        .partition(|device| later(device) == 0 && known.added(&mark(device)).is_some());
+    let told = crate::own::tell_new_ones(client, &clear, &unclear).await;
+    if let Err(error) = &told {
         tracing::warn!("A new device doesn't know yet what this one knows: {error}");
     }
     let due = devices
         .iter()
-        .filter_map(|device| known.added(&mark(device)));
-    let next = due.map(|at| at + LATER).filter(|at| *at > now()).min();
-    Ok(next.map(|at| Duration::from_millis(at - now())))
+        .filter_map(|device| Some(known.added(&mark(device))? + later(device)));
+    let next = due.filter(|at| *at > now()).min();
+    let next = next.map(|at| Duration::from_millis(at - now()));
+    let again = (!matches!(told, Ok(true))).then_some(TELL_AGAIN);
+    Ok(next.into_iter().chain(again).min())
 }
 
 impl Engine {
@@ -269,6 +299,14 @@ impl Engine {
                         None
                     })
                 };
+                let state = engine.state().await;
+                if let Ok(state) = state
+                    && state["new_devices"]
+                        .as_array()
+                        .is_some_and(|all| !all.is_empty())
+                {
+                    engine.emit("app.state", state);
+                }
                 // A computer that sleeps doesn't count the time, so it looks again now and then.
                 let wait = wait.map_or(LATER, |wait| wait.as_millis() as u64 + 1000);
                 let wait = Duration::from_millis(wait.min(10 * 60 * 1000));
@@ -282,14 +320,6 @@ impl Engine {
                 };
                 if let Ok(false) = tokio::time::timeout(wait, mine).await {
                     return;
-                }
-                let state = engine.state().await;
-                if let Ok(state) = state
-                    && state["new_devices"]
-                        .as_array()
-                        .is_some_and(|all| !all.is_empty())
-                {
-                    engine.emit("app.state", state);
                 }
             }
         });

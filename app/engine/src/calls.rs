@@ -1287,7 +1287,7 @@ fn no_ticket(status: StatusCode) -> Error {
     }
 }
 
-async fn send_to(
+pub(crate) async fn send_to(
     encryption: &Encryption,
     kind: &str,
     content: &Raw<AnyToDeviceEventContent>,
