@@ -401,7 +401,10 @@ impl Engine {
                 if other_person(&room).await.is_none() {
                     let_in::let_in(&room, std::slice::from_ref(&user)).await?;
                     match let_in::tell(&room).await {
-                        Err(error) if error.code == "offline" => return Err(error),
+                        Err(error) if error.code == "offline" => {
+                            let_in::nobody_asked(&room, &user).await?;
+                            return Err(error);
+                        }
                         // An app from before made the group. Everybody else would be asked about them.
                         Err(error) if error.code == "forbidden" => {
                             let_in::nobody_came(&room, &user).await;

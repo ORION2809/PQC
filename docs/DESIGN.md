@@ -240,13 +240,20 @@ Each device keeps a book of who belongs in each group:
 - Whoever is named without a fingerprint isn't believed to be in, and nobody says it of others: an address alone is
   only what the server showed. Such a person counts as nobody's until somebody who knows them says so.
 - Whoever went can have said a moment before whom they let in, and that counts, for those who were in the group or invited
-  when this device heard that they went. It brings in nobody who comes later.
+  when this device heard that they went. Who that was is settled once. It brings in nobody who comes later, and is looked for
+  a day at most.
+- Whoever was in the group before and is named again counts once they're there. Whoever isn't there, and was named only by
+  people who are out by now, is out as well.
+- A number far above what this device knows counts as less, and which of the two is larger stays. Otherwise a member could raise
+  them in steps that everyone present accepts, and all would be strangers for whoever joins later.
+- What only the person whose invitation was accepted says about who is out, and may not decide, counts on this device and
+  isn't passed on.
 - Which chats are for two is a list on the server. A device writes down that a chat is a group when it makes one, accepts
   an invitation to one or writes there, and a chat with a book is one. After that the list can't turn it into a chat for two,
   where nobody looks who let somebody in.
 - The book stands in the account too, signed in the same way, for one's other devices. With it stand the fingerprints of
   those by whose word somebody is in it (`heard`). A new device could have taken somebody else for one of them, so another device
-  that knows them better leaves such a note out and writes its own.
+  that knows them better leaves such a note out and writes its own. Once a device of the user was removed, no such note counts.
 - When a device hears from an older one that somebody is another person than the one it saw, whom that one brought in goes out
   of its book again, and everybody's words are read once more.
 - The groups that a device had before this began with everyone who was in them.
@@ -278,7 +285,8 @@ Such words, and the two kinds below, count from an approved device of an identit
 somebody shows a new identity, they keep the name that they had. A device that the user removed has nothing to say any more.
 A group's name could be swapped with another one's as well, and what was meant for one would go to the other. So whoever
 gives a group its name signs that too, as `named` in the words above, if they may name it.
-It also counts from whoever's invitation this user accepted: they pass on what an admin said who may have left since.
+It also counts from whoever's invitation this user accepted, as long as nobody has said one who may: they pass on what an admin
+said who may have left since. This user doesn't pass that on. A name has 255 letters at most.
 And when nobody who may name the group says its name any more, another admin's app does.
 Pictures of people and groups lie on the server for everyone to see. So the name comes with
 `"picture": {"url", "hash"}`, the SHA-256 of the file, and `pictured` in the signed words is the same for a group.

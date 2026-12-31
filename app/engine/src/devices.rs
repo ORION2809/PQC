@@ -153,6 +153,11 @@ pub(crate) async fn is_out(client: &Client, user: &UserId, device: &DeviceId) ->
     !device.is_ok_and(|device| device.is_none_or(|device| !device.is_blacklisted()))
 }
 
+/// Whether any device of this user was removed.
+pub(crate) async fn is_any_out(client: &Client) -> Result<bool> {
+    Ok(!kept_out(client).await?.is_empty() || !removed(client).await?.is_empty())
+}
+
 /// Those whose removal waits for the server.
 pub(crate) async fn on_their_way_out(client: &Client) -> Result<Vec<OwnedDeviceId>> {
     Ok(load(client, REMOVING).await?.unwrap_or_default())

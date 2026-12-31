@@ -84,10 +84,10 @@ async fn a_member_hears_it_only_from_who_may_set_it() {
     set(&alice, &room, 3600).await;
     is_set(&bob, &room, json!(3600)).await;
 
+    // Bob knows it, but he's no admin, so he doesn't say it as he asks her in.
     let invite = json!({ "room": room, "user": carol_id });
-    alice.run("rooms.invite", invite).await;
+    bob.run("rooms.invite", invite).await;
     super::people::comes(&carol, &room).await;
-    // Bob knows it, but he's no admin.
     says(&bob, &room, "Welcome").await;
     carol.sees(&room, "Welcome").await;
     is_set(&carol, &room, Value::Null).await;

@@ -492,6 +492,16 @@ async fn an_admin_who_was_away_can_invite_somebody_again() {
 /// nobody in any more.
 #[tokio::test(flavor = "multi_thread")]
 async fn whoever_is_out_lets_nobody_in_who_comes_later() {
+    comes_after_whoever_said_so(false).await;
+}
+
+/// The same with somebody who was in the group before.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_is_out_lets_nobody_in_who_comes_back_later() {
+    comes_after_whoever_said_so(true).await;
+}
+
+async fn comes_after_whoever_said_so(was_here: bool) {
     let Some(server) = server() else { return };
     let line = Between::new(&server).await;
     let ((alice, alice_id, _), (bob, bob_id, _), (carol, carol_id, _), (eve, eve_id, _)) = tokio::join!(
@@ -512,6 +522,16 @@ async fn whoever_is_out_lets_nobody_in_who_comes_later() {
         })
         .await;
 
+    if was_here {
+        let who = json!({ "room": room, "user": eve_id });
+        alice.run("rooms.invite", who.clone()).await;
+        comes(&eve, &room).await;
+        are_there(&[&alice, &bob, &carol], &room, 4).await;
+        alice.run("rooms.remove", who).await;
+        are_there(&[&alice, &bob, &carol], &room, 3).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+
     // The invitation never gets to the server, but her word does.
     line.set(|request| request.contains("/invite").then(|| (502, json!({}))));
     let who = json!({ "room": room, "user": eve_id });
@@ -519,7 +539,9 @@ async fn whoever_is_out_lets_nobody_in_who_comes_later() {
     let forged = ByHand::new(&server, &alice_id).await;
     let place = format!("rooms/{room}/state/io.github.orion2809.people/{carol_id}");
     let said = forged.ask("GET", &place, Value::Null).await;
-    assert!(said["words"].as_str().unwrap().contains(&eve_id));
+    let said: Value = serde_json::from_str(said["words"].as_str().unwrap()).unwrap();
+    let how_often = &said["people"][&eve_id];
+    assert!(how_often[0].as_u64() > how_often[1].as_u64(), "{said:#}");
     // They have read it.
     for one in [&alice, &bob] {
         assert_eq!(says(one, &room, "Is anybody coming?").await, "fine");
@@ -902,14 +924,14 @@ async fn nobody_vouches_for_a_change_they_havent_looked_at() {
     let invite = |user: &str| json!({ "room": room, "user": user });
     bob.run("rooms.invite", invite(&dave_id)).await;
     let now = carols(&dave_id).await;
-    assert!(now == "" || now == first, "{now}");
+    assert!(now.is_null() || now == "" || now == first, "{now}");
     comes(&dave, &room).await;
 
     let accept = json!({ "user": carol_id, "identity": shown["people"][0]["identity"] });
     bob.run("trust.accept_identity", accept).await;
     bob.run("rooms.invite", invite(&eve_id)).await;
     let now = carols(&eve_id).await;
-    assert!(now != "" && now != first, "{now}");
+    assert!(now.is_string() && now != "" && now != first, "{now}");
 }
 
 /// Looking at a group with somebody whom nobody let in must not ask the server the same again and again.

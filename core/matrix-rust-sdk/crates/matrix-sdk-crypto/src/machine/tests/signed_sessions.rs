@@ -796,13 +796,14 @@ async fn test_a_message_comes_twice_in_one_answer() {
     let (alice, bob) = both().await;
     let (account, to) = (bob.account().await, bob.device_of(&alice).await);
     let key = account.ml_dsa_65_key().unwrap();
+    let signatures = |key: &Raw<_>| {
+        let key: Value = key.deserialize_as_unchecked().unwrap();
+        key["signatures"][alice.user().as_str()].as_object().unwrap().len()
+    };
     let mut events = Vec::new();
     for number in 0..52 {
-        let keys = alice.account().await.signed_fallback_keys();
-        let keys = keys
-            .into_iter()
-            .filter(|(id, _)| id.algorithm().as_str() == HYBRID_ONE_TIME_KEY_ALGORITHM)
-            .collect();
+        let (_, _, keys) = alice.account().await.keys_for_upload();
+        let keys = keys.into_iter().filter(|(_, key)| signatures(key) == 2).collect();
         let mut session =
             account.create_outbound_session(&to, &keys, account.device_keys()).unwrap();
         let content = json!({ "number": number });

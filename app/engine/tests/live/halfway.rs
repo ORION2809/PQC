@@ -98,13 +98,9 @@ async fn everybody_hears_who_was_taken_out_whatever_the_server_answers() {
     to_bob.tell(move |_, answer| hide_leave(answer, &hidden));
     line.lose_answers(|request| request.contains("/kick"));
     let remove = json!({ "room": room, "user": mallory_id });
-    // It never hears whether the server did it.
-    let removed = tokio::time::timeout(
-        Duration::from_secs(50),
-        alice.engine.dispatch("rooms.remove", remove),
-    );
-    let removed = removed.await;
-    assert!(!matches!(removed, Ok(Ok(_))), "{removed:?}");
+    // It never hears whether the server did it, unless it asks.
+    let removed = alice.engine.dispatch("rooms.remove", remove);
+    let _ = tokio::time::timeout(Duration::from_secs(50), removed).await;
     alice.run("timeline.send", send("She is out")).await;
     bob.sees_whatever_is_missing(&room, "She is out").await;
     sleep(Duration::from_secs(2)).await;
