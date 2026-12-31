@@ -449,14 +449,22 @@ impl Engine {
                 // From here on it's the server that knows.
                 let _ = client.state_store().remove_custom_value(OWN_PROFILE).await;
                 if let Some(name) = name {
-                    account.set_display_name(Some(name.trim())).await?;
-                    crate::names::call_oneself(&client, &name, true).await?;
+                    let wish = Wish {
+                        name: Some(name.trim().to_owned()),
+                        ..Default::default()
+                    };
+                    let change = account.set_display_name(Some(name.trim()));
+                    wish.come_true(&client, change).await?;
                     is_news = true;
                 }
                 match picture.as_deref() {
                     Some("") => {
-                        account.set_avatar_url(None).await?;
-                        crate::names::show_oneself(&client, Picture::none()).await?;
+                        let wish = Wish {
+                            picture: Some(Picture::none()),
+                            ..Default::default()
+                        };
+                        let change = account.set_avatar_url(None);
+                        wish.come_true(&client, change).await?;
                         is_news = true;
                     }
                     Some(picture) => {
@@ -466,9 +474,15 @@ impl Engine {
                             .decode(picture)
                             .map_err(|_| Error::bad_request("The picture is damaged"))?;
                         let said = Picture::of("", &bytes);
-                        let url = crate::error::soon(account.upload_avatar(&mime, bytes)).await?;
-                        let url = url.to_string();
-                        crate::names::show_oneself(&client, Picture { url, ..said }).await?;
+                        let upload = client.media().upload(&mime, bytes, None);
+                        let address = crate::error::soon(upload).await?.content_uri;
+                        let url = address.to_string();
+                        let wish = Wish {
+                            picture: Some(Picture { url, ..said }),
+                            ..Default::default()
+                        };
+                        let change = account.set_avatar_url(Some(&address));
+                        wish.come_true(&client, change).await?;
                         is_news = true;
                     }
                     None => (),
@@ -1412,6 +1426,11 @@ impl Engine {
                             if let Some(active) = account.upgrade() {
                                 engine.tell_what_was_read(&active).await;
                                 engine.note_online(&active).await;
+                                let wish = Wish::load(&active.client).await;
+                                if wish.is_ok_and(|one| one.name.is_some() || one.picture.is_some())
+                                {
+                                    let _ = own_profile(&active.client).await;
+                                }
                             }
                         });
                     }
@@ -1448,6 +1467,81 @@ const OWN_PROFILE: &[u8] = b"nacre.own_profile";
 /// How long someone waits for the server before they see what it said the last time.
 const PROFILE_WAIT: Duration = Duration::from_secs(2);
 
+/// What this person changes in their profile right now. Each message says their name and picture, and
+/// only this device knows the new ones. If the server's answer gets lost, or the app is closed before it
+/// comes, the server has the new picture and everyone would go on seeing the old one.
+#[derive(Default, Serialize, Deserialize)]
+struct Wish {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    picture: Option<Picture>,
+}
+
+impl Wish {
+    const KEY: &[u8] = b"nacre.profile_wish";
+
+    async fn load(client: &Client) -> Result<Self> {
+        let wish = client.state_store().get_custom_value(Self::KEY).await?;
+        let wish = wish.and_then(|wish| serde_json::from_slice(&wish).ok());
+        Ok(wish.unwrap_or_default())
+    }
+
+    /// Ask the server for it, and tell this person's messages when it's done.
+    async fn come_true(
+        self,
+        client: &Client,
+        change: impl IntoFuture<Output = std::result::Result<(), matrix_sdk::Error>>,
+    ) -> Result<()> {
+        let store = client.state_store();
+        // Another one can still wait for its answer.
+        let mut all = Self::load(client).await?;
+        all.name = self.name.clone().or(all.name);
+        all.picture = self.picture.clone().or(all.picture);
+        store
+            .set_custom_value(Self::KEY, serde_json::to_vec(&all)?)
+            .await?;
+        if let Err(error) = crate::error::soon(change).await {
+            if !error.is_for_now() {
+                store.remove_custom_value(Self::KEY).await?;
+            }
+            return Err(error);
+        }
+        self.is_true(client).await?;
+        store.remove_custom_value(Self::KEY).await?;
+        Ok(())
+    }
+
+    async fn is_true(self, client: &Client) -> Result<()> {
+        if let Some(name) = self.name {
+            crate::names::call_oneself(client, &name, true).await?;
+        }
+        if let Some(picture) = self.picture {
+            crate::names::show_oneself(client, picture).await?;
+        }
+        Ok(())
+    }
+
+    /// The server just said what the profile is.
+    async fn settle(client: &Client, name: Option<&str>, picture: Option<&str>) -> Result<()> {
+        let mut wish = Self::load(client).await?;
+        if wish.name.is_none() && wish.picture.is_none() {
+            return Ok(());
+        }
+        wish.name = wish.name.filter(|wish| name == Some(wish));
+        wish.picture = wish
+            .picture
+            .filter(|wish| picture.unwrap_or_default() == wish.url);
+        let is_news = wish.name.is_some() || wish.picture.is_some();
+        wish.is_true(client).await?;
+        client.state_store().remove_custom_value(Self::KEY).await?;
+        if is_news {
+            crate::names::tell(client);
+        }
+        Ok(())
+    }
+}
+
 /// This person's own name and picture. Without a connection, as they were the last time.
 async fn own_profile(client: &Client) -> Result<Value> {
     let store = client.state_store();
@@ -1474,6 +1568,10 @@ async fn own_profile(client: &Client) -> Result<Value> {
         && let Err(error) = crate::names::call_oneself(client, name, false).await
     {
         tracing::warn!("The own name couldn't be noted: {error}");
+    }
+    let (name, picture) = (profile["name"].as_str(), profile["avatar"].as_str());
+    if let Err(error) = Wish::settle(client, name, picture).await {
+        tracing::warn!("The others don't hear of the new profile yet: {error}");
     }
     if let Err(error) = store
         .set_custom_value(OWN_PROFILE, profile.to_string().into_bytes())
