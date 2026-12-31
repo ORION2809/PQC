@@ -46,7 +46,7 @@ use serde_json::{Value, json};
 use crate::{
     Active, Engine, Error, Result,
     aside::{self, What},
-    done, ended, let_in, long,
+    done, ended, let_in, long, looks,
     names::{self, Picture},
     parse,
     timeline::{self, Reader},
@@ -2350,7 +2350,6 @@ async fn has_ended(room: &Room) -> bool {
     end.is_some_and(|end| end <= crate::disappearing::now())
 }
 
-/// Whether somebody else in this group has that name too, or whoever has it isn't there any more.
 /// What somebody in a chat is called, and whether somebody else there is called the same.
 pub(crate) async fn called(room: &Room, user: &UserId) -> (Option<String>, bool) {
     let member = room.get_member_no_sync(user).await.ok().flatten();
@@ -2360,19 +2359,22 @@ pub(crate) async fn called(room: &Room, user: &UserId) -> (Option<String>, bool)
     (name, twin)
 }
 
+/// Whether somebody else in this group has a name that looks like that one, or it looks like something else yet.
 async fn has_a_twin(room: &Room, user: &UserId, name: Option<&str>) -> bool {
-    let Some(name) = name.filter(|_| room.active_members_count() > 2) else {
+    let Some(name) = name else {
         return false;
     };
-    let plain = |name: &str| -> String {
-        let letters = name.chars().filter(|one| one.is_alphanumeric());
-        letters.flat_map(char::to_lowercase).collect()
-    };
-    let name = plain(name);
+    if looks::passes_for_more(name) {
+        return true;
+    }
+    if room.active_members_count() <= 2 {
+        return false;
+    }
+    let name = looks::fold(name);
     let people = room.members_no_sync(RoomMemberships::ACTIVE).await;
     people.unwrap_or_default().iter().any(|member| {
         let theirs = names::of(room, member.user_id(), member.display_name());
-        member.user_id() != user && theirs.is_some_and(|theirs| plain(&theirs) == name)
+        member.user_id() != user && theirs.is_some_and(|theirs| looks::fold(&theirs) == name)
     })
 }
 

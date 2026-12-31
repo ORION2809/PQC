@@ -679,6 +679,18 @@ impl InboundGroupSession {
         if decrypted_object.values().any(|value| is_deeper_than(value, DEEPEST)) {
             return Err(<serde_json::Error as serde::de::Error>::custom("nested too deeply").into());
         }
+        // Whether a deletion counts is looked at where the server's come in. One that was hidden in here
+        // until its key came would get past that, and anybody could delete everybody's messages.
+        #[cfg(feature = "post-quantum")]
+        if ["m.room.redaction", "m.room.encrypted"]
+            .iter()
+            .any(|one| decrypted_object.get("type").is_some_and(|kind| kind == one))
+        {
+            return Err(<serde_json::Error as serde::de::Error>::custom(
+                "this doesn't belong inside of the encryption",
+            )
+            .into());
+        }
 
         // Nothing else belongs in there. With a state key it would count as a
         // change of the room, like someone's removal, that the server never saw

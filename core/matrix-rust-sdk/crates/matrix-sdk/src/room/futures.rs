@@ -567,7 +567,7 @@ async fn prepare_message_like_event<'a>(
         Span::current().record("is_room_encrypted", false);
         trace!("Sending plaintext event because the room is NOT encrypted.");
         #[cfg(feature = "post-quantum")]
-        room.ask_send_guard(None).await?;
+        room.may_send_in_the_clear().await?;
     }
 
     Ok(PreparedMessageLikeEvent {

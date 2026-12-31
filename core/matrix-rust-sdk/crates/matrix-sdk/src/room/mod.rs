@@ -1215,7 +1215,11 @@ impl Room {
                 // server in `RoomInfo`.
                 self.update_and_save_room_info(|mut room_info| {
                     room_info.mark_encryption_state_synced();
-                    room_info.set_encryption_event(response);
+                    // The answer can be older than what the sync has said meanwhile, and a room
+                    // that is encrypted stays that way.
+                    if response.is_some() || !room_info.has_encryption_event() {
+                        room_info.set_encryption_event(response);
+                    }
                     (room_info, RoomInfoNotableUpdateReasons::empty())
                 })
                 .await?;
@@ -2764,6 +2768,21 @@ impl Room {
         })
     }
 
+    /// To be called before anything goes out that isn't encrypted. An app that has
+    /// a send guard sends nothing of that kind: whether a room is encrypted is
+    /// asked more than once, and the server can answer something else each time.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) async fn may_send_in_the_clear(&self) -> Result<()> {
+        // It has words for why not.
+        self.ask_send_guard(None).await?;
+        if self.client.inner.send_guard.get().is_none() {
+            return Ok(());
+        }
+        use matrix_sdk_base::store::QueueWedgeError::GenericApiError;
+        let msg = crate::send_queue::TRY_AGAIN.to_owned();
+        Err(Error::SendQueueWedgeError(Box::new(GenericApiError { msg })))
+    }
+
     /// Whether only those have the key of the next message who are in the room
     /// now. While it was shared, the server could show somebody else there for
     /// a moment, and the user could remove a device of their own. If so, the
@@ -3135,6 +3154,8 @@ impl Room {
                 .upload_encrypted_media_and_thumbnail(&data, thumbnail, send_progress)
                 .await?
         } else {
+            #[cfg(feature = "post-quantum")]
+            self.may_send_in_the_clear().await?;
             self.client
                 .media()
                 .upload_plain_media_and_thumbnail(
@@ -5541,6 +5562,51 @@ mod tests {
         // The next message has another key.
         room.share_room_key(None).await.unwrap();
         assert!(who_has_it().await.iter().all(|(user, _)| user != bob));
+    }
+
+    #[cfg(feature = "post-quantum")]
+    #[async_test]
+    async fn test_a_late_answer_makes_no_room_an_open_one() {
+        use matrix_sdk_test::JoinedRoomBuilder;
+        use ruma::room_id;
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room_id = room_id!("!a:b.c");
+        let f = EventFactory::new().sender(ruma::user_id!("@bob:b.c"));
+        let encrypted = JoinedRoomBuilder::new(room_id).add_state_event(f.room_encryption());
+        let room = server.sync_room(&client, encrypted).await;
+        assert!(room.encryption_state().is_encrypted());
+
+        // It was asked before the sync said so, and answered after that.
+        room.update_and_save_room_info(|mut info| {
+            info.mark_encryption_state_missing();
+            (info, super::RoomInfoNotableUpdateReasons::empty())
+        })
+        .await
+        .unwrap();
+        server.mock_room_state_encryption().plain().expect(1).mount().await;
+        assert!(room.latest_encryption_state().await.unwrap().is_encrypted());
+    }
+
+    #[cfg(feature = "post-quantum")]
+    #[async_test]
+    async fn test_with_a_guard_nothing_goes_out_in_the_clear() {
+        use ruma::{events::room::message::RoomMessageEventContent, room_id};
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        server.mock_room_state_encryption().plain().mount().await;
+        let room = server.sync_joined_room(&client, room_id!("!a:b.c")).await;
+        // It was asked a moment ago, when the server still said that the room is encrypted.
+        client.set_send_guard(Box::new(|_, _| Box::pin(async { Ok(Default::default()) })));
+        server.mock_room_send().ok(ruma::event_id!("$sent")).expect(0).mount().await;
+        server.mock_upload().ok(ruma::mxc_uri!("mxc://b.c/open")).expect(0).mount().await;
+        let hello = RoomMessageEventContent::text_plain("Hello");
+        room.send(hello).await.unwrap_err();
+        room.send_attachment("a.txt", &mime::TEXT_PLAIN, b"Hello".to_vec(), Default::default())
+            .await
+            .unwrap_err();
     }
 
     #[cfg(all(feature = "sqlite", feature = "e2e-encryption"))]
