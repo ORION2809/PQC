@@ -1570,6 +1570,14 @@ impl Engine {
         if let Err(error) = client.encryption().go_on_with_known_people().await {
             tracing::warn!("Contacts may look as if they had changed: {error}");
         }
+        // Nobody can read any more what this user said in the groups as somebody else.
+        if let Ok(active) = self.active().await
+            && let Some(changed) = active.people_changed.get()
+        {
+            for room in client.joined_rooms() {
+                let _ = changed.send(room.room_id().to_owned());
+            }
+        }
         // What was written here before waits for nothing else.
         client.send_queue().try_again_as_verified().await;
     }

@@ -216,16 +216,16 @@ So whoever lets somebody in signs that:
 type:      "io.github.orion2809.people", state key: the user who says it
 words:     { "people": { user: [how often they were let in, how often they went,
                                 when they were let in last, in milliseconds since 1970,
-                                the fingerprint of their identity (8a), base64] },
-               "heard": { user: fingerprint }, "only_heard": "0110..." }                as text
+                                the fingerprint of their identity (8a), base64] } }     as text
 signature: base64(0x01 || master ML-DSA key || self-signing ML-DSA key || identity: both signatures
                   || words: both signatures)
 signed:    M("words about a room"; user, hash of the identity statement (8a), room, words)
 ```
 
-`only_heard` has one digit for each of `people`, in order: 1 if this user knows that person only by the word of
-those in `heard`, whose keys were the ones that stand there. The user's other devices need it, and take nothing from
-words without it. If one of those turns out to be somebody else, whom they let in is out again.
+What a user writes into their own account for their other devices has one more part, `heard`: a list of people with
+the keys they had, and for each of `people` in order which of those they're known by, as in `,,0,0.2`. Whoever has none
+there is known without anybody's word. The user's other devices take nothing from a note without it. If one of those
+turns out to be somebody else, whoever is there only by their word is out again.
 
 The identity part is the one of a certificate (8a), so whoever knows the person's identity can check the words
 without having seen the device that signed them, also years later. An identity that changed and wasn't looked at doesn't count.

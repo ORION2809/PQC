@@ -1050,3 +1050,50 @@ async fn nobody_leaves_entries_without_end() {
     assert_eq!(leave(CALL, mine(), json!({})).await, 200);
     assert_eq!(says(&alice, &room, "Hello").await, "fine");
 }
+
+/// Carol made the group and is the only one who can say whom she let in. Then she starts over, and Alice looks at
+/// it and goes on. Nobody is asked about Bob, who can't be called a stranger because of that.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_starts_over_keeps_whom_they_let_in() {
+    let Some(server) = server() else { return };
+    let ((alice, alice_id, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol")
+    );
+    let room = group(&carol, &[(&alice, &alice_id), (&bob, &bob_id)]).await;
+    are_there(&[&alice, &bob, &carol], &room, 3).await;
+    all_belong(&alice, &room).await;
+    all_belong(&bob, &room).await;
+
+    let password = json!({ "password": PASSWORD });
+    carol.run("trust.start_over", password).await;
+    carol.run("trust.create_recovery", json!({})).await;
+    let there = json!({ "room": room });
+    for one in [&alice, &bob] {
+        let changed = one
+            .until("the change", "trust.changed", there.clone(), |changed| {
+                changed["people"][0]["user"] == *carol_id
+            })
+            .await;
+        let identity = changed["people"][0]["identity"].clone();
+        let accept = json!({ "user": carol_id, "identity": identity });
+        assert_eq!(one.run("trust.accept_identity", accept).await, json!(true));
+    }
+    for (one, text) in [
+        (&alice, "Alice goes on"),
+        (&bob, "Bob goes on"),
+        (&carol, "So does Carol"),
+    ] {
+        assert_eq!(strangers(one, &room).await, json!([]));
+        assert_eq!(says(one, &room, text).await, "fine");
+        for other in [&alice, &bob, &carol] {
+            other.sees(&room, text).await;
+        }
+    }
+    // Later, too, when all have heard everything.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    for one in [&alice, &bob, &carol] {
+        assert_eq!(strangers(one, &room).await, json!([]));
+    }
+}

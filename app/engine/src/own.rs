@@ -294,15 +294,18 @@ async fn all(client: &Client) -> Result<Vec<Known>> {
         if let Some(known) = rooms::known_with(&room).await? {
             with.insert(id.clone(), known);
         }
-        if let Some(said) = timer::said(&room).await? {
-            timers.insert(id.clone(), said);
+        match timer::said(&room).await {
+            Ok(said) => timers.extend(said.map(|said| (id.clone(), said))),
+            Err(error) => tracing::warn!("How long messages stay can't be read: {error}"),
         }
         match let_in::known(&room, true).await {
             Ok((group, _)) => parts.extend(about(&id, group)),
             // This one waits. The rest doesn't.
             Err(error) => {
                 tracing::info!("A new device hears later who belongs in a group: {error}");
-                let_in::tell_all_again(&room).await?;
+                if let Err(error) = let_in::tell_all_again(&room).await {
+                    tracing::warn!("What this device knows about a group can't be read: {error}");
+                }
                 change_unheard(client, |all| {
                     all.groups.insert(id, now());
                     all.only = None;
@@ -932,6 +935,10 @@ pub(crate) async fn compare(client: &Client, people: &[OwnedUserId]) -> Result<(
                 tracing::warn!("The server showed this device somebody else for {user}");
             }
             KnownAs::TheSame | KnownAs::NobodyYet => (),
+        }
+        // The user said there that it's the same person.
+        if one.by_user {
+            let_in::still_them(client, user, &one.name).await?;
         }
         known.push(user.clone());
     }

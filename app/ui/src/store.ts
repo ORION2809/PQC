@@ -73,14 +73,14 @@ export const theme = kept<Theme>('theme', 'system')
 /** The day it is. Whoever says “Today” somewhere looks at it, because the app can stay open for weeks. */
 export const today = new Store(new Date().toDateString())
 export const textSize = kept<number>('text-size', 1)
-export const notify = kept<{ on: boolean; show_content: boolean }>('notifications', { on: true, show_content: false })
+export const notify = kept<{ on: boolean; show_content: boolean }>('notifications', { on: true, show_content: false }, true)
 /** Android: keep a connection to the server while another app is in front. */
-export const stayConnected = kept<boolean>('stay-connected', true)
+export const stayConnected = kept<boolean>('stay-connected', true, true)
 /** Android: no pictures of the screen. Until someone chooses, it goes with the app lock. */
-export const shieldScreen = kept<boolean | null>('shield-screen', null)
+export const shieldScreen = kept<boolean | null>('shield-screen', null, true)
 /** The same on all devices of the person: the engine tells the others. */
-export const readReceipts = kept<boolean>('read-receipts', true)
-export const lockAfter = kept<number>('lock-after', 5)
+export const readReceipts = kept<boolean>('read-receipts', true, true)
+export const lockAfter = kept<number>('lock-after', 5, true)
 /** False from the moment a recovery key is made until the person showed that they kept it. */
 export const recoveryKept = kept<boolean>('recovery-kept', true, true)
 /** The settings are showing a new recovery key right now, so the big screen for it isn't needed. */
@@ -495,7 +495,7 @@ listen('trust.recovery_elsewhere', () => {
 })
 
 /** Who chose that. On a device that somebody else signs in to it doesn't count for them. */
-const receiptsOf = kept<string | null>('read-receipts-of', null)
+const receiptsOf = kept<string | null>('read-receipts-of', null, true)
 function receiptsAre(on: boolean) {
   receiptsOf.set(app.get().user_id ?? null)
   readReceipts.set(on)

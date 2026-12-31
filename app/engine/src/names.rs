@@ -179,15 +179,23 @@ pub(crate) async fn start(client: &Client) -> Result<()> {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         saved = client.state_store().get_custom_value(KEY).await;
     }
-    let names: Names = saved?
-        .and_then(|saved| serde_json::from_slice(&saved).ok())
-        .unwrap_or_default();
+    let names: Names = match saved? {
+        Some(saved) => serde_json::from_slice(&saved)?,
+        None => Names::default(),
+    };
     if let Some(said) = names.get(own) {
         said.say(client);
     }
     let mut heard = HEARD.write().expect("not poisoned");
-    heard.insert(own.to_owned(), names);
+    // What came while this was read stays.
+    heard.entry(own.to_owned()).or_insert(names);
     Ok(())
+}
+
+/// To be called when an account is closed.
+pub(crate) fn forget(own: &UserId) {
+    HEARD.write().expect("not poisoned").remove(own);
+    OF_GROUPS.write().expect("not poisoned").remove(own);
 }
 
 async fn note(client: &Client, user: &UserId, said: Said) -> Result<bool> {

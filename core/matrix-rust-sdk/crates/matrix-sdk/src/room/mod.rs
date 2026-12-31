@@ -5510,6 +5510,7 @@ mod tests {
             .add_state_event(f.member(bob).membership(MembershipState::Join));
         let room = server.sync_room(&alice, room).await;
 
+        alice.encryption().request_user_identity(bob).await.unwrap().unwrap();
         alice.claim_one_time_keys([bob].into_iter()).await.unwrap();
         room.share_room_key(None).await.unwrap();
         assert!(room.nobody_else_has_the_key().await.unwrap());

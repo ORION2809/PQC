@@ -154,12 +154,10 @@ async fn test_an_event_says_whether_its_deletion_will_be_signed() {
     show(&machine, &identity, &[own.clone()]).await;
     assert_eq!(says().await, Some(true));
 
-    // Another of Alice's devices has an older app, and couldn't delete it for others.
+    // The server can say that another of Alice's devices has an older app. Then it could delete
+    // whatever comes from here on.
     let older = device(&identity, device_id!("TABLET"), false).await;
-    show(&machine, &identity, &[own.clone(), older]).await;
-    assert_eq!(says().await, None);
-    let newer = device(&identity, device_id!("PHONE"), true).await;
-    show(&machine, &identity, &[own, newer]).await;
+    show(&machine, &identity, &[own, older]).await;
     assert_eq!(says().await, Some(true));
 }
 

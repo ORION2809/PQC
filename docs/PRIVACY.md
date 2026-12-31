@@ -16,6 +16,8 @@ nowhere else, and never the same as the recovery key.
 
 All chats with their pictures and files, keys and settings. This is where the history lives. Everything but the theme and similar settings is
 encrypted with a secret from the system's own key storage. Signing out deletes it.
+A copy of the app's folder that a backup program made before that can still be opened on the same computer, by whoever
+uses the same account of the system there, unless app lock was on.
 
 There is one exception. While somebody looks at a large picture or video on an Android phone, from about 40 MB on, the
 part of the system that shows the page can write it to the app's own folder unencrypted. Other apps can't read

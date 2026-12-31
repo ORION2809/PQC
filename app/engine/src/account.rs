@@ -51,6 +51,8 @@ use crate::{
 const CHECKS_END: Duration = Duration::from_secs(2);
 /// And so long the goodbye of a call may take then.
 const CALL_ENDS: Duration = Duration::from_secs(5);
+/// How long the server may take to hear of a sign-out that nobody waits for any more.
+const LEAVES_IN: Duration = Duration::from_secs(8);
 /// How long signing out waits for keys that are on their way.
 const KEYS_ON_THE_WAY: Duration = Duration::from_secs(5);
 
@@ -335,7 +337,9 @@ impl Engine {
                     // Nobody has told the server, and it may still have the device in the list.
                     return Ok(Some(json!({ "still_listed": true, "asked": false })));
                 };
-                let _ = self.leave_call(&active).await;
+                // From here on it counts, also if the app is closed in the middle.
+                self.note_leaving();
+                let _ = tokio::time::timeout(CALL_ENDS, self.leave_call(&active)).await;
                 active.sync.stop().await;
                 let _ = tokio::time::timeout(KEYS_ON_THE_WAY, last_keys(&active)).await;
                 // The newest keys may not be in the backup yet, and this is the
@@ -482,6 +486,7 @@ impl Engine {
                         return Err(error);
                     }
                 }
+                self.note_leaving();
                 active.sync.stop().await;
                 drop(active);
                 self.wipe().await?;
@@ -597,6 +602,15 @@ impl Engine {
 
     async fn start(&self) -> Result<Value> {
         let start = async {
+            if self.leaving().exists() {
+                // The user signed out, and the app was closed before that was done.
+                if !self.0.vault.has_passcode().unwrap_or(true) {
+                    let key = self.0.vault.open(None);
+                    *self.0.key.write().await = key.ok();
+                    self.tell_that_its_left().await;
+                }
+                self.wipe().await?;
+            }
             if !self.0.vault.has_passcode()? {
                 Box::pin(self.unlock(None)).await?;
             }
@@ -1030,6 +1044,9 @@ impl Engine {
             .await;
         let user = client.user_id().expect("signed in").to_owned();
         patiently!(client.encryption().request_user_identity(&user))?;
+        // The password and the code of somebody who wanted to register here before.
+        self.0.unfinished.lock().expect("not poisoned").take();
+        self.0.code_kept.lock().expect("not poisoned").take();
         Box::pin(self.open(client)).await
     }
 
@@ -1146,8 +1163,41 @@ impl Engine {
                 "Sign in again with the account on this device, or sign out first.",
             ));
         }
-        // Left over from a sign-in that didn't finish.
+        // Left over from a sign-in that didn't finish. Its device doesn't stay in the list of that account.
+        self.tell_that_its_left().await;
         self.wipe().await
+    }
+
+    /// It's there from the moment somebody signs out until nothing of the account is left.
+    fn leaving(&self) -> std::path::PathBuf {
+        self.0.dir.join("leaving")
+    }
+
+    fn note_leaving(&self) {
+        if let Err(error) = std::fs::write(self.leaving(), "") {
+            tracing::warn!("A sign-out that is cut short won't be noticed: {error}");
+        }
+    }
+
+    /// The server takes a device that nobody will use again from the list, if it can be reached.
+    async fn tell_that_its_left(&self) {
+        let Some(saved) = self.saved_session().await.filter(|saved| !saved.ended) else {
+            return;
+        };
+        let leave = async {
+            let client = self
+                .client(&saved.server, saved.homeserver.as_ref())
+                .await?;
+            Box::pin(client.restore_session(saved.session)).await?;
+            let left = client.matrix_auth().logout().await;
+            client.end().await;
+            left.map(drop).map_err(Error::from)
+        };
+        match tokio::time::timeout(LEAVES_IN, Box::pin(leave)).await {
+            Ok(Ok(())) => (),
+            Ok(Err(error)) => tracing::info!("The device stays in the list: {error}"),
+            Err(_) => tracing::info!("The device stays in the list: no answer"),
+        }
     }
 
     async fn save_session(&self, client: &Client, server: &str) -> Result<()> {
@@ -1343,6 +1393,12 @@ impl Engine {
             if !client.end().await {
                 tracing::warn!("Something still holds the account that was closed");
             }
+            // Whoever comes next has nothing to do with whom this one knew.
+            if let Some(own) = client.user_id() {
+                crate::names::forget(own);
+            }
+            crate::aside::forget(&client);
+            self.0.backup_failed.store(0, Ordering::SeqCst);
             empty_logs(self.store_dir()).await;
         }
     }
@@ -1382,6 +1438,12 @@ impl Engine {
         // be deleted is closed for good without its key, and goes at the next start.
         *self.0.key.write().await = None;
         *self.0.key.write().await = Some(self.0.vault.start_over()?);
+        if gone.is_ok()
+            && let Err(error) = std::fs::remove_file(self.leaving())
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            gone = Err(error.into());
+        }
         self.emit("app.state", self.state().await?);
         gone
     }
