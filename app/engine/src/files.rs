@@ -6,7 +6,7 @@
 //! could fill the device. The interface says so next to them.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, LazyLock},
     time::Duration,
 };
@@ -23,7 +23,9 @@ use matrix_sdk::{
         EventId, OwnedEventId, OwnedMxcUri, OwnedUserId, UserId,
         events::room::{
             MediaSource,
-            message::{MessageType, OriginalSyncRoomMessageEvent, RoomMessageEventContent},
+            message::{
+                MessageType, OriginalSyncRoomMessageEvent, Relation, RoomMessageEventContent,
+            },
         },
     },
 };
@@ -93,6 +95,8 @@ impl MediaFetcher for Fetcher {
 
 const WAITING: &[u8] = b"nacre.files.waiting";
 const FETCHED: &[u8] = b"nacre.files.fetched";
+/// Messages that are gone, while a file of theirs couldn't be removed.
+const STILL_HERE: &[u8] = b"nacre.files.still_here";
 /// Followed by the message: which files it names.
 const OF_MESSAGE: &str = "nacre.files.of.";
 /// Followed by the file: the message that it came with.
@@ -374,18 +378,22 @@ fn at_most(source: &MediaSource, size: Option<u64>, small: bool) -> u64 {
     })
 }
 
-/// Take a file off this device, but nothing else that has the same address.
-async fn remove(client: &Client, source: &MediaSource) {
+/// Take a file off this device, but nothing else that has the same address. Says whether it's gone.
+async fn remove(client: &Client, source: &MediaSource) -> bool {
+    let request = MediaRequestParameters {
+        source: source.clone(),
+        format: MediaFormat::File,
+    };
     // Finds it also where earlier versions kept it.
-    if is_cached(client, source).await {
-        let request = MediaRequestParameters {
-            source: source.clone(),
-            format: MediaFormat::File,
-        };
-        if let Err(error) = client.media().remove_media_content(&request).await {
-            tracing::error!("A file is still on this device: {error}");
-        }
+    let cached = client.media().get_cached_media_content(&request).await;
+    if matches!(cached, Ok(None)) {
+        return true;
     }
+    let removed = client.media().remove_media_content(&request).await;
+    if let Err(error) = &removed {
+        tracing::error!("A file is still on this device: {error}");
+    }
+    removed.is_ok()
 }
 
 async fn is_cached(client: &Client, source: &MediaSource) -> bool {
@@ -454,6 +462,7 @@ impl Engine {
                 for file in active.waiting().await {
                     engine.keep(&active, &file.source).await;
                 }
+                active.forget_what_is_still_here().await;
                 drop(active);
                 tokio::time::sleep(Duration::from_secs(60 * 60)).await;
             }
@@ -467,6 +476,10 @@ impl Engine {
         event: &OriginalSyncRoomMessageEvent,
         room: &Room,
     ) {
+        // A change to a message brings no file of its own.
+        if matches!(event.content.relates_to, Some(Relation::Replacement(_))) {
+            return;
+        }
         let sources = everything_in(&event.content.msgtype);
         if sources.is_empty() {
             return;
@@ -823,10 +836,13 @@ impl Active {
         }
     }
 
-    pub(crate) async fn forget_files_of(&self, message: &EventId) {
+    /// Says whether all of them are gone.
+    pub(crate) async fn forget_files_of(&self, message: &EventId) -> bool {
         let key = format!("{OF_MESSAGE}{message}");
         let store = self.client.state_store();
         let _guard = self.files.owners.lock().await;
+        // Those that couldn't be removed. What is known of them stays, so that they go the next time.
+        let mut left_here = Vec::new();
         match self.saved::<OfMessage>(key.as_bytes()).await {
             Some(OfMessage::Files(files)) => {
                 for file in &files {
@@ -840,8 +856,11 @@ impl Active {
                     }
                     self.change_waiting(|all| all.retain(|one| !is(&one.source, file)))
                         .await;
-                    remove(&self.client, file).await;
-                    let _ = store.remove_custom_value(first.as_bytes()).await;
+                    if remove(&self.client, file).await {
+                        let _ = store.remove_custom_value(first.as_bytes()).await;
+                    } else {
+                        left_here.push(file.clone());
+                    }
                 }
             }
             Some(OfMessage::Addresses(files)) => {
@@ -851,9 +870,37 @@ impl Active {
                     let _ = self.client.media().remove_media_content_for_uri(file).await;
                 }
             }
-            None => return,
+            None => return true,
         }
-        let _ = store.remove_custom_value(key.as_bytes()).await;
+        if left_here.is_empty() {
+            let _ = store.remove_custom_value(key.as_bytes()).await;
+            return true;
+        }
+        self.save(key.as_bytes(), &OfMessage::Files(left_here))
+            .await;
+        let mut later = self.still_here().await;
+        if later.insert(message.to_owned()) {
+            self.save(STILL_HERE, &later).await;
+        }
+        false
+    }
+
+    async fn still_here(&self) -> BTreeSet<OwnedEventId> {
+        self.saved(STILL_HERE).await.unwrap_or_default()
+    }
+
+    /// The files of messages that are gone, and that couldn't be removed with them.
+    async fn forget_what_is_still_here(&self) {
+        let before = self.still_here().await;
+        let mut now = before.clone();
+        for message in &before {
+            if self.forget_files_of(message).await {
+                now.remove(message);
+            }
+        }
+        if now != before {
+            self.save(STILL_HERE, &now).await;
+        }
     }
 }
 

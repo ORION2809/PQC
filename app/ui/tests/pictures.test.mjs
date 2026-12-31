@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { cleaned, cleanVideo, isPlaylist, kindOf, moves, plainName, safeType, sizeOf, scaleFor } from '../src/pictures.ts'
+import { cleaned, cleanVideo, isPlaylist, kindOf, moves, plainName, safeType, saysMore, shownName, sizeOf, scaleFor } from '../src/pictures.ts'
 
 /** Three points wide and two high. All but the last two have PLACE written into them, and png, gif and webp move. */
 const PICTURES = {
@@ -87,8 +87,26 @@ test('A video loses where and with what it was made, and nothing in it moves', (
 })
 
 test('A video that may say it elsewhere isn’t called clean', () => {
-  for (const other of [film(track('vide'), track('meta', 'gpmd')), film(track('vide'), track('text')), film(track('vide'), track('meta', 'mebx com.apple.quicktime.location')), film().slice(0, 40), new Uint8Array(Buffer.from('....ftypisom'))]) assert.equal(cleanVideo(other), false)
+  for (const other of [film(track('vide'), track('meta', 'gpmd')), film(track('vide'), track('text')), film(track('vide'), box('gps ', 'PLACE')), new Uint8Array(Buffer.concat([film(track('vide')), box('gps0', 'PLACE')])), film(track('vide'), track('meta', 'mebx com.apple.quicktime.location')), film().slice(0, 40), new Uint8Array(Buffer.from('....ftypisom'))]) assert.equal(cleanVideo(other), false)
   assert.ok(cleanVideo(film(track('vide'), track('meta', 'mebx still-image-time'))))
+})
+
+test('A photo that says more is known, and one that this app drew isn’t taken for one', () => {
+  assert.ok(saysMore(bytes('jpeg')))
+  const at = Buffer.from(bytes('jpeg')).indexOf('Exif') - 4
+  const plain = Buffer.concat([bytes('jpeg').slice(0, at), bytes('jpeg').slice(at + 2 + 40)])
+  assert.ok(!saysMore(new Uint8Array(plain)))
+  // A phone can put a short film behind the photo.
+  assert.ok(saysMore(new Uint8Array(Buffer.concat([plain, box('ftyp', 'isom'), Buffer.from('\xff\xd9', 'latin1')]))))
+  assert.ok(saysMore(new Uint8Array(Buffer.concat([plain, Buffer.from('more')]))))
+  assert.ok(!saysMore(bytes('png')))
+})
+
+test('What was shown as a picture isn’t saved as a program', () => {
+  assert.equal(shownName('beach.jpg.hta', bytes('jpeg')), 'beach.jpg.hta.jpg')
+  assert.equal(shownName('beach.JPEG', bytes('jpeg')), 'beach.JPEG')
+  assert.equal(shownName('beach', bytes('png')), 'beach.png')
+  assert.equal(shownName('song.mp3', new Uint8Array([0x49, 0x44, 0x33, 4])), 'song.mp3')
 })
 
 test('The same for WebM', () => {

@@ -25,6 +25,12 @@ Notifications only say that there's something new. Whoever lets them show names 
 words to the system. Windows and macOS keep them until they're cleared there, also when the message is
 deleted or the person signs out. On Linux and on phones the app takes them back, also when it's locked.
 
+Pictures of people and groups that this device has shown stay on it, encrypted, until the person signs out, also when the chat
+with them is deleted.
+
+Before a photo or a film goes out, the app takes away what a camera wrote into it, like the place, or asks. It doesn't look into
+other files: a document can name its author, and a song or a recording that isn't an MP4 where it's from.
+
 ## On the chat server
 
 Encrypted: messages, files, reactions, who answers what, the history backup and the keys of a call.

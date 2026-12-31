@@ -1,13 +1,14 @@
 /** Files: opening encrypted ones, and getting ones ready to send. All of it happens on the device. */
 import { useEffect, useState } from 'react'
 import { run } from './engine'
-import { cleaned, cleanVideo, isPlaylist, kindOf, moves, plainName, safeType, sizeOf, scaleFor } from './pictures'
+import { cleaned, cleanVideo, isPlaylist, kindOf, moves, plainName, safeType, saysMore, sizeOf, scaleFor } from './pictures'
 import { fileKey as keyOf, filesAway, notHere, useStore } from './store'
 import { stayAwake } from './awake'
 import { PHONE } from './system'
 import type { MediaSource } from './types'
 
-type Opened = { blob: Blob; size: ReturnType<typeof sizeOf> }
+/** `list`: it names other files, and nothing plays it. */
+type Opened = { blob: Blob; size: ReturnType<typeof sizeOf>; list?: boolean }
 type Kept = { url: Promise<string>; file: Opened | null; uses: number }
 const open = new Map<string, Kept>()
 /** Goes up when everything is forgotten, so that an answer that comes later isn't kept. */
@@ -17,6 +18,8 @@ let life = 0
 const ROOM = PHONE ? 32e6 : 256e6
 /** A picture of a few kilobytes can take gigabytes when it's drawn. A phone's best camera makes 50 million points. */
 const DRAWN = 64e6
+/** Many small ones stand in a chat at once, and nobody has asked for them. */
+export const DRAWN_SMALL = 4e6
 const FACE = 16e6
 
 let asked = false
@@ -81,12 +84,20 @@ async function fetched(source: MediaSource, mime?: string, size?: number, unaske
   const letters = atob(data)
   const bytes = new Uint8Array(letters.length)
   for (let at = 0; at < letters.length; at++) bytes[at] = letters.charCodeAt(at)
-  if (/^(audio|video)\//.test(mime ?? '') && isPlaylist(bytes)) throw { code: 'forbidden', message: 'This isn’t a sound or a video.' }
-  return { blob: new Blob([bytes], { type: safeType(mime) }), size: sizeOf(bytes) }
+  return { blob: new Blob([bytes], { type: safeType(mime) }), size: sizeOf(bytes), list: isPlaylist(bytes) }
 }
 const file = (source: MediaSource, mime?: string, size?: number, unasked?: boolean) => keep(keyOf(source), () => fetched(source, mime, size, unasked))
 /** `size` is what the message says. */
 export const mediaUrl = (source: MediaSource, mime?: string, size?: number): Promise<string> => file(source, mime, size).url
+
+const NO_SOUND = { code: 'forbidden', message: 'This isn’t a sound or a video.' }
+/** The same for something that is played. What its message calls it doesn't count, nor what it was opened as before. */
+export async function playUrl(source: MediaSource, mime?: string, size?: number): Promise<string> {
+  const kept = file(source, mime, size)
+  const url = await kept.url
+  if (kept.file?.list !== false) throw NO_SOUND
+  return url
+}
 
 /** Keeps a file while something plays it. */
 export function hold(source: MediaSource): () => void {
@@ -97,7 +108,7 @@ export function hold(source: MediaSource): () => void {
 }
 
 /** Something to show for as long as it's on the screen. A picture that claims an absurd size isn't drawn. */
-function useKept(key: string | null, get: () => Kept, picture: boolean) {
+function useKept(key: string | null, get: () => Kept, picture: boolean, drawn = DRAWN) {
   const [state, setState] = useState<{ url: string | null; failed: boolean; why?: string }>({ url: null, failed: false })
   useEffect(() => {
     let current = true
@@ -113,7 +124,7 @@ function useKept(key: string | null, get: () => Kept, picture: boolean) {
       mine.url.then(
         (url) => {
           const size = mine.file?.size
-          const fits = !picture || (size && size.width * size.height <= DRAWN)
+          const fits = picture ? size && size.width * size.height <= drawn : mine.file?.list === false
           if (current) setState(fits ? { url, failed: false } : { url: null, failed: true })
         },
         (problem) => {
@@ -140,8 +151,8 @@ function useKept(key: string | null, get: () => Kept, picture: boolean) {
   return state
 }
 
-export const useMedia = (source: MediaSource | null | undefined, mime: string | undefined, picture: boolean, size?: number, unasked?: boolean) =>
-  useKept(source ? keyOf(source) : null, () => file(source!, mime, size, unasked), picture)
+export const useMedia = (source: MediaSource | null | undefined, mime: string | undefined, picture: boolean, size?: number, unasked?: boolean, drawn?: number) =>
+  useKept(source ? keyOf(source) : null, () => file(source!, mime, size, unasked), picture, drawn)
 
 /** Profile pictures come from anyone, at any size. They are drawn small, one after the other. */
 let turn: Promise<unknown> = Promise.resolve()
@@ -233,7 +244,9 @@ export async function prepare(file: File, original = false): Promise<{ ready: Re
   const video = mime.startsWith('video/') || ((kind === 'mp4' || kind === 'webm') && !mime.startsWith('audio/'))
   const picture = !video && (mime.startsWith('image/') || (kind !== null && kind !== 'mp4' && kind !== 'webm'))
   const name = original || !(picture || video) ? file.name : plainName(file.name, video ? 'Video' : 'Photo')
-  let clean = original || !(picture || video)
+  // Voice memos of a phone say where they were made.
+  const sound = !video && !picture && kind === 'mp4'
+  let clean = original || !(picture || video || sound)
   if (picture && !original) {
     // Drawing would leave only the first picture of one that moves.
     const same = moves(bytes) ? cleaned(bytes) : null
@@ -255,7 +268,7 @@ export async function prepare(file: File, original = false): Promise<{ ready: Re
     }
   }
   const still = video ? await firstFrame(file).catch(() => null) : null
-  if (video && !original) clean = cleanVideo(bytes)
+  if ((video || sound) && !original) clean = cleanVideo(bytes)
   // A drawing (SVG), a scan or an iPhone's own format: no device shows it as it is, so it goes as a file that can be saved.
   if (picture && !['jpeg', 'png', 'gif', 'webp', 'bmp'].includes(String(kind)) && mime !== 'image/avif') {
     return { ready: { name: file.name, mime: 'application/octet-stream', data: await toBase64(new Blob([bytes])) }, clean }
@@ -263,6 +276,23 @@ export async function prepare(file: File, original = false): Promise<{ ready: Re
   // Without a small one everybody would see a grey box until they press it.
   const small = still ?? (picture ? await stillOf(new Blob([bytes], { type: mime.startsWith('image/') ? mime : `image/${kind}` })) : {})
   return { ready: { name: clean ? name : file.name, mime, data: await toBase64(new Blob([bytes])), ...small }, clean }
+}
+
+/** A file that somebody sent, on its way to others. They get it without the place and the device, as with one's own. Not clean: it may still say that. */
+export async function sentOn(file: Blob): Promise<{ file: Blob; clean: boolean }> {
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  const kind = kindOf(bytes)
+  if (kind === 'mp4' || kind === 'webm') {
+    const clean = cleanVideo(bytes)
+    return { file: new Blob([bytes], { type: file.type }), clean }
+  }
+  if (kind === 'jpeg' && saysMore(bytes)) {
+    const drawn = await redrawn(file)
+    return { file: drawn?.full.blob ?? file, clean: Boolean(drawn) }
+  }
+  if (kind === 'heif' || kind === 'tiff') return { file, clean: false }
+  const without = cleaned(bytes)
+  return { file: without ? new Blob([without], { type: file.type }) : file, clean: true }
 }
 
 /** The small picture that goes along with a photo or a video. For one that is sent on it's drawn anew,
@@ -285,6 +315,7 @@ export async function stillOf(file: Blob): Promise<Partial<Ready>> {
 }
 
 async function firstFrame(file: Blob): Promise<Partial<Ready>> {
+  if (isPlaylist(new Uint8Array(await file.slice(0, 512).arrayBuffer()))) throw NO_SOUND
   const video = document.createElement('video')
   const url = URL.createObjectURL(file)
   try {

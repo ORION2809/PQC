@@ -80,6 +80,7 @@ Changed:
 - `crates/matrix-sdk-base/src/store/mod.rs`
 - `crates/matrix-sdk-base/src/store/send_queue.rs`
 - `crates/matrix-sdk-common/src/deserialized_responses.rs`
+- `crates/matrix-sdk-common/src/edit_validation.rs`
 - `crates/matrix-sdk-common/src/linked_chunk/as_vector.rs`
 - `crates/matrix-sdk-common/src/linked_chunk/order_tracker.rs`
 - `crates/matrix-sdk-common/src/linked_chunk/updates.rs`

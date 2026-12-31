@@ -457,7 +457,7 @@ impl Active {
         if !ending.taken_back {
             crate::ended::remember(&self.client, id, ending.at).await;
         }
-        self.forget_files_of(id).await;
+        let are_gone = self.forget_files_of(id).await;
         self.drop_what_waits_for(room, id).await;
         for edit in edits_of(room, id).await? {
             if !ending.edits.contains(&edit) {
@@ -467,7 +467,7 @@ impl Active {
         let mut events = ending.edits.clone();
         events.push(id.to_owned());
         self.empty_copies(room, &events).await?;
-        ending.emptied = true;
+        ending.emptied = are_gone;
         Ok(())
     }
 

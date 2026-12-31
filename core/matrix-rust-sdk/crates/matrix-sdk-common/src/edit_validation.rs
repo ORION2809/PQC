@@ -17,6 +17,7 @@ use ruma::{
     serde::Raw,
 };
 use serde::Deserialize;
+use serde_json::Value;
 
 use crate::deserialized_responses::EncryptionInfo;
 
@@ -84,6 +85,23 @@ pub enum EditValidityError {
     /// not.
     #[error("the original event was encrypted while the replacement is not")]
     ReplacementNotEncrypted,
+
+    /// Occurs when the replacement event names a file that the original event
+    /// doesn't.
+    #[error("the replacement event brings another file")]
+    AnotherFile,
+}
+
+/// The files that a message names: where they are, and with which key and hash.
+fn files_in(content: &Value) -> Vec<[&Value; 4]> {
+    let plain = ["/url", "/info/thumbnail_url"].map(|at| content.pointer(at));
+    let encrypted = ["/file", "/info/thumbnail_file"].map(|at| content.pointer(at));
+    let null = &Value::Null;
+    let plain = plain.into_iter().flatten().map(|url| [url, null, null, null]);
+    let encrypted = encrypted.into_iter().flatten().map(|file| {
+        ["/url", "/key/k", "/iv", "/hashes/sha256"].map(|at| file.pointer(at).unwrap_or(null))
+    });
+    plain.chain(encrypted).filter(|[url, ..]| !url.is_null()).collect()
 }
 
 /// This implements the Matrix spec rule set for validity of replacement events
@@ -191,5 +209,72 @@ pub fn check_validity_of_replacement_events(
         return Err(EditValidityError::ReplacementNotEncrypted);
     }
 
+    // Not in the spec: a file belongs to the message that it came with, and goes with it when that
+    // is deleted. One that came with an edit would stay. The words next to it can change.
+    let original = original_json.get_field::<Value>("content")?.unwrap_or_default();
+    let replacement = replacement_json.get_field::<Value>("content")?.unwrap_or_default();
+    let known = files_in(&original);
+    if files_in(&replacement["m.new_content"]).iter().any(|file| !known.contains(file)) {
+        return Err(EditValidityError::AnotherFile);
+    }
+
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use ruma::serde::Raw;
+    use serde_json::{Value, json};
+
+    use super::{EditValidityError, check_validity_of_replacement_events};
+
+    fn message(content: Value) -> Value {
+        json!({
+            "sender": "@bob:x", "event_id": "$first", "type": "m.room.message", "content": content,
+        })
+    }
+
+    fn check(first: Value, now: Value) -> Result<(), EditValidityError> {
+        let mut edit = message(json!({
+            "body": "* words", "msgtype": "m.text", "m.new_content": now,
+            "m.relates_to": { "rel_type": "m.replace", "event_id": "$first" },
+        }));
+        edit["event_id"] = "$second".into();
+        let raw = |event: &Value| Raw::new(event).unwrap().cast_unchecked();
+        check_validity_of_replacement_events(&raw(&message(first)), None, &raw(&edit), None)
+    }
+
+    #[test]
+    fn test_an_edit_brings_no_other_file() {
+        let file = |url: &str, key: &str| {
+            json!({
+                "url": url, "key": { "k": key, "ext": true }, "iv": "iv",
+                "hashes": { "sha256": "hash" }, "v": "v2",
+            })
+        };
+        let photo =
+            |body: &str, file: Value| json!({ "msgtype": "m.image", "body": body, "file": file });
+        let text = json!({ "msgtype": "m.text", "body": "words" });
+        let first = photo("Look", file("mxc://x/1", "one"));
+
+        assert!(check(text.clone(), json!({ "msgtype": "m.text", "body": "others" })).is_ok());
+        let mut same = photo("Look here", file("mxc://x/1", "one"));
+        same["file"]["key"]["ext"] = false.into();
+        assert!(check(first.clone(), same).is_ok());
+        assert!(check(first.clone(), text.clone()).is_ok());
+
+        let mut small = first.clone();
+        small["info"] = json!({ "thumbnail_file": file("mxc://x/2", "two") });
+        let plain = json!({ "msgtype": "m.image", "body": "Look", "url": "mxc://x/3" });
+        for (first, now) in [
+            (&text, &first),
+            (&text, &plain),
+            (&first, &photo("Look", file("mxc://x/2", "one"))),
+            (&first, &photo("Look", file("mxc://x/1", "two"))),
+            (&first, &small),
+        ] {
+            let checked = check(first.clone(), now.clone());
+            assert!(matches!(checked, Err(EditValidityError::AnotherFile)), "{now}");
+        }
+    }
 }

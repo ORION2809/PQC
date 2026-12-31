@@ -902,7 +902,7 @@ await step(['C4'], 'Mention and forward', async () => {
   await T.locator('.mention', { hasText: '@Tomás Reyes' }).waitFor()
   await menu(mira, 'blue pot', 'Forward')
   await M.getByRole('dialog').locator('.person', { hasText: 'Tomás' }).click()
-  await M.getByText('Forwarded to').waitFor()
+  await M.getByText('On its way to').waitFor()
 })
 await step(['V2', 'P5'], 'A group call with three people, in grid and speaker view', async () => {
   // Which keys Mira's app gives to the part that decrypts.
