@@ -2309,7 +2309,7 @@ pub(crate) mod tests {
         };
         let identity =
             async || machine.get_identity(other, None).await.unwrap().unwrap().other().unwrap();
-        let key = |identity: &super::OtherUserIdentity| {
+        let key = |identity: &OtherUserIdentity| {
             identity.master_key().get_first_key().unwrap().to_base64()
         };
 

@@ -193,7 +193,8 @@ async fn has_space(dir: &std::path::Path, size: u64) -> bool {
 }
 
 /// Everyone in a chat knows where its files are and can name them again in a message of their own.
-/// So a file belongs to the first message that named it, and goes only with that one.
+/// So a file belongs to the first message that named it. If that one goes, it stays only as long as somebody
+/// else's message names it too.
 #[derive(Serialize, Deserialize)]
 struct CameWith {
     message: OwnedEventId,

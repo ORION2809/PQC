@@ -909,7 +909,7 @@ mod tests {
             let user = format!("@eve{user}:example.org");
             machine.receive_any_event(&from(&user, "flow")).await.unwrap();
         }
-        assert_eq!(machine.early_requests.read().len(), MOST_EARLY_REQUESTS);
+        assert_eq!(machine.early_requests.read().len(), super::MOST_EARLY_REQUESTS);
         for flow in ["own1", "own2", "own3"] {
             assert!(machine.has_early_request(&own, flow));
         }

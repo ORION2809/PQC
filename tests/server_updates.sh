@@ -141,6 +141,11 @@ nacre-update
 is "$(version)" "$fine" "with the version that waited"
 next=$fine
 
+# What a broken-into Synapse leaves in its database runs with the rights of whoever puts it back.
+as_synapse() { (cd / && runuser -u synapse -- psql -qAtX -v ON_ERROR_STOP=1 -d synapse "$@"); }
+as_synapse -c 'create table public.witness (who text)' \
+  -c "create function public.look() returns boolean language plpgsql as \$\$ begin insert into public.witness values (current_user); return true; end \$\$" \
+  -c 'create table public.trap (one int check (public.look()))' -c 'insert into public.trap values (1)'
 worse=$(change "This breaks the database" hosting/server/install.sh "s|^say \"Start\"|runuser -u postgres -- psql -d synapse -c 'drop table users cascade'; false|")
 echo "$worse" >> /srv/passed
 nacre-update && exit 1
@@ -148,6 +153,8 @@ is "$(version)" "$next" "a version that breaks the database is taken back"
 nacre-check
 is "$(cd / && runuser -u synapse -- psql -qAtX -d synapse -c "select count(*) from registration_tokens where token = '$code'")" 1 "the data from before is there"
 restored() { curl -fsS --resolve "$name:443:127.0.0.1" "https://$name/.well-known/nacre/restored"; }
+is "$(as_synapse -c 'select distinct who from public.witness')" synapse "and nothing in it ran as postgres"
+as_synapse -c 'drop table public.trap, public.witness' -c 'drop function public.look'
 before=$(restored)
 [ "$before" -gt 1700000000000 ] && echo "ok   and the apps can hear that the database went back"
 
@@ -180,8 +187,13 @@ ln -s /srv/of-root /var/lib/nacre-build/src/Cargo.toml
 chown -hR nacre-build: /var/lib/nacre-build
 rebuilt=$(change "A change of the program for calls" app/call-token/src/main.rs '$a// Changed.')
 echo "$rebuilt" >> /srv/passed
+# And a broken-into Synapse holds a table of its own for ever.
+as_synapse -c 'create table public.held (one int)'
+as_synapse -c begin -c 'lock table public.held in access exclusive mode' -c 'select pg_sleep(3600)' > /dev/null 2>&1 &
+sleep 2
 nacre-update
-is "$(version)" "$rebuilt" "a version with a new program for calls gets in"
+is "$(version)" "$rebuilt" "a version with a new program for calls gets in, also when something in the database doesn't let go"
+as_synapse -c 'drop table public.held'
 is "$(cat /srv/of-root)$(find /var/lib/nacre-build -mindepth 1)" secret "and nothing that an earlier build left behind has a part in it"
 [ ! -e /tmp/bad-library ]
 later=$(nacre-invite 5 1)

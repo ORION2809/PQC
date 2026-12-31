@@ -121,6 +121,7 @@ copy_database() {
     say "Something in the database doesn't let go. Synapse stops for the copy"
     trap keep_running EXIT
     systemctl stop synapse
+    sql -c "select pg_terminate_backend(pid) from pg_stat_activity where datname = 'synapse'" > /dev/null || true
     code=0
     dump "$1" || code=$?
   fi
