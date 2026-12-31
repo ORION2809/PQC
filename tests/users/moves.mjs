@@ -422,7 +422,7 @@ export const MOVES = {
       const word = note && note.text.replace(TOKEN, '').match(/[\p{L}\p{M}]{4,}/u)?.[0]
       return word ? { word, token: note.token, room: note.room, jump: c.dice.chance(0.5) } : null
     },
-    async go(g, { word, token, room, jump }) {
+    async go(g, { word, token, room, jump }, c) {
       await g.home()
       await g.page.getByLabel('Search chats and messages').fill(word)
       const found = await until(async () => (await g.page.locator('.chat-list .list-heading').count()) > 0, 15_000)

@@ -467,6 +467,11 @@ pub(crate) async fn give_backup_key(client: &Client, devices: &[&Device]) -> Res
     Ok(missed.is_empty())
 }
 
+/// One question for the pictures after the other. The last one, and which of the user's own devices it was
+/// for.
+static ASKING: tokio::sync::Mutex<Option<(String, Option<OwnedDeviceId>)>> =
+    tokio::sync::Mutex::const_new(None);
+
 /// There as long as a new recovery key was made and nobody said that they have it.
 const NEW_RECOVERY: &[u8] = b"nacre.recovery.new";
 
@@ -727,10 +732,24 @@ impl Engine {
                 #[derive(Deserialize)]
                 struct StartOver {
                     password: String,
+                    /// Only for a device that isn't approved. It can be by the time it's its turn: the
+                    /// recovery key worked after all, or another device said yes.
+                    #[serde(default)]
+                    only_unapproved: bool,
                 }
-                let StartOver { password } = parse(args)?;
+                let StartOver {
+                    password,
+                    only_unapproved,
+                } = parse(args)?;
                 {
                     let _turn = active.backup.lock().await;
+                    if only_unapproved && self.protection(client).await?.device_approved {
+                        self.emit("app.state", self.state().await?);
+                        return Err(Error::new(
+                            "approved",
+                            "This device is approved now. Nothing had to start over.",
+                        ));
+                    }
                     if let Err(error) = self.start_over(client, &password).await {
                         // The server may have the new identity all the same.
                         if error.code != "wrong_password" {
@@ -952,7 +971,36 @@ impl Engine {
                         "Update both apps first, then compare.",
                     ));
                 }
-                let request = match device.filter(|_| user == own) {
+                // Pressed twice, or once more while nothing showed yet. A second question would end
+                // the first one.
+                let mut asked = ASKING.lock().await;
+                let is_the_last = |id: &str| {
+                    asked
+                        .as_ref()
+                        .is_some_and(|last| *last == (id.to_owned(), device.clone()))
+                };
+                let flows = active.verifications.lock().await.clone();
+                for (id, flow) in flows {
+                    let Flow::Request(request) = flow else {
+                        continue;
+                    };
+                    if request.other_user_id() != user {
+                        continue;
+                    }
+                    match request.state() {
+                        VerificationRequestState::Created { .. }
+                            if user != own || is_the_last(&id) => {}
+                        // They have asked already, so this is a yes.
+                        VerificationRequestState::Requested { .. } if user != own => {
+                            request
+                                .accept_with_methods(vec![VerificationMethod::SasV1])
+                                .await?;
+                        }
+                        _ => continue,
+                    }
+                    return Ok(Some(json!({ "flow": id })));
+                }
+                let request = match device.clone().filter(|_| user == own) {
                     Some(device) => {
                         let device = encryption.get_device(&own, &device).await?;
                         let device = device.ok_or_else(|| Error::not_found("device"))?;
@@ -960,7 +1008,9 @@ impl Engine {
                     }
                     None => identity.request_verification_to_devices(methods).await?,
                 };
-                Some(json!({ "flow": self.follow_request(&active, request).await }))
+                let flow = self.follow_request(&active, request).await;
+                *asked = Some((flow.clone(), device));
+                Some(json!({ "flow": flow }))
             }
             "trust.verify_accept" => {
                 let FlowArg { flow } = parse(args)?;

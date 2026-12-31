@@ -231,6 +231,8 @@ const ChatRow = memo(function ChatRow({ room, twin, me, index, onMenu }: { room:
   const { preview } = room
   const draft = useOne(leftOver, room.id)?.trim()
   const unread = isUnread(room)
+  /** Somebody wrote their name with an @. */
+  const named = !room.direct && !room.muted && (room.mentions ?? 0) > 0 && room.preview?.content.kind !== 'call'
   const hold = useHold(({ x, y }) => (!room.over || room.pinned || room.archived) && onMenu(room, x, y))
   const who = preview?.own || preview?.content.kind === 'message' ? wrote(room, preview, preview.own) : ''
   return (
@@ -271,7 +273,7 @@ const ChatRow = memo(function ChatRow({ room, twin, me, index, onMenu }: { room:
             {room.in_call && <Phone size={14} className="in-call" aria-label="Call going on" />}
             {room.muted && <BellOff size={14} aria-label="Muted" />}
             {room.pinned && <Pin size={14} aria-label="Pinned" />}
-            {unread && <span className={`badge ${room.muted ? 'quiet' : ''}`} aria-label={`${room.unread || 1} unread`}>{room.unread > 99 ? '99+' : room.unread || ''}</span>}
+            {unread && <span className={`badge ${room.muted ? 'quiet' : ''}`} aria-label={`${room.unread || 1} unread${named ? ', you’re mentioned' : ''}`}>{named && '@ '}{room.unread > 99 ? '99+' : room.unread || ''}</span>}
           </span>
         </span>
       </button>

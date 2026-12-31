@@ -196,13 +196,11 @@ pub(crate) struct OpenTimeline {
     /// When it was last opened, or needed for something.
     since: std::sync::Mutex<Instant>,
     task: AbortHandle,
-    typing: AbortHandle,
 }
 
 impl Drop for OpenTimeline {
     fn drop(&mut self) {
         self.task.abort();
-        self.typing.abort();
     }
 }
 
@@ -720,6 +718,12 @@ impl Engine {
             None => {
                 let timeline = room
                     .timeline_builder()
+                    // The numbers of a new one begin at 0 again, and the interface would take a
+                    // message for the one that had its number before.
+                    .with_internal_id_prefix(format!(
+                        "{}-",
+                        SESSION.fetch_add(1, Ordering::Relaxed)
+                    ))
                     .track_read_marker_and_receipts(TimelineReadReceiptTracking::MessageLikeEvents)
                     .build();
                 Arc::new(Box::pin(timeline).await?)
@@ -828,7 +832,6 @@ impl Engine {
             timeline: timeline.clone(),
             since: Instant::now().into(),
             task: task.abort_handle(),
-            typing: self.watch_typing(room),
         };
         timelines.insert(room_id.to_string(), Arc::new(open));
         Ok((first, session))
@@ -849,28 +852,25 @@ impl Engine {
         }
     }
 
-    /// Tells who is typing, for as long as the chat is open.
-    fn watch_typing(&self, room: &Room) -> AbortHandle {
+    /// Tells who is typing in any chat. The server says it once, when somebody begins, so whoever opens
+    /// the chat later would never hear of it.
+    pub(crate) fn watch_typing(&self, active: &Active) {
         let engine = self.clone();
-        let room = room.clone();
-        let watcher = async move {
-            let (_guard, mut typing) = room.subscribe_to_typing_notifications();
-            loop {
-                let mut people = match typing.recv().await {
-                    Ok(people) => people,
-                    // Too much at once: the next news says who is typing then.
-                    Err(RecvError::Lagged(_)) => continue,
-                    Err(RecvError::Closed) => return,
-                };
-                let reader = Reader::of(&room);
-                people.retain(|person| !reader.blocked.contains(person));
-                engine.emit(
-                    "timeline.typing",
-                    json!({ "room": room.room_id(), "people": people }),
-                );
-            }
-        };
-        tokio::spawn(watcher).abort_handle()
+        active.client.add_event_handler(
+            move |event: matrix_sdk::ruma::events::typing::SyncTypingEvent, room: Room| {
+                let engine = engine.clone();
+                async move {
+                    let mut people = event.content.user_ids;
+                    let blocked = Reader::of(&room).blocked;
+                    let own = room.own_user_id();
+                    people.retain(|person| person != own && !blocked.contains(person));
+                    engine.emit(
+                        "timeline.typing",
+                        json!({ "room": room.room_id(), "people": people }),
+                    );
+                }
+            },
+        );
     }
 
     /// Nothing is ever queued for a chat that isn't as it should be, or that
@@ -1335,6 +1335,14 @@ impl Engine {
                     Some(sender) => rooms::called(&room, sender).await,
                     None => (None, false),
                 };
+                // It stands in the chat where the first one was written, also in time.
+                let mut at = at.get().into();
+                if let Some(first) = changes(event.raw())
+                    && let Some(first) = disappearing::on_this_device(&room, &first).await
+                    && let Some(written) = first.timestamp()
+                {
+                    at = written.get().into();
+                }
                 results.push(json!({
                     "room": room.room_id(),
                     "room_name": rooms::name(&room).await,
@@ -1342,7 +1350,7 @@ impl Engine {
                     "sender": sender,
                     "name": name,
                     "twin": twin,
-                    "at": disappearing::sane(at.get().into()),
+                    "at": disappearing::sane(at),
                     "expires_at": ends,
                     "content": content,
                 }));

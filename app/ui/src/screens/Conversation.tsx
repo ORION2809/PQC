@@ -9,7 +9,7 @@ import { run } from '../engine'
 import { countsAsUnread, gist, isBubble, people, day, keysOf, withDays, OVER, shortName, shownState, exactly } from '../format'
 import { twins } from '../names'
 import { goesInOrOut, howCallsEnded } from '../ended'
-import { inView } from '../system'
+import { inView, OPEN_WINDOWS } from '../system'
 import { type Absence, absences, answerOf, app, attempt, cameAsleep, chats, connection, draftOf, identities, keepAnswer, keepDraft, lastSleep, loadOlder, markRead, NEW_AT_MOST, openChat, openRoom, say, shorten, stillWaits, today, typing, useOne, usePart, useStore, waitingVoice, wantedEvent } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
@@ -119,12 +119,14 @@ export function Conversation({ room }: { room: RoomSummary }) {
   // The same map for as long as the names are the same, or every message would be drawn again.
   const said = JSON.stringify(info?.people.map((person) => [person.user_id, person.name ?? shortName(person.user_id)]) ?? [])
   const names = useMemo(() => new Map<string, string>(JSON.parse(said)), [said])
-  const nameOf = useCallback((user: string) => names.get(user) ?? shortName(user), [names])
   // Whoever wrote here under somebody's name and left is one of them, or their words would stand there as that person's.
   const wrote = useMemo(() => JSON.stringify([...new Map((chat?.items ?? []).flatMap(({ sender, name, person, person_name }) => [[sender, name], [person, person_name]]).filter(([user, name]) => user && name) as [string, string][])]), [chat?.items])
+  /** Those who left still have their name in reactions, under “Read by” and where somebody named them. */
+  const known = useMemo(() => new Map<string, string>([...(JSON.parse(wrote) as [string, string][]), ...names]), [names, wrote])
+  const nameOf = useCallback((user: string) => known.get(user) ?? shortName(user), [known])
   const same = useMemo(() => twins([...names, ...(JSON.parse(wrote) as [string, string][])].map(([user, name]) => ({ user, name }))), [names, wrote])
   /** With the address, if someone could take them for another person. */
-  const called = useCallback((user: string, name?: string | null) => `${names.get(user) ?? name ?? shortName(user)}${same.has(user) ? ` (${user})` : ''}`, [names, same])
+  const called = useCallback((user: string, name?: string | null) => `${names.get(user) ?? name ?? nameOf(user)}${same.has(user) ? ` (${user})` : ''}`, [names, nameOf, same])
   const contact = info?.direct ? info.people.find((person) => !person.me) : undefined
 
   const keys = keysOf(info?.people ?? [], room.direct, nameOf)
@@ -408,6 +410,13 @@ function Timeline({ room, items, atStart, writable, me, nameOf, called, same, ti
   const covered = usePart(call, (now) => now?.small === false)
   const [missed, setMissed] = useState(0)
   const [, tick] = useState(0)
+  /** A row stays the same one, with the window that is open on it or the sound that it plays, when it gets another
+   *  `id`: a message that was sent just now, or all of them when the chat is loaded anew. */
+  const rows = useRef(new Map<string, string>())
+  const rowOf = ({ event, id }: Item) => {
+    if (event && !rows.current.has(event)) rows.current.set(event, id)
+    return event ? rows.current.get(event)! : id
+  }
   // One time for the whole page. A message is either still shown and has a wake-up ahead, or it's gone:
   // with two looks at the clock it could be neither, and stayed until something else happened.
   const now = Date.now()
@@ -511,7 +520,7 @@ function Timeline({ room, items, atStart, writable, me, nameOf, called, same, ti
     if (!atEnd) return
     setBottom(null)
     // Not at once: whoever has only just come here may go up again. What someone looks for would go, too.
-    const timer = setInterval(() => { if (!wantedEvent.get()) shorten(room.id) }, 4000)
+    const timer = setInterval(() => { if (!wantedEvent.get() && !document.querySelector(`${OPEN_WINDOWS}, .menu`)) shorten(room.id) }, 4000)
     return () => clearInterval(timer)
   }, [atEnd, room.id])
 
@@ -771,7 +780,7 @@ function Timeline({ room, items, atStart, writable, me, nameOf, called, same, ti
             const itsPlace = !itsTime && item.event && moved.includes(item.event)
             const leftOut = gaps.get(index) ?? []
             return (
-              <Boundary key={item.id} instead={() => <div className="note">A message that can’t be shown</div>}>{leftOut.length > 0 && <LeftOut all={leftOut} me={me} called={called} />}{itsTime && isBubble(item) && <div className="note" data-testid="late">The next message was written on {exactly(itsTime.written)}. The server {itsTime.disagrees ? 'gives another time' : 'passed it on late'}.</div>}{itsPlace && isBubble(item) && <div className="note" data-testid="moved">The next message was sent before another one that stands above it. The server changed the order.</div>}{begins && <div className="new-line"><span>New</span></div>}<MessageRow
+              <Boundary key={rowOf(item)} instead={() => <div className="note">A message that can’t be shown</div>}>{leftOut.length > 0 && <LeftOut all={leftOut} me={me} called={called} />}{itsTime && isBubble(item) && <div className="note" data-testid="late">The next message was written on {exactly(itsTime.written)}. The server {itsTime.disagrees ? 'gives another time' : 'passed it on late'}.</div>}{itsPlace && isBubble(item) && <div className="note" data-testid="moved">The next message was sent before another one that stands above it. The server changed the order.</div>}{begins && <div className="new-line"><span>New</span></div>}<MessageRow
                 item={item}
                 room={room.id}
                 direct={room.direct}

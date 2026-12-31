@@ -32,6 +32,8 @@ test('“off” waits for “on”, and nothing waits for another chat', () => {
   assert.notEqual(queueOf('rooms.pin', { room: '!a' }), null)
   assert.notEqual(queueOf('rooms.pin', { room: '!a' }), queueOf('rooms.pin', { room: '!b' }))
   assert.notEqual(queueOf('rooms.pin', { room: '!a' }), queueOf('rooms.mute', { room: '!a' }))
+  assert.notEqual(queueOf('account.set_profile', {}), null)
+  assert.notEqual(queueOf('trust.rename_device', { device: 'A' }), queueOf('trust.rename_device', { device: 'B' }))
   assert.notEqual(queueOf('people.block', { user: '@a:b' }), queueOf('people.block', { user: '@c:b' }))
 })
 

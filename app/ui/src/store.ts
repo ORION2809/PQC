@@ -221,6 +221,14 @@ export async function sendVoice(room: string, voice: Voice, about: Answers & { d
 /** Files that were still going out when the app locked. How many, and nothing more: it's locked. */
 let leftByLock = 0
 let voicesLeft = 0
+/** A new password that didn't go through after its page was left. Said again after the lock, which takes messages off the screen. */
+let passwordWords = ''
+export function passwordStays(words: string, locks: boolean) {
+  if (app.get().phase === 'ready' && !locks) return say(words, 'error')
+  passwordWords = words
+}
+let forwardsLeft = 0
+export const forwardLeft = () => void forwardsLeft++
 export const leftBehind = (count: number) => void (leftByLock += count)
 let phaseBefore = app.get().phase
 app.subscribe(() => {
@@ -231,7 +239,12 @@ app.subscribe(() => {
   if (phase === 'ready' && leftByLock) say(`${leftByLock === 1 ? 'One file wasn’t' : `${leftByLock} files weren’t`} sent, because the app locked. Choose ${leftByLock === 1 ? 'it' : 'them'} again.`, 'error')
   if (phase === 'ready' && voicesLeft) say(voicesLeft === 1 ? 'A voice message wasn’t sent, because the app locked.' : `${voicesLeft} voice messages weren’t sent, because the app locked.`, 'error')
   if (phase === 'ready' && changesLeft) say('A message still says what it said before: the app locked before your change was saved.', 'error')
-  if (phase === 'ready' || phase === 'signed_out') leftByLock = voicesLeft = changesLeft = 0
+  if (phase === 'ready' && forwardsLeft) say(`${forwardsLeft === 1 ? 'A message wasn’t' : `${forwardsLeft} messages weren’t`} forwarded, because the app locked.`, 'error')
+  if (phase === 'ready' && passwordWords) say(passwordWords, 'error')
+  if (phase === 'ready' || phase === 'signed_out') {
+    leftByLock = voicesLeft = changesLeft = forwardsLeft = 0
+    passwordWords = ''
+  }
 })
 /** Signing out. Without a connection the server doesn't hear of it, and the person has to know. */
 export async function signOut() {
@@ -327,7 +340,6 @@ export function shorten(room: string) {
   shortened.set(room, Date.now())
   if (room === openRoom.get()) return void load(room, true)
   sessions.delete(room)
-  nobodyTypes(room)
   chats.set(({ [room]: _, ...others }) => others)
   void run('timeline.close', { room }).catch(() => {})
 }
@@ -477,7 +489,11 @@ listen('trust.recovery_elsewhere', () => {
 
 /** Who chose that. On a device that somebody else signs in to it doesn't count for them. */
 const receiptsOf = kept<string | null>('read-receipts-of', null)
+/** Who switched them off here, for when they sign in again. */
+const receiptsOffBy = kept<string[]>('read-receipts-off-by', [])
 function receiptsAre(on: boolean) {
+  const user = app.get().user_id
+  if (user) receiptsOffBy.set((all) => [...all.filter((one) => one !== user), ...(on ? [] : [user])])
   receiptsOf.set(app.get().user_id ?? null)
   readReceipts.set(on)
   // What was read without a connection hasn't been told yet, and now it isn't for others.
@@ -563,7 +579,6 @@ listen('rooms.list', listOf)
 listen('timeline.closed', ({ room }: { room: string }) => {
   if (room === openRoom.get()) return
   sessions.delete(room)
-  nobodyTypes(room)
   chats.set(({ [room]: _, ...others }) => others)
 })
 listen('timeline.changes', (changes: Changes) => {
@@ -573,11 +588,8 @@ listen('timeline.changes', (changes: Changes) => {
 })
 listen('media.waiting', filesAway)
 listen('timeline.typing', ({ room, people }) => typing.set((all) => ({ ...all, [room]: people })))
-/** Nothing tells of the end while the line is broken, or when the engine has closed a chat. */
-function nobodyTypes(room?: string) {
-  typing.set(room ? ({ [room]: _, ...others }) => others : {})
-}
-connection.subscribe(() => { if (connection.get() === 'offline') nobodyTypes() })
+/** Nothing tells of the end while the line is broken. */
+connection.subscribe(() => { if (connection.get() === 'offline') typing.set({}) })
 let asksNext: Verification | null = null
 listen('trust.verification', (next: Verification) => {
   const now = verification.get()
@@ -648,7 +660,9 @@ async function loadRooms() {
   run<{ on: boolean | null }>('account.receipts').then(({ on }) => {
     if (mine !== life) return
     if (on !== null) return receiptsAre(on)
-    if (receiptsOf.get() && receiptsOf.get() !== app.get().user_id) return readReceipts.set(true)
+    const off = receiptsOffBy.get().includes(app.get().user_id!)
+    if (!off && receiptsOf.get() && receiptsOf.get() !== app.get().user_id) return readReceipts.set(true)
+    if (off) receiptsAre(false)
     if (!readReceipts.get()) return run('account.set_receipts', { on: false })
   }).catch(() => {})
 }

@@ -1269,6 +1269,7 @@ impl Engine {
         self.watch_people(&active);
         self.watch_blocked(&active);
         self.watch_aside(&active);
+        self.watch_typing(&active);
         self.hear_what_is_known(&active);
         self.watch_own_devices(&active);
         self.watch_calls(&active);
