@@ -845,9 +845,11 @@ impl Engine {
         client.set_send_guard(Box::new(move |room, belongs_to| {
             let engine = engine.clone();
             Box::pin(async move {
+                let mut has_news = true;
                 if let Ok(active) = engine.active().await
                     && !active.news.wait(&active.client).await
                 {
+                    has_news = false;
                     // The news can take longer than the message. Then the server is asked who is in
                     // this chat, and with what devices, because these couldn't open it otherwise.
                     room.mark_members_missing();
@@ -875,8 +877,8 @@ impl Engine {
                 };
                 let fine: Result<_> = fine.await;
                 fine.map_err(|error| {
-                    // Nobody has to press “Try again” for that.
-                    if error.is_for_now() {
+                    // Nobody has to press “Try again” for that. Who let somebody in is in the news.
+                    if error.is_for_now() || !has_news && error.code == "not_let_in" {
                         matrix_sdk::send_queue::TRY_AGAIN.to_owned()
                     } else {
                         error.code.to_owned()
