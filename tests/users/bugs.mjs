@@ -9016,8 +9016,8 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
     words: 'A device wakes up, or its lock is opened, and every chat with something new makes a sound of its own while the person looks at the list; and a message that could only be opened late makes two',
     async run({ ann, pair, second }) {
       const seen = {}; await settings(ann, 'Notifications'); await listens(ann); await ann.home(); await wait(5000)
-      // The list as the engine would tell it. Of what it says by itself later, nothing is news.
-      const says = (changes) => ann.page.evaluate(async (changes) => { const all = await window.ear.run('rooms.list'), list = all.rooms ?? all; window.ear.say('rooms.list', Array.isArray(all) ? list.map((one) => ({ ...one, ...changes[one.id] })) : { ...all, rooms: list.map((one) => ({ ...one, ...changes[one.id] })) }) }, changes)
+      // The list as the engine would tell it. What it says by itself after that is older, and doesn’t count.
+      const says = (changes) => ann.page.evaluate(async (changes) => { const all = await window.ear.run('rooms.list'), list = all.rooms ?? all; window.later_ = (window.later_ ?? 0) + 1e9; window.ear.say('rooms.list', { ...all, order: [all.order[0], all.order[1] + window.later_], rooms: list.map((one) => ({ ...one, ...changes[one.id] })) }) }, changes)
       const notes = () => ann.page.evaluate(() => window.notes.length), at = Date.now(), words = (text) => ({ content: { kind: 'message', type: 'text', text, mentions: [], edited: false }, sender: '@ben:pqc.localhost', name: 'Ben', own: false, twin: false })
       await says({}); await wait(300); await ann.page.evaluate(() => { document.hasFocus = () => true; window.dispatchEvent(new Event('online')) }); await wait(300); await says({ [pair]: { unread: 1, at, preview: words('one') }, [second]: { unread: 1, at, preview: words('two') } }); await wait(1500); seen.woke = await notes()
       await says({}); await wait(6000); await says({}); await wait(300); const before = await notes(), last = (await ann.rooms()).find((one) => one.id === pair).at
