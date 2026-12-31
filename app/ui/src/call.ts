@@ -7,7 +7,6 @@ import {
   isE2EESupported,
   KeyProviderEvent,
   LocalTrack,
-  type LocalAudioTrack,
   type Participant,
   type RemoteParticipant,
   RemoteTrack,
@@ -82,9 +81,13 @@ const heard = () => {
   const again = rings.find((ring) => ring.call !== now.call && ring.until > Date.now())
   if (again && now.status === 'reconnecting') void followTo(again, now)
 }
+/** Whether they were in this call with this device. */
+const wasIn = (user: string) => known.some((one) => userOf(one.identity) === user)
+/** A ring that this person hasn't heard, because they were in a call in that chat. */
+let refused: Ringing | null = null
 /** Somebody who wasn't in the call, or who calls while the others still are in it, can't fetch this person away from them. */
 async function followTo(ring: Ringing, { call: before, direct, contact }: Call) {
-  if (direct ? ring.from !== contact : !known.some((one) => userOf(one.identity) === ring.from)) return
+  if (direct ? ring.from !== contact : !wasIn(ring.from)) return void (refused = ring)
   while (ring.until > Date.now()) {
     const { others } = direct ? { others: 0 } : await run<{ others: number }>('calls.members', { room: ring.room }).catch(() => ({ others: 1 }))
     const now = call.get()
@@ -147,9 +150,12 @@ listen('calls.key', (key: Key) => {
   // Word of its own key from before the one that came with the last ticket.
   if (key.made && key.made <= sending) return
   sending = key.made ?? sending
-  known = withKey(known, key)
   missing.delete(key.identity)
+  // Sent once more, because somebody asked. What goes with the first one goes at its time.
+  const again = known.some((one) => one.identity === key.identity && one.call === key.call && one.index === key.index && one.key === key.key)
+  if (!again) known = withKey(known, key)
   look()
+  if (again) return
   if (live && call.get()?.call === key.call) void live.keys.set(key.identity, key.index, key.key)
   setTimeout(() => retire(key), OVERLAP)
 })
@@ -307,10 +313,11 @@ function strangers(room: Room) {
 
 /** How long someone can take from the chat's word that they're in the call until they're connected. */
 const COMES_IN = 10_000
+/** Whether this person knows that another device of theirs is in this call without being connected. */
+let toldOfMine = false
 /** Says who of the members isn't connected. They have the keys all the same, so they're shown. */
 function absent(room: Room) {
   const since = new Map<string, number>()
-  let told = false
   return () => {
     if (room.state !== 'connected') return
     const missing = [...members].filter((one) => one !== room.localParticipant.identity && !room.remoteParticipants.has(one))
@@ -319,8 +326,8 @@ function absent(room: Room) {
     const now = missing.filter((one) => Date.now() - since.get(one)! > COMES_IN)
     // Only the others see it there, and it can have been taken from this person.
     const mine = call.get()?.direct && missing.find((one) => Date.now() - since.get(one)! > 3 * COMES_IN && userOf(one) === userOf(room.localParticipant.identity))
-    if (mine && !told) {
-      told = true
+    if (mine && !toldOfMine) {
+      toldOfMine = true
       say('Another device of yours is in this call, but not connected as it should be. It may hear and see everything. If you don’t have it any more, remove it in Settings under Devices.', 'error')
     }
     if (now.length === away.size && now.every((one) => away.has(one))) return
@@ -351,6 +358,7 @@ async function hear(room: Room, voices: Voices) {
     // Not in `look`: when a connection ends, the others go from it one after the other before it says so.
     // One that LiveKit has mended by itself is made anew in a moment, and that asks what was before.
     if (room.state === 'connected' && !live.rebuilt) alone = ![...room.remoteParticipants.values()].some(belongs)
+    if (!alone) aloneSince = null
     const off = shownAsOff(room)
     times = off ? times + 1 : 0
     if (off && times > 3) {
@@ -535,30 +543,40 @@ const mute = <T>(source: Track.Source, work: Promise<T>) => {
 let micWork: { room: Room; work: Promise<unknown> } | null = null
 let opened: LocalTrack[] = []
 /** As with the camera: whoever hung up or muted themselves while the system still asked doesn't want it open. */
-function turnMic(room: Room, on: boolean) {
+function turnMic(room: Room, on: boolean): Promise<unknown> {
   const me = room.localParticipant
-  if (!on) {
-    opened.forEach((track) => void (track as LocalAudioTrack).mute())
-    return mute(Track.Source.Microphone, me.setMicrophoneEnabled(false).then(() => undefined))
+  const publication = () => me.getTrackPublication(Track.Source.Microphone)
+  const off = () => mute(Track.Source.Microphone, me.setMicrophoneEnabled(false))
+  // Silent at once, and the server hears of it as soon as it knows the track.
+  const out = publication()?.track
+  if (!on) [...opened, ...(out ? [out] : [])].forEach((track) => (track.mediaStreamTrack.enabled = false))
+  if (!on && publication()) return off()
+  const heardAgain = () => {
+    const track = publication()?.track
+    if (track && !track.isMuted) track.mediaStreamTrack.enabled = true
   }
   const step = async () => {
-    if (!wanted.mic) return
-    if (me.getTrackPublication(Track.Source.Microphone)) return void (await me.setMicrophoneEnabled(true))
+    if (!wanted.mic) return void (publication() && (await off()))
+    // LiveKit knows it best while it mends a connection: it sends everything once more then.
+    if (publication() || live?.rebuilt) {
+      await me.setMicrophoneEnabled(true)
+      return heardAgain()
+    }
     const tracks = await me.createTracks({ audio: true })
-    const off = () => tracks.forEach((track) => track.stop())
-    if (live?.room !== room || !wanted.mic) return off()
+    const stop = () => tracks.forEach((track) => track.stop())
+    if (live?.room !== room || !wanted.mic) return stop()
     opened = tracks
     try {
       for (const track of tracks) await me.publishTrack(track)
     } catch (error) {
-      off()
+      stop()
       throw error
     } finally {
-      opened = []
+      if (opened === tracks) opened = []
     }
-    if (live?.room !== room) return off()
-    // Muted and wanted once more while it was on its way.
-    if (wanted.mic && !me.isMicrophoneEnabled) await me.setMicrophoneEnabled(true)
+    if (live?.room !== room) return stop()
+    if (wanted.mic) heardAgain()
+    else await off()
   }
   const work = (micWork?.room === room ? micWork.work.catch(() => {}) : Promise.resolve()).then(step)
   micWork = { room, work }
@@ -666,8 +684,8 @@ async function connect(ticket: Ticket) {
     throw { code: 'left', message: 'You hung up.' }
   }
   call.set((now) => now && { ...now, call: ticket.call })
-  await keys.set(ticket.identity, ticket.index, ticket.key)
   sending = Math.max(sending, ticket.made)
+  await keys.set(ticket.identity, ticket.index, ticket.key)
   known = beside(known, ticket)
   for (const key of known) await keys.set(key.identity, key.index, key.key)
   gone()
@@ -822,9 +840,9 @@ async function joinAgain() {
       if (over()) return
       lineIsBack()
       // The devices were allowed before, so a problem here isn't one of the connection.
-      const before = switched
+      const before = { ...muted }
       const without = await switchOn(live!.room)
-      if (switched === before) wishAgain(without)
+      wishAgain(without, before)
       if (over() || !live) return
       await shareAgain(live.room)
       if (over() || !live) return
@@ -847,25 +865,24 @@ async function joinAgain() {
 }
 
 /** After a break a headset can take a moment to come back too. If it doesn't, the person has to know that nobody hears them. */
-async function onceMore(room: Room, without: { mic?: Error; camera?: Error }, before: number) {
+async function onceMore(room: Room, without: { mic?: Error; camera?: Error }, before: typeof muted) {
   if (!without.mic && !without.camera) return
   await wait(4000)
-  // Whoever has muted themselves since, also while it was being opened, stays that way.
-  if (live?.room !== room || recovering || switched !== before) return
-  wishAgain(without)
+  if (live?.room !== room || recovering) return
+  wishAgain(without, before)
   const still = await switchOn(room)
   if (live?.room !== room) return
   if (still.mic) say(whyNot('microphone', still.mic, 'Allow the microphone, so that the others can hear you.'), 'error')
   if (still.camera) say(whyNot('camera', still.camera), 'error')
   look()
 }
-/** What couldn't be opened is still wanted. */
-function wishAgain(without: { mic?: Error; camera?: Error }) {
-  if (without.mic) wanted.mic = true
-  if (without.camera) wanted.camera = true
+/** What couldn't be opened is still wanted. Not by whoever has switched it off since, also while it was being opened. */
+function wishAgain(without: { mic?: Error; camera?: Error }, before: typeof muted) {
+  if (without.mic && muted.mic === before.mic) wanted.mic = true
+  if (without.camera && muted.camera === before.camera) wanted.camera = true
 }
-/** Goes up when the person switches something themselves. */
-let switched = 0
+/** Goes up when the person switches something off themselves. */
+const muted = { mic: 0, camera: 0 }
 
 /** Who sends a picture, and how many of its frames were shown so far. */
 async function pictures(room: Room) {
@@ -912,7 +929,7 @@ async function checkPictures(room: Room, before: string[]) {
 /** A call between two people is over when one leaves, but not when their connection breaks for a moment. */
 async function endWhenAlone(room: Room) {
   const now = call.get(), me = userOf(room.localParticipant.identity)
-  const until = performance.now() + COMES_BACK
+  aloneSince ??= performance.now()
   while (now?.direct && live?.room === room && ![...room.remoteParticipants.values()].some((one) => belongs(one) && userOf(one.identity) !== me)) {
     const { members: there } = await run<{ members: { user: string }[] }>('calls.members', { room: now.room }).catch(() => ({ members: [{ user: '' }] }))
     // Not how many: right after a break this device may not be among them again yet.
@@ -921,7 +938,7 @@ async function endWhenAlone(room: Room) {
       say('The call ended.')
       return leaveCall()
     }
-    if (performance.now() > until && live?.room === room) {
+    if (live?.room === room && performance.now() - (aloneSince ??= performance.now()) > COMES_BACK) {
       say('The call was cut off.', 'error')
       return leaveCall()
     }
@@ -932,6 +949,8 @@ async function endWhenAlone(room: Room) {
 /** For so long the other one's connection can be gone. That they're still in the call is the server's word, and
  *  meanwhile the microphone is on. */
 const COMES_BACK = 120_000
+/** Also if this one's own connection is made anew in between. */
+let aloneSince: number | null = null
 
 /** A laptop that slept comes back into a group's call that everybody has left, or left for another one. */
 async function leaveWhenOver(room: Room) {
@@ -950,12 +969,16 @@ async function seeWhetherOver(room: Room) {
     const now = call.get()
     if (!now || now.direct || live?.room !== room || [...room.remoteParticipants.values()].some(belongs)) return
     if (room.state !== ConnectionState.Connected) continue
-    const { others, running } = await run<{ others: number; running: string | null }>('calls.members', { room: now.room }).catch(() => ({ others: 1, running: null }))
+    const { others, running, there } = await run<{ others: number; running: string | null; there: string[] }>('calls.members', { room: now.room }).catch(() => ({ others: 1, running: null, there: [] }))
     if (live?.room !== room || others) continue
-    if (running && running !== now.call) return void attempt(joinCall({ ...now, id: now.room }, wanted.camera, { mic: wanted.mic, rings: false }))
+    if (running && running !== now.call && there.some(wasIn)) return void attempt(joinCall({ ...now, id: now.room }, wanted.camera, { mic: wanted.mic, rings: false }))
     if (times < 3) continue
     say('The call ended while you were away.')
-    return leaveCall()
+    const ring = refused
+    await leaveCall()
+    // It rings now, if it still does for the others.
+    if (ring?.room === now.room && ring.until > Date.now() && !call.get()) ringing.set((all) => [...all, ring])
+    return
   }
 }
 
@@ -987,6 +1010,8 @@ async function hangUp() {
   recovering = false
   known = []
   sending = 0
+  aloneSince = null
+  toldOfMine = false
   heardBefore = null
   missing.clear()
   members = new Set()
@@ -1014,7 +1039,7 @@ const later = (change: Partial<Call>) => {
 }
 
 export async function setMic(on: boolean) {
-  switched++
+  if (!on) muted.mic++
   wanted.mic = on
   if (later({ mic: on }) && (on || !live)) return
   await attempt(whileSwitching(turnMic(live!.room, on)).catch((error) => {
@@ -1024,7 +1049,7 @@ export async function setMic(on: boolean) {
 }
 
 export async function setCamera(on: boolean) {
-  switched++
+  if (!on) muted.camera++
   wanted.camera = on
   if (later({ camera: on }) && (on || !live)) return
   await attempt(whileSwitching(turnCamera(live!.room, on)).catch((error) => {

@@ -185,6 +185,97 @@ async fn after_a_removal_the_devices_say_it_to_each_other() {
     has_blocked(&phone, &[]).await;
 }
 
+/// Her phone is lost and removed. Later she blocks Carol on the laptop and gives that one away. A new device never
+/// sees the laptop, and has to believe what the tablet heard from it.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_was_blocked_on_a_device_that_is_gone_stays_blocked_on_a_new_one() {
+    let Some(server) = server() else { return };
+    let (tablet, alice_id, recovery) = register(&server, "alice").await;
+    let carol = "@carol:pqc.localhost";
+    let signs_in = async || {
+        let device = Device::new().await;
+        let sign_in = json!({ "server": server, "username": alice_id, "password": PASSWORD });
+        device.run("account.login", sign_in).await;
+        let key = json!({ "recovery_key": recovery });
+        device.run("trust.unlock_recovery", key).await;
+        device
+    };
+    let lost = signs_in().await;
+    let id = lost.run("app.state", json!({})).await["device_id"].clone();
+    let laptop = signs_in().await;
+    // One question after the other, and both are hers.
+    let says_yes = async |to: usize| {
+        let there = |list: &Value| list["devices"].as_array().unwrap().len() > to;
+        tablet
+            .until("the new device", "trust.devices", json!({}), there)
+            .await;
+        let list = tablet.run("trust.devices", json!({})).await;
+        let all = list["devices"].as_array().unwrap().iter();
+        let marks: Vec<_> = all.map(|one| one["mark"].clone()).collect();
+        let known = json!({ "devices": marks });
+        tablet.run("trust.know_devices", known).await;
+    };
+    says_yes(2).await;
+    let remove = json!({ "device": id, "password": PASSWORD });
+    tablet.run("trust.remove_device", remove).await;
+    laptop
+        .until("that it's out", "trust.devices", json!({}), |list| {
+            let all = list["devices"].as_array().unwrap();
+            all.iter().all(|one| one["id"] != id)
+        })
+        .await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let block = json!({ "user": carol, "on": true });
+    laptop.run("people.block", block).await;
+    has_blocked(&tablet, &[carol]).await;
+    laptop.run("account.logout", json!({})).await;
+
+    let phone = signs_in().await;
+    let asked = |state: &Value| !state["new_devices"].as_array().unwrap().is_empty();
+    let state = tablet
+        .until("the question", "app.state", json!({}), asked)
+        .await;
+    let marks = state["new_devices"].as_array().unwrap().iter();
+    let known = json!({ "devices": marks.map(|one| &one["mark"]).collect::<Vec<_>>() });
+    tablet.run("trust.know_devices", known).await;
+    has_blocked(&phone, &[carol]).await;
+    // And she isn't asked about somebody whom she surely blocked.
+    let state = phone.run("app.state", json!({})).await;
+    assert_eq!(state["blocked_before"], json!([]));
+}
+
+/// Somebody found her recovery key and lets everybody write to her again. She removes their device, that she never
+/// said yes to.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_somebody_elses_device_said_goes_with_it() {
+    let Some(server) = server() else { return };
+    let (phone, alice_id, recovery) = register(&server, "alice").await;
+    let carol = "@carol:pqc.localhost";
+    phone
+        .run("people.block", json!({ "user": carol, "on": true }))
+        .await;
+    let theirs = Device::new().await;
+    let sign_in = json!({ "server": server, "username": alice_id, "password": PASSWORD });
+    theirs.run("account.login", sign_in).await;
+    let key = json!({ "recovery_key": recovery });
+    theirs.run("trust.unlock_recovery", key).await;
+    has_blocked(&theirs, &[carol]).await;
+    // By now the phone has seen it.
+    phone
+        .until("the new device", "trust.devices", json!({}), |list| {
+            list["devices"].as_array().unwrap().len() == 2
+        })
+        .await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let block = json!({ "user": carol, "on": false });
+    theirs.run("people.block", block).await;
+    has_blocked(&phone, &[]).await;
+    let id = theirs.run("app.state", json!({})).await["device_id"].clone();
+    let remove = json!({ "device": id, "password": PASSWORD });
+    phone.run("trust.remove_device", remove).await;
+    has_blocked(&phone, &[carol]).await;
+}
+
 /// Alice had blocked Bob, lost everything and starts over. Nobody can check her old words any more, so she's
 /// asked, and until then the server's list stays as it is.
 #[tokio::test(flavor = "multi_thread")]

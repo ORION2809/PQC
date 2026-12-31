@@ -18,8 +18,11 @@ export function withKey(known: Key[], key: Key): Key[] {
 
 /** What a new connection is given after the ticket's own key. The last own key that is set is the one that this device
  *  sends with, so an older one mustn't be among them: somebody who was taken out since would have it. */
-export const beside = (known: Key[], own: Key) =>
-  known.filter((one) => one.call === own.call && (one.identity !== own.identity || (one.made ?? 0) > (own.made ?? 0)))
+export function beside(known: Key[], own: Key) {
+  const all = known.filter((one) => one.call === own.call)
+  const newer = all.filter((one) => one.identity === own.identity && (one.made ?? 0) > (own.made ?? 0))
+  return [...all.filter((one) => one.identity !== own.identity), ...newer.sort((a, b) => (a.made ?? 0) - (b.made ?? 0))]
+}
 
 /** All that the same device sent before this one, also when it has sent newer ones since. */
 export function older(known: Key[], than: Key) {

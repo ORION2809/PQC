@@ -500,11 +500,15 @@ impl Engine {
                 });
                 // Where somebody who joins now would come to.
                 let running = others.clone().next().map(|one| one.call.clone());
+                let there = others
+                    .clone()
+                    .filter(|one| Some(&one.call) == running.as_ref());
+                let there: BTreeSet<_> = there.map(|one| one.member.user.clone()).collect();
                 let here = others
                     .by_ref()
                     .filter(|one| Some(&one.call) == call.as_ref());
                 Some(json!({
-                    "call": call, "running": running, "others": here.count(),
+                    "call": call, "running": running, "there": there, "others": here.count(),
                     "members": members.collect::<Vec<_>>(),
                 }))
             }

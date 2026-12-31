@@ -63,7 +63,10 @@ object Ring {
             // Somebody has the phone at their ear, in a call of the phone's own or of another app. The notice says who calls.
             if (audio.mode == AudioManager.MODE_IN_CALL || audio.mode == AudioManager.MODE_IN_COMMUNICATION) return
             audio.requestAudioFocus(focus)
-            end = Runnable { set(context.applicationContext, false) }.also { clock.postDelayed(it, LONGEST) }
+            end = object : Runnable {
+                // The next one can begin to ring just when this one is over.
+                override fun run() = synchronized(Ring) { if (end === this) set(context.applicationContext, false) }
+            }.also { clock.postDelayed(it, LONGEST) }
             // The phone itself leaves this out when it's set to silent, or never to shake for calls.
             shaker.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 400, 250, 400, 1150), 0), how)
             plays = AudioTrack.Builder()
