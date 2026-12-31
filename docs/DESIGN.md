@@ -665,6 +665,7 @@ The app speaks v3 only. There is no negotiation to attack.
 | Server gives a message another event ID, or that of another message | A change or a reaction says inside the encryption which message it belongs to, by the session and the number in it. It isn't shown with any other. A message that went out more than once, because the answer was lost, has a name for each time, and the change gives all of them |
 | A member encrypts something that looks like news from the server, with a state key for example | Only the kind, the content and the chat count of what was encrypted |
 | Server keeps the note with a new backup key from the other devices | This device uses the new one alone. The others go on with the old one as long as the server hides everything about the change from them. Whoever thinks that somebody has the old recovery key signs the other devices out as well |
+| Server shows another identity in a contact's name for a while | What that one writes stays closed until the user says that it's them, also after the real one is back (8a) |
 | Server switches key backup on | Ignored |
 | Contact uses an ordinary Matrix app | Shown as not reachable securely |
 
