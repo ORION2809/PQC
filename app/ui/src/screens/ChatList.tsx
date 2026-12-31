@@ -219,7 +219,7 @@ const ChatRow = memo(function ChatRow({ room, twin, me, index, onMenu }: { room:
   const draft = useOne(leftOver, room.id)?.trim()
   const unread = isUnread(room)
   const hold = useHold(({ x, y }) => (!room.over || room.pinned || room.archived) && onMenu(room, x, y))
-  const who = preview?.own ? 'You: ' : !room.direct && preview?.content.kind === 'message' ? `${preview.name ?? shortName(preview.sender ?? '')}: ` : ''
+  const who = preview?.own ? 'You: ' : !room.direct && preview?.content.kind === 'message' ? `${preview.name ?? shortName(preview.sender ?? '')}${preview.twin ? ` (${preview.sender})` : ''}: ` : ''
   return (
     <li>
       <button

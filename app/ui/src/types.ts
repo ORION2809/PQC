@@ -114,7 +114,7 @@ export type RoomSummary = {
   muted: boolean
   in_call: boolean
   people: number
-  preview: { own: boolean; state?: string; sender?: string; name?: string; content: Content } | null
+  preview: { own: boolean; state?: string; sender?: string; name?: string; /** Somebody else there has that name too. */ twin?: boolean; content: Content } | null
   at: number | null
   /** Nothing that was written there is known here: not yet, or not any more. */
   quiet?: boolean

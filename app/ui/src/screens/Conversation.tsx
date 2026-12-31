@@ -119,7 +119,9 @@ export function Conversation({ room }: { room: RoomSummary }) {
   const said = JSON.stringify(info?.people.map((person) => [person.user_id, person.name ?? shortName(person.user_id)]) ?? [])
   const names = useMemo(() => new Map<string, string>(JSON.parse(said)), [said])
   const nameOf = useCallback((user: string) => names.get(user) ?? shortName(user), [names])
-  const same = useMemo(() => twins([...names].map(([user, name]) => ({ user, name }))), [names])
+  // Whoever wrote here under somebody's name and left is one of them, or their words would stand there as that person's.
+  const wrote = useMemo(() => JSON.stringify([...new Map((chat?.items ?? []).flatMap(({ sender, name, person, person_name }) => [[sender, name], [person, person_name]]).filter(([user, name]) => user && name) as [string, string][])]), [chat?.items])
+  const same = useMemo(() => twins([...names, ...(JSON.parse(wrote) as [string, string][])].map(([user, name]) => ({ user, name }))), [names, wrote])
   /** With the address, if someone could take them for another person. */
   const called = useCallback((user: string, name?: string | null) => `${names.get(user) ?? name ?? shortName(user)}${same.has(user) ? ` (${user})` : ''}`, [names, same])
   const contact = info?.direct ? info.people.find((person) => !person.me) : undefined

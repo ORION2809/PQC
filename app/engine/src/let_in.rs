@@ -293,13 +293,19 @@ impl Book {
     /// Whether this person's word counts when they say that somebody is out.
     ///
     /// Only the server says who may take people out. If it lies, a member who helps it can shut someone
-    /// out, and nobody gets to read more by that.
+    /// out, and nobody gets to read more by that. Whoever is out themselves has nothing more to say.
     async fn counts_who_is_out(&self, room: &Room, from: &UserId, user: &UserId) -> bool {
-        if from == room.own_user_id() || self.hosts.contains(from) {
+        if from == room.own_user_id() {
+            return true;
+        }
+        if !self.words.has(from) {
+            return false;
+        }
+        if self.hosts.contains(from) {
             return true;
         }
         let levels = room.power_levels().await.ok();
-        self.words.most(from) > 0 && levels.is_some_and(|all| all.user_can_kick_user(from, user))
+        levels.is_some_and(|all| all.user_can_kick_user(from, user))
     }
 }
 

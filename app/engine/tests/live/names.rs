@@ -104,6 +104,38 @@ async fn nobody_speaks_under_the_name_of_somebody_else() {
         .await;
 }
 
+/// A chat for two is called like the person in it, whatever name stands on the server. That one, or the
+/// person itself, could give it somebody else's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_for_two_has_only_the_name_of_the_other_one() {
+    let Some(server) = server() else { return };
+    let ((alice, alice_id, _), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let two = chat(&alice, &bob, &bob_id).await;
+    let hand = ByHand::new(&server, &bob_id).await;
+    let place = format!("rooms/{two}/state/m.room.name");
+    let called = |name: &'static str| {
+        let two = two.clone();
+        move |list: &Value| {
+            let mut rooms = list["rooms"].as_array().unwrap().iter();
+            rooms.any(|one| one["id"] == *two && one["name"] == name)
+        }
+    };
+    // Before Bob has written anything there's only his address and the server's word on his name.
+    hand.ask("PUT", &place, json!({ "name": "carol" })).await;
+    says(&alice, &two, "Is that you?").await;
+    bob.sees(&two, "Is that you?").await;
+    for _ in 0..2 {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let list = alice.run("rooms.list", json!({})).await;
+        assert!(called("bob")(&list), "{list:#}");
+        says(&bob, &two, "It's me").await;
+        alice.sees(&two, "It's me").await;
+    }
+    let list = bob.run("rooms.list", json!({})).await;
+    assert!(called("alice")(&list), "{alice_id}: {list:#}");
+}
+
 /// What was meant for one group would go to the other.
 #[tokio::test(flavor = "multi_thread")]
 async fn two_groups_cant_get_each_others_names() {

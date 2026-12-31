@@ -14,7 +14,7 @@ use matrix_sdk::{
         VerificationState,
         identities::UserIdentity,
         secret_storage::SecretStorageError,
-        symmetric_backup::BackupError,
+        symmetric_backup::{BackupError, SymmetricBackup},
         verification::{
             SasState, SasVerification, Verification, VerificationRequest, VerificationRequestState,
         },
@@ -150,6 +150,10 @@ struct BackupKey {
     /// removed device knows that key.
     #[serde(default)]
     over: Vec<String>,
+    /// Whether the device that sends it made it. One that only passes it on may have it from a device that
+    /// was removed since.
+    #[serde(default)]
+    made: bool,
 }
 
 #[derive(Clone)]
@@ -301,6 +305,8 @@ struct WaitingKey {
     key: String,
     #[serde(default)]
     over: Vec<String>,
+    #[serde(default)]
+    made: bool,
     /// The device that sent it, and the fingerprint of the identity that this user had then.
     from: String,
     identity: Option<String>,
@@ -310,6 +316,19 @@ impl Drop for WaitingKey {
     fn drop(&mut self) {
         zeroize::Zeroize::zeroize(&mut self.key);
     }
+}
+
+/// Whether a key that somebody only passes on is of no use, because this device has one, or one that
+/// waits and comes from whoever made it. A removed device could get its own key here that way: it made
+/// that before it was removed, and gave it to another one.
+async fn is_needless(client: &Client, backup: &SymmetricBackup) -> Result<bool> {
+    if backup.key().await?.is_some() {
+        return Ok(true);
+    }
+    let waiting = client.state_store().get_custom_value(NEW_BACKUP_KEY);
+    let waiting = waiting.await?.map(zeroize::Zeroizing::new);
+    let waiting = waiting.and_then(|one| serde_json::from_slice::<WaitingKey>(&one).ok());
+    Ok(waiting.is_some_and(|one| one.made))
 }
 
 async fn forget_waiting_key(client: &Client) -> Result<()> {
@@ -330,9 +349,11 @@ async fn send_backup_key(
     devices: Vec<&Device>,
     key: &SymmetricBackupKey,
 ) -> Result<Vec<OwnedDeviceId>> {
+    let backup = client.encryption().symmetric_backup();
     let message = BackupKey {
         key: key.to_base64().to_string(),
-        over: client.encryption().symmetric_backup().given_up().await?,
+        over: backup.given_up().await?,
+        made: backup.was_made_here().await?,
     };
     let content: Raw<AnyToDeviceEventContent> = Raw::new(&message)?.cast_unchecked();
     let strategy = CollectStrategy::IdentityBasedStrategy;
@@ -1009,24 +1030,24 @@ impl Engine {
         let from = own_sender(client, &message)
             .await
             .ok_or_else(|| Error::bad_request("It isn’t from an approved device."))?;
-        let BackupKey { key, over } = message
+        let BackupKey { key, over, made } = message
             .raw
             .get_field("content")?
             .ok_or_else(|| Error::bad_request("It’s empty."))?;
         let given = SymmetricBackupKey::from_base64(&key)
             .map_err(|_| Error::bad_request("It isn’t a key."))?;
         // From before a newer one, and passed on late. It doesn't take the place of one that waits.
-        if client
-            .encryption()
-            .symmetric_backup()
-            .is_over(&given)
-            .await?
-        {
+        let backup = client.encryption().symmetric_backup();
+        if backup.is_over(&given).await? {
             return Err(Error::bad_request("That key counts no more."));
+        }
+        if !made && is_needless(client, &backup).await? {
+            return Ok(());
         }
         let waiting = WaitingKey {
             key,
             over,
+            made,
             from: crate::devices::mark(&from),
             identity: own_fingerprint(client).await?,
         };
@@ -1071,8 +1092,11 @@ impl Engine {
             return Ok(());
         }
         let backup = client.encryption().symmetric_backup();
-        backup.note_given_up(waiting.over.clone()).await?;
         let known = backup.key().await?;
+        if !waiting.made && known.is_some() {
+            return forget_waiting_key(client).await;
+        }
+        backup.note_given_up(waiting.over.clone()).await?;
         if backup.is_enabled().await? && known.as_ref() == Some(&key) {
             return forget_waiting_key(client).await;
         }

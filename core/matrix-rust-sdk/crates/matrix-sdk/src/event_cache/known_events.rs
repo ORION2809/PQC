@@ -46,6 +46,31 @@ pub const TOLD_DELETION: &str = "io.github.orion2809.deletion";
 /// Inside the encrypted message: seconds until it disappears.
 const EXPIRES_IN: &str = "io.github.orion2809.expires_in";
 
+/// Nothing that an app writes comes near this. From 128 on it couldn't be read
+/// any more, and in a store it lies inside of other things.
+const DEEPEST: usize = 60;
+
+/// How many objects and lists of this JSON stand inside each other.
+fn depth_of(json: &str) -> usize {
+    let (mut now, mut most) = (0_usize, 0);
+    let (mut in_string, mut escaped) = (false, false);
+    for byte in json.bytes() {
+        match byte {
+            _ if escaped => escaped = false,
+            b'\\' if in_string => escaped = true,
+            b'"' => in_string = !in_string,
+            _ if in_string => (),
+            b'{' | b'[' => {
+                now += 1;
+                most = most.max(now);
+            }
+            b'}' | b']' => now = now.saturating_sub(1),
+            _ => (),
+        }
+    }
+    most
+}
+
 /// Go through events from the server, before any cache gets them.
 ///
 /// - A redaction only stays if its sender [may redact](may_redact) the event,
@@ -57,6 +82,8 @@ const EXPIRES_IN: &str = "io.github.orion2809.expires_in";
 /// - A [`TOLD_DELETION`] becomes the redaction that it stands for, if we have
 ///   the event and its sender tells it. The server doesn't know what it says,
 ///   so nobody else has looked at who may delete what.
+/// - An event that is nested too deeply is left out. What stores it couldn't
+///   read it again.
 pub(super) async fn keep_known_events(
     room: &Room,
     store: &EventCacheStoreLockGuard,
@@ -65,6 +92,13 @@ pub(super) async fn keep_known_events(
     let redaction_rules = room.clone_info().room_version_rules_or_default().redaction;
     let mut kept = Vec::with_capacity(events.len());
     let mut events = events;
+    events.retain(|event| {
+        let fits = depth_of(event.raw().json().get()) <= DEEPEST;
+        if !fits {
+            warn!(event_id = ?event.event_id(), "Ignoring an event that is nested too deeply");
+        }
+        fits
+    });
     for at in 0..events.len() {
         let Some((redaction, target_id)) = waiting::redaction_in(room, &events[at]) else {
             continue;
@@ -274,7 +308,13 @@ async fn is_signed(
 
 /// Whether the time of a disappearing message is over. The app no longer shows
 /// it then, and others may clear it away.
+///
+/// Beside something encrypted the server can write what it likes. So a message
+/// that isn't open says nothing about its time.
 fn is_over(event: &Event) -> bool {
+    if event.kind.is_utd() {
+        return false;
+    }
     let content = event.raw().get_field::<Value>("content").ok().flatten();
     let seconds = content.and_then(|content| content.get(EXPIRES_IN)?.as_u64());
     let seconds = seconds.filter(|seconds| *seconds > 0);
@@ -380,7 +420,11 @@ pub(super) mod waiting {
             })
         }
 
-        fn event(&self) -> serde_json::Result<Event> {
+        fn is_same(&self, other: &Self) -> bool {
+            self.redaction == other.redaction && self.room == other.room
+        }
+
+        pub(super) fn event(&self) -> serde_json::Result<Event> {
             let mut content = json!({ "redacts": self.target });
             if let Some(reason) = &self.reason {
                 content["reason"] = reason.as_str().into();
@@ -416,10 +460,15 @@ pub(super) mod waiting {
         /// If this is our user's own message, and this device emptied it by
         /// itself before the server said anything. That copy has no signature,
         /// but can get one anew.
+        ///
+        /// Only one that this device could open before. The server can show any
+        /// message as deleted that this device never had, and what we sign here
+        /// makes it go on the user's other devices.
         #[cfg(feature = "experimental-search")]
-        fn unsigned_of(event: &Event, own: &ruma::UserId) -> Option<Self> {
+        pub(super) fn unsigned_of(event: &Event, own: &ruma::UserId) -> Option<Self> {
             let redaction = redaction_of(event)?;
-            let is_own = event.sender().as_deref() == Some(own)
+            let is_own = event.encryption_info().is_some_and(|info| info.sender == own)
+                && event.sender().as_deref() == Some(own)
                 && redacted_by(event).flatten().as_deref() == Some(own);
             let target = event.event_id().filter(|_| is_own)?.to_owned();
             // A name of its own, because the event exists on no server.
@@ -478,13 +527,17 @@ pub(super) mod waiting {
     pub(super) async fn add(client: &Client, new: impl IntoIterator<Item = Waiting>) {
         let _turn = TURN.lock().await;
         let mut all = load(client).await;
-        let before = all.len();
+        let mut is_new = false;
         for new in new {
-            if !all.iter().any(|one| one.redaction == new.redaction && one.room == new.room) {
-                all.push(new);
+            match all.iter_mut().find(|one| one.is_same(&new)) {
+                // The server can leave the signature out at first.
+                Some(one) if one.reason.is_none() && new.reason.is_some() => *one = new,
+                Some(_) => continue,
+                None => all.push(new),
             }
+            is_new = true;
         }
-        if all.len() == before {
+        if !is_new {
             return;
         }
         while all.len() > MOST {
@@ -594,29 +647,30 @@ pub(super) mod waiting {
         }
 
         async fn look_again(&self, client: &Client, at: impl Fn(&Waiting) -> bool) {
-            let _turn = TURN.lock().await;
-            let all = load(client).await;
-            if !all.iter().any(&at) {
-                return;
-            }
-            let count = all.len();
-            let mut still = Vec::new();
-            for one in all {
-                if !at(&one) {
-                    still.push(one);
-                    continue;
-                }
+            // Whoever adds one may hold a lock of the rooms, and to redact something takes
+            // it. So nobody else has to wait while this looks.
+            let all = {
+                let _turn = TURN.lock().await;
+                load(client).await
+            };
+            let mut done = Vec::new();
+            for one in all.into_iter().filter(at) {
                 let waits = self.redact_now(client, &one).await.unwrap_or_else(|error| {
                     warn!("Couldn't look at a redaction again: {error}");
                     true
                 });
-                if waits && now() < one.since.saturating_add(LONGEST) {
-                    still.push(one);
+                if !waits || now() >= one.since.saturating_add(LONGEST) {
+                    done.push(one);
                 }
             }
-            if still.len() != count {
-                save(client, &still).await;
+            if done.is_empty() {
+                return;
             }
+            let _turn = TURN.lock().await;
+            let mut still = load(client).await;
+            // One that came with its signature meanwhile is another one.
+            still.retain(|one| !done.iter().any(|gone| gone.is_same(one) && gone.reason == one.reason));
+            save(client, &still).await;
         }
 
         /// Whether it still can't be said.
@@ -950,6 +1004,123 @@ pub(super) mod tests {
             }
         }
         assert!(waiting::load(&client).await.is_empty());
+    }
+
+    /// What a store wrote down and can't read again would keep all news back.
+    #[async_test]
+    async fn test_nothing_that_is_nested_too_deeply_comes_in() {
+        let server = MatrixMockServer::new().await;
+        let (client, room) = room(&server).await;
+        let (cache, _drop_handles) =
+            client.event_cache().unwrap().room(room.room_id()).await.unwrap();
+        let deep = |id: &str, levels: usize, place: &str| {
+            let inside = format!("{}{}", "[".repeat(levels), "]".repeat(levels));
+            let json = format!(
+                r#"{{"type":"m.room.message","event_id":"{id}","sender":"@bob:localhost","origin_server_ts":1,"content":{{"msgtype":"m.text","body":"[[\"[["}},"{place}":{inside}}}"#
+            );
+            Event::from_plaintext(Raw::from_json_string(json).unwrap())
+        };
+        let events = vec![
+            deep("$1", 130, "content2"),
+            deep("$2", 10, "content2"),
+            deep("$3", 100_000, "unsigned"),
+        ];
+        let state = cache.state().read().await.unwrap();
+        let kept = keep_known_events(&room, &state.store, events).await.unwrap();
+        let ids: Vec<_> = kept.iter().map(|event| event.event_id().unwrap().as_str()).collect();
+        assert_eq!(ids, ["$2"]);
+    }
+
+    /// The sync holds the lock of the rooms when it finds a redaction that has to
+    /// wait. Whoever looks at those that wait needs the same lock.
+    #[async_test]
+    async fn test_two_who_look_at_redactions_do_not_wait_for_each_other() {
+        let server = MatrixMockServer::new().await;
+        let (client, room) = room(&server).await;
+        let event_cache = client.event_cache().unwrap().clone();
+        let (cache, _drop_handles) = event_cache.room(room.room_id()).await.unwrap();
+        let waiting = |id: &str| {
+            let redaction = EventFactory::new()
+                .redaction(ruma::event_id!("$unknown"))
+                .sender(User::Alice)
+                .event_id(&ruma::OwnedEventId::try_from(id).unwrap())
+                .into_event();
+            waiting::Waiting::new(&room, &redaction, owned_event_id!("$unknown"), true)
+        };
+        waiting::add(&client, waiting("$one")).await;
+
+        let state = cache.state().write().await.unwrap();
+        let looks = tokio::spawn({
+            let (client, event_cache) = (client.clone(), event_cache.clone());
+            async move { event_cache.look_at_waiting_redactions(&client).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(!looks.is_finished(), "it needs the lock, or this shows nothing");
+        let adds = waiting::add(&client, waiting("$two"));
+        tokio::time::timeout(std::time::Duration::from_secs(5), adds).await.expect("no deadlock");
+        drop(state);
+        looks.await.unwrap();
+        assert_eq!(waiting::load(&client).await.len(), 2);
+    }
+
+    /// The server can leave the signature out when it shows a deletion first.
+    #[async_test]
+    async fn test_a_signature_that_comes_later_is_taken() {
+        let server = MatrixMockServer::new().await;
+        let (client, room) = room(&server).await;
+        let waiting = |reason: &str| {
+            let redaction = EventFactory::new()
+                .redaction(ruma::event_id!("$unknown"))
+                .reason(reason)
+                .sender(User::Alice)
+                .event_id(ruma::event_id!("$gone"))
+                .into_event();
+            waiting::Waiting::new(&room, &redaction, owned_event_id!("$unknown"), true)
+        };
+        let signed = format!("io.github.orion2809.deletion.1:{}", "A".repeat(86));
+        for reason in ["because", &signed, "because"] {
+            waiting::add(&client, waiting(reason)).await;
+        }
+        let all = waiting::load(&client).await;
+        assert_eq!(all.len(), 1);
+        assert!(all[0].event().unwrap().raw().json().get().contains(&signed));
+    }
+
+    /// What the server writes beside something encrypted isn't its sender's word.
+    #[async_test]
+    async fn test_the_server_ends_no_message_that_is_closed() {
+        let server = MatrixMockServer::new().await;
+        let (_client, room) = room(&server).await;
+        let closed = missing_key(User::Alice);
+        let mut json: Value = closed.raw().deserialize_as_unchecked().unwrap();
+        json["content"][EXPIRES_IN] = 1.into();
+        json[WRITTEN] = 1.into();
+        let info = UnableToDecryptInfo {
+            session_id: None,
+            reason: UnableToDecryptReason::MissingMegolmSession { withheld_code: None },
+        };
+        let closed = Event::from_utd(Raw::from_json_string(json.to_string()).unwrap(), info);
+        assert!(!is_signed(&room, &closed, Some(User::Alice.into()), None).await);
+    }
+
+    /// This device signs that a message of its user was deleted only if it had the
+    /// message, and not for what the server shows it as deleted from the start.
+    #[cfg(feature = "experimental-search")]
+    #[async_test]
+    async fn test_only_what_was_emptied_here_is_signed_anew() {
+        let own = OwnedUserId::from(User::Alice);
+        let f = EventFactory::new().room(ruma::room_id!("!room:localhost"));
+        let emptied = f
+            .redacted(User::Alice, RedactedRoomMessageEventContent::new())
+            .sender(User::Alice)
+            .event_id(ruma::event_id!("$message"));
+        let raw = emptied.into_event().into_raw();
+        let shown = Event::from_plaintext(raw.clone());
+        assert!(waiting::Deletion::unsigned_of(&shown, &own).is_none());
+        let had = decrypted(raw.clone().cast_unchecked::<ruma::events::AnyTimelineEvent>(), User::Alice);
+        assert!(waiting::Deletion::unsigned_of(&had, &own).is_some());
+        let of_bob = decrypted(raw.cast_unchecked::<ruma::events::AnyTimelineEvent>(), User::Bob);
+        assert!(waiting::Deletion::unsigned_of(&of_bob, &own).is_none());
     }
 
     /// The server makes up any number of them. Those that are signed stay.

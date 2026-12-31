@@ -1,7 +1,7 @@
 /** Files: opening encrypted ones, and getting ones ready to send. All of it happens on the device. */
 import { useEffect, useState } from 'react'
 import { run } from './engine'
-import { cleaned, cleanVideo, kindOf, moves, plainName, sizeOf, scaleFor } from './pictures'
+import { cleaned, cleanVideo, isPlaylist, kindOf, moves, plainName, safeType, sizeOf, scaleFor } from './pictures'
 import { fileKey as keyOf, filesAway, notHere, useStore } from './store'
 import { stayAwake } from './awake'
 import { PHONE } from './system'
@@ -81,6 +81,7 @@ async function fetched(source: MediaSource, mime?: string, size?: number, unaske
   const letters = atob(data)
   const bytes = new Uint8Array(letters.length)
   for (let at = 0; at < letters.length; at++) bytes[at] = letters.charCodeAt(at)
+  if (/^(audio|video)\//.test(mime ?? '') && isPlaylist(bytes)) throw { code: 'forbidden', message: 'This isn’t a sound or a video.' }
   return { blob: new Blob([bytes], { type: safeType(mime) }), size: sizeOf(bytes) }
 }
 const file = (source: MediaSource, mime?: string, size?: number, unasked?: boolean) => keep(keyOf(source), () => fetched(source, mime, size, unasked))
@@ -94,10 +95,6 @@ export function hold(source: MediaSource): () => void {
   kept.uses++
   return () => { kept.uses-- }
 }
-
-/** A sender picks the type. Only types that can't run as a page are used. */
-const safeType = (mime = 'image/jpeg') =>
-  /^(image\/(jpeg|png|gif|webp|avif|bmp)|video\/(mp4|webm|quicktime|ogg)|audio\/[\w.+-]+)$/.test(mime) ? mime : 'application/octet-stream'
 
 /** Something to show for as long as it's on the screen. A picture that claims an absurd size isn't drawn. */
 function useKept(key: string | null, get: () => Kept, picture: boolean) {

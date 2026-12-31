@@ -400,6 +400,43 @@ async fn a_member_cant_say_that_somebody_is_out() {
     bob.sees(&room, "No, he isn't").await;
 }
 
+/// Mallory was an admin and invited Bob, so Bob goes by what she says. Then Alice takes her out.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_is_out_says_of_nobody_that_they_are() {
+    let Some(server) = server() else { return };
+    let ((alice, alice_id, _), (bob, bob_id, _), mallory) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        Anyone::new(&server)
+    );
+    let room = group(&alice, &[]).await;
+    let invite = json!({ "room": room, "user": mallory.user });
+    alice.run("rooms.invite", invite).await;
+    mallory.join(&room).await;
+    let admin = json!({ "room": room, "user": mallory.user, "admin": true });
+    alice.run("rooms.set_role", admin).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let id = matrix_sdk::ruma::RoomId::parse(&room).unwrap();
+    let hers = mallory.client.get_room(&id).unwrap();
+    let who = matrix_sdk::ruma::UserId::parse(&bob_id).unwrap();
+    hers.invite_user_by_id(&who).await.unwrap();
+    comes(&bob, &room).await;
+    are_there(&[&alice, &bob], &room, 3).await;
+    all_belong(&bob, &room).await;
+
+    let who = json!({ "room": room, "user": mallory.user });
+    alice.run("rooms.remove", who).await;
+    are_there(&[&bob], &room, 2).await;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let at = now.as_millis() as u64;
+    for at in [at, at - 5_000] {
+        let out = json!({ "room": room, "user": alice_id, "at": at });
+        mallory.note(&bob_id, "io.github.orion2809.out", out).await;
+    }
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(strangers(&bob, &room).await, json!([]));
+}
+
 /// Somebody came and went twice, and the admin who invites them now has heard of it only once.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_admin_who_was_away_can_invite_somebody_again() {

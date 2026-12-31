@@ -30,8 +30,11 @@ use serde_json::json;
 use tokio::sync::Mutex;
 
 use crate::{
-    Active, Engine, Result, blocked, clock::there, devices, disappearing::internal, let_in, timer,
-    trust,
+    Active, Engine, Result, blocked,
+    clock::there,
+    devices,
+    disappearing::{internal, now},
+    let_in, timer, trust,
 };
 
 const KIND: &str = "io.github.orion2809.known";
@@ -130,12 +133,15 @@ pub(crate) async fn tell_who_is_out(client: &Client) -> Result<()> {
         return Ok(());
     }
     let backup = client.encryption().symmetric_backup();
-    let known = Known {
-        out,
-        distrusted: backup.distrusted_key().await?,
-        ..Known::default()
-    };
-    send(client, devices.iter().collect(), &known).await?;
+    let distrusted = backup.distrusted_key().await?;
+    for out in in_parts(out) {
+        let known = Known {
+            out,
+            distrusted: distrusted.clone(),
+            ..Known::default()
+        };
+        send(client, devices.iter().collect(), &known).await?;
+    }
     Ok(())
 }
 
@@ -244,15 +250,9 @@ pub(crate) async fn note_absence(client: &Client, since: u64) -> Result<()> {
     let store = client.state_store();
     let before = store.get_custom_value(ASK_SINCE).await?;
     let before = before.and_then(|before| serde_json::from_slice::<ToAsk>(&before).ok());
-    if before.as_ref().is_some_and(|before| before.since <= since) {
-        // It isn't through with that yet, and this is asked with it.
-        return Ok(());
-    }
-    let to_ask = ToAsk {
-        since,
-        asked: BTreeSet::new(),
-        tries: 0,
-    };
+    // If it isn't through with an earlier one yet, that is asked with this. Those that it asked already
+    // are asked again: their answers may be among what is gone from the server by now.
+    let to_ask = ToAsk::anew(before, since, now());
     store
         .set_custom_value(ASK_SINCE, serde_json::to_vec(&to_ask)?)
         .await?;
@@ -271,6 +271,9 @@ pub(crate) async fn ask_what_happened(client: &Client) -> Result<()> {
         .iter()
         .filter(|device| !to_ask.asked.contains(&devices::mark(device)));
     let left: Vec<_> = left.collect();
+    if devices.is_empty() && to_ask.waits_for_somebody(now()) {
+        return Ok(());
+    }
     if !left.is_empty() && to_ask.tries < ASKS {
         let ask = Ask {
             since: to_ask.since,
@@ -297,6 +300,8 @@ pub(crate) async fn ask_what_happened(client: &Client) -> Result<()> {
 
 /// How often one that isn't reached is asked.
 const ASKS: u8 = 20;
+/// For so long it goes on looking for one to ask.
+const NOBODY_THERE: u64 = 7 * DAY;
 
 #[derive(Serialize, Deserialize)]
 struct ToAsk {
@@ -304,6 +309,25 @@ struct ToAsk {
     /// The marks of those that were.
     asked: BTreeSet<String>,
     tries: u8,
+    /// When it was written down, by the clock here.
+    #[serde(default)]
+    noted: u64,
+}
+
+impl ToAsk {
+    fn anew(before: Option<Self>, since: u64, now: u64) -> Self {
+        Self {
+            since: before.map_or(since, |before| before.since.min(since)),
+            asked: BTreeSet::new(),
+            tries: 0,
+            noted: now,
+        }
+    }
+
+    /// If there's no other device: maybe the server doesn't show them right now.
+    fn waits_for_somebody(&self, now: u64) -> bool {
+        now.abs_diff(self.noted) < NOBODY_THERE
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -545,6 +569,19 @@ mod tests {
     use matrix_sdk::ruma::UserId;
 
     use super::*;
+
+    #[test]
+    fn a_second_absence_is_asked_about_too() {
+        let asked = |asked: &[&str]| asked.iter().map(ToString::to_string).collect();
+        let mut first = ToAsk::anew(None, 10 * DAY, 50 * DAY);
+        assert!(first.waits_for_somebody(51 * DAY));
+        assert!(!first.waits_for_somebody(58 * DAY));
+        (first.asked, first.tries) = (asked(&["phone"]), 7);
+        let second = ToAsk::anew(Some(first), 52 * DAY, 90 * DAY);
+        assert_eq!((second.since, second.tries), (10 * DAY, 0));
+        assert!(second.asked.is_empty(), "the phone's answer may be gone");
+        assert!(second.waits_for_somebody(91 * DAY));
+    }
 
     #[test]
     fn what_is_known_goes_in_parts_and_all_of_it() {

@@ -1438,13 +1438,19 @@ async fn summary(room: &Room) -> Value {
 }
 
 pub(crate) async fn name(room: &Room) -> String {
-    // A chat for two has the name of the other person, unless somebody gave it one.
-    if room.name().is_none_or(|name| name.is_empty())
-        && let Some(contact) = other_person(room).await
-        && let Some(name) = names::of(room, &contact, None)
+    // A chat for two has the name of the other person. The app gives it no other, and one that stands on
+    // the server could be somebody else's.
+    if let Some(contact) = other_person(room).await
         && is_for_two(room).await
     {
-        return name;
+        if let Some(name) = names::of(room, &contact, None) {
+            return name;
+        }
+        if room.name().is_some_and(|name| !name.is_empty()) {
+            let member = room.get_member_no_sync(&contact).await.ok().flatten();
+            let name = member.and_then(|member| member.display_name().map(ToOwned::to_owned));
+            return name.unwrap_or_else(|| contact.to_string());
+        }
     }
     if let Some(name) = let_in::name(room).await
         && other_person(room).await.is_none()
@@ -1748,6 +1754,23 @@ async fn has_ended(room: &Room) -> bool {
     end.is_some_and(|end| end <= crate::disappearing::now())
 }
 
+/// Whether somebody else in this group has that name too, or whoever has it isn't there any more.
+async fn has_a_twin(room: &Room, user: &UserId, name: Option<&str>) -> bool {
+    let Some(name) = name.filter(|_| room.active_members_count() > 2) else {
+        return false;
+    };
+    let plain = |name: &str| -> String {
+        let letters = name.chars().filter(|one| one.is_alphanumeric());
+        letters.flat_map(char::to_lowercase).collect()
+    };
+    let name = plain(name);
+    let people = room.members_no_sync(RoomMemberships::ACTIVE).await;
+    people.unwrap_or_default().iter().any(|member| {
+        let theirs = names::of(room, member.user_id(), member.display_name());
+        member.user_id() != user && theirs.is_some_and(|theirs| plain(&theirs) == name)
+    })
+}
+
 async fn preview(room: &Room) -> (Value, Option<u64>) {
     let recency = room.latest_event_timestamp().map(|at| at.get().into());
     let (unprotected, over) = match std::ops::Deref::deref(room).latest_event() {
@@ -1784,8 +1807,10 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
                 _ => None,
             };
             let name = names::of(room, &sender, name);
-            let value =
-                json!({ "own": is_own, "sender": sender, "name": name, "content": content });
+            let is_twin = !is_own && has_a_twin(room, &sender, name.as_deref()).await;
+            let value = json!({
+                "own": is_own, "sender": sender, "name": name, "twin": is_twin, "content": content,
+            });
             (value, Some(timestamp.get().into()))
         }
         LatestEventValue::Local {

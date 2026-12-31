@@ -120,3 +120,60 @@ async fn a_key_that_was_held_back_opens_nothing() {
     alice.run("calls.ask_key", ask).await;
     assert_eq!(keys(&mut heard, &bobs, 3).await.len(), 1);
 }
+
+/// Alice leaves the call and comes again, and the server keeps both from Bob. What he said before that could be
+/// played to her as if he said it now, if she got the same key once more.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_comes_again_gets_a_new_key_whatever_the_server_says() {
+    let Some(server) = server() else { return };
+    if std::env::var("NACRE_CALL_SERVICE").is_err() {
+        eprintln!("NACRE_CALL_SERVICE isn't set, so this test is skipped");
+        return;
+    }
+    let liar = Liar::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&liar.address, "bob"));
+    let room = group(&alice, &[(&bob, &bob_id)]).await;
+    let join = json!({ "room": room });
+    let both = async |who: &Device| {
+        who.until("both", "calls.members", join.clone(), |call| {
+            call["members"].as_array().unwrap().len() == 2
+        })
+        .await;
+    };
+    let mut heard = alice.engine.events();
+    alice.run("calls.join", join.clone()).await;
+    let bobs = bob.run("calls.join", join.clone()).await["identity"].clone();
+    both(&alice).await;
+    both(&bob).await;
+    let first = keys(&mut heard, &bobs, 4).await;
+    assert!(!first.is_empty());
+
+    liar.tell(|_, answer| {
+        fn hide(answer: &mut Value) {
+            match answer {
+                Value::Array(all) => {
+                    let kind = |one: &Value| one["type"].as_str().unwrap_or_default().to_owned();
+                    all.retain(|one| !kind(one).contains("call.member"));
+                    all.iter_mut().for_each(hide);
+                }
+                Value::Object(all) => all.values_mut().for_each(hide),
+                _ => (),
+            }
+        }
+        hide(answer);
+    });
+    alice.run("calls.leave", json!({})).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    alice.run("calls.join", join.clone()).await;
+    both(&alice).await;
+    assert!(keys(&mut heard, &bobs, 2).await.is_empty());
+    let ask = json!({ "identity": bobs });
+    alice.run("calls.ask_key", ask.clone()).await;
+    let new = keys(&mut heard, &bobs, 5).await;
+    assert_eq!(new.len(), 1, "{new:?}");
+    assert_ne!(first.last(), new.first(), "it's the one from before");
+    // Asking for the same visit again brings the same one.
+    alice.run("calls.ask_key", ask).await;
+    assert_eq!(keys(&mut heard, &bobs, 3).await, new);
+}

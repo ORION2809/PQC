@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 
 use crate::{
     Active, Engine, Result,
+    clock::to_sign,
     disappearing::{internal, now},
     trust::own_other_devices,
 };
@@ -34,6 +35,8 @@ const TELL_AGAIN: Duration = Duration::from_secs(20);
 const REMOVED: &[u8] = b"nacre.own_devices.removed";
 /// Those that were there when this device began to look. Only the server said so.
 const FIRST: &[u8] = b"nacre.own_devices.first";
+/// Nobody has had that many. Another device can say anything.
+const MOST_OUT: usize = 1000;
 /// By each other device of this user that said so: the ones that it knows.
 const HEARD: &[u8] = b"nacre.own_devices.heard";
 
@@ -218,6 +221,13 @@ pub(crate) async fn are_known(active: &Active, marks: &Marks) -> Result<()> {
         .collect();
     let let_in = client.encryption().let_back_in(&ids).await;
     let_in.map_err(internal)?;
+    // What another device said before that counts no more, also if it gets here only now.
+    let mut out = removed(client).await?;
+    let at = to_sign();
+    out.iter_mut()
+        .filter(|(id, _)| ids.contains(id))
+        .for_each(|(_, was)| *was = at.max(*was));
+    put(client, REMOVED, &out).await?;
     distrust_backup(client).await?;
     drop(turn);
     // They hear now what this device knows.
@@ -267,7 +277,7 @@ pub(crate) async fn remove(
 ) -> Result<()> {
     remove.await?;
     let turn = active.own_devices.lock().await;
-    let at = now();
+    let at = to_sign();
     shut_out(active, &ids.iter().map(|id| (id.clone(), at)).collect()).await?;
     distrust_backup(&active.client).await?;
     drop(turn);
@@ -331,14 +341,37 @@ pub(crate) async fn who_is_out(client: &Client) -> Result<Removed> {
         .collect())
 }
 
+/// What counts of it: only news, and nothing from days to come. Of too many names, only those of devices
+/// that were `seen`.
+fn believed(all: Removed, known: &Removed, seen: Option<&[OwnedDeviceId]>, latest: u64) -> Removed {
+    all.into_iter()
+        .map(|(id, at)| (id, at.min(latest)))
+        .filter(|(id, at)| {
+            known.get(id).is_none_or(|known| known < at)
+                && seen.is_none_or(|seen| seen.contains(id))
+                && id.as_str().len() <= 255
+        })
+        .collect()
+}
+
 /// Another device of this user removed these. It says so again whenever it starts, and that counts
 /// once: the user can have said since that one is theirs.
-pub(crate) async fn are_out(active: &Active, mut all: Removed) -> Result<()> {
+///
+/// The one that says so can be the one that is to be removed. So it doesn't fill this one with names, and no
+/// time that is still to come makes its word the last one.
+pub(crate) async fn are_out(active: &Active, all: Removed) -> Result<()> {
     let _turn = active.own_devices.lock().await;
-    let known = removed(&active.client).await?;
-    all.retain(|id, at| {
-        Some(&**id) != active.client.device_id() && known.get(id).is_none_or(|known| known < at)
-    });
+    let client = &active.client;
+    let known = removed(client).await?;
+    let is_full = known.len() + all.len() > MOST_OUT;
+    let mut seen = seen(client).await?;
+    if is_full {
+        let there = own_other_devices(client).await?;
+        seen.extend(there.iter().map(|device| device.device_id().to_owned()));
+    }
+    let seen = is_full.then_some(&*seen);
+    let mut all = believed(all, &known, seen, to_sign());
+    all.retain(|id, _| Some(&**id) != client.device_id());
     if all.is_empty() {
         return Ok(());
     }
@@ -468,7 +501,26 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
-    use super::{Known, Marks};
+    use super::{Known, Marks, Removed, believed};
+
+    /// It could be the thief's device that says so.
+    #[test]
+    fn what_another_device_says_of_removed_ones_has_its_limits() {
+        let some = |all: &[(&str, u64)]| -> Removed {
+            all.iter().map(|(id, at)| ((*id).into(), *at)).collect()
+        };
+        let known = some(&[("TABLET", 1000), ("OLD", 3000)]);
+        let said = some(&[("TABLET", u64::MAX), ("OLD", 2000), ("NEW", 1500)]);
+        let news = believed(said.clone(), &known, None, 5000);
+        assert_eq!(news, some(&[("TABLET", 5000), ("NEW", 1500)]));
+        // The user said later that the tablet is theirs. The same word doesn't take that back.
+        let known = some(&[("TABLET", 6000), ("OLD", 3000), ("NEW", 1500)]);
+        assert_eq!(believed(said.clone(), &known, None, 5900), some(&[]));
+        let news = believed(said, &some(&[]), Some(&["OLD".into()]), 5000);
+        assert_eq!(news, some(&[("OLD", 2000)]));
+        let long = "A".repeat(256);
+        assert!(believed(some(&[(&long, 1)]), &known, None, 5000).is_empty());
+    }
 
     /// A thief who signs in as another device every now and then.
     #[test]

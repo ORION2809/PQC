@@ -894,24 +894,35 @@ impl EventCacheInner {
         // Lacking time to investigate, this code remains sequential for now.
         // See also https://github.com/matrix-org/matrix-rust-sdk/pull/5426.
 
+        // Not part of the upstream SDK, which stops at the first room with an error: one
+        // room that can't be handled doesn't keep the news of the others back. The error
+        // still says that not everything of this is stored.
+        let mut result = Ok(());
+
         // Left rooms.
         for (room_id, left_room_update) in updates.left {
             trace!(?room_id, "Handling a `LeftRoomUpdate`");
 
-            self.all_caches_for_room(&room_id)
-                .await?
-                .handle_left_room_update(left_room_update)
-                .await?;
+            let handled = async {
+                self.all_caches_for_room(&room_id)
+                    .await?
+                    .handle_left_room_update(left_room_update)
+                    .await
+            };
+            result = result.and(handled.await);
         }
 
         // Joined rooms.
         for (room_id, joined_room_update) in updates.joined {
             trace!(?room_id, "Handling a `JoinedRoomUpdate`");
 
-            self.all_caches_for_room(&room_id)
-                .await?
-                .handle_joined_room_update(joined_room_update)
-                .await?;
+            let handled = async {
+                self.all_caches_for_room(&room_id)
+                    .await?
+                    .handle_joined_room_update(joined_room_update)
+                    .await
+            };
+            result = result.and(handled.await);
         }
 
         // Invited rooms.
@@ -919,7 +930,7 @@ impl EventCacheInner {
         // We don't handle `updates.invite` because they contain stripped-state
         // events, which is not handled by the Event Cache for the moment.
 
-        Ok(())
+        result
     }
 
     /// Return all the event caches associated to a specific room.

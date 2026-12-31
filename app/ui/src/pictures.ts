@@ -295,3 +295,18 @@ export function scaleFor(width: number, height: number, longest: number, shortes
   const [short, long] = [Math.min(width, height), Math.max(width, height)]
   return Math.min(1, Math.max(longest / long, Math.min(shortest / short, Math.sqrt(points / (width * height)), 16_000 / long)))
 }
+
+const SOUNDS = 'mp4|x-m4a|m4a|aac|aacp|x-aac|mpeg|mp3|ogg|opus|webm|wav|x-wav|wave|vnd\\.wave|flac|x-flac|3gpp|3gpp2|amr|x-caf|aiff|x-aiff'
+const SAFE = new RegExp(`^(image/(jpeg|png|gif|webp|avif|bmp)|video/(mp4|webm|quicktime|ogg)|audio/(${SOUNDS}))$`)
+/** A sender picks the type. Only types that can't run as a page are used, and none for a list of other files to play. */
+export const safeType = (mime = 'image/jpeg') => (SAFE.test(mime) ? mime : 'application/octet-stream')
+
+/** A playlist, whatever its sender calls it. A player that looks inside would fetch what it names, and the sender
+ *  would learn where somebody is and when they listened. */
+export function isPlaylist(bytes: Uint8Array): boolean {
+  const start = bytes.slice(0, 512)
+  return ['utf-8', 'utf-16le', 'utf-16be'].some((letters) => {
+    const text = new TextDecoder(letters).decode(start)
+    return /#EXTM3U/i.test(text) || /^[\s\0]*(#(?!!AMR)|\[playlist\]|<|https?:)/i.test(text)
+  })
+}

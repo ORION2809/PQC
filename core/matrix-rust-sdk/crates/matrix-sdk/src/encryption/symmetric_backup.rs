@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use tokio::sync::Mutex;
 use tracing::{info, warn};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -33,10 +34,17 @@ use crate::Client;
 
 const STATE_KEY: &[u8] = b"io.github.orion2809.symmetric_backup";
 const LEFT_KEY: &[u8] = b"io.github.orion2809.symmetric_backup_left";
-/// Names of the keys that count no more.
+/// Names of the keys that count no more, and that were in use here.
 const OVER_KEY: &[u8] = b"io.github.orion2809.symmetric_backup_over";
+/// The same, as other devices of this user said. One of them may turn out to be
+/// somebody else's, so they push nothing out of the list above.
+const HEARD_OVER_KEY: &[u8] = b"io.github.orion2809.symmetric_backup_over_heard";
+/// Names of the keys that somebody else knows, see
+/// [`SymmetricBackup::distrust`]. This stands by itself, so nothing that
+/// happens to the backup meanwhile loses it.
+const DISTRUSTED_KEY: &[u8] = b"io.github.orion2809.symmetric_backup_distrusted";
 /// More than anybody makes.
-const MOST_OVER: usize = 200;
+const MOST_NAMES: usize = 200;
 const BATCH: usize = 100;
 
 /// Says nothing about the key itself.
@@ -44,6 +52,14 @@ fn name_of(key: &str) -> String {
     let hash = Sha256::new().chain_update(OVER_KEY).chain_update(b"/").chain_update(key).finalize();
     Base64::<Standard, _>::new(hash.to_vec()).encode()
 }
+
+/// Whether it can be a name from [`name_of`]. Another device can say anything.
+fn is_name(name: &str) -> bool {
+    name.len() == 43 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
+}
+
+/// For each time that what is saved here is read, changed and saved again.
+static TURN: Mutex<()> = Mutex::const_new(());
 
 /// Something went wrong with the backup.
 #[derive(Debug, Error)]
@@ -102,10 +118,12 @@ struct State {
     /// Another device made a newer version, and this one lacks its key.
     #[serde(default)]
     replaced: bool,
-    /// Somebody else knows the key, and can have put room keys there that say
-    /// whatever they like about who sent them.
-    #[serde(default)]
+    /// From before that was kept under [`DISTRUSTED_KEY`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     distrusted: bool,
+    /// Whether this device made the key, and didn't get it from somewhere.
+    #[serde(default)]
+    made_here: bool,
     /// Whether each key in this version says who sent it, if this device knew.
     #[serde(default)]
     with_senders: bool,
@@ -167,13 +185,20 @@ impl SymmetricBackup {
 
     /// Set the backup up with a new key, or go on with the one in use.
     pub async fn enable(&self) -> Result<SymmetricBackupKey> {
-        let key = match self.key().await? {
-            Some(key) => key,
-            None => SymmetricBackupKey::new(),
+        let (key, is_new) = match self.key().await? {
+            Some(key) => (key, false),
+            None => (SymmetricBackupKey::new(), true),
         };
         match self.server_backup().await? {
             Some(backup) if backup.fits(&key) => self.use_version(&key, backup.version).await?,
-            _ => self.create_version(&key).await?,
+            _ => {
+                let version = self.new_version(&key).await?;
+                if is_new {
+                    self.start_version(&key, version, Vec::new(), true).await?;
+                } else {
+                    self.use_version(&key, version).await?;
+                }
+            }
         }
         Ok(key)
     }
@@ -207,13 +232,20 @@ impl SymmetricBackup {
         }
     }
 
+    /// Whether this device made the key that it uses. One that only has it from
+    /// somewhere can't know whether it's still the one that counts.
+    pub async fn was_made_here(&self) -> Result<bool> {
+        Ok(self.state().await?.is_some_and(|state| state.made_here))
+    }
+
     /// The names of the keys that this user gave up, as far as this device
     /// knows. A server can hand out an old description of the backup, and an old
     /// message with its key, at any time. So the order counts, and not the
     /// server's word.
     pub async fn given_up(&self) -> Result<Vec<String>> {
-        let value = self.client.state_store().get_custom_value(OVER_KEY).await?;
-        Ok(value.map(|value| serde_json::from_slice(&value)).transpose()?.unwrap_or_default())
+        let mut all = self.names(OVER_KEY).await?;
+        all.extend(self.names(HEARD_OVER_KEY).await?);
+        Ok(all)
     }
 
     /// Whether this key was given up.
@@ -224,18 +256,22 @@ impl SymmetricBackup {
     /// Another device of this user says that these keys were given up. If the
     /// one in use here is among them, nothing more is closed with it.
     pub async fn note_given_up(&self, names: Vec<String>) -> Result<()> {
-        let mut all = self.given_up().await?;
-        let new: Vec<_> = names.into_iter().filter(|name| !all.contains(name)).collect();
-        if new.is_empty() {
-            return Ok(());
-        }
-        all.extend(new);
-        all.drain(..all.len().saturating_sub(MOST_OVER));
-        let store = self.client.state_store();
-        store.set_custom_value(OVER_KEY, serde_json::to_vec(&all)?).await?;
+        self.add_names(HEARD_OVER_KEY, names).await?;
+        self.stop_if_over().await
+    }
+
+    /// This device doesn't use that key any more.
+    async fn give_up(&self, key: &str) -> Result<()> {
+        self.add_names(OVER_KEY, vec![name_of(key)]).await?;
+        self.stop_if_over().await
+    }
+
+    async fn stop_if_over(&self) -> Result<()> {
+        let over = self.given_up().await?;
+        let _turn = TURN.lock().await;
         if let Some(mut state) = self.state().await?
             && !state.replaced
-            && all.contains(&name_of(&state.key))
+            && over.contains(&name_of(&state.key))
         {
             state.replaced = true;
             self.save(&state).await?;
@@ -243,18 +279,54 @@ impl SymmetricBackup {
         Ok(())
     }
 
+    async fn names(&self, kept_at: &[u8]) -> Result<Vec<String>> {
+        let value = self.client.state_store().get_custom_value(kept_at).await?;
+        Ok(value.map(|value| serde_json::from_slice(&value)).transpose()?.unwrap_or_default())
+    }
+
+    async fn add_names(&self, kept_at: &[u8], names: Vec<String>) -> Result<()> {
+        let _turn = TURN.lock().await;
+        let mut all = self.names(kept_at).await?;
+        let before = all.len();
+        for name in names.into_iter().filter(|name| is_name(name)).take(2 * MOST_NAMES) {
+            if !all.contains(&name) {
+                all.push(name);
+            }
+        }
+        if all.len() == before {
+            return Ok(());
+        }
+        all.drain(..all.len().saturating_sub(MOST_NAMES));
+        let store = self.client.state_store();
+        store.set_custom_value(kept_at, serde_json::to_vec(&all)?).await?;
+        Ok(())
+    }
+
     /// Whether nothing that is in this backup counts any more, until there's a
-    /// new key. A device that was removed knows this one. What this device has
-    /// itself still goes there.
+    /// new key. A device that was removed knows this one, and can have put room
+    /// keys there that say whatever they like about who sent them. What this
+    /// device has itself still goes there.
     ///
     /// Another device doesn't know whether the user has made a new key since, so
     /// it hears the name of the one that is meant, see
     /// [`Self::distrusted_key`].
     pub async fn distrust(&self, on: bool) -> Result<()> {
+        let Some(state) = self.state().await? else { return Ok(()) };
+        let name = name_of(&state.key);
+        if on {
+            return self.distrust_key(&name).await;
+        }
+        let _turn = TURN.lock().await;
+        let mut all = self.names(DISTRUSTED_KEY).await?;
+        if all.contains(&name) {
+            all.retain(|one| *one != name);
+            let store = self.client.state_store();
+            store.set_custom_value(DISTRUSTED_KEY, serde_json::to_vec(&all)?).await?;
+        }
         if let Some(mut state) = self.state().await?
-            && state.distrusted != on
+            && state.distrusted
         {
-            state.distrusted = on;
+            state.distrusted = false;
             self.save(&state).await?;
         }
         Ok(())
@@ -262,16 +334,28 @@ impl SymmetricBackup {
 
     /// The name of the key in use here, if [`Self::distrust`] was said of it.
     pub async fn distrusted_key(&self) -> Result<Option<String>> {
-        let state = self.state().await?.filter(|state| state.distrusted);
-        Ok(state.map(|state| name_of(&state.key)))
+        let Some(state) = self.state().await? else { return Ok(None) };
+        let is_distrusted = !self.is_trusted(&state).await?;
+        Ok(is_distrusted.then(|| name_of(&state.key)))
     }
 
-    /// Another device says this of the key with that name.
+    /// Another device says this of the key with that name. This one may get that
+    /// key only later.
     pub async fn distrust_key(&self, name: &str) -> Result<()> {
-        if self.state().await?.is_some_and(|state| name_of(&state.key) == name) {
-            self.distrust(true).await?;
-        }
-        Ok(())
+        self.add_names(DISTRUSTED_KEY, vec![name.to_owned()]).await
+    }
+
+    async fn is_trusted(&self, state: &State) -> Result<bool> {
+        let names = self.names(DISTRUSTED_KEY).await?;
+        Ok(!state.distrusted && !names.contains(&name_of(&state.key)))
+    }
+
+    /// Whether what the server gave out for this version may still be used. It
+    /// can take its time with the answer, and somebody's device may have been
+    /// removed meanwhile.
+    async fn still_counts(&self, asked: &State) -> Result<bool> {
+        let Some(now) = self.state().await? else { return Ok(false) };
+        Ok(now.key == asked.key && self.is_trusted(&now).await?)
     }
 
     /// Get ready for [`SymmetricBackup::renew`]: fetch what only the server
@@ -286,6 +370,12 @@ impl SymmetricBackup {
             Err(BackupError::Sdk(crate::Error::Http(error))) if is_not_found(&error) => (),
             restored => drop(restored?),
         }
+        let _turn = TURN.lock().await;
+        state = match self.state().await? {
+            Some(now) if now.key == state.key => now,
+            // Another device made a new one while this one fetched the rest.
+            _ => return Err(BackupError::Replaced),
+        };
         state.next = Some(SymmetricBackupKey::new().to_base64().to_string());
         self.save(&state).await
     }
@@ -313,7 +403,7 @@ impl SymmetricBackup {
         };
         let mut old = state.old.clone();
         old.push(state.version.clone());
-        self.start_version(&key, version, old).await
+        self.start_version(&key, version, old, true).await
     }
 
     /// Keep the backup key in secret storage, for the user's next device.
@@ -347,8 +437,7 @@ impl SymmetricBackup {
             // From an app that uploaded a key as soon as it came, and never again.
             let olm = self.client.olm_machine().await;
             olm.as_ref().ok_or(crate::Error::NoOlmMachine)?.store().reset_backup_state().await?;
-            state.with_senders = true;
-            self.save(&state).await?;
+            state = self.change(&state, |state| state.with_senders = true).await?;
         }
 
         loop {
@@ -380,8 +469,7 @@ impl SymmetricBackup {
             if let Err(error) = self.client.send(request).await {
                 return Err(match error.client_api_error_kind() {
                     Some(ErrorKind::WrongRoomKeysVersion { .. } | ErrorKind::NotFound) => {
-                        state.replaced = true;
-                        self.save(&state).await?;
+                        self.change(&state, |state| state.replaced = true).await?;
                         BackupError::Replaced
                     }
                     _ => error.into(),
@@ -406,7 +494,7 @@ impl SymmetricBackup {
     /// the user's devices.
     pub async fn restore(&self) -> Result<usize> {
         let state = self.state().await?.ok_or(BackupError::NotEnabled)?;
-        if state.distrusted {
+        if !self.is_trusted(&state).await? {
             return Ok(0);
         }
         let key = SymmetricBackupKey::from_base64(&state.key)?;
@@ -427,6 +515,9 @@ impl SymmetricBackup {
             }
         }
 
+        if !self.still_counts(&state).await? {
+            return Ok(0);
+        }
         let olm = self.client.olm_machine().await;
         let olm = olm.as_ref().ok_or(crate::Error::NoOlmMachine)?;
         let result = olm.store().import_from_symmetric_backup(sessions, &version).await?;
@@ -439,7 +530,7 @@ impl SymmetricBackup {
     /// Returns whether there was something new.
     pub async fn restore_one(&self, room_id: &RoomId, session_id: &str) -> Result<bool> {
         let state = self.state().await?.ok_or(BackupError::NotEnabled)?;
-        if state.distrusted {
+        if !self.is_trusted(&state).await? {
             return Ok(false);
         }
         let key = SymmetricBackupKey::from_base64(&state.key)?;
@@ -458,6 +549,9 @@ impl SymmetricBackup {
             .map_err(|_| SymmetricBackupError::Malformed)?;
         let session = key.open(room_id, session_id, &entry)?;
 
+        if !self.still_counts(&state).await? {
+            return Ok(false);
+        }
         let olm = self.client.olm_machine().await;
         let olm = olm.as_ref().ok_or(crate::Error::NoOlmMachine)?;
         let result =
@@ -476,7 +570,8 @@ impl SymmetricBackup {
             left.push(state.version.clone());
             left.extend(state.old.iter().cloned());
             self.save_left_versions(&left).await?;
-            self.note_given_up(vec![name_of(&state.key)]).await?;
+            self.give_up(&state.key).await?;
+            let _turn = TURN.lock().await;
             self.client.state_store().remove_custom_value(STATE_KEY).await?;
         }
         for version in self.versions().await? {
@@ -553,9 +648,8 @@ impl SymmetricBackup {
 
     async fn delete_old(&self, mut state: State) -> Result<()> {
         while let Some(version) = state.old.last().cloned() {
-            self.delete_version(version).await?;
-            state.old.pop();
-            self.save(&state).await?;
+            self.delete_version(version.clone()).await?;
+            state = self.change(&state, |state| state.old.retain(|one| *one != version)).await?;
         }
         Ok(())
     }
@@ -605,7 +699,11 @@ impl SymmetricBackup {
             {
                 Ok(())
             }
-            _ => self.start_version(key, version, Vec::new()).await,
+            // One that was made here can be put on the server again.
+            state => {
+                let made = state.is_some_and(|one| one.made_here && one.key == *key.to_base64());
+                self.start_version(key, version, Vec::new(), made).await
+            }
         }
     }
 
@@ -614,32 +712,55 @@ impl SymmetricBackup {
         key: &SymmetricBackupKey,
         version: String,
         mut old: Vec<String>,
+        made_here: bool,
     ) -> Result<()> {
         old.extend(self.left_versions().await?.into_iter().filter(|left| *left != version));
         let olm = self.client.olm_machine().await;
         let olm = olm.as_ref().ok_or(crate::Error::NoOlmMachine)?;
         olm.store().reset_backup_state().await?;
         let given = Zeroizing::new(key.to_base64().to_string());
-        let before = self.state().await?.map(|state| state.key.clone());
-        self.save(&State {
-            key: given.to_string(),
-            version,
-            next: None,
-            old,
-            replaced: false,
-            distrusted: false,
-            with_senders: true,
-        })
-            .await?;
+        let before = {
+            let _turn = TURN.lock().await;
+            let before = self.state().await?;
+            let state = State {
+                // What was said of the key stands, whatever the server calls the version.
+                distrusted: before
+                    .as_ref()
+                    .is_some_and(|before| before.distrusted && before.key == *given),
+                key: given.to_string(),
+                version,
+                next: None,
+                old,
+                replaced: false,
+                made_here,
+                with_senders: true,
+            };
+            self.save(&state).await?;
+            before.map(|before| before.key.clone())
+        };
         // After that, or a device that is closed in between would have no key.
         if let Some(before) = before.map(Zeroizing::new)
             && before != given
         {
-            self.note_given_up(vec![name_of(&before)]).await?;
+            self.give_up(&before).await?;
         }
         self.save_left_versions(&[]).await
     }
 
+    /// Changes what is saved now, and not what was read a while ago: another
+    /// device can have sent a new key since.
+    async fn change(&self, known: &State, change: impl FnOnce(&mut State)) -> Result<State> {
+        let _turn = TURN.lock().await;
+        let mut state = match self.state().await? {
+            Some(now) if now.key == known.key && now.version == known.version => now,
+            _ => return Err(BackupError::Replaced),
+        };
+        change(&mut state);
+        self.save(&state).await?;
+        Ok(state)
+    }
+
+    /// Only with [`TURN`].
     async fn save(&self, state: &State) -> Result<()> {
         let state = Zeroizing::new(serde_json::to_vec(state)?);
         self.client.state_store().set_custom_value(STATE_KEY, state.to_vec()).await?;
@@ -654,4 +775,115 @@ impl SymmetricBackup {
 
 fn is_not_found(error: &crate::HttpError) -> bool {
     matches!(error.client_api_error_kind(), Some(ErrorKind::NotFound))
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests {
+    use matrix_sdk_test::async_test;
+
+    use super::*;
+    use crate::test_utils::mocks::MatrixMockServer;
+
+    /// The server's backup is one with this key, and is called like that.
+    async fn show(server: &MatrixMockServer, key: &SymmetricBackupKey, version: &str) {
+        let backup = json!({
+            "algorithm": ALGORITHM,
+            "auth_data": key.auth_data(),
+            "count": 0,
+            "etag": "1",
+            "version": version,
+        });
+        server.mock_room_keys_version().ok_json(backup).up_to_n_times(1).mount().await;
+    }
+
+    #[async_test]
+    async fn test_a_key_that_somebody_else_knows_stays_one() {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let backup = client.encryption().symmetric_backup();
+        let (one, two) = (SymmetricBackupKey::new(), SymmetricBackupKey::new());
+        show(&server, &one, "1").await;
+        backup.enable_with_key(&one).await.unwrap();
+        assert_eq!(backup.distrusted_key().await.unwrap(), None);
+        backup.distrust(true).await.unwrap();
+        let name = Some(name_of(&one.to_base64()));
+        assert_eq!(backup.distrusted_key().await.unwrap(), name);
+
+        // The same key again, under another name, and what was read before that is saved.
+        let before = backup.state().await.unwrap().unwrap();
+        show(&server, &one, "2").await;
+        backup.go_over_to(&one).await.unwrap();
+        assert_eq!(backup.version().await.unwrap().as_deref(), Some("2"));
+        assert_eq!(backup.distrusted_key().await.unwrap(), name);
+        assert!(!backup.still_counts(&before).await.unwrap());
+        // It can't be asked for anything: the server has no such answer here.
+        assert_eq!(backup.restore().await.unwrap(), 0);
+        assert!(!backup.restore_one(ruma::room_id!("!room:localhost"), "one").await.unwrap());
+
+        // Another key counts, and the user can say that nobody else had this one.
+        show(&server, &two, "3").await;
+        backup.go_over_to(&two).await.unwrap();
+        assert_eq!(backup.distrusted_key().await.unwrap(), None);
+        backup.distrust(true).await.unwrap();
+        backup.distrust(false).await.unwrap();
+        assert_eq!(backup.distrusted_key().await.unwrap(), None);
+    }
+
+    /// Another device says it before this one gets the key.
+    #[async_test]
+    async fn test_what_is_said_of_a_key_waits_for_it() {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let backup = client.encryption().symmetric_backup();
+        let key = SymmetricBackupKey::new();
+        let name = name_of(&key.to_base64());
+        backup.distrust_key(&name).await.unwrap();
+        show(&server, &key, "1").await;
+        backup.enable_with_key(&key).await.unwrap();
+        assert_eq!(backup.distrusted_key().await.unwrap(), Some(name));
+    }
+
+    #[async_test]
+    async fn test_no_other_device_pushes_a_name_out() {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let backup = client.encryption().symmetric_backup();
+        let (one, two) = (SymmetricBackupKey::new(), SymmetricBackupKey::new());
+        for (key, version) in [(&one, "1"), (&two, "2")] {
+            show(&server, key, version).await;
+            backup.enable_with_key(key).await.unwrap();
+        }
+        assert!(backup.is_over(&one).await.unwrap());
+        let name = |number: usize| format!("{number:0>43}");
+        backup.note_given_up((0..5 * MOST_NAMES).map(name).collect()).await.unwrap();
+        backup.note_given_up((0..5 * MOST_NAMES).map(|n| name(n + 7000)).collect()).await.unwrap();
+        assert!(backup.is_over(&one).await.unwrap());
+        assert_eq!(backup.given_up().await.unwrap().len(), MOST_NAMES + 1);
+
+        let junk = ["", "short", &"a".repeat(44), &"é".repeat(21), &"-".repeat(43)];
+        let before = backup.given_up().await.unwrap();
+        backup.note_given_up(junk.map(str::to_owned).to_vec()).await.unwrap();
+        assert_eq!(backup.given_up().await.unwrap(), before);
+        assert!(backup.is_enabled().await.unwrap());
+        backup.note_given_up(vec![name_of(&two.to_base64())]).await.unwrap();
+        assert!(!backup.is_enabled().await.unwrap());
+    }
+
+    /// What takes a while doesn't bring the key back that was in use before.
+    #[async_test]
+    async fn test_nothing_brings_an_older_key_back() {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let backup = client.encryption().symmetric_backup();
+        let (one, two) = (SymmetricBackupKey::new(), SymmetricBackupKey::new());
+        show(&server, &one, "1").await;
+        backup.enable_with_key(&one).await.unwrap();
+        assert!(!backup.was_made_here().await.unwrap());
+        let before = backup.state().await.unwrap().unwrap();
+        show(&server, &two, "2").await;
+        backup.go_over_to(&two).await.unwrap();
+        let changed = backup.change(&before, |state| state.old.clear()).await;
+        assert!(matches!(changed, Err(BackupError::Replaced)));
+        assert_eq!(backup.key().await.unwrap(), Some(two));
+    }
 }

@@ -261,6 +261,8 @@ writes would then seem to come from the other. So each message says next to its 
 sender is called and since when: `"io.github.orion2809.name": {"name", "at"}`. The newest of these counts wherever
 the app shows a name, whatever the server says. Whoever gives themselves a new name also sends an encrypted event with
 nothing else in it, so that the others know it before the next message. Until somebody has written something, their name is the server's word.
+A chat for two is always called like the person in it. A name that stands on the server for it is ignored, because the app never gives it one.
+If two people in a chat have the same name, their addresses stand beside it, and those who wrote there and left count as well.
 Such words, and the two kinds below, count from an approved device of an identity that the user has accepted. While
 somebody shows a new identity, they keep the name that they had. A device that the user removed has nothing to say any more.
 A group's name could be swapped with another one's as well, and what was meant for one would go to the other. So whoever
@@ -280,7 +282,7 @@ the text box, but not later. Who may set it is the server's word, so they also h
 
 Whoever takes somebody out says so in the chat as well, encrypted, and so does whoever leaves
 (`io.github.orion2809.out`). It counts from the person whose invitation was accepted, from admins, from one's own devices, and from
-the one who is out. If the server hides that they are gone, nothing is sent any more until the user decides, as with
+the one who is out. Whoever is out themselves has nothing to say about others any more. If the server hides that they are gone, nothing is sent any more until the user decides, as with
 someone whom nobody let in. The server could keep this message back for as long as it likes. So the same goes to every device of
 everyone who is left, one by one, and each message in the group says for a month who was taken out of it, up to twenty people. A time at
 which somebody was let in that lies ahead counts as now here, too, or a server with a clock that is years ahead could make a word
@@ -313,7 +315,9 @@ Calls, two people included, go through LiveKit with its frame encryption on.
 - Frames aren't signed. Everyone in a call has everyone's current key, so someone in the call who
   also controls the media server could speak in another member's name. Nobody else can.
 - A device that gets frames it has no key for asks their sender again, in a v3 message. The sender
-  gives its current key only to a device that this key was made for, so nobody gets an older one.
+  gives its current key only to a device that this key was made for, so nobody gets an older one. If the device asks for
+  another visit than the one that the key was made for, everybody gets a new key first. The chat's server can hide that somebody
+  left and came again, and then the media server could play them what was said before with the same key.
 - Per-participant keys with HKDF derivation, not a shared password with PBKDF2.
 - No fallback: if frame encryption is not active for a track, the app does not play or publish.
   LiveKit's client believes the media server about which tracks are encrypted, so ours tells the
@@ -339,6 +343,10 @@ Calls, two people included, go through LiveKit with its frame encryption on.
   others when the server tells them. The media server doesn't throw them out, though. They can stay
   connected, without sound or picture, and learn who is in the call. After half a minute the app says
   that someone is there. The next call has a new name, which only the chat and its server know.
+- Everyone whom the chat lists in the call gets the keys, so everyone listed is shown, also when the media server doesn't say
+  that they are connected ("Not connected"). Somebody in the call can pass their keys on to one more connection under another
+  name. If that lasts, the app says who it is and that this device may hear and see everything. A media server that helps them
+  can hide that connection, as somebody in the call can also pass on what they hear.
 
 ## 8. Identity and signatures
 
@@ -375,6 +383,12 @@ It could also put room keys there that say they come from a contact. So until th
 take nothing from it. When a new key takes over, each device remembers the name of the old one (a hash) and hands these names on with the
 new key. An old key never comes into use again, whatever backup the server shows and whatever message it held back,
 and a device that has heard that its key is over closes nothing more with it, also while the server hides the new backup.
+A device says of the key that it gives to another one whether it made that key itself. One that is only passed on counts for a
+device that has none yet, and takes no other key's place: the removed device can have made it, and an honest one that hasn't heard
+of the removal would carry it on. That nothing is taken from a backup is remembered by the name of its key, whatever happens
+to the backup meanwhile, and it's looked at once more right before room keys from there come in.
+What another device says about removed devices and old keys is limited in number and form, and a time that is still to come
+counts as now: the one that says so can be the one that is about to be removed.
 A new device that opens the backup before it has heard who was removed can't know better.
 Only a new identity ends all of this for good. A backup key that another device sent is thrown away then, too, if it still waits.
 
@@ -572,6 +586,10 @@ it could also make that up. Nobody knows then whether the message asks for a sig
 device until the message is here and open, and only then it counts or doesn't. A message that comes without its words,
 because the server says that it was deleted, shows as "The server says that this message was deleted" unless its sender's
 signature is there.
+
+When a device clears a message away before the server has heard of it, its signature gets lost now and then, and the device signs
+anew later. It does that only for a message of its own user that was open on this device. What the server shows as deleted from the
+start gets no signature, or the server could have any message deleted on all devices.
 
 What the server can still do: hold a deletion back, and drop a message that a device hasn't seen yet, which the chat then says (8c). It
 can also take a message and say that it refused it. The app then shows "Not sent", and whoever writes it anew can't know

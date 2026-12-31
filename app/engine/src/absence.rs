@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 
 use crate::{
@@ -15,6 +15,8 @@ use crate::{
 };
 
 const LAST_ONLINE: &[u8] = b"nacre.last_online";
+/// From when until when this device was away, while it isn't known yet how long the server keeps messages.
+const AWAY: &[u8] = b"nacre.away";
 const ABSENCES: &[u8] = b"nacre.absences";
 const DAY: u64 = 24 * 60 * 60 * 1000;
 /// After so long the user's other devices are asked, whatever the server says about how long it keeps messages.
@@ -79,51 +81,85 @@ impl Engine {
         if let Some(last) = last
             && now.saturating_sub(last) > DAY
         {
-            if now - last > LONG
-                && let Err(error) = crate::own::note_absence(&active.client, last).await
-            {
-                return tracing::warn!("Nobody is asked what happened meanwhile: {error}");
-            }
-            // Without an answer it's asked again next time.
-            let Ok(days) = self.server_keeps(active).await else {
-                return;
+            // What the server answers to other questions doesn't hold this up.
+            let noted = async {
+                if now - last > LONG {
+                    crate::own::note_absence(&active.client, last).await?;
+                }
+                let mut away: Vec<(u64, u64)> = load(active, AWAY).await?;
+                away.push((last, now));
+                save(active, AWAY, &away).await
             };
-            if let Some(new) = days.and_then(|days| absence(last, now, days)) {
-                // Asked again next time as well, or the earlier ones would go.
-                let Ok(mut all) = known(active).await else {
-                    return;
-                };
-                all.push(new);
-                let first = all.len().saturating_sub(MOST);
-                let all = serde_json::to_vec(&all[first..]).expect("plain data");
-                if let Err(error) = store.set_custom_value(ABSENCES, all).await {
-                    return tracing::warn!("Couldn't keep how long this device was away: {error}");
-                }
-                self.emit("account.absences", json!(self.absences(active).await));
-                if let Err(error) = crate::own::note_absence(&active.client, last).await {
-                    tracing::warn!("Nobody is asked what happened meanwhile: {error}");
-                }
+            if let Err(error) = noted.await {
+                return tracing::warn!("Couldn't keep how long this device was away: {error}");
             }
         }
-        if last.is_none_or(|last| now.saturating_sub(last) > DAY / 24) {
-            let now = serde_json::to_vec(&now).expect("a number");
-            if let Err(error) = store.set_custom_value(LAST_ONLINE, now).await {
-                tracing::warn!("Couldn't keep that this device is online: {error}");
+        if last.is_none_or(|last| now.saturating_sub(last) > DAY / 24)
+            && let Err(error) = save_one(active, LAST_ONLINE, &now).await
+        {
+            tracing::warn!("Couldn't keep that this device is online: {error}");
+        }
+        if let Err(error) = self.look_what_the_server_forgot(active).await {
+            tracing::warn!(
+                "It isn't known yet what the server has kept, it's asked again: {error}"
+            );
+        }
+    }
+
+    async fn look_what_the_server_forgot(&self, active: &Active) -> Result<()> {
+        let away: Vec<(u64, u64)> = load(active, AWAY).await?;
+        if away.is_empty() {
+            return Ok(());
+        }
+        let days = self.server_keeps(active).await?;
+        let new = away
+            .iter()
+            .filter_map(|&(last, back)| absence(last, back, days?));
+        let new: Vec<_> = new.collect();
+        if !new.is_empty() {
+            let mut all: Vec<Absence> = load(active, ABSENCES).await?;
+            all.extend(
+                new.iter()
+                    .filter(|one| !all.contains(one))
+                    .copied()
+                    .collect::<Vec<_>>(),
+            );
+            save(active, ABSENCES, &all).await?;
+            self.emit("account.absences", json!(all));
+        }
+        for one in new {
+            // The others have been asked about the longer ones already.
+            let away = away.iter().find(|(last, _)| *last == one.from);
+            if away.is_some_and(|(last, back)| back - last <= LONG) {
+                crate::own::note_absence(&active.client, one.from).await?;
             }
         }
+        let store = active.client.state_store();
+        store.remove_custom_value(AWAY).await?;
+        Ok(())
     }
 
     pub(crate) async fn absences(&self, active: &Active) -> Vec<Absence> {
-        known(active).await.unwrap_or_default()
+        load(active, ABSENCES).await.unwrap_or_default()
     }
 }
 
-async fn known(active: &Active) -> crate::Result<Vec<Absence>> {
-    let store = active.client.state_store();
-    let all = store.get_custom_value(ABSENCES).await?;
+async fn load<T: DeserializeOwned>(active: &Active, key: &[u8]) -> Result<Vec<T>> {
+    let all = active.client.state_store().get_custom_value(key).await?;
     Ok(all
         .and_then(|all| serde_json::from_slice(&all).ok())
         .unwrap_or_default())
+}
+
+async fn save<T: Serialize>(active: &Active, key: &[u8], all: &[T]) -> Result<()> {
+    save_one(active, key, &all[all.len().saturating_sub(MOST)..]).await
+}
+
+async fn save_one(active: &Active, key: &[u8], value: &(impl Serialize + ?Sized)) -> Result<()> {
+    let value = serde_json::to_vec(value)?;
+    let store = active.client.state_store();
+    store.set_custom_value(key, value).await?;
+    Ok(())
 }
 
 #[cfg(test)]

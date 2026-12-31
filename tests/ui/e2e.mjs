@@ -797,6 +797,9 @@ await step(['P5', 'FORGE'], 'Someone in the media room without a key receives th
   check(stranger.sent === 2 && stranger.seen.looks > (phone ? 5 : 20) && stranger.seen.other.looks > 5, `the stranger sent nothing, so this proves nothing: ${JSON.stringify(stranger)}`)
   for (const seen of [stranger.seen, stranger.seen.other]) check(seen.red === 0 && seen.played === 0 && seen.tiles === 2, `a stranger was let in: ${JSON.stringify(stranger)}`)
   if (!phone) {
+    // Somebody who is in the call and has the keys can come once more under another name. The window says so.
+    const more = `${real.split('|')[0]}|MORE`
+    await speakAs(`more${id}`, more, () => M.getByText('with one more device').waitFor({ timeout: 60_000 }))
     // His own app would come back at once, so it's kept away for as long as his double speaks.
     await T.evaluate(() => {
       window.away = true
