@@ -751,7 +751,9 @@ impl Active {
     ) -> bool {
         let key = format!("{OF_MESSAGE}{message}");
         let _guard = self.files.owners.lock().await;
-        let before = self.saved::<OfMessage>(key.as_bytes()).await;
+        let Ok(before) = self.saved_for_sure::<OfMessage>(key.as_bytes()).await else {
+            return false;
+        };
         if let Some(OfMessage::Files(_)) = before {
             return false;
         }
@@ -764,7 +766,11 @@ impl Active {
                 by: Some(by.to_owned()),
                 also: vec![],
             };
-            match self.saved::<CameWith>(key.as_bytes()).await {
+            // Without that this message would be the only one that it came with.
+            let Ok(first) = self.saved_for_sure::<CameWith>(key.as_bytes()).await else {
+                continue;
+            };
+            match first {
                 Some(mut first) => {
                     if first.hear(this) {
                         self.save(key.as_bytes(), &first).await;
@@ -846,12 +852,21 @@ impl Active {
         let _guard = self.files.owners.lock().await;
         // Those that couldn't be removed. What is known of them stays, so that they go the next time.
         let mut left_here = Vec::new();
-        match self.saved::<OfMessage>(key.as_bytes()).await {
+        let Ok(known) = self.saved_for_sure::<OfMessage>(key.as_bytes()).await else {
+            self.is_still_here(message).await;
+            return false;
+        };
+        match known {
             Some(OfMessage::Files(files)) => {
                 for file in &files {
                     let first = format!("{CAME_WITH}{}", name(file));
-                    let Some(known) = self.saved::<CameWith>(first.as_bytes()).await else {
-                        continue;
+                    let known = match self.saved_for_sure::<CameWith>(first.as_bytes()).await {
+                        Ok(Some(known)) => known,
+                        Ok(None) => continue,
+                        Err(_) => {
+                            left_here.push(file.clone());
+                            continue;
+                        }
                     };
                     if let Some(left) = known.without(message) {
                         self.save(first.as_bytes(), &left).await;
@@ -881,27 +896,37 @@ impl Active {
         }
         self.save(key.as_bytes(), &OfMessage::Files(left_here))
             .await;
-        let mut later = self.still_here().await;
-        later.insert(message.to_owned());
-        self.note_still_here(later).await;
+        self.is_still_here(message).await;
         false
     }
 
-    async fn still_here(&self) -> BTreeSet<OwnedEventId> {
-        let mut all: BTreeSet<_> = self.saved(STILL_HERE).await.unwrap_or_default();
-        let here = self.files.still_here.lock().expect("not poisoned");
-        all.extend(here.iter().cloned());
-        all
+    async fn is_still_here(&self, message: &EventId) {
+        let (mut later, is_sure) = self.still_here().await;
+        later.insert(message.to_owned());
+        self.note_still_here(later, is_sure).await;
     }
 
-    async fn note_still_here(&self, all: BTreeSet<OwnedEventId>) {
-        self.save(STILL_HERE, &all).await;
+    /// And whether that's all of them.
+    async fn still_here(&self) -> (BTreeSet<OwnedEventId>, bool) {
+        let saved = self.saved_for_sure(STILL_HERE).await;
+        let is_sure = saved.is_ok();
+        let mut all: BTreeSet<_> = saved.ok().flatten().unwrap_or_default();
+        let here = self.files.still_here.lock().expect("not poisoned");
+        all.extend(here.iter().cloned());
+        (all, is_sure)
+    }
+
+    async fn note_still_here(&self, all: BTreeSet<OwnedEventId>, is_sure: bool) {
+        // Those that can't be read right now would be written over.
+        if is_sure {
+            self.save(STILL_HERE, &all).await;
+        }
         *self.files.still_here.lock().expect("not poisoned") = all;
     }
 
     /// The files of messages that are gone, and that couldn't be removed with them.
     async fn forget_what_is_still_here(&self) {
-        let before = self.still_here().await;
+        let (before, _) = self.still_here().await;
         let mut gone = BTreeSet::new();
         for message in before {
             if self.forget_files_of(&message).await {
@@ -910,9 +935,9 @@ impl Active {
         }
         if !gone.is_empty() {
             let _guard = self.files.owners.lock().await;
-            let mut left = self.still_here().await;
+            let (mut left, is_sure) = self.still_here().await;
             left.retain(|message| !gone.contains(message));
-            self.note_still_here(left).await;
+            self.note_still_here(left, is_sure).await;
         }
     }
 }

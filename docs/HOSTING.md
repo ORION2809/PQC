@@ -8,7 +8,7 @@ This page has the details. These are the parts, and the tests run them on one co
 
 | Part | What it does | What it can see |
 |---|---|---|
-| Synapse 1.167.1, unmodified | Accounts, chats, encrypted files | Who talks to whom and when, never what |
+| Synapse 1.167.1, unmodified | Accounts, chats, encrypted files | Who talks to whom and when, and all names and pictures. No message, file or call |
 | PostgreSQL | Synapse's database. SQLite is for tests only | The same |
 | LiveKit 1.14.1, unmodified | Passes call media on | Who is in a call, sizes and timing, no picture or sound |
 | `nacre-call-token` (this repository) | Hands out call tickets to signed-in people | User name, device and a random call name |

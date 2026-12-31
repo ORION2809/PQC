@@ -385,7 +385,8 @@ impl Engine {
                 let keys = async {
                     let _turn = active.backup.lock().await;
                     let backup = active.client.encryption().symmetric_backup();
-                    Ok::<_, Error>(backup.is_enabled().await? && backup.upload().await.is_err())
+                    // The server can also say that there's no backup any more.
+                    Ok::<_, Error>(!backup.is_enabled().await? || backup.upload().await.is_err())
                 };
                 let keys = tokio::time::timeout(Duration::from_secs(5), keys).await;
                 let keys_behind = keys.map_or(Ok(true), |behind| behind)?;
@@ -1923,15 +1924,19 @@ async fn put_back_at(server: &url::Url) -> Option<(Option<u64>, Option<u64>)> {
         .send()
         .await
         .ok()?;
-    if restored.status().is_server_error() {
+    let is_there = restored.status().is_success();
+    // All devices ask at once when it was. A refusal, or something else in its place, isn't a no.
+    if !is_there && ![404, 410].contains(&restored.status().as_u16()) {
         return None;
     }
     let date = restored.headers().get("date");
     let date = date.and_then(|date| httpdate::parse_http_date(date.to_str().ok()?).ok());
     let server_time = date.map(millis);
-    let known = restored.status().is_success();
     let text = restored.text().await.ok()?;
-    let at = text.trim().parse().ok().filter(|_| known);
+    let at = match is_there {
+        true => Some(text.trim().parse().ok()?),
+        false => None,
+    };
     Some((at, server_time))
 }
 

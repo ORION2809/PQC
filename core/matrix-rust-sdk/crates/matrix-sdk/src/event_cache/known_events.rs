@@ -529,8 +529,20 @@ pub(super) mod waiting {
     }
 
     pub(super) async fn load(client: &Client) -> Vec<Waiting> {
-        let saved = client.state_store().get_custom_value(STORE_KEY).await.ok().flatten();
-        saved.and_then(|saved| serde_json::from_slice(&saved).ok()).unwrap_or_default()
+        load_for_sure(client).await.unwrap_or_default()
+    }
+
+    /// Nothing if they can't be read right now. Whoever took that for none would write over them.
+    async fn load_for_sure(client: &Client) -> Option<Vec<Waiting>> {
+        match client.state_store().get_custom_value(STORE_KEY).await {
+            Ok(saved) => Some(
+                saved.and_then(|saved| serde_json::from_slice(&saved).ok()).unwrap_or_default(),
+            ),
+            Err(error) => {
+                warn!("Couldn't read the redactions that wait: {error}");
+                None
+            }
+        }
     }
 
     async fn save(client: &Client, all: &[Waiting]) {
@@ -546,7 +558,7 @@ pub(super) mod waiting {
 
     pub(super) async fn add(client: &Client, new: impl IntoIterator<Item = Waiting>) {
         let _turn = TURN.lock().await;
-        let mut all = load(client).await;
+        let Some(mut all) = load_for_sure(client).await else { return };
         let mut is_new = false;
         for new in new {
             match all.iter_mut().find(|one| one.is_same(&new)) {
@@ -715,7 +727,7 @@ pub(super) mod waiting {
                 return;
             }
             let _turn = TURN.lock().await;
-            let mut still = load(client).await;
+            let Some(mut still) = load_for_sure(client).await else { return };
             // One that came with its signature meanwhile is another one.
             still.retain(|one| !done.iter().any(|gone| gone.is_same(one) && gone.reason == one.reason));
             save(client, &still).await;

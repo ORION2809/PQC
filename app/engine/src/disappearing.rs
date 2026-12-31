@@ -200,10 +200,16 @@ pub(crate) async fn edits_what_is_over<T>(room: &Room, event: &Raw<T>) -> bool {
 /// This device's own copy of a message. Asking the server for one that isn't here would tell it which
 /// messages belong together, or what someone was looking for.
 pub(crate) async fn on_this_device(room: &Room, event: &EventId) -> Option<TimelineEvent> {
+    here_for_sure(room, event).await.ok().flatten()
+}
+
+/// The same for whoever goes by it that a message isn't here. If it can't be read right now, nobody knows.
+pub(crate) async fn here_for_sure(room: &Room, event: &EventId) -> Result<Option<TimelineEvent>> {
     let client = room.client();
-    let cache = client.event_cache()?;
-    let (cache, _guard) = cache.room(room.room_id()).await.ok()?;
-    cache.find_event(event).await.ok().flatten()
+    let cache = client.event_cache();
+    let cache = cache.ok_or_else(|| internal("There’s no event cache"))?;
+    let (cache, _guard) = cache.room(room.room_id()).await.map_err(internal)?;
+    cache.find_event(event).await.map_err(internal)
 }
 
 /// The edits of a message that aren't deleted yet.

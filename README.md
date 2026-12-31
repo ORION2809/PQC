@@ -165,7 +165,7 @@ The full story: [design](docs/DESIGN.md) · [decisions and reasons](docs/DECISIO
 | Sound and picture of calls | Who writes to or calls whom, when, and how much |
 | The keys, the recovery key and the encrypted backup of old messages | IP addresses, device names, how far someone has read, and whom they blocked |
 
-A server set up as below deletes messages and files after 30 days. The devices keep theirs. There is no
+A server set up as below deletes messages and files after 30 days. The devices keep theirs until they're signed out. There is no
 other copy: whoever loses their only phone loses what was older. More in [docs/PRIVACY.md](docs/PRIVACY.md).
 
 ## The parts

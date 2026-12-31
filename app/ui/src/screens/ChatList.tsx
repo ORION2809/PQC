@@ -126,7 +126,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
             if (yes) await attempt(run('people.block', { user: blocking.user_id, on: true }))
             setBlocking(null)
           }}>
-            <p>{blocking.user_id} invited you more than once. After you block them, you won’t see messages, invitations or calls from them, and the invitations that are still here go away.</p>
+            <p>{blocking.user_id} invited you more than once. After you block them, you won’t see messages or invitations from them, they can’t call you, and the invitations that are still here go away.</p>
             <p>They aren’t told that you blocked them. You can unblock them in Settings.</p>
           </Confirm>
         )}

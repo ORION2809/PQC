@@ -1465,7 +1465,7 @@ pub(crate) async fn tell_who_was_taken_out(room: &Room, user: &UserId, is_out: b
         () = &mut telling => true,
         () = somebody => false,
     };
-    let nobody_else = rooms::other_person(room).await.is_some();
+    let nobody_else = is_for_two(room).await;
     if is_out && (heard.load(Ordering::Relaxed) || nobody_else) {
         let done = change(room, |book| {
             book.half_out.remove(user);
@@ -1491,6 +1491,12 @@ pub(crate) async fn tell_that_we_go(room: &Room, heard: &AtomicBool) {
     tell_who_is_out(room, Out { user, at, often }, others, heard).await;
 }
 
+/// If that can't be read right now it's no: only the server would say so.
+async fn is_for_two(room: &Room) -> bool {
+    let with = rooms::with_whom(room).await;
+    with.is_ok_and(|with| with.is_some())
+}
+
 /// Tell the others, encrypted, that somebody is out of the group. The server could keep it to itself
 /// that they left, and then everyone else would go on sending them keys.
 ///
@@ -1499,7 +1505,7 @@ pub(crate) async fn tell_that_we_go(room: &Room, heard: &AtomicBool) {
 /// If the server shows them to this device too, nothing is sent to the chat, because they'd get the key.
 /// So it also goes to each device of the others.
 async fn tell_who_is_out(room: &Room, out: Out, others: Vec<Out>, heard: &AtomicBool) {
-    if rooms::other_person(room).await.is_some() {
+    if is_for_two(room).await {
         return;
     }
     let to_the_chat = async {
@@ -2306,8 +2312,10 @@ async fn adopt(room: &Room) -> Result<Book> {
 
 /// Whether this person belongs in the chat, whatever the server says.
 pub(crate) async fn belongs(room: &Room, user: &UserId) -> bool {
-    if let Some(contact) = rooms::other_person(room).await {
-        return *contact == *user;
+    match rooms::with_whom(room).await {
+        Ok(Some(contact)) => return *contact == *user,
+        Ok(None) => (),
+        Err(_) => return false,
     }
     let has = |book: Book| book.words.has(user);
     let known = read_with_care(room).await;
@@ -2318,7 +2326,7 @@ pub(crate) async fn belongs(room: &Room, user: &UserId) -> bool {
 ///
 /// Chats for two are held to the one person instead, see `rooms::intruders`.
 pub(crate) async fn strangers(room: &Room) -> Result<Vec<OwnedUserId>> {
-    if room.state() != RoomState::Joined || rooms::other_person(room).await.is_some() {
+    if room.state() != RoomState::Joined || rooms::with_whom(room).await?.is_some() {
         return Ok(Vec::new());
     }
     let there = room.members_no_sync(RoomMemberships::ACTIVE).await?;
@@ -3000,7 +3008,7 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
     type Turns = HashMap<(OwnedUserId, OwnedRoomId), Arc<tokio::sync::Mutex<()>>>;
     static TOLD: LazyLock<std::sync::Mutex<Told>> = LazyLock::new(Default::default);
 
-    if room.state() != RoomState::Joined || rooms::other_person(room).await.is_some() {
+    if room.state() != RoomState::Joined || rooms::with_whom(room).await?.is_some() {
         return Ok(());
     }
     let own = room.own_user_id();
@@ -3281,7 +3289,7 @@ impl Engine {
         room: &Room,
         before: &mut HashMap<OwnedRoomId, Vec<OwnedUserId>>,
     ) {
-        if room.state() != RoomState::Joined || rooms::other_person(room).await.is_some() {
+        if room.state() != RoomState::Joined || is_for_two(room).await {
             return;
         }
         if let Err(error) = finish_taking_out(active, room).await {

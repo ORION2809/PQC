@@ -177,8 +177,8 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
           if (await attempt(run('people.block', { user: other.user_id, on: true }).then(() => true))) await leave(true)
           else over()
         }}>
-          <p>You won’t see messages, invitations or calls from them. This chat goes from your devices, and it doesn’t come back when you unblock them in Settings.</p>
-          <p>They aren’t told that you blocked them, but they see that you left this chat. In groups that you’re both in, they still see what you write.</p>
+          <p>You won’t see messages or invitations from them, and they can’t call you. This chat goes from your devices, and it doesn’t come back when you unblock them in Settings.</p>
+          <p>They aren’t told that you blocked them, but they see that you left this chat. In groups that you’re both in, they still see what you write, and in calls there they hear and see you.</p>
         </Confirm>
       )}
       {asking && typeof asking === 'object' && 'steps' in asking && (
@@ -197,8 +197,8 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
           }
           over()
         }}>
-          <p>You won’t see messages, invitations or calls from <span className="mono">{asking.blocks.user_id}</span>, here or anywhere else. You can unblock them here or in Settings.</p>
-          <p>They aren’t told that you blocked them. They stay in the group, and still see what you write in it.</p>
+          <p>You won’t see messages or invitations from <span className="mono">{asking.blocks.user_id}</span>, here or anywhere else, and they can’t call you. You can unblock them here or in Settings.</p>
+          <p>They aren’t told that you blocked them. They stay in the group, still see what you write in it, and hear and see you in its calls.</p>
         </Confirm>
       )}
       {asking && typeof asking === 'object' && 'user_id' in asking && (
@@ -215,7 +215,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
       {asking === 'rename' && <Rename now={info.name} onDone={async (name) => { if (!name || (await change({ name }))) over() }} />}
       {asking === 'timer' && (
         <Dialog title="Disappearing messages" onClose={() => setAsking(null)}>
-          <p>New messages go from everyone’s devices and the server after this time. Someone can still take a screenshot.</p>
+          <p>New messages go from everyone’s devices this long after they were sent, read or not. The server keeps the locked text about a day longer, and locked files until it deletes them anyway. Someone can still take a screenshot.</p>
           <div className="choices" role="radiogroup" aria-label="Keep messages for">
             {disappearChoices.map(([seconds, label]) => (
               <button key={seconds} type="button" role="radio" aria-checked={(info.disappearing ?? 0) === seconds} disabled={sending !== null} aria-busy={sending === seconds} onClick={async () => {

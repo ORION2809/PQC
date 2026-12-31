@@ -529,8 +529,15 @@ function receiptsAre(on: boolean) {
   if (!on) run('timeline.hush_reads').catch(() => {})
 }
 export function chooseReceipts(on: boolean) {
+  const before = readReceipts.get()
   receiptsAre(on)
-  run('account.set_receipts', { on }).catch((error) => console.warn('The other devices don’t know yet', words(error)))
+  run('account.set_receipts', { on }).catch(async (error) => {
+    // At the next start it goes by what the engine has. If it doesn't have this, nobody may think so here.
+    const saved = await run<{ on: boolean | null }>('account.receipts').catch(() => null)
+    if (saved?.on === on) return console.warn('The other devices don’t know yet', words(error))
+    receiptsAre(before)
+    say(words(error), 'error')
+  })
 }
 
 /** Without a connection the engine keeps it, and the server hears of it as soon as there's one again. */
@@ -660,8 +667,9 @@ listen('trust.identities', ({ people }: { people?: string[] }) => {
   identities.set((n) => n + 1)
 })
 listen('calls.ringing', (ring: Ringing) => ringing.set((all) => [...all.filter((one) => one.room !== ring.room), ring]))
-listen('account.signed_out_by_server', ({ had_lock }: { had_lock?: boolean }) =>
-  say(`The server signed this device out. Sign in again${had_lock ? ', and turn the app lock on again in Settings' : ''}.`, 'error'))
+/** Stays until somebody signs in: the chats that were here are gone, and nobody asked for it on this device. */
+export const signedOutByServer = kept<{ had_lock: boolean } | null>('signed-out-by-server', null)
+listen('account.signed_out_by_server', ({ had_lock }: { had_lock?: boolean }) => signedOutByServer.set({ had_lock: Boolean(had_lock) }))
 
 /** Goes up then, so that an answer to an earlier question isn't kept. */
 let life = 0

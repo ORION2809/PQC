@@ -7,8 +7,8 @@ and compared with ordinary Matrix: [what can a Matrix chat server see?](https://
 This describes what the code does. It isn't a privacy policy: whoever runs the servers has to write one,
 with their name, place and contact, and have it checked. The app stores ask for it too.
 
-A server that somebody has taken over can do one more thing: it sees the password while a person signs in or
-types it to confirm something, as with any service that asks for one. With it alone nobody reads messages. A new
+A server that somebody has taken over can do two more things. It can say that a device is signed out, and that
+device then deletes its chats, as if it had been lost. And it sees the password while a person signs in or types it to confirm something, as with any service that asks for one. With it alone nobody reads messages. A new
 device needs the approval of another one or the recovery key for that. So the password should be one that is used
 nowhere else, and never the same as the recovery key.
 
@@ -54,7 +54,9 @@ The names of someone's devices can be read by everyone with an account on the sa
 ### How long it stays there
 
 A server set up with [hosting/](../hosting) deletes messages and files 30 days after they were sent,
-whether everyone has them or not. The devices keep theirs. The nightly copies of the database are two
+whether everyone has them or not. The devices keep theirs until they're signed out. What somebody deletes, or what
+disappears, goes from the devices at once. Its locked text goes from the server about a day later, and a locked
+file after the 30 days. The nightly copies of the database are two
 days old at most, so after 32 days nothing that anyone sent is left, in any copy. If no new copy can be made, because the disk
 is full for example, the newest one stays until there is one, and two weeks at most.
 

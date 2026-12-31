@@ -412,7 +412,7 @@ impl Engine {
                     forwarded,
                     reply_to.as_deref(),
                 )
-                .await;
+                .await?;
                 let content = match reply_to {
                     Some(event_id) => {
                         let reply = Reply {
@@ -958,7 +958,9 @@ impl Engine {
                     };
                     // It can have waited here while somebody deleted the message.
                     if ["m.replace", "m.annotation"].contains(&&*how)
-                        && disappearing::is_deleted_here(&room, &message).await
+                        && disappearing::here_for_sure(&room, &message)
+                            .await?
+                            .is_some_and(|message| disappearing::is_deleted(message.raw()))
                     {
                         return Err(Error::new(sent::NEWER, "That message was deleted."));
                     }
@@ -966,7 +968,7 @@ impl Engine {
                         nothing_newer_elsewhere(&room, &message).await?;
                         engine.nobody_came_since(&room, &message).await?;
                     }
-                    Ok(what_it_belongs_to(&room, &message, &how).await)
+                    what_it_belongs_to(&room, &message, &how).await
                 };
                 let fine: Result<_> = fine.await;
                 fine.map_err(|error| {
@@ -1253,7 +1255,7 @@ impl Engine {
                 args.forwarded,
                 args.reply_to.as_deref(),
             )
-            .await,
+            .await?,
             in_reply_to: args.reply_to,
             mentions: (!args.mentions.is_empty()).then(|| Mentions::with_user_ids(args.mentions)),
             ..Default::default()
@@ -1420,8 +1422,10 @@ async fn extra_content(
     shown: Option<u64>,
     forwarded: bool,
     reply_to: Option<&EventId>,
-) -> Option<Map<String, Value>> {
+) -> Result<Option<Map<String, Value>>> {
     let mut extra = Map::new();
+    // If it can't be read right now, only the server would say how long this message stays.
+    let said = timer::said(room).await?;
     let seconds = match shown {
         Some(seconds) => Some(seconds).filter(|seconds| *seconds > 0),
         None => rooms::disappearing(room).await,
@@ -1429,7 +1433,7 @@ async fn extra_content(
     if let Some(seconds) = seconds {
         extra.insert(EXPIRES_IN.to_owned(), seconds.into());
     }
-    if let Ok(Some(said)) = timer::said(room).await {
+    if let Some(said) = said {
         extra.insert(timer::TIMER.to_owned(), json!(said));
     }
     let out = crate::let_in::who_is_out(room).await;
@@ -1447,7 +1451,7 @@ async fn extra_content(
     }
     let salt = STANDARD.encode(&crate::vault::random_secret()[..16]);
     extra.insert(SALT.to_owned(), salt.into());
-    Some(extra)
+    Ok(Some(extra))
 }
 
 /// Inside the encrypted reply: a fingerprint of the message that it answers.
@@ -1997,13 +2001,17 @@ fn problem(error: &matrix_sdk::Error) -> &'static str {
 /// Goes into a change or a reaction before it's encrypted. The server names the messages, and could
 /// give one the name of another. And a change of a message that disappears has to go with it, also
 /// for someone who doesn't have the message itself.
-async fn what_it_belongs_to(room: &Room, message: &EventId, how: &str) -> Map<String, Value> {
+async fn what_it_belongs_to(
+    room: &Room,
+    message: &EventId,
+    how: &str,
+) -> Result<Map<String, Value>> {
     let mut more = Map::new();
-    let Some(message) = disappearing::on_this_device(room, message).await else {
-        return more;
+    let Some(message) = disappearing::here_for_sure(room, message).await? else {
+        return Ok(more);
     };
     if message.encryption_info().is_none() {
-        return more;
+        return Ok(more);
     }
     // An own message that went out more than once has a name for each time.
     let name = |field: &str| message.raw().get_field::<Value>(field).ok().flatten();
@@ -2021,7 +2029,7 @@ async fn what_it_belongs_to(room: &Room, message: &EventId, how: &str) -> Map<St
     if how == "m.replace" && is_passed_on(message.raw()) {
         more.insert(FORWARDED.to_owned(), json!(true));
     }
-    more
+    Ok(more)
 }
 
 /// What an event says, in the few kinds that the interface draws.
