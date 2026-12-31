@@ -139,9 +139,17 @@ impl BackPaginationQueue {
 
         spawn(async move {
             let mut pause = GAP_FIRST_PAUSE;
+            let mut came_empty = 0;
             loop {
                 match handle.join().await.reason {
                     BackPaginationStopReason::Failed => {
+                        sleep(pause).await;
+                        pause = (pause * 2).min(GAP_LONGEST_PAUSE);
+                    }
+                    // Another run can have taken the newer gap out of its hands, and
+                    // this one looked for it in vain. The older one is still there.
+                    BackPaginationStopReason::NoDataAvailable if came_empty < MOST_EMPTY_PAGES => {
+                        came_empty += 1;
                         sleep(pause).await;
                         pause = (pause * 2).min(GAP_LONGEST_PAUSE);
                     }
@@ -1322,7 +1330,13 @@ mod tests {
         server.sync_room(&client, known).await;
 
         server.mock_room_messages().match_from("older").error500().up_to_n_times(1).mount().await;
-        for (from, ids, wait) in [("older", ["$2", "$1"], 0), ("newer", ["$4", "$3"], 400)] {
+        // The end of the newer page is where the older gap begins.
+        let pages = [
+            ("older", ["$2", "$1"], 0),
+            ("newer", ["$4", "$3"], 400),
+            ("before", ["$2", "$1"], 0),
+        ];
+        for (from, ids, wait) in pages {
             let events = ids.map(|id| message(id).into_raw_timeline().json().to_owned());
             let page = serde_json::json!({
                 "start": "unused",
@@ -1345,7 +1359,7 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(30)).await;
         }
 
-        for _ in 0..150 {
+        for _ in 0..500 {
             if cache.stored_events(room_id).await.unwrap().len() == 5 {
                 break;
             }

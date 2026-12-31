@@ -193,6 +193,7 @@ chmod 755 /var/lib/nacre-build/wrapper
 printf '[build]\nrustc-wrapper = "/var/lib/nacre-build/wrapper"\n' | tee /var/lib/nacre-build/.cargo/config.toml > /var/lib/nacre-build/src/.cargo/config.toml
 ln -s /srv/of-root /var/lib/nacre-build/src/Cargo.toml
 chown -hR nacre-build: /var/lib/nacre-build
+git checkout -q "$next" -- hosting/server/install.sh
 rebuilt=$(change "A change of the program for calls" app/call-token/src/main.rs '$a// Changed.')
 echo "$rebuilt" >> /srv/passed
 # And a broken-into Synapse holds a table of its own for ever.

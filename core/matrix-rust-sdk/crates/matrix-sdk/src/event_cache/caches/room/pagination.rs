@@ -400,8 +400,8 @@ impl PaginatedCache for Arc<RoomEventCacheInner> {
 
         let DeduplicationOutcome {
             all_events: mut events,
-            in_memory_duplicated_event_ids,
-            in_store_duplicated_event_ids,
+            mut in_memory_duplicated_event_ids,
+            mut in_store_duplicated_event_ids,
             non_empty_all_duplicates: all_duplicates,
         } = filter_duplicate_events(
             &state.state.own_user_id,
@@ -463,6 +463,16 @@ impl PaginatedCache for Arc<RoomEventCacheInner> {
             events.reverse();
             new_token = None;
         } else if !all_duplicates {
+            events.reverse();
+            state
+                .add_what_was_left_out(
+                    &mut events,
+                    &mut in_memory_duplicated_event_ids,
+                    &mut in_store_duplicated_event_ids,
+                    prev_gap_id,
+                )
+                .await?;
+            events.reverse();
             // Let's forget all the previous events.
             state
                 .remove_events(in_memory_duplicated_event_ids, in_store_duplicated_event_ids)
@@ -573,9 +583,20 @@ mod every_way_to_hear_of_events {
         room_id: &'a RoomId,
         seed: u64,
         events: Vec<TimelineEvent>,
+        /// Whether our user has blocked somebody. What that person wrote is left
+        /// out then, though it counts as told.
+        blocks: bool,
+    }
+
+    fn blocked() -> &'static UserId {
+        user_id!("@blocked:localhost")
     }
 
     impl Server<'_> {
+        fn is_told(&self, event: &TimelineEvent) -> bool {
+            !self.blocks || event.sender().as_deref() != Some(blocked())
+        }
+
         fn takes(&mut self, sender: &UserId) -> TimelineEvent {
             let n = self.events.len() + 1;
             let event = EventFactory::new()
@@ -599,13 +620,18 @@ mod every_way_to_hear_of_events {
             (start < end).then(|| Timeline {
                 limited,
                 prev_batch: Some(start.to_string()),
-                events: self.events[start..end].to_vec(),
+                events: self.events[start..end]
+                    .iter()
+                    .filter(|event| self.is_told(event))
+                    .cloned()
+                    .collect(),
             })
         }
 
         fn tells_before(&self, token: usize, limit: usize) -> (Vec<TimelineEvent>, Option<String>) {
             let start = token.saturating_sub(limit);
-            let events = self.events[start..token].iter().rev().cloned().collect();
+            let events = self.events[start..token].iter().rev();
+            let events = events.filter(|event| self.is_told(event)).cloned().collect();
             (events, (start > 0).then(|| start.to_string()))
         }
     }
@@ -643,17 +669,18 @@ mod every_way_to_hear_of_events {
         client: &Client,
         seed: u64,
         disk: Option<&ControlledMemoryStore>,
+        blocking: bool,
     ) -> Option<String> {
         let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         for _ in 0..5 {
             dice.below(2);
         }
-        let room_id = &*RoomId::parse(format!("!r{seed}:localhost")).unwrap();
+        let room_id = &*RoomId::parse(format!("!r{seed}{blocking}:localhost")).unwrap();
         let me = client.user_id().unwrap().to_owned();
         client.base_client().get_or_create_room(room_id, RoomState::Joined);
         let (cache, _drop_handles) = client.event_cache().unwrap().room(room_id).await.unwrap();
 
-        let mut server = Server { room_id, seed, events: Vec::new() };
+        let mut server = Server { room_id, seed, events: Vec::new(), blocks: false };
         let mut story = Vec::new();
         // How far the last answer went that got here.
         let mut position = 0;
@@ -680,6 +707,16 @@ mod every_way_to_hear_of_events {
                     story.push(format!("the disk fails after {good} writes"));
                 }
                 disk.fail_one_write_after(good);
+            }
+            if blocking {
+                if dice.below(5) == 0 {
+                    server.blocks = !server.blocks;
+                    story.push(format!("somebody is blocked: {}", server.blocks));
+                }
+                if dice.below(2) == 0 {
+                    server.takes(blocked());
+                    story.push(format!("they write {}", server.events.len()));
+                }
             }
             match dice.below(12) {
                 0..=2 => {
@@ -784,8 +821,14 @@ mod every_way_to_hear_of_events {
         }
 
         // The newest one is on the screen before anyone asks for older ones.
-        let newest = server.events.len().to_string();
-        let hidden = !server.events.is_empty() && !ids(&cache).await.contains(&newest);
+        let theirs = |n: &String| {
+            let event = &server.events[n.parse::<usize>().unwrap() - 1];
+            event.sender().as_deref() == Some(blocked())
+        };
+        let newest = Some(server.events.len()).filter(|n| *n > 0).map(|n| n.to_string());
+        let newest = newest.filter(|n| !theirs(n));
+        let before = ids(&cache).await;
+        let hidden = newest.is_some_and(|newest| !before.contains(&newest));
 
         let mut reached = false;
         for _ in 0..200 {
@@ -810,10 +853,12 @@ mod every_way_to_hear_of_events {
             }
         }
 
-        let (has, should) = (
-            ids(&cache).await,
-            (1..=server.events.len()).map(|n| n.to_string()).collect::<Vec<_>>(),
-        );
+        // Nobody has to know what a blocked person wrote. Whoever knows it has it in its place.
+        let has = ids(&cache).await;
+        let should = (1..=server.events.len())
+            .map(|n| n.to_string())
+            .filter(|n| !theirs(n) || has.contains(n))
+            .collect::<Vec<_>>();
         (hidden || has != should).then(|| {
             let missing = should.iter().any(|one| !has.contains(one));
             format!(
@@ -867,8 +912,9 @@ mod every_way_to_hear_of_events {
             .await;
         let mut wrong = Vec::new();
         for seed in seeds {
-            wrong.extend(one_life(&clients[seed as usize / 2 % 2], seed, None).await);
-            wrong.extend(one_life(&with_a_bad_disk, seed, Some(&disk)).await);
+            wrong.extend(one_life(&clients[seed as usize / 2 % 2], seed, None, false).await);
+            wrong.extend(one_life(&with_a_bad_disk, seed, Some(&disk), false).await);
+            wrong.extend(one_life(&clients[seed as usize / 2 % 2], seed, None, true).await);
         }
         wrong.sort_by_key(|story| story.len());
         let missing = wrong.iter().filter(|story| story.starts_with("MISSING")).count();
@@ -897,7 +943,7 @@ mod every_way_to_hear_of_events {
         client.base_client().get_or_create_room(room_id, RoomState::Joined);
         let (cache, _drop_handles) = client.event_cache().unwrap().room(room_id).await.unwrap();
 
-        let mut server = Server { room_id, seed: 1, events: Vec::new() };
+        let mut server = Server { room_id, seed: 1, events: Vec::new(), blocks: false };
         for _ in 0..4 {
             server.takes(user_id!("@other:localhost"));
         }

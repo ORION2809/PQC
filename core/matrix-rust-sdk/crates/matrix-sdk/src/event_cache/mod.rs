@@ -54,7 +54,7 @@ use tokio::sync::{
     broadcast::{Receiver, Sender, channel},
     mpsc,
 };
-use tracing::{info, instrument, trace};
+use tracing::{debug, info, instrument, trace};
 
 use crate::{
     Client,
@@ -904,10 +904,10 @@ impl EventCacheInner {
             trace!(?room_id, "Handling a `LeftRoomUpdate`");
 
             let handled = async {
-                self.all_caches_for_room(&room_id)
-                    .await?
-                    .handle_left_room_update(left_room_update)
-                    .await
+                match self.caches_if_known(&room_id).await? {
+                    Some(caches) => caches.handle_left_room_update(left_room_update).await,
+                    None => Ok(()),
+                }
             };
             result = result.and(handled.await);
         }
@@ -917,10 +917,10 @@ impl EventCacheInner {
             trace!(?room_id, "Handling a `JoinedRoomUpdate`");
 
             let handled = async {
-                self.all_caches_for_room(&room_id)
-                    .await?
-                    .handle_joined_room_update(joined_room_update)
-                    .await
+                match self.caches_if_known(&room_id).await? {
+                    Some(caches) => caches.handle_joined_room_update(joined_room_update).await,
+                    None => Ok(()),
+                }
             };
             result = result.and(handled.await);
         }
@@ -931,6 +931,27 @@ impl EventCacheInner {
         // events, which is not handled by the Event Cache for the moment.
 
         result
+    }
+
+    /// Not part of the upstream SDK: the caches of a room, or nothing if the
+    /// client doesn't know the room.
+    ///
+    /// The server can still have something to say about a room that was
+    /// forgotten here, like who has read what. With an error the answer would
+    /// count as not received, the server would send the same one again, and
+    /// nothing would arrive any more.
+    async fn caches_if_known(
+        &self,
+        room_id: &RoomId,
+    ) -> Result<Option<OwnedRwLockReadGuard<CachesByRoom, Caches>>> {
+        match self.all_caches_for_room(room_id).await {
+            Ok(caches) => Ok(Some(caches)),
+            Err(EventCacheError::RoomNotFound { .. }) => {
+                debug!(?room_id, "Got something for a room that nobody knows");
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Return all the event caches associated to a specific room.
@@ -1014,11 +1035,38 @@ mod tests {
         JoinedRoomBuilder, SyncResponseBuilder, TestRoom, User, async_test,
         event_factory::EventFactory,
     };
-    use ruma::event_id;
+    use ruma::{event_id, room_id};
     use tokio::time::sleep;
 
     use super::{EventCacheError, RoomEventCacheGenericUpdate};
     use crate::test_utils::{assert_event_matches_msg, client::MockClientBuilder};
+
+    /// Not part of the upstream SDK: a room was forgotten here, and the server
+    /// still says who types in it. The news of the other rooms count.
+    #[async_test]
+    async fn test_news_of_a_forgotten_room_are_no_error() {
+        let client = MockClientBuilder::new(None).build().await;
+        let room_id = room_id!("!here:localhost");
+        client.base_client().get_or_create_room(room_id, matrix_sdk_base::RoomState::Joined);
+        let event_cache = client.event_cache().unwrap();
+
+        let f = EventFactory::new().room(room_id).sender(ruma::user_id!("@a:localhost"));
+        let mut updates = RoomUpdates::default();
+        updates.joined.insert(room_id!("!gone:localhost").to_owned(), JoinedRoomUpdate::default());
+        updates.left.insert(room_id!("!left:localhost").to_owned(), Default::default());
+        updates.joined.insert(
+            room_id.to_owned(),
+            JoinedRoomUpdate {
+                timeline: Timeline {
+                    events: vec![f.text_msg("still here").event_id(event_id!("$1")).into_event()],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        event_cache.handle_room_updates(updates).await.unwrap();
+        assert_eq!(event_cache.stored_events(room_id).await.unwrap().len(), 1);
+    }
 
     #[cfg(not(target_family = "wasm"))]
     #[async_test]

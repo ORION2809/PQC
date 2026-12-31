@@ -725,6 +725,7 @@ impl Engine {
         let session = SESSION.fetch_add(1, Ordering::Relaxed);
         let engine = self.clone();
         let mut blocking = active.client.subscribe_to_ignore_user_list_changes();
+        let mut renamed = names::news();
         let mut reader = Reader::new(room, blocking.next_now());
         reader.deleted_until = crate::gone::deleted_until(room).await;
         let (watched, id, mut shown) = (timeline.clone(), room_id.clone(), items.clone());
@@ -742,6 +743,15 @@ impl Engine {
                         reader = Reader::new(watched.room(), people);
                         reader.deleted_until = deleted_until;
                         Some(vec![VectorDiff::Reset { values: shown.clone() }])
+                    }
+                    news = renamed.recv() => match news {
+                        Ok((own, who)) if own == reader.own => {
+                            Some(shown_with(&shown, &who))
+                        }
+                        Err(RecvError::Lagged(_)) => {
+                            Some(vec![VectorDiff::Reset { values: shown.clone() }])
+                        }
+                        _ => continue,
                     }
                 };
                 let Some(diffs) = diffs else { return };
@@ -1966,6 +1976,38 @@ pub(crate) fn content(content: &TimelineItemContent, reader: &Reader) -> Value {
         }
         _ => json!({ "kind": "unsupported" }),
     }
+}
+
+/// Everything in the chat that shows this person's name, to show it again.
+fn shown_with(
+    shown: &eyeball_im::Vector<Arc<TimelineItem>>,
+    who: &UserId,
+) -> Vec<VectorDiff<Arc<TimelineItem>>> {
+    let is_with = |item: &TimelineItem| {
+        let Some(event) = item.as_event() else {
+            return false;
+        };
+        let about = match event.content() {
+            TimelineItemContent::ProfileChange(change) => Some(change.user_id()),
+            TimelineItemContent::MembershipChange(change) => Some(change.user_id()),
+            _ => None,
+        };
+        let quoted = match event.content() {
+            TimelineItemContent::MsgLike(message) => message.in_reply_to.as_ref(),
+            _ => None,
+        };
+        let quoted = quoted.and_then(|quoted| match &quoted.event {
+            TimelineDetails::Ready(quoted) => Some(&*quoted.sender),
+            _ => None,
+        });
+        event.sender() == who || about == Some(who) || quoted == Some(who)
+    };
+    let with = shown.iter().enumerate().filter(|(_, item)| is_with(item));
+    with.map(|(index, item)| VectorDiff::Set {
+        index,
+        value: item.clone(),
+    })
+    .collect()
 }
 
 /// A quoted message doesn't quote again, and is no way around what holds for

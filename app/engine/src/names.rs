@@ -23,6 +23,7 @@ use matrix_sdk::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::sync::broadcast;
 
 use crate::{
     Active, Engine, Result,
@@ -112,6 +113,15 @@ impl Said {
 
 type Names = BTreeMap<OwnedUserId, Said>;
 
+/// Who said a new name or picture just now, and to which account. An open chat shows them on every
+/// message of theirs, and what the server noted about it can come before their own word.
+static NEWS: LazyLock<broadcast::Sender<(OwnedUserId, OwnedUserId)>> =
+    LazyLock::new(|| broadcast::channel(64).0);
+
+pub(crate) fn news() -> broadcast::Receiver<(OwnedUserId, OwnedUserId)> {
+    NEWS.subscribe()
+}
+
 /// The names that each account on this device has heard.
 static HEARD: LazyLock<RwLock<HashMap<OwnedUserId, Names>>> = LazyLock::new(Default::default);
 
@@ -188,6 +198,8 @@ async fn note(client: &Client, user: &UserId, said: Said) -> Result<bool> {
         }
         let names = serde_json::to_vec(names)?;
         client.state_store().set_custom_value(KEY, names).await?;
+        // Nobody listens while no chat is open.
+        let _ = NEWS.send((own.to_owned(), user.to_owned()));
     }
     Ok(news.is_some())
 }

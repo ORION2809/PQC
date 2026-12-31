@@ -1402,10 +1402,15 @@ impl Redecryptor {
                         trace!(?request, "Received a redecryption request");
 
                         for session_id in request.utd_session_ids {
-                            let _ = cache
-                                .retry_decryption(&request.room_id, &session_id)
-                                .await
-                                .inspect_err(|e| warn!("Error redecrypting after an explicit request was received {e:?}"));
+                            match cache.retry_decryption(&request.room_id, &session_id).await {
+                                Ok(()) => (),
+                                // Not part of the upstream SDK: the room was forgotten
+                                // meanwhile, and nothing in it is opened any more.
+                                Err(EventCacheError::RoomNotFound { .. }) => break,
+                                Err(e) => {
+                                    warn!("Error redecrypting after an explicit request was received {e:?}");
+                                }
+                            }
                         }
 
                         for session_id in request.refresh_info_session_ids {

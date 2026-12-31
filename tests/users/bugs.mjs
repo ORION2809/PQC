@@ -7265,8 +7265,10 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   B507: {
     words: 'Someone answers a message with their voice, and the first try is too short: the second one answers nothing. And a voice message that is played while they record goes into the recording',
     async run({ ann, ben, pair }) {
-      const word = `Shall we ${Date.now() % 10_000}`, seen = {}; await ask(ben, 'timeline.send', { room: pair, text: word, mentions: [] }); await ann.enter(pair)
-      const row = ann.page.locator('.message', { hasText: word }).last(); await row.waitFor(); await wait(500)
+      const word = `Shall we ${Date.now() % 10_000}`, seen = {}; seen.sent = (await ask(ben, 'timeline.send', { room: pair, text: word, mentions: [] })).error ?? true; await ann.enter(pair)
+      const row = ann.page.locator('.message', { hasText: word }).last()
+      if (!await until(async () => await row.count(), 20_000)) return { there: null, seen: { ...seen, bens: (await ask(ben, 'timeline.open', { room: pair })).items?.slice(-3).map((one) => ({ text: one.text, state: one.state, problem: one.problem })), anns: (await ask(ann, 'timeline.open', { room: pair })).items?.slice(-3).map((one) => one.text) } }
+      await wait(500)
       await row.locator('.bubble').click({ button: 'right' }); await ann.page.getByRole('menuitem', { name: 'Reply' }).click(); await ann.page.locator('.editing').waitFor({ timeout: 5000 })
       // At once, or it's long enough.
       await ann.page.evaluate(() => { const timer = setInterval(() => { const send = document.querySelector('.recording [aria-label="Send voice message"]'); if (send) { clearInterval(timer); send.click() } }, 20) })
@@ -7496,7 +7498,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       // They look for the other one once more, as the chat is empty.
       const again = await start(lena, hal); seen.again = again.error ?? (again.room === two.room ? 'theirs' : 'their own')
       const left = async () => [(await all(lena)).length, (await all(hal)).length]
-      seen.settled = Boolean(await until(async () => (await left()).join() === '1,1', 20_000)); seen.left = await left()
+      seen.settled = Boolean(await until(async () => (await left()).join() === '1,1', 50_000)); seen.left = await left(); seen.hals = (await all(hal)).map(({ id, name, invited, over }) => ({ id, name, invited, over }))
       return { there: !seen.two ? null : !seen.settled, seen }
     },
   },

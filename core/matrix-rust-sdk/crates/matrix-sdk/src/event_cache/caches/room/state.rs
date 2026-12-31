@@ -643,6 +643,93 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         self.propagate_changes().await
     }
 
+    /// Add to an answer of the server, oldest first, what it left out: events
+    /// that stand here among those that it has. They're removed from their old
+    /// places with the others.
+    ///
+    /// Not part of the upstream SDK. A homeserver leaves out what people wrote
+    /// whom the user has blocked. Known from before that, it would stay where it
+    /// is while all around it moves into the place of a gap, and stand far from
+    /// where it belongs.
+    ///
+    /// `gap` is the one that the answer goes into. What stands behind it doesn't
+    /// move.
+    pub(super) async fn add_what_was_left_out(
+        &self,
+        events: &mut Vec<Event>,
+        in_memory_events: &mut Vec<(OwnedEventId, Position)>,
+        in_store_events: &mut Vec<(OwnedEventId, Position)>,
+        gap: Option<ChunkIdentifier>,
+    ) -> Result<(), EventCacheError> {
+        let place_of = |all: &[(OwnedEventId, Position)], event: &Event| {
+            all.iter().find(|(id, _)| event.event_id() == Some(id)).map(|(_, place)| *place)
+        };
+
+        // What is known, oldest first, and whether it's in memory.
+        let mut known = Vec::new();
+        let linked_chunk = &self.state.room_linked_chunk;
+        let mut oldest = linked_chunk.first_chunk().identifier();
+        let mut in_store =
+            in_store_events.iter().map(|(_, place)| place.chunk_identifier()).collect::<BTreeSet<_>>();
+        while !in_store.is_empty()
+            && let Some(chunk) = self
+                .store
+                .load_previous_chunk(LinkedChunkId::Room(&self.state.room_id), oldest)
+                .await?
+        {
+            oldest = chunk.identifier;
+            in_store.remove(&oldest);
+            if let ChunkContent::Items(events) = chunk.content {
+                for (index, event) in events.into_iter().enumerate().rev() {
+                    known.push((Position::new(oldest, index), event, false));
+                }
+            }
+        }
+        known.reverse();
+        for chunk in linked_chunk.chunks().take_while(|chunk| Some(chunk.identifier()) != gap) {
+            if let ChunkContent::Items(events) = chunk.content() {
+                for (index, event) in events.iter().enumerate() {
+                    known.push((Position::new(chunk.identifier(), index), event.clone(), true));
+                }
+            }
+        }
+
+        // The last one before it that the answer has too, or that was added.
+        let mut before: Option<Event> = None;
+        for (place, event, in_memory) in known {
+            let Some(event_id) = event.event_id().map(ToOwned::to_owned) else { continue };
+            let told = if in_memory { &*in_memory_events } else { &*in_store_events };
+            if place_of(told, &event) == Some(place) {
+                before = Some(event);
+                continue;
+            }
+            // Nobody blocks themselves. Ours stand in the wrong place now and then,
+            // and the answer puts them right.
+            if event.sender().as_ref() == Some(&self.state.own_user_id)
+                || events.iter().any(|one| one.event_id() == event.event_id())
+            {
+                continue;
+            }
+            let Some(last) = &before else { continue };
+            // Otherwise it's from before all that the answer tells.
+            if event.timestamp() < last.timestamp() {
+                continue;
+            }
+            let Some(after) =
+                events.iter().position(|one| one.event_id() == last.event_id()).map(|at| at + 1)
+            else {
+                continue;
+            };
+            let newer = events[after..].iter().position(|one| one.timestamp() > event.timestamp());
+            events.insert(newer.map_or(events.len(), |at| after + at), event.clone());
+            let told = if in_memory { &mut *in_memory_events } else { &mut *in_store_events };
+            told.push((event_id, place));
+            before = Some(event);
+        }
+
+        Ok(())
+    }
+
     /// Insert the new ones of these events, oldest first, next to those that
     /// stand behind the gap already. Returns the ones that were inserted.
     ///
@@ -1018,6 +1105,16 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         // now inserted a gap, no need to wait for a previous-batch token later.
         if !self.state.waited_for_initial_prev_token && has_new_gap {
             self.state.waited_for_initial_prev_token = true;
+        }
+
+        if !from_send_queue {
+            self.add_what_was_left_out(
+                &mut events,
+                &mut in_memory_duplicated_event_ids,
+                &mut in_store_duplicated_event_ids,
+                None,
+            )
+            .await?;
         }
 
         // Remove the old duplicated events.

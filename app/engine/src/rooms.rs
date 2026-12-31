@@ -21,7 +21,7 @@ use matrix_sdk::{
             membership::{joined_members, joined_rooms},
             room::{
                 create_room::v3::{Request as CreateRoom, RoomPreset},
-                get_room_event,
+                get_room_event, get_summary,
             },
             state::get_state_event_for_key,
         },
@@ -1067,7 +1067,7 @@ fn elsewhere(user: &UserId) -> Error {
 
 /// Two people can start a chat with each other at the same moment. Whoever gets into the other one's
 /// takes their own back if nobody came and nothing was said in it, or each would write in their own.
-/// The invitation into it goes as well.
+/// Nobody can take the invitation back, since both have the same rights there: see [`is_left_over`].
 async fn take_back_own(active: &Active, kept: &Room, user: &UserId) -> bool {
     let client = &active.client;
     let mut changed = false;
@@ -1088,11 +1088,6 @@ async fn take_back_own(active: &Active, kept: &Room, user: &UserId) -> bool {
             || !is_only_invited(&room, user).await
         {
             continue;
-        }
-        // Otherwise it would still wait in their list, for a chat with nobody in it.
-        let take_back = room.kick_user(user, None);
-        if let Err(error) = crate::error::soon(take_back).await {
-            tracing::info!("An invitation stays with whoever got it: {error}");
         }
         match active.delete_chat(&room, false).await {
             Ok(()) => changed = true,
@@ -1340,6 +1335,40 @@ pub(crate) async fn is_from_blocked(room: &Room) -> bool {
     match from.map(|invite| invite.inviter_id) {
         Some(user) => room.client().is_user_ignored(&user).await,
         None => false,
+    }
+}
+
+/// An invitation into a chat for two that nobody is in any more, from someone whom this user has another
+/// one with: both had started one, and they went over to this user's.
+pub(crate) async fn is_left_over(room: &Room) -> bool {
+    if room.state() != RoomState::Invited || !is_direct(room).await {
+        return false;
+    }
+    let Ok(invite) = room.invite_details().await else {
+        return false;
+    };
+    let with = |other: Room| {
+        let user = invite.inviter_id.clone();
+        async move {
+            other_person(&other).await.as_deref() == Some(&*user)
+                && !is_only_invited(&other, &user).await
+        }
+    };
+    let others = room.client().joined_rooms();
+    if !join_all(others.into_iter().map(with)).await.contains(&true) {
+        return false;
+    }
+    let ask = get_summary::v1::Request::new(room.room_id().to_owned().into(), Vec::new());
+    match room.client().send(ask).await {
+        Ok(there) => there.summary.num_joined_members == 0u32.into(),
+        // A server with nobody in the chat doesn't know it any more, and says that in different ways.
+        Err(error) => {
+            tracing::info!("Nobody says who is in a chat: {error}");
+            let known = error.client_api_error_kind();
+            let asks = !matches!(known, None | Some(ErrorKind::Unrecognized));
+            let said = error.as_client_api_error();
+            asks && said.is_some_and(|said| [400, 404].contains(&said.status_code.as_u16()))
+        }
     }
 }
 

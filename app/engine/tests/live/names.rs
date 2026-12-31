@@ -1,7 +1,10 @@
 //! A server that gives two people each other's names. Everything that one of them writes would seem to
 //! come from the other.
 
-use std::time::{Duration, Instant};
+use std::{
+    cell::Cell,
+    time::{Duration, Instant},
+};
 
 use serde_json::{Value, json};
 
@@ -364,6 +367,34 @@ async fn the_server_puts_no_words_into_a_note() {
         notes.iter().all(|note| note["person_name"].is_null()),
         "{notes:#?}"
     );
+}
+
+/// The server's note about it can come before that person's own word, and the chat stays open.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_chat_shows_a_new_name() {
+    let Some(server) = server() else { return };
+    let ((mut alice, _, _), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let room = group(&alice, &[(&bob, &bob_id)]).await;
+    says(&bob, &room, "Hello").await;
+    alice.sees(&room, "Hello").await;
+    bob.run("account.set_profile", json!({ "name": "Robert" }))
+        .await;
+    let has = |data: &Value, kind: &str, key: &str| {
+        let changes = data["changes"].as_array().unwrap();
+        changes.iter().any(|change| {
+            let item = &change["item"];
+            item["kind"] == kind && item.pointer(key) == Some(&json!("Robert"))
+        })
+    };
+    let (note, message) = (Cell::new(false), Cell::new(false));
+    alice
+        .event("timeline.changes", |data| {
+            note.set(note.get() || has(data, "profile", "/person_name"));
+            message.set(message.get() || has(data, "message", "/name"));
+            note.get() && message.get()
+        })
+        .await;
 }
 
 /// Bob hasn't looked at the group yet when its only admin leaves. Whoever is admin then gives it another
