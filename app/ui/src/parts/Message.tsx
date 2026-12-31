@@ -205,10 +205,9 @@ function Reaction({ sign, mine, names, count, over, onPress, onWho }: { sign: st
 }
 
 function Who({ x, y, people, me, called, onClose }: { x: number; y: number; people: string[]; me: string; called: Called; onClose: () => void }) {
-  const all = people.slice(0, MOST).map((user) => ({ user, name: user === me ? 'You' : called(user) }))
+  const all = people.map((user) => ({ user, name: user === me ? 'You' : called(user) }))
   const label = ({ user, name }: (typeof all)[number]) => (all.filter((one) => one.name === name).length > 1 ? `${name} (${user})` : name)
-  const more = people.length - all.length
-  return <Menu at={{ x, y }} onClose={onClose} entries={[...all.map(label), ...(more ? [`${more} more`] : [])].map((label) => ({ icon: UserRound, label, run: () => {} }))} />
+  return <Menu at={{ x, y }} onClose={onClose} entries={all.map(label).map((label) => ({ icon: UserRound, label, run: () => {} }))} />
 }
 
 const copy = (text: string) => navigator.clipboard.writeText(text).then(() => say('Copied'), () => say('That couldn’t be copied.', 'error'))

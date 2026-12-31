@@ -5531,6 +5531,40 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { ben.engine.line.late = undefined; for (const one of [ben, ...quin.gadgets]) one.engine.line.set('good') }
     },
   },
+  B344: {
+    words: 'Someone chooses a new picture, and the server’s answer gets lost: everyone goes on seeing the old one, for good',
+    async run({ ann }, c) {
+      const { gadgets: [g] } = c.people.wim ?? await c.add('wim', ['phone']), room = await c.together(ann.owner, [g.owner])
+      const picture = (words) => ({ picture: Buffer.from(`${words} ${Date.now()}`).toString('base64'), mime: 'image/png' })
+      const seen = async () => (await ask(ann, 'rooms.list')).rooms?.find((one) => one.id === room)?.avatar ?? null
+      try {
+        await ask(g, 'account.set_profile', picture('first')); await ask(g, 'timeline.send', { room, text: 'my first picture' })
+        const { avatar: first } = await ask(g, 'account.profile')
+        if (!first || !(await until(async () => (await seen()) === first, 20_000))) return { there: null, seen: { first, ann: await seen() } }
+        g.engine.line.late = { path: /\/profile\/.*avatar_url/, ms: 100_000 }
+        const said = await ask(g, 'account.set_profile', picture('second')); g.engine.line.late = undefined
+        if (!said?.error) return { there: null, seen: 'the answer came' }
+        await wait(5000); await ask(g, 'timeline.send', { room, text: 'my second picture' }); await wait(4000)
+        const { avatar: second } = await ask(g, 'account.profile'), shown = await until(async () => (await seen()) === second, 15_000)
+        return { there: second === first ? null : !shown, seen: { first, second, ann: await seen() } }
+      } finally { g.engine.line.late = undefined }
+    },
+  },
+  B346: {
+    words: 'A group with many unread messages, and as many notes about its name or its people between them, opens at its end, and all of them count as read',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ann.owner, [ben.owner], 'Full of notes')
+      try {
+        await ben.enter(room); await wait(1500); await ben.home()
+        for (let at = 0; at < 40; at++) { await ask(ann, 'rooms.change', { room, name: `Full of notes ${at}` }); await ask(ann, 'timeline.send', { room, text: `news ${at}` }) }
+        const unread = async () => (await ask(ben, 'rooms.list')).rooms?.find((one) => one.id === room)?.unread
+        if (!(await until(async () => (await unread()) === 40, 30_000))) return { there: null, seen: { unread: await unread() } }
+        await ben.enter(room); await wait(3000)
+        const seen = await ben.page.evaluate(() => ({ line: !!document.querySelector('.new-line'), next: document.querySelector('.new-line')?.parentElement?.querySelector('.new-line ~ .message')?.innerText?.slice(0, 30) }))
+        return { there: !seen.line, seen: { ...seen, unread: await unread() } }
+      } finally { await ben.home().catch(() => {}) }
+    },
+  },
   B332: {
     words: 'Someone starts over without their recovery key and presses “Create recovery key” while the server is still slow: they’re asked for the password again, or read that the device isn’t approved',
     async run(_, c) {

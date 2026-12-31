@@ -125,6 +125,12 @@ export const folded = (text: string) =>
   text.normalize('NFKD').replace(/[\u0300-\u036f\u064b-\u065f\u0670]/g, '').toLowerCase().replace(/[\u0300-\u036f]/g, '').replaceAll('ı', 'i').normalize('NFC')
 
 export type Called = { user: string; names: string[] }
+/** The word after an “@” right before the cursor. In many scripts a vowel is a sign of its own (\p{M}). */
+export const askedFor = (before: string) => /(?:^|\s)@([\p{L}\p{M}\p{N}_.-]*)$/u.exec(before)?.[1]
+
+/** By name, as people read them, and the same on every device. */
+export const byName = (one: string, other: string) => folded(one).localeCompare(folded(other), 'en') || (one < other ? -1 : Number(one > other))
+
 /**
  * Whom a text mentions: whoever was picked from the list, and whoever is written out as they're
  * called. A name that two people have says nothing, unless one of them was picked.
@@ -133,7 +139,7 @@ export function mentionedIn(text: string, picked: Called[], people: Called[]): s
   const whose = new Map<string, Set<string>>()
   const learn = (all: Called[], known: ReadonlySet<string>) => {
     for (const { user, names } of all) {
-      for (const name of new Set(names.map((one) => one.toLowerCase()))) {
+      for (const name of new Set(names.map((one) => one.normalize('NFC').toLowerCase()))) {
         if (name && !known.has(name)) whose.set(name, (whose.get(name) ?? new Set()).add(user))
       }
     }
@@ -145,10 +151,10 @@ export function mentionedIn(text: string, picked: Called[], people: Called[]): s
   // “@Jonas” isn't Jo.
   const names = [...whose.keys()].sort((a, b) => b.length - a.length)
   const found = new Set<string>()
-  const lower = text.toLowerCase()
+  const lower = text.normalize('NFC').toLowerCase()
   for (let at = lower.indexOf('@'); at >= 0; at = lower.indexOf('@', at + 1)) {
-    if (/[\p{L}\p{N}]$/u.test(lower.slice(Math.max(0, at - 2), at))) continue
-    const name = names.find((one) => lower.startsWith(one, at + 1) && !/^[\p{L}\p{N}]/u.test(lower.slice(at + 1 + one.length)))
+    if (/[\p{L}\p{M}\p{N}]$/u.test(lower.slice(Math.max(0, at - 2), at))) continue
+    const name = names.find((one) => lower.startsWith(one, at + 1) && !/^[\p{L}\p{M}\p{N}]/u.test(lower.slice(at + 1 + one.length)))
     whose.get(name ?? '')?.forEach((user) => found.add(user))
   }
   return [...found]

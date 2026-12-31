@@ -4,7 +4,7 @@ import { Avatar, Button, Confirm, Dialog, Empty, Field, IconButton, Menu, onEnte
 import { run } from '../engine'
 import { people, disappearChoices, keysMissing, disappearWords, shortName } from '../format'
 import { portrait } from '../media'
-import { pieces } from '../names'
+import { byName, pieces } from '../names'
 import { attempt, identities, leaving, openChat, openRoom, say, stillWaits, useStore } from '../store'
 import type { Keys, Person, RoomInfo, RoomSummary } from '../types'
 import { NobodyYet, PersonRow, usePeople } from './NewChat'
@@ -103,7 +103,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
           <section>
             <h4>{people(info.people.length)}</h4>
             {info.can.invite && <Row icon={UserPlus} title="Add people" onClick={() => setAsking('invite')} />}
-            {[...info.people].sort((a, b) => Number(b.admin) - Number(a.admin)).map((person) => (
+            {[...info.people].sort((a, b) => Number(b.admin) - Number(a.admin) || byName(a.name ?? shortName(a.user_id), b.name ?? shortName(b.user_id))).map((person) => (
               <PersonRow
                 key={person.user_id}
                 person={person}

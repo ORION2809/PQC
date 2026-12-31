@@ -1149,6 +1149,9 @@ impl Engine {
         if let Err(error) = crate::let_in::start(&client).await {
             tracing::warn!("Couldn't note which groups were here before: {error}");
         }
+        if let Err(error) = crate::blocked::start(&client).await {
+            tracing::warn!("Couldn't read who is blocked: {error}");
+        }
         let sync = SyncService::builder(client.clone())
             .with_offline_mode()
             .build()
@@ -1170,6 +1173,7 @@ impl Engine {
             backup: Default::default(),
             backup_behind: Default::default(),
             own_devices: Default::default(),
+            blocked: Default::default(),
             files: Default::default(),
             gone: Default::default(),
             missing: Default::default(),
@@ -1194,6 +1198,7 @@ impl Engine {
         self.watch_spent_keys(&active);
         self.watch_trust(&active);
         self.watch_people(&active);
+        self.watch_blocked(&active);
         self.watch_own_devices(&active);
         self.watch_calls(&active);
         self.watch_disappearing(&active);
@@ -1427,8 +1432,7 @@ impl Engine {
                                 engine.tell_what_was_read(&active).await;
                                 engine.note_online(&active).await;
                                 let wish = Wish::load(&active.client).await;
-                                if wish.is_ok_and(|one| one.name.is_some() || one.picture.is_some())
-                                {
+                                if wish.is_ok_and(|wish| !wish.is_none()) {
                                     let _ = own_profile(&active.client).await;
                                 }
                             }
@@ -1487,55 +1491,86 @@ impl Wish {
         Ok(wish.unwrap_or_default())
     }
 
+    fn is_none(&self) -> bool {
+        self.name.is_none() && self.picture.is_none()
+    }
+
+    /// What of it is settled goes, and what's still open stays.
+    async fn keep(client: &Client, change: impl FnOnce(&mut Self)) -> Result<()> {
+        let mut all = Self::load(client).await?;
+        change(&mut all);
+        let store = client.state_store();
+        if all.is_none() {
+            store.remove_custom_value(Self::KEY).await?;
+        } else {
+            let all = serde_json::to_vec(&all)?;
+            store.set_custom_value(Self::KEY, all).await?;
+        }
+        Ok(())
+    }
+
+    fn take_out(&self, all: &mut Self) {
+        all.name = all.name.take().filter(|_| self.name.is_none());
+        all.picture = all.picture.take().filter(|_| self.picture.is_none());
+    }
+
     /// Ask the server for it, and tell this person's messages when it's done.
     async fn come_true(
         self,
         client: &Client,
         change: impl IntoFuture<Output = std::result::Result<(), matrix_sdk::Error>>,
     ) -> Result<()> {
-        let store = client.state_store();
         // Another one can still wait for its answer.
-        let mut all = Self::load(client).await?;
-        all.name = self.name.clone().or(all.name);
-        all.picture = self.picture.clone().or(all.picture);
-        store
-            .set_custom_value(Self::KEY, serde_json::to_vec(&all)?)
-            .await?;
+        Self::keep(client, |all| {
+            all.name = self.name.clone().or(all.name.take());
+            all.picture = self.picture.clone().or(all.picture.take());
+        })
+        .await?;
         if let Err(error) = crate::error::soon(change).await {
-            if !error.is_for_now() {
-                store.remove_custom_value(Self::KEY).await?;
+            if error.is_for_now() {
+                Self::ask_again(client);
+            } else {
+                Self::keep(client, |all| self.take_out(all)).await?;
             }
             return Err(error);
         }
         self.is_true(client).await?;
-        store.remove_custom_value(Self::KEY).await?;
+        Self::keep(client, |all| self.take_out(all)).await
+    }
+
+    /// Whether the server did it after all. When the connection comes back it's asked, too.
+    fn ask_again(client: &Client) {
+        let client = client.clone();
+        tokio::spawn(async move {
+            for wait in [3, 15, 60] {
+                tokio::time::sleep(Duration::from_secs(wait)).await;
+                if Self::load(&client).await.is_ok_and(|wish| wish.is_none()) {
+                    return;
+                }
+                let _ = own_profile(&client).await;
+            }
+        });
+    }
+
+    async fn is_true(&self, client: &Client) -> Result<()> {
+        if let Some(name) = &self.name {
+            crate::names::call_oneself(client, name, true).await?;
+        }
+        if let Some(picture) = &self.picture {
+            crate::names::show_oneself(client, picture.clone()).await?;
+        }
         Ok(())
     }
 
-    async fn is_true(self, client: &Client) -> Result<()> {
-        if let Some(name) = self.name {
-            crate::names::call_oneself(client, &name, true).await?;
-        }
-        if let Some(picture) = self.picture {
-            crate::names::show_oneself(client, picture).await?;
-        }
-        Ok(())
-    }
-
-    /// The server just said what the profile is.
+    /// The server just said what the profile is. What it doesn't have yet can still be on its way.
     async fn settle(client: &Client, name: Option<&str>, picture: Option<&str>) -> Result<()> {
         let mut wish = Self::load(client).await?;
-        if wish.name.is_none() && wish.picture.is_none() {
-            return Ok(());
-        }
         wish.name = wish.name.filter(|wish| name == Some(wish));
-        wish.picture = wish
-            .picture
-            .filter(|wish| picture.unwrap_or_default() == wish.url);
-        let is_news = wish.name.is_some() || wish.picture.is_some();
-        wish.is_true(client).await?;
-        client.state_store().remove_custom_value(Self::KEY).await?;
-        if is_news {
+        let picture = picture.unwrap_or_default();
+        wish.picture = wish.picture.filter(|wish| picture == wish.url);
+        if !wish.is_none() {
+            wish.is_true(client).await?;
+            Self::keep(client, |all| wish.take_out(all)).await?;
             crate::names::tell(client);
         }
         Ok(())

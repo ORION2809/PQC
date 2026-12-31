@@ -22,7 +22,6 @@ use matrix_sdk::{
         assign,
         events::{
             StateEventType,
-            ignored_user_list::IgnoredUserListEventContent,
             room::{avatar::ImageInfo, member::MembershipState, power_levels::UserPowerLevel},
             tag::{TagInfo, TagName},
         },
@@ -247,8 +246,9 @@ impl Engine {
                 hand_over(&room).await;
                 if room.state() == RoomState::Joined {
                     // Nobody waits long for that.
-                    let told =
-                        let_in::tell_who_is_out(&room, room.own_user_id(), let_in::right_now());
+                    let user = room.own_user_id();
+                    let since = let_in::about_now(&room, user).await;
+                    let told = let_in::tell_who_is_out(&room, user, since);
                     let _ = tokio::time::timeout(Duration::from_secs(3), told).await;
                 }
                 active.delete_chat(&room).await?;
@@ -359,7 +359,7 @@ impl Engine {
                 let RoomUser { room, user } = parse(args)?;
                 let room = self.room(&active, &room)?;
                 room.kick_user(&user, None).await?;
-                let gone = let_in::right_now();
+                let gone = let_in::when_they_went(&room, &user).await;
                 let_in::put_out(&room, &user).await?;
                 // The news of it takes a moment. A message that is sent meanwhile would still have a
                 // key that this person has, so the server is asked who is left before the next one.
@@ -469,8 +469,8 @@ impl Engine {
                     on: bool,
                 }
                 let Block { user, on } = parse(args)?;
+                crate::blocked::block(&active, &user, on).await?;
                 if on {
-                    client.account().ignore_user(&user).await?;
                     // The server only holds back what comes from now on.
                     let (engine, account) = (self.clone(), Arc::downgrade(&active));
                     active.spawn(async move {
@@ -490,19 +490,12 @@ impl Engine {
                             engine.emit("rooms.list", list);
                         }
                     });
-                } else {
-                    client.account().unignore_user(&user).await?;
                 }
                 done()
             }
             "people.blocked" => {
-                let list = client
-                    .account()
-                    .account_data::<IgnoredUserListEventContent>()
-                    .await?;
-                let list = list.and_then(|list| list.deserialize().ok());
-                let people = list.map(|list| list.ignored_users.into_keys().collect::<Vec<_>>());
-                Some(json!({ "people": people.unwrap_or_default() }))
+                let people = crate::blocked::people(client).await?;
+                Some(json!({ "people": people }))
             }
             _ => None,
         })
@@ -1314,7 +1307,6 @@ pub(crate) async fn came_after(
         return Ok(vec![]);
     };
     // By the clock of this device until the server has given the message back.
-    // By the clock of this device until the server has given the message back.
     let sent: u64 = message.timestamp().map_or(0, |at| at.get().into());
     let people = members(room).await?.into_iter();
     let newer: BTreeMap<OwnedUserId, u64> = people
@@ -1333,12 +1325,18 @@ pub(crate) async fn came_after(
     // The list of people is newer than the chat for a moment, when both just came.
     for wait in [0, 300, 1000] {
         tokio::time::sleep(Duration::from_millis(wait)).await;
-        // Not `stored_events`, which come in no order.
-        let events = cache.newest_events(room.room_id(), usize::MAX).await;
-        let events = events.map_err(crate::disappearing::internal)?;
+        // These are in the order of the chat.
+        let events = cache.newest_events(room.room_id(), NEWEST).await;
+        let mut events = events.map_err(crate::disappearing::internal)?;
         let place = events
             .iter()
             .position(|event| event.event_id() == message.event_id());
+        if place.is_none() {
+            // And these aren't. A message this old didn't come at the same moment as somebody.
+            let all = cache.stored_events(room.room_id()).await;
+            events = all.map_err(crate::disappearing::internal)?;
+            events.sort_by_key(|event| event.timestamp());
+        }
         let events = events.iter().map(|event| {
             let at = event.timestamp().map_or(0, |at| at.get().into());
             let json = event.raw().deserialize_as_unchecked();
@@ -1356,6 +1354,8 @@ pub(crate) async fn came_after(
 /// More than this isn't between the clock of this device and the server's, in milliseconds. It's known
 /// to about a second.
 const CLOCKS_DIFFER: u64 = 5_000;
+/// Among so many of the newest events a message is looked for.
+const NEWEST: usize = 500;
 
 /// Which of these people came after a message. `newer` says when the server gives as the time of the
 /// last news about them, `sent` when it was sent, and `place` where it stands among the events of the
@@ -1720,10 +1720,10 @@ pub(crate) async fn disappearing(room: &Room) -> Option<u64> {
         tracing::warn!("How long messages stay is only the server's word now: {error}");
         None
     });
-    timer::shorter(disappearing_at_the_server(room).await, said)
+    timer::what_counts(disappearing_at_the_server(room).await, said)
 }
 
-async fn disappearing_at_the_server(room: &Room) -> Option<u64> {
+async fn disappearing_at_the_server(room: &Room) -> Option<timer::AtTheServer> {
     let event = room
         .get_state_event(StateEventType::from(DISAPPEARING), "")
         .await
@@ -1736,10 +1736,12 @@ async fn disappearing_at_the_server(room: &Room) -> Option<u64> {
             raw.deserialize_as_unchecked().ok()?
         }
     };
-    event["content"]["seconds"]
-        .as_u64()
-        .filter(|seconds| *seconds > 0)
-        .map(|seconds| seconds.min(crate::disappearing::LONGEST))
+    let seconds = event["content"]["seconds"].as_u64();
+    let seconds = seconds.filter(|seconds| *seconds > 0);
+    Some(timer::AtTheServer {
+        seconds: seconds.map(|seconds| seconds.min(crate::disappearing::LONGEST)),
+        at: event["origin_server_ts"].as_u64(),
+    })
 }
 
 #[cfg(test)]

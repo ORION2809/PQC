@@ -124,8 +124,23 @@ async fn may_set(room: &Room, user: &UserId) -> bool {
     levels.is_some_and(|all| all.user_can_send_state(user, StateEventType::from(DISAPPEARING)))
 }
 
+/// The setting as it stands on the server.
+pub(crate) struct AtTheServer {
+    pub(crate) seconds: Option<u64>,
+    /// When it was written, if the server says so.
+    pub(crate) at: Option<u64>,
+}
+
 /// What counts: what the people said, or what the server says if that's shorter.
-pub(crate) fn shorter(server: Option<u64>, said: Option<Said>) -> Option<u64> {
+///
+/// If they said it after the server wrote its setting, the news of the new one aren't here yet. Then a
+/// message that is written right after the user switched it off would still go.
+pub(crate) fn what_counts(server: Option<AtTheServer>, said: Option<Said>) -> Option<u64> {
+    let server = server.filter(|server| {
+        let is_older = |said: &Said| server.at.is_some_and(|at| at < said.at);
+        !said.as_ref().is_some_and(is_older)
+    });
+    let server = server.and_then(|server| server.seconds);
     let said = said.map(|said| said.seconds.min(LONGEST));
     let said = said.filter(|seconds| *seconds > 0);
     [server, said].into_iter().flatten().min()
@@ -139,18 +154,32 @@ pub(crate) async fn forget(room: &Room) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Said, shorter};
+    use super::{AtTheServer, Said, what_counts};
 
     #[test]
     fn the_server_alone_can_only_make_it_shorter() {
-        let said = |seconds| Some(Said { seconds, at: 1 });
-        assert_eq!(shorter(None, None), None);
-        assert_eq!(shorter(Some(60), None), Some(60));
-        assert_eq!(shorter(None, said(60)), Some(60));
-        assert_eq!(shorter(Some(3600), said(60)), Some(60));
-        assert_eq!(shorter(Some(30), said(60)), Some(30));
-        assert_eq!(shorter(None, said(0)), None);
-        assert_eq!(shorter(Some(60), said(0)), Some(60));
+        let said = |seconds| Some(Said { seconds, at: 10 });
+        for at in [None, Some(10), Some(11)] {
+            let shorter = |seconds, said| what_counts(Some(AtTheServer { seconds, at }), said);
+            assert_eq!(shorter(None, None), None);
+            assert_eq!(shorter(Some(60), None), Some(60));
+            assert_eq!(shorter(None, said(60)), Some(60));
+            assert_eq!(shorter(Some(3600), said(60)), Some(60));
+            assert_eq!(shorter(Some(30), said(60)), Some(30));
+            assert_eq!(shorter(None, said(0)), None);
+            assert_eq!(shorter(Some(60), said(0)), Some(60));
+        }
+        assert_eq!(what_counts(None, said(60)), Some(60));
+        // The user has just said something else.
+        let older = |seconds| {
+            let at = Some(9);
+            Some(AtTheServer { seconds, at })
+        };
+        assert_eq!(what_counts(older(Some(2)), said(0)), None);
+        assert_eq!(what_counts(older(Some(2)), said(60)), Some(60));
+        assert_eq!(what_counts(older(Some(3600)), said(60)), Some(60));
+        assert_eq!(what_counts(older(None), said(60)), Some(60));
+        assert_eq!(what_counts(older(Some(60)), None), Some(60));
     }
 
     #[test]

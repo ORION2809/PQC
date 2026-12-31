@@ -6,9 +6,9 @@ import { Composer, type Editing } from '../parts/Composer'
 import { type Called, MessageRow, Note } from '../parts/Message'
 import { call, joinCall, setCamera } from '../call'
 import { run } from '../engine'
-import { people, day, keysOf, OVER, shortName, shownState, exactly } from '../format'
+import { countsAsUnread, isBubble, people, day, keysOf, withDays, OVER, shortName, shownState, exactly } from '../format'
 import { twins } from '../names'
-import { howCallsEnded } from '../notes'
+import { goesInOrOut, howCallsEnded } from '../notes'
 import { inView } from '../system'
 import { type Absence, absences, app, attempt, chats, connection, draftOf, identities, keepDraft, loadOlder, markRead, openChat, openRoom, say, shorten, stillWaits, today, typing, useStore, wantedEvent } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
@@ -24,16 +24,34 @@ function useInOrder() {
   }, [])
 }
 
+/** Asks the engine once more whenever it's called, but one question at a time: each answer looks at everyone
+ *  in the chat, and in a large group the news come in crowds. It's done when the answer to a question is
+ *  here that was asked after the call. */
+function useAsking<Answer>(question: () => Promise<Answer>, take: (answer: Answer) => void) {
+  const inOrder = useInOrder()
+  const newest = useRef({ question, take })
+  newest.current = { question, take }
+  const now = useRef<{ running?: Promise<void>; next?: Promise<void> }>({}).current
+  return useCallback((): Promise<void> => {
+    const ask = () => {
+      const isNews = inOrder()
+      const running = newest.current.question()
+        .then((answer) => { if (isNews()) newest.current.take(answer) }, () => {})
+        .finally(() => { if (now.running === running) now.running = undefined })
+      return (now.running = running)
+    }
+    if (!now.running) return ask()
+    // One that takes very long isn't waited for.
+    const over = new Promise<void>((done) => setTimeout(done, 5000))
+    return (now.next ??= Promise.race([now.running, over]).then(() => { now.next = undefined; return ask() }))
+  }, [inOrder, now])
+}
+
 export function useRoomInfo(room: string) {
   const [info, setInfo] = useState<RoomInfo | null>(null)
   const seen = useStore(identities)
-  const inOrder = useInOrder()
-  const load = useCallback(async () => {
-    const isNews = inOrder()
-    const answer = await run<RoomInfo>('rooms.info', { room }).catch(() => null)
-    if (answer && isNews()) setInfo(answer)
-  }, [room, inOrder])
-  useEffect(() => void load(), [load, seen])
+  const load = useAsking(() => run<RoomInfo>('rooms.info', { room }), setInfo)
+  useEffect(() => void load(), [room, load, seen])
   return [info, load] as const
 }
 
@@ -44,24 +62,18 @@ type ChangedPerson = { user: string; identity: string; again: boolean; otherwise
 /** People in the chat whose security identity changed and wasn't looked at yet. */
 function useChanged(room: string) {
   const [changed, setChanged] = useState<ChangedPerson[]>([])
-  const inOrder = useInOrder()
   const seen = useStore(identities)
-  useEffect(() => {
-    const isNews = inOrder()
-    run<{ people: ChangedPerson[] }>('trust.changed', { room }).then(({ people }) => isNews() && setChanged(people), () => {})
-  }, [room, seen, inOrder])
+  const ask = useAsking(() => run<{ people: ChangedPerson[] }>('trust.changed', { room }), ({ people }) => setChanged(people))
+  useEffect(() => void ask(), [room, seen, ask])
   return changed
 }
 
 /** People in a group whom nobody let in who belongs there. Only the server says that they’re in it. */
 function useStrangers(room: string, membersSeen?: number) {
   const [strangers, setStrangers] = useState<string[]>([])
-  const inOrder = useInOrder()
   const seen = useStore(identities)
-  useEffect(() => {
-    const isNews = inOrder()
-    run<{ people: string[] }>('rooms.strangers', { room }).then(({ people }) => isNews() && setStrangers(people), () => {})
-  }, [room, seen, membersSeen, inOrder])
+  const ask = useAsking(() => run<{ people: string[] }>('rooms.strangers', { room }), ({ people }) => setStrangers(people))
+  useEffect(() => void ask(), [room, seen, membersSeen, ask])
   return strangers
 }
 
@@ -102,7 +114,8 @@ export function Conversation({ room }: { room: RoomSummary }) {
 
   // Who joined or left changes what the header and the member list say. So does what others change,
   // and a chat that was accepted a moment ago isn't known as one for two yet.
-  const memberEvents = chat?.items.filter((item) => ['membership', 'state', 'profile'].includes(item.kind)).length
+  // Who goes in or out of a call changes nothing there.
+  const memberEvents = chat?.items.filter((item) => NOTES.includes(item.kind) && !goesInOrOut(item)).length
   const strangers = useStrangers(room.id, memberEvents)
   useEffect(() => void reload(), [memberEvents, room.direct, room.people, room.name, room.avatar, details, reload])
 
@@ -320,6 +333,7 @@ const visible = (now: number, direct: boolean) => (item: Item) =>
   item.kind !== 'start' &&
   // Another app of the same account can have left this mark. Where the new ones begin is said here.
   item.kind !== 'unread' &&
+  item.kind !== 'day' &&
   // Your own you know, and in a group the pictures of others aren't news.
   !(item.kind === 'profile' && (item.own || (item.change === 'picture' && !direct))) &&
   !(item.kind === 'state' && !shownState(item.type)) &&
@@ -343,7 +357,7 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
   // One time for the whole page. A message is either still shown and has a wake-up ahead, or it's gone:
   // with two looks at the clock it could be neither, and stayed until something else happened.
   const now = Date.now()
-  const shown = withoutSetup(items.filter(visible(now, room.direct)), room.direct)
+  const shown = withDays(withoutSetup(items.filter(visible(now, room.direct)), room.direct), (id, at) => ({ id, at, kind: 'day', event: null }) as Item)
   // Whoever comes back wants to go on where they stopped. If all that is new fits on the screen, that
   // is the end. Otherwise it's the first of the new ones, and the chat counts as read at its end.
   const [begin] = useState(() => (wantedEvent.get() ? -1 : firstNew(shown, room.unread)))
@@ -610,7 +624,7 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
 /** Where the messages begin that nobody has read here, or -1. The oldest can be missing on this device. */
 function firstNew(shown: Item[], unread: number) {
   let left = unread
-  return left ? shown.findLastIndex((item) => !item.own && isBubble(item) && item.kind !== 'deleted' && !--left) : -1
+  return left ? shown.findLastIndex((item) => countsAsUnread(item) && !--left) : -1
 }
 
 type Place = { height: number; top: number; row: HTMLElement | null; rowAt: number; first?: string }
@@ -625,7 +639,6 @@ const DRAWN = 120
 const MORE = 60
 const NOBODY: string[] = []
 const NOTES = ['membership', 'state', 'profile']
-const isBubble = (item: Item) => ['message', 'deleted', 'undecryptable', 'unprotected', 'unsupported'].includes(item.kind)
 
 function Beginning({ room }: { room: RoomSummary }) {
   const keys = useStore(app).protection?.key_exchange

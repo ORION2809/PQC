@@ -7,16 +7,16 @@
 //!
 //! ```text
 //! io.github.orion2809.people, one for each member who let somebody in:
-//!   words:     { "in": { <user>: <how often they were let in> }, "out": { <user>: <the same> },
-//!                "at": { <user>: <when they were let in last, in milliseconds since 1970> },
-//!                "who": { <user>: <fingerprint of their identity> } }
+//!   words:     { "people": { <user>: [<how often they were let in>, <how often they went>,
+//!                <when they were let in last, in milliseconds since 1970>,
+//!                <fingerprint of their identity>] } }
 //!   signature: both kinds of signatures over the words, the chat and the user
 //! ```
 //!
 //! Whoever accepts an invitation believes the one who invited them, and from there on each one whom
 //! somebody among these people let in. A person who went or was taken out is out until somebody lets
-//! them in once more, which counts one higher: the word from before doesn't bring them back. `at` says when
-//! that was. The news that somebody left can reach a device after the word that lets them in again.
+//! them in once more, which counts one higher: the word from before doesn't bring them back. The time says
+//! when that was: the news that somebody left can reach a device after the word that lets them in again.
 //!
 //! The same words stand signed in the account, so that the user's other devices know it too.
 //!
@@ -79,6 +79,8 @@ const ON_ITS_WAY: Duration = Duration::from_secs(5);
 const ABOUT_TO_COME: u64 = 60_000;
 /// More than this isn't believed, in milliseconds.
 const CLOCKS_DIFFER: u64 = 10_000;
+/// The server tells its time in whole seconds.
+const UNSURE: u64 = 2_000;
 /// So many people are asked for their words at once.
 const MOST_ASKED: usize = 20;
 /// Before the same words are sent once more, because they haven't come back from the server.
@@ -117,15 +119,91 @@ struct Pictured {
 
 /// All that is signed.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "Written", into = "Written")]
 struct Said {
-    #[serde(flatten)]
     words: Words,
-    #[serde(default)]
     who: Who,
+    named: Option<Named>,
+    pictured: Option<Pictured>,
+}
+
+/// How often they were let in and went, when they were let in the last time, and their fingerprint.
+type One = (u64, u64, u64, String);
+
+/// The same as it's written down. The server takes no more than 64 KB, so each name is in it only once.
+#[derive(Clone, Serialize, Deserialize)]
+struct Written {
+    people: BTreeMap<OwnedUserId, One>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     named: Option<Named>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pictured: Option<Pictured>,
+}
+
+impl From<Said> for Written {
+    fn from(said: Said) -> Self {
+        let mut people = BTreeMap::<OwnedUserId, One>::new();
+        for (user, often) in said.words.inside {
+            people.entry(user).or_default().0 = often;
+        }
+        for (user, often) in said.words.outside {
+            people.entry(user).or_default().1 = often;
+        }
+        for (user, at) in said.words.at {
+            people.entry(user).or_default().2 = at;
+        }
+        for (user, name) in said.who {
+            people.entry(user).or_default().3 = name;
+        }
+        Self {
+            people,
+            named: said.named,
+            pictured: said.pictured,
+        }
+    }
+}
+
+impl From<Written> for Said {
+    fn from(written: Written) -> Self {
+        let mut said = Self {
+            named: written.named,
+            pictured: written.pictured,
+            ..Self::default()
+        };
+        for (user, (inside, outside, at, name)) in written.people {
+            let numbers = [
+                (&mut said.words.inside, inside),
+                (&mut said.words.outside, outside),
+                (&mut said.words.at, at),
+            ];
+            for (all, number) in numbers {
+                if number > 0 {
+                    all.insert(user.clone(), number);
+                }
+            }
+            if !name.is_empty() {
+                said.who.insert(user, name);
+            }
+        }
+        said
+    }
+}
+
+impl Said {
+    /// Leave out whom nobody has seen in the chat, and say whether there was any. Everyone passes on
+    /// what the others say. If somebody made up thousands of people, nobody's own words would fit on the
+    /// server any more, and nobody could let anyone in.
+    fn only_about(&mut self, seen: &BTreeSet<OwnedUserId>) -> bool {
+        let words = &mut self.words;
+        let mut all = true;
+        for people in [&mut words.inside, &mut words.outside, &mut words.at] {
+            let before = people.len();
+            people.retain(|user, _| seen.contains(user));
+            all &= people.len() == before;
+        }
+        self.who.retain(|user, _| seen.contains(user));
+        !all
+    }
 }
 
 /// What this device knows about who belongs in a chat.
@@ -399,6 +477,23 @@ async fn newest(room: &Room, user: &UserId) -> Option<u64> {
     event["origin_server_ts"].as_u64()
 }
 
+/// Not later than now, though this device knows the server's time only to about a second. Otherwise
+/// somebody who is let in again right away would seem to have left after that.
+pub(crate) async fn about_now(room: &Room, user: &UserId) -> u64 {
+    let let_in = load::<Book>(&room.client(), &key(room)).await;
+    let let_in = let_in.map_or(0, |book| book.words.at.get(user).copied().unwrap_or(0));
+    right_now().saturating_sub(UNSURE).max(let_in)
+}
+
+/// When this user took them out. The server has just written it down, and whoever lets them in again
+/// goes by that too.
+pub(crate) async fn when_they_went(room: &Room, user: &UserId) -> u64 {
+    match newest(room, user).await {
+        Some(time) => time,
+        None => about_now(room, user).await,
+    }
+}
+
 /// This user wants these people in the chat.
 pub(crate) async fn let_in(room: &Room, people: &[OwnedUserId]) -> Result<()> {
     let known: Book = load(&room.client(), &key(room)).await?;
@@ -629,6 +724,8 @@ async fn learn_from(room: &Room, words: BTreeMap<OwnedUserId, Signed>) -> Result
     }
     all.retain(|(place, _, signed)| book.read.get(place) != Some(&signed.name()));
 
+    let seen = room.members_no_sync(RoomMemberships::all()).await?;
+    let seen: BTreeSet<_> = seen.iter().map(|one| one.user_id().to_owned()).collect();
     // Each one can bring others in who have something to say.
     loop {
         let next = all
@@ -640,6 +737,8 @@ async fn learn_from(room: &Room, words: BTreeMap<OwnedUserId, Signed>) -> Result
             tracing::warn!("Nobody knows whether {user} said who is in a chat");
             continue;
         };
+        // Somebody can be let in a moment before they're seen. Then these words are read once more.
+        let again = user != own && said.only_about(&seen);
         said.words = said.words.said_by(&user, right_now());
         for out in said.words.outside.keys().cloned().collect::<Vec<_>>() {
             if !book.counts_who_is_out(room, &user, &out).await {
@@ -678,7 +777,11 @@ async fn learn_from(room: &Room, words: BTreeMap<OwnedUserId, Signed>) -> Result
             }
             book.words.take_in(&said.words);
             book.who.insert(place.clone(), said.who);
-            book.read.insert(place, signed.name());
+            if again {
+                book.read.remove(&place);
+            } else {
+                book.read.insert(place, signed.name());
+            }
         })
         .await?;
     }
@@ -1118,9 +1221,10 @@ pub(crate) fn error(strangers: &[OwnedUserId]) -> Error {
 
 #[cfg(test)]
 mod tests {
-    use matrix_sdk::ruma::{OwnedUserId, user_id};
+    use matrix_sdk::ruma::{OwnedUserId, UserId, user_id};
+    use serde_json::json;
 
-    use super::{STEPS, Words};
+    use super::{STEPS, Said, Words};
 
     #[test]
     fn whoever_went_is_out_until_somebody_lets_them_in_again() {
@@ -1216,5 +1320,42 @@ mod tests {
         assert_eq!(book, Words::default());
         book.let_in(&eve);
         assert!(book.has(&eve));
+    }
+
+    /// The server takes 64 KB.
+    #[test]
+    fn what_is_said_about_four_hundred_people_fits_on_the_server() {
+        let mut said = Said::default();
+        for number in 0..400 {
+            let user = format!("@somebody{number:05}:152-67-174-226.sslip.io");
+            let user = UserId::parse(user).unwrap();
+            said.words.let_in(&user);
+            said.words.put_out(&user);
+            said.who.insert(user, "f".repeat(64));
+        }
+        let words = serde_json::to_string(&said).unwrap();
+        assert_eq!(serde_json::from_str::<Said>(&words).unwrap(), said);
+        let signature = "s".repeat(4_700);
+        let event = json!({ "words": words, "signature": signature }).to_string();
+        assert!(event.len() < 63_000, "{}", event.len());
+    }
+
+    /// A member writes thousands of names into what they sign, and everyone would say them again.
+    #[test]
+    fn nobody_is_passed_on_whom_nobody_has_seen() {
+        let (ann, ben, made_up) = (user_id!("@ann:x"), user_id!("@ben:x"), user_id!("@no:x"));
+        let mut said = Said::default();
+        said.words.let_in(ben);
+        let mut honest = said.clone();
+        let seen = [ann, ben].map(ToOwned::to_owned).into();
+        assert!(!honest.only_about(&seen));
+        assert_eq!(honest, said);
+
+        let mut full = said.clone();
+        full.words.let_in(made_up);
+        full.words.put_out(made_up);
+        full.who.insert(made_up.to_owned(), "f".to_owned());
+        assert!(full.only_about(&seen));
+        assert_eq!(full, said);
     }
 }

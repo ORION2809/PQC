@@ -80,13 +80,16 @@ export function size(bytes: number): string {
 }
 
 export const shortName = (user: string) => user.replace(/^@/, '').split(':')[0]
+/** The first letter with its accents, or a whole emoji. A flag or a family is several signs in a row. */
+const signs = new Intl.Segmenter('en', { granularity: 'grapheme' })
+const first = (text: string) => signs.segment(text)[Symbol.iterator]().next().value?.segment
 export const initials = (name: string) =>
   name
     .replace(/^[@#!]/, '')
     .split(/[\s._-]+/)
     .filter(Boolean)
     .slice(0, 2)
-    .map((part) => [...part][0]?.toUpperCase())
+    .map((part) => first(part)?.toUpperCase())
     .join('') || '?'
 
 export const FILE_WORDS: Record<string, string> = {
@@ -187,17 +190,37 @@ export const thumbnail = (file: FileInfo) =>
       ? { url: file.info.thumbnail_url }
       : null
 
+/** A message, also one that can't be shown. The others are notes. */
+export const isBubble = (item: { kind: string }) => ['message', 'deleted', 'undecryptable', 'unprotected', 'unsupported'].includes(item.kind)
+export const countsAsUnread = (item: { kind: string; own: boolean }) => !item.own && isBubble(item) && item.kind !== 'deleted'
+
+/** Puts the days between the messages. The engine has its own, but it knows nothing of what the app doesn't
+ *  show, so days without anything stood there, and it doesn't notice when the device goes to another time zone. */
+export function withDays<One extends { id: string; kind: string; at: number }>(items: One[], day: (id: string, at: number) => One): One[] {
+  const seen = new Map<string, number>()
+  let last = ''
+  return items.flatMap((item) => {
+    const date = new Date(item.at), its = `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`
+    if (its === last) return [item]
+    last = its
+    // The same day twice, when a message has a time that doesn't fit its place.
+    const again = seen.get(its) ?? 0
+    seen.set(its, again + 1)
+    return [day(`day ${its}${again ? ` ${again}` : ''}`, item.at), item]
+  })
+}
+
 export const people = (count: number) => (count === 1 ? 'Only you' : `${count} people`)
 
-const list = (names: string[]) => (names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0])
+/** In a large group it names three, or the line would push the messages off the screen. */
+const list = (names: string[]) => names.length > 4 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} others` : names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]
 
 /** What is missing in the security keys of these people, for a chat with them. */
 export function keysMissing(keys: Keys, names: string[], direct: boolean): string {
   const [who, one] = [list(names), names.length === 1]
-  const theirs = names.map((name) => `${name}’s`)
   if (keys === 'older') return `${who} ${one ? 'uses' : 'use'} an older version. It’s encrypted, but ${who} should update soon.`
   if (keys === 'needs_update') return `${who} ${one ? 'has' : 'have'} to update Nacre ${direct ? 'before you can write' : 'to read what is written here'}.`
-  return `${list(theirs)} security keys are incomplete. ${direct ? 'Nothing is sent until that’s fixed.' : `Nothing goes to ${who} until that’s fixed.`} If it lasts, ask ${who} some other way.`
+  return `${names.length > 4 ? `The security keys of ${who}` : `${list(names.map((name) => `${name}’s`))} security keys`} are incomplete. ${direct ? 'Nothing is sent until that’s fixed.' : `Nothing goes to ${who} until that’s fixed.`} If it lasts, ask ${who} some other way.`
 }
 
 /** The lines for a chat, and whether nobody in it would get anything. */

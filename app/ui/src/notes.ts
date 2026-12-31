@@ -12,7 +12,7 @@ export function setting(item: Item, by: string, nameOf: (user: string) => string
   return state(item.type, by)
 }
 
-const goesInOrOut = (item: Item) => item.kind === 'state' && Boolean(item.type?.endsWith('call.member'))
+export const goesInOrOut = (item: Item) => item.kind === 'state' && Boolean(item.type?.endsWith('call.member'))
 
 /**
  * How each call in the chat ended: 'missed', 'unanswered', or how many minutes it took. A call that

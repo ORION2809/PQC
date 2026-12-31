@@ -48,7 +48,7 @@ pub async fn save_only(
 /// [`BaseStateStore`], and apply them on the in-memory rooms.
 #[instrument(skip_all)]
 pub async fn save_and_apply(
-    context: Context,
+    mut context: Context,
     state_store: &BaseStateStore,
     state_store_guard: &MutexGuard<'_, ()>,
     ignore_user_list_changes: &SharedObservable<Vec<OwnedUserId>>,
@@ -57,6 +57,10 @@ pub async fn save_and_apply(
     let _timer = timer!(tracing::Level::TRACE, "_method");
 
     trace!("ready to submit changes to store");
+
+    if state_store.holds_ignored_users.load(std::sync::atomic::Ordering::Relaxed) {
+        context.state_changes.account_data.remove(&GlobalAccountDataEventType::IgnoredUserList);
+    }
 
     let previous_ignored_user_list =
         state_store.get_account_data_event_static().await.ok().flatten();

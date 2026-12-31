@@ -4,7 +4,7 @@ import { flushSync } from 'react-dom'
 import { code, run, words as problem } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
 import { hush, prepare, type Ready, VoiceRecorder } from '../media'
-import { direction, fileName, folded, mentionedIn } from '../names'
+import { askedFor, byName, direction, fileName, folded, mentionedIn } from '../names'
 import { app, attempt, draftOf, halfChanged, handOver, keepChange, keepDraft, keepVoice, say, sendVoice, unsentVoices, useStore } from '../store'
 import { closedByApp, watchDrops } from '../system'
 import type { Item, Person, RoomInfo, RoomSummary } from '../types'
@@ -124,7 +124,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
   const begins = (person: Person) => Number(folded(person.name ?? shortName(person.user_id)).startsWith(folded(asking!.word)))
   const suggestions = asking && !room.direct
     // Some people are called by their last name, or by the one in their address.
-    ? people.filter((person) => ` ${folded(person.name ?? '')} ${folded(shortName(person.user_id))}`.includes(` ${folded(asking.word)}`)).sort((a, b) => begins(b) - begins(a)).slice(0, 5)
+    ? people.filter((person) => ` ${folded(person.name ?? '')} ${folded(shortName(person.user_id))}`.includes(` ${folded(asking.word)}`)).sort((a, b) => begins(b) - begins(a) || byName(a.name ?? shortName(a.user_id), b.name ?? shortName(b.user_id))).slice(0, 5)
     : []
 
   // Without the list too: a draft doesn't remember what was picked, and some people type faster.
@@ -136,8 +136,8 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
 
   function write(value: string, caret: number) {
     setText(value)
-    const found = /(^|\s)@([\p{L}\p{N}_.-]*)$/u.exec(value.slice(0, caret))
-    setAsking(found ? { word: found[2], start: caret - found[2].length - 1 } : null)
+    const word = askedFor(value.slice(0, caret))
+    setAsking(word === undefined ? null : { word, start: caret - word.length - 1 })
     setChoice(0)
     if (Date.now() - typed.current > 3000 && value) {
       typed.current = Date.now()

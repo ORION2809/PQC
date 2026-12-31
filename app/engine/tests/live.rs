@@ -4046,6 +4046,8 @@ async fn a_new_chat_isnt_one_that_was_there_before() {
 
 #[path = "live/back.rs"]
 mod back;
+#[path = "live/blocked.rs"]
+mod blocked;
 #[path = "live/devices.rs"]
 mod devices;
 #[path = "live/forger.rs"]

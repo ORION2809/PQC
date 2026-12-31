@@ -216,8 +216,6 @@ impl Active {
                 room.leave().await?;
             }
         }
-        crate::let_in::forget(room).await;
-        crate::timer::forget(room).await;
         // If it was muted, the account would go on saying that there was such a chat.
         let settings = self.client.notification_settings().await;
         let unmuted = settings
@@ -338,6 +336,8 @@ impl Active {
     /// for good, and no device ever hears of it.
     async fn clear(&self, room: &Room, first: bool) -> Result<()> {
         self.timelines.lock().await.remove(room.room_id().as_str());
+        crate::let_in::forget(room).await;
+        crate::timer::forget(room).await;
         if let Some(cache) = self.client.event_cache() {
             match cache.stored_events(room.room_id()).await {
                 Ok(events) => {

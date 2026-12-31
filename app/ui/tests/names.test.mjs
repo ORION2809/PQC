@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { direction, elsewhere, fileName, fold, folded, links, mentionedIn, pieces, plainName, steady, tidy, twins, unmarked } from '../src/names.ts'
+import { askedFor, byName, direction, elsewhere, fileName, fold, folded, links, mentionedIn, pieces, plainName, steady, tidy, twins, unmarked } from '../src/names.ts'
 
 test('A file’s name is only a name', () => {
   for (const [given, wanted] of [
@@ -180,4 +180,20 @@ test('Nobody can be called what the app calls the person who reads it', () => {
 test('the first letter says from which side a text is written', () => {
   for (const text of ['مرحبا Ann', '- שלום', '(1) نعم', '😀 سلام']) assert.equal(direction(text), 'rtl', text)
   for (const text of ['Hello مرحبا', '123', '', undefined, null, 'నమస్తే', '你好']) assert.equal(direction(text), undefined, String(text))
+})
+
+test('Names in scripts with vowel signs can be asked for and mentioned', () => {
+  for (const word of ['శ్రేయ', 'प्रिया', 'เอ็ม', 'Jose\u0301', 'Ana-Li']) assert.equal(askedFor(`Hi @${word}`), word)
+  assert.equal(askedFor('a@b'), undefined)
+  assert.equal(askedFor('@'), '')
+  const rama = [{ user: '@r:x', names: ['రామ'] }], jose = [{ user: '@j:x', names: ['Jose\u0301'] }]
+  assert.deepEqual(mentionedIn('@రామ వచ్చాడు', [], rama), ['@r:x'])
+  assert.deepEqual(mentionedIn('@రాము వచ్చాడు', [], rama), [])
+  assert.deepEqual(mentionedIn('@José, hi', [], jose), ['@j:x'])
+})
+
+test('People stand in the same order whatever order they come in', () => {
+  const wanted = ['ada', 'Ben', 'Émile', 'Eva', 'zoe']
+  assert.deepEqual([...wanted].reverse().sort(byName), wanted)
+  assert.deepEqual(['Jo', 'jo', 'Jo'].sort(byName), ['jo', 'Jo', 'Jo'].sort(byName))
 })

@@ -20,7 +20,7 @@ const MOMENT: Duration = Duration::from_millis(200);
 pub(crate) const TRIES: usize = 25;
 /// A change that isn't sent, because somebody came since the message was.
 pub(crate) const NEWCOMERS: &str = "newcomers";
-/// A waiting change is older than one from another device of this person.
+/// A waiting change is older than one from another device of this person, or its message is gone.
 pub(crate) const NEWER: &str = "newer_change";
 /// How often to look whether something that was refused may go now.
 const LOOK_AGAIN: Duration = Duration::from_secs(60);
