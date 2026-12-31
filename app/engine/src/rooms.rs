@@ -203,7 +203,10 @@ impl Engine {
                     None => {
                         change_begun(client, |all| all.push(user.clone())).await;
                         let made = create(client, None, None, vec![user.clone()]).await;
-                        if made.as_ref().is_err_and(|error| error.code == "offline") {
+                        // The server made it, and never heard that it's one for two.
+                        let unmarked = made.as_ref().is_ok_and(|(_, marked)| !marked);
+                        let made = made.map(|(room, _)| room);
+                        if unmarked || made.as_ref().is_err_and(|error| error.code == "offline") {
                             let state = active.sync.state();
                             active.spawn(mark_begun_chats(client.clone(), move || state.get()));
                         } else {
@@ -239,7 +242,8 @@ impl Engine {
                     join_all(asked).await.into_iter().collect::<Result<()>>()?;
                 }
                 let_in::begin(client, &name, &people).await?;
-                let room = create(client, Some(name.clone()), topic, people.clone())
+                self.not_twice(&active, &name, &people).await?;
+                let (room, _) = create(client, Some(name.clone()), topic, people.clone())
                     .await
                     .map_err(|error| too_many_at_once(error, people.len()))?;
                 is_a_group(&room).await?;
@@ -296,10 +300,22 @@ impl Engine {
                 }
                 hand_over(&room, &[]).await;
                 let heard = AtomicBool::default();
+                let _leaving = Leaving::begin(&active, &room);
                 if room.state() == RoomState::Joined {
+                    // Whoever closes the app right after this has left all the same. The others would hear
+                    // that this person goes, and wait for it for good.
+                    if other_person(&room).await.is_none() {
+                        active.will_go(&room).await?;
+                    }
                     // Nobody waits long for that.
                     let told = let_in::tell_that_we_go(&room, &heard);
                     let _ = tokio::time::timeout(Duration::from_secs(3), told).await;
+                    // The answer can have got lost, and then they wait for it all the same.
+                    if other_person(&room).await.is_none()
+                        && matches!(active.sync.state().get(), State::Running)
+                    {
+                        heard.store(true, Ordering::Relaxed);
+                    }
                     // The other admin can have gone in the meantime, or goes at the same moment.
                     let again = async {
                         let gone = which_admins_go(&room).await;
@@ -314,7 +330,6 @@ impl Engine {
                 // The others have heard it, and write no more until somebody who has said this is
                 // out. So a break in the middle must not leave this person in.
                 let began = Instant::now();
-                let _leaving = Leaving::begin(&active, &room);
                 let mut left = active
                     .delete_chat(&room, heard.load(Ordering::Relaxed))
                     .await;
@@ -346,8 +361,21 @@ impl Engine {
                 } = parse(args)?;
                 let room = self.room(&active, &room)?;
                 if let Some(name) = name {
-                    room.set_name(name.trim().to_owned()).await?;
-                    if other_person(&room).await.is_none() {
+                    let name = name.trim().to_owned();
+                    let group = other_person(&room).await.is_none();
+                    if let Err(error) = crate::error::soon(room.set_name(name.clone())).await {
+                        // The answer can have got lost, and then the server has the new name and the
+                        // people in the group have the old one.
+                        if !group
+                            || !error.is_for_now()
+                            || !let_in::may_set(&room, room.own_user_id(), StateEventType::RoomName)
+                                .await
+                        {
+                            return Err(error);
+                        }
+                        active.spawn(name_it_later(room.clone(), name.clone()));
+                    }
+                    if group {
                         let_in::call_it(&room, &name).await?;
                         if let Err(error) = let_in::tell(&room).await {
                             tracing::warn!("The others hear of the new name later: {error}");
@@ -1009,7 +1037,9 @@ async fn begun_with(client: &Client, person: &UserId) -> Option<Room> {
             .creators()
             .is_some_and(|all| all.iter().any(|one| one == room.own_user_id()));
         if is_ours
-            && other_person(&room).await.is_none()
+            // Whom it's with can be known here by now, and not at the server.
+            && contact(&room).is_none()
+            && other_person(&room).await.is_none_or(|with| with == person)
             && room.name().is_none_or(|name| name.is_empty())
             && room.active_members_count() <= 2
             // The server names the members of a new room only when it's asked.
@@ -1085,6 +1115,7 @@ async fn accept(client: &Client, room: &Room) -> Result<Option<OwnedUserId>> {
             .account()
             .mark_as_dm(room.room_id(), std::slice::from_ref(inviter))
             .await?;
+        is_with(room, inviter).await?;
     }
     // Someone who taps twice, or taps again after a lost answer, is in already.
     if room.state() != RoomState::Joined {
@@ -1103,9 +1134,10 @@ async fn accept(client: &Client, room: &Room) -> Result<Option<OwnedUserId>> {
             }
         })?;
     }
-    match &inviter {
-        Some(inviter) => is_with(room, inviter).await?,
-        None => is_a_group(room).await?,
+    // Without an invitation to read, because this person is in already, nobody knows here what it is. As a
+    // group, a chat for two could never be written in again.
+    if into_group.is_some() {
+        is_a_group(room).await?;
     }
     if let Some(host) = into_group
         && let Err(error) = let_in::came_in(room, &host).await
@@ -1221,7 +1253,7 @@ async fn create(
     name: Option<String>,
     topic: Option<String>,
     people: Vec<OwnedUserId>,
-) -> Result<Room> {
+) -> Result<(Room, bool)> {
     let user = client.user_id().map(ToOwned::to_owned);
     let same = |lost: &Lost| lost.user == user && lost.name == name && lost.people == people;
     let lost = LOST
@@ -1231,7 +1263,7 @@ async fn create(
     if let Some(lost) = lost {
         let found = lost_group(client, &lost).await;
         if let Some(room) = found.inspect_err(|_| keep_lost(lost.clone()))? {
-            return Ok(room);
+            return Ok((room, true));
         }
     }
     let before: BTreeSet<_> = client
@@ -1240,15 +1272,15 @@ async fn create(
         .map(|room| room.room_id().to_owned())
         .collect();
     let request = new_room(name.clone(), topic, people.clone(), name.is_none());
-    let error = match client.create_room(request).await {
+    let error = match client.create_room_and_say(request).await {
         // What is meant for these people would go to those in the chat that the server names.
-        Ok(room) if before.contains(room.room_id()) => {
+        Ok((room, _)) if before.contains(room.room_id()) => {
             return Err(Error::new(
                 "wrong_chat",
                 "The server didn’t make a new chat. It named one that you already have.",
             ));
         }
-        Ok(room) => return Ok(room),
+        Ok(made) => return Ok(made),
         Err(error) => Error::from(error),
     };
     if error.code != "offline" {
@@ -1266,11 +1298,15 @@ async fn create(
         let Some(room) = lost.is_here(client) else {
             continue;
         };
-        if lost.name.is_none() {
-            let people = &lost.people;
-            client.account().mark_as_dm(room.room_id(), people).await?;
-        }
-        return Ok(room);
+        let marked = match lost.name {
+            Some(_) => true,
+            None => {
+                let account = client.account();
+                let marked = account.mark_as_dm(room.room_id(), &lost.people).await;
+                marked.is_ok()
+            }
+        };
+        return Ok((room, marked));
     }
     // Chats for two have a memory of their own, which also lasts when the app is closed.
     if lost.name.is_some() {
@@ -1308,6 +1344,41 @@ impl Lost {
                     .is_some_and(|all| all.iter().any(|one| one == room.own_user_id()))
                 && room.name().filter(|name| !name.is_empty()) == self.name
         })
+    }
+}
+
+impl Engine {
+    /// The answer to “Create group” got lost, and the person changed the name or the people before they
+    /// pressed it again. They mean one group. The first one goes, if nobody has come into it.
+    async fn not_twice(&self, active: &Active, name: &str, people: &[OwnedUserId]) -> Result<()> {
+        let client = &active.client;
+        let lost = LOST.lock().expect("not poisoned").clone();
+        let Some(lost) = lost.filter(|lost| {
+            lost.user.as_deref() == client.user_id()
+                && lost.at.elapsed() < MEANS_THE_SAME
+                && (lost.name.as_deref() != Some(name) || lost.people != people)
+        }) else {
+            return Ok(());
+        };
+        let found = lost_group(client, &lost).await?;
+        LOST.lock().expect("not poisoned").take();
+        if let Some(first) = &lost.name {
+            let_in::is_made(client, first, &lost.people).await?;
+        }
+        if let Some(room) = found
+            && room.joined_members_count() <= 1
+            && !crate::gone::has_messages(&room).await
+        {
+            // Or their invitations would stay, into a group with nobody in it.
+            let back = lost.people.iter().map(|user| room.kick_user(user, None));
+            for error in join_all(back).await.into_iter().filter_map(Result::err) {
+                tracing::warn!("An invitation to the first try of a group stays: {error}");
+            }
+            if let Err(error) = active.delete_chat(&room, false).await {
+                tracing::warn!("The first try of a group stays: {error}");
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1862,6 +1933,20 @@ async fn say_how_long(room: Room, seconds: u64) {
         }
         let said = room.send_state_event_raw(DISAPPEARING, "", json!({ "seconds": seconds }));
         match crate::error::soon(said).await {
+            Err(error) if error.is_for_now() => (),
+            _ => return,
+        }
+    }
+}
+
+/// The same for the name of a group.
+async fn name_it_later(room: Room, name: String) {
+    for wait in [2, 5, 10, 30, 60, 300, 900] {
+        tokio::time::sleep(Duration::from_secs(wait)).await;
+        if let_in::name(&room).await.as_ref() != Some(&name) || room.state() != RoomState::Joined {
+            return;
+        }
+        match crate::error::soon(room.set_name(name.clone())).await {
             Err(error) if error.is_for_now() => (),
             _ => return,
         }

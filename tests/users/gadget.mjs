@@ -83,7 +83,7 @@ function ear({ skew, sluggish = 0 }) {
   let socket = null
   ear.run = (command, args = {}) => new Promise((resolve, reject) => {
     const id = 1e9 + own.size
-    own.set(id, ({ ok, error }) => (error ? reject(new Error(error.message)) : resolve(ok)))
+    own.set(id, ({ ok, error }) => (error ? reject(Object.assign(new Error(error.message), { code: error.code })) : resolve(ok)))
     Socket.prototype.send.call(socket, JSON.stringify({ id, command, args }))
   })
   // What the engine would say only an hour later, like the question about a new device.

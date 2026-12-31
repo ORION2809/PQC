@@ -561,7 +561,10 @@ let slept = { from: 0, to: 0 }
 export const cameAsleep = (at: number) => at > slept.from && at <= slept.to && Date.now() - slept.to < 120_000
 /** When the last sleep was over. */
 export const lastSleep = () => slept.to
+/** Told when this device wakes up, or its line comes back. */
+export const awoke = new Store(0)
 function wake() {
+  awoke.set(Date.now())
   if (Date.now() - awake > LONG) slept = { from: awake, to: Date.now() }
   awake = Date.now()
   if (app.get().phase === 'ready') void run('app.wake').catch(() => {})

@@ -1289,8 +1289,21 @@ impl Engine {
             *under_way = account.clone();
         }
         active.spawn(async move {
-            for wait in [3, 10, 30, 60, 300, 900] {
-                tokio::time::sleep(Duration::from_secs(wait)).await;
+            for wait in [0, 7, 27, 57].into_iter().chain([300; 2]).chain([900; 40]) {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                // At once when the connection is back.
+                let Some(mut state) = account.upgrade().map(|active| active.sync.state()) else {
+                    break;
+                };
+                let back = async {
+                    while let Some(now) = state.next().await {
+                        if matches!(now, matrix_sdk_ui::sync_service::State::Running) {
+                            return;
+                        }
+                    }
+                    std::future::pending().await
+                };
+                let _ = tokio::time::timeout(Duration::from_secs(wait), back).await;
                 let Some(active) = account.upgrade() else {
                     break;
                 };

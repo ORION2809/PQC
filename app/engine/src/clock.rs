@@ -67,6 +67,13 @@ fn at_least(latest: Option<(u64, Instant)>) -> u64 {
     })
 }
 
+/// Only what the server said itself, and how long that has been. What the clock here shows can be too
+/// late by minutes, from one moment to the next, and then no call would ring any more.
+fn told_for_sure() -> Option<u64> {
+    surely(server_clock::ahead())?;
+    Some(at_least(server_clock::last_told()))
+}
+
 fn note_latest(there: u64) -> u64 {
     let mut latest = LATEST.lock().expect("not poisoned");
     let newest = at_least(*latest).max(there);
@@ -137,7 +144,8 @@ pub(crate) fn watch(active: &Arc<Active>) {
         let mut latest_saved = 0;
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
-            if let Some(latest) = there_for_sure().map(note_latest)
+            if server_clock::last_told().is_some()
+                && let Some(latest) = told_for_sure().map(note_latest)
                 && latest.saturating_sub(latest_saved) >= LATEST_EVERY
             {
                 let bytes = latest.to_string().into_bytes();

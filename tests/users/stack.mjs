@@ -244,7 +244,8 @@ async function line(ports, seed, port = 0) {
       return answer.end(busy ? '{"errcode":"M_LIMIT_EXCEEDED","error":"Too fast","retry_after_ms":900}' : '<h1>Bad gateway</h1>')
     }
     // It arrives, but the device never hears of it. Doing it again must not do it twice.
-    const mute = bad && request.method !== 'GET' && dice.chance(0.2)
+    // `mutes`: the same for what a test names.
+    const mute = (bad && request.method !== 'GET' && dice.chance(0.2)) || Boolean(me.mutes?.test(request.url))
     // 'unheard': once each, the server makes the chat or the account or takes the new password, and its
     // answer gets lost.
     const what = me.mode === 'unheard' && request.method === 'POST' && request.url.match(/\/(createRoom|register|password|deactivate|logout|device_signing\/upload|signatures\/upload)\b/)?.[1]

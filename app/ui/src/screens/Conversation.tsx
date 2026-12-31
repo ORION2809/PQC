@@ -169,7 +169,7 @@ export function Conversation({ room }: { room: RoomSummary }) {
 
   const status = writing.length
     ? writing.length === 1 ? `${room.direct ? '' : `${called(writing[0])} is `}typing` : `${writing.length} people are typing`
-    : room.direct ? `${contact?.verified ? 'Verified · ' : ''}${contact?.user_id ?? room.contact ?? ''}` : people(info?.people.length ?? room.people)
+    : room.direct ? `${contact?.verified ? 'Verified · ' : ''}${contact?.user_id ?? room.contact ?? ''}` : people(info?.people.length ?? room.people, room.over)
   const tone = writing.length ? 'writing' : wary ? 'wary' : contact?.verified ? 'safe' : ''
 
   return (
