@@ -10,6 +10,7 @@ public class NotificationHandler: NSObject, NotificationHandlerProtocol {
   public weak var plugin: Plugin?
 
   private var notificationsMap = [String: Notification]()
+  private let startedAt = ProcessInfo.processInfo.systemUptime
 
   internal func saveNotification(_ key: String, _ notification: Notification) {
     notificationsMap.updateValue(notification, forKey: key)
@@ -66,24 +67,36 @@ public class NotificationHandler: NSObject, NotificationHandlerProtocol {
       inputValue = inputType.userText
     }
 
-    try? self.plugin?.trigger(
-      "actionPerformed",
-      data: ReceivedNotification(
-        actionId: actionIdValue,
-        inputValue: inputValue,
-        notification: toActiveNotification(originalNotificationRequest)
-      ))
+    let received = ReceivedNotification(
+      actionId: actionIdValue,
+      inputValue: inputValue,
+      notification: toActiveNotification(originalNotificationRequest),
+      press: UUID().uuidString
+    )
+    try? self.plugin?.trigger("actionPerformed", data: received)
+    // Changed for Nacre: if this press started the app, nobody listens yet. It's told again for a
+    // while then, and the page knows by `press` what it has heard already.
+    if ProcessInfo.processInfo.systemUptime - startedAt < 20 {
+      for second in 1...15 {
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(second)) { [weak self] in
+          try? self?.plugin?.trigger("actionPerformed", data: received)
+        }
+      }
+    }
   }
 
   func toActiveNotification(_ request: UNNotificationRequest) -> ActiveNotification {
-    let notificationRequest = notificationsMap[request.identifier]!
+    // Changed for Nacre: one that was shown before the app was closed isn't in this list, and the app
+    // crashed when it was pressed.
+    let notificationRequest = notificationsMap[request.identifier]
     return ActiveNotification(
       id: Int(request.identifier) ?? -1,
       title: request.content.title,
       body: request.content.body,
-      sound: notificationRequest.sound ?? "",
+      sound: notificationRequest?.sound ?? "",
       actionTypeId: request.content.categoryIdentifier,
-      attachments: notificationRequest.attachments
+      attachments: notificationRequest?.attachments,
+      extra: request.content.userInfo["__EXTRA__"] as? [String: String]
     )
   }
 
@@ -109,10 +122,13 @@ struct ActiveNotification: Encodable {
   let sound: String
   let actionTypeId: String
   let attachments: [NotificationAttachment]?
+  /// Changed for Nacre: on Android it's there, too.
+  let extra: [String: String]?
 }
 
 struct ReceivedNotification: Encodable {
   let actionId: String
   let inputValue: String?
   let notification: ActiveNotification
+  let press: String
 }

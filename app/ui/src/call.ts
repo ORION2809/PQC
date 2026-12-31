@@ -24,6 +24,7 @@ import { shortName } from './format'
 import { type Key, userOf, withKey } from './keys'
 import { twins } from './names'
 import { askNobodyElse, sendEvenly, Voices } from './quiet'
+import { headsetAllowed } from './system'
 import type { RoomInfo, RoomSummary } from './types'
 
 export type Seat = {
@@ -332,7 +333,7 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
   right = null
   call.set({ room: chat.id, name: chat.name, avatar: chat.avatar, direct: chat.direct, contact: chat.contact, names: {}, call: '', status: 'connecting', since: null, mic, camera: video, screen: false, seats: [], small: false })
   try {
-    const ticket = await run<Ticket>('calls.join', { room: chat.id, video })
+    const [ticket] = await Promise.all([run<Ticket>('calls.join', { room: chat.id, video }), headsetAllowed()])
     if (over()) return
     started = ticket.started ?? false
     ring = ticket.ring ?? answers

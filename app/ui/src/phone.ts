@@ -1,18 +1,23 @@
 /** What a phone does around the page: its bars, its keyboard and its back button. */
+import { stayAwake } from './awake'
 import { call } from './call'
 import { app, notify, openRoom, shieldScreen, stayConnected } from './store'
-import { shieldScreenHere, OPEN_WINDOWS } from './system'
+import { APPLE_TOUCH, shieldScreenHere, OPEN_WINDOWS } from './system'
 
 declare global {
   interface Window {
     /** Made by MainActivity.kt. */
-    NacreScreen?: { ready(): void; pressed(): string; dark(on: boolean): void; keep(call: boolean, connected: boolean): void; expects(on: boolean): void; ring(on: boolean): void; shield(on: boolean): void; copySecret(text: string): void }
+    NacreScreen?: { ready(): void; pressed(): string; dark(on: boolean): void; keep(call: boolean, connected: boolean): void; expects(on: boolean): void; ring(on: boolean): void; awake?(on: boolean): void; headset?(): boolean; shield(on: boolean): void; copySecret(text: string): void }
     nacreBars?: (top: number, bottom: number) => void
     nacreBack?: () => boolean
+    nacreHeadset?: () => void
   }
 }
 
 const root = document.documentElement
+
+// A phone turns its screen off after a while without a touch, also in the middle of a video call.
+call.subscribe(() => stayAwake('call', Boolean(call.get()?.seats.some((seat) => seat.camera || seat.screen))))
 
 // Android's web view says nothing about the bars that lie over the page, so the app does.
 window.nacreBars = (top, bottom) => {
@@ -22,7 +27,7 @@ window.nacreBars = (top, bottom) => {
 
 /** How large an iPhone or iPad writes in all apps, next to its usual size. Android's web view does this by itself. */
 const USUAL = 17
-if (/iPhone|iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)) {
+if (APPLE_TOUCH) {
   const line = document.createElement('div')
   line.setAttribute('aria-hidden', 'true')
   line.style.cssText = 'position: fixed; visibility: hidden; pointer-events: none; -webkit-text-size-adjust: none; font: -apple-system-body'
@@ -117,10 +122,8 @@ if (shieldScreenHere) {
   shield()
 }
 
-const iPhone = /iPhone|iPad/.test(navigator.userAgent)
-
 // An iPhone has no back button. There a finger from the left edge goes back, and the chat follows it.
-if (iPhone) {
+if (APPLE_TOUCH) {
   let start: Touch | null = null
   let page: HTMLElement | null = null
   const slide = (by: number) => page?.style.setProperty('translate', by ? `${by}px` : '')
@@ -146,7 +149,7 @@ if (iPhone) {
 }
 
 // An iPhone lays its keyboard over the page and leaves the page as tall as it was.
-if (iPhone && window.visualViewport) {
+if (APPLE_TOUCH && window.visualViewport) {
   const view = window.visualViewport
   const fit = () => {
     const hidden = innerHeight - view.height

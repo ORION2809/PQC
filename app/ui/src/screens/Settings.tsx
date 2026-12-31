@@ -399,7 +399,7 @@ function NotificationsPage() {
   return (
     <div className="stack">
       <section className="card">
-        <Switch label="Show notifications" hint={PHONE && !window.NacreScreen ? 'An iPhone only shows them while Nacre is open. Nothing arrives while it’s closed.' : undefined} on={on} onChange={async (on) => {
+        <Switch label="Show notifications" hint={PHONE && !window.NacreScreen ? 'An iPhone or iPad only shows them while Nacre is open. Nothing arrives while it’s closed.' : undefined} on={on} onChange={async (on) => {
           if (on && !(await allowNotifications())) return say('Allow notifications for Nacre in your system’s settings.', 'error')
           notify.set({ ...now, on })
         }} />

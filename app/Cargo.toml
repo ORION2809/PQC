@@ -19,6 +19,10 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
+[patch.crates-io]
+# Pressing a notification closed the app on an iPhone, and didn't say which chat it was about. See UPSTREAM.md.
+tauri-plugin-notification = { path = "../core/tauri-plugin-notification" }
+
 [profile.dev]
 debug = "line-tables-only"
 

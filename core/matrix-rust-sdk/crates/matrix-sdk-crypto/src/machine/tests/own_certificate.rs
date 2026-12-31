@@ -243,6 +243,26 @@ async fn test_a_known_account_gets_a_certificate_once() {
 }
 
 #[async_test]
+async fn test_a_device_that_was_just_approved_shows_its_certificate_at_once() {
+    let mut server = Server::with_account().await;
+    // Nothing to show before the private keys are here.
+    let machine = open(&server.store).await;
+    assert!(machine.approved_device_keys().await.unwrap().is_none());
+
+    let machine = server.start().await;
+    let request = machine.approved_device_keys().await.unwrap().unwrap();
+    server.receive(json!(request.device_keys.unwrap()));
+    assert!(server.certificate().is_some());
+
+    // The next syncs find it there.
+    for _ in 0..4 {
+        server.meet(&machine).await;
+    }
+    assert!(has_certificate(&machine).await);
+    assert_eq!(server.certificates, 1);
+}
+
+#[async_test]
 async fn test_a_lost_certificate_comes_back() {
     let mut server = Server::with_account().await;
     let old = server.device.clone();

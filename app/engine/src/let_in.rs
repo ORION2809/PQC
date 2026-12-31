@@ -211,6 +211,10 @@ impl Said {
 struct Book {
     #[serde(flatten)]
     words: Words,
+    /// Words that count, but name someone who wasn't seen here yet. They're read again then, also if
+    /// whoever said them is out by that time.
+    #[serde(default)]
+    partly: BTreeMap<String, String>,
     /// Those whom this user let in. The others in the chat have to hear of it.
     #[serde(default)]
     mine: BTreeSet<OwnedUserId>,
@@ -752,9 +756,9 @@ async fn learn_from(room: &Room, words: BTreeMap<OwnedUserId, Signed>) -> Result
     let seen: BTreeSet<_> = seen.iter().map(|one| one.user_id().to_owned()).collect();
     // Each one can bring others in who have something to say.
     loop {
-        let next = all
-            .iter()
-            .position(|(_, user, _)| user == own || book.words.has(user));
+        let next = all.iter().position(|(place, user, signed)| {
+            user == own || book.words.has(user) || book.partly.get(place) == Some(&signed.name())
+        });
         let Some(next) = next else { break };
         let (place, user, signed) = all.swap_remove(next);
         let Some(mut said) = signed.read(room, &user).await else {
@@ -811,7 +815,9 @@ async fn learn_from(room: &Room, words: BTreeMap<OwnedUserId, Signed>) -> Result
             book.who.insert(place.clone(), said.who);
             if again {
                 book.read.remove(&place);
+                book.partly.insert(place, signed.name());
             } else {
+                book.partly.remove(&place);
                 book.read.insert(place, signed.name());
             }
         })

@@ -201,10 +201,18 @@ impl Engine {
                 }
                 for person in &people {
                     must_not_be_blocked(client, person).await?;
-                    self.must_be_reachable(&active, person).await?;
+                }
+                // Each is a question to the server. One after the other, forty take half a minute on a phone.
+                for some in people.chunks(8) {
+                    let asked = some
+                        .iter()
+                        .map(|person| self.must_be_reachable(&active, person));
+                    join_all(asked).await.into_iter().collect::<Result<()>>()?;
                 }
                 let_in::begin(client, &people).await?;
-                let room = create(client, Some(name.clone()), topic, people.clone()).await?;
+                let room = create(client, Some(name.clone()), topic, people.clone())
+                    .await
+                    .map_err(|error| too_many_at_once(error, people.len()))?;
                 let_in::let_in(&room, &people).await?;
                 let_in::call_it(&room, &name).await?;
                 // The others wait for it before they write. If it fails, it's told again later.
@@ -685,19 +693,52 @@ impl Engine {
         });
         let weak = Arc::downgrade(active);
         active.spawn(async move {
-            use tokio::sync::broadcast::error::RecvError;
+            use tokio::sync::broadcast::error::{RecvError, TryRecvError};
+            let mut whole = Instant::now();
+            let mut only_some = false;
             loop {
-                // Lagging behind is fine: the whole list is sent anyway.
+                let mut changed = BTreeSet::new();
+                // Whoever lags behind doesn't know which chats changed.
+                let mut all = false;
                 tokio::select! {
-                    change = changes.recv() => if matches!(change, Err(RecvError::Closed)) { return },
-                    change = sending.recv() => if matches!(change, Err(RecvError::Closed)) { return },
-                    change = blocking.next() => if change.is_none() { return },
+                    change = changes.recv() => match change {
+                        Ok(change) => drop(changed.insert(change.room_id)),
+                        Err(RecvError::Lagged(_)) => all = true,
+                        Err(RecvError::Closed) => return,
+                    },
+                    change = sending.recv() => match change {
+                        Ok(change) => drop(changed.insert(change.room_id)),
+                        Err(RecvError::Lagged(_)) => all = true,
+                        Err(RecvError::Closed) => return,
+                    },
+                    change = blocking.next() => match change {
+                        Some(_) => all = true,
+                        None => return,
+                    },
+                    () = tokio::time::sleep(ALL_AGAIN), if only_some => all = true,
                 }
                 tokio::time::sleep(Duration::from_millis(60)).await;
-                changes = changes.resubscribe();
-                sending = sending.resubscribe();
+                loop {
+                    match changes.try_recv() {
+                        Ok(change) => drop(changed.insert(change.room_id)),
+                        Err(TryRecvError::Lagged(_)) => all = true,
+                        Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+                    }
+                }
+                loop {
+                    match sending.try_recv() {
+                        Ok(change) => drop(changed.insert(change.room_id)),
+                        Err(TryRecvError::Lagged(_)) => all = true,
+                        Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+                    }
+                }
                 let Some(active) = weak.upgrade() else { return };
-                match room_list(&active).await {
+                all |= whole.elapsed() > ALL_AGAIN;
+                if all {
+                    whole = Instant::now();
+                }
+                only_some = !all;
+                match list(&active, (!all).then_some(&changed)).await {
                     Ok(list) => engine.emit("rooms.list", list),
                     Err(error) => tracing::warn!("Couldn't list the chats: {error}"),
                 }
@@ -724,7 +765,7 @@ fn address(typed: &str) -> Option<OwnedUserId> {
     UserId::parse(format!("@{name}:{server}").to_lowercase()).ok()
 }
 
-fn archived() -> TagName {
+pub(crate) fn archived() -> TagName {
     TagName::from(ARCHIVED)
 }
 
@@ -965,6 +1006,18 @@ async fn is_only_invited(room: &Room, user: &UserId) -> bool {
     content.is_some_and(|content| content["membership"] == "invite")
 }
 
+/// A server only takes so many invitations at once, and its answer to more has no name of its own.
+/// Waiting doesn't help then.
+fn too_many_at_once(error: Error, people: usize) -> Error {
+    if error.code != "server" || people <= 50 {
+        return error;
+    }
+    Error::new(
+        "too_many_at_once",
+        "This server doesn’t let a group begin with so many people. Start with 50, and add the others afterwards.",
+    )
+}
+
 async fn create(
     client: &Client,
     name: Option<String>,
@@ -1056,23 +1109,66 @@ fn new_room(
 /// Each list says when it was begun. Some take seconds, on a slow line, and one that was begun
 /// later can be ready before them.
 pub(crate) async fn room_list(active: &Active) -> Result<Value> {
+    list(active, None).await
+}
+
+/// How often all chats are looked at while something happens in some. Now and then one looks different
+/// without news of its own.
+const ALL_AGAIN: Duration = Duration::from_secs(20);
+
+/// How each chat stood in the list last, with the number of the look at it. Nothing stands there for
+/// one that the list leaves out.
+pub(crate) type Listed = BTreeMap<OwnedRoomId, ([u64; 2], Value)>;
+
+/// With `changed`, only these are looked at anew. Each look reads a lot from the disk, and someone with
+/// hundreds of chats gets news all the time.
+async fn list(active: &Active, changed: Option<&BTreeSet<OwnedRoomId>>) -> Result<Value> {
     let order = crate::order();
     let mut rooms = active.client.rooms();
     rooms.retain(|room| !room.is_space());
     // An answer that was on its way when a chat was deleted brings it back until it's cleared again.
     let gone = active.deleted_chats().await;
-    let shown = join_all(rooms.iter().map(async |room| {
-        matches!(room.state(), RoomState::Joined | RoomState::Invited)
-            || !gone.contains(room.room_id()) && is_over(room).await
-    }));
-    let mut shown = shown.await.into_iter();
-    rooms.retain(|_| shown.next().unwrap_or(false));
-    let mut rooms = join_all(rooms.iter().map(async |room| {
-        let mut chat = summary(room).await;
-        active.reads.take_off(room, &mut chat);
-        chat
-    }))
-    .await;
+    let before = match changed {
+        Some(_) => active.listed.lock().expect("not poisoned").clone(),
+        None => Listed::new(),
+    };
+    let looks = rooms.iter().map(async |room| {
+        let id = room.room_id();
+        let is_in = matches!(room.state(), RoomState::Joined | RoomState::Invited);
+        if !is_in && gone.contains(id) {
+            return Value::Null;
+        }
+        if let Some((_, chat)) = before.get(id)
+            && changed.is_some_and(|changed| !changed.contains(id))
+        {
+            return chat.clone();
+        }
+        if !is_in && !is_over(room).await {
+            return Value::Null;
+        }
+        summary(room).await
+    });
+    let mut chats = join_all(looks).await;
+    {
+        let mut listed = active.listed.lock().expect("not poisoned");
+        if changed.is_none() {
+            listed.retain(|id, _| rooms.iter().any(|room| room.room_id() == id));
+        }
+        for (room, chat) in rooms.iter().zip(&mut chats) {
+            let id = room.room_id();
+            let looked = changed.is_none_or(|changed| changed.contains(id));
+            // Someone else can have looked later, and be done already.
+            match listed.get(id) {
+                Some((newer, known)) if *newer > order => *chat = known.clone(),
+                Some(_) if !looked => (),
+                _ => drop(listed.insert(id.to_owned(), (order, chat.clone()))),
+            }
+        }
+    }
+    for (room, chat) in rooms.iter().zip(&mut chats) {
+        active.reads.take_off(room, chat);
+    }
+    let mut rooms = chats;
     rooms.retain(|room| !room.is_null());
     rooms.sort_by_key(|room| std::cmp::Reverse(room["at"].as_u64().unwrap_or(0)));
     Ok(json!({ "rooms": rooms, "order": order }))
@@ -1157,6 +1253,10 @@ async fn summary(room: &Room) -> Value {
     };
     let muted = room.cached_user_defined_notification_mode() == Some(RoomNotificationMode::Mute);
 
+    let blocked = match &contact {
+        Some(contact) => room.client().is_user_ignored(contact).await,
+        None => false,
+    };
     let left = match &contact {
         Some(contact) if !invited && !over => has_left(room, contact).await,
         _ => false,
@@ -1167,6 +1267,7 @@ async fn summary(room: &Room) -> Value {
         "name": name(room).await,
         "avatar": avatar(room, contact.as_deref()).await,
         "left": left,
+        "blocked": blocked,
         "direct": is_dm,
         "contact": contact,
         "invited": invited,
@@ -1740,6 +1841,7 @@ async fn info(room: &Room) -> Result<Value> {
                 "keys": keys.filter(|_| member.user_id() != own),
                 "verified": identity.is_some_and(|identity| identity.is_verified())
                     && !keys.is_some_and(Keys::stop_sending),
+                "blocked": member.user_id() != own && client.is_user_ignored(member.user_id()).await,
             })
         }
     }))
@@ -1802,6 +1904,18 @@ fn setting(event: &Value) -> timer::AtTheServer {
 mod tests {
     use matrix_sdk::ruma::user_id;
     use serde_json::json;
+
+    /// Synapse only says `M_UNKNOWN` then.
+    #[test]
+    fn a_group_that_begins_too_large_says_what_helps() {
+        let answer = || crate::Error::new("server", "The server answered: M_UNKNOWN");
+        let said = super::too_many_at_once(answer(), 61);
+        assert_eq!(said.code, "too_many_at_once");
+        assert!(said.message.contains("Start with 50"));
+        assert_eq!(super::too_many_at_once(answer(), 3).code, "server");
+        let offline = crate::Error::new("offline", "The server can’t be reached.");
+        assert_eq!(super::too_many_at_once(offline, 61).code, "offline");
+    }
 
     /// The clock of this device is a second behind the server's, or before it.
     #[test]

@@ -391,6 +391,8 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 
 /* -------------------------------------------------------------- home panes */
 
+/* An iPhone that lies on its side has its camera there. */
+.home, .start, .call, .viewer { padding-left: env(safe-area-inset-left, 0px); padding-right: env(safe-area-inset-right, 0px); }
 .home { position: relative; height: calc(100dvh - var(--keyboard)); display: grid; grid-template-columns: minmax(17rem, 22.5rem) minmax(0, 1fr); }
 .home::before { content: ''; position: absolute; top: 0; left: 0; right: 0; height: 2px; z-index: 6; background: var(--pearl); opacity: 0.9; pointer-events: none; }
 .home:has(> .details) { grid-template-columns: minmax(16rem, 21rem) minmax(0, 1fr) minmax(17rem, 21rem); }
@@ -598,7 +600,7 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 .wave i[data-past='true'] { opacity: 1; }
 .sound small { font-size: 0.75rem; opacity: 0.8; font-variant-numeric: tabular-nums; }
 
-.viewer { border: 0; padding: 0; background: #041213; color: #eef6f4; width: 100vw; height: 100dvh; max-width: none; max-height: none; }
+.viewer { border: 0; padding-block: 0; background: #041213; color: #eef6f4; width: 100vw; height: 100dvh; max-width: none; max-height: none; }
 .viewer[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); place-items: center; animation: show var(--normal); }
 .viewer header { width: 100%; display: flex; align-items: center; gap: 0.5rem; padding: calc(0.625rem + var(--top)) 1rem 0.625rem; }
 .viewer header span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -816,7 +818,7 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 
 @media (max-width: 1100px) {
   .home:has(> .details) { grid-template-columns: minmax(16rem, 21rem) minmax(0, 1fr); }
-  .details { position: fixed; inset: 0 0 0 auto; width: min(23rem, 100vw); z-index: 10; box-shadow: var(--shadow-float); animation: slide var(--normal) var(--ease); }
+  .details { position: fixed; inset: 0 0 0 auto; padding-right: env(safe-area-inset-right, 0px); width: min(23rem, 100vw); z-index: 10; box-shadow: var(--shadow-float); animation: slide var(--normal) var(--ease); }
   @keyframes slide { from { translate: 2rem; opacity: 0; } }
 }
 @media (max-width: 760px) {

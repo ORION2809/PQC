@@ -455,6 +455,14 @@ impl SecretStore {
             // be used to verify our own device so other devices and user
             // identities trust it if the trust our user identity.
             if let Some(own_device) = self.client.encryption().get_own_device().await? {
+                // The signature alone isn't enough: until the certificate is there as well, nobody
+                // sends this device a key. So both go together, and not one with the next sync.
+                #[cfg(feature = "post-quantum")]
+                if let Some(request) = olm_machine.approved_device_keys().await?
+                    && let Err(error) = self.client.send(request).await
+                {
+                    warn!(%error, "This device's certificate goes to the server later");
+                }
                 own_device.verify().await?;
 
                 // Another /keys/query request to ensure that the signatures we

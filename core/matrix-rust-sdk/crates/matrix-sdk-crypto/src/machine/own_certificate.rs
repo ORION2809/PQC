@@ -191,6 +191,42 @@ impl OlmMachine {
         own.last_request = Some(request_id.to_owned());
     }
 
+    /// Our device keys with the signature that approves this device and with the certificate, for the
+    /// moment when the private keys of the identity come here. Nothing before the first upload:
+    /// that one holds both.
+    pub async fn approved_device_keys(&self) -> StoreResult<Option<Request>> {
+        if !self.can_certify().await {
+            return Ok(None);
+        }
+        let (mut device_keys, key) = {
+            let cache = self.store().cache().await?;
+            let account = cache.account().await?;
+            match account.ml_dsa_65_key() {
+                Some(key) if account.shared() && account.signs_keys_twice() => {
+                    (account.device_keys(), key)
+                }
+                _ => return Ok(None),
+            }
+        };
+        {
+            let private_identity = self.store().private_identity();
+            let private_identity = private_identity.lock().await;
+            if let Err(error) = private_identity.sign_device_keys(&mut device_keys).await {
+                warn!("Couldn't sign this device: {error}");
+                return Ok(None);
+            }
+            if let Err(error) = private_identity.certify_device(&mut device_keys, &key).await {
+                warn!("Couldn't make this device's certificate: {error}");
+                return Ok(None);
+            }
+        }
+        let mut request = Request::new();
+        request.device_keys = Some(device_keys.to_raw());
+        // If the server drops it, the next upload is the same.
+        self.inner.own_certificate.lock().await.made = Some(device_keys);
+        Ok(Some(request))
+    }
+
     /// The server took the keys we uploaded. Now we have to see whether the
     /// certificate is there.
     pub(super) async fn uploaded_own_keys(&self, request_id: &TransactionId) {

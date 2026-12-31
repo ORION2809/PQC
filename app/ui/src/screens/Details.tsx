@@ -24,7 +24,7 @@ export function useContact(user: string | undefined) {
 
 export function Details({ room, info, onChange, onClose }: { room: RoomSummary; info: RoomInfo | null; onChange: () => Promise<void>; onClose: () => void }) {
   const [asked, setAsked] = useState(false)
-  const [asking, show] = useState<null | 'leave' | Person | 'block' | 'rename' | 'invite' | 'timer'>(null)
+  const [asking, show] = useState<null | 'leave' | Person | { blocks: Person } | 'block' | 'rename' | 'invite' | 'timer'>(null)
   /** Counts the windows, because the same one can be opened twice. */
   const opened = useRef(0)
   const setAsking = (window: typeof asking) => {
@@ -45,7 +45,14 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
     panel.current?.focus()
     return () => void (before?.isConnected && document.activeElement === document.body && before.focus())
   }, [Boolean(info)])
-  if (!info) return <aside className="details"><span className="spinner" /></aside>
+  if (!info) {
+    return (
+      <aside ref={panel} tabIndex={-1} className="details" aria-label="Chat details" onKeyDown={(event) => event.key === 'Escape' && onClose()}>
+        <header><h2>{room.direct ? 'Contact' : 'Group'}</h2><IconButton icon={X} label="Close details" onClick={onClose} /></header>
+        <span className="spinner" role="status" aria-label="Loading details" />
+      </aside>
+    )
+  }
 
   const gone = info.direct || room.over
   const change = async (args: object) => {
@@ -107,7 +114,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
               <PersonRow
                 key={person.user_id}
                 person={person}
-                end={<span className="person-tags">{person.verified && <ShieldCheck size={15} aria-label="Verified" />}{person.invited ? <small>Invited</small> : person.admin ? <small>Admin</small> : null}</span>}
+                end={<span className="person-tags">{person.verified && <ShieldCheck size={15} aria-label="Verified" />}{person.blocked ? <small>Blocked</small> : person.invited ? <small>Invited</small> : person.admin ? <small>Admin</small> : null}</span>}
                 onClick={person.me ? undefined : (event) => {
                   // Not the one that has the focus: a click gives it to nobody on a Mac.
                   const box = event.currentTarget.getBoundingClientRect()
@@ -134,6 +141,9 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
           { icon: ShieldCheck, label: 'Verify', run: () => void attempt(run('trust.verify', { user: menu.person.user_id })) },
           info.can.set_roles && !menu.person.role_stays ? { icon: Crown, label: menu.person.admin ? 'No longer admin' : 'Make admin', run: async () => { await attempt(run('rooms.set_role', { room: room.id, user: menu.person.user_id, admin: !menu.person.admin })); await onChange() } } : null,
           info.can.remove && !menu.person.admin ? { icon: UserMinus, label: 'Remove from group', danger: true, run: () => setAsking(menu.person) } : null,
+          menu.person.blocked
+            ? { icon: Ban, label: 'Unblock', run: async () => { await attempt(run('people.block', { user: menu.person.user_id, on: false })); await onChange() } }
+            : { icon: Ban, label: 'Block', danger: true, run: () => setAsking({ blocks: menu.person }) },
         ]} />
       )}
       {asking === 'leave' && (
@@ -152,7 +162,19 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
           <p>They aren’t told that you blocked them, but they see that you left this chat. In groups that you’re both in, they still see what you write.</p>
         </Confirm>
       )}
-      {asking && typeof asking === 'object' && (
+      {asking && typeof asking === 'object' && 'blocks' in asking && (
+        <Confirm title={`Block ${asking.blocks.name ?? shortName(asking.blocks.user_id)}?`} action="Block" danger onDone={async (yes) => {
+          if (yes) {
+            await attempt(run('people.block', { user: asking.blocks.user_id, on: true }))
+            await onChange()
+          }
+          over()
+        }}>
+          <p>You won’t see messages, invitations or calls from <span className="mono">{asking.blocks.user_id}</span>, here or anywhere else. You can unblock them here or in Settings.</p>
+          <p>They aren’t told that you blocked them. They stay in the group, and still see what you write in it.</p>
+        </Confirm>
+      )}
+      {asking && typeof asking === 'object' && 'user_id' in asking && (
         <Confirm title={`Remove ${asking.name ?? shortName(asking.user_id)}?`} action="Remove" danger onDone={async (yes) => {
           if (yes) {
             await attempt(run('rooms.remove', { room: room.id, user: asking.user_id }))
@@ -224,7 +246,7 @@ function Rename({ now, onDone }: { now: string; onDone: (name: string | null) =>
 function Invite({ room, already, onClose }: { room: string; already: Person[]; onClose: () => void }) {
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
-  const { people: found, lost } = usePeople(query)
+  const { people: found, lost } = usePeople(query, already)
   const people = found?.filter((person) => !already.some((one) => one.user_id === person.user_id))
   return (
     <Dialog title="Add people" onClose={onClose}>
@@ -244,6 +266,7 @@ function Invite({ room, already, onClose }: { room: string; already: Person[]; o
           }} />
         ))}
         {people?.length === 0 && !lost && query.trim() && <Empty title="Nobody found">Check the spelling, or paste the full address. Whoever is in the group already doesn’t show here.</Empty>}
+        {people?.length === 0 && !query.trim() && <Empty title="Whom do you want to add?">Type a name, or paste an address. It looks like @name:server.</Empty>}
       </div>
     </Dialog>
   )

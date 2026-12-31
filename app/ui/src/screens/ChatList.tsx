@@ -1,11 +1,11 @@
 import { Archive, ArchiveRestore, BellOff, Bell, Check, Mail, MailOpen, Phone, Pin, PinOff, Search, Settings2, SquarePen, WifiOff, X } from 'lucide-react'
-import { type KeyboardEvent, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { type KeyboardEvent, memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { Avatar, Button, composing, Confirm, Dots, Empty, IconButton, Mark, Menu, spot, useHold } from '../parts/basics'
 import { run } from '../engine'
 import { gist, OVER, people, shortName, when } from '../format'
 import { direction, folded, twins } from '../names'
 import { missedCall } from '../notes'
-import { app, attempt, connection, leftOver, ofAccount, openChat, openRoom, readReceipts, rooms, stillWaits, today, typing, useStore } from '../store'
+import { app, attempt, connection, leftOver, ofAccount, openChat, openRoom, readReceipts, rooms, stillWaits, today, typing, useOne, useStore } from '../store'
 import type { Content, RoomSummary } from '../types'
 import type { Sheet } from './Home'
 
@@ -20,6 +20,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   const [filter, setFilter] = useState<Filter>('all')
   const [query, setQuery] = useState('')
   const [menu, setMenu] = useState<{ room: RoomSummary; x: number; y: number } | null>(null)
+  const openMenu = useCallback((room: RoomSummary, x: number, y: number) => setMenu({ room, x, y }), [])
   const open = useStore(openRoom)
   const wanted = useDeferredValue(query.trim().toLowerCase())
   const { found, more } = useSearch(wanted)
@@ -121,7 +122,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
         ) : (
           <ul onKeyDown={moveInList}>
             {shown.map((room, index) => (
-              <ChatRow key={room.id} room={room} twin={same.has(room.contact ?? room.id)} me={state.user_id!} index={index} onMenu={(x, y) => setMenu({ room, x, y })} />
+              <ChatRow key={room.id} room={room} twin={same.has(room.contact ?? room.id)} me={state.user_id!} index={Math.min(index, 12)} onMenu={openMenu} />
             ))}
           </ul>
         )}
@@ -201,13 +202,14 @@ function moveInList(event: KeyboardEvent<HTMLUListElement>) {
   }
 }
 
-function ChatRow({ room, twin, me, index, onMenu }: { room: RoomSummary; twin: boolean; me: string; index: number; onMenu: (x: number, y: number) => void }) {
+const ChatRow = memo(function ChatRow({ room, twin, me, index, onMenu }: { room: RoomSummary; twin: boolean; me: string; index: number; onMenu: (room: RoomSummary, x: number, y: number) => void }) {
   const open = useStore(openRoom) === room.id
-  const writing = useStore(typing)[room.id]?.length
+  useStore(today)
+  const writing = useOne(typing, room.id)?.length
   const { preview } = room
-  const draft = useStore(leftOver)[room.id]?.trim()
+  const draft = useOne(leftOver, room.id)?.trim()
   const unread = isUnread(room)
-  const hold = useHold(({ x, y }) => !room.over && onMenu(x, y))
+  const hold = useHold(({ x, y }) => (!room.over || room.pinned || room.archived) && onMenu(room, x, y))
   const who = preview?.own ? 'You: ' : !room.direct && preview?.content.kind === 'message' ? `${preview.name ?? shortName(preview.sender ?? '')}: ` : ''
   return (
     <li>
@@ -215,7 +217,7 @@ function ChatRow({ room, twin, me, index, onMenu }: { room: RoomSummary; twin: b
         type="button"
         className="chat-row"
         data-room={room.id}
-        style={{ ['--i' as string]: Math.min(index, 12) }}
+        style={{ ['--i' as string]: index }}
         aria-current={open ? 'true' : undefined}
         data-unread={unread}
         data-call={room.in_call}
@@ -226,9 +228,9 @@ function ChatRow({ room, twin, me, index, onMenu }: { room: RoomSummary; twin: b
         }}
         onContextMenu={(event) => {
           event.preventDefault()
-          if (room.over) return
+          if (room.over && !room.pinned && !room.archived) return
           const { x, y } = spot(event)
-          onMenu(x, y)
+          onMenu(room, x, y)
         }}
         {...hold}
       >
@@ -253,7 +255,7 @@ function ChatRow({ room, twin, me, index, onMenu }: { room: RoomSummary; twin: b
       </button>
     </li>
   )
-}
+})
 
 /** Whose invitations were declined since the app started. */
 const declined = new Set<string>()
@@ -296,16 +298,17 @@ function RoomMenu({ room, x, y, onClose }: { room: RoomSummary; x: number; y: nu
       at={{ x, y }}
       onClose={onClose}
       entries={[
-        unread
+        // Nothing comes into a chat that is over.
+        room.over ? null : unread
           ? { icon: MailOpen, label: 'Mark as read', run: async () => {
               if (!room.unread) return void attempt(run('rooms.mark_unread', { room: room.id, on: false }))
               // The list stays on the screen: nobody asked to see the chat.
               await attempt(run('timeline.need', { room: room.id }).then(() => run('timeline.read', { room: room.id, quietly: !readReceipts.get() })))
             } }
           : { icon: Mail, label: 'Mark as unread', run: flip('rooms.mark_unread', true) },
-        room.pinned ? { icon: PinOff, label: 'Unpin', run: flip('rooms.pin', false) } : { icon: Pin, label: 'Pin', run: flip('rooms.pin', true) },
-        room.muted ? { icon: Bell, label: 'Unmute', run: flip('rooms.mute', false) } : { icon: BellOff, label: 'Mute', run: flip('rooms.mute', true) },
-        room.archived ? { icon: ArchiveRestore, label: 'Take out of the archive', run: flip('rooms.archive', false) } : { icon: Archive, label: 'Archive', run: flip('rooms.archive', true) },
+        room.pinned ? { icon: PinOff, label: 'Unpin', run: flip('rooms.pin', false) } : room.over ? null : { icon: Pin, label: 'Pin', run: flip('rooms.pin', true) },
+        room.over ? null : room.muted ? { icon: Bell, label: 'Unmute', run: flip('rooms.mute', false) } : { icon: BellOff, label: 'Mute', run: flip('rooms.mute', true) },
+        room.archived ? { icon: ArchiveRestore, label: 'Take out of the archive', run: flip('rooms.archive', false) } : room.over ? null : { icon: Archive, label: 'Archive', run: flip('rooms.archive', true) },
       ]}
     />
   )

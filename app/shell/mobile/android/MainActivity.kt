@@ -1,9 +1,13 @@
 package io.github.orion2809.nacre
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PersistableBundle
@@ -160,6 +164,26 @@ class MainActivity : TauriActivity() {
 
         @JavascriptInterface
         fun ring(on: Boolean) = Ring.set(this@MainActivity, on)
+
+        /** Whether the person is being asked now if calls may use the Bluetooth headset that is connected.
+         *  Without that the page only knows the phone's own microphone and speaker. */
+        @JavascriptInterface
+        fun headset(): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
+            if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED) return false
+            val kinds = setOf(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET)
+            if (getSystemService(AudioManager::class.java).getDevices(AudioManager.GET_DEVICES_OUTPUTS).none { it.type in kinds }) return false
+            runOnUiThread {
+                requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT)) { web?.evaluateJavascript("window.nacreHeadset && window.nacreHeadset()", null) }
+            }
+            return true
+        }
+
+        /** While someone speaks a voice message or looks at somebody in a call. */
+        @JavascriptInterface
+        fun awake(on: Boolean) = runOnUiThread {
+            if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
 
         /** Whether to say so when the app isn't open any more, and nothing can reach the person. */
         @JavascriptInterface

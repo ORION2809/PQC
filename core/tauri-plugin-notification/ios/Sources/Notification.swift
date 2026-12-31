@@ -63,7 +63,9 @@ func makeNotificationContent(_ notification: Notification) throws -> UNNotificat
   }
 
   if let sound = notification.sound {
-    content.sound = UNNotificationSound(named: UNNotificationSoundName(sound))
+    // Changed for Nacre: the usual sound has a name, too.
+    content.sound =
+      sound == "default" ? .default : UNNotificationSound(named: UNNotificationSoundName(sound))
   }
 
   if let attachments = notification.attachments {

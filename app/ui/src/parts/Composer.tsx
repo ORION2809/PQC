@@ -74,13 +74,21 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
   }
   // Whoever goes into a call speaks to the people there. What they said until then waits here.
   const speaks = useStore(call) !== null
-  useEffect(() => {
+  const waits = () => {
     const voice = recording.current
-    if (!speaks || !voice) return
+    if (!voice) return
     recording.current = null
     setVoice(null)
     void keepVoice(room.id, voice).then(() => !gone.current && setUnsent(unsentVoices.get(room.id) ?? null))
-  }, [speaks])
+  }
+  useEffect(() => { if (speaks) waits() }, [speaks])
+  // Android gives an app that isn't in front only silence. The rest of the message would be empty.
+  useEffect(() => {
+    if (!window.NacreScreen) return
+    const look = () => { if (document.visibilityState === 'hidden') waits() }
+    document.addEventListener('visibilitychange', look)
+    return () => document.removeEventListener('visibilitychange', look)
+  }, [])
 
   // To see whether the box can be lower, it has to start again from one line. That moves the whole
   // chat above twice, which a slow phone feels at every letter. So only when it can be.
@@ -449,6 +457,8 @@ function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { fi
   }, [files])
 
   const sending = useRef(false)
+  // The whole page can be drawn anew, for example in another time zone. They stand there again then.
+  useEffect(() => { if (!sending.current) unsentFiles.set(room.id, { files, caption, original }) }, [files, caption, original])
   /** Another one can come while the first ones go out. */
   const now = useRef(files)
   now.current = files
@@ -469,6 +479,7 @@ function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { fi
   async function send(these = files, anyway = original) {
     if (sending.current) return
     sending.current = true
+    unsentFiles.delete(room.id)
     setBusy(true)
     const left: File[] = []
     const unclear: File[] = []
@@ -504,11 +515,11 @@ function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { fi
       return
     }
     if (!rest.length) return onClose()
+    sending.current = false
     setCaption(words)
     onLeft(rest)
     setDoubtful(unclear.length ? unclear : null)
     setBusy(false)
-    sending.current = false
   }
   /** The person keeps these to themselves. What else didn't go stays in the window. */
   function without(these: File[]) {

@@ -247,8 +247,13 @@ class NotificationPlugin: Plugin {
   @objc func removeActive(_ invoke: Invoke) {
     do {
       let args = try invoke.parseArgs(RemoveActiveArgs.self)
-      UNUserNotificationCenter.current().removeDeliveredNotifications(
-        withIdentifiers: args.notifications.map { String($0.id) })
+      if args.notifications.isEmpty {
+        // Changed for Nacre: like on Android, no names mean all of them.
+        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+      } else {
+        UNUserNotificationCenter.current().removeDeliveredNotifications(
+          withIdentifiers: args.notifications.map { String($0.id) })
+      }
       invoke.resolve()
     } catch {
       UNUserNotificationCenter.current().removeAllDeliveredNotifications()

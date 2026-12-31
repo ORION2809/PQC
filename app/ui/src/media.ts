@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { run } from './engine'
 import { cleaned, cleanVideo, kindOf, moves, plainName, sizeOf, scaleFor } from './pictures'
 import { notHere, useStore } from './store'
+import { stayAwake } from './awake'
 import { PHONE } from './system'
 import type { MediaSource } from './types'
 
@@ -364,9 +365,10 @@ export class VoiceRecorder {
     context.createMediaStreamSource(stream).connect(meter)
     const samples = new Float32Array(meter.fftSize)
     voice.recorder.ondataavailable = ({ data }) => voice.chunks.push(data)
-    voice.recorder.addEventListener('stop', () => { VoiceRecorder.running--; voice.over = performance.now(); clearInterval(voice.timer) })
+    voice.recorder.addEventListener('stop', () => { VoiceRecorder.running--; stayAwake('voice', VoiceRecorder.running > 0); voice.over = performance.now(); clearInterval(voice.timer) })
     voice.recorder.start(250)
     VoiceRecorder.running++
+    stayAwake('voice', true)
     voice.timer = window.setInterval(() => {
       meter.getFloatTimeDomainData(samples)
       const level = Math.min(1, Math.sqrt(samples.reduce((sum, value) => sum + value * value, 0) / samples.length) * 4)

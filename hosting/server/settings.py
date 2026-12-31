@@ -98,9 +98,10 @@ write(
             # Whoever is new starts a chat with each of their colleagues. After ten, Synapse makes them wait a minute for each.
             "rc_room_creation": {"per_second": 0.05, "burst_count": 30},
             "rc_invites": {
-                "per_room": {"per_second": 0.3, "burst_count": 60},
+                # A group can begin with so many people.
+                "per_room": {"per_second": 0.3, "burst_count": 200},
                 "per_user": {"per_second": 0.05, "burst_count": 20},
-                "per_issuer": {"per_second": 0.3, "burst_count": 60},
+                "per_issuer": {"per_second": 0.3, "burst_count": 200},
             },
             # A phone that loses its connection leaves the call by itself.
             "max_event_delay_duration": "24h",

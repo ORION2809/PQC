@@ -17,7 +17,8 @@ from pathlib import Path
 NAME = "io.github.orion2809.nacre"
 MAY = {f"android.permission.{one}" for one in """CAMERA RECORD_AUDIO MODIFY_AUDIO_SETTINGS POST_NOTIFICATIONS VIBRATE
     FOREGROUND_SERVICE FOREGROUND_SERVICE_MICROPHONE FOREGROUND_SERVICE_CAMERA FOREGROUND_SERVICE_MEDIA_PLAYBACK
-    FOREGROUND_SERVICE_SPECIAL_USE HIDE_OVERLAY_WINDOWS INTERNET RECEIVE_BOOT_COMPLETED WAKE_LOCK""".split()}
+    FOREGROUND_SERVICE_SPECIAL_USE HIDE_OVERLAY_WINDOWS INTERNET RECEIVE_BOOT_COMPLETED WAKE_LOCK
+    BLUETOOTH BLUETOOTH_CONNECT""".split()}
 MAY.add(f"{NAME}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
 # Name and the permission that a caller needs. DUMP is one that only the system and a computer at the cable have.
 OPEN = {(f"{NAME}.MainActivity", None), ("androidx.profileinstaller.ProfileInstallReceiver", "android.permission.DUMP")}

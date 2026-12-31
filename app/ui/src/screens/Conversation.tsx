@@ -10,7 +10,7 @@ import { countsAsUnread, gist, isBubble, people, day, keysOf, withDays, OVER, sh
 import { twins } from '../names'
 import { goesInOrOut, howCallsEnded } from '../ended'
 import { inView } from '../system'
-import { type Absence, absences, app, attempt, chats, connection, draftOf, identities, keepDraft, loadOlder, markRead, NEW_AT_MOST, openChat, openRoom, say, shorten, stillWaits, today, typing, useStore, wantedEvent } from '../store'
+import { type Absence, absences, app, attempt, chats, connection, draftOf, identities, keepDraft, loadOlder, markRead, NEW_AT_MOST, openChat, openRoom, say, shorten, stillWaits, today, typing, useOne, useStore, wantedEvent } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
 
@@ -79,9 +79,9 @@ function useStrangers(room: string, membersSeen?: number) {
 }
 
 export function Conversation({ room }: { room: RoomSummary }) {
-  const chat = useStore(chats)[room.id]
+  const chat = useOne(chats, room.id)
   const me = useStore(app).user_id!
-  const writing = (useStore(typing)[room.id] ?? []).filter((person) => person !== me)
+  const writing = (useOne(typing, room.id) ?? []).filter((person) => person !== me)
   const [info, reload] = useRoomInfo(room.id)
   const inThisCall = useStore(call)?.room === room.id
   /** Whoever is in the call already wants to see it again, or to show themselves, and not to hang up. */
@@ -141,8 +141,8 @@ export function Conversation({ room }: { room: RoomSummary }) {
               </small>
             </span>
           </button></h1>
-          {!room.over && !room.left && <IconButton icon={Phone} label="Voice call" onClick={() => callHere(false)} />}
-          {!room.over && !room.left && <IconButton icon={Video} label="Video call" onClick={() => callHere(true)} />}
+          {!room.over && !room.left && !room.blocked && <IconButton icon={Phone} label="Voice call" onClick={() => callHere(false)} />}
+          {!room.over && !room.left && !room.blocked && <IconButton icon={Video} label="Video call" onClick={() => callHere(true)} />}
           <IconButton icon={Info} label="Chat details" aria-pressed={details} onClick={() => setDetails(!details)} />
         </header>
         {online === 'offline' && <p className="offline in-chat"><WifiOff size={15} aria-hidden /> Offline. Messages are sent when you’re back.</p>}
@@ -156,6 +156,8 @@ export function Conversation({ room }: { room: RoomSummary }) {
         )}
         {room.over ? (
           <p ref={measured} className="blocked">{OVER} You can read it until you delete it.</p>
+        ) : room.blocked && room.contact ? (
+          <Blocked name={room.name} user={room.contact} />
         ) : room.left && room.contact ? (
           <Left room={room} contact={room.contact} />
         ) : changed.length > 0 ? (
@@ -177,6 +179,21 @@ export function Conversation({ room }: { room: RoomSummary }) {
       </main>
       {details && <Details room={room} info={info} onChange={reload} onClose={() => setDetails(false)} />}
     </>
+  )
+}
+
+/** Nothing goes to them, and nothing of theirs shows here. */
+function Blocked({ name, user }: { name: string; user: string }) {
+  const [busy, setBusy] = useState(false)
+  return (
+    <div ref={measured} className="blocked">
+      <span>You blocked {name}.</span>
+      <Button busy={busy} onClick={async () => {
+        setBusy(true)
+        await attempt(run('people.block', { user, on: false }))
+        setBusy(false)
+      }}>Unblock</Button>
+    </div>
   )
 }
 

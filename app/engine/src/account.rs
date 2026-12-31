@@ -1187,6 +1187,7 @@ impl Engine {
             reacting: Default::default(),
             drafts: Default::default(),
             starting: Default::default(),
+            listed: Default::default(),
             names: Default::default(),
             may_have: Default::default(),
             reads: crate::reads::Reads::load(&client).await,

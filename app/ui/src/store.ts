@@ -26,6 +26,10 @@ export class Store<T> {
 export function useStore<T>(store: Store<T>): T {
   return useSyncExternalStore(store.subscribe, store.get)
 }
+/** What concerns one chat. Whoever shows it isn't drawn again when something changes in another one. */
+export function useOne<T>(store: Store<Record<string, T>>, room: string): T | undefined {
+  return useSyncExternalStore(store.subscribe, () => store.get()[room])
+}
 
 export const ofAccount: (() => void)[] = []
 /** A setting that stays on this device. Never anything from a chat. With `account`, it goes when that signs out. */
@@ -467,7 +471,12 @@ function listOf({ rooms: list, order }: List) {
     if (here.has(id)) gone.delete(id)
     else forgetWordsOf(id)
   }
-  rooms.set(list)
+  // Those that didn't change stay the same, so that only the others are drawn again.
+  const before = new Map(rooms.get()?.map((room) => [room.id, room]))
+  rooms.set(list.map((room) => {
+    const was = before.get(room.id)
+    return was && JSON.stringify(was) === JSON.stringify(room) ? was : room
+  }))
 }
 /** What was said and written in a chat goes from the memory of this window with it. */
 function forgetWordsOf(room: string) {

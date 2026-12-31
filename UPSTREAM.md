@@ -248,3 +248,13 @@ Added:
 - `crates/matrix-sdk/src/server_clock.rs`
 - `crates/matrix-sdk/src/sliding_sync/pace.rs`
 - `crates/matrix-sdk/tests/integration/event_cache/order.rs`
+
+## `core/tauri-plugin-notification`
+
+This is version 2.8.1 as it's published on crates.io (tauri-apps/plugins-workspace), without its change log and its lock file.
+
+Changed:
+
+- `ios/Sources/Notification.swift`
+- `ios/Sources/NotificationHandler.swift`
+- `ios/Sources/NotificationPlugin.swift`
