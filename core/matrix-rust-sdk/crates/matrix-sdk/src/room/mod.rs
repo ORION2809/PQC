@@ -5619,6 +5619,24 @@ mod tests {
             .unwrap_err();
     }
 
+    #[cfg(feature = "post-quantum")]
+    #[async_test]
+    async fn test_with_a_guard_no_file_leaves_the_queue_in_the_clear() {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        server.mock_room_state_encryption().plain().mount().await;
+        let room = server.sync_joined_room(&client, ruma::room_id!("!a:b.c")).await;
+        client.set_send_guard(Box::new(|_, _| Box::pin(async { Ok(Default::default()) })));
+        server.mock_upload().ok(ruma::mxc_uri!("mxc://b.c/open")).expect(0).mount().await;
+        let mut errors = client.send_queue().subscribe_errors();
+        room.send_queue()
+            .send_attachment("a.txt", mime::TEXT_PLAIN, b"Hello".to_vec(), Default::default())
+            .await
+            .unwrap();
+        let error = tokio::time::timeout(std::time::Duration::from_secs(10), errors.recv()).await;
+        error.unwrap().unwrap();
+    }
+
     #[cfg(all(feature = "sqlite", feature = "e2e-encryption"))]
     #[async_test]
     async fn test_an_encrypted_event_never_becomes_one_in_the_clear() {

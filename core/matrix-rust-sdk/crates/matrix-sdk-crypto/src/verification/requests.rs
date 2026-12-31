@@ -2193,6 +2193,21 @@ mod tests {
     /// - `other_user_id` - The ID of the user we want to verify
     /// - `methods` - A list of `VerificationMethods` to say we support. If
     ///   `None`, will use the default list.
+    /// Not part of the upstream SDK.
+    #[cfg(feature = "post-quantum")]
+    #[async_test]
+    async fn test_a_question_that_nobody_answers_ends_in_silence() {
+        let (_, alice_store, _, bob_store) = setup_stores().await;
+        let bobs = build_test_request(&bob_store, alice_id(), None);
+        let mut alices = build_incoming_verification_request(&alice_store, &bobs).await;
+        let long_ago = ruma::time::Instant::now().checked_sub(Duration::from_secs(660));
+        // A machine that has just started has no such moment.
+        let Some(long_ago) = long_ago else { return };
+        alices.creation_time = std::sync::Arc::new(long_ago);
+        assert!(alices.timed_out() && alices.cancel_if_timed_out().is_none());
+        assert!(alices.is_cancelled());
+    }
+
     fn build_test_request(
         verification_store: &VerificationStore,
         other_user_id: &UserId,

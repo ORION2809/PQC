@@ -31,7 +31,7 @@ test('The shell asks where a file goes, and gets it in parts', async () => {
     const { saveFile, commands, asked } = await on(system)
     assert.ok(await saveFile('notes.exe', new Blob(['M'.repeat(2 ** 20), 'Z'])))
     assert.deepEqual(commands(), ['save_begin', 'save_part', 'save_part', 'save_end'])
-    assert.deepEqual([asked[0][1], asked[1][1].length, asked[2][1], asked[3][1]], [{ name: 'notes.exe' }, 2 ** 20, new Uint8Array([90]), { number: 7 }])
+    assert.deepEqual([asked[0][1], asked[1][1].length, asked[2][1], asked[3][1]], [{ name: 'notes.exe', secret: false }, 2 ** 20, new Uint8Array([90]), { number: 7 }])
   }
   const { saveFile, commands } = await on(LINUX, 0, true, null)
   assert.equal(await saveFile('notes.txt', new Blob(['hello'])), false)

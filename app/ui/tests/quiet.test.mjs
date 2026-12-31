@@ -31,6 +31,10 @@ test('The other end is said to want packets of one size, no pauses and no loudne
   )
   assert.equal(evenly(said), even)
   assert.equal(evenly(even), even)
+  // Whoever reads it takes other ends of a line, too.
+  assert.equal(evenly(said.replaceAll('\r\n', '\n')), even)
+  const hidden = sdp('a=extmap:1 urn:ietf:params:rtp-hdrext:encrypt urn:ietf:params:rtp-hdrext:ssrc-audio-level')
+  assert.equal(evenly(hidden), sdp())
 })
 
 test('Sound goes only in the way that hides it', () => {

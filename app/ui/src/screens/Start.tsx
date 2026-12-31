@@ -181,6 +181,14 @@ function useClearedCopy(copied: boolean, checking: boolean, done: () => void) {
   useEffect(() => () => { if (copied) void clearCopy().catch(() => clearOnReturn()) }, [copied])
 }
 
+/** A key that was pasted from somewhere else still lies on the clipboard, and the next app could read it. */
+function usePasted() {
+  const pasted = useRef(false)
+  const clear = () => { if (pasted.current) void clearCopy().catch(() => clearOnReturn()); pasted.current = false }
+  useEffect(() => clear, [])
+  return () => { pasted.current = true }
+}
+
 /** Shows the recovery key once, and goes on only when it was really kept. In the settings with `onDone`, which hears whether there's a new key. */
 export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
   const inSettings = Boolean(onDone)
@@ -254,7 +262,7 @@ export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
             setCopied(true)
             say('Copied. Other apps can read it until you come back here.')
           }}><Copy size={17} aria-hidden /> Copy</Button>
-          <Button onClick={() => attempt(saveFile('nacre-recovery-key.txt', new Blob([`Nacre recovery key\n\n${key}\n`], { type: 'text/plain' })))}><Download size={17} aria-hidden /> Save file</Button>
+          <Button onClick={() => attempt(saveFile('nacre-recovery-key.txt', new Blob([`Nacre recovery key\n\n${key}\n`], { type: 'text/plain' }), true))}><Download size={17} aria-hidden /> Save file</Button>
         </div>
         <Button look="main" wide onClick={() => setChecking(true)}>I kept it <ArrowRight size={17} aria-hidden /></Button>
         <p className="small-print">{keeps} The file isn’t locked: whoever opens it has your key.</p>
@@ -377,6 +385,7 @@ export function Approve() {
   const [problem, setProblem] = useState<string | null>(null)
   const [waiting, setWaiting] = useState(false)
   const [lost, setLost] = useState(false)
+  const onPaste = usePasted()
   if (state.protection && !state.protection.identity) return <NoIdentity />
   return (
     <Frame
@@ -398,7 +407,7 @@ export function Approve() {
         setBusy(false)
       }}>
         <Field label="Recovery key" error={problem}>
-          {(id) => <textarea id={id} value={key} onChange={(e) => setKey(e.target.value)} rows={2} className="mono" autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false} required />}
+          {(id) => <textarea id={id} value={key} onChange={(e) => setKey(e.target.value)} onPaste={onPaste} rows={2} className="mono" autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false} required />}
         </Field>
         <Button type="submit" look="main" wide busy={busy}>Approve with the key</Button>
       </form>
@@ -454,6 +463,7 @@ function OldBackup({ onClose, onOpened, onLost }: { onClose: () => void; onOpene
     here.current = true
     return () => void (here.current = false)
   }, [])
+  const onPaste = usePasted()
   const failed = (why: string) => {
     // Whoever has closed the window waits for messages that don't come.
     if (!here.current) return say(`Your older messages aren’t open. ${why}`, 'error')
@@ -483,7 +493,7 @@ function OldBackup({ onClose, onOpened, onLost }: { onClose: () => void; onOpene
       <p>The server has a backup that this device can’t open yet. Your present recovery key opens it, and goes on working.</p>
       <p>Without that key you can still make a new one. Messages that only the backup has are lost then.</p>
       <Field label="Recovery key" error={problem}>
-        {(id) => <textarea id={id} value={key} onChange={(event) => { setKey(event.target.value); setProblem(null) }} rows={2} className="mono" autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false} autoFocus />}
+        {(id) => <textarea id={id} value={key} onChange={(event) => { setKey(event.target.value); setProblem(null) }} onPaste={onPaste} rows={2} className="mono" autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false} autoFocus />}
       </Field>
     </Dialog>
   )

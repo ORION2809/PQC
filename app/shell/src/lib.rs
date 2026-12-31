@@ -247,6 +247,19 @@ pub fn run() {
             unsafe { std::env::remove_var(name) }
         }
     }
+    // The same on Linux, where it would even listen on a port that every account of this computer can reach.
+    #[cfg(all(target_os = "linux", not(debug_assertions)))]
+    for (name, _) in std::env::vars_os() {
+        let written = name.to_string_lossy();
+        if written.starts_with("TAURI_")
+            || written.starts_with("WEBKIT_INSPECTOR")
+            || written == "WEBKIT_INJECTED_BUNDLE_PATH"
+            || written == "WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS"
+        {
+            // SAFETY: nothing else runs yet.
+            unsafe { std::env::remove_var(name) }
+        }
+    }
     // Only this app's own words, and never what someone wrote. Warnings can name who is in a chat or a call, and on
     // a computer they'd stay in its log after signing out.
     let mut filter = "nacre_engine=error,nacre_app=warn";

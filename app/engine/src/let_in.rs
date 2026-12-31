@@ -880,6 +880,9 @@ impl Words {
         self.inside.remove(user);
         self.outside.remove(user);
         self.gone.remove(user);
+        // Only with the word that they're out, which the caller looks at. Alone it would count for everybody.
+        let outside = &self.outside;
+        self.gone.retain(|user, _| outside.contains_key(user));
         self.until(now)
     }
 
@@ -2247,9 +2250,6 @@ async fn learn_from(
         let again = again || too_late || not_yet;
         said.words = said.words.said_by(&user, right_now());
         let words = &mut said.words;
-        words
-            .gone
-            .retain(|user, _| words.outside.contains_key(user));
         let mut took_out = Vec::new();
         for out in said.words.outside.keys().cloned().collect::<Vec<_>>() {
             // Of those of whom the user said that they belong here it's known that they say themselves
@@ -3788,6 +3788,30 @@ mod tests {
         assert!(carols.has(eve), "an old list");
         carols.left_at(eve, second);
         assert!(!carols.has(eve), "a new one");
+    }
+
+    #[test]
+    fn when_somebody_went_counts_only_with_the_word_that_they_did() {
+        let (eve, now) = (user_id!("@eve:x"), super::right_now());
+        let mut words = Words::default();
+        words.gone.insert(eve.to_owned(), now);
+        assert!(words.said_by(user_id!("@mallory:x"), now).gone.is_empty());
+    }
+
+    #[test]
+    fn nobody_went_tomorrow() {
+        let (eve, now) = (user_id!("@eve:x"), super::right_now());
+        let mut hers = Words::default();
+        hers.outside.insert(eve.to_owned(), 1);
+        hers.gone.insert(eve.to_owned(), u64::MAX / 2);
+        let mut anns = Words::default();
+        anns.let_in(eve);
+        anns.take_in(&hers.said_by(user_id!("@mallory:x"), now));
+        assert!(!anns.has(eve) && anns.gone[eve] <= now + super::CLOCKS_DIFFER);
+        anns.let_in_again(eve, None, 0);
+        let mut bens = Words::default();
+        bens.take_in(&anns.said_by(user_id!("@ann:x"), now + 60_000));
+        assert!(bens.has(eve));
     }
 
     /// Eve left and Ben let her in again. The server holds that back from Ann, who takes her out, and hands

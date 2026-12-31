@@ -1130,11 +1130,9 @@ mod tests {
     fn a_device_shows_a_code_of_its_own() {
         assert_eq!(id_in("LOST x itskey"), "LOST x");
         let codes = ["PHONE one", "PHONE two", "LAPTOP one"].map(code);
-        assert!(
-            codes
-                .iter()
-                .all(|code| code.len() == 11 && code.as_bytes()[5] == b' ')
-        );
+        assert!(codes.iter().all(
+            |code| code.len() == 19 && [4, 9, 14].iter().all(|at| code.as_bytes()[*at] == b' ')
+        ));
         assert!(codes[0] != codes[1] && codes[0] != codes[2]);
         assert_eq!(codes[0], code("PHONE one"));
     }

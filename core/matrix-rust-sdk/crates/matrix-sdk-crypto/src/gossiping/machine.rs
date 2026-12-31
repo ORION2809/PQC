@@ -2118,7 +2118,27 @@ mod tests {
 
         // Not part of the upstream SDK: the device is trusted, but by another identity than the
         // one whose keys are in memory.
-        alice_machine.inner.outgoing_requests.write().clear();
+        let gets = async |name: SecretName| {
+            alice_machine.inner.outgoing_requests.write().clear();
+            let ask = ToDeviceSecretRequestEventContent::new(
+                RequestAction::Request(SecretRequestAction::new(name)),
+                second_account.device_id().into(),
+                "request_id".into(),
+            );
+            let ask = RumaToDeviceEvent::new(alice_machine.user_id().to_owned(), ask);
+            alice_machine.receive_incoming_secret_request(&ask);
+            let cache = alice_machine.inner.store.cache().await.unwrap();
+            alice_machine.collect_incoming_key_requests(&cache).await.unwrap();
+            !alice_machine.inner.outgoing_requests.read().is_empty()
+        };
+        let all = [
+            SecretName::CrossSigningMasterKey,
+            SecretName::CrossSigningSelfSigningKey,
+            SecretName::CrossSigningUserSigningKey,
+        ];
+        for name in all.clone() {
+            assert!(gets(name.clone()).await, "{name:?}");
+        }
         let other =
             PrivateCrossSigningIdentity::new(alice_machine.user_id().to_owned());
         let other = other.to_public_identity().await.unwrap();
@@ -2130,12 +2150,9 @@ mod tests {
             ..Default::default()
         };
         alice_machine.inner.store.save_changes(changes).await.unwrap();
-        alice_machine.receive_incoming_secret_request(&event);
-        {
-            let alice_cache = alice_machine.inner.store.cache().await.unwrap();
-            alice_machine.collect_incoming_key_requests(&alice_cache).await.unwrap();
+        for name in all {
+            assert!(!gets(name.clone()).await, "{name:?}");
         }
-        assert!(alice_machine.inner.outgoing_requests.read().is_empty());
     }
 
     #[async_test]

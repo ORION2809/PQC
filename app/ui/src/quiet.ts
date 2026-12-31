@@ -6,9 +6,10 @@
  * every 20 ms whether someone speaks or not, and nobody writes down how loud it is.
  */
 export function evenly(said: string) {
-  const sdp = onlyOpus(said)
+  // Lines can end in another way, and whoever reads them takes that too.
+  const sdp = onlyOpus(said.replace(/\r\n|\r|\n/g, '\r\n'))
   const opus = new Set([...sdp.matchAll(/^a=rtpmap:(\d+) opus\//gim)].map(([, number]) => number))
-  const lines = sdp.split('\r\n').filter((line) => !/^a=extmap:\S+ urn:ietf:params:rtp-hdrext:(ssrc|csrc)-audio-level\b/i.test(line))
+  const lines = sdp.split('\r\n').filter((line) => !/^a=extmap:.*-audio-level\b/i.test(line))
   const settings = (line: string) => /^a=fmtp:(\d+) (.*)$/i.exec(line)
   const missing = new Set(opus)
   for (const line of lines) missing.delete(settings(line)?.[1] ?? '')
