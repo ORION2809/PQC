@@ -276,3 +276,50 @@ async fn the_name_of_a_group_doesnt_get_lost() {
     bob.run("rooms.leave", json!({ "room": room })).await;
     says_the_name(&alices, &room, "The boat").await;
 }
+
+/// Bob is no admin, and his server lets him give the group another name all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_may_not_name_a_group_doesnt_name_it_for_others() {
+    let Some(server) = server() else { return };
+    let to_bob = Between::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&to_bob.address, "bob"),
+        register(&server, "carol")
+    );
+    let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
+    says(&bob, &room, "Hello").await;
+    alice.sees(&room, "Hello").await;
+    let hand = ByHand::new(&server, &bob_id).await;
+    let signed = async || {
+        let words = format!("rooms/{room}/state/io.github.orion2809.people/{bob_id}");
+        hand.ask("GET", &words, json!({})).await.to_string()
+    };
+    let before = signed().await;
+
+    to_bob.set(|request| {
+        let is_name = request.contains("/state/m.room.name");
+        is_name.then(|| (200, json!({ "event_id": "$somewhere" })))
+    });
+    bob.run("rooms.change", json!({ "room": room, "name": "Board" }))
+        .await;
+    // He signed it.
+    let since = Instant::now();
+    loop {
+        let now = signed().await;
+        if now != before && now.contains("Board") {
+            break;
+        }
+        assert!(since.elapsed() < Duration::from_secs(20), "{now}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    says(&bob, &room, "Welcome to the board").await;
+    for one in [&alice, &carol] {
+        one.sees(&room, "Welcome to the board").await;
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    for one in [&alice, &carol] {
+        let info = one.run("rooms.info", json!({ "room": room })).await;
+        assert_eq!(info["name"], "Crew", "{info:#}");
+    }
+}

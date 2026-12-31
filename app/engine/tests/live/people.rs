@@ -6,7 +6,7 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use matrix_sdk::{SqliteStateStore, StateStore};
@@ -462,6 +462,57 @@ async fn whoever_joins_hears_from_the_others_who_somebody_is() {
     assert_eq!(changed["people"], json!([]));
     assert_eq!(says(&bob, &room, "I asked you").await, "fine");
     carol.sees(&room, "I asked you").await;
+}
+
+/// Carol has other keys, and Bob hasn't looked at that yet. So he doesn't tell the others that it's her.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_vouches_for_a_change_they_havent_looked_at() {
+    let Some(server) = server() else { return };
+    let ((bob, bob_id, _), (carol, carol_id, _), (dave, dave_id, _), (_, eve_id, _)) = tokio::join!(
+        register(&server, "bob"),
+        register(&server, "carol"),
+        register(&server, "dave"),
+        register(&server, "eve")
+    );
+    let room = group(&bob, &[(&carol, &carol_id)]).await;
+    let hand = ByHand::new(&server, &bob_id).await;
+    // As whom Bob knows Carol, once he has let in this person.
+    let carols = async |somebody: &str| {
+        let words = format!("rooms/{room}/state/io.github.orion2809.people/{bob_id}");
+        let since = Instant::now();
+        loop {
+            let said = hand.ask("GET", &words, json!({})).await;
+            let said: Value = serde_json::from_str(said["words"].as_str().unwrap()).unwrap();
+            if said["people"][somebody].is_array() {
+                return said["people"][&carol_id][3].clone();
+            }
+            assert!(since.elapsed() < Duration::from_secs(20), "{said:#}");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    };
+    let first = carols(&carol_id).await;
+    assert!(first != "", "{first}");
+
+    let start_over = json!({ "password": PASSWORD });
+    carol.run("trust.start_over", start_over).await;
+    carol.run("trust.create_recovery", json!({})).await;
+    let args = json!({ "room": room });
+    let shown = bob
+        .until("the other Carol", "trust.changed", args, |changed| {
+            changed["people"][0]["user"] == *carol_id
+        })
+        .await;
+    let invite = |user: &str| json!({ "room": room, "user": user });
+    bob.run("rooms.invite", invite(&dave_id)).await;
+    let now = carols(&dave_id).await;
+    assert!(now == "" || now == first, "{now}");
+    comes(&dave, &room).await;
+
+    let accept = json!({ "user": carol_id, "identity": shown["people"][0]["identity"] });
+    bob.run("trust.accept_identity", accept).await;
+    bob.run("rooms.invite", invite(&eve_id)).await;
+    let now = carols(&eve_id).await;
+    assert!(now != "" && now != first, "{now}");
 }
 
 /// Looking at a group with somebody whom nobody let in must not ask the server the same again and again.
