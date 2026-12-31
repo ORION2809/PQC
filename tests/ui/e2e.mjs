@@ -1119,7 +1119,7 @@ await step(['A6'], 'App lock hides everything and opens with the passcode', asyn
   await mira.button('Lock now').click()
   await M.getByRole('heading', { name: 'Locked.' }).waitFor()
   if (!phone) await until(() => M.evaluate(() => window.gone.some((note) => note.includes('under the mat'))), 'a notification shows words while the app is locked')
-  check((await M.locator('.bubble, .chat-row').count()) === 0, 'chats show while locked')
+  check((await M.locator('.bubble, .chat-row, .toast').count()) === 0, 'chats, or words about them, show while locked')
   await picture('mira', '19-locked')
   await M.reload()
   await M.getByLabel('Passcode').fill('1111111')

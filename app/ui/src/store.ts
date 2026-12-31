@@ -229,8 +229,12 @@ export async function sendVoice(room: string, voice: Voice, about: Answers & { d
 let leftByLock = 0
 let voicesLeft = 0
 export const leftBehind = (count: number) => void (leftByLock += count)
+let phaseBefore = app.get().phase
 app.subscribe(() => {
   const { phase } = app.get()
+  // They name people, and stay for some seconds.
+  if (phase === 'locked' && phaseBefore !== 'locked') toasts.set([])
+  phaseBefore = phase
   if (phase === 'ready' && leftByLock) say(`${leftByLock === 1 ? 'One file wasn’t' : `${leftByLock} files weren’t`} sent, because the app locked. Choose ${leftByLock === 1 ? 'it' : 'them'} again.`, 'error')
   if (phase === 'ready' && voicesLeft) say(voicesLeft === 1 ? 'A voice message wasn’t sent, because the app locked.' : `${voicesLeft} voice messages weren’t sent, because the app locked.`, 'error')
   if (phase === 'ready' || phase === 'signed_out') leftByLock = voicesLeft = 0
