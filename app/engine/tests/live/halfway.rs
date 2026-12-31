@@ -198,15 +198,16 @@ async fn a_choice_about_receipts_gets_to_the_other_devices_later() {
 }
 
 /// The server holds back whatever is addressed to one device, and hands it out later.
-fn hold_back(answer: &mut Value, last: &mut Value) {
+fn hold_back(answer: &mut Value, last: &mut Value, holds: bool) {
     let Some(mail) = answer.pointer_mut("/extensions/to_device") else {
         return;
     };
-    if last.is_null() {
+    if holds {
+        mail["next_batch"] = last.clone();
+        mail["events"] = json!([]);
+    } else {
         *last = mail["next_batch"].clone();
     }
-    mail["next_batch"] = last.clone();
-    mail["events"] = json!([]);
 }
 
 /// Bob writes, and the server holds the key for it back until Alice has deleted the chat. It comes into her
@@ -217,18 +218,21 @@ fn hold_back(answer: &mut Value, last: &mut Value) {
 async fn a_late_key_of_a_deleted_chat_goes_from_the_backup_too() {
     let Some(server) = server() else { return };
     let to_alice = Liar::new(&server).await;
+    let holds = Arc::new(AtomicBool::new(false));
+    let (held, last) = (holds.clone(), Mutex::new(Value::Null));
+    to_alice.tell(move |path, answer| {
+        if path.contains("/sync") {
+            let holds = held.load(Ordering::Relaxed);
+            hold_back(answer, &mut last.lock().unwrap(), holds);
+        }
+    });
     let ((alice, alice_id, _), (bob, bob_id, _)) = tokio::join!(
         register(&to_alice.address, "alice"),
         register(&server, "bob")
     );
     let room = chat(&alice, &bob, &bob_id).await;
-    let holds = Arc::new(AtomicBool::new(true));
-    let (held, last) = (holds.clone(), Mutex::new(Value::Null));
-    to_alice.tell(move |path, answer| {
-        if held.load(Ordering::Relaxed) && path.contains("/sync") {
-            hold_back(answer, &mut last.lock().unwrap());
-        }
-    });
+    sleep(Duration::from_secs(2)).await;
+    holds.store(true, Ordering::Relaxed);
     let send = json!({ "room": room, "text": "The last word" });
     bob.run("timeline.send", send).await;
     sleep(Duration::from_secs(3)).await;
