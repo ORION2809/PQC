@@ -1118,9 +1118,19 @@ await step(['A6'], 'App lock hides everything and opens with the passcode', asyn
   check(seen === 0, 'the first press after a long sleep shows the chats')
   await M.getByRole('heading', { name: 'Locked.' }).waitFor()
   await until(() => M.evaluate(() => window.tracks.length > 0 && window.tracks.every((one) => one.readyState === 'ended')), 'the microphone stays on behind the lock')
-  await M.getByLabel('Passcode').fill('2718281')
-  await mira.button('Unlock').click()
-  await mira.chat('Tomás').waitFor({ timeout: 40_000 })
+  const open = async () => {
+    await M.getByRole('heading', { name: 'Locked.' }).waitFor()
+    await M.getByLabel('Passcode').fill('2718281')
+    await mira.button('Unlock').click()
+    await mira.chat('Tomás').waitFor({ timeout: 40_000 })
+  }
+  await open()
+  // A phone ends the page of an app that nobody looks at. The page that comes later doesn't know since when.
+  await M.reload()
+  await open()
+  // Somebody sets the clock back, and nobody touches the app for a whole day by it.
+  await M.evaluate(() => { const now = Date.now; Date.now = () => now() - 3_600_000 })
+  await open()
 })
 await step(['P7', 'U6'], 'The protection screen follows the live state, and the licences are there', async () => {
   await settings(mira, 'Protection')

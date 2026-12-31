@@ -594,10 +594,13 @@ async function loadRooms() {
   run<Absence[]>('account.absences').then((all) => mine === life && absences.set(all), () => {})
 }
 
+/** Until the engine has heard that this page is new. It locks then, if there is a passcode. */
+let newPage = true
+
 export async function refresh() {
   // Now, and not when the answer comes: news can show the chats before that, and someone opens one.
   openedNow.clear()
-  const answer = await run<AppState>('app.start').catch((error) => {
+  const answer = await run<AppState>('app.start', { new_page: newPage }).catch((error) => {
     const { phase } = app.get()
     // Another desktop on this computer keeps its keys elsewhere. Everything is still here.
     if (code(error) === 'key_gone') app.set((now) => ({ ...now, phase: 'damaged', key_gone: true }))
@@ -612,6 +615,7 @@ export async function refresh() {
     return undefined
   })
   if (!answer) return
+  newPage = false
   if (states.isNews(answer.order)) app.set(answer)
   // Locked in the meantime, for example.
   const state = app.get()

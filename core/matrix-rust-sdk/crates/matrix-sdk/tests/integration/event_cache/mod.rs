@@ -26,9 +26,11 @@ use matrix_sdk_base::event_cache::{
 use matrix_sdk_common::cross_process_lock::CrossProcessLockConfig;
 use matrix_sdk_test::{JoinedRoomBuilder, TestRoom, User, async_test, event_factory::EventFactory};
 use ruma::{
-    EventId, event_id,
+    EventId, OwnedUserId, event_id,
     events::{
-        AnySyncMessageLikeEvent, AnySyncTimelineEvent, TimelineEventType,
+        AnySyncMessageLikeEvent, AnySyncTimelineEvent, GlobalAccountDataEventType,
+        TimelineEventType,
+        ignored_user_list::IgnoredUserListEventContent,
         room::message::{RoomMessageEventContent, RoomMessageEventContentWithoutRelation},
     },
     room_version_rules::RedactionRules,
@@ -302,6 +304,61 @@ async fn test_changes_by_someone_who_was_ignored_are_looked_for() {
     look_for_changes_by_someone_who_was_ignored(false).await;
 }
 
+/// Whom the homeserver ignores it leaves out of every answer. It can hear later
+/// than this device that they aren't ignored any more.
+#[cfg(feature = "post-quantum")]
+#[async_test]
+async fn test_changes_are_looked_for_when_the_homeserver_doesnt_ignore_them_any_more() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = TestRoom::Default;
+    let f = EventFactory::new().room(room_id).sender(User::Alice);
+    let (one, redaction) = (event_id!("$one"), event_id!("$redaction"));
+    let old = f.text_msg("one").event_id(one).into_raw_timeline();
+    server.mock_room_state_encryption().plain().mount().await;
+    server.mock_get_members().ok(vec![f.member(User::Alice).into_raw()]).mount().await;
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(old.clone().cast_unchecked())
+                .add_state_event(f.member(User::Alice)),
+        )
+        .await;
+    let (room_event_cache, _drop_handles) =
+        client.event_cache().unwrap().room(room_id.into()).await.unwrap();
+
+    let there = |users: Vec<OwnedUserId>| {
+        let kind = GlobalAccountDataEventType::IgnoredUserList;
+        let list = IgnoredUserListEventContent::users(users);
+        server.mock_get_global_account_data(client.user_id().unwrap(), &kind).ok(list)
+    };
+    there(vec![User::Alice.into()]).up_to_n_times(1).expect(1).mount().await;
+    there(vec![]).expect(1).mount().await;
+    let redacted = f.redaction(one).event_id(redaction).into_raw_timeline();
+    server
+        .mock_room_messages()
+        .ok(RoomMessagesResponseTemplate::default().events(vec![redacted, old]))
+        .expect(1)
+        .mount()
+        .await;
+
+    // The application says so, before the homeserver knows.
+    client.hold_ignored_users();
+    client.set_ignored_users(vec![User::Alice.into()]).await.unwrap();
+    sleep(Duration::from_millis(100)).await;
+    client.set_ignored_users(vec![]).await.unwrap();
+
+    for _ in 0..250 {
+        if room_event_cache.events().await.unwrap().len() == 2 {
+            break;
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+    let events = room_event_cache.events().await.unwrap();
+    assert!(events[0].raw().deserialize().unwrap().is_redacted());
+}
+
 /// Nothing else brings them, so it asks again when the homeserver couldn't be
 /// reached.
 #[cfg(feature = "post-quantum")]
@@ -355,6 +412,13 @@ async fn look_for_changes_by_someone_who_was_ignored(fails_first: bool) {
         edit(event_id!("$newer"), "two, changed again"),
         edit(event_id!("$older"), "two, changed"),
     ];
+    let kind = GlobalAccountDataEventType::IgnoredUserList;
+    let nobody = IgnoredUserListEventContent::users([]);
+    server
+        .mock_get_global_account_data(client.user_id().unwrap(), &kind)
+        .ok(nobody)
+        .mount()
+        .await;
     let answer = RoomMessagesResponseTemplate::default();
     // The second time it looks as far back as it goes.
     let answer = if fails_first { answer } else { answer.end_token("more") };

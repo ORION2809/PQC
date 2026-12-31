@@ -254,9 +254,7 @@ impl Engine {
                 hand_over(&room).await;
                 if room.state() == RoomState::Joined {
                     // Nobody waits long for that.
-                    let user = room.own_user_id();
-                    let since = let_in::about_now(&room, user).await;
-                    let told = let_in::tell_who_is_out(&room, user, since);
+                    let told = let_in::tell_that_we_go(&room);
                     let _ = tokio::time::timeout(Duration::from_secs(3), told).await;
                 }
                 active.delete_chat(&room).await?;
@@ -369,13 +367,13 @@ impl Engine {
                 let RoomUser { room, user } = parse(args)?;
                 let room = self.room(&active, &room)?;
                 room.kick_user(&user, None).await?;
-                let gone = let_in::when_they_went(&room, &user).await;
+                // At once. The app can end before anything else is done.
                 let_in::put_out(&room, &user).await?;
                 // The news of it takes a moment. A message that is sent meanwhile would still have a
                 // key that this person has, so the server is asked who is left before the next one.
                 room.mark_members_missing();
                 self.call_goes_on_without(&active, &room).await;
-                active.spawn(async move { let_in::tell_who_is_out(&room, &user, gone).await });
+                active.spawn(async move { let_in::tell_who_was_taken_out(&room, &user).await });
                 done()
             }
             "rooms.set_role" => {

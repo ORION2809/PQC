@@ -6,7 +6,8 @@ After=synapse.service
 Type=oneshot
 User=synapse
 # Not while an update or nacre-restore moves databases about.
-ExecStartPre=+/bin/sh -c 'touch /run/nacre-update.lock && chmod 644 /run/nacre-update.lock'
+# Whoever made that file first, only root and this service may hold it: it stops every update.
+ExecStartPre=+/bin/sh -c 'touch /run/nacre-update.lock && chgrp synapse /run/nacre-update.lock && chmod 640 /run/nacre-update.lock'
 ExecStart=/usr/bin/flock -w 7200 /run/nacre-update.lock /usr/local/bin/nacre-forget
 NoNewPrivileges=yes
 ProtectSystem=strict

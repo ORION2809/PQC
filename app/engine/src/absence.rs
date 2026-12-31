@@ -56,7 +56,12 @@ impl Engine {
         let store = active.client.state_store();
         let last = store.get_custom_value(LAST_ONLINE).await.ok().flatten();
         let last = last.and_then(|last| serde_json::from_slice::<u64>(&last).ok());
-        let now = now();
+        // Both clocks have to say so. The one here can be set to any day for a moment, and the server
+        // could explain with it why messages are missing.
+        let Some(there) = crate::clock::there_for_sure() else {
+            return;
+        };
+        let now = now().min(there);
         if let Some(last) = last
             && now.saturating_sub(last) > DAY
         {
@@ -78,7 +83,7 @@ impl Engine {
                 self.emit("account.absences", json!(self.absences(active).await));
             }
         }
-        if last.is_none_or(|last| now.abs_diff(last) > DAY / 24) {
+        if last.is_none_or(|last| now.saturating_sub(last) > DAY / 24) {
             let now = serde_json::to_vec(&now).expect("a number");
             if let Err(error) = store.set_custom_value(LAST_ONLINE, now).await {
                 tracing::warn!("Couldn't keep that this device is online: {error}");

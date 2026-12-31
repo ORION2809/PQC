@@ -192,7 +192,21 @@ impl Engine {
         args: Value,
     ) -> Result<Option<Value>> {
         Ok(match command {
-            "app.start" => Some(self.start().await?),
+            "app.start" => {
+                #[derive(Default, Deserialize)]
+                struct Start {
+                    /// Nothing stood on the screen before.
+                    #[serde(default)]
+                    new_page: bool,
+                }
+                let Start { new_page } = parse(args)?;
+                // The system can end the page of an app that nobody looks at, and load it anew when
+                // somebody opens the app. This part goes on meanwhile, and nobody says how long that was.
+                if new_page && self.0.key.read().await.is_some() {
+                    self.lock(None).await?;
+                }
+                Some(self.start().await?)
+            }
             "app.unlock" => {
                 let Passcode { passcode } = parse(args)?;
                 Box::pin(self.unlock(passcode.as_deref())).await?;
@@ -236,18 +250,7 @@ impl Engine {
                     draft: Option<Value>,
                 }
                 let Lock { draft } = parse(args)?;
-                let _guard = self.0.switching.lock().await;
-                // The page asks only when there is one. If that can't be read right now, the app
-                // doesn't stay open for it.
-                if self.0.vault.has_passcode().unwrap_or(true) {
-                    if let Some(draft) = draft {
-                        let saved = Box::pin(self.save_draft(draft));
-                        let _ = tokio::time::timeout(Duration::from_secs(2), saved).await;
-                    }
-                    self.close().await;
-                    *self.0.key.write().await = None;
-                    self.emit("app.state", self.state().await?);
-                }
+                self.lock(draft).await?;
                 done()
             }
             "app.set_passcode" => {
@@ -531,6 +534,23 @@ impl Engine {
 
     pub(crate) fn set_proven(&self, now: bool) {
         *self.0.proven.lock().expect("not poisoned") = now.then(Instant::now);
+    }
+
+    /// Nothing happens without a passcode.
+    async fn lock(&self, draft: Option<Value>) -> Result<()> {
+        let _guard = self.0.switching.lock().await;
+        // The page asks only when there is one. If that can't be read right now, the app doesn't stay
+        // open for it.
+        if self.0.vault.has_passcode().unwrap_or(true) {
+            if let Some(draft) = draft {
+                let saved = Box::pin(self.save_draft(draft));
+                let _ = tokio::time::timeout(Duration::from_secs(2), saved).await;
+            }
+            self.close().await;
+            *self.0.key.write().await = None;
+            self.emit("app.state", self.state().await?);
+        }
+        Ok(())
     }
 
     async fn start(&self) -> Result<Value> {
@@ -1939,6 +1959,26 @@ mod tests {
         let open = url::Url::parse("http://real.chat.invalid/").unwrap();
         let refused = engine.client("chat.invalid", Some(&open)).await;
         assert_eq!(refused.err().unwrap().code, "bad_server");
+    }
+
+    #[tokio::test]
+    async fn a_new_page_finds_the_app_locked() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::new(dir.path(), crate::vault::random_secret()).unwrap();
+        let start = async |new_page: bool| {
+            let page = json!({ "new_page": new_page });
+            engine.dispatch("app.start", page).await.unwrap()["phase"].clone()
+        };
+        assert_eq!(start(true).await, "signed_out");
+        assert_eq!(start(true).await, "signed_out");
+        let lock = json!({ "passcode": "2718281" });
+        engine.dispatch("app.set_passcode", lock).await.unwrap();
+        assert_eq!(start(false).await, "signed_out");
+        assert_eq!(start(true).await, "locked");
+        assert_eq!(start(false).await, "locked");
+        let open = json!({ "passcode": "2718281" });
+        engine.dispatch("app.unlock", open).await.unwrap();
+        assert_eq!(start(false).await, "signed_out");
     }
 
     #[tokio::test]

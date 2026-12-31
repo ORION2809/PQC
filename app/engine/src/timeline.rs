@@ -1298,6 +1298,10 @@ async fn extra_content(
     if let Ok(Some(said)) = timer::said(room).await {
         extra.insert(timer::TIMER.to_owned(), json!(said));
     }
+    let out = crate::let_in::who_is_out(room).await;
+    if !out.is_empty() {
+        extra.insert(crate::let_in::OUT.to_owned(), json!(out));
+    }
     if forwarded {
         extra.insert(FORWARDED.to_owned(), true.into());
     }

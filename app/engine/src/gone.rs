@@ -28,7 +28,7 @@ use serde_json::Value;
 
 use crate::{
     Active, Engine, Error, Result,
-    clock::there,
+    clock::{there, to_sign},
     disappearing::{internal, is_deleted, now, sane},
     rooms, trust,
 };
@@ -205,7 +205,7 @@ impl Active {
         }
         let word = Gone {
             // By the server's clock, like the times of the messages. What this device has read counts in any case.
-            at: there().max(self.newest(room).await),
+            at: to_sign().max(self.newest(room).await),
             tell: Some(TRIES),
             told: 0,
             // Nobody is told before it has worked here.

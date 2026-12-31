@@ -18,13 +18,14 @@
 //! they aren't a mere cache of what the server has.
 
 use matrix_sdk_base::{
-    crypto::SIGNED_DELETIONS,
+    crypto::{SIGNED_DELETIONS, olm::WRITTEN},
     deserialized_responses::{TimelineEventKind, UnableToDecryptReason},
     event_cache::{Event, store::EventCacheStoreLockGuard},
 };
 use matrix_sdk_common::serde_helpers::extract_redaction_target;
 use ruma::{
-    EventId, OwnedUserId, UserId, events::room::member::MembershipState,
+    EventId, MilliSecondsSinceUnixEpoch, OwnedUserId, UserId,
+    events::room::member::MembershipState,
 };
 use serde_json::Value;
 use tracing::warn;
@@ -236,9 +237,14 @@ fn is_over(event: &Event) -> bool {
     let content = event.raw().get_field::<Value>("content").ok().flatten();
     let seconds = content.and_then(|content| content.get(EXPIRES_IN)?.as_u64());
     let Some((seconds, sent)) = seconds.zip(event.timestamp()) else { return false };
-    let end = u64::from(sent.get()).saturating_add(seconds.saturating_mul(1000));
+    // The homeserver says when it was sent, and what time it is now. The sender
+    // wrote the first inside the encryption, and this device has a clock too.
+    let written = event.raw().get_field::<u64>(WRITTEN).ok().flatten();
+    let sent = u64::from(sent.get()).max(written.unwrap_or(0));
+    let end = sent.saturating_add(seconds.saturating_mul(1000));
+    let now = crate::server_clock::there().min(MilliSecondsSinceUnixEpoch::now());
 
-    end <= u64::from(crate::server_clock::there().get())
+    end <= u64::from(now.get())
 }
 
 /// Signed redactions that may be right, though we can't say so yet.
@@ -802,6 +808,17 @@ mod tests {
         ] {
             state.store.save_event(room.room_id(), event).await.unwrap();
         }
+        // The homeserver says that it's from long ago, and its sender wrote it now.
+        let now = u64::from(MilliSecondsSinceUnixEpoch::now().get());
+        let new = decrypted(
+            raw(serde_json::json!({
+                "type": "m.room.message", "event_id": "$new", "origin_server_ts": 1_000,
+                "sender": OwnedUserId::from(User::Alice), SIGNED_DELETIONS: true, WRITTEN: now,
+                "content": { "msgtype": "m.text", "body": "ours", EXPIRES_IN: 3600 },
+            })),
+            User::Alice,
+        );
+        state.store.save_event(room.room_id(), new).await.unwrap();
         for (by, first, second, counts) in [
             (User::Alice, "$plain", "$plain", true),
             (User::Carol, "$plain", "$plain", true),
@@ -812,6 +829,7 @@ mod tests {
             (User::Carol, "$over", "$over", true),
             (User::Bob, "$over", "$over", false),
             (User::Carol, "$later", "$later", false),
+            (User::Alice, "$new", "$new", false),
             // Which one it means mustn't depend on who reads it.
             (User::Alice, "$plain", "$marked", false),
             (User::Alice, "$marked", "$plain", false),

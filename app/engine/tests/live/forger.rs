@@ -26,7 +26,7 @@ use tokio::{
     net::{TcpListener, TcpStream},
 };
 
-use super::{ByHand, Device, PASSWORD, chat, find, register, server};
+use super::{Between, ByHand, Device, PASSWORD, chat, find, register, server};
 
 const CERTIFICATE: &str = "io.github.orion2809.certificate";
 const ONE_TIME_KEY: &str = "io.github.orion2809.signed_curve25519_mlkem1024";
@@ -1007,6 +1007,34 @@ async fn pictures_differ_as_soon_as_a_key_does() {
             |c| c["changed"] == true && c["verified"] == false,
         )
         .await;
+}
+
+/// The pictures are the same, but the server keeps to itself what Alice signs after that. Then her app
+/// doesn't say that it worked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_comparison_that_left_nothing_isnt_done() {
+    let Some(server) = server() else { return };
+    let line = Between::new(&server).await;
+    let ((mut alice, alice_id, _), (mut bob, bob_id, _)) =
+        tokio::join!(register(&line.address, "alice"), register(&server, "bob"));
+    tokio::join!(
+        has_certificate(&server, &alice_id),
+        has_certificate(&server, &bob_id)
+    );
+    chat(&alice, &bob, &bob_id).await;
+    line.set(|request| {
+        let is_it = request.contains("/keys/signatures/upload");
+        is_it.then(|| (200, json!({ "failures": {} })))
+    });
+    let [ours, theirs] = pictures(&mut alice, &mut bob, &bob_id).await;
+    for (one, seen) in [(&alice, &ours), (&bob, &theirs)] {
+        let same = json!({ "flow": seen["flow"] });
+        one.run("trust.verify_match", same).await;
+    }
+    let is_over = |e: &Value| ["done", "unsigned"].contains(&e["step"].as_str().unwrap());
+    let end = alice.event("trust.verification", is_over).await;
+    assert_eq!(end["step"], "unsigned");
+    assert_eq!(contact(&alice, &bob_id).await["verified"], false);
 }
 
 /// Someone starts over. Their new certificate comes a moment after their new identity, and that isn't

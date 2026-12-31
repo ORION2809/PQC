@@ -28,7 +28,10 @@ use std::{
 use eyeball::Subscriber;
 use matrix_sdk_base::{sync::RoomUpdates, sync::Timeline};
 use matrix_sdk_common::serde_helpers::{extract_redaction_target, extract_relation};
-use ruma::{OwnedEventId, OwnedUserId, events::relation::RelationType};
+use ruma::{
+    OwnedEventId, OwnedUserId,
+    events::{ignored_user_list::IgnoredUserListEventContent, relation::RelationType},
+};
 use tracing::warn;
 
 use super::{EventCacheError, EventCacheInner, Result};
@@ -40,10 +43,10 @@ const EVENTS: u16 = 100;
 /// Whom it still has to look for, in the store.
 const WAITING: &[u8] = b"missed_changes";
 /// How long it waits before it asks again after a failure, and at most.
-const PAUSE: Duration = Duration::from_secs(8);
+const PAUSE: Duration = Duration::from_secs(1);
 const LONGEST_PAUSE: Duration = Duration::from_secs(10 * 60);
 /// How often it asks for changes whose key isn't here.
-const TRIES_WITHOUT_KEY: usize = 6;
+const TRIES_WITHOUT_KEY: usize = 9;
 
 /// What came of looking.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -129,7 +132,18 @@ impl EventCacheInner {
 
             let mut left = BTreeSet::new();
             let mut without_key = false;
+            // Whom the homeserver still ignores for our user it leaves out of
+            // every answer. It can hear later than this device that they aren't
+            // ignored any more.
+            let there = ignored_at_the_homeserver(&client).await;
+            if let Err(error) = &there {
+                warn!("Couldn't ask whom the homeserver ignores: {error}");
+            }
             for user in &waiting {
+                if !there.as_ref().is_ok_and(|there| !there.contains(user)) {
+                    left.insert(user.clone());
+                    continue;
+                }
                 match self.look_for_missed_changes_of(&client, user, again).await {
                     Outcome::Done => continue,
                     Outcome::WithoutKey => without_key = true,
@@ -242,6 +256,13 @@ impl EventCacheInner {
         let caches = self.all_caches_for_room(room.room_id()).await?;
         Ok(caches.room.find_event(event_id).await?.is_some())
     }
+}
+
+async fn ignored_at_the_homeserver(client: &Client) -> crate::Result<BTreeSet<OwnedUserId>> {
+    let account = client.account();
+    let list = account.fetch_account_data_static::<IgnoredUserListEventContent>().await?;
+    let list = list.map(|list| list.deserialize()).transpose()?;
+    Ok(list.map(|list| list.ignored_users.into_keys().collect()).unwrap_or_default())
 }
 
 async fn load_waiting(client: &Client) -> BTreeSet<OwnedUserId> {

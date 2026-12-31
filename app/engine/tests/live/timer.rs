@@ -2,7 +2,9 @@
 
 use serde_json::{Value, json};
 
-use super::{Between, Device, chat, forger::Liar, group, register, server};
+use super::{
+    Anyone, Between, ByHand, Device, PASSWORD, chat, forger::Liar, group, register, server,
+};
 
 const TIMER: &str = "io.github.orion2809.disappearing";
 
@@ -120,4 +122,112 @@ async fn whoever_was_away_hears_that_it_was_switched_off() {
     alice.sees(&room, "Number 29").await;
     line.set(|_| None);
     is_set(&bob, &room, Value::Null).await;
+}
+
+/// The server gives the rights of an admin to somebody whom nobody let in.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_doesnt_belong_there_doesnt_set_it() {
+    let Some(server) = server() else { return };
+    let ((alice, alice_id, _), (bob, bob_id, _), (carol, carol_id, _), mallory) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol"),
+        Anyone::new(&server)
+    );
+    let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
+    set(&alice, &room, 3600).await;
+    is_set(&bob, &room, json!(3600)).await;
+
+    let hand = ByHand::new(&server, &alice_id).await;
+    let invite = json!({ "user_id": mallory.user });
+    hand.ask("POST", &format!("rooms/{room}/invite"), invite)
+        .await;
+    let place = format!("rooms/{room}/state/m.room.power_levels");
+    let mut levels = hand.ask("GET", &place, Value::Null).await;
+    levels["users"][&mallory.user] = 100.into();
+    hand.ask("PUT", &place, levels).await;
+    mallory.join(&room).await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let words = json!({
+        "msgtype": "m.text", "body": "Nothing goes",
+        "io.github.orion2809.timer": { "seconds": 0, "at": now },
+    });
+    mallory.send(&room, "m.room.message", words).await;
+    for one in [&alice, &bob] {
+        one.sees(&room, "Nothing goes").await;
+        is_set(one, &room, json!(3600)).await;
+    }
+    let place = format!("rooms/{room}/state/{TIMER}");
+    hand.ask("PUT", &place, json!({ "seconds": 0 })).await;
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    for one in [&alice, &bob] {
+        is_set(one, &room, json!(3600)).await;
+    }
+}
+
+/// A device that was removed has nothing to say for its owner any more. The server only pretends that
+/// it's gone, and hides it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_device_doesnt_set_it() {
+    let Some(server) = server() else { return };
+    let line = Between::new(&server).await;
+    let liar = Liar::new(&line.address).await;
+    let ((alice, alice_id, recovery), (bob, bob_id, _)) =
+        tokio::join!(register(&liar.address, "alice"), register(&server, "bob"));
+    let lost = Device::new().await;
+    let sign_in = json!({ "server": server, "username": alice_id, "password": PASSWORD });
+    lost.run("account.login", sign_in).await;
+    lost.run("trust.unlock_recovery", json!({ "recovery_key": recovery }))
+        .await;
+    let room = chat(&alice, &bob, &bob_id).await;
+    let send = async |who: &Device, text: &str| {
+        let message = json!({ "room": room, "text": text });
+        who.run("timeline.send", message).await;
+        alice.sees(&room, text).await;
+    };
+    alice
+        .run("timeline.send", json!({ "room": room, "text": "one" }))
+        .await;
+    lost.sees(&room, "one").await;
+    set(&lost, &room, 86400).await;
+    send(&lost, "two").await;
+    is_set(&alice, &room, json!(86400)).await;
+
+    let id = lost.run("app.state", json!({})).await["device_id"].clone();
+    let id = id.as_str().unwrap().to_owned();
+    line.set(|request| {
+        let removes = request.contains("/delete_devices") || request.starts_with("DELETE ");
+        removes.then(|| (200, json!({})))
+    });
+    let (own, hidden) = (alice_id.clone(), id.clone());
+    liar.tell(move |path, answer| {
+        let devices = answer["device_keys"][&own].as_object_mut();
+        if let Some(devices) = devices.filter(|_| path.contains("/keys/query")) {
+            devices.remove(&hidden);
+        }
+        let all = answer["devices"].as_array_mut();
+        if let Some(all) = all.filter(|_| path.contains("/v3/devices")) {
+            all.retain(|one| one["device_id"] != hidden);
+        }
+    });
+    let remove = json!({ "device": id, "password": PASSWORD });
+    alice.run("trust.remove_device", remove).await;
+    // With a new device of hers, the app asks for all of them again.
+    let new = Device::new().await;
+    let sign_in = json!({ "server": server, "username": alice_id, "password": PASSWORD });
+    new.run("account.login", sign_in).await;
+    alice
+        .until("the new one", "trust.devices", json!({}), |list| {
+            list["devices"].as_array().is_some_and(|all| all.len() == 2)
+        })
+        .await;
+
+    set(&lost, &room, 604_800).await;
+    send(&lost, "three").await;
+    tokio::time::sleep(crate::Duration::from_secs(2)).await;
+    let info = alice.run("rooms.info", json!({ "room": room })).await;
+    assert_eq!(info["disappearing"], 86400, "{info:#}");
 }

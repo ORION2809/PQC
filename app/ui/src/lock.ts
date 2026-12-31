@@ -39,6 +39,8 @@ export function useAutoLock(state: AppState) {
   useEffect(() => {
     if (!on) return
     let last = Date.now()
+    // Someone can set the clock back, and then it would be used for a long time yet.
+    let ran = performance.now()
     let touched = last
     let looked = last
     let due = false
@@ -46,7 +48,8 @@ export function useAutoLock(state: AppState) {
       // A computer that slept in the middle of a call counts from before that.
       const slept = Date.now() - looked > 10_000
       looked = Date.now()
-      const late = Date.now() - last > lockAfter.get() * 60_000
+      const after = lockAfter.get() * 60_000
+      const late = Date.now() - last > after || performance.now() - ran > after || Date.now() < last - 60_000
       // The call comes back or ends a moment after waking up. It locks as soon as it's over then.
       if (slept && late) due = true
       const over = !inCall() && (due || late)
@@ -54,11 +57,18 @@ export function useAutoLock(state: AppState) {
       // Whoever speaks into a voice message or listens to one touches nothing meanwhile. A computer
       // that slept in the middle of that has locked by now.
       // After a call it counts from the end, or whoever is called back after a break would hear nothing.
-      else if ((inCall() && !slept) || (inUse() && Date.now() - touched < LISTENS)) last = Date.now()
+      else if ((inCall() && !slept) || (inUse() && Date.now() - touched < LISTENS)) {
+        last = Date.now()
+        ran = performance.now()
+      }
       return over
     }
     // Timers stand still while a computer sleeps, so the first press can come before the next check.
-    const used = () => void (check() || (last = touched = Date.now()))
+    const used = () => {
+      if (check()) return
+      last = touched = Date.now()
+      ran = performance.now()
+    }
     const events = ['pointerdown', 'keydown', 'wheel', 'touchstart'] as const
     events.forEach((name) => addEventListener(name, used, { passive: true, capture: true }))
     document.addEventListener('visibilitychange', check)

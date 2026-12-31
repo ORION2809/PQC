@@ -81,7 +81,7 @@ impl Book {
         if known.is_some_and(|known| known.on == on) || known.is_none() && !on {
             return;
         }
-        let at = known.map_or(now, |known| now.max(known.at + 1));
+        let at = known.map_or(now, |known| now.max(known.at.saturating_add(1)));
         self.people.insert(user.to_owned(), Since { on, at });
     }
 }

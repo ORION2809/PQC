@@ -110,3 +110,43 @@ async fn the_servers_list_counts_at_no_time() {
     alice.run("timeline.send", send).await;
     bob.sees(&room, "I didn't block you").await;
 }
+
+/// The server leaves out what somebody does as long as it takes them for blocked, and it can hear
+/// late that they aren't any more. What they deleted meanwhile would stay here for good.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_deleted_goes_also_when_the_server_hears_late_who_isnt_blocked() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let ((alice, alice_id, _), (bob, bob_id, _)) = tokio::join!(
+        register(&between.address, "alice"),
+        register(&server, "bob")
+    );
+    let room = chat(&alice, &bob, &bob_id).await;
+    let send = json!({ "room": room, "text": "Too much" });
+    bob.run("timeline.send", send).await;
+    let event = alice.sees(&room, "Too much").await["event"].clone();
+    let hand = ByHand::new(&server, &alice_id).await;
+    on_the_server(&hand, &[]).await;
+    let block = |on: bool| json!({ "user": bob_id, "on": on });
+    alice.run("people.block", block(true)).await;
+    on_the_server(&hand, &[&bob_id]).await;
+    bob.run("timeline.delete", json!({ "room": room, "event": event }))
+        .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    let is_list = |what: &str| what.starts_with("PUT") && what.contains("m.ignored_user_list");
+    let later = json!({ "errcode": "M_UNKNOWN", "error": "Later" });
+    between.set(move |what| is_list(what).then(|| (502, later.clone())));
+    alice.run("people.block", block(false)).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    between.set(|_| None);
+    // It tries again by itself, or as soon as there is anything to say about anybody.
+    let carol = json!({ "user": "@carol:pqc.localhost", "on": true });
+    alice.run("people.block", carol).await;
+    on_the_server(&hand, &["@carol:pqc.localhost"]).await;
+    alice
+        .messages(&room, "the deletion", |items| {
+            items.iter().any(|item| item["kind"] == "deleted")
+        })
+        .await;
+}

@@ -196,6 +196,105 @@ async fn a_new_device_hears_from_the_old_one_who_somebody_is() {
     bob.sees(&room, "I asked you").await;
 }
 
+/// The server has no key for the new device at first, so the phone can't tell it anything. It has to try
+/// again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_device_that_wasnt_reached_hears_it_later() {
+    let Some(server) = server() else { return };
+    let (line, other_line) = (Between::new(&server).await, Between::new(&server).await);
+    let (phone, alice_id, recovery) = register(&line.address, "alice").await;
+    let carol = "@carol:pqc.localhost";
+    let block = json!({ "user": carol, "on": true });
+    phone.run("people.block", block).await;
+    let no_key = json!({ "one_time_keys": {}, "failures": {} });
+    line.set(move |request| {
+        let asks = request.contains("/keys/claim");
+        asks.then(|| (200, no_key.clone()))
+    });
+    // The server hides from the laptop whom she blocked.
+    other_line.set(|request| {
+        let nothing = json!({ "errcode": "M_NOT_FOUND", "error": "Nothing" });
+        let asks = request.starts_with("GET") && request.contains("m.ignored_user_list");
+        asks.then_some((404, nothing))
+    });
+    let laptop = Device::new().await;
+    let address = &other_line.address;
+    let sign_in = json!({ "server": address, "username": alice_id, "password": PASSWORD });
+    laptop.run("account.login", sign_in).await;
+    let unlock = json!({ "recovery_key": recovery });
+    laptop.run("trust.unlock_recovery", unlock).await;
+    tokio::time::sleep(crate::Duration::from_secs(5)).await;
+    let blocked = laptop.run("people.blocked", json!({})).await;
+    assert_eq!(blocked["people"], json!([]), "it knows it already");
+    line.set(|_| None);
+    laptop
+        .until("whom she blocked", "people.blocked", json!({}), |list| {
+            list["people"] == json!([carol])
+        })
+        .await;
+}
+
+/// Whoever has a device that was removed can still approve another one. So once there is a removed one,
+/// the question about a new one comes at once, and it hears nothing before the answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_removed_device_a_new_one_is_asked_about_at_once() {
+    let Some(server) = server() else { return };
+    let line = Between::new(&server).await;
+    let (phone, alice_id, recovery) = register(&server, "alice").await;
+    let carol = "@carol:pqc.localhost";
+    let block = json!({ "user": carol, "on": true });
+    phone.run("people.block", block).await;
+    line.set(|request| {
+        let nothing = json!({ "errcode": "M_NOT_FOUND", "error": "Nothing" });
+        let asks = request.starts_with("GET") && request.contains("m.ignored_user_list");
+        asks.then_some((404, nothing))
+    });
+    let another = async |address: &str| {
+        let device = Device::new().await;
+        let sign_in = json!({ "server": address, "username": alice_id, "password": PASSWORD });
+        device.run("account.login", sign_in).await;
+        let unlock = json!({ "recovery_key": recovery });
+        device.run("trust.unlock_recovery", unlock).await;
+        let id = device.run("app.state", json!({})).await["device_id"].clone();
+        (device, id)
+    };
+    let (_lost, lost_id) = another(&server).await;
+    let has = |list: &Value, id: &Value| {
+        let all = list["devices"].as_array().unwrap();
+        all.iter().any(|one| one["id"] == *id)
+    };
+    phone
+        .until("the lost one", "trust.devices", json!({}), |list| {
+            has(list, &lost_id)
+        })
+        .await;
+    let remove = json!({ "device": lost_id, "password": PASSWORD });
+    phone.run("trust.remove_device", remove).await;
+
+    let (new, new_id) = another(&line.address).await;
+    let state = phone
+        .until("the question", "app.state", json!({}), |state| {
+            state["new_devices"]
+                .as_array()
+                .is_some_and(|all| !all.is_empty())
+        })
+        .await;
+    assert_eq!(state["new_devices"][0]["id"], new_id);
+    assert_eq!(state["new_devices"].as_array().unwrap().len(), 1);
+    tokio::time::sleep(crate::Duration::from_secs(3)).await;
+    let blocked = new.run("people.blocked", json!({})).await;
+    assert_eq!(blocked["people"], json!([]), "it knows it already");
+
+    let known = json!({ "devices": [new_id] });
+    phone.run("trust.know_devices", known).await;
+    new.until("whom she blocked", "people.blocked", json!({}), |list| {
+        list["people"] == json!([carol])
+    })
+    .await;
+    let state = phone.run("app.state", json!({})).await;
+    assert_eq!(state["new_devices"], json!([]));
+}
+
 /// A phone gets lost, and the laptop removes it. The server goes on showing it to the tablet.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_removed_device_is_out_for_the_other_ones_too() {
