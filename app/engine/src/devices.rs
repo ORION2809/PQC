@@ -149,6 +149,11 @@ pub(crate) async fn is_out(client: &Client, user: &UserId, device: &DeviceId) ->
     !device.is_ok_and(|device| device.is_none_or(|device| !device.is_blacklisted()))
 }
 
+/// Those whose removal waits for the server.
+pub(crate) async fn on_their_way_out(client: &Client) -> Result<Vec<OwnedDeviceId>> {
+    Ok(load(client, REMOVING).await?.unwrap_or_default())
+}
+
 /// Whether a device of this user, by its mark, is one that they haven't said yes to, while another one was
 /// removed. Whoever has that one can approve more of them. So it's told nothing and isn't believed.
 pub(crate) async fn unclear(client: &Client) -> Result<impl Fn(&str) -> bool + use<>> {
@@ -326,11 +331,13 @@ pub(crate) async fn remove(
     let now = Now::begin(active);
     // The app can be closed before the answer comes, and the server decides when it does.
     put(&active.client, REMOVING, &ids).await?;
+    crate::calls::look_again(active).await;
     let done = remove.await;
     if let Err(error) = &done
         && !error.may_have_worked()
     {
         put(&active.client, REMOVING, &Vec::<OwnedDeviceId>::new()).await?;
+        crate::calls::look_again(active).await;
         return done;
     }
     // Whoever holds the turn can wait for the server, and this can't.

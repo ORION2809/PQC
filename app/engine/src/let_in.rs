@@ -1623,6 +1623,24 @@ pub(crate) async fn strangers(room: &Room) -> Result<Vec<OwnedUserId>> {
     Ok(others)
 }
 
+/// The same for a call, which can't wait for the server: it could keep the list of who is there back for as
+/// long as it likes, just when somebody was taken out.
+pub(crate) async fn strangers_in_time(room: &Room) -> Result<Vec<OwnedUserId>> {
+    if let Ok(strangers) = tokio::time::timeout(ON_ITS_WAY / 2, strangers(room)).await {
+        return strangers;
+    }
+    let book: Book = load(&room.client(), &key(room)).await?;
+    if book.from_before {
+        return Ok(Vec::new());
+    }
+    let there = room.members_no_sync(RoomMemberships::ACTIVE).await?;
+    let there = there.iter().map(|member| member.user_id());
+    Ok(there
+        .filter(|user| *user != room.own_user_id() && !book.words.has(user))
+        .map(ToOwned::to_owned)
+        .collect())
+}
+
 /// The same for somebody who can wait a moment: the word on someone new can come a little later than
 /// the news that they're there.
 pub(crate) async fn strangers_by_now(room: &Room) -> Result<Vec<OwnedUserId>> {

@@ -67,6 +67,12 @@ const DECLINE_EVENT: &str = "io.github.orion2809.call.decline";
 const KEY_SLOTS: u8 = 16;
 /// How long the others get to receive a new key before it's used.
 const SWITCH_AFTER: Duration = Duration::from_millis(1500);
+/// Whether they have it or not: the server passes it on, and it could take as long as it likes, while
+/// somebody who left goes on hearing what is sent with the old one.
+const SWITCH_BY: Duration = Duration::from_secs(5);
+/// No longer than this for sending a key, or asking the server for devices that the app doesn't know.
+const KEY_TAKES: Duration = Duration::from_secs(20);
+const LOOK_TAKES: Duration = Duration::from_secs(3);
 /// A device that asks for a key again and again gets it this often at most.
 const ANSWER_EVERY: Duration = Duration::from_secs(1);
 /// How often a device can say that it's there for a new visit. Everybody gets a new key each time.
@@ -162,6 +168,8 @@ pub(crate) struct OpenCall {
     /// The earliest time that the server gave for someone in this call.
     started: AtomicU64,
     state: Mutex<Keys>,
+    /// Which key this device sends with, by when it was made.
+    used: AtomicU64,
     tasks: std::sync::Mutex<Vec<AbortHandle>>,
     /// Devices that the app doesn't know, and when it last asked the server for them.
     looked_for: std::sync::Mutex<BTreeMap<Member, Instant>>,
@@ -179,11 +187,20 @@ pub(crate) struct OpenCall {
 /// else there. Then the key doesn't count for that device, and it asks for it.
 type Visits = BTreeMap<Member, Option<String>>;
 
-struct Keys {
+#[derive(Clone)]
+struct OwnKey {
     index: u8,
     key: Secret,
     /// Goes up with every key.
     made: u64,
+}
+
+struct Keys {
+    now: OwnKey,
+    /// Nobody was given it yet.
+    is_unused: bool,
+    /// It couldn't be sent. Those whom it was for may have it all the same.
+    missed: bool,
     /// The devices that have the current key, and which visit of theirs it was for.
     shared_with: Visits,
     /// Who asked for the key again, and when.
@@ -202,17 +219,36 @@ impl Keys {
             Some(now.max(last + 1))
         });
         Self {
-            index,
-            key: random_secret(),
-            made: now.max(last.unwrap_or_default() + 1),
+            now: OwnKey {
+                index,
+                key: random_secret(),
+                made: now.max(last.unwrap_or_default() + 1),
+            },
+            is_unused: true,
+            missed: false,
             shared_with: Visits::new(),
             asked: BTreeMap::new(),
             came_again: BTreeMap::new(),
         }
     }
+
+    /// Another key, that nobody has.
+    fn renew(&mut self) {
+        let asked = std::mem::take(&mut self.asked);
+        let came_again = std::mem::take(&mut self.came_again);
+        *self = Keys::new((self.now.index + 1) % KEY_SLOTS);
+        (self.asked, self.came_again) = (asked, came_again);
+    }
 }
 
 impl OpenCall {
+    /// The newest one, for a connection that is only now being made.
+    async fn own_key(&self) -> OwnKey {
+        let own = self.state.lock().await.now.clone();
+        self.used.fetch_max(own.made, Ordering::SeqCst);
+        own
+    }
+
     /// Whether this is the newest key of that device, or once more the same.
     fn is_newest(&self, member: &Member, made: u64) -> bool {
         let mut all = self.newest.lock().expect("not poisoned");
@@ -327,11 +363,22 @@ impl Engine {
                     room: OwnedRoomId,
                     #[serde(default)]
                     video: bool,
-                    /// Of a ring that is answered.
+                    /// Of a ring that is answered, or the one that everyone goes to.
                     call: Option<String>,
+                    /// Whether it may ring for the others if nobody is there. Not when the person didn't call.
+                    #[serde(default = "yes")]
+                    rings: bool,
                 }
-                let Join { room, video, call } = parse(args)?;
-                Some(self.join_call(&active, &room, video, call).await?)
+                fn yes() -> bool {
+                    true
+                }
+                let Join {
+                    room,
+                    video,
+                    call,
+                    rings,
+                } = parse(args)?;
+                Some(self.join_call(&active, &room, video, call, rings).await?)
             }
             // The chat said that a call goes on, but nobody is there.
             "calls.ring" => {
@@ -359,14 +406,14 @@ impl Engine {
                 let ticket = self
                     .ticket(&active, &open.room, &open.call, &open.me)
                     .await?;
-                let state = open.state.lock().await;
+                let own = open.own_key().await;
                 Some(json!({
                     "call": open.call,
                     "url": ticket.url,
                     "token": ticket.token,
                     "identity": open.me.identity(),
-                    "index": state.index,
-                    "key": STANDARD.encode(*state.key),
+                    "index": own.index,
+                    "key": STANDARD.encode(*own.key),
                 }))
             }
             // Something arrives from this device that no key here opens.
@@ -459,6 +506,7 @@ impl Engine {
         room_id: &OwnedRoomId,
         video: bool,
         answered: Option<String>,
+        may_ring: bool,
     ) -> Result<Value> {
         let room = self.room(active, room_id)?;
         let left = active.joining.left.load(Ordering::SeqCst);
@@ -481,7 +529,8 @@ impl Engine {
         let answered = answered.filter(|call| all.iter().any(|one| one.call == *call));
         let running = answered.or_else(|| all.first().map(|one| one.call.clone()));
         let others = running.as_deref().map(|call| of_call(&all, call));
-        let starts = running.is_none();
+        // Otherwise it was over just now.
+        let starts = running.is_none() && may_ring;
         let call = running.unwrap_or_else(random_name);
         let ticket = self.ticket(active, &room, &call, &me).await?;
 
@@ -493,6 +542,7 @@ impl Engine {
             newest: Default::default(),
             started: AtomicU64::new(u64::MAX),
             state: Mutex::new(Keys::new(0)),
+            used: Default::default(),
             tasks: Default::default(),
             looked_for: Default::default(),
             goodbye: Default::default(),
@@ -519,14 +569,14 @@ impl Engine {
             false => None,
         };
         open.rings.lock().await.clone_from(&ring);
-        let state = open.state.lock().await;
+        let own = open.own_key().await;
         Ok(json!({
             "call": call,
             "url": ticket.url,
             "token": ticket.token,
             "identity": me.identity(),
-            "index": state.index,
-            "key": STANDARD.encode(*state.key),
+            "index": own.index,
+            "key": STANDARD.encode(*own.key),
             "started": starts,
             "ring": ring,
         }))
@@ -799,19 +849,30 @@ impl Engine {
             .filter(|member| **member != open.me)
             .cloned()
             .collect();
+        let mut shown = Vec::new();
+        for member in &members {
+            shown.push(json!({
+                "user": member.user, "device": member.device, "identity": member.identity(),
+                // Otherwise nothing more is played with a key of theirs.
+                "fine": !self.is_changed(&open.room, &member.user).await,
+            }));
+        }
         self.emit(
             "calls.members",
-            json!({
-                "room": open.room.room_id(),
-                "call": call,
-                "members": members.iter().map(|member| json!({
-                    "user": member.user, "device": member.device, "identity": member.identity(),
-                })).collect::<Vec<_>>(),
-            }),
+            json!({ "room": open.room.room_id(), "call": call, "members": shown }),
         );
 
         if !others.is_empty() {
             open.rings.lock().await.take();
+        }
+        // Whoever isn't there any more has the key that this device sends with. That changes before the
+        // server is asked for anything: it could keep the answer back.
+        {
+            let mut state = open.state.lock().await;
+            if state.shared_with.keys().any(|one| !others.contains(one)) {
+                state.renew();
+                self.switch_later(open, state.now.clone(), SWITCH_BY);
+            }
         }
         // A device that was removed, or whose owner's identity changed, counts as gone.
         let others = self.approved(active, open, others).await;
@@ -826,39 +887,39 @@ impl Engine {
             for (member, (_, said)) in &state.came_again {
                 visits.insert(member.clone(), Some(said.clone()));
             }
-            if visits == state.shared_with {
+            if visits == state.shared_with && !state.missed {
                 return;
             }
         }
         // Someone came or went: a new key for all that are there now.
-        let (index, key) = {
+        let own = {
             let mut state = open.state.lock().await;
-            let asked = std::mem::take(&mut state.asked);
-            let came_again = std::mem::take(&mut state.came_again);
-            *state = Keys::new((state.index + 1) % KEY_SLOTS);
-            (state.asked, state.came_again) = (asked, came_again);
-            (state.index, state.key.clone())
+            if !state.is_unused {
+                state.renew();
+            }
+            state.now.clone()
         };
+        self.switch_later(open, own.clone(), SWITCH_BY);
         self.share_key(active, open, others, visits).await;
+        self.switch_later(open, own, SWITCH_AFTER);
+    }
 
+    /// Send with this key after a while, unless there's a newer one by then.
+    fn switch_later(&self, open: &Arc<OpenCall>, own: OwnKey, after: Duration) {
         let (engine, open_again) = (self.clone(), Arc::downgrade(open));
         let task = tokio::spawn(async move {
-            tokio::time::sleep(SWITCH_AFTER).await;
+            tokio::time::sleep(after).await;
             let Some(open) = open_again.upgrade() else {
                 return;
             };
-            engine.emit_key(
-                &open.room,
-                &open.call,
-                &open.me,
-                index,
-                &STANDARD.encode(*key),
-            );
+            if open.used.fetch_max(own.made, Ordering::SeqCst) < own.made {
+                let key = STANDARD.encode(*own.key);
+                engine.emit_key(&open.room, &open.call, &open.me, own.index, &key);
+            }
         });
-        open.tasks
-            .lock()
-            .expect("not poisoned")
-            .push(task.abort_handle());
+        let mut tasks = open.tasks.lock().expect("not poisoned");
+        tasks.retain(|task| !task.is_finished());
+        tasks.push(task.abort_handle());
     }
 
     /// This device has removed someone from a chat. If they're in the call with it, everyone who stays
@@ -866,6 +927,8 @@ impl Engine {
     pub(crate) async fn call_goes_on_without(&self, active: &Active, room: &Room) {
         let open = active.call.lock().await.clone();
         if open.is_some_and(|open| open.room.room_id() == room.room_id()) {
+            // What this device knows itself doesn't wait for the server.
+            self.look_at_call(active, room).await;
             if let Err(error) = room.sync_members().await {
                 tracing::warn!("Couldn't ask who is left in the chat: {error}");
             }
@@ -900,9 +963,13 @@ impl Engine {
         if user == room.own_user_id() {
             return false;
         }
-        let strangers = crate::let_in::strangers(room).await;
-        if strangers.map_or(true, |all| all.iter().any(|one| one == user)) {
-            return true;
+        let strangers = crate::let_in::strangers_in_time(room).await;
+        // In a chat for two, only the server can have put somebody else there.
+        let intruders = crate::rooms::intruders(room).await;
+        for wrong in [strangers, intruders] {
+            if wrong.map_or(true, |all| all.iter().any(|one| one == user)) {
+                return true;
+            }
         }
         let otherwise = crate::let_in::known_otherwise(room, vec![user.to_owned()]).await;
         let changed = self.identity_changed(&room.client(), user).await;
@@ -923,6 +990,9 @@ impl Engine {
             device.ok().flatten()
         };
         let mut devices = BTreeMap::new();
+        // Anybody can say of any number of devices that they're in the call.
+        let until = tokio::time::Instant::now() + LOOK_TAKES;
+        let mut asked = BTreeSet::new();
         for member in members {
             // One changed identity must not keep the key from everyone else.
             if self.is_changed(&open.room, &member.user).await {
@@ -930,14 +1000,18 @@ impl Engine {
                 continue;
             }
             let mut device = known(&member).await;
-            if device.is_none() && open.may_look_for(&member) {
+            if device.is_none() && asked.insert(member.user.clone()) && open.may_look_for(&member) {
                 // A device that is newer than our last look. The others don't wait long for it.
                 let look = encryption.request_user_identity(&member.user);
-                let _ = tokio::time::timeout(Duration::from_secs(3), look).await;
+                let _ = tokio::time::timeout_at(until, look).await;
                 device = known(&member).await;
             }
             match device {
-                Some(device) if device.is_cross_signed_by_owner() && !device.is_blacklisted() => {
+                Some(device)
+                    if device.is_cross_signed_by_owner()
+                        && !device.is_blacklisted()
+                        && !is_unclear(&active.client, &device).await =>
+                {
                     devices.insert(member, device);
                 }
                 _ => tracing::warn!(
@@ -954,7 +1028,7 @@ impl Engine {
         &self,
         active: &Active,
         open: &OpenCall,
-        keys: &Keys,
+        own: &OwnKey,
         devices: &BTreeMap<Member, Device>,
         visits: Vec<String>,
     ) -> Result<()> {
@@ -964,23 +1038,24 @@ impl Engine {
         let message = KeyMessage {
             room: open.room.room_id().to_owned(),
             call: open.call.clone(),
-            index: keys.index,
-            key: STANDARD.encode(*keys.key),
-            made: keys.made,
+            index: own.index,
+            key: STANDARD.encode(*own.key),
+            made: own.made,
             visits,
         };
         let content: Raw<AnyToDeviceEventContent> =
             Raw::new(&message).expect("valid JSON").cast_unchecked();
-        let failed = active
-            .client
-            .encryption()
-            .encrypt_and_send_raw_to_device(
-                devices.values().collect(),
-                KEY_EVENT,
-                content,
-                CollectStrategy::IdentityBasedStrategy,
-            )
-            .await?;
+        let encryption = active.client.encryption();
+        let send = encryption.encrypt_and_send_raw_to_device(
+            devices.values().collect(),
+            KEY_EVENT,
+            content,
+            CollectStrategy::IdentityBasedStrategy,
+        );
+        let slow = |_| Error::new("offline", "The server took too long.");
+        let failed = tokio::time::timeout(KEY_TAKES, send)
+            .await
+            .map_err(slow)??;
         if !failed.is_empty() {
             // They ask for it when they need it.
             tracing::warn!("{} devices didn't get the call key", failed.len());
@@ -995,15 +1070,20 @@ impl Engine {
         with: BTreeMap<Member, Device>,
         visits: Visits,
     ) {
-        let mut state = open.state.lock().await;
         let for_visits = visits.values().flatten().cloned().collect();
-        let sent = self.send_key(active, open, &state, &with, for_visits).await;
-        // Devices that it didn't reach count as served: they ask when they need it.
-        state.shared_with = visits;
-        if let Err(error) = sent {
+        let own = {
+            let mut state = open.state.lock().await;
+            state.is_unused = false;
+            // Devices that it doesn't reach count as served: they ask when they need it.
+            state.shared_with = visits;
+            state.now.clone()
+        };
+        // Nothing else waits for the server meanwhile.
+        if let Err(error) = self.send_key(active, open, &own, &with, for_visits).await {
             tracing::warn!("The call key wasn't sent: {error:?}");
             // Try again on the next look.
-            state.shared_with.clear();
+            let mut state = open.state.lock().await;
+            state.missed = state.now.made == own.made;
         }
     }
 
@@ -1072,9 +1152,11 @@ impl Engine {
             open.look.notify_one();
             return;
         }
+        let own = state.now.clone();
+        drop(state);
         let devices = self.approved(active, &open, [sender].into()).await;
         let sent = self
-            .send_key(active, &open, &state, &devices, vec![ask.visit])
+            .send_key(active, &open, &own, &devices, vec![ask.visit])
             .await;
         if let Err(error) = sent {
             tracing::warn!("The call key wasn't sent again: {error:?}");
@@ -1137,11 +1219,15 @@ impl Engine {
                     continue;
                 }
             };
-            devices.extend(all.devices().filter(|device| {
-                device.is_cross_signed_by_owner()
+            for device in all.devices() {
+                if device.is_cross_signed_by_owner()
                     && !device.is_blacklisted()
                     && Some(device.device_id()) != active.client.device_id()
-            }));
+                    && !is_unclear(&active.client, &device).await
+                {
+                    devices.push(device);
+                }
+            }
         }
         if devices.is_empty() {
             tracing::warn!("{kind} has no device to go to");
@@ -1256,6 +1342,16 @@ impl Engine {
         if crate::devices::is_out(&active.client, &sender.user, &sender.device).await {
             return Err("its device was removed");
         }
+        if sender.user == *active.client.user_id().ok_or("nobody is signed in")? {
+            let encryption = active.client.encryption();
+            let device = encryption.get_device(&sender.user, &sender.device).await;
+            let Ok(Some(device)) = device else {
+                return Err("its device isn’t known");
+            };
+            if is_unclear(&active.client, &device).await {
+                return Err("the user hasn’t said that its device is theirs");
+            }
+        }
         let malformed = "it has the wrong form";
         let room = raw
             .get_field::<Value>("content")
@@ -1274,6 +1370,8 @@ impl Engine {
         if joined.is_none_or(|member| *member.membership() != MembershipState::Join) {
             return Err("its sender isn’t in the chat");
         }
+        // Somebody new may not be known here yet, and this can wait a moment for the word on them.
+        let _ = tokio::time::timeout(MESSAGE_TAKES / 2, crate::let_in::strangers(&room)).await;
         // Someone may have taken their place, and the user hasn't looked yet.
         if self.is_changed(&room, &sender.user).await {
             return Err("its sender’s identity changed");
@@ -1326,6 +1424,7 @@ impl Engine {
                     "calls.declined",
                     json!({
                         "room": room.room_id(), "event": declined.event, "by": sender.user,
+                        "me": sender.user == room.own_user_id(),
                     }),
                 );
                 Ok(())
@@ -1564,6 +1663,22 @@ async fn stands_there(open: &OpenCall) -> bool {
     }
 }
 
+/// Whether the user hasn't said yet that this device of theirs is one, while another one was removed.
+async fn is_unclear(client: &matrix_sdk::Client, device: &Device) -> bool {
+    if Some(device.user_id()) != client.user_id() {
+        return false;
+    }
+    let unclear = crate::devices::unclear(client).await;
+    unclear.map_or(true, |unclear| unclear(&crate::devices::mark(device)))
+}
+
+/// Somebody may have to go from the call that this device is in, whatever chat that is in.
+pub(crate) async fn look_again(active: &Active) {
+    if let Some(open) = active.call.lock().await.as_ref() {
+        open.look.notify_one();
+    }
+}
+
 /// Whether someone is in a call there.
 pub(crate) async fn goes_on(room: &Room) -> bool {
     // Not the library's answer. It compares the end of each membership with the clock of this
@@ -1616,9 +1731,10 @@ async fn everyone_in_calls(room: &Room) -> Result<Vec<InCall>> {
     }
     let joined: HashSet<_> = room.joined_user_ids().await?.into_iter().collect();
     let intruders = crate::rooms::intruders(room).await?;
-    let strangers = crate::let_in::strangers(room).await?;
-    // Neither is a device of one's own that was removed.
-    let out = room.client().encryption().who_is_kept_out().await?;
+    let strangers = crate::let_in::strangers_in_time(room).await?;
+    // Neither is a device of one's own that was removed, or is being removed.
+    let mut out = room.client().encryption().who_is_kept_out().await?;
+    out.extend(crate::devices::on_their_way_out(&room.client()).await?);
     all.retain(|one| {
         let Member { user, device } = &one.member;
         let is_out = user == room.own_user_id() && out.contains(device);

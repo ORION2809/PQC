@@ -438,11 +438,13 @@ impl Engine {
                 // First: the server decides when its answer comes, and the app can end before that. The
                 // others have to hear of it all the same.
                 let before = let_in::put_out(&room, &user).await?;
+                self.look_at_call(&active, &room).await;
                 let removed = room.kick_user(&user, None).await.map_err(Error::from);
                 if let Err(error) = &removed
                     && !error.may_have_worked()
                 {
                     let_in::take_back(&room, &user, before).await?;
+                    self.look_at_call(&active, &room).await;
                     return Err(error.clone());
                 }
                 // The news of it takes a moment. A message that is sent meanwhile would still have a

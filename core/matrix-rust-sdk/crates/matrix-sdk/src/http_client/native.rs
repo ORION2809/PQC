@@ -143,7 +143,10 @@ impl HttpClient {
                     let wait = retry_after.unwrap_or(wait);
                     // Not in the upstream SDK either: a server in trouble, or one that wants
                     // fewer requests, says so to whoever waits for the answer.
-                    (has_retry_limit || takes + wait <= PATIENCE).then_some(wait)
+                    // And it doesn't decide how long a request with a limit takes.
+                    let is_soon =
+                        if has_retry_limit { wait <= 3 * PATIENCE } else { takes + wait <= PATIENCE };
+                    is_soon.then_some(wait)
                 }
                 RetryKind::Permanent => None,
                 RetryKind::NetworkFailure => {

@@ -508,9 +508,16 @@ async fn a_new_identity_gets_no_key_of_a_call_that_goes_on() {
         })
         .await;
     let mut heard = bob.engine.events();
+    let mut alices = alice.engine.events();
     bob.run("calls.join", args).await;
     let key = key_from(&mut heard, &alice_id, Duration::from_secs(6)).await;
     assert!(key.is_none(), "{key:?}");
+    // Nothing more plays with a key that he gave her before.
+    let seen = std::iter::from_fn(|| alices.try_recv().ok());
+    let seen = seen.filter(|event| event.event == "calls.members");
+    let mut seen = seen.flat_map(|event| event.data["members"].as_array().unwrap().clone());
+    let bobs = seen.find(|one| one["user"] == *bob_id);
+    assert_eq!(bobs.expect("he's shown")["fine"], false);
     let accept = json!({ "user": bob_id, "identity": shown["people"][0]["identity"] });
     alice.run("trust.accept_identity", accept).await;
     assert!(key_from(&mut heard, &alice_id, soon).await.is_some());

@@ -96,7 +96,7 @@ READABLE = {
     "account data": {
         "m.direct", "m.ignored_user_list", "m.cross_signing.master", "m.cross_signing.self_signing",
         "m.cross_signing.user_signing", "m.secret_storage.default_key", "m.secret_storage.key",
-        "io.github.orion2809.megolm_backup.v1", "io.github.orion2809.checked",
+        "io.github.orion2809.megolm_backup.v1", "io.github.orion2809.checked", "io.github.orion2809.aside",
     },
     "data of a person about a chat": {"m.fully_read", "m.marked_unread", "io.github.orion2809.people"},
     "marks of a chat": {"m.favourite", "u.nacre.archived"},
