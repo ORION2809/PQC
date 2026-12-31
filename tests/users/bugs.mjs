@@ -8895,7 +8895,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
     words: 'Someone leaves a chat right after it was made, and “Start a new one” there does nothing for 20 seconds',
     async run(_, c) {
       const nora = await c.add('nora', ['desktop']), paul = await c.add('paul', ['phone']), [desk] = nora.gadgets, [phone] = paul.gadgets, room = await c.together(nora, [paul])
-      const first = (await ask(desk, 'rooms.start_chat', { user: paul.user })).room; await ask(phone, 'rooms.leave', { room: first }); await until(async () => (await desk.rooms())?.find((one) => one.id === first)?.left, 10_000)
+      const first = (await ask(desk, 'rooms.start_chat', { user: paul.user })).room; await desk.enter(room); const left = (await ask(phone, 'rooms.leave', { room: first })).error ?? true; if (!await until(() => desk.button('Start a new one').count(), 10_000)) return { there: null, seen: { left } }
       const next = (await ask(desk, 'rooms.start_chat', { user: paul.user })).room
       return { there: !next || next === first, seen: { room, first, next } }
     },
@@ -8926,7 +8926,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
     words: 'Someone who can’t see the screen hears nothing of the pictures that are compared, nor of the same words said twice, nor how many hits a search has',
     async run({ ann, ben, pair }, c) {
       const seen = {}, vic = await c.add('vic', ['desktop']), wanda = await c.add('wanda', ['phone']), [one] = vic.gadgets, [two] = wanda.gadgets, room = await c.together(vic, [wanda]), says = (g) => g.page.locator('[role=status]').allInnerTexts().then((all) => all.join(' | '))
-      await one.enter(room); await wait(800); await one.page.locator('.conversation-title').click(); await one.button('Verify').click(); await wait(500); seen.waits = /Accept the request/.test(await one.page.locator('dialog [role=status]').first().innerText()); await pressing(two, 'Start', 20_000); await until(() => one.page.getByTestId('emoji').count(), 30_000); await wait(300)
+      await one.enter(room); await wait(800); await one.page.locator('.conversation-title').click(); await one.button('Verify').click(); await wait(500); seen.waits = /has to be accepted/.test(await one.page.locator('dialog [role=status]').first().innerText()); await pressing(two, 'Start', 20_000); await until(() => one.page.getByTestId('emoji').count(), 30_000); await wait(300)
       const names = (await one.page.getByTestId('emoji').locator('small').allInnerTexts()).join(', '); seen.pictures = (await says(one)).includes(names) && names.length > 10
       await ann.enter(pair); await ann.page.evaluate(() => { window.said = 0; new MutationObserver(() => window.said++).observe(document.querySelector('.conversation > .unseen[role=status], .unseen[role=status]').parentElement, { childList: true, subtree: true }) })
       const heard = () => ann.page.locator('span[role=status] > span').first().evaluate((one) => (one.mine ??= Math.random())).catch(() => null)
