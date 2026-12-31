@@ -16,7 +16,7 @@
 
 use std::{
     borrow::Borrow,
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     future::Future,
     ops::Deref,
     sync::Arc,
@@ -2573,8 +2573,12 @@ impl Room {
     // e.g. a user starts to type a message for a room.
     #[cfg(feature = "e2e-encryption")]
     #[instrument(skip_all, fields(room_id = ?self.room_id()))]
-    async fn preshare_room_key(&self) -> Result<()> {
+    async fn preshare_room_key(&self, no_answer: HashSet<OwnedUserId>) -> Result<()> {
         self.ensure_room_joined()?;
+        #[cfg(feature = "post-quantum")]
+        let mut no_answer = no_answer;
+        #[cfg(not(feature = "post-quantum"))]
+        drop(no_answer);
 
         // Take and release the lock on the store, if needs be.
         let _guard = self.client.encryption().spin_lock_store(Some(60000)).await?;
@@ -2589,7 +2593,7 @@ impl Room {
                 self.ask_send_guard(None).await?;
                 // These news can also say that somebody has a new device or identity.
                 #[cfg(feature = "post-quantum")]
-                self.query_keys_for_untracked_or_dirty_users().await?;
+                self.query_keys_for_untracked_or_dirty_users(&mut no_answer).await?;
                 #[cfg(feature = "post-quantum")]
                 self.client.encryption().go_on_if_store_went_back().await?;
                 #[cfg(feature = "post-quantum")]
@@ -2627,17 +2631,25 @@ impl Room {
                 let response = async {
                     self.ask_send_guard(None).await?;
                     // The connection can have broken in between, and then this was the wait for
-                    // the news.
-                    if self.query_keys_for_untracked_or_dirty_users().await? {
+                    // the news. The same goes for the guard after the key was shared.
+                    for _ in 0..3 {
+                        if self.query_keys_for_untracked_or_dirty_users(&mut no_answer).await? {
+                            self.ask_send_guard(None).await?;
+                            let members = self.client.state_store();
+                            let members = members
+                                .get_user_ids(self.room_id(), RoomMemberships::ACTIVE)
+                                .await?;
+                            let members = members.iter().map(Deref::deref);
+                            self.client.claim_one_time_keys(members).await?;
+                        }
+                        self.share_room_key().await?;
                         self.ask_send_guard(None).await?;
-                        let members = self.client.state_store();
-                        let members =
-                            members.get_user_ids(self.room_id(), RoomMemberships::ACTIVE).await?;
-                        let members = members.iter().map(Deref::deref);
-                        self.client.claim_one_time_keys(members).await?;
+                        let changed = self.members_to_ask_for().await?;
+                        if changed.iter().all(|member| no_answer.contains(member)) {
+                            break;
+                        }
                     }
-                    self.share_room_key().await?;
-                    self.ask_send_guard(None).await.map(drop)
+                    Ok(())
                 }
                 .await;
 
@@ -2816,9 +2828,36 @@ impl Room {
     }
 
     /// Run /keys/query requests for all the non-tracked users, and for users
-    /// with an out-of-date device list. Says whether there were any.
+    /// with an out-of-date device list. Says whether there were any. Those whom
+    /// the server doesn't tell about, like people on another server that is down,
+    /// aren't asked for again with the same `no_answer`.
     #[cfg(feature = "e2e-encryption")]
-    async fn query_keys_for_untracked_or_dirty_users(&self) -> Result<bool> {
+    async fn query_keys_for_untracked_or_dirty_users(
+        &self,
+        no_answer: &mut HashSet<OwnedUserId>,
+    ) -> Result<bool> {
+        let mut members = self.members_to_ask_for().await?;
+        members.retain(|member| !no_answer.contains(member));
+        if members.is_empty() {
+            return Ok(false);
+        }
+        // Not all at once: with the answer for a large group a slow line would never be done.
+        for some in members.chunks(50) {
+            let olm = self.client.olm_machine().await;
+            let olm = olm.as_ref().expect("Olm machine wasn't started");
+            #[cfg(not(feature = "post-quantum"))]
+            let (req_id, request) = olm.query_keys_for_users(some.iter().map(Deref::deref));
+            #[cfg(feature = "post-quantum")]
+            let (req_id, request) = olm.query_keys_directly(some.to_vec()).await?;
+            let told = self.client.keys_query(&req_id, request.device_keys).await?.device_keys;
+            no_answer.extend(some.iter().filter(|user| !told.contains_key(*user)).cloned());
+        }
+        Ok(true)
+    }
+
+    /// The members whose devices aren't known, or may have changed.
+    #[cfg(feature = "e2e-encryption")]
+    async fn members_to_ask_for(&self) -> Result<Vec<OwnedUserId>> {
         let olm = self.client.olm_machine().await;
         let olm = olm.as_ref().expect("Olm machine wasn't started");
 
@@ -2835,18 +2874,10 @@ impl Room {
 
         // A member has no unknown devices iff it was tracked _and_ the tracking
         // is not considered dirty.
-        let members_with_unknown_devices =
-            members.iter().filter(|member| tracked.get(*member).is_none_or(|dirty| *dirty));
-
-        let (req_id, request) =
-            olm.query_keys_for_users(members_with_unknown_devices.map(|owned| owned.borrow()));
-
-        let ask = !request.device_keys.is_empty();
-        if ask {
-            self.client.keys_query(&req_id, request.device_keys).await?;
-        }
-
-        Ok(ask)
+        Ok(members
+            .into_iter()
+            .filter(|member| tracked.get(member).is_none_or(|dirty| *dirty))
+            .collect())
     }
 
     /// Send a message-like event with custom JSON content to this room.
@@ -5454,7 +5485,7 @@ mod tests {
         };
 
         // Step 1, preshare the room keys.
-        room.preshare_room_key().await.unwrap();
+        room.preshare_room_key(Default::default()).await.unwrap();
 
         // Step 2, force lock invalidation by pretending another client obtained
         // the lock.

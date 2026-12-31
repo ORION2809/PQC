@@ -666,19 +666,18 @@ impl Engine {
             // Someone leaves the call, is removed from the chat, or loses their device.
             let calls = room.subscribe_to_state_events(StateEventType::from(CALL_MEMBER));
             let people = room.subscribe_to_state_events(StateEventType::RoomMember);
-            let changes = futures_util::stream::select(calls.map(drop), people.map(drop));
             // What the server tells of a removal isn't among the changes of a chat that one is in.
             let mut now = room.subscribe_info();
             let gone = async move {
                 while now.get().state() == RoomState::Joined && now.next().await.is_some() {}
             };
-            let changes = futures_util::stream::select(changes, futures_util::stream::once(gone));
-            let devices = match room.client().encryption().devices_stream().await {
-                Ok(devices) => devices.map(drop).boxed(),
-                Err(_) => futures_util::stream::pending().boxed(),
-            };
-            let changes = futures_util::stream::select(changes, devices);
-            let mut changes = std::pin::pin!(changes);
+            let mut changes = Signals::default();
+            changes.follow(calls);
+            changes.follow(people);
+            changes.follow(futures_util::stream::once(gone));
+            if let Ok(devices) = room.client().encryption().devices_stream().await {
+                changes.follow(devices);
+            }
             let look = match call.upgrade() {
                 Some(open) => open.look.clone(),
                 None => return,
@@ -692,11 +691,7 @@ impl Engine {
                 }
                 // The timeout catches memberships that ran out by themselves.
                 tokio::select! {
-                    change = tokio::time::timeout(Duration::from_secs(20), changes.next()) => {
-                        if matches!(change, Ok(None)) {
-                            return;
-                        }
-                    }
+                    _ = tokio::time::timeout(Duration::from_secs(20), changes.next()) => (),
                     () = look.notified() => (),
                 }
             }
@@ -1225,6 +1220,45 @@ impl Engine {
     }
 }
 
+/// Says that one of several streams has something new. Two quick changes can be one signal.
+///
+/// Each stream has a task of its own. `stream::select` asks them only when somebody asks it. If one of
+/// them was just reading from the app's storage then, it held on to its turn there for as long as
+/// nobody asked, and whoever should have asked could be waiting for that turn: the app stood still.
+struct Signals {
+    tell: tokio::sync::mpsc::Sender<()>,
+    told: tokio::sync::mpsc::Receiver<()>,
+    tasks: tokio::task::JoinSet<()>,
+}
+
+impl Default for Signals {
+    fn default() -> Self {
+        let (tell, told) = tokio::sync::mpsc::channel(1);
+        Self {
+            tell,
+            told,
+            tasks: Default::default(),
+        }
+    }
+}
+
+impl Signals {
+    fn follow<T>(&mut self, stream: impl futures_util::Stream<Item = T> + Send + 'static) {
+        let tell = self.tell.clone();
+        self.tasks.spawn(async move {
+            let mut stream = std::pin::pin!(stream);
+            while stream.next().await.is_some() {
+                // If it's full, whoever listens hasn't looked yet.
+                let _ = tell.try_send(());
+            }
+        });
+    }
+
+    async fn next(&mut self) {
+        let _ = self.told.recv().await;
+    }
+}
+
 /// Afterwards `devices` holds those that it didn't reach.
 async fn send_to(
     encryption: &Encryption,
@@ -1468,6 +1502,24 @@ mod tests {
     use matrix_sdk::ruma::{room_id, user_id};
 
     use super::*;
+
+    /// With `stream::select` in place of `Signals`, the last line never gets its turn.
+    #[tokio::test]
+    async fn whoever_listens_for_signals_gets_a_turn_at_the_storage() {
+        let storage = Arc::new(tokio::sync::Mutex::new(()));
+        let read = |storage: Arc<tokio::sync::Mutex<()>>| async move { drop(storage.lock().await) };
+        let busy = storage.clone().lock_owned().await;
+        let mut signals = Signals::default();
+        for _ in 0..2 {
+            signals.follow(futures_util::stream::once(read(storage.clone())));
+        }
+        let first = tokio::time::timeout(Duration::from_millis(50), signals.next()).await;
+        assert!(first.is_err());
+        drop(busy);
+        signals.next().await;
+        let turn = tokio::time::timeout(Duration::from_secs(5), storage.lock()).await;
+        assert!(turn.is_ok());
+    }
 
     #[test]
     fn nobody_takes_someone_else_out_of_a_call() {

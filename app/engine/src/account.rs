@@ -1359,9 +1359,14 @@ impl Engine {
                     Ok(Ok(failure)) if !failure.is_recoverable => continue,
                     Ok(Err(RecvError::Closed)) => return,
                     // With messages waiting in many chats more fail than are read here.
-                    Ok(Ok(_) | Err(RecvError::Lagged(_))) => {
+                    Ok(failure) => {
+                        let broke = failure.map(|failure| is_a_break(&failure.error)).ok();
                         let Some(active) = held.upgrade() else { return };
-                        active.news.missed();
+                        // The app itself wasn't ready to send, or the server answered: then the
+                        // connection is fine, and nothing was missed.
+                        if broke != Some(false) {
+                            active.news.missed();
+                        }
                         drop(active);
                         if last.elapsed() > 4 * longest {
                             pause = shortest;
@@ -1413,6 +1418,15 @@ impl Engine {
                 }
             }
         });
+    }
+}
+
+/// No answer came. When the server answers that it's in trouble, the connection isn't broken.
+fn is_a_break(error: &matrix_sdk::Error) -> bool {
+    match error {
+        matrix_sdk::Error::Http(http) => http.as_client_api_error().is_none(),
+        matrix_sdk::Error::ConcurrentRequestFailed => true,
+        _ => false,
     }
 }
 

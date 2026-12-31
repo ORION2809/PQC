@@ -5513,6 +5513,24 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { ann.engine.line.late = undefined; for (const one of [ann, ...pia.gadgets]) one.engine.line.set('good') }
     },
   },
+  B339: {
+    words: 'The connection breaks, and the contact signs in on a new device. Whoever writes as soon as the line is back writes something that the new device can’t open',
+    async run({ ben }, c) {
+      const quin = c.people.quin ?? await c.add('quin', ['phone']), room = await c.together(ben.owner, [quin])
+      try {
+        // Nothing was said before: the new device would find an older key in the backup.
+        await ben.enter(room); await wait(2500)
+        ben.engine.line.set('cut')
+        const other = await c.another(quin, 'small', `quin-new-${Date.now() % 1000}`)
+        for (const one of quin.gadgets) if (one !== other) one.engine.line.set('cut')
+        await ben.field.fill('the line is back'); ben.engine.line.late = { path: /\/sync\?/, body: /"conn_id":"encryption"/, ms: 1500 }
+        ben.engine.line.set('good'); await wait(50); await ben.button('Send').click()
+        await until(async () => { const mine = (await ben.messages()).at(-1); return mine?.text === 'the line is back' && ['sent', 'delivered', 'read'].includes(mine.state) }, 40_000)
+        await wait(3000); const got = (await ask(other, 'timeline.open', { room })).items?.at(-1)
+        return { there: got ? got.text !== 'the line is back' : null, seen: { got: got?.text ?? got?.kind ?? null } }
+      } finally { ben.engine.line.late = undefined; for (const one of [ben, ...quin.gadgets]) one.engine.line.set('good') }
+    },
+  },
   B332: {
     words: 'Someone starts over without their recovery key and presses “Create recovery key” while the server is still slow: they’re asked for the password again, or read that the device isn’t approved',
     async run(_, c) {

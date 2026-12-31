@@ -69,11 +69,13 @@ const KEYS_AGAIN: Duration = Duration::from_secs(30);
 const NEWS_WAIT: Duration = Duration::from_secs(6);
 const NEWS_AGAIN: Duration = Duration::from_secs(30);
 
-/// Whether this device has heard from the server since the connection last broke.
+/// Whether this device has heard from the server since the connection last broke. A connection that
+/// breaks while it waits for news says so itself, see `Client::heard_after`. Here is what only the app
+/// knows: that the device slept, or that a message didn't get through.
 ///
 /// A message that goes out before that can never be opened by someone who joined meanwhile.
 pub(crate) struct News {
-    /// There was a break, and nothing came since.
+    /// There was such a break, and nothing came since.
     since: std::sync::Mutex<Option<Instant>>,
     in_vain: std::sync::Mutex<Option<Instant>>,
     /// When the server was asked itself for the devices of the people in a chat.
@@ -98,19 +100,23 @@ impl News {
 
     /// Says whether this device knows what happened meanwhile.
     async fn wait(&self, client: &matrix_sdk::Client) -> bool {
-        let since = *self.since.lock().expect("not poisoned");
+        let break_at = *self.since.lock().expect("not poisoned");
         let in_vain = *self.in_vain.lock().expect("not poisoned");
-        let Some(break_at) = since else { return true };
-        if in_vain.is_some_and(|at| at.elapsed() < NEWS_AGAIN) {
-            return false;
-        }
-        let heard = tokio::time::timeout(NEWS_WAIT, client.heard_after(break_at)).await;
+        // They can have come since a message waited in vain.
+        let patience = match in_vain {
+            Some(at) if at.elapsed() < NEWS_AGAIN => Duration::ZERO,
+            _ => NEWS_WAIT,
+        };
+        let heard = tokio::time::timeout(patience, client.heard_after(break_at)).await;
         if heard.is_err() {
-            *self.in_vain.lock().expect("not poisoned") = Some(Instant::now());
+            if !patience.is_zero() {
+                *self.in_vain.lock().expect("not poisoned") = Some(Instant::now());
+            }
         } else {
+            *self.in_vain.lock().expect("not poisoned") = None;
             let mut since = self.since.lock().expect("not poisoned");
             // There can have been another break by now.
-            if *since == Some(break_at) {
+            if *since == break_at {
                 *since = None;
             }
         }
@@ -120,7 +126,7 @@ impl News {
     /// Each message comes here a few times on its way.
     fn just_asked(&self, room: &RoomId) -> bool {
         let mut asked = self.asked.lock().expect("not poisoned");
-        asked.retain(|_, at| at.elapsed() < Duration::from_secs(3));
+        asked.retain(|_, at| at.elapsed() < Duration::from_secs(10));
         if asked.contains_key(room) {
             return true;
         }
@@ -838,8 +844,10 @@ impl Engine {
                     has_news = false;
                     // The news can take longer than the message. Then the server is asked who is in
                     // this chat, and with what devices, because these couldn't open it otherwise.
-                    room.mark_members_missing();
                     if !active.news.just_asked(room.room_id()) {
+                        room.mark_members_missing();
+                        // First the list: whoever is new on it can have a new device, too.
+                        let _ = rooms::members(&room).await;
                         let _ = room.mark_devices_unknown().await;
                     }
                 }

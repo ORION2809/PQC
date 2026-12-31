@@ -808,6 +808,16 @@ impl OlmMachine {
         self.inner.identity_manager.build_key_query_for_users(users)
     }
 
+    /// Not part of the upstream SDK: the same, but whoever is in the answer
+    /// counts as up to date afterwards.
+    #[cfg(feature = "post-quantum")]
+    pub async fn query_keys_directly(
+        &self,
+        users: Vec<OwnedUserId>,
+    ) -> StoreResult<(OwnedTransactionId, KeysQueryRequest)> {
+        self.inner.identity_manager.build_direct_key_query(users).await
+    }
+
     /// Mark the request with the given request id as sent.
     ///
     /// # Arguments
