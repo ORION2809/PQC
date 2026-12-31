@@ -133,6 +133,22 @@ pub struct RoomEventCacheState {
     unread_before: Option<UnreadBefore>,
 }
 
+/// Not part of the upstream SDK: what the homeserver told about a room, and in
+/// which order. If an event is missing later, or stands in the wrong place, this
+/// says how that came. Only the test users switch it on.
+pub(super) fn note_news(room_id: &RoomId, from: &str, limited: bool, events: &[Event]) {
+    tracing::debug!(
+        target: "matrix_sdk::news",
+        %room_id,
+        limited,
+        "{from}: {:?}",
+        events
+            .iter()
+            .filter_map(|event| Some(event.event_id()?.as_str().get(..7)?.to_owned()))
+            .collect::<Vec<_>>()
+    );
+}
+
 impl RoomEventCacheState {
     /// Create a new state, or reload it from storage if it's been enabled.
     ///
@@ -839,6 +855,8 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         mut timeline: Timeline,
         read_receipt_event: &MaybeReceiptEventContent,
     ) -> Result<(bool, Vec<VectorDiff<Event>>), EventCacheError> {
+        note_news(&self.state.room_id, "sync", timeline.limited, &timeline.events);
+
         // Not part of the upstream SDK: what sync tells first and what the server
         // answered before don't have to meet, and nothing says which of them is older.
         // Sync goes on from what it tells now, so the room begins with that, and the

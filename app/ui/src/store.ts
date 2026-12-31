@@ -385,6 +385,12 @@ listen('app.state', (state: AppState) => {
 })
 listen('app.connection', connection.set)
 listen('account.absences', absences.set)
+/** One was made here that nobody has kept yet, and another device has made a newer one since. */
+listen('trust.recovery_elsewhere', () => {
+  if (newRecovery.get().key) say('Another of your devices made a newer recovery key. Only that one works, so throw this one away.', 'error')
+  newRecovery.set({ busy: false, key: null })
+  recoveryKept.set(true)
+})
 
 /** Without a connection the engine keeps it, and the server hears of it as soon as there's one again. */
 /** `upTo`: someone hasn't scrolled any further, and so many are still `left`. */

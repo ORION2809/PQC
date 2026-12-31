@@ -14,7 +14,7 @@
 
 mod builder;
 
-use std::ops::{Deref, DerefMut, Not};
+use std::ops::{Deref, DerefMut};
 
 pub use builder::filter_timeline_event;
 use builder::{BufferOfValuesForLocalEvents, Builder, MAX_STORED_CHUNKS_TO_SCAN};

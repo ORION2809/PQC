@@ -43,6 +43,11 @@ pub(crate) fn here(there: u64) -> u64 {
     there.saturating_add_signed(-ahead())
 }
 
+/// A time as the clock here showed it, by the server's clock.
+pub(crate) fn at_the_server(here: u64) -> u64 {
+    here.saturating_add_signed(ahead())
+}
+
 /// Without a connection the last known difference counts.
 pub(crate) async fn start(client: &Client) {
     let saved = client.state_store().get_custom_value(STORE_KEY).await;

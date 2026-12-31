@@ -98,6 +98,19 @@ async fn connect(
     }
 }
 
+/// If a test stands still, this says at what.
+async fn late<T>(what: &str, work: impl Future<Output = T>) -> T {
+    let mut work = std::pin::pin!(work);
+    for seconds in [20, 60] {
+        let wait = std::time::Duration::from_secs(seconds);
+        if let Ok(done) = tokio::time::timeout(wait, &mut work).await {
+            return done;
+        }
+        tracing::warn!("No answer yet: {what}");
+    }
+    work.await
+}
+
 async fn serve(socket: WebSocket, engine: Engine) {
     let (mut out, mut incoming) = socket.split();
     let (answers, mut queue) = mpsc::unbounded_channel::<Value>();
@@ -117,7 +130,8 @@ async fn serve(socket: WebSocket, engine: Engine) {
                     Err(RecvError::Closed) => return,
                 },
             };
-            if out.send(Message::text(value.to_string())).await.is_err() {
+            let sent = out.send(Message::text(value.to_string()));
+            if late("The page takes nothing", sent).await.is_err() {
                 return;
             }
         }
@@ -132,7 +146,8 @@ async fn serve(socket: WebSocket, engine: Engine) {
         };
         let (engine, answers) = (engine.clone(), answers.clone());
         tokio::spawn(async move {
-            let answer = match engine.dispatch(&command, args).await {
+            let answer = late(&command, engine.dispatch(&command, args)).await;
+            let answer = match answer {
                 Ok(value) => json!({ "id": id, "ok": value }),
                 Err(error) => json!({ "id": id, "error": error }),
             };

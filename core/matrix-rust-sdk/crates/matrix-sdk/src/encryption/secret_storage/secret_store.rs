@@ -99,6 +99,11 @@ pub struct SecretStore {
 }
 
 impl SecretStore {
+    /// The name that the account data gives the key of this store.
+    pub fn key_id(&self) -> &str {
+        self.key.key_id()
+    }
+
     /// Export the [`SecretStorageKey`] of this [`SecretStore`] as a
     /// base58-encoded string as defined in the [spec].
     ///

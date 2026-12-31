@@ -513,11 +513,6 @@ impl BufferOfValuesForLocalEvents {
         Self { buffer: Vec::with_capacity(2) }
     }
 
-    /// Check the buffer is empty.
-    pub fn is_empty(&self) -> bool {
-        self.buffer.is_empty()
-    }
-
     /// Get the last [`LatestEventValue`].
     fn last(&self) -> Option<&(OwnedTransactionId, LatestEventValue)> {
         self.buffer.last()

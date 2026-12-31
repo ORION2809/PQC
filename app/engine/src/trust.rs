@@ -27,7 +27,9 @@ use matrix_sdk::{
             VerificationMethod, cancel::CancelCode, request::ToDeviceKeyVerificationRequestEvent,
         },
         events::secret::request::SecretName,
-        events::secret_storage::default_key::SecretStorageDefaultKeyEventContent,
+        events::secret_storage::default_key::{
+            SecretStorageDefaultKeyEvent, SecretStorageDefaultKeyEventContent,
+        },
         serde::Raw,
     },
 };
@@ -232,6 +234,44 @@ pub(crate) async fn is_from_own_device(client: &Client, message: &ToDeviceMessag
 /// There as long as a new recovery key was made and nobody said that they have it.
 const NEW_RECOVERY: &[u8] = b"nacre.recovery.new";
 
+/// A recovery key that was made here, and that nobody has seen yet.
+#[derive(Serialize, Deserialize)]
+struct Unseen {
+    /// The names of the one that the account had, here and at the server, and of the new one.
+    before: Vec<String>,
+    made: Option<String>,
+}
+
+impl Unseen {
+    async fn save(&self, client: &Client) -> Result<()> {
+        let store = client.state_store();
+        store
+            .set_custom_value(NEW_RECOVERY, serde_json::to_vec(self)?)
+            .await
+            .map_err(matrix_sdk::Error::from)?;
+        Ok(())
+    }
+}
+
+async fn recovery_before(client: &Client) -> Result<Vec<String>> {
+    let storage = client.encryption().secret_storage();
+    let there = storage.fetch_default_key_id().await?;
+    let there = there.and_then(|content| content.deserialize().ok());
+    let there = there.map(|content| content.key_id);
+    Ok(there
+        .into_iter()
+        .chain(recovery_in_use(client).await)
+        .collect())
+}
+
+/// The name of the recovery key that the account has, as far as this device knows.
+async fn recovery_in_use(client: &Client) -> Option<String> {
+    let account = client.account();
+    let content = account.account_data::<SecretStorageDefaultKeyEventContent>();
+    let content = content.await.ok().flatten()?;
+    content.deserialize().ok().map(|content| content.key_id)
+}
+
 #[derive(Default, Deserialize)]
 struct New {
     /// The old recovery key is lost, and with it what only the backup has.
@@ -257,6 +297,10 @@ impl Engine {
             // Makes a new recovery key and a new key for the backup. The older ones open nothing
             // that is written from then on, not even on a server that kept what they opened.
             "trust.create_recovery" => {
+                let New { without_old } = parse(args)?;
+                // While a new identity is still on its way to the server, the interface may already
+                // ask for the key. This device counts as approved, and the person as proven, after that.
+                let _turn = active.backup.lock().await;
                 self.must_be_approved(client).await?;
                 // Someone who finds the app open can't take the account's key with them.
                 if encryption.symmetric_backup().is_enabled().await?
@@ -264,8 +308,6 @@ impl Engine {
                 {
                     self.must_be_proven()?;
                 }
-                let New { without_old } = parse(args)?;
-                let _turn = active.backup.lock().await;
                 let backup = encryption.symmetric_backup();
                 // Only the present recovery key opens that backup, and this would write over it.
                 if !without_old
@@ -282,16 +324,18 @@ impl Engine {
                 backup.prepare_renewal().await?;
                 // From here on it doesn't, and nobody has seen the new one until the interface says
                 // so. If the app ends before that, it asks for another one.
-                let store = client.state_store();
-                store
-                    .set_custom_value(NEW_RECOVERY, vec![1])
-                    .await
-                    .map_err(matrix_sdk::Error::from)?;
+                let mut unseen = Unseen {
+                    before: recovery_before(client).await?,
+                    made: None,
+                };
+                unseen.save(client).await?;
                 let store = encryption
                     .secret_storage()
                     .create_secret_store()
                     .await
                     .map_err(secret_storage)?;
+                unseen.made = Some(store.key_id().to_owned());
+                unseen.save(client).await?;
                 store.export_secrets().await.map_err(secret_storage)?;
                 backup.renew(&store).await.map_err(secret_storage)?;
                 self.share_backup_key(client).await;
@@ -681,6 +725,34 @@ impl Engine {
         })
     }
 
+    /// Whether the app ended before anyone saw the recovery key that it had made. If another device
+    /// has made a newer one since, that one sees to it, and a third key would only make the second
+    /// one worthless.
+    async fn has_unseen_recovery(&self, client: &Client) -> bool {
+        let store = client.state_store();
+        let Some(unseen) = store.get_custom_value(NEW_RECOVERY).await.ok().flatten() else {
+            return false;
+        };
+        let Ok(Unseen {
+            before,
+            made: Some(made),
+        }) = serde_json::from_slice(&unseen)
+        else {
+            return true;
+        };
+        let Some(now) = recovery_in_use(client).await else {
+            return true;
+        };
+        if now == made || before.contains(&now) {
+            return true;
+        }
+        if store.remove_custom_value(NEW_RECOVERY).await.is_err() {
+            return true;
+        }
+        self.emit("trust.recovery_elsewhere", json!({}));
+        false
+    }
+
     pub(crate) async fn protection(&self, client: &Client) -> Result<Protection> {
         let encryption = client.encryption();
         let device = encryption.get_own_device().await?;
@@ -690,9 +762,8 @@ impl Engine {
         let recovery = has_recovery(client).await.or(backup.then_some(true));
         // The recovery key from before opens nothing of a new identity.
         let unfinished = encryption.has_unfinished_cross_signing_reset().await?;
-        let store = client.state_store();
-        let unseen = store.get_custom_value(NEW_RECOVERY).await.ok().flatten();
-        let recovery = if unfinished || unseen.is_some() {
+        let unseen = self.has_unseen_recovery(client).await;
+        let recovery = if unfinished || unseen {
             Some(false)
         } else {
             recovery
@@ -1178,6 +1249,21 @@ impl Engine {
                 }
             },
         );
+        // Another device of theirs made a recovery key, and here one still waits to be seen.
+        let engine = self.clone();
+        client.add_event_handler(move |_: SecretStorageDefaultKeyEvent, client: Client| {
+            let engine = engine.clone();
+            async move {
+                let store = client.state_store();
+                let waits = store.get_custom_value(NEW_RECOVERY).await;
+                if matches!(waits, Ok(Some(_)))
+                    && !engine.has_unseen_recovery(&client).await
+                    && let Ok(state) = engine.state().await
+                {
+                    engine.emit("app.state", state);
+                }
+            }
+        });
         self.go_on_starting_over(active, false);
         self.complete_identity(active);
         // New room keys go to the backup, a little later so that they go together.
@@ -1276,6 +1362,24 @@ impl Engine {
                 }
                 let people: Vec<_> = change.new.keys().chain(change.changed.keys()).collect();
                 engine.emit("trust.identities", json!({ "people": people }));
+                // Compared on another device. What waited here for that goes now.
+                let changed: Vec<_> = change.changed.keys().cloned().collect();
+                let (sending, weak) = (engine.clone(), account.clone());
+                let Some(active) = account.upgrade() else {
+                    return;
+                };
+                active.spawn(async move {
+                    for user in changed {
+                        let Some(active) = weak.upgrade() else {
+                            return;
+                        };
+                        let waits = sending.identity_changed(&active.client, &user).await;
+                        if matches!(waits, Ok(false)) {
+                            sending.send_refused(&active, Some(&user)).await;
+                        }
+                    }
+                });
+                drop(active);
                 if people.contains(&&own)
                     && let Ok(state) = engine.state().await
                 {

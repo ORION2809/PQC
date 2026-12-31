@@ -20,6 +20,8 @@ const MOMENT: Duration = Duration::from_millis(200);
 pub(crate) const TRIES: usize = 25;
 /// A change that isn't sent, because somebody came since the message was.
 pub(crate) const NEWCOMERS: &str = "newcomers";
+/// A waiting change is older than one from another device of this person.
+pub(crate) const NEWER: &str = "newer_change";
 /// How often to look whether something that was refused may go now.
 const LOOK_AGAIN: Duration = Duration::from_secs(60);
 
@@ -108,7 +110,9 @@ impl Engine {
                                 event_id,
                             } => active.names.add(transaction_id, event_id),
                             RoomSendQueueUpdate::SendError { error, .. }
-                                if error.to_string().contains(NEWCOMERS) =>
+                                if [NEWCOMERS, NEWER]
+                                    .iter()
+                                    .any(|why| error.to_string().contains(why)) =>
                             {
                                 engine.send_refused(&active, None).await;
                             }
@@ -163,8 +167,8 @@ impl Engine {
                         send_handle,
                         send_error: Some(QueueWedgeError::GenericApiError { msg }),
                         ..
-                    } if msg == NEWCOMERS => {
-                        not_changed.push(send_handle);
+                    } if msg == NEWCOMERS || msg == NEWER => {
+                        not_changed.push((send_handle, msg == NEWCOMERS));
                         None
                     }
                     LocalEchoContent::Event {
@@ -184,8 +188,8 @@ impl Engine {
                 .collect();
             // The message shows its old words again, and the person can change it once more. Then
             // the app asks about whoever came.
-            for one in not_changed {
-                if one.abort().await.unwrap_or(false) {
+            for (one, somebody_came) in not_changed {
+                if one.abort().await.unwrap_or(false) && somebody_came {
                     self.emit("timeline.not_changed", json!({ "room": id }));
                 }
             }

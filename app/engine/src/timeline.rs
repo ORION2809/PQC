@@ -154,7 +154,9 @@ impl Reader {
 
     /// The server hands out what they deleted when they're asked back to a chat. Nothing can open it.
     fn has_deleted(&self, event: &EventTimelineItem, content: &Value) -> bool {
-        content["kind"] == "undecryptable"
+        ["undecryptable", "deleted"]
+            .map(Value::from)
+            .contains(&content["kind"])
             && self
                 .deleted_until
                 .is_some_and(|until| disappearing::sane(event.timestamp().get().into()) <= until)
@@ -802,6 +804,7 @@ impl Engine {
                         return Ok(Default::default());
                     };
                     if how == "m.replace" {
+                        nothing_newer_elsewhere(&room, &message).await?;
                         engine.nobody_came_since(&room, &message).await?;
                     }
                     Ok(what_it_belongs_to(&room, &message, &how).await)
@@ -1605,6 +1608,49 @@ fn setting(event: &Value) -> Value {
 
 fn expires_at(event: &EventTimelineItem) -> Option<u64> {
     disappearing::expires_at(event.original_json()?)
+}
+
+/// A change can wait for the line for days. If this person changed the message again meanwhile, on
+/// another device, the older words don't take the place of the newer ones.
+async fn nothing_newer_elsewhere(room: &Room, message: &EventId) -> Result<()> {
+    let store = room.client();
+    let store = store.state_store();
+    let waiting = store.load_send_queue_requests(room.room_id()).await;
+    let waiting = waiting.map_err(matrix_sdk::Error::from)?;
+    let ours = waiting.iter().filter(|one| !one.is_wedged()).find(|one| {
+        let content = one.as_event().map(|event| event.raw().0);
+        let relates =
+            content.and_then(|content| content.get_field::<Value>("m.relates_to").ok().flatten());
+        relates
+            .is_some_and(|to| to["rel_type"] == "m.replace" && to["event_id"] == message.as_str())
+    });
+    let Some(ours) = ours else { return Ok(()) };
+    let written = crate::clock::at_the_server(ours.created_at.get().into());
+    let client = room.client();
+    let this_device = client.device_id();
+    for edit in disappearing::edits_of(room, message).await? {
+        let Some(edit) = disappearing::on_this_device(room, &edit).await else {
+            continue;
+        };
+        let info = edit.encryption_info();
+        let elsewhere = info.is_some_and(|info| {
+            info.sender == room.own_user_id()
+                && info
+                    .sender_device
+                    .as_deref()
+                    .is_some_and(|one| Some(one) != this_device)
+        });
+        let sent = edit
+            .timestamp()
+            .map_or(0, |at| disappearing::sane(at.get().into()));
+        if elsewhere && sent > written {
+            return Err(Error::new(
+                sent::NEWER,
+                "It was changed again on another device.",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Why the guard doesn't let something go.
