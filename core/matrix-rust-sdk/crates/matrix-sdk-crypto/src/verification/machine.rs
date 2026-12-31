@@ -91,6 +91,23 @@ struct EarlyRequest {
 
 /// So many of them are kept. Anyone can send one.
 const MOST_EARLY_REQUESTS: usize = 10;
+/// Each of them can come from any user.
+const MOST_EARLY_REQUESTS_OF_ONE: usize = 2;
+
+/// The oldest go first, but nobody else pushes out those of our own devices.
+fn make_room_for(early: &mut Vec<EarlyRequest>, sender: &UserId, own: &UserId) {
+    let is_theirs = |one: &EarlyRequest| one.sender == sender;
+    while sender != own
+        && early.iter().filter(|one| is_theirs(one)).count() >= MOST_EARLY_REQUESTS_OF_ONE
+        && let Some(oldest) = early.iter().position(is_theirs)
+    {
+        early.remove(oldest);
+    }
+    while early.len() >= MOST_EARLY_REQUESTS {
+        let oldest = early.iter().position(|one| one.sender != own || sender == own);
+        early.remove(oldest.unwrap_or(0));
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct VerificationMachine {
@@ -552,15 +569,14 @@ impl VerificationMachine {
                     if let RequestContent::ToDevice(content) = r {
                         let mut early = self.early_requests.write();
                         early.retain(|one| Self::is_timestamp_valid(one.content.timestamp));
-                        if early.len() < MOST_EARLY_REQUESTS {
-                            early.push(EarlyRequest {
-                                sender: event.sender().to_owned(),
-                                flow_id,
-                                content: (*content).clone(),
-                                #[cfg(feature = "post-quantum")]
-                                shown_key,
-                            });
-                        }
+                        make_room_for(&mut early, event.sender(), self.own_user_id());
+                        early.push(EarlyRequest {
+                            sender: event.sender().to_owned(),
+                            flow_id,
+                            content: (*content).clone(),
+                            #[cfg(feature = "post-quantum")]
+                            shown_key,
+                        });
                     }
                     return Ok(());
                 };
@@ -866,6 +882,38 @@ mod tests {
             ),
         ));
         machine.receive_any_event(&cancel).await.unwrap();
+
+        // Others can't fill the list, and don't push out what our own device asked.
+        let from = |user: &str, flow: &str| {
+            ToDeviceEvents::KeyVerificationRequest(ToDeviceEvent::new(
+                ruma::OwnedUserId::try_from(user).unwrap(),
+                ToDeviceKeyVerificationRequestEventContent::new(
+                    owned_device_id!("NOBODYS"),
+                    flow.into(),
+                    vec![VerificationMethod::SasV1],
+                    MilliSecondsSinceUnixEpoch::now(),
+                ),
+            ))
+        };
+        let own = machine.own_user_id().to_owned();
+        for flow in ["own1", "own2", "own3"] {
+            machine.receive_any_event(&from(own.as_str(), flow)).await.unwrap();
+        }
+        for flow in 0..30 {
+            let flow = format!("flow{flow}");
+            machine.receive_any_event(&from("@eve:example.org", &flow)).await.unwrap();
+        }
+        assert_eq!(machine.early_requests.read().len(), 6);
+        assert!(machine.has_early_request(bob_id(), "second"));
+        for user in 0..30 {
+            let user = format!("@eve{user}:example.org");
+            machine.receive_any_event(&from(&user, "flow")).await.unwrap();
+        }
+        assert_eq!(machine.early_requests.read().len(), MOST_EARLY_REQUESTS);
+        for flow in ["own1", "own2", "own3"] {
+            assert!(machine.has_early_request(&own, flow));
+        }
+        machine.receive_any_event(&ask("second")).await.unwrap();
 
         // The server doesn't have the keys yet either.
         machine.take_up_early_request(bob_id(), "second").await.unwrap();

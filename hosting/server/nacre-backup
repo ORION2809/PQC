@@ -23,10 +23,11 @@ done
 if ! (
   room=$(($(df --output=avail -k "$to" | tail -1) * 9 / 10))
   # Inside, because runuser gives the limits of the system back.
-  runuser -u postgres -- bash -c 'ulimit -f "$1" && exec pg_dump -Fc synapse' - "$room" > "$to/part"
+  # As Synapse, whose database it is, and not for ever if something in there doesn't let go.
+  runuser -u synapse -- bash -c 'ulimit -f "$1" && exec pg_dump --lock-wait-timeout=5min -Fc synapse' - "$room" > "$to/part"
 ); then
   rm -f "$to/part"
-  echo "nacre-backup: there's no room for a copy. The last one is ${newest:-missing}"
+  echo "nacre-backup: there's no room for a copy, or something holds the database. The last one is ${newest:-missing}"
   exit 1
 fi
 mv "$to/part" "$to/synapse-$(date -u +%F).dump"

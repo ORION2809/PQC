@@ -4,6 +4,8 @@ After=synapse.service
 
 [Service]
 Type=oneshot
+# Two hours for the lock, and what it does takes minutes.
+TimeoutStartSec=5h
 User=synapse
 # Not while an update or nacre-restore moves databases about. Only root may open that file, because
 # whoever holds it stops every update. So this service gets it opened.

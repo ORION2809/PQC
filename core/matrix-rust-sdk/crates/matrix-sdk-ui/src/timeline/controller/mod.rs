@@ -2070,7 +2070,8 @@ async fn newest_edit(
     let (cache, _drop_guards) = client.event_cache()?.room(room.room_id()).await.ok()?;
     let filter = Some(vec![RelationType::Replacement]);
     let related = cache.find_event_relations(event_id, filter).await.ok()?;
-    related.into_iter().rev().find(|edit| {
+    let mut valid: Vec<_> = related.into_iter().collect();
+    valid.retain(|edit| {
         check_validity_of_replacement_events(
             original.raw(),
             original.encryption_info().map(|info| &**info),
@@ -2079,7 +2080,13 @@ async fn newest_edit(
         )
         .is_ok()
             && aggregations::was_meant_for(edit, original)
-    })
+    });
+    // The order of the chat is the server's word.
+    #[cfg(feature = "post-quantum")]
+    let newest = matrix_sdk_base::crypto::olm::newest_of(valid.iter().map(TimelineEvent::raw));
+    #[cfg(not(feature = "post-quantum"))]
+    let newest = valid.len().checked_sub(1);
+    newest.map(|newest| valid.swap_remove(newest))
 }
 
 async fn fetch_replied_to_event<P: RoomDataProvider>(

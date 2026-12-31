@@ -422,6 +422,9 @@ async fn whoever_is_out_says_of_nobody_that_they_are() {
     hers.invite_user_by_id(&who).await.unwrap();
     comes(&bob, &room).await;
     are_there(&[&alice, &bob], &room, 3).await;
+    // Her app doesn't say who is in the group, so Bob does.
+    let people = json!({ "room": room, "people": [alice_id, mallory.user] });
+    bob.run("rooms.they_belong", people).await;
     all_belong(&bob, &room).await;
 
     let who = json!({ "room": room, "user": mallory.user });

@@ -479,6 +479,7 @@ async fn nobody_passes_on_the_key_of_a_removed_device() {
 
     let remove = json!({ "device": id, "password": PASSWORD });
     phone.run("trust.remove_device", remove).await;
+    line.set(|_| None);
     makes_recovery(&phone).await;
     has_backup(&phone, true).await;
     let (_, new) = crate::ask(&server, &token, "/room_keys/version").await;

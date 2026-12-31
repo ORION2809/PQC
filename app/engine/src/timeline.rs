@@ -489,7 +489,13 @@ impl Engine {
                     TimelineEventItemId::EventId(event) => {
                         active.take_back(timeline.room(), &event).await?;
                     }
-                    id => timeline.redact(&id, None).await?,
+                    id => {
+                        let content = message_with(&timeline, &id).await;
+                        timeline.redact(&id, None).await?;
+                        if let Some(content) = content {
+                            active.forget_cancelled_files(&content).await;
+                        }
+                    }
                 }
                 done()
             }
@@ -514,12 +520,7 @@ impl Engine {
                     return Ok(Some(json!({ "cancelled": true })));
                 }
                 let handle = self.send_handle(&timeline, &args).await?;
-                let id = args.id()?;
-                let items = timeline.items().await;
-                let item = items.iter().filter_map(|item| item.as_event());
-                let content = item
-                    .filter(|item| item.identifier() == id)
-                    .find_map(|item| Some(item.content().as_message()?.msgtype().clone()));
+                let content = message_with(&timeline, &args.id()?).await;
                 let cancelled = handle.abort().await.map_err(|error| not_noted(&error))?;
                 if cancelled && let Some(content) = content {
                     active.forget_cancelled_files(&content).await;
@@ -1738,6 +1739,13 @@ fn setting(event: &Value) -> Value {
         }
         _ => Value::Null,
     }
+}
+
+async fn message_with(timeline: &Timeline, id: &TimelineEventItemId) -> Option<MessageType> {
+    let items = timeline.items().await;
+    let mut items = items.iter().filter_map(|item| item.as_event());
+    let item = items.find(|item| item.identifier() == *id)?;
+    Some(item.content().as_message()?.msgtype().clone())
 }
 
 /// The message that this one changes, if it does.

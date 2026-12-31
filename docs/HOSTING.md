@@ -97,7 +97,7 @@ starts `nacre-update`, which does the first setup the same way as every later up
   96% nobody can write, and it goes on by itself once there's room. `NACRE_NO_FILES_AT` and
   `NACRE_NO_WRITING_AT` in `/etc/nacre/answers` change the two. `journalctl -u nacre-guard` says when
   that was. This shows who takes the most room:
-  `sudo -u postgres psql synapse -c 'select user_id, pg_size_pretty(sum(media_length)) from local_media_repository group by 1 order by sum(media_length) desc limit 5'`
+  `sudo -u synapse psql synapse -c 'select user_id, pg_size_pretty(sum(media_length)) from local_media_repository group by 1 order by sum(media_length) desc limit 5'`
 - **Backups:** a copy of the database every night in `/var/backups/nacre`, kept for two days. Older ones
   would keep old messages alive. `sudo nacre-restore` goes back to the newest one, see
   [Going back to a copy](#going-back-to-a-copy) before you do it in any other way.
@@ -248,7 +248,7 @@ database or of `/etc/nacre` got away, this makes it worthless. Synapse keeps sig
 clear, so whoever has the copy can act as anyone in it until they're gone.
 
     sudo systemctl stop nacre-update.timer caddy synapse livekit nacre-ticket
-    sudo -u postgres psql synapse -c 'delete from access_tokens' -c 'delete from refresh_tokens' -c 'delete from open_id_tokens' -c 'delete from registration_tokens'
+    sudo -u synapse psql synapse -c 'delete from access_tokens' -c 'delete from refresh_tokens' -c 'delete from open_id_tokens' -c 'delete from registration_tokens'
     date +%s%3N | sudo tee /var/www/nacre/about/restored
     sudo sh -c 'rm -f /etc/nacre/*-secret /var/backups/nacre/* /var/lib/nacre/before-update.dump*'
     sudo bash -c 'set -a; . /etc/nacre/answers; NACRE_VERSION=$(cat /var/lib/nacre/version) /var/lib/nacre/releases/$(cat /var/lib/nacre/version)/hosting/server/install.sh'

@@ -30,7 +30,8 @@ now = int(time.time() * 1000)
 old = now - int(days * 86_400_000)
 ROOM = "/var/lib/postgresql"
 
-link = psycopg2.connect(dbname="synapse", host="/var/run/postgresql")
+# It holds the lock that updates wait for. So it doesn't wait for anything here for long.
+link = psycopg2.connect(dbname="synapse", host="/var/run/postgresql", options="-c lock_timeout=60s")
 with link, link.cursor() as at:
     at.execute("UPDATE local_media_repository SET last_access_ts = created_ts WHERE last_access_ts > created_ts")
 
@@ -118,7 +119,10 @@ with link.cursor() as at:
                 raise psycopg2.errors.DiskFull
             at.execute("SET statement_timeout = '2min'")
             at.execute(f"VACUUM (FULL) {table}")
-        except (psycopg2.errors.QueryCanceled, psycopg2.errors.DiskFull):
-            at.execute("SET statement_timeout = 0")
-            at.execute(f"VACUUM {table}")
+        except (psycopg2.errors.QueryCanceled, psycopg2.errors.LockNotAvailable, psycopg2.errors.DiskFull):
+            at.execute("SET statement_timeout = '30min'")
+            try:
+                at.execute(f"VACUUM {table}")
+            except (psycopg2.errors.QueryCanceled, psycopg2.errors.LockNotAvailable):
+                print(f"nacre-forget: {table} isn't swept tonight")
 print(f"nacre-forget: emptied {shells} last messages, dropped {waiting} that waited too long and {former} old notes about calls and groups")

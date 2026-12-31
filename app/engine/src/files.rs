@@ -199,6 +199,50 @@ struct CameWith {
     message: OwnedEventId,
     /// When the server got the message.
     at: u64,
+    /// Who wrote it, if that was remembered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    by: Option<OwnedUserId>,
+    /// The first ones of others that name it. Which one was first is the server's word, so if that one goes, the
+    /// file stays with these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    also: Vec<CameWith>,
+}
+
+/// Of so many others.
+const MOST_ALSO: usize = 8;
+
+impl CameWith {
+    /// One more message names the file. Says whether that changes anything.
+    fn hear(&mut self, other: Self) -> bool {
+        if self.by.is_none() || self.by == other.by {
+            // Older messages can arrive later.
+            let is_first = other.at < self.at;
+            if is_first {
+                (self.message, self.at, self.by) = (other.message, other.at, other.by);
+            }
+            return is_first;
+        }
+        let is_new = self.also.len() < MOST_ALSO && self.also.iter().all(|one| one.by != other.by);
+        if is_new {
+            self.also.push(other);
+        }
+        is_new
+    }
+
+    /// This message goes. What is left of it if another one still names the file, or if it's a later one of the
+    /// same person: then the file stays as it is.
+    fn without(mut self, message: &EventId) -> Option<Self> {
+        self.also.retain(|one| one.message != message);
+        if self.message != message {
+            return Some(self);
+        }
+        let mut also = std::mem::take(&mut self.also).into_iter();
+        let next = also.next()?;
+        Some(Self {
+            also: also.collect(),
+            ..next
+        })
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -418,7 +462,9 @@ impl Engine {
         let own = event.sender == room.own_user_id();
         let at = event.origin_server_ts.get().into();
         let files: Vec<_> = sources.iter().map(|one| one.source.clone()).collect();
-        let is_new = active.claim_files(&event.event_id, at, own, files).await;
+        let is_new = active
+            .claim_files(&event.event_id, at, &event.sender, files)
+            .await;
         if !is_new {
             // The server sends some messages twice.
             let mut missing = false;
@@ -663,7 +709,7 @@ impl Active {
         &self,
         message: &EventId,
         at: u64,
-        own: bool,
+        by: &UserId,
         files: Vec<MediaSource>,
     ) -> bool {
         let key = format!("{OF_MESSAGE}{message}");
@@ -674,16 +720,25 @@ impl Active {
         }
         for file in &files {
             let key = format!("{CAME_WITH}{}", name(file));
-            let first = match self.saved::<CameWith>(key.as_bytes()).await {
-                // Older messages can arrive later.
-                Some(first) => at < first.at,
+            let own = Some(by) == self.client.user_id();
+            let this = CameWith {
+                message: message.to_owned(),
+                at,
+                by: Some(by.to_owned()),
+                also: vec![],
+            };
+            match self.saved::<CameWith>(key.as_bytes()).await {
+                Some(mut first) => {
+                    if first.hear(this) {
+                        self.save(key.as_bytes(), &first).await;
+                    }
+                }
                 // What is here already came with a message from before this was remembered, or was
                 // sent from here.
-                None => own || before.is_some() || !is_cached(&self.client, file).await,
-            };
-            if first {
-                let message = message.to_owned();
-                self.save(key.as_bytes(), &CameWith { message, at }).await;
+                None if own || before.is_some() || !is_cached(&self.client, file).await => {
+                    self.save(key.as_bytes(), &this).await;
+                }
+                None => (),
             }
         }
         self.save(key.as_bytes(), &OfMessage::Files(files)).await;
@@ -703,7 +758,7 @@ impl Active {
         if !files.is_empty() {
             let files = files.into_iter().map(|one| one.source).collect();
             let at = event.timestamp().get().into();
-            self.claim_files(id, at, event.is_own(), files).await;
+            self.claim_files(id, at, event.sender(), files).await;
         }
     }
 
@@ -717,7 +772,9 @@ impl Active {
             let files: Vec<_> = files.into_iter().map(|one| one.source).collect();
             if !files.is_empty() {
                 let at = event.timestamp().map_or(0, |at| at.get().into());
-                self.claim_files(&id, at, false, files).await;
+                if let Some(by) = event.sender() {
+                    self.claim_files(&id, at, &by, files).await;
+                }
             }
         }
         self.forget_files_of(&id).await;
@@ -753,8 +810,11 @@ impl Active {
             Some(OfMessage::Files(files)) => {
                 for file in &files {
                     let first = format!("{CAME_WITH}{}", name(file));
-                    let known = self.saved::<CameWith>(first.as_bytes()).await;
-                    if known.is_none_or(|first| first.message != message) {
+                    let Some(known) = self.saved::<CameWith>(first.as_bytes()).await else {
+                        continue;
+                    };
+                    if let Some(left) = known.without(message) {
+                        self.save(first.as_bytes(), &left).await;
                         continue;
                     }
                     self.change_waiting(|all| all.retain(|one| !is(&one.source, file)))
@@ -781,6 +841,36 @@ mod tests {
     use matrix_sdk::ruma::{owned_mxc_uri, owned_user_id};
 
     use super::*;
+
+    /// Bob names Alice's file, and the server says that he was first.
+    #[test]
+    fn a_file_stays_as_long_as_somebody_elses_message_names_it() {
+        let named = |message: &str, at, by: &str| CameWith {
+            message: message.try_into().unwrap(),
+            at,
+            by: Some(by.try_into().unwrap()),
+            also: vec![],
+        };
+        let id = |name: &str| OwnedEventId::try_from(name).unwrap();
+        let (alice, bob) = ("@alice:example.org", "@bob:example.org");
+        let mut file = named("$alices", 10, alice);
+        assert!(file.hear(named("$bobs", 5, bob)));
+        assert!(!file.hear(named("$bobs2", 4, bob)), "one for each person");
+        assert!(!file.hear(named("$later", 20, alice)));
+        assert_eq!(file.message, id("$alices"));
+        let file = file.without(&id("$later")).unwrap();
+        let mut file = file.without(&id("$bobs")).unwrap();
+        assert!(file.also.is_empty());
+        assert!(file.hear(named("$alices0", 8, alice)));
+        assert!(file.without(&id("$alices0")).is_none());
+
+        // Bob's came here first.
+        let mut file = named("$bobs", 5, bob);
+        assert!(file.hear(named("$alices", 3, alice)));
+        let file = file.without(&id("$bobs")).unwrap();
+        assert_eq!(file.message, id("$alices"));
+        assert!(file.without(&id("$alices")).is_none());
+    }
 
     #[test]
     fn a_file_may_be_a_little_larger_than_its_message_says() {

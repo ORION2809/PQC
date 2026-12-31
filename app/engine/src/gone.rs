@@ -18,9 +18,10 @@ use matrix_sdk::{
     ruma::{
         OwnedEventId, OwnedRoomId,
         api::client::membership::{forget_room, joined_rooms},
-        events::{AnyToDeviceEventContent, tag::TagName},
+        events::{AnyToDeviceEventContent, room::message::RoomMessageEventContent, tag::TagName},
         serde::Raw,
     },
+    send_queue::LocalEchoContent,
 };
 use matrix_sdk_base::crypto::CollectStrategy;
 use serde::{Deserialize, Serialize};
@@ -403,6 +404,7 @@ impl Active {
                 Err(error) => tracing::warn!("The files of a chat stay: {error}"),
             }
         }
+        self.forget_what_waits_in(room).await;
         self.forget_endings_in(room.room_id()).await;
         // The server may have forgotten it already, or someone asked this person back just now.
         if !first || room.state() == RoomState::Joined || room.forget().await.is_err() {
@@ -413,6 +415,31 @@ impl Active {
         let _turn = self.drafts.lock().await;
         room.clear_composer_draft(None).await?;
         Ok(())
+    }
+
+    /// What was never sent lies here with its files, and nothing else knows of those.
+    async fn forget_what_waits_in(&self, room: &Room) {
+        let Ok((echoes, _)) = room.send_queue().subscribe().await else {
+            return;
+        };
+        for echo in echoes {
+            let LocalEchoContent::Event {
+                serialized_event,
+                send_handle,
+                ..
+            } = echo.content
+            else {
+                continue;
+            };
+            let (content, _) = serialized_event.raw();
+            let content = content.deserialize_as_unchecked::<RoomMessageEventContent>();
+            if let Err(error) = send_handle.abort().await {
+                tracing::warn!("Something that waited in a chat stays: {error}");
+            }
+            if let Ok(content) = content {
+                self.forget_cancelled_files(&content.msgtype).await;
+            }
+        }
     }
 
     /// Tell this person's other devices what was deleted, unless they know.

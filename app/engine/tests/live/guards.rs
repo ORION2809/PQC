@@ -959,3 +959,82 @@ async fn what_is_known_of_a_contact_doesnt_wait_for_the_server() {
     let contact = alice.run("trust.contact", json!({ "user": bob_id })).await;
     assert_eq!(contact["known"], true, "{contact}");
 }
+
+/// Whoever makes a chat can write into it that another one came before it. Whoever declines their invitation
+/// stays in that one.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_declines_an_invitation_leaves_no_other_chat() {
+    let Some(server) = server() else { return };
+    let ((alice, _, _), (bob, bob_id, _), mallory) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        Anyone::new(&server)
+    );
+    let room = group(&alice, &[(&bob, &bob_id)]).await;
+    let hand = ByHand::new(&server, &mallory.user).await;
+    let bait = json!({
+        "invite": [bob_id], "name": "Come",
+        "creation_content": { "predecessor": { "room_id": room, "event_id": "$one" } },
+    });
+    let bait = hand.ask("POST", "createRoom", bait).await["room_id"].clone();
+    let has = |list: &Value, id: &Value| {
+        let mut all = list["rooms"].as_array().unwrap().iter();
+        all.any(|one| one["id"] == *id)
+    };
+    bob.until("the invitation", "rooms.list", json!({}), |list| {
+        has(list, &bait)
+    })
+    .await;
+    bob.run("rooms.leave", json!({ "room": bait })).await;
+    bob.until("no invitation", "rooms.list", json!({}), |list| {
+        !has(list, &bait)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let people = alice.run("rooms.info", json!({ "room": room })).await["people"].clone();
+    let is_in = |one: &Value| one["user_id"] == *bob_id && one["invited"] == false;
+    assert!(people.as_array().unwrap().iter().any(is_in), "{people:#}");
+    let list = bob.run("rooms.list", json!({})).await;
+    assert!(has(&list, &json!(room)), "{list:#}");
+}
+
+/// The server doesn't take a file. The person deletes the message, or the whole chat, and then nothing of the
+/// file lies on the device any more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_was_never_sent_goes_with_its_chat() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let Some(server) = server() else { return };
+    let line = Between::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _)) =
+        tokio::join!(register(&line.address, "alice"), register(&server, "bob"));
+    let room = group(&alice, &[(&bob, &bob_id)]).await;
+    line.set(|request| {
+        let no = json!({ "errcode": "M_TOO_LARGE", "error": "No" });
+        request.contains("/upload").then_some((413, no))
+    });
+    let send = async |caption: &str| {
+        let file = json!({
+            "room": room, "name": "plan.pdf", "mime": "application/pdf", "caption": caption,
+            "data": STANDARD.encode(b"A plan".repeat(500)),
+        });
+        alice.run("timeline.send_file", file).await;
+        let fits = |items: &[Value]| {
+            crate::find(items, caption).is_some_and(|one| one["state"] == "failed")
+        };
+        let all = alice.messages(&room, "that it failed", fits).await;
+        crate::find(&all, caption).unwrap().clone()
+    };
+    let is_here = async |item: &Value| {
+        let source = json!({ "source": item["file"]["source"] });
+        alice.engine.dispatch("media.get", source).await.is_ok()
+    };
+    let (one, other) = (send("The first").await, send("The second").await);
+    assert!(is_here(&one).await && is_here(&other).await);
+    let delete = json!({ "room": room, "transaction": one["transaction"] });
+    alice.run("timeline.delete", delete).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!is_here(&one).await && is_here(&other).await);
+    alice.run("rooms.leave", json!({ "room": room })).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(!is_here(&other).await);
+}
