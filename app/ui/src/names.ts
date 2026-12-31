@@ -176,6 +176,26 @@ export const askedFor = (before: string) => /(?:^|[\s([{（「“"\p{Script=Han}
 /** By name, as people read them, and the same on every device. */
 export const byName = (one: string, other: string) => folded(one).localeCompare(folded(other), 'en') || (one < other ? -1 : Number(one > other))
 
+/** What each of them is called in a text that was written before. Whoever changed their name since then stands there
+ *  with the older one: that's the word behind an “@” that is left over, if there are as many as there are people. */
+export function calledThen(text: string, users: string[], namesOf: (user: string) => string[]): Map<string, string> {
+  const lower = text.toLowerCase()
+  const then = new Map<string, string>()
+  for (const user of users) {
+    const name = namesOf(user).find((one) => one && lower.includes(`@${one.toLowerCase()}`))
+    if (name) then.set(user, name)
+  }
+  const others = users.filter((user) => !then.has(user))
+  if (!others.length) return then
+  const known = [...then.values()].map((name) => name.toLowerCase())
+  const left = [...text.matchAll(/(^|[^\p{L}\p{M}\p{N}/])@([\p{L}\p{M}\p{N}_.-]*[\p{L}\p{M}\p{N}_])/gu)]
+    .filter(({ index, 1: before }) => !known.some((name) => lower.startsWith(name, index + before.length + 1)))
+    .map(([, , word]) => word)
+  const words = [...new Set(left)]
+  others.forEach((user, at) => { if (words.length === others.length) then.set(user, words[at]) })
+  return then
+}
+
 /**
  * Whom a text mentions: whoever was picked from the list, and whoever is written out as they're
  * called. A name that two people have says nothing, unless one of them was picked.

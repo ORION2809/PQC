@@ -42,7 +42,18 @@ pub async fn save_begin(
     name: String,
 ) -> Result<Option<u32>, String> {
     static NUMBER: AtomicU32 = AtomicU32::new(0);
+    #[cfg(target_os = "android")]
+    let ending = name
+        .rsplit_once('.')
+        .map(|(_, ending)| ending.to_lowercase());
     let asks = app.dialog().file().set_file_name(name);
+    // Without a kind, Android puts the number of a second one behind the ending: “photo.jpg (1)”.
+    // One that it doesn't know changes nothing.
+    #[cfg(target_os = "android")]
+    let asks = match &ending {
+        Some(ending) => asks.add_filter("", &[ending.as_str()]),
+        None => asks,
+    };
     #[cfg(desktop)]
     let asks = asks.set_parent(&window);
     let _ = window;

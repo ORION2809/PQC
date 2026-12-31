@@ -6,8 +6,8 @@ import { clock, exactly, FILE_WORDS, gist, isOnlyEmoji, length, machine, members
 import { callWords, setting } from '../notes'
 import { DRAWN_SMALL, hold as keep, mediaUrl, playUrl, plays, askedLast, quietSince, useSame, silence, useNotHere, VoiceRecorder } from '../media'
 import { shownName } from '../pictures'
-import { direction, elsewhere, fileName, links, pieces, plainName, steady } from '../names'
-import { attempt, say } from '../store'
+import { calledThen, direction, elsewhere, fileName, links, pieces, plainName, steady } from '../names'
+import { attempt, notToBeSent, say } from '../store'
 import { openLink, saveFile } from '../system'
 import type { FileInfo, Item, Quote } from '../types'
 import { Avatar, Confirm, IconButton, Menu, modal, spot, useHold } from './basics'
@@ -113,6 +113,9 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, w
   useEffect(() => (deleting || forwarding ? stay() : undefined), [deleting, forwarding, stay])
   const hold = useHold(({ x, y, target }) => isMessage && setMenu({ x, y, link: linkAt(target) }))
   const which = { room, event: item.event ?? undefined, transaction: item.transaction ?? undefined }
+  const cancel = async () => {
+    if ((await attempt(run<{ cancelled: boolean }>('timeline.cancel', which)))?.cancelled) notToBeSent.set(item.transaction ?? null)
+  }
   const react = (key: string) => void attempt(run('timeline.react', { ...which, key }))
   const name = item.name ?? nameOf(item.sender)
 
@@ -183,7 +186,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, w
           <p className="warning failed" role="alert">
             <TriangleAlert size={13} aria-hidden /> {PROBLEMS[item.problem ?? 'other']}
             {!over && <button type="button" onClick={() => attempt(run('timeline.retry', which))}><RotateCcw size={12} aria-hidden /> Try again</button>}
-            <button type="button" onClick={() => attempt(run('timeline.cancel', which))}>Remove</button>
+            <button type="button" onClick={cancel}>Remove</button>
           </p>
         )}
         {readBy.length > 0 && !direct && (
@@ -210,7 +213,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, w
             canForward ? { icon: Forward, label: 'Forward', run: () => setForwarding(true) } : null,
             item.editable && item.type === 'text' && (canAnswer || (waits && writable && !over)) ? { icon: Pencil, label: 'Edit', run: () => onEdit(item) } : null,
             item.own && item.event && !over ? { icon: Trash2, label: 'Delete for everyone', danger: true, run: () => setDeleting(true) } : null,
-            !item.event ? { icon: Trash2, label: 'Don’t send', danger: true, run: () => void attempt(run('timeline.cancel', which)) } : null,
+            !item.event ? { icon: Trash2, label: 'Don’t send', danger: true, run: () => void cancel() } : null,
           ]}
         />
       )}
@@ -298,7 +301,9 @@ function Body({ item, nameOf, early }: { item: Item; nameOf: (user: string) => s
 /** Links are made here from plain text. Messages never carry markup. */
 function linked(text: string, mentions: string[] | undefined, nameOf: (user: string) => string): ReactNode[] {
   // The longest first, or “@Jonas” would be “@Jo” and three letters.
-  const names = (mentions ?? []).slice(0, 100).flatMap((user) => [`@${nameOf(user)}`, `@${shortName(user)}`]).filter((name) => name.length > 1).sort((a, b) => b.length - a.length)
+  const users = (mentions ?? []).slice(0, 100)
+  const then = users.length ? calledThen(text, users, (user) => [nameOf(user), shortName(user)]) : null
+  const names = users.flatMap((user) => [`@${nameOf(user)}`, `@${shortName(user)}`, `@${then!.get(user) ?? ''}`]).filter((name) => name.length > 1).sort((a, b) => b.length - a.length)
   const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const named = names.length ? new RegExp(`(${names.map(escape).join('|')})`, 'gi') : null
   const marked = (part: string, key: number): ReactNode[] =>

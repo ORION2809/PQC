@@ -33,7 +33,7 @@ jobs:
   bugs:
     needs: engine
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix: { part: [0, 1, 2, 3, 4, 5, 6, 7] }

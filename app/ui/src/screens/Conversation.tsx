@@ -10,7 +10,7 @@ import { countsAsUnread, gist, isBubble, people, day, keysOf, withDays, OVER, sh
 import { twins } from '../names'
 import { goesInOrOut, howCallsEnded } from '../ended'
 import { inView, isCovered, OPEN_WINDOWS } from '../system'
-import { type Absence, absences, answerOf, app, attempt, cameAsleep, chats, connection, draftOf, followed, identities, keepAnswer, keyNews, keepDraft, lastSleep, loadOlder, markRead, NEW_AT_MOST, openChat, openRoom, say, shorten, stillWaits, today, typing, useOne, usePart, useStore, waitingVoice, waitsThere, wantedEvent } from '../store'
+import { type Absence, absences, answerOf, app, attempt, cameAsleep, chats, connection, draftOf, followed, identities, keepAnswer, keyNews, keepDraft, lastSleep, leftOver, loadOlder, markRead, NEW_AT_MOST, notToBeSent, openChat, openRoom, say, shorten, stillWaits, today, typing, useOne, usePart, useStore, waitingVoice, waitsThere, wantedEvent } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
 
@@ -90,10 +90,10 @@ function useChanged(room: string, seen: number) {
 }
 
 /** People in a group whom nobody let in who belongs there. Only the server says that they’re in it. */
-function useStrangers(room: string, seen: number, membersSeen?: number) {
+function useStrangers(room: string, seen: number, newest?: string) {
   const [strangers, setStrangers] = useState<string[]>([])
   const ask = useAsking(() => run<{ people: string[] }>('rooms.strangers', { room }), ({ people }) => setStrangers(people))
-  useEffect(() => void ask(), [room, seen, membersSeen, ask])
+  useEffect(() => void ask(), [room, seen, newest, ask])
   return strangers
 }
 
@@ -116,7 +116,12 @@ export function Conversation({ room }: { room: RoomSummary }) {
   // Someone pressed the notification of this chat, and on a phone its details cover it.
   useEffect(() => followed.subscribe(() => { if (isCovered()) setDetails(false) }), [])
   const [editing, setEditing] = useState<Editing>(null)
-  const asItIs = itemNow(editing?.item, chat?.items)
+  // One that waited gets another name on its way, and it's known by both only for a moment.
+  const sentAs = useRef<Item | undefined>(undefined)
+  const its = editing?.item
+  const asItIs = itemNow(its && !its.event && sentAs.current?.transaction === its.transaction ? sentAs.current : its, chat?.items)
+  if (its && !its.event && asItIs?.event && asItIs.transaction === its.transaction) sentAs.current = asItIs
+  useEffect(() => notToBeSent.subscribe(() => setEditing((now) => (now && !now.item.event && now.item.transaction === notToBeSent.get() ? null : now))), [])
   useWhenGone(editing?.item, asItIs, () => setEditing(null))
   // A half-written answer is still one when its writer comes back.
   const answers = editing?.kind === 'reply' ? editing.item.event : null
@@ -161,7 +166,7 @@ export function Conversation({ room }: { room: RoomSummary }) {
   // Who joined or left changes what the header and the member list say. So does what others change,
   // and a chat that was accepted a moment ago isn't known as one for two yet.
   // Who goes in or out of a call changes nothing there.
-  const memberEvents = chat?.items.filter((item) => NOTES.includes(item.kind) && !goesInOrOut(item)).length
+  const memberEvents = newestNote(chat?.items)
   const strangers = useStrangers(room.id, seen, memberEvents)
   /** Whether the text box is there, and not one of the lines that stand in its place below. */
   const writable = !room.over && !(room.contact && (room.blocked || room.left)) && !changed.length && !strangers.length && room.encrypted && !keys.nobody
@@ -258,7 +263,8 @@ function Left({ room, contact }: { room: RoomSummary; contact: string }) {
         setBusy(false)
         if (!made || !waits()) return
         const words = draftOf(room.id)
-        if (words && !draftOf(made.room)) {
+        // What waits there from before a lock is only known to the list so far.
+        if (words && !draftOf(made.room) && !leftOver.get()[made.room]?.trim()) {
           keepDraft(made.room, words, 0)
           keepDraft(room.id, '', 0)
         }
@@ -394,6 +400,12 @@ function Strangers({ room, people, nameOf, mayRemove }: { room: string; people: 
       </div>
     </section>
   )
+}
+
+/** Not how many: those that load from earlier are no news, and each look asks about everyone in the chat. */
+const newestNote = (items: Item[] | undefined) => {
+  const note = items?.findLast((item) => NOTES.includes(item.kind) && !goesInOrOut(item))
+  return note && (note.event ?? note.id)
 }
 
 /** A message as the chat shows it by now. */
@@ -797,21 +809,32 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
     } else if (!show(goTo.current, 'instant')) return
     goTo.current = back.current = null
     // The browser tells of the new place only later. More messages above can come before that.
-    Object.assign(anchor.current, placeIn(box.current!))
+    const view = box.current!
+    Object.assign(anchor.current, placeIn(view))
+    // Near the end, or in a chat that fits on the screen, nothing moves, and then it tells nothing.
+    if (until === shown.length && view.scrollHeight - view.scrollTop - view.clientHeight < 60) onScroll()
   })
+  /** Somebody was told already that it's being looked for. */
+  const slowly = useRef(false)
   // Loading can take long, and whoever does something else meanwhile doesn't want to be taken away from it.
   useEffect(() => {
     const view = box.current!
     // A window that is open on a message stands in its row.
-    const stop = (event: Event) => { if (wantedEvent.get() && !(event.target as Element).closest('dialog')) wantedEvent.set(null) }
+    const stop = (event: Event) => {
+      if (!wantedEvent.get() || (event.target as Element).closest('dialog')) return
+      if (slowly.current) say('Stopped looking for that message.')
+      wantedEvent.set(null)
+    }
     for (const kind of ['wheel', 'touchmove', 'keydown']) view.addEventListener(kind, stop, { passive: true })
     return () => { for (const kind of ['wheel', 'touchmove', 'keydown']) view.removeEventListener(kind, stop) }
   }, [])
   useEffect(() => {
     if (!wanted) return void (back.current = null)
     if (back.current?.event === wanted) return
-    const wait = setTimeout(() => say('Looking for that message…'), 1500)
-    return () => clearTimeout(wait)
+    // One from months ago takes a while, and what was said goes from the screen after some seconds.
+    const looks = () => { slowly.current = true; say('Looking for that message…') }
+    const [first, on] = [setTimeout(looks, 1500), setInterval(looks, 6000)]
+    return () => { clearTimeout(first); clearInterval(on); slowly.current = false }
   }, [wanted])
   const [looked, setLooked] = useState(0)
   useEffect(() => {

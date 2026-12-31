@@ -12,6 +12,7 @@ export function setting(item: Item, by: string, nameOf: (user: string) => string
   if (seconds !== undefined && (timer === undefined || (seconds || 0) === (timer || 0))) return seconds ? `${by} set messages to disappear after ${disappearWords(seconds)}` : `${by} turned disappearing messages off`
   const list = (users: string[]) => users.map(nameOf).join(', ')
   if (admins.length && !not_admins.length) return `${by} made ${list(admins)} ${admins.length > 1 ? 'admins' : 'an admin'}`
+  if (not_admins.length === 1 && not_admins[0] === item.sender && !admins.length) return `${by} gave up the admin role`
   if (not_admins.length && !admins.length) return `${by} took the admin role from ${list(not_admins)}`
   return state(item.type, by)
 }

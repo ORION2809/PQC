@@ -1,7 +1,7 @@
 /** What a phone does around the page: its bars, its keyboard and its back button. */
 import { stayAwake } from './awake'
 import { call } from './call'
-import { app, connection, notify, openRoom, secretsShown, shieldScreen, stayConnected } from './store'
+import { app, connection, notify, openRoom, searched, secretsShown, shieldScreen, stayConnected } from './store'
 import { APPLE_TOUCH, shieldScreenHere, OPEN_WINDOWS } from './system'
 
 declare global {
@@ -64,6 +64,8 @@ window.nacreBack = () => {
   if (document.querySelector('.call, .emoji-picker')) return escape(document.body), true
   const details = document.querySelector<HTMLElement>('.details [aria-label="Close details"]')
   if (details) return details.click(), true
+  // The list with what was found lies over all chats. Without the focus in its field: the keyboard would come again.
+  if (!openRoom.get() && searched.get() && app.get().phase === 'ready') return searched.set(''), true
   if (!openRoom.get()) return false
   if (history.state?.chat) history.back()
   else openRoom.set(null)

@@ -119,7 +119,14 @@ class CallService : Service() {
 
         fun isOpen(context: Context) = context.getSystemService(NotificationManager::class.java).cancel(CLOSED)
 
+        /** One that rang stays there otherwise: the page that would take it back is gone, and nobody can wipe it away. */
+        fun ringNoMore(context: Context) {
+            val manager = context.getSystemService(NotificationManager::class.java)
+            for (one in manager.activeNotifications) if (one.notification.channelId == "calls" && one.isOngoing) manager.cancel(one.tag, one.id)
+        }
+
         fun sayClosed(context: Context) {
+            ringNoMore(context)
             if (!remembered(context).getBoolean("expects", false)) return
             val manager = context.getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(NotificationChannel("closed", "When the app is closed", NotificationManager.IMPORTANCE_LOW))

@@ -5,8 +5,8 @@ import { call, inCall } from '../call'
 import { code, run, words as problem } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
 import { hush, prepare, type Ready, VoiceRecorder } from '../media'
-import { asWritten, askedFor, byName, direction, fileName, folded, mentionedIn } from '../names'
-import { app, attempt, draftOf, dropVoice, halfChanged, handOver, keepAnswer, keepChange, keepDraft, keepVoice, leftBehind, putBack, say, sendVoice, unsentFiles, unsentVoices, useOne, usePart, useStore } from '../store'
+import { asWritten, askedFor, byName, calledThen, direction, fileName, folded, mentionedIn } from '../names'
+import { app, attempt, draftOf, dropVoice, goingOut, halfChanged, handOver, keepAnswer, keepChange, keepDraft, keepVoice, leftBehind, putBack, say, sendVoice, unsentFiles, unsentVoices, useOne, usePart, useStore } from '../store'
 import { closedByApp, watchDrops } from '../system'
 import type { Item, Person, RoomInfo, RoomSummary } from '../types'
 import { Avatar, Button, composing, Confirm, Dialog, endOfWriting, IconButton, measured, onEnter, useQuiet } from './basics'
@@ -149,7 +149,8 @@ export function Composer({ room, info, editing, asItIs, onEditing, nameOf, calle
         keptMentions.current = mentions.current
       }
       // Whom it names already. With two people of one name, the words alone don't say it.
-      mentions.current = new Map(editing.item.mentions?.map((user) => [user, [nameOf(user), shortName(user)].find((name) => editing.item.text?.includes(`@${name}`)) ?? nameOf(user)]))
+      const then = calledThen(editing.item.text ?? '', editing.item.mentions ?? [], (user) => [nameOf(user), shortName(user)])
+      mentions.current = new Map(editing.item.mentions?.map((user) => [user, then.get(user) ?? nameOf(user)]))
       const id = nameOfItem(editing.item)
       // It was changed since, on another device for example. Going on from the older words would undo that.
       const half = halfChanged.get(id)
@@ -204,7 +205,7 @@ export function Composer({ room, info, editing, asItIs, onEditing, nameOf, calle
     const word = askedFor(value.slice(0, caret))
     setAsking(word === undefined ? null : { word, start: caret - word.length - 1 })
     setChoice(0)
-    if (Date.now() - typed.current > 3000 && value) {
+    if (Math.abs(Date.now() - typed.current) > 3000 && value) {
       typed.current = Date.now()
       run('timeline.typing', { room: room.id, on: true }).catch(() => {})
     }
@@ -609,10 +610,16 @@ function SendFiles({ files, onPaste, mentionsOf, onLeft, stands, room, disappear
   }
   const stopped = () => closed.current || app.get().phase !== 'ready'
   const byLock = (count: number) => {
-    if (app.get().phase === 'locked') leftBehind(count)
+    if (['locked', 'needs_password'].includes(app.get().phase)) leftBehind(count)
     else if (closed.current && app.get().phase === 'ready') say(count === 1 ? 'One file wasn’t sent.' : `${count} files weren’t sent.`)
   }
-  async function send(these = files, anyway = original) {
+  /** What the engine doesn't have yet would be lost with a sign-out, also when this window is closed. */
+  const send = (these = files, anyway = original) => {
+    const work = give(these, anyway)
+    goingOut.add(work)
+    void work.finally(() => goingOut.delete(work))
+  }
+  async function give(these: File[], anyway: boolean) {
     if (sending.current) return
     sending.current = true
     unsentFiles.delete(room.id)

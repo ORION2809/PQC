@@ -2638,6 +2638,15 @@ async fn set_level(room: &Room, user: &UserId, level: i64) -> Result<()> {
                         // The server doesn't say, or can't be reached. Then it's better to look
                         // once more than to give back a role that somebody took away.
                         None => false,
+                        // I gave it up, and so did the other admin at the same moment. Whoever
+                        // still has it now keeps it: nobody could make an admin ever again.
+                        Some(false)
+                            if level == 0
+                                && user == room.own_user_id()
+                                && heir_now(&room, &[]).await.is_some() =>
+                        {
+                            true
+                        }
                         Some(false) => {
                             match change_roles(&room, user, level).await {
                                 Ok(own) => drop(wishes.insert(key.clone(), (level, since, own))),

@@ -78,6 +78,8 @@ class MainActivity : TauriActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         CallService.isOpen(this)
+        // From before, when Android ended the app while it rang. The page announces what still rings.
+        CallService.ringNoMore(this)
         // Some phones read along what apps show, to suggest things later. Not here.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             getSystemService(ContentCaptureManager::class.java)?.isContentCaptureEnabled = false

@@ -7,7 +7,7 @@ import { lockNow } from '../lock'
 import { portrait } from '../media'
 import { DOWNLOAD, newer, RELEASES, version } from '../newest'
 import { allowNotifications, askSystem, permitted, SYSTEM_KEEPS_THEM } from '../notifications'
-import { app, attempt, chooseReceipts, unsentFiles, unsentVoices, connection, identities, lockAfter, notify, passwordStays, readReceipts, say, shieldScreen, signOut, stayConnected, textSize, theme, type Theme, usePart, useStore } from '../store'
+import { app, attempt, chooseReceipts, draftOf, goingOut, leftOver, openRoom, unsentFiles, unsentVoices, connection, identities, lockAfter, notify, passwordStays, readReceipts, say, shieldScreen, signOut, stayConnected, textSize, theme, type Theme, usePart, useStore } from '../store'
 import { call } from '../call'
 import { closedByApp, ENDS_WITH_WINDOW, openLink, PHONE, shieldScreenHere } from '../system'
 import type { Person } from '../types'
@@ -34,12 +34,13 @@ export function Settings({ onClose }: { onClose: () => void }) {
   const [mine, next] = [useStore(version), useStore(newer)]
   const [leaving, setLeaving] = useState(false)
   const [lost, setLost] = useState<{ unsent: number; keys_behind: boolean } | null>(null)
-  // Files and voice messages that only this page knows of.
+  // What only this device knows of: files, voice messages, and what is half written.
   const [waits, setWaits] = useState(false)
   /** What waits for a connection goes with the account, and nobody would know. */
   const leave = async () => {
     setLost(await run<{ unsent: number; keys_behind: boolean }>('account.unsent').catch(() => null))
-    setWaits(unsentFiles.size > 0 || Object.keys(unsentVoices.get()).length > 0)
+    const [open, drafts] = [openRoom.get(), Object.values(leftOver.get())]
+    setWaits(goingOut.size > 0 || unsentFiles.size > 0 || Object.keys(unsentVoices.get()).length > 0 || drafts.some((text) => text.trim()) || Boolean(open && draftOf(open).trim()))
     setLeaving(true)
   }
   const pages: Record<Page, () => ReactNode> = {

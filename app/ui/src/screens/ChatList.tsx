@@ -193,12 +193,14 @@ function useSearch(query: string): { found: Found[] | null; more: boolean; faile
   const list = useStore(rooms)
   /** The newest words, when the engine may be asked for them next, and whether it's still looking. */
   const words = useRef({ query, due: 0, busy: false, again: false, tries: 0 })
+  // On a narrow screen an open chat covers the list, and nobody sees what is found.
+  const covered = useStore(openRoom) !== null && matchMedia('(max-width: 760px)').matches
   if (words.current.query !== query) words.current = { query, due: 0, busy: false, again: false, tries: 0 }
   const [round, nextRound] = useState(0)
   // One letter finds everything, but one Chinese character is a word, and so is an emoji.
   const short = query.length < 2 && query < '\u0900'
   useEffect(() => {
-    if (short) return
+    if (short || covered) return
     const mine = words.current
     // One after the other: with many chats on a slow phone a search takes longer than the next message.
     if (mine.busy) return void (mine.again = true)
@@ -206,7 +208,7 @@ function useSearch(query: string): { found: Found[] | null; more: boolean; faile
     // Messages come, are changed and deleted while the words still stand in the field.
     const wait = setTimeout(async () => {
       mine.busy = true
-      const found = await run<{ results: Found[]; more?: boolean; behind?: boolean }>('timeline.search', { query }).catch(() => null)
+      const found = await run<{ results: Found[]; more?: boolean; behind?: boolean }>('timeline.search', { query, typed: true }).catch(() => null)
       mine.busy = false
       // Not at each message: whoever leaves a word standing in the field would keep the device at work.
       mine.due = Date.now() + 5000
@@ -224,7 +226,7 @@ function useSearch(query: string): { found: Found[] | null; more: boolean; faile
       mine.again = false
     }, Math.max(0, mine.due - Date.now()))
     return () => clearTimeout(wait)
-  }, [query, short ? null : list, round])
+  }, [query, short || covered ? null : list, round, covered])
   // Those that disappear go at their time, also when nothing else happens.
   const now = Date.now()
   const results = useMemo(() => answer.results.filter(({ expires_at }) => !expires_at || expires_at > now), [answer, tick])

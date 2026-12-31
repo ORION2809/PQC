@@ -331,6 +331,7 @@ export class Gadget {
       if (now.dialogs.length) {
         // This question stays until it's answered.
         if (now.dialogs.at(-1).startsWith('Did you add ')) { await this.page.getByRole('button', { name: /^Yes, (it’s|they’re) mine$/ }).click({ timeout: 3000 }).catch(() => {}); await until(async () => !(await this.look()).dialogs.some((one) => one.startsWith('Did you add ')), 5000, 100); continue }
+        if (now.dialogs.at(-1) === 'Don’t send it?' || /^Don’t send these \d+ files\?$/.test(now.dialogs.at(-1))) { await this.button('Don’t send').last().click({ timeout: 3000 }).catch(() => {}); await wait(120); continue }
         // The last one is on top. Escape is what the system offers everywhere.
         await this.page.keyboard.press('Escape')
         await wait(120)

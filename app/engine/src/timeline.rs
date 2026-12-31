@@ -1,7 +1,9 @@
 //! Messages: reading, sending, changing them, and the files that go with them.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet},
+    pin::Pin,
     sync::{
         Arc,
         atomic::{AtomicU64, AtomicUsize, Ordering},
@@ -11,7 +13,7 @@ use std::{
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use eyeball_im::VectorDiff;
-use futures_util::StreamExt;
+use futures_util::{Stream, StreamExt};
 use matrix_sdk::{
     Room, RoomMemberships, RoomState,
     attachment::{
@@ -383,9 +385,16 @@ impl Engine {
                 )?)
             }
             "timeline.older" => {
-                let RoomArg { room } = parse(args)?;
+                #[derive(Deserialize)]
+                struct Older {
+                    room: OwnedRoomId,
+                    /// Larger steps, when a message from long ago is looked for.
+                    far: Option<bool>,
+                }
+                let Older { room, far } = parse(args)?;
                 let timeline = self.timeline(&active, &room).await?;
-                let older = Box::pin(timeline.paginate_backwards(40)).await;
+                let many = if far == Some(true) { 400 } else { 40 };
+                let older = Box::pin(timeline.paginate_backwards(many)).await;
                 let older = older.map_err(Error::from);
                 if older.as_ref().is_err_and(|error| error.code == "forbidden") {
                     // As for a chat that was deleted on another device.
@@ -640,9 +649,12 @@ impl Engine {
                 struct Search {
                     query: String,
                     room: Option<OwnedRoomId>,
+                    /// Somebody is writing it. The next one ends it.
+                    #[serde(default)]
+                    typed: bool,
                 }
-                let Search { query, room } = parse(args)?;
-                Some(Box::pin(self.search(&active, &query, room)).await?)
+                let Search { query, room, typed } = parse(args)?;
+                Some(Box::pin(self.search(&active, &query, room, typed)).await?)
             }
             "media.get" => {
                 #[derive(Deserialize)]
@@ -1283,7 +1295,9 @@ impl Engine {
         active: &Active,
         query: &str,
         only: Option<OwnedRoomId>,
+        typed: bool,
     ) -> Result<Value> {
+        let this = typed.then(|| TYPED.fetch_add(1, Ordering::Relaxed) + 1);
         let query = query.trim();
         if query.is_empty() {
             return Ok(json!({ "results": [] }));
@@ -1311,31 +1325,31 @@ impl Engine {
         }
         // Whether a chat has older ones that aren't shown.
         let mut more = false;
+        // The newest hit of each chat waits here, and each one that's taken brings the next one of its
+        // chat. So a common word doesn't load hundreds of messages of every chat.
+        let mut chats = Vec::new();
+        let mut newest = BinaryHeap::new();
         for room in rooms {
-            let reader = Reader::of(&room);
-            let deleted_until = crate::gone::deleted_until(&room).await;
-            let hits = room.search_messages(query.to_owned());
-            // Hits can turn out to be over, or from someone who is blocked. Those don't count, but
-            // in a huge chat it has to end some time.
-            let pages = AtomicUsize::new(0);
-            let mut hits = std::pin::pin!(hits.take(PAGES).flat_map(|page| {
-                pages.fetch_add(1, Ordering::Relaxed);
-                futures_util::stream::iter(match page {
-                    Ok(page) => page.events.into_iter().map(Ok).collect(),
-                    Err(error) => vec![Err(error)],
-                })
-            }));
-            let mut found = 0;
-            while let Some(hit) = hits.next().await {
-                let (at, event) = match hit {
-                    Ok(hit) => hit,
-                    Err(error) => {
-                        tracing::warn!("Couldn't search a chat: {error}");
-                        failed = true;
-                        break;
-                    }
-                };
-                let Some(event) = disappearing::on_this_device(&room, &event).await else {
+            still_asked(this)?;
+            let mut chat = Hits::of(room, query);
+            chat.reader.deleted_until = crate::gone::deleted_until(&chat.room).await;
+            if let Some(at) = chat.go_on(&mut failed).await {
+                newest.push((at, Reverse(chats.len())));
+            }
+            chats.push(chat);
+        }
+        while let Some((at, which)) = newest.pop() {
+            still_asked(this)?;
+            let chat = &mut chats[which.0];
+            let Some(event) = chat.next.take() else {
+                continue;
+            };
+            if let Some(next) = chat.go_on(&mut failed).await {
+                newest.push((next, which));
+            }
+            let (room, reader) = (&chat.room, &chat.reader);
+            {
+                let Some(event) = disappearing::on_this_device(room, &event).await else {
                     continue;
                 };
                 if event.encryption_info().is_none() || disappearing::is_over(event.raw()) {
@@ -1346,22 +1360,22 @@ impl Engine {
                 let id = changes(event.raw()).or_else(|| event.event_id().map(ToOwned::to_owned));
                 // An edit has no time of its own. The first one has it.
                 let first = match changes(event.raw()) {
-                    Some(first) => disappearing::on_this_device(&room, &first).await,
+                    Some(first) => disappearing::on_this_device(room, &first).await,
                     None => None,
                 };
                 let timed = first.as_ref().unwrap_or(&event);
                 let came = timed.timestamp().map(|at| at.get().into());
                 if disappearing::is_over(timed.raw())
-                    || crate::gone::is_from_before(deleted_until, timed.raw(), came)
+                    || crate::gone::is_from_before(reader.deleted_until, timed.raw(), came)
                 {
                     continue;
                 }
                 let ends = disappearing::expires_at(timed.raw());
-                let Some(content) = TimelineItemContent::from_event(&room, event.clone()).await
+                let Some(content) = TimelineItemContent::from_event(room, event.clone()).await
                 else {
                     continue;
                 };
-                let mut content = self::content(&content, &reader);
+                let mut content = self::content(&content, reader);
                 // Its words were in the index a moment ago.
                 if content["kind"] != "message" {
                     continue;
@@ -1373,11 +1387,10 @@ impl Engine {
                 {
                     continue;
                 }
-                if found == MOST_HITS {
+                if results.len() == MOST_HITS {
                     more = true;
                     break;
                 }
-                found += 1;
                 // It stands in the chat where the first one was written, also in time.
                 let mut at = at.get().into();
                 if let Some(written) = first.and_then(|first| first.timestamp()) {
@@ -1393,16 +1406,14 @@ impl Engine {
                 });
                 results.push((room.clone(), sender, hit));
             }
-            more |= pages.load(Ordering::Relaxed) == PAGES;
         }
+        let whole = |chat: &Hits| chat.pages.load(Ordering::Relaxed) < PAGES;
+        more |= !chats.iter().all(whole);
         // As on a full disk. "Nothing found" would be wrong.
         if failed && results.is_empty() {
             return Err(Error::new("search", "The search doesn’t work right now."));
         }
         results.sort_by_key(|(_, _, hit)| std::cmp::Reverse(hit["at"].as_u64()));
-        // With hundreds of chats a common word is in thousands of messages. Nobody reads all of them.
-        more |= results.len() > MOST_HITS;
-        results.truncate(MOST_HITS);
         // In a large group it takes a while to see who else is called that.
         let mut called = HashMap::new();
         let mut hits = Vec::new();
@@ -1422,6 +1433,72 @@ impl Engine {
             hits.push(hit);
         }
         Ok(json!({ "results": hits, "more": more, "behind": behind }))
+    }
+}
+
+/// Goes up with each search that somebody writes.
+static TYPED: AtomicU64 = AtomicU64::new(0);
+
+/// Whoever writes on looks for something else already, and doesn't wait for what is out of date.
+fn still_asked(this: Option<u64>) -> Result<()> {
+    if this.is_some_and(|this| this != TYPED.load(Ordering::Relaxed)) {
+        return Err(Error::new("newer_search", "A newer search has begun."));
+    }
+    Ok(())
+}
+
+type Hit = (matrix_sdk::ruma::MilliSecondsSinceUnixEpoch, OwnedEventId);
+
+/// What the search finds in one chat, the newest first.
+struct Hits {
+    room: Room,
+    reader: Reader,
+    hits: Pin<Box<dyn Stream<Item = Option<Hit>> + std::marker::Send>>,
+    /// How much of the chat was looked at. Hits can turn out to be over, or from someone who is
+    /// blocked. Those don't count, but in a huge chat it has to end some time.
+    pages: Arc<AtomicUsize>,
+    next: Option<OwnedEventId>,
+}
+
+impl Hits {
+    fn of(room: Room, query: &str) -> Self {
+        let pages = Arc::new(AtomicUsize::new(0));
+        let count = pages.clone();
+        let hits = room.search_messages(query.to_owned()).take(PAGES);
+        let hits = hits.flat_map(move |page| {
+            count.fetch_add(1, Ordering::Relaxed);
+            futures_util::stream::iter(match page {
+                Ok(page) => page.events.into_iter().map(Some).collect(),
+                Err(error) => {
+                    tracing::warn!("Couldn't search a chat: {error}");
+                    vec![None]
+                }
+            })
+        });
+        Self {
+            reader: Reader::of(&room),
+            room,
+            hits: Box::pin(hits),
+            pages,
+            next: None,
+        }
+    }
+
+    /// Gets the next one ready, and says when it was written.
+    async fn go_on(
+        &mut self,
+        failed: &mut bool,
+    ) -> Option<matrix_sdk::ruma::MilliSecondsSinceUnixEpoch> {
+        match self.hits.next().await? {
+            Some((at, event)) => {
+                self.next = Some(event);
+                Some(at)
+            }
+            None => {
+                *failed = true;
+                None
+            }
+        }
     }
 }
 

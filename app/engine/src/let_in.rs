@@ -3807,9 +3807,7 @@ mod tests {
 
         // Carol hears of the removal only from what Ann signed, and of Ben's word after that.
         let mut anns = anns.clone();
-        (anns.inside, anns.outside) = [1, 1]
-            .map(|often| [(eve.to_owned(), often)].into())
-            .into();
+        (anns.inside, anns.outside) = [1, 1].map(|often| [(eve.to_owned(), often)].into()).into();
         anns.at.insert(eve.to_owned(), now - 90_000);
         let said = super::Said {
             words: anns.clone(),
