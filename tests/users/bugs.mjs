@@ -6806,6 +6806,8 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
     async run({ ann }, c) {
       const { lena, first, away } = await twoDevices(c), room = await c.together(ann.owner, [lena], `Marked ${Date.now() % 1000}`), seen = {}
       const say = (text) => ask(ann, 'timeline.send', { room, text, mentions: [] })
+      // Neither of them has the chat on the screen, where it would count as read by itself.
+      for (const g of [first, away]) { await g.crash(); await until(async () => (await g.look()).heading === 'home', 30_000) }
       await ask(ann, 'timeline.open', { room }); await say('Read me'); const row = async (g) => (await ask(g, 'rooms.list')).rooms?.find((one) => one.id === room)
       const event = await until(async () => (await ask(away, 'timeline.open', { room })).items?.findLast((one) => one.text === 'Read me')?.event, 15_000)
       if (!event || !(await until(async () => (await row(first))?.unread, 20_000))) return { there: null, seen: { event, first: await row(first) } }
