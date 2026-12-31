@@ -7853,6 +7853,9 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         await page.getByLabel('Passcode').fill(one); await ann.button('Unlock').click(); await wait(2500); seen.old = (await ann.look()).heading === 'Locked.' ? 'refused' : 'opens'; await wait(1500)
         if (seen.old === 'refused') { await unlock(ann, two); seen.opens = Boolean(await until(async () => (await ann.look()).heading === 'home', 15_000)) }
         return { there: !seen.wrong || !seen.changed || seen.old !== 'refused' || !seen.opens, seen }
+      } catch (error) {
+        // What the page shows after the clean-up says nothing about where it stood.
+        return { there: null, seen: { ...seen, error: error.message.split('\n')[0], page: (await page.locator('.dialog, dialog, [role=dialog]').last().innerText().catch(() => page.locator('body').innerText())).slice(0, 900), state: await ask(ann, 'app.state') } }
       } finally {
         if ((await ann.look()).heading === 'Locked.') await unlock(ann, code)
         if (code) { await settings(ann, 'App lock'); await ann.button('Turn app lock off').click(); await page.getByLabel('Your passcode').fill(code); await ann.button('Turn off').click(); await wait(1500) }
@@ -8752,7 +8755,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       const room = await c.together(ben.owner, [ann.owner], `Gone by itself ${Date.now() % 1000}`), seen = {}; await ann.enter(room); await ask(ben, 'timeline.open', { room }); await ask(ben, 'rooms.change', { room, disappearing: 30 }); await until(async () => ann.page.locator('.disappears').count(), 15_000)
       await sayMany(ben, room, 'Over soon', 400); await until(async () => /^Over soon/.test((await ann.rooms())?.find((one) => one.id === room)?.preview?.content.text ?? ''), 30_000); await wait(38_000); await ann.home(); await ann.page.reload(); await until(async () => (await ann.look()).heading === 'home', 30_000)
       await ann.page.evaluate(() => { const { send } = WebSocket.prototype; window.asked = 0; WebSocket.prototype.send = function (text) { if (String(text).includes('"timeline.older"')) window.asked++; return send.call(this, text) } })
-      await ann.enter(room); await wait(9000); seen.asked = await ann.page.evaluate(() => window.asked); seen.stays = (await ann.messages()).length
+      await ann.enter(room); await wait(9000); seen.asked = await ann.page.evaluate(() => window.asked); seen.stays = (await ann.messages()).length; seen.some = (await ask(ann, 'timeline.open', { room })).items.slice(-3).map(({ text, at, expires_at, kind }) => [kind, text, expires_at - at, Date.now() - at]); seen.heading = (await ann.look()).title
       const view = await ann.page.locator('.timeline').boundingBox(); await ann.page.mouse.move(view.x + 200, view.y + 200); for (let turn = 0; turn < 12; turn++) { await ann.page.mouse.wheel(0, -300); await wait(500) } seen.pulled = await ann.page.evaluate(() => window.asked)
       if (!seen.asked) return { there: null, seen }
       return { there: seen.asked > 12 || seen.pulled <= seen.asked, seen }
