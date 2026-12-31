@@ -12,6 +12,7 @@ clear themselves, and their name can't be used again. What they wrote stays with
 If they could still have an invite code: sudo nacre-invite none ends all that are open.
 """
 
+import fcntl
 import http.client
 import json
 import os
@@ -74,10 +75,12 @@ def back(file):
 if what == "note":
     at.execute("SELECT name FROM users WHERE deactivated = 1")
     known = listed(gone) | listed(closed)
-    for (one,) in at.fetchall():
-        if one not in known and NAME.fullmatch(one) and len(known) < 100_000:
-            known[one] = 0
-            print(int(time.time()), one, file=closed)
+    new = [one for (one,) in at.fetchall() if one not in known and NAME.fullmatch(one)]
+    at.execute("SELECT count(*) FROM users")
+    if len(new) > 10 and len(new) * 4 > at.fetchone()[0]:
+        sys.exit(f"The database says that {len(new)} people closed their accounts. That's too many at once to believe it.")
+    for one in new:
+        print(int(time.time()), one, file=closed)
     sys.exit()
 if what == "shut":
     out = back(gone) + back(closed)
@@ -104,6 +107,8 @@ def nobody():
 
 
 def act(what, user):
+    # Two at a time would take each other's lines away below.
+    fcntl.flock(gone, fcntl.LOCK_EX)
     nobody()
     asked, before = False, gone.seek(0, os.SEEK_END)
     try:
@@ -126,12 +131,20 @@ def act(what, user):
             os.fsync(gone.fileno())
         ask = http.client.HTTPConnection("127.0.0.1", 8008, timeout=240)
         head = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+        try:
+            ask.connect()
+        except OSError as error:
+            asked = False
+            if what == "remove":
+                gone.truncate(before)
+            sys.exit(f"Synapse doesn't run: {error}")
         ask.request("POST", f"/_synapse/admin/v1/{way}/{quote(user, safe='')}", json.dumps(body), head)
         answer = ask.getresponse()
         said = answer.read().decode(errors="replace")
         if answer.status != 200:
             asked = False
-            gone.truncate(before)
+            if what == "remove":
+                gone.truncate(before)
             sys.exit(f"Synapse didn't do it: {answer.status} {said[:300]}")
     finally:
         # With such a proof somebody gets tickets for calls for up to an hour. For an account with many chats
@@ -156,8 +169,9 @@ if what == "again":
     if failed:
         sys.exit("Not all of them are closed again. Once more: sudo nacre-person again")
     if themselves := back(closed):
-        print("These had closed their account themselves. Nobody can sign in to it, but it's open until you remove it:")
-        print("\n".join(f"    sudo nacre-person remove {one}" for one in themselves))
+        print("The database from before says that these had closed their account themselves. Nobody can sign in to them now.")
+        print("After a break-in that can be false. To close one for good, or to let somebody in again with a new password:")
+        print("\n".join(f"    sudo nacre-person remove {one}\n    sudo nacre-person password {one}" for one in themselves))
     sys.exit()
 
 user = who if who.startswith("@") else f"@{who}:{name}"
@@ -174,6 +188,10 @@ if what == "remove" and sure != "--yes":
 
 password = act(what, user)
 if what == "password":
+    # So they haven't closed it, and the next copy isn't kept from them.
+    stay = [f"{at} {one}\n" for one, at in listed(closed).items() if one != user]
+    closed.truncate(0)
+    closed.write("".join(stay))
     print(f"The new password of {user}: {password}")
     print("Their devices stay signed in. They can change it in the app, under Settings.")
 else:

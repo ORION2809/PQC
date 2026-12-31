@@ -63,7 +63,7 @@ as_synapse() { (cd / && runuser -u synapse -- "$@" 9>&-); }
 chats_run() {
   for _ in $(seq 30); do
     ! curl -fsS -o /dev/null --max-time 20 http://127.0.0.1:8008/_matrix/client/versions 2> /dev/null ||
-      ! as_synapse psql -qAtX -d synapse \
+      ! PGOPTIONS='-c search_path=pg_catalog' as_synapse timeout 20 psql -qAtX -d synapse \
         -c "select 1 from pg_catalog.pg_class where relname = 'users' and relnamespace = 'public'::pg_catalog.regnamespace" 2> /dev/null |
         grep -qx 1 || return 0
     sleep 2
@@ -92,7 +92,7 @@ unsaid() {
 # Both names change at once, or a power cut in between would leave a server without a database.
 # swap ASIDE COMING
 # Whoever still looks into one of them would hold that up.
-let_go() { sql -c "select pg_terminate_backend(pid) from pg_stat_activity where datname like 'synapse%'" > /dev/null || true; }
+let_go() { sql -c "select pg_terminate_backend(pid) from pg_stat_activity where datname in ('synapse', 'synapse_before', 'synapse_failed', 'synapse_copy')" > /dev/null || true; }
 swap() { let_go; sql -1 -c "alter database synapse rename to $1" -c "alter database $2 rename to synapse"; }
 # The database as it was before the update. The one that went wrong is kept beside it until the next
 # night, and comes back if it wasn't the reason. Only once for each update.
@@ -110,7 +110,8 @@ turn_back_database() {
   systemctl stop synapse
   # It can be from hours ago. The version before may not know these words.
   nacre-person note synapse 9>&- > /dev/null 2>&1 || true
-  nacre-person shut synapse_before 9>&- > /dev/null 2>&1 || true
+  nacre-person shut synapse_before 9>&- > /dev/null 2>&1 ||
+    say "Somebody whose account was closed since the copy may be able to sign in again. After this: sudo nacre-person again"
   forgot || return
   sql -c 'drop database if exists synapse_failed' || { unsaid synapse_before; return 1; }
   touch "$state/turned"
@@ -125,29 +126,15 @@ turn_back_database() {
     sql -c 'drop database synapse_before'
     return 1
   }
-  nacre-person again 9>&- 2> /dev/null || true
 }
 
-dump() {
-  (
-    umask 077
-    cd /
-    # A table can refuse its rows to whoever owns it, and then nobody gets a copy. Only a break-in does that here.
-    PGOPTIONS='-c search_path=pg_catalog -c lock_timeout=10s' as_synapse timeout 60 psql -qX -d synapse -c "do \$\$ declare one regclass; begin
-      for one in select oid from pg_catalog.pg_class where relforcerowsecurity and relpersistence <> 't' loop
-        begin execute format('alter table %s no force row level security', one); exception when others then null; end;
-      end loop; end \$\$" || true
-    room=$(($(df --output=avail -k "$state" | tail -1) * 9 / 10))
-    # Inside, because runuser gives the limits of the system back.
-    as_synapse bash -c 'ulimit -f "$1" && exec pg_dump --lock-wait-timeout=60s -Fc synapse' - "$room" > "$1.part" 2> "$1.said"
-  )
-}
+dump() { nacre-copy "$1.part" 2> "$1.said" 9>&-; }
 # A copy of the database goes into $1, or nothing. The disk isn't filled to the last bit for it: that
 # would stop everything for everyone.
 copy_database() {
   local code=0
   dump "$1" || code=$?
-  if [ $code != 0 ] && grep -qiE 'lock|row-level security' "$1.said"; then
+  if [ $code != 0 ] && grep -qiE 'lock|row-level security|permission denied|too many connections' "$1.said"; then
     # Somebody holds a table for longer than any work takes, and could hold every update off with that. Whoever
     # writes waits for a few minutes, and nobody holds anything any more.
     say "Something in the database doesn't let go. Synapse stops for the copy"
@@ -181,6 +168,8 @@ go_back() {
     turn_back_database || code=$?
   fi
   [ $code = 0 ] || { say "$have doesn't come up again yet. It's tried again in two minutes"; return 1; }
+  # Also when this comes to its end only in a later run.
+  [ ! -e "$state/turned" ] || nacre-person again 9>&- || true
   rm -f "$state/mend" "$state/putting"
   say "Back at $have"
 }

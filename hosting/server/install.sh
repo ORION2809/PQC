@@ -249,13 +249,15 @@ if [ ! "$(sql -c "select 1 from pg_database where datname = 'synapse'")" ]; then
   fi
   sql -c "create database synapse owner synapse encoding 'UTF8' locale 'C' template template0"
 fi
+# The same for what was set for this one.
+sql -c 'alter database synapse reset all' -c 'alter database synapse connection limit -1'
 
 say "Settings"
 # Before the settings that name it.
 install -d /etc/nacre/synapse
 install -m 644 "$here/nacre_events.py" /etc/nacre/synapse/
 python3 "$here/settings.py" "$name" "$turn" "$ip" "$memory"
-install -m 755 "$here/nacre-invite" "$here/nacre-network" "$here/nacre-backup" "$here/nacre-restore" \
+install -m 755 "$here/nacre-invite" "$here/nacre-network" "$here/nacre-copy" "$here/nacre-backup" "$here/nacre-restore" \
   "$here/nacre-check" "$here/nacre-update" "$here/nacre-forget" "$here/nacre-guard" \
   "$here/nacre-person" /usr/local/bin/
 install -m 644 "$here"/units/* /etc/systemd/system/

@@ -48,7 +48,7 @@ systemctl stop synapse
 # Whoever was removed since then stays out: no password fits, until their accounts are closed again below.
 [ ! "$there" ] || nacre-person note synapse 9>&- || true
 nacre-person shut synapse_copy 9>&-
-let_go() { sql -c "select pg_terminate_backend(pid) from pg_stat_activity where datname like 'synapse%'" > /dev/null || true; }
+let_go() { sql -c "select pg_terminate_backend(pid) from pg_stat_activity where datname in ('synapse', 'synapse_before', 'synapse_failed', 'synapse_copy')" > /dev/null || true; }
 # Before Synapse starts again, or the first apps would ask too early.
 install -d -m 755 "$about"
 # If it comes to nothing, the server hasn't forgotten anybody. A device that was removed would ask for a

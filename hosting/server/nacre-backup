@@ -22,20 +22,9 @@ find /var/lib/nacre -maxdepth 1 -name 'before-update.dump*' -mtime +1 -delete
 for one in synapse_failed synapse_before synapse_copy; do
   runuser -u postgres -- psql -qX -c "drop database if exists $one with (force)" 2> /dev/null 9>&- || true
 done
-# A table can refuse its rows to whoever owns it, and then nobody gets a copy. Only a break-in does that here.
-PGOPTIONS='-c search_path=pg_catalog -c lock_timeout=10s' runuser -u synapse -- timeout 60 psql -qX -d synapse -c "do \$\$ declare one regclass; begin
-      for one in select oid from pg_catalog.pg_class where relforcerowsecurity and relpersistence <> 't' loop
-        begin execute format('alter table %s no force row level security', one); exception when others then null; end;
-      end loop; end \$\$" 9>&- || true
 # Who closed their account themselves, in case this copy or an earlier one is put back.
 nacre-person note synapse 9>&- || true
-# A copy that doesn't fit would fill the disk to the last bit, and stop everything for everyone.
-if ! (
-  room=$(($(df --output=avail -k "$to" | tail -1) * 9 / 10))
-  # Inside, because runuser gives the limits of the system back.
-  # As Synapse, whose database it is, and not for ever if something in there doesn't let go.
-  runuser -u synapse -- bash -c 'ulimit -f "$1" && exec pg_dump --lock-wait-timeout=5min -Fc synapse' - "$room" > "$to/part" 9>&-
-); then
+if ! nacre-copy "$to/part" 9>&-; then
   rm -f "$to/part"
   echo "nacre-backup: there's no copy. Either it said why above, or there's no room. The last one is ${newest:-missing}"
   exit 1

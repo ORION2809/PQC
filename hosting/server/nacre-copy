@@ -1,0 +1,43 @@
+#!/bin/bash
+# nacre-copy FILE: writes a copy of the database there, for nacre-update and nacre-backup.
+#
+# Synapse writes it, because what a broken-into Synapse left in there runs with the rights of whoever looks. The
+# database is Synapse's own, though, so it could also have taken away its own rights, and nobody would get a copy or
+# an update any more. So it takes them back first.
+set -euo pipefail
+umask 077
+cd /
+# A copy that doesn't fit would fill the disk to the last bit, and stop everything for everyone.
+room=$(($(df --output=avail -k "$(dirname "$1")" | tail -1) * 9 / 10))
+runuser -u postgres -- psql -qX -v ON_ERROR_STOP=1 -c 'alter role synapse reset all' \
+  -c 'alter database synapse reset all' -c 'alter database synapse connection limit -1'
+export PGOPTIONS='-c search_path=pg_catalog -c lock_timeout=10s'
+runuser -u synapse -- timeout 120 psql -qX -d synapse > /dev/null <<'SQL' || true
+do $$
+declare
+  one record;
+begin
+  for one in select nspname from pg_catalog.pg_namespace where nspacl is not null and nspname !~ '^pg_' loop
+    begin
+      execute format('grant all on schema %I to synapse', one.nspname);
+    exception when others then null;
+    end;
+  end loop;
+  for one in
+    select oid::regclass as name, relkind, relforcerowsecurity from pg_catalog.pg_class
+    where relpersistence <> 't' and relkind in ('r', 'p', 'S', 'v', 'm', 'f') and relnamespace <> 'pg_catalog'::regnamespace
+      and (relforcerowsecurity or relacl is not null)
+  loop
+    begin
+      if one.relforcerowsecurity then
+        execute format('alter table %s no force row level security', one.name);
+      end if;
+      execute format('grant all on %s %s to synapse', case one.relkind when 'S' then 'sequence' else 'table' end, one.name);
+    exception when others then null;
+    end;
+  end loop;
+end $$
+SQL
+unset PGOPTIONS
+# The limit stands inside, because runuser gives those of the system back. Synapse has no large objects.
+exec runuser -u synapse -- bash -c 'ulimit -f "$1" && exec pg_dump -B --lock-wait-timeout=60s -Fc synapse' - "$room" > "$1"
