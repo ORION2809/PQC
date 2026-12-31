@@ -394,6 +394,22 @@ impl HybridIdentity {
         })
     }
 
+    /// A device of ours says as whom it knows them, and nothing else. That
+    /// counts more than what this one just saw first, and less than what the
+    /// user decided here. Returns `true` if that changed anything.
+    pub(crate) fn told(&mut self, fingerprint: Fingerprint) -> bool {
+        if self.pinned == Some(fingerprint) || (self.by_user && self.pinned.is_some()) {
+            return false;
+        }
+        self.pinned = Some(fingerprint);
+        self.classical = false;
+        self.checked = Checked::No;
+        self.by_user = false;
+        // Earlier than whatever a device saw first.
+        self.since = MilliSecondsSinceUnixEpoch(uint!(0));
+        true
+    }
+
     /// Take in what another device of ours knows. Returns `true` if that changed
     /// anything.
     ///

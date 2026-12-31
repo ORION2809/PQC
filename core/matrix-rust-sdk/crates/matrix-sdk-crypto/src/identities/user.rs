@@ -1138,8 +1138,21 @@ impl OtherUserIdentityData {
     /// `true` if that changed anything.
     #[cfg(feature = "post-quantum")]
     pub(crate) fn take_in(&self, note: &Note) -> bool {
+        self.pin_with(|hybrid| hybrid.take_in(note))
+    }
+
+    /// Another device of ours knows them by this fingerprint. Returns `true` if
+    /// that changed anything.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn told(&self, fingerprint: Fingerprint) -> bool {
+        self.pin_with(|hybrid| hybrid.told(fingerprint))
+    }
+
+    #[cfg(feature = "post-quantum")]
+    fn pin_with(&self, change: impl FnOnce(&mut HybridIdentity) -> bool) -> bool {
         let mut hybrid = self.hybrid.write();
-        let (before, changed) = (hybrid.clone(), hybrid.take_in(note));
+        let before = hybrid.clone();
+        let changed = change(&mut hybrid);
 
         let is_pinned = hybrid.fingerprint().is_some() && !hybrid.has_pin_violation();
         if changed && is_pinned {

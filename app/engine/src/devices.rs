@@ -154,6 +154,14 @@ pub(crate) async fn unclear(client: &Client) -> Result<impl Fn(&str) -> bool + u
     })
 }
 
+/// Whether a device of this user, by its mark, was there before this one, while none that has said anything
+/// here knows it. Only the server says then that it wasn't removed, so it doesn't get the key of a backup.
+pub(crate) async fn unheard(client: &Client) -> Result<impl Fn(&str) -> bool + use<>> {
+    let first: Marks = load(client, FIRST).await?.unwrap_or_default();
+    let heard: BTreeMap<String, Marks> = load(client, HEARD).await?.unwrap_or_default();
+    Ok(move |mark: &str| first.contains(mark) && !heard.values().any(|these| these.contains(mark)))
+}
+
 /// When an approved device was first seen here, if the user hasn't said that they know it.
 pub(crate) async fn added(client: &Client) -> Result<impl Fn(&Device) -> Option<u64> + use<>> {
     let known = saved(client).await?.unwrap_or_default();
@@ -347,7 +355,24 @@ async fn shut_out(active: &Active, new: &Removed) -> Result<()> {
     all.extend(new.clone());
     let all = serde_json::to_vec(&all)?;
     client.state_store().set_custom_value(REMOVED, all).await?;
-    distrust_what_they_have(client).await
+    distrust_what_they_have(client).await?;
+    doubt_what_they_wrote(client).await
+}
+
+/// The server can hold the news of a removed device back from another one that has just come, while that one
+/// takes everything from the backup. Both know the key of it, so what this one took by then can be theirs.
+async fn doubt_what_they_wrote(client: &Client) -> Result<()> {
+    let out = kept_out(client).await?;
+    let when = removed(client).await?.into_iter();
+    // Those without a time are from before it was noted.
+    let when = when.filter(|(id, at)| *at > 1 && out.contains(id));
+    let when = when.map(|(id, at)| (id.to_string(), at)).collect();
+    let backup = client.encryption().symmetric_backup();
+    let doubted = backup.doubt_what_they_wrote(&when).await?;
+    if doubted > 0 {
+        tracing::warn!("{doubted} keys came from a backup that a removed device could write to");
+    }
+    Ok(())
 }
 
 /// Whoever has a device that was removed knows the key of the backup. With the server's help they can put
@@ -380,7 +405,8 @@ pub(crate) async fn distrust_key(client: &Client, name: &str) -> Result<()> {
     let backup = client.encryption().symmetric_backup();
     let out = names_of(kept_out(client).await?);
     backup.note_who_has(name, out).await?;
-    Ok(backup.distrust_key(name).await?)
+    backup.distrust_key(name).await?;
+    doubt_what_they_wrote(client).await
 }
 
 fn names_of(ids: BTreeSet<OwnedDeviceId>) -> BTreeSet<String> {
@@ -487,7 +513,10 @@ async fn look(active: &Active) -> Result<Option<Duration>> {
     if let Err(error) = &told {
         tracing::warn!("A new device doesn't know yet what this one knows: {error}");
     }
-    let given = crate::trust::give_backup_key(client, &clear).await;
+    let unheard = unheard(client).await?;
+    let mut heard = clear.clone();
+    heard.retain(|device| !unheard(&mark(device)));
+    let given = crate::trust::give_backup_key(client, &heard).await;
     if let Err(error) = &given {
         tracing::warn!("A new device doesn't have the key of the backup yet: {error}");
     }

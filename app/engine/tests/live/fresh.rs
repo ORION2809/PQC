@@ -1,0 +1,277 @@
+//! What a device believes that has just come. It has only the server there to ask at first, and the
+//! user's other devices know better.
+
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use serde_json::{Value, json};
+use tokio::time::sleep;
+
+use crate::{
+    Between, Device, PASSWORD, chat, find,
+    forger::{Liar, each_note},
+    group, register, server,
+};
+
+async fn signs_in(server: &str, user: &str, recovery: &str) -> Device {
+    let device = Device::new().await;
+    let sign_in = json!({ "server": server, "username": user, "password": PASSWORD });
+    device.run("account.login", sign_in).await;
+    let unlock = json!({ "recovery_key": recovery });
+    device.run("trust.unlock_recovery", unlock).await;
+    device
+}
+
+async fn strangers(who: &Device, room: &str, all: Value) {
+    let args = json!({ "room": room });
+    let what = format!("that the strangers are {all}");
+    who.until(&what, "rooms.strangers", args, |said| said["people"] == all)
+        .await;
+}
+
+/// Nobody can send this person's other devices anything.
+fn keeps_apart(line: &Between) {
+    let no_key = json!({ "one_time_keys": {}, "failures": {} });
+    line.set(move |request| {
+        let asks = request.contains("/keys/claim");
+        asks.then(|| (200, no_key.clone()))
+    });
+}
+
+/// The server shows the new laptop another Carol, and that one lets Eve into the group. The laptop has
+/// nobody to ask. What it writes down for the user's other devices doesn't bring Eve in there, and once the
+/// phone gets through to it, she's out on the laptop too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_false_friend_brings_nobody_in() {
+    let Some(server) = server() else { return };
+    let line = Between::new(&server).await;
+    let to_phone = Liar::new(&line.address).await;
+    let ((phone, alice_id, recovery), (carol, carol_id, _), (eve, eve_id, _)) = tokio::join!(
+        register(&to_phone.address, "alice"),
+        register(&server, "carol"),
+        register(&server, "eve")
+    );
+    let room = group(&phone, &[(&carol, &carol_id)]).await;
+    let admin = json!({ "room": room, "user": carol_id, "admin": true });
+    phone.run("rooms.set_role", admin).await;
+    let is_frozen = Arc::new(AtomicBool::new(false));
+    let (frozen, hers, before) = (is_frozen.clone(), carol_id.clone(), Mutex::new(Value::Null));
+    to_phone.tell(move |path, answer| {
+        if !path.contains("/keys/query") || answer["master_keys"][&hers].is_null() {
+            return;
+        }
+        let mut before = before.lock().unwrap();
+        if !frozen.load(Ordering::Relaxed) {
+            *before = answer.clone();
+        }
+        for kind in ["master_keys", "self_signing_keys", "device_keys"] {
+            answer[kind][&hers] = before[kind][&hers].clone();
+        }
+    });
+    let send = json!({ "room": room, "text": "Hello" });
+    phone.run("timeline.send", send).await;
+    carol.sees(&room, "Hello").await;
+
+    is_frozen.store(true, Ordering::Relaxed);
+    keeps_apart(&line);
+    let password = json!({ "password": PASSWORD });
+    carol.run("trust.start_over", password).await;
+    carol.run("trust.create_recovery", json!({})).await;
+    let invite = json!({ "room": room, "user": eve_id });
+    carol
+        .until("her role", "rooms.info", json!({ "room": room }), |info| {
+            let all = info["people"].as_array().unwrap();
+            all.iter()
+                .any(|one| one["user_id"] == *carol_id && one["admin"] == true)
+        })
+        .await;
+    carol.run("rooms.invite", invite).await;
+    let there = json!({ "room": room });
+    eve.until("the invite", "rooms.list", json!({}), |list| {
+        let all = list["rooms"].as_array().unwrap();
+        all.iter().any(|one| one["id"] == *room)
+    })
+    .await;
+    eve.run("rooms.accept", there.clone()).await;
+
+    // The laptop doesn't get the note either that the phone left about Carol.
+    let to_laptop = Liar::new(&server).await;
+    to_laptop.tell(|_, answer| each_note(answer, &|_| None));
+    let laptop = signs_in(&to_laptop.address, &alice_id, &recovery).await;
+    laptop
+        .until("the group", "rooms.list", json!({}), |list| {
+            let all = list["rooms"].as_array().unwrap();
+            all.iter().any(|one| one["id"] == *room)
+        })
+        .await;
+    laptop.run("timeline.open", there.clone()).await;
+    laptop
+        .until("three people", "rooms.info", there.clone(), |info| {
+            info["people"].as_array().unwrap().len() == 3
+        })
+        .await;
+    strangers(&laptop, &room, json!([])).await;
+    // By now it has told what it knows.
+    sleep(Duration::from_secs(4)).await;
+    strangers(&phone, &room, json!([eve_id])).await;
+    let send = json!({ "room": room, "text": "Not for Eve" });
+    let sent = phone.engine.dispatch("timeline.send", send.clone()).await;
+    assert_eq!(sent.unwrap_err().code, "not_let_in");
+
+    line.set(|_| None);
+    laptop
+        .until("the other Carol", "trust.changed", there, |changed| {
+            changed["people"][0]["user"] == *carol_id
+        })
+        .await;
+    strangers(&laptop, &room, json!([eve_id])).await;
+    let sent = laptop.engine.dispatch("timeline.send", send).await;
+    assert!(sent.is_err());
+}
+
+/// The phone removed the tablet, and the server only says that it did. The laptop comes after that, and
+/// can't hear it from the phone. So nobody but the server has told it about the tablet.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_backup_isnt_for_a_device_that_nobody_speaks_of() {
+    let Some(server) = server() else { return };
+    let line = Between::new(&server).await;
+    let (phone, alice_id, recovery) = register(&line.address, "alice").await;
+    let tablet = signs_in(&server, &alice_id, &recovery).await;
+    let id = tablet.run("app.state", json!({})).await["device_id"].clone();
+    phone
+        .until("the tablet", "trust.devices", json!({}), |list| {
+            list["devices"].as_array().unwrap().len() == 2
+        })
+        .await;
+    let no_key = json!({ "one_time_keys": {}, "failures": {} });
+    line.set(move |request| {
+        if request.contains("/delete_devices") {
+            return Some((200, json!({})));
+        }
+        // Nor what it would send in a session that is there already.
+        let says = request.contains("/keys/claim") || request.contains("/sendToDevice/");
+        says.then(|| (200, no_key.clone()))
+    });
+    let remove = json!({ "device": id, "password": PASSWORD });
+    phone.run("trust.remove_device", remove).await;
+
+    // It says nothing itself: whoever has it leaves it closed.
+    let passcode = json!({ "passcode": "2718281" });
+    tablet.run("app.set_passcode", passcode.clone()).await;
+    tablet.run("app.lock", json!({})).await;
+    let laptop = signs_in(&server, &alice_id, &recovery).await;
+    sleep(Duration::from_secs(3)).await;
+    let password = json!({ "password": PASSWORD });
+    laptop.run("account.prove", password).await;
+    let made = laptop.run("trust.create_recovery", json!({})).await;
+    let kept = json!({ "recovery_key": made["recovery_key"] });
+    laptop.run("trust.recovery_kept", kept).await;
+    sleep(Duration::from_secs(4)).await;
+    // Once the phone gets through, it has the new key and the tablet still doesn't.
+    line.set(|request| {
+        let removes = request.contains("/delete_devices");
+        removes.then(|| (200, json!({})))
+    });
+    phone
+        .until("the backup", "trust.protection", json!({}), |now| {
+            now["backup"] == true
+        })
+        .await;
+    tablet.run("app.unlock", passcode).await;
+    sleep(Duration::from_secs(6)).await;
+    let now = tablet.run("trust.protection", json!({})).await;
+    assert_eq!(now["backup"], false, "the tablet has it: {now:#}");
+}
+
+/// Messages as they were before they were deleted.
+fn undelete(answer: &mut Value, seen: &mut HashMap<String, Value>) {
+    match answer {
+        Value::Array(all) => {
+            all.retain(|one| one["type"] != "m.room.redaction");
+            for one in all {
+                undelete(one, seen);
+            }
+        }
+        Value::Object(fields) => {
+            let id = fields.get("event_id").and_then(Value::as_str);
+            if let Some(id) = id.map(ToOwned::to_owned) {
+                let has_text = fields
+                    .get("content")
+                    .is_some_and(|content| content["ciphertext"].is_string());
+                if has_text {
+                    seen.insert(id, fields["content"].clone());
+                } else if let Some(before) = seen.get(&id) {
+                    fields.insert("content".to_owned(), before.clone());
+                    fields.remove("unsigned");
+                }
+            }
+            for one in fields.values_mut() {
+                undelete(one, seen);
+            }
+        }
+        _ => (),
+    }
+}
+
+/// The server kept two messages that were deleted, and shows them to a new device as if nothing had
+/// happened. The new one has their keys from the backup.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_device_hears_what_was_deleted_before() {
+    let Some(server) = server() else { return };
+    let (to_phone, to_laptop) = (Liar::new(&server).await, Liar::new(&server).await);
+    let seen: Arc<Mutex<HashMap<String, Value>>> = Arc::default();
+    let sees = seen.clone();
+    to_phone.tell(move |_, answer| undelete(&mut answer.clone(), &mut sees.lock().unwrap()));
+    let ((phone, alice_id, recovery), (bob, bob_id, _)) = tokio::join!(
+        register(&to_phone.address, "alice"),
+        register(&server, "bob")
+    );
+    let room = chat(&phone, &bob, &bob_id).await;
+    let texts = ["Forget this", "Say nothing", "Say this"];
+    for (who, text) in [(&phone, texts[0]), (&bob, texts[1]), (&bob, texts[2])] {
+        let send = json!({ "room": room, "text": text });
+        who.run("timeline.send", send).await;
+        phone.sees(&room, text).await;
+    }
+    for (who, text) in [(&phone, texts[0]), (&bob, texts[1])] {
+        let event = who.sees(&room, text).await["event"].clone();
+        let delete = json!({ "room": room, "event": event });
+        who.run("timeline.delete", delete).await;
+    }
+    let is_gone = |all: &[Value]| {
+        let is_there = |text| find(all, text).is_some();
+        !is_there(texts[0]) && !is_there(texts[1]) && is_there(texts[2])
+    };
+    phone
+        .messages(&room, "one message", |all| is_gone(all))
+        .await;
+    // The backup has the keys by then.
+    sleep(Duration::from_secs(5)).await;
+
+    to_laptop.tell(move |_, answer| {
+        // It could also say nothing about whom she writes with.
+        if let Some(all) = answer.pointer_mut("/extensions/account_data/global") {
+            let all = all.as_array_mut().unwrap();
+            all.retain(|one| one["type"] != "m.direct");
+        }
+        undelete(answer, &mut seen.lock().unwrap());
+    });
+    let laptop = signs_in(&to_laptop.address, &alice_id, &recovery).await;
+    laptop
+        .until("whom it's with", "rooms.list", json!({}), |list| {
+            let all = list["rooms"].as_array().unwrap();
+            let one = all.iter().find(|one| one["id"] == *room);
+            one.is_some_and(|one| one["contact"] == *bob_id)
+        })
+        .await;
+    sleep(Duration::from_secs(5)).await;
+    laptop
+        .messages(&room, "one message", |all| is_gone(all))
+        .await;
+}

@@ -4073,6 +4073,8 @@ mod calls;
 mod devices;
 #[path = "live/forger.rs"]
 mod forger;
+#[path = "live/fresh.rs"]
+mod fresh;
 #[path = "live/guards.rs"]
 mod guards;
 #[path = "live/missing.rs"]

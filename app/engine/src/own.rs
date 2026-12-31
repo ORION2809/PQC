@@ -34,7 +34,7 @@ use crate::{
     clock::there,
     devices,
     disappearing::{internal, now},
-    let_in, timer, trust,
+    let_in, rooms, timer, trust,
 };
 
 const KIND: &str = "io.github.orion2809.known";
@@ -44,6 +44,8 @@ const ASK: &str = "io.github.orion2809.known_ask";
 const ASK_SINCE: &[u8] = b"nacre.own.ask_since";
 const RECEIPTS: &[u8] = b"nacre.own.receipts";
 const DAY: u64 = 24 * 60 * 60 * 1000;
+/// A new device hears what was deleted since then.
+const LONG_AGO: u64 = 400 * DAY;
 const KEY: &[u8] = b"nacre.own.known";
 /// The devices that were told.
 const TOLD: &[u8] = b"nacre.own.told";
@@ -85,6 +87,9 @@ struct Known {
     devices: BTreeSet<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     receipts: Option<Receipts>,
+    /// Whom the chats for two are with, and nobody for the groups.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    with: BTreeMap<OwnedRoomId, String>,
     /// The chats that this user deleted, and when.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     gone: BTreeMap<OwnedRoomId, u64>,
@@ -176,9 +181,12 @@ async fn all(client: &Client) -> Result<Vec<Known>> {
             ..Known::default()
         });
     }
-    let mut timers = BTreeMap::new();
+    let (mut timers, mut with) = (BTreeMap::new(), BTreeMap::new());
     for room in client.joined_rooms() {
         let id = room.room_id().to_owned();
+        if let Some(known) = rooms::known_with(&room).await? {
+            with.insert(id.clone(), known);
+        }
         if let Some(said) = timer::said(&room).await? {
             timers.insert(id.clone(), said);
         }
@@ -188,6 +196,12 @@ async fn all(client: &Client) -> Result<Vec<Known>> {
                 ..Known::default()
             });
         }
+    }
+    for with in in_parts(with) {
+        parts.push(Known {
+            with,
+            ..Known::default()
+        });
     }
     for timers in in_parts(timers) {
         parts.push(Known {
@@ -347,6 +361,16 @@ async fn answer(client: &Client, message: &ToDeviceMessage) -> Result<()> {
     // Their clocks differ a little, and what was just on its way then may never have come.
     let since = since.saturating_sub(DAY);
     let mut parts = all(client).await?;
+    parts.extend(gone_since(client, since).await?);
+    for part in parts {
+        send(client, vec![&by], &part).await?;
+    }
+    Ok(())
+}
+
+/// The chats that this user deleted since then, and the messages that whoever wrote them deleted.
+async fn gone_since(client: &Client, since: u64) -> Result<Vec<Known>> {
+    let mut parts = Vec::new();
     for gone in in_parts(crate::gone::since(client, since).await?) {
         parts.push(Known {
             gone,
@@ -365,10 +389,7 @@ async fn answer(client: &Client, message: &ToDeviceMessage) -> Result<()> {
             }
         }
     }
-    for part in parts {
-        send(client, vec![&by], &part).await?;
-    }
-    Ok(())
+    Ok(parts)
 }
 
 async fn said_about_receipts(client: &Client) -> Result<Option<Receipts>> {
@@ -400,9 +421,14 @@ pub(crate) async fn set_receipts(client: &Client, on: bool) -> Result<()> {
 }
 
 /// Those that didn't get all of it.
+///
+/// The server knows what the user deleted before that, and only the older devices know that it was. It could
+/// show it to the new one.
 async fn tell(client: &Client, devices: &[&Device]) -> Result<BTreeSet<OwnedDeviceId>> {
     let mut missed = BTreeSet::new();
-    for part in all(client).await? {
+    let mut parts = all(client).await?;
+    parts.extend(gone_since(client, now().saturating_sub(LONG_AGO)).await?);
+    for part in parts {
         missed.extend(send(client, devices.to_vec(), &part).await?);
     }
     Ok(missed)
@@ -473,6 +499,24 @@ fn take_in_people(all: &mut Who, more: Who) {
     }
 }
 
+/// This device can have seen somebody else first where another one knows better. From then on that's
+/// somebody new, whom the user hasn't accepted. To be called when either comes: what the other one knows, or
+/// what the server shows.
+pub(crate) async fn compare(client: &Client, people: &[OwnedUserId]) -> Result<()> {
+    let told = load(client).await?;
+    let known: Vec<_> = people
+        .iter()
+        .filter_map(|user| Some((user, told.get(user)?)))
+        .collect();
+    for (user, name) in &known {
+        if client.encryption().know_as(user, name).await? {
+            tracing::warn!("The server showed this device somebody else for {user}");
+        }
+    }
+    let known: Vec<_> = known.into_iter().map(|(user, _)| user.clone()).collect();
+    let_in::unlearn(client, &known).await
+}
+
 /// What the page has to hear about.
 #[derive(Default)]
 struct News {
@@ -499,6 +543,7 @@ async fn hear(active: &Active, message: ToDeviceMessage) -> Result<News> {
         take_in_people(&mut all, known.people);
         let all = serde_json::to_vec(&all)?;
         client.state_store().set_custom_value(KEY, all).await?;
+        compare(client, &people).await?;
     }
     if !known.out.is_empty() {
         devices::are_out(active, known.out).await?;
@@ -511,6 +556,9 @@ async fn hear(active: &Active, message: ToDeviceMessage) -> Result<News> {
     }
     if !known.blocked.is_empty() {
         blocked::hear(active, &known.blocked).await?;
+    }
+    for (room, with) in known.with {
+        rooms::hear_with(client, &room, &with).await?;
     }
     for (room, group) in known.groups {
         let_in::hear(client, &room, group).await?;

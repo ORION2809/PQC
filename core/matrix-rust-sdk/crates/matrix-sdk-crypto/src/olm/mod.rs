@@ -34,7 +34,7 @@ pub(crate) use account::{OlmDecryptionInfo, note_used_session};
 pub use group_sessions::{
     BackedUpRoomKey, EncryptionSettings, ExportedRoomKey, ForwarderData, InboundGroupSession,
     KnownSenderData, OutboundGroupSession, OutboundGroupSessionEncryptionResult,
-    PickledInboundGroupSession, PickledOutboundGroupSession, SenderData, SenderDataType,
+    FromBackup, PickledInboundGroupSession, PickledOutboundGroupSession, SenderData, SenderDataType,
     SessionCreationError, SessionExportError, SessionKey, ShareInfo,
 };
 pub(crate) use group_sessions::{

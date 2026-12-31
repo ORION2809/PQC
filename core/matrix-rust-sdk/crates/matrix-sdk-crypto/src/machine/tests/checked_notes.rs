@@ -407,3 +407,36 @@ fn test_the_name_of_a_note() {
         "io.github.orion2809.checked.cf85538edf2c7cc62a57ec8983790052"
     );
 }
+
+/// The phone says as whom it knows Bob, and the laptop saw somebody else first.
+#[async_test]
+async fn test_what_an_own_device_says_counts_more_than_the_first_look() {
+    require_certificates();
+    let (alice, other) = (alice_herself().await, Person::new(bob()).await);
+    show(&other, &master_key(&other).await, true, &alice).await;
+    let seen = identity(&alice, bob()).await;
+    let name = seen.name().unwrap();
+    assert!(!seen.identity_needs_user_approval());
+    let knows = async |name: &str| alice.machine.know_as(bob(), name).await.unwrap();
+    let is_changed = async || identity(&alice, bob()).await.identity_needs_user_approval();
+
+    // The same one, somebody without keys here, and no name at all.
+    assert!(!knows(&name).await);
+    assert!(!alice.machine.know_as(user_id!("@eve:localhost"), &name).await.unwrap());
+    assert!(!knows("Bob").await);
+    assert!(!is_changed().await);
+
+    let real = base64_encode([7; 32]);
+    assert!(knows(&real).await);
+    assert!(is_changed().await);
+    assert!(!knows(&real).await);
+    // The phone went on with a new identity of his, and this is it.
+    assert!(!knows(&name).await);
+    assert!(!is_changed().await);
+
+    // What the user decides here stands.
+    assert!(knows(&real).await);
+    assert!(identity(&alice, bob()).await.pin_if_shown(&name).await.unwrap());
+    assert!(!knows(&real).await);
+    assert!(!is_changed().await);
+}

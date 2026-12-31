@@ -280,6 +280,12 @@ pub(crate) async fn is_from_them(client: &Client, info: &EncryptionInfo) -> bool
     if !matches!(identity, Ok(Some(identity)) if !identity.needs_approval()) {
         return false;
     }
+    if !matches!(
+        crate::let_in::is_told_otherwise(client, &info.sender).await,
+        Ok(false)
+    ) {
+        return false;
+    }
     let Some(device) = &info.sender_device else {
         return true;
     };

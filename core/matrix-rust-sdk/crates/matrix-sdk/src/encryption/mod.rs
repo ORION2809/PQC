@@ -1785,6 +1785,17 @@ impl Encryption {
         self.client.olm_machine().await.as_ref()?.sign_words(room, words).await
     }
 
+    /// Another device of this user knows this person by that fingerprint.
+    /// Returns whether this one knew somebody else until now, whom the user
+    /// hasn't accepted here.
+    #[cfg(feature = "post-quantum")]
+    pub async fn know_as(&self, user: &UserId, fingerprint: &str) -> Result<bool> {
+        match self.client.olm_machine().await.as_ref() {
+            Some(olm) => Ok(olm.know_as(user, fingerprint).await?),
+            None => Ok(false),
+        }
+    }
+
     /// Whether this user said that about the room, going by the identity that
     /// this device knows of them.
     #[cfg(feature = "post-quantum")]

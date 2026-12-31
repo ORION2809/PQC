@@ -244,7 +244,11 @@ Each device keeps a book of who belongs in each group:
 - Which chats are for two is a list on the server. A device writes down that a chat is a group when it makes one, accepts
   an invitation to one or writes there, and a chat with a book is one. After that the list can't turn it into a chat for two,
   where nobody looks who let somebody in.
-- The book stands in the account too, signed in the same way, for one's other devices.
+- The book stands in the account too, signed in the same way, for one's other devices. With it stand the fingerprints of
+  those by whose word somebody is in it (`heard`). A new device could have taken somebody else for one of them, so another device
+  that knows them better leaves such a note out and writes its own.
+- When a device hears from an older one that somebody is another person than the one it saw, whom that one brought in goes out
+  of its book again, and everybody's words are read once more.
 - The groups that a device had before this began with everyone who was in them.
 
 If someone is in the group and not in the book, nothing is sent there and no call key goes to them, until the user
@@ -397,7 +401,10 @@ to the backup meanwhile, and it's looked at once more right before room keys fro
 devices that have it. So each device sees by itself that a removed one has a key, also a newer one than the device had that removed it.
 What another device says about removed devices and old keys is limited in number and form, and a time that is still to come
 counts as now: the one that says so can be the one that is about to be removed.
-A new device that opens the backup before it has heard who was removed can't know better.
+A new device that opens the backup before it has heard who was removed can't know better. So each key remembers which backup it
+came from and when. Once the device hears that somebody else could write there since then, those keys say nothing any more about
+who sent them, here and in the next backup; a copy that comes another way does. And a device that was there before this one gets
+the key of a new backup only once a device that speaks to this one knows it.
 Only a new identity ends all of this for good. That a device was once compared with pictures ends with the identity, too: a
 device counts by itself only from the comparison until its owner has another identity, and gets none of the new private keys. A backup key that another device sent is thrown away then, too, if it still waits.
 
@@ -553,9 +560,10 @@ begins with new notes.
 **What a server could still do with that** is to keep all of it from a new device, or show it an older state that the user
 signed once: somebody else as a contact, or somebody in a group who was taken out since. So as soon as a device sees a
 new approved one of the same user, it sends that one `io.github.orion2809.known`, encrypted for it: the fingerprints
-of the user's contacts, who belongs in each group (6c), whom the user blocked (8d), how long messages stay (6c) and which
-devices were removed (8). If the
-server shows the new device other people than that, the app asks before anything is sent. If the server gives no key for the new
+of the user's contacts, who belongs in each group (6c), whom each chat for two is with, whom the user blocked (8d), how long messages stay (6c), which
+devices were removed (8), and which chats and messages were deleted in the last 400 days. If the
+server shows the new device other people than that, they count as changed: the app asks before anything is sent, and what they
+write from then on stays closed until the user has said that it's them. If the server gives no key for the new
 device, the other one tries again until it could tell it. What stays: until an older
 device has been online once more, and for whoever has only one, the server's word is all there is.
 

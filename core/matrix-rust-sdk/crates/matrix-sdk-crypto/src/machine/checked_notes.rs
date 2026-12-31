@@ -49,7 +49,7 @@ use zeroize::Zeroizing;
 use super::OlmMachine;
 use crate::{
     UserIdentityData,
-    identities::certificate::Note,
+    identities::certificate::{Fingerprint, Note},
     store::{
         Result as StoreResult,
         types::{Changes, IdentityChanges},
@@ -278,6 +278,37 @@ impl OlmMachine {
         sent.insert(user.to_owned(), ours);
 
         Ok(Some(content))
+    }
+
+    /// Another device of this user knows this person by that fingerprint, as
+    /// [`UserIdentity::fingerprint`] says it. If this device only saw
+    /// somebody else first, that one counts as changed from now on. Returns
+    /// whether it was so.
+    ///
+    /// [`UserIdentity::fingerprint`]: crate::UserIdentity::fingerprint
+    pub async fn know_as(&self, user: &UserId, fingerprint: &str) -> StoreResult<bool> {
+        let fingerprint = base64_decode(fingerprint).ok();
+        let Some(fingerprint) = fingerprint.and_then(|one| Fingerprint::try_from(one).ok()) else {
+            return Ok(false);
+        };
+        let store = self.store().crypto_store();
+        let _guard = store.identities_lock.lock().await;
+        let Some(UserIdentityData::Other(identity)) = store.get_user_identity(user).await? else {
+            return Ok(false);
+        };
+        let was_changed = identity.has_pin_violation();
+        if !identity.told(fingerprint) {
+            return Ok(false);
+        }
+        let is_changed = identity.has_pin_violation();
+        let changed = vec![identity.into()];
+        store
+            .save_changes(Changes {
+                identities: IdentityChanges { changed, ..Default::default() },
+                ..Default::default()
+            })
+            .await?;
+        Ok(is_changed && !was_changed)
     }
 
     /// The note about this person couldn't be sent.

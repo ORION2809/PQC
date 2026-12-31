@@ -1058,12 +1058,15 @@ impl Engine {
     /// would have none otherwise until they get the new recovery key.
     async fn share_backup_key(&self, client: &Client) {
         let encryption = client.encryption();
-        let (Ok(Some(key)), Ok(devices)) = (
+        let (Ok(Some(key)), Ok(mut devices), Ok(unheard)) = (
             encryption.symmetric_backup().key().await,
             devices_to_tell(client).await,
+            crate::devices::unheard(client).await,
         ) else {
             return;
         };
+        // Those get it once another one says that it knows them, see `give_backup_key`.
+        devices.retain(|device| !unheard(&crate::devices::mark(device)));
         if devices.is_empty() {
             return;
         }
@@ -1789,6 +1792,12 @@ impl Engine {
             }
             while let Some(change) = changes.next().await {
                 let people: Vec<_> = change.new.keys().chain(change.changed.keys()).collect();
+                if let Some(active) = account.upgrade() {
+                    let people: Vec<_> = people.iter().map(|user| (*user).clone()).collect();
+                    if let Err(error) = crate::own::compare(&active.client, &people).await {
+                        tracing::warn!("Who somebody is wasn't compared: {error}");
+                    }
+                }
                 engine.emit("trust.identities", json!({ "people": people }));
                 // Compared on another device. What waited here for that goes now.
                 let changed: Vec<_> = change.changed.keys().cloned().collect();

@@ -1701,13 +1701,17 @@ async fn members_within(room: &Room, wait: Duration) -> Result<Vec<RoomMember>> 
 }
 
 const FOR_TWO: &str = "nacre.for_two.";
+/// Before the name of somebody whom only the server's list said it.
+const SHOWN: &str = "~";
 
 /// Remember whom this chat is with, now that something is sent to it. Later
 /// the server can't make a group of it, or put someone else in their place.
 pub(crate) async fn remember_contact(room: &Room) -> Result<()> {
-    match other_person(room).await {
-        Some(contact) => is_with(room, &contact).await,
-        None => is_a_group(room).await,
+    match (remembered(room).await?, other_person(room).await) {
+        (Some(_), _) => Ok(()),
+        // Only the server's list said so.
+        (None, Some(contact)) => remember(room, &format!("{SHOWN}{contact}")).await,
+        (None, None) => is_a_group(room).await,
     }
 }
 
@@ -1723,15 +1727,48 @@ async fn is_with(room: &Room, contact: &UserId) -> Result<()> {
     remember(room, contact.as_str()).await
 }
 
-async fn remember(room: &Room, with: &str) -> Result<()> {
-    if remembered(room).await?.is_none() {
-        let key = format!("{FOR_TWO}{}", room.room_id());
-        room.client()
-            .state_store()
-            .set_custom_value(key.as_bytes(), with.as_bytes().to_vec())
-            .await?;
+/// What another device of this user should know about it: whom a chat for two is with, and nobody for a group.
+pub(crate) async fn known_with(room: &Room) -> Result<Option<String>> {
+    Ok(match remembered(room).await? {
+        Some(Known::ForTwo(contact)) => Some(contact.into()),
+        Some(Known::Group) => Some(String::new()),
+        Some(Known::Shown(_)) | None => None,
+    })
+}
+
+/// A device that has just come has only the server's list to go by, and another one knows better. What this
+/// one knows by itself stands.
+pub(crate) async fn hear_with(client: &Client, room: &RoomId, with: &str) -> Result<()> {
+    if !with.is_empty() && UserId::parse(with).is_err() {
+        return Ok(());
+    }
+    if matches!(
+        remembered_of(client, room).await?,
+        None | Some(Known::Shown(_))
+    ) {
+        write_down(client, room, with).await?;
     }
     Ok(())
+}
+
+async fn write_down(client: &Client, room: &RoomId, with: &str) -> Result<()> {
+    let key = format!("{FOR_TWO}{room}");
+    let store = client.state_store();
+    store
+        .set_custom_value(key.as_bytes(), with.as_bytes().to_vec())
+        .await?;
+    Ok(())
+}
+
+async fn remember(room: &Room, with: &str) -> Result<()> {
+    match remembered(room).await? {
+        None => write_down(&room.client(), room.room_id(), with).await,
+        // It's known here by itself from now on.
+        Some(Known::Shown(_)) if !with.starts_with(SHOWN) => {
+            write_down(&room.client(), room.room_id(), with).await
+        }
+        _ => Ok(()),
+    }
 }
 
 /// That chat is deleted. Whoever is asked to it again says anew whom it's with.
@@ -1746,13 +1783,18 @@ pub(crate) async fn forget_contact(client: &Client, room: &RoomId) -> Result<()>
 
 enum Known {
     ForTwo(OwnedUserId),
+    /// The same, but only the server's list said so then.
+    Shown(OwnedUserId),
     Group,
 }
 
 /// What this device wrote down about whom the chat is with.
 async fn remembered(room: &Room) -> Result<Option<Known>> {
-    let key = format!("{FOR_TWO}{}", room.room_id());
-    let client = room.client();
+    remembered_of(&room.client(), room.room_id()).await
+}
+
+async fn remembered_of(client: &Client, room: &RoomId) -> Result<Option<Known>> {
+    let key = format!("{FOR_TWO}{room}");
     let saved = client
         .state_store()
         .get_custom_value(key.as_bytes())
@@ -1761,21 +1803,27 @@ async fn remembered(room: &Room) -> Result<Option<Known>> {
         .and_then(|saved| String::from_utf8(saved).ok())
         .and_then(|saved| match &*saved {
             "" => Some(Known::Group),
-            contact => UserId::parse(contact).ok().map(Known::ForTwo),
+            contact => match contact.strip_prefix(SHOWN) {
+                Some(shown) => UserId::parse(shown).ok().map(Known::Shown),
+                None => UserId::parse(contact).ok().map(Known::ForTwo),
+            },
         }))
 }
 
 /// The other person of a chat for two. The server's word on it counts only for a chat of which this
 /// device knows nothing yet.
 async fn with_whom(room: &Room) -> Result<Option<OwnedUserId>> {
-    Ok(match remembered(room).await? {
-        Some(Known::ForTwo(contact)) => Some(contact),
-        Some(Known::Group) => None,
-        None => match contact(room) {
-            Some(_) if let_in::knows_people(room).await? => None,
-            contact => contact,
-        },
-    })
+    let shown = match remembered(room).await? {
+        Some(Known::ForTwo(contact)) => return Ok(Some(contact)),
+        Some(Known::Group) => return Ok(None),
+        Some(Known::Shown(contact)) => Some(contact),
+        None => contact(room),
+    };
+    // Of a group this device knows who belongs in it, and of a chat for two nobody says so.
+    match shown {
+        Some(_) if let_in::knows_people(room).await? => Ok(None),
+        shown => Ok(shown),
+    }
 }
 
 /// The other person of a chat for two.
