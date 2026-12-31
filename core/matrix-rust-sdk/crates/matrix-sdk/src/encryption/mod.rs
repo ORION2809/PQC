@@ -1347,6 +1347,7 @@ impl Encryption {
     /// too, see `SymmetricBackup::forget_session`.
     pub async fn forget_room_key(&self, room_id: &ruma::RoomId, session_id: &str) -> Result<()> {
         if let Some(olm) = self.client.olm_machine().await.as_ref() {
+            #[cfg(feature = "post-quantum")]
             self.symmetric_backup().note_forgotten(room_id, &[session_id.to_owned()]).await?;
             olm.forget_room_key(room_id, session_id).await?;
         }

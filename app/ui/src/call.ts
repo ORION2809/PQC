@@ -140,7 +140,7 @@ let away = new Set<string>()
 let changed = new Set<string>()
 const belongs = (participant: RemoteParticipant) => members.has(participant.identity)
 
-let live: { room: Room; keys: Keys; worker: Worker; voices: Voices; undecodable: Set<string>; rebuilt: boolean } | null = null
+let live: { room: Room; keys: Keys; worker: Worker; voices: Voices; undecodable: Set<string>; rebuilt: boolean; sent: Set<LocalTrack> } | null = null
 /** The keys of this call. They can arrive before the connection stands, and a new connection needs them again. */
 let known: Key[] = []
 /** Before that, nobody can say that the call with them is protected: they may be silent, and then nothing fails to open. */
@@ -691,7 +691,7 @@ async function connect(ticket: Ticket) {
     publishDefaults: { simulcast: true, red: true, dtx: false },
     disconnectOnPageLeave: true,
   })
-  live = { room, keys, worker, voices: new Voices(), undecodable: new Set(), rebuilt: false }
+  live = { room, keys, worker, voices: new Voices(), undecodable: new Set(), rebuilt: false, sent: new Set() }
   // Someone can hang up at any moment while this goes on.
   const gone = () => {
     if (live?.room === room) return
@@ -725,6 +725,17 @@ async function connect(ticket: Ticket) {
     if (mic && !wanted.mic) say('Your microphone went off, so the others don’t hear you.', 'error')
     if (camera && !wanted.camera) say('Your camera went off.', 'error')
   })
+  // Each track goes by the name and the kind that the server gives it in its answer. With wrong ones a button would
+  // switch off another track, or none, and the microphone would stay on behind it.
+  room.on(RoomEvent.LocalTrackPublished, ({ source, track }) => {
+    if (!track || live?.room !== room) return
+    const isMixedUp = source !== track.source || [...live.sent].some((other) => other !== track && other.sid === track.sid)
+    live.sent.add(track)
+    if (!isMixedUp) return
+    say('The call ended, because the server mixed up what goes out from here.', 'error')
+    void leaveCall()
+  })
+  room.on(RoomEvent.LocalTrackUnpublished, ({ track }) => { if (track && live?.room === room) live.sent.delete(track) })
   // The system can keep the microphone or the camera to itself, for example for a phone call or with a key of the laptop.
   room.on(RoomEvent.LocalTrackPublished, ({ track }) => {
     const what = track?.source === Track.Source.Microphone ? 'microphone' : track?.source === Track.Source.Camera ? 'camera' : null
@@ -1007,6 +1018,8 @@ async function drop() {
   const old = live
   live = null
   if (!old) return
+  // LiveKit does that for those which it knows. This is by what was really sent.
+  for (const track of [...opened, ...old.sent]) track.stop()
   // Leaving the page's room object also removes what plays sound.
   old.room.remoteParticipants.forEach((person) => person.trackPublications.forEach(({ track }) => track && takeOff(track)))
   // The server can break the connection whenever it likes. What was heard before that doesn't play again.

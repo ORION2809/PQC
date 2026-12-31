@@ -55,8 +55,9 @@ const page = self as unknown as { onmessage: (event: { data: { kind: string; dat
 
 /** A line that was used before can carry someone else now. `null` if nobody can say which line is meant. */
 function used(before: string, person: string, track: string): string | null {
+  // Two lines can have one name also with the same person: one of them would go on under it, and carry the next one.
   const lines = [...pipes].filter((pipe) => pipe.track === before)
-  if (new Set(lines.map((line) => line.person)).size > 1) return null
+  if (lines.length > 1) return null
   const name = named(lines[0]?.person ?? person, before)
   for (const line of lines) Object.assign(line, { person, track })
   return name
@@ -66,6 +67,9 @@ const onmessage = page.onmessage
 page.onmessage = ({ data: { kind, data } }) => {
   // A new connection of the same call goes on from where the last one was.
   if (kind === 'heard') return postMessage({ kind, data: people })
+  // The app sends no data. LiveKit would answer the server's questions by itself, with words that the server picks
+  // under this device's key.
+  if (kind === 'encryptDataRequest' || kind === 'decryptDataRequest') return
   if (kind === 'heard before') return void (people = onceMore(data as unknown as Map<string, Once>))
   const { participantIdentity: person, trackId: track } = data ?? {}
   const own = { trackId: named(person, track) }

@@ -5,6 +5,9 @@ const UNSEEN = /[\u00ad\u061c\u115f\u1160\u180e\u200b\u200e\u200f\u202a-\u202e\u
 /** More signs on one letter than any script needs. They'd cover what stands above and below. */
 const PILED = /(\p{M}{4})\p{M}+/gu
 
+/** The same for longer texts. Some scripts put a few more on one letter there. */
+export const unpiled = (text: string) => text.replace(/(\p{M}{8})\p{M}+/gu, '$1')
+
 /** Nobody reads that far, and going through an endless name again and again would hold up the whole app. */
 const LONG = 1000
 const cut = (name: string, end = 0) => (name.length > LONG + end ? name.slice(0, LONG) + name.slice(name.length - end) : name)

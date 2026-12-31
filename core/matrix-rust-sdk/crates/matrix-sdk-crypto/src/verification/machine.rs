@@ -351,12 +351,15 @@ impl VerificationMachine {
             // knows nothing of its first question. Only the newer one counts.
             let asks_again = !old_verification.we_started()
                 && !request.we_started()
-                && old_verification.other_device_id().is_some()
-                && old_verification.other_device_id() == request.other_device_id();
+                && (old_verification.is_unanswered()
+                    || old_verification.other_device_id().is_some()
+                        && old_verification.other_device_id() == request.other_device_id());
             if asks_again {
+                let is_unanswered = old_verification.is_unanswered();
                 if !old_verification.is_cancelled()
                     && !old_verification.is_done()
                     && let Some(r) = old_verification.cancel()
+                    && !is_unanswered
                 {
                     self.verifications.add_request(r.into())
                 }
@@ -372,7 +375,10 @@ impl VerificationMachine {
                 let old_stays = old_verification.flow_id().as_str() < request.flow_id().as_str();
                 let goes = if old_stays { &request } else { &*old_verification };
 
-                if let Some(r) = goes.cancel() {
+                let is_unanswered = goes.is_unanswered();
+                if let Some(r) = goes.cancel()
+                    && !is_unanswered
+                {
                     self.verifications.add_request(r.into())
                 }
                 continue;
@@ -387,12 +393,13 @@ impl VerificationMachine {
                     with the same user is ongoing. Cancelling both requests."
                 );
 
-                if let Some(r) = old_verification.cancel() {
-                    self.verifications.add_request(r.into())
-                }
-
-                if let Some(r) = request.cancel() {
-                    self.verifications.add_request(r.into())
+                for goes in [&*old_verification, &request] {
+                    let is_unanswered = goes.is_unanswered();
+                    if let Some(r) = goes.cancel()
+                        && !is_unanswered
+                    {
+                        self.verifications.add_request(r.into())
+                    }
                 }
             }
         }
@@ -667,6 +674,10 @@ impl VerificationMachine {
                     } else {
                         flow_id_mismatch();
                     }
+                } else if cfg!(feature = "post-quantum") {
+                    // This app always asks first. An answer to this would show anybody whether
+                    // this device is connected right now.
+                    trace!("A comparison that nobody asked for, ignoring it");
                 } else if let FlowId::ToDevice(_) = flow_id {
                     // TODO remove this soon, this has been deprecated by
                     // MSC3122
@@ -794,7 +805,7 @@ mod tests {
     use ruma::{
         MilliSecondsSinceUnixEpoch, TransactionId, UserId, event_id,
         events::{
-            AnyMessageLikeEvent,
+            AnyMessageLikeEvent, AnyToDeviceEvent,
             room::message::{MessageType, RoomMessageEventContent},
         },
         room_id, user_id,
@@ -958,6 +969,7 @@ mod tests {
     }
 
     #[async_test]
+    #[cfg_attr(feature = "post-quantum", ignore = "this app always asks first")]
     async fn test_full_flow() {
         let (alice_machine, bob) = setup_verification_machine().await;
 
@@ -1014,6 +1026,7 @@ mod tests {
     #[cfg(not(target_os = "macos"))]
     #[expect(clippy::unchecked_time_subtraction)]
     #[async_test]
+    #[cfg_attr(feature = "post-quantum", ignore = "this app always asks first")]
     async fn test_timing_out() {
         use std::time::Duration;
 
@@ -1038,6 +1051,7 @@ mod tests {
     /// Test to ensure that we cancel both verifications if a second one gets
     /// started while another one is going on.
     #[async_test]
+    #[cfg_attr(feature = "post-quantum", ignore = "this app always asks first")]
     async fn test_double_verification_cancellation() {
         let (machine, bob_store) = verification_machine().await;
 
@@ -1137,6 +1151,29 @@ mod tests {
         // more, because it was closed in between, so only the newer one counts.
         assert!(alice_request.is_cancelled());
         assert!(!second_request.is_cancelled());
+        // Nobody answered him here, so he doesn't hear that this device is connected.
+        let says = || machine.outgoing_messages().len();
+        assert_eq!(says(), 0);
+        #[cfg(feature = "post-quantum")]
+        {
+            let start = serde_json::json!({
+                "type": "m.key.verification.start",
+                "sender": bob_id(),
+                "content": {
+                    "from_device": bob_device_id(), "transaction_id": "nobody_asked",
+                    "method": "m.sas.v1", "key_agreement_protocols": ["other"], "hashes": ["other"],
+                    "message_authentication_codes": ["other"], "short_authentication_string": ["other"],
+                },
+            });
+            let start: AnyToDeviceEvent = serde_json::from_value(start).unwrap();
+            let start = OutgoingContent::ToDevice(start.content().into());
+            machine
+                .receive_any_event(&wrap_any_to_device_content(bob_id(), start))
+                .await
+                .unwrap();
+            assert_eq!(says(), 0);
+            assert!(machine.get_sas(bob_id(), "nobody_asked").is_none());
+        }
 
         // And if both ask at the same moment, each side keeps the same one of the two.
         let (ours, _) =

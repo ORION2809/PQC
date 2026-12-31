@@ -6,7 +6,7 @@ import { clock, exactly, FILE_WORDS, gist, isOnlyEmoji, length, machine, members
 import { callWords, setting } from '../notes'
 import { DRAWN_SMALL, hold as keep, mediaUrl, playUrl, plays, askedLast, quietSince, useSame, silence, useNotHere, VoiceRecorder } from '../media'
 import { shownName } from '../pictures'
-import { calledThen, direction, elsewhere, fileName, links, pieces, plainName, steady } from '../names'
+import { calledThen, direction, elsewhere, fileName, links, pieces, plainName, steady, unpiled } from '../names'
 import { attempt, notToBeSent, say } from '../store'
 import { openLink, saveFile } from '../system'
 import type { FileInfo, Item, Quote } from '../types'
@@ -176,7 +176,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, w
         {item.reactions?.length > 0 && (
           <div className="reactions">
             {item.reactions.slice(0, MOST).map(({ key, mine, people }) => (
-              <Reaction key={key} sign={[...key].slice(0, 16).join('')} mine={mine} names={people.slice(0, MOST).map((one) => (one === me ? 'You' : called(one)))} count={people.length} over={over} onPress={() => react(key)} onWho={(at) => setWho({ ...at, people })} />
+              <Reaction key={key} sign={unpiled([...key].slice(0, 16).join(''))} mine={mine} names={people.slice(0, MOST).map((one) => (one === me ? 'You' : called(one)))} count={people.length} over={over} onPress={() => react(key)} onWho={(at) => setWho({ ...at, people })} />
             ))}
             {item.reactions.length > MOST && <small>+{item.reactions.length - MOST}</small>}
           </div>
@@ -298,6 +298,8 @@ function Body({ item, nameOf, early }: { item: Item; nameOf: (user: string) => s
   )
 }
 
+/** So many links and names are marked in one message, at most. */
+const MOST_PARTS = 400
 /** Links are made here from plain text. Messages never carry markup. */
 function linked(text: string, mentions: string[] | undefined, nameOf: (user: string) => string): ReactNode[] {
   // The longest first, or “@Jonas” would be “@Jo” and three letters.
@@ -307,11 +309,13 @@ function linked(text: string, mentions: string[] | undefined, nameOf: (user: str
   const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const named = names.length ? new RegExp(`(${names.map(escape).join('|')})`, 'gi') : null
   const marked = (part: string, key: number): ReactNode[] =>
-    named ? part.split(named).map((one, index) => (index % 2 ? <span key={`${key} ${index}`} className="mention">{one}</span> : pieces(one))).flat() : pieces(part)
-  const whole = steady(text)
+    named && parts.length <= MOST_PARTS && part.split(named).length <= MOST_PARTS ? part.split(named).map((one, index) => (index % 2 ? <span key={`${key} ${index}`} className="mention">{one}</span> : pieces(one))).flat() : pieces(part)
+  const whole = unpiled(steady(text))
   const parts: ReactNode[] = []
   let done = 0
   for (const { at, link, href } of links(whole)) {
+    // Thousands of them in one message would hold up the whole app, each time the chat opens.
+    if (parts.length > MOST_PARTS) break
     parts.push(...marked(whole.slice(done, at), done))
     done = at + link.length
     const real = elsewhere(href)

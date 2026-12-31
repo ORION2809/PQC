@@ -96,6 +96,7 @@ Changed:
 - `crates/matrix-sdk-crypto/src/identities/user.rs`
 - `crates/matrix-sdk-crypto/src/lib.rs`
 - `crates/matrix-sdk-crypto/src/machine/mod.rs`
+- `crates/matrix-sdk-crypto/src/machine/tests/interactive_verification.rs`
 - `crates/matrix-sdk-crypto/src/machine/tests/mod.rs`
 - `crates/matrix-sdk-crypto/src/olm/account.rs`
 - `crates/matrix-sdk-crypto/src/olm/group_sessions/inbound.rs`

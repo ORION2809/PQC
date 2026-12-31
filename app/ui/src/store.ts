@@ -700,7 +700,9 @@ listen('trust.identities', ({ people }: { people?: string[] }) => {
   keyNews.set(people ?? [])
   identities.set((n) => n + 1)
 })
-listen('calls.ringing', (ring: Ringing) => ringing.set((all) => [...all.filter((one) => one.room !== ring.room), ring]))
+// Somebody else can ring for the same call. The first ring stays, or a press on it would answer the other one.
+listen('calls.ringing', (ring: Ringing) => ringing.set((all) =>
+  all.some((one) => one.room === ring.room && one.from !== ring.from && one.until > Date.now()) ? all : [...all.filter((one) => one.room !== ring.room), ring]))
 /** Stays until somebody signs in: the chats that were here are gone, and nobody asked for it on this device. */
 export const signedOutByServer = kept<{ had_lock: boolean } | null>('signed-out-by-server', null)
 listen('account.signed_out_by_server', ({ had_lock }: { had_lock?: boolean }) => signedOutByServer.set({ had_lock: Boolean(had_lock) }))
