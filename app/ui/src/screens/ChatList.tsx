@@ -122,7 +122,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
       {online === 'offline' && (
         <p className="offline"><WifiOff size={15} aria-hidden /> Offline. Messages are sent when you’re back.</p>
       )}
-      <span className="unseen" role="status">{wanted && upToDate && found ? (shown.length + found.length ? `${shown.length} ${shown.length === 1 ? 'chat' : 'chats'}, ${found.length} ${found.length === 1 ? 'message' : 'messages'}` : 'Nothing found') : ''}</span>
+      <span className="unseen" role="status">{wanted && upToDate && found ? (shown.length + found.length ? `${shown.length} ${shown.length === 1 ? 'chat' : 'chats'}, ${found.length} ${found.length === 1 ? 'message' : 'messages'}` : 'No hits') : ''}</span>
       <div className="list-scroll" onFocus={(event) => { had.current = { one: event.target, at: rowsOf(pane.current).indexOf(event.target) } }}>
         {(wanted ? allInvites.filter(isWanted) : invites).map((room) => <Invite key={room.id} room={room} onDecline={() => {
           const { user_id, name } = room.inviter ?? {}

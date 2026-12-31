@@ -8906,7 +8906,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       const count = async () => (await ann.rooms())?.find((one) => one.id === pair)?.unread, seen = {}; await ann.enter(second); await wait(500); await ask(ben, 'timeline.send', { room: pair, text: 'read, and gone', mentions: [] })
       if (!await until(async () => (await count()) > 0, 15_000)) return { there: null, seen: 'it didn’t come' }
       ann.engine.line.set('hang')
-      try { await ann.enter(pair); await wait(1500); seen.read = await count(); await ann.crash(); await until(async () => (await ann.look()).heading === 'home', 30_000); await wait(2500); seen.after = await count() } finally { ann.engine.line.set('good') }
+      try { await ann.enter(pair); await wait(1500); seen.read = await count(); await ann.crash(); await until(async () => (await ann.look()).heading === 'home', 30_000); await wait(2500); seen.after = await count() } finally { ann.engine.line.set('cut'); await wait(500); ann.engine.line.set('good'); await wait(3000) }
       return { there: seen.read !== 0 ? null : seen.after !== 0, seen }
     },
   },
