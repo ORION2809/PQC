@@ -74,11 +74,19 @@ function useRing(kind: 'in' | 'out' | null) {
 /** `below`: someone else called after that, and is on top for now. */
 function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
   const room = useStore(rooms)?.find((one) => one.id === ring.room)
-  useRing(below ? null : 'in')
+  // Behind another app, a phone would ring and shake without a word about why, if no notification may say it.
+  const [seen, setSeen] = useState(() => !window.NacreScreen || inView())
+  useEffect(() => {
+    if (seen) return
+    const look = () => inView() && setSeen(true)
+    document.addEventListener('visibilitychange', look)
+    return () => document.removeEventListener('visibilitychange', look)
+  }, [seen])
+  useRing(below || !seen ? null : 'in')
   useEffect(() => {
     const chat = () => rooms.get()?.find((one) => one.id === ring.room)
     const about = chat()
-    if (about) showCall(about, ring.video ? 'Video call' : 'Voice call')
+    if (about && showCall(about, ring.video ? 'Video call' : 'Voice call')) setSeen(true)
     let wasMissed = false
     const missed = () => {
       wasMissed = true

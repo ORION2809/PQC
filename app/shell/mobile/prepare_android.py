@@ -12,8 +12,11 @@ text = manifest.read_text()
 
 wanted = ["CAMERA", "RECORD_AUDIO", "MODIFY_AUDIO_SETTINGS", "POST_NOTIFICATIONS", "VIBRATE",
           "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_MICROPHONE", "FOREGROUND_SERVICE_CAMERA", "FOREGROUND_SERVICE_MEDIA_PLAYBACK",
-          "FOREGROUND_SERVICE_SPECIAL_USE", "HIDE_OVERLAY_WINDOWS", "RECEIVE_BOOT_COMPLETED"]
+          "FOREGROUND_SERVICE_SPECIAL_USE", "HIDE_OVERLAY_WINDOWS", "RECEIVE_BOOT_COMPLETED", "BLUETOOTH_CONNECT"]
 lines = [f'    <uses-permission android:name="android.permission.{one}" />' for one in wanted if f".{one}\"" not in text]
+# Until Android 11 a headset needs this one. Nobody is asked for it.
+if 'permission.BLUETOOTH"' not in text:
+    lines.append('    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />')
 # A tablet without a camera can still chat.
 lines += [f'    <uses-feature android:name="android.hardware.{one}" android:required="false" />' for one in ("camera", "microphone") if f'hardware.{one}"' not in text]
 text = re.sub(r"(<manifest[^>]*>\n)", lambda match: match[1] + "\n".join(lines) + "\n", text, count=1)

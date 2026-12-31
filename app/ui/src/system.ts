@@ -2,8 +2,17 @@
 import { inApp } from './engine'
 import { fileName } from './names'
 
-export const PHONE = /Android|iPhone|iPad/.test(navigator.userAgent)
+/** An iPad says that it's a Mac, but no Mac can be touched. */
+export const APPLE_TOUCH = /iPhone|iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
+export const PHONE = /Android/.test(navigator.userAgent) || APPLE_TOUCH
 const WINDOWS = /Windows/.test(navigator.userAgent)
+
+/** Android lets a call use a Bluetooth headset only if the person allows it. It asks when one is connected. */
+export const headsetAllowed = () => new Promise<void>((done) => {
+  if (!window.NacreScreen?.headset?.()) return done()
+  window.nacreHeadset = done
+  setTimeout(done, 30_000)
+})
 
 /** The system says it in a line of its own. What's there isn't the whole file. */
 export const whyNotSaved = (error: unknown) =>

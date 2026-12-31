@@ -68,7 +68,16 @@ is "$(version) $(refused "$good")" "$next 0" "with a full disk the version waits
 is "$(main_pid livekit) $(main_pid synapse)" "$calls $chats" "chats and calls didn't notice"
 sed -i '$d' /etc/nacre/answers
 
-# Synapse can't start with that, whatever the version.
+# What the answers say counts without a new version, all of it.
+echo 'NACRE_KEEP_DAYS=7' >> /etc/nacre/answers
+nacre-update || true
+keeps() { curl -fsS --resolve "$name:443:127.0.0.1" "https://$name/.well-known/nacre/keep"; grep -oP 'max_lifetime: \K\S+' /etc/nacre/synapse/homeserver.yaml | head -1; }
+is "$(keeps | tr '\n' ' ')" "7 7d " "another time for messages counts at once"
+sed -i '$d' /etc/nacre/answers
+nacre-update || true
+is "$(keeps | tr '\n' ' ')" "30 30d " "and so does taking it back"
+
+# It isn't a number, so nothing works with it, whatever the version. What runs goes on.
 echo 'NACRE_KEEP_DAYS=many' >> /etc/nacre/answers
 soon
 nacre-update && exit 1
@@ -79,6 +88,8 @@ nacre-check
 is "$(version)" "$next" "the server mends itself once the trouble is over"
 is "$(cd / && runuser -u synapse -- psql -qAtX -d synapse -c "select count(*) from registration_tokens where token = '$code'")" 1 "with the data as it was"
 soon
+# As a power cut in the middle of a download leaves it.
+touch /var/lib/nacre/repository/shallow.lock
 nacre-update
 is "$(version)" "$good" "and then takes the version that waited"
 next=$good
@@ -95,6 +106,34 @@ nacre-update && exit 1
 is "$(version) $(refused "$broken")" "$next 1" "after that it isn't tried again"
 nacre-check
 nacre-update
+
+# Something else on the machine has the port for calls. No version is at fault, and least of all the database.
+database() { (cd / && runuser -u postgres -- psql -qAtX -c "select oid from pg_database where datname = 'synapse'"); }
+forgot() { cat /var/www/nacre/about/restored 2> /dev/null || echo never; }
+fine=$(change "One more small change" hosting/server/Caddyfile 's/A newly changed Nacre/A changed again Nacre/')
+echo "$fine" >> /srv/passed
+was="$(database) $(forgot)"
+systemctl stop livekit
+python3 -c 'import socket, time
+taken = socket.socket()
+taken.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+taken.bind(("0.0.0.0", 7881))
+taken.listen()
+time.sleep(3600)' &
+thief=$!
+sleep 1
+nacre-update && exit 1
+nacre-update && exit 1
+is "$(database) $(forgot)" "$was" "broken calls don't take the database back"
+kill $thief
+sleep 1
+nacre-update || true
+nacre-check
+is "$(refused "$fine")" 0 "and calls come back by themselves"
+soon
+nacre-update
+is "$(version)" "$fine" "with the version that waited"
+next=$fine
 
 worse=$(change "This breaks the database" hosting/server/install.sh "s|^say \"Start\"|runuser -u postgres -- psql -d synapse -c 'drop table users cascade'; false|")
 echo "$worse" >> /srv/passed
@@ -116,4 +155,13 @@ nacre-check
 has() { (cd / && runuser -u synapse -- psql -qAtX -d synapse -c "select count(*) from registration_tokens where token = '$1'"); }
 is "$(has "$code") $(has "$later")" "1 0" "nacre-restore goes back to the newest copy"
 [ "$(restored)" -gt "$before" ] && echo "ok   and says so"
-cd / && rm -r "$work"
+
+cd /
+systemctl stop synapse
+runuser -u postgres -- psql -qX -c 'alter database synapse rename to elsewhere'
+nacre-update again && exit 1
+is "$(database)" "" "a server whose database is gone doesn't begin with an empty one"
+nacre-restore
+nacre-check
+is "$(has "$code")" 1 "and nacre-restore brings back the newest copy"
+rm -r "$work"

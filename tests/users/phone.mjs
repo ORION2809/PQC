@@ -134,7 +134,9 @@ export const PHONE_MOVES = {
       await g.page.getByLabel('Caption').fill(caption)
       await g.page.getByRole('dialog').getByRole('button', { name: 'Send', exact: true }).click()
       const done = await until(async () => !(await g.look()).dialogs.length, 40_000)
-      g.tell('timeline.send_file', { room, caption, name: 'pier.jpg' }, done ? null : { code: 'gone', message: 'unsure' })
+      // A call or a notification can take the window away before anything went. The files wait with their chat then.
+      const taken = done && await until(async () => (await g.messages()).some((one) => one.own && one.text.includes(caption.slice(-8))), 8000, 200)
+      g.tell('timeline.send_file', { room, caption, name: 'pier.jpg' }, taken ? null : { code: 'gone', message: 'unsure' })
     },
   },
   voice: { often: 1, plan: async (g, c) => { const room = await some(g, c); return room && { room, ms: c.dice.pick([900, 2500]) } }, async go(g, { room, ms }) { await at(g, room); await g.field.fill(''); await g.button('Record a voice message').click(); await wait(ms); await g.button('Send voice message').click() } },

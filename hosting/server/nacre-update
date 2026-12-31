@@ -9,6 +9,7 @@
 #   nacre-update           what the timer runs every two minutes
 #   nacre-update status    which version runs, and which were refused
 #   nacre-update allow     takes what the branch holds now, also if it was refused
+#   nacre-update again     puts the version that runs in place once more, with what /etc/nacre/answers says now
 set -euo pipefail
 
 state=/var/lib/nacre
@@ -39,6 +40,8 @@ sys.exit(1)' "$1" 1508565800
 unpack() {
   local to=$state/releases/$1
   [ -d "$to" ] && return
+  # Nobody else fetches at the same time. After a power cut a lock would stay, and no version came any more.
+  rm -f "$state/repository"/*.lock
   git --git-dir="$state/repository" fetch -q --depth 1 "$source" "$1" || return
   rm -rf "$to.part"
   mkdir -p "$to.part"
@@ -53,20 +56,44 @@ apply() {
 }
 
 sql() { (cd / && runuser -u postgres -- psql -qX -v ON_ERROR_STOP=1 "$@"); }
+# Can people write? Calls and all the rest can be broken for reasons that no database has.
+chats_run() {
+  for _ in $(seq 30); do
+    ! curl -fsS -o /dev/null --max-time 20 http://127.0.0.1:8008/_matrix/client/versions 2> /dev/null ||
+      ! sql -d synapse -c 'select 1 from users limit 1' > /dev/null 2>&1 || return 0
+    sleep 2
+  done
+  return 1
+}
+# The apps hear from this that the server forgot something, see nacre-restore. Without it they would
+# take themselves for removed, and delete the chats that they hold.
+forgot() { date +%s%3N > /var/www/nacre/about/restored; }
+# Both names change at once, or a power cut in between would leave a server without a database.
+# swap ASIDE COMING
+swap() { sql -1 -c "alter database synapse rename to $1" -c "alter database $2 rename to synapse"; }
 # The database as it was before the update. The one that went wrong is kept beside it until the next
-# night, and comes back if it wasn't the reason.
+# night, and comes back if it wasn't the reason. Only once for each update.
 turn_back_database() {
-  sql -c 'drop database if exists synapse_before' \
-    -c "create database synapse_before owner synapse encoding 'UTF8' locale 'C' template template0" &&
-    (cd / && runuser -u postgres -- pg_restore --exit-on-error -d synapse_before < "$copy") || return
+  touch "$state/turned"
+  sql -c 'drop database if exists synapse_before' || return
+  if [ "$(sql -At -c "select pg_database_size('synapse') / 1000000")" -gt "$(df --output=avail -BMB /var/lib/postgresql | tail -1 | tr -dc 0-9)" ]; then
+    say "There's no room for the database from before beside this one"
+    return 1
+  fi
+  sql -c "create database synapse_before owner synapse encoding 'UTF8' locale 'C' template template0" &&
+    (cd / && runuser -u postgres -- pg_restore --exit-on-error -d synapse_before < "$copy") ||
+    { sql -c 'drop database if exists synapse_before'; return 1; }
   systemctl stop synapse
-  # Before it starts again, see nacre-restore.
-  date +%s%3N > /var/www/nacre/about/restored || return
-  sql -c 'drop database if exists synapse_failed' -c 'alter database synapse rename to synapse_failed' \
-    -c 'alter database synapse_before rename to synapse' || return
+  forgot || return
+  sql -c 'drop database if exists synapse_failed' || return
+  swap synapse_failed synapse_before || return
   apply "$have" put || {
+    # With this one people can write again, so it stays, whatever else is broken.
+    ! chats_run || return 1
     systemctl stop synapse
-    sql -c 'drop database synapse' -c 'alter database synapse_failed rename to synapse'
+    forgot
+    swap synapse_before synapse_failed
+    sql -c 'drop database synapse_before'
     return 1
   }
 }
@@ -96,7 +123,7 @@ go_back() {
   apply "$have" put || code=$?
   # Going back to the copy of the database costs what was written since. So only when the version
   # before doesn't run with this one, and not because the disk is full or something else is slow.
-  if [ $code != 0 ] && [ $code != 75 ] && [ -s "$copy" ] && ! nacre-check; then
+  if [ $code != 0 ] && [ $code != 75 ] && [ -s "$copy" ] && [ ! -e "$state/turned" ] && ! chats_run; then
     say "The database goes back as well"
     code=0
     turn_back_database || code=$?
@@ -104,6 +131,29 @@ go_back() {
   [ $code = 0 ] || { say "$have doesn't come up again yet. It's tried again in two minutes"; return 1; }
   rm -f "$state/mend" "$state/putting"
   say "Back at $have"
+}
+
+# What the answers say counts from the next look on, not only with the next version. When that fails,
+# it isn't tried again every two minutes: `nacre-update again` does.
+heed_answers() {
+  local now code=0
+  now=$(cat /etc/nacre/answers 2> /dev/null | sha256sum)
+  # The version that brings this has just been put in place with them.
+  [ -s "$state/answers" ] || echo "$now" > "$state/answers"
+  [ "${1:-}" = again ] || [ "$now" != "$(cat "$state/answers")" ] || return 0
+  say "$have once more, with the answers as they are now"
+  trap keep_running EXIT
+  apply "$have" put || code=$?
+  [ $code != 75 ] || { say "The machine can't do it right now"; return 1; }
+  echo "$now" > "$state/answers"
+  [ $code = 0 ] || { say "That didn't work. Look at /etc/nacre/answers, then: nacre-update again"; return 1; }
+}
+
+# certbot tells of a new certificate only once, and never again if something was in the way just then.
+newest_certificate() {
+  local live=/etc/letsencrypt/live/nacre/fullchain.pem hook=/etc/letsencrypt/renewal-hooks/deploy/nacre-certificate
+  [ -s "$live" ] && [ -x "$hook" ] || return 0
+  cmp -s "$live" /etc/nacre/tls/fullchain.pem || "$hook" || true
 }
 
 # Whatever happens to the new version, what people use goes on. Only when something was changed here:
@@ -141,6 +191,7 @@ main() {
   have=$(cat "$state/version" 2> /dev/null || true)
   if [ "${1:-}" = status ]; then
     echo "Runs: ${have:-nothing yet}"
+    [ ! -e /run/reboot-required ] || echo "Ubuntu has a new kernel or other parts that need a restart of the machine: sudo reboot. It ends calls."
     [ ! -s "$state/tries" ] || awk '{ print "Tried: " $1 ", again after " strftime("%F %T", $3) }' "$state/tries"
     sed 's/^/Refused: /' "$state/refused"
     return
@@ -160,6 +211,8 @@ main() {
 
   local stuck=''
   if [ -e "$state/mend" ]; then go_back || stuck=yes; fi
+  [ -z "$have" ] || newest_certificate
+  [ -z "$have" ] || [ -n "$stuck" ] || heed_answers "${1:-}" || [ "${1:-}" != again ] || return 1
 
   want=$(git ls-remote "$source" refs/heads/deployment | cut -f1)
   [[ $want =~ ^[0-9a-f]{40}$ ]] || { say "The branch deployment isn't there"; return 0; }
@@ -202,9 +255,11 @@ main() {
     fi
     # When the machine went off in the middle of the step below, the database can be the new version's
     # already. Then the copy from before that is the good one.
-    if { [ -z "$stuck" ] && [ ! -e "$state/putting" ]; } || [ ! -s "$copy" ]; then
+    # With the version before, people can write to this one: so it is good, and newer.
+    if { [ -z "$stuck" ] && [ ! -e "$state/putting" ]; } || [ ! -s "$copy" ] || chats_run; then
       copy_database "$copy" || { later 10; return 1; }
     fi
+    rm -f "$state/turned"
     touch "$state/putting"
     trap keep_running EXIT
     apply "$want" put || code=$?
@@ -225,7 +280,8 @@ main() {
     fi
   fi
   echo "$want" > "$state/version"
-  rm -f "$state/tries" "$state/mend" "$state/putting"
+  rm -f "$state/tries" "$state/mend" "$state/putting" "$state/turned"
+  cat /etc/nacre/answers 2> /dev/null | sha256sum > "$state/answers"
   # This one, the one before it, and nothing else.
   for old in "$state"/releases/*; do
     [[ $old == */$want || $old == */${have:-none} ]] || rm -rf "$old"

@@ -26,6 +26,10 @@ export class Store<T> {
 export function useStore<T>(store: Store<T>): T {
   return useSyncExternalStore(store.subscribe, store.get)
 }
+/** What concerns one chat. Whoever shows it isn't drawn again when something changes in another one. */
+export function useOne<T>(store: Store<Record<string, T>>, room: string): T | undefined {
+  return useSyncExternalStore(store.subscribe, () => store.get()[room])
+}
 
 export const ofAccount: (() => void)[] = []
 /** A setting that stays on this device. Never anything from a chat. With `account`, it goes when that signs out. */
@@ -103,7 +107,7 @@ export async function attempt<T>(work: Promise<T>): Promise<T | undefined> {
 
 // ------------------------------------------------------------- open chats
 
-export type OpenChat = { items: Item[]; loading: boolean; atStart: boolean; draft: string; problem: string | null }
+export type OpenChat = { items: Item[]; loading: boolean; atStart: boolean; draft: string; answers?: string | null; problem: string | null }
 const EMPTY: OpenChat = { items: [], loading: true, atStart: false, draft: '', problem: null }
 export const chats = new Store<Record<string, OpenChat>>({})
 
@@ -113,6 +117,14 @@ const patch = (room: string, change: Partial<OpenChat>) =>
 /** What stands in the text box of each chat, as of now. The engine saves it a moment later. */
 const drafts = new Map<string, string>()
 export const draftOf = (room: string) => drafts.get(room) ?? chats.get()[room]?.draft ?? ''
+/** Which message these words answer. Without it they'd go out as something of their own, and mean something else. */
+const answers = new Map<string, string | null>()
+export const answerOf = (room: string) => (answers.has(room) ? answers.get(room) : chats.get()[room]?.answers) ?? null
+export function keepAnswer(room: string, event: string | null) {
+  if (CLOSED.includes(app.get().phase) || gone.has(room) || answerOf(room) === event) return
+  answers.set(room, event)
+  if (draftOf(room).trim()) saveDraft(room)
+}
 /** The same for the list of chats, as of when each chat was left. */
 export const leftOver = new Store<Record<string, string>>({})
 const noteLeftOver = (room: string, text: string) =>
@@ -134,7 +146,7 @@ function saveDraft(room: string) {
     beingSaved.delete(room)
     if (changed && !CLOSED.includes(app.get().phase)) saveDraft(room)
   }
-  run('timeline.save_draft', { room, text: toKeep(room) }).then(over, over)
+  run('timeline.save_draft', { room, text: toKeep(room), answers: answerOf(room) }).then(over, over)
 }
 /** What was typed in the last moment and isn't saved yet. Whoever takes it here saves it. */
 export function unsaved() {
@@ -142,7 +154,7 @@ export function unsaved() {
   const { room, timer } = saving
   clearTimeout(timer)
   saving = null
-  return { room, text: toKeep(room) }
+  return { room, text: toKeep(room), answers: answerOf(room) }
 }
 /** Gives words to the engine, and says whether it took them. Until then they're kept on this device. */
 export async function handOver(room: string, words: string, send: () => Promise<boolean | undefined>) {
@@ -308,12 +320,12 @@ async function load(room: string, afresh: boolean) {
   try {
     // Changes to the new snapshot can arrive before the snapshot itself.
     if (!early.has(room)) early.set(room, [])
-    const { items, draft, session } = await run<{ items: Item[]; draft: string | null; session: number }>('timeline.open', { room, afresh })
+    const { items, draft, answers, session } = await run<{ items: Item[]; draft: string | null; answers?: string | null; session: number }>('timeline.open', { room, afresh })
     // Opened twice in a row: the engine goes on with the newer one, whichever answer comes first.
     if (mine !== life || session < (sessions.get(room) ?? 0)) return
     sessions.set(room, session)
     // Someone can be writing while a long chat starts again.
-    const written = afresh ? {} : { draft: draft ?? '' }
+    const written = afresh ? {} : { draft: draft ?? '', answers }
     patch(room, { items, loading: cold, ...written, problem: null, atStart: items.some((item) => item.kind === 'start') })
     if (items.filter((item) => item.event).length < 25) void loadOlder(room)
   } catch (error) {
@@ -407,11 +419,13 @@ const states = inOrder()
 listen('app.state', (state: AppState) => {
   if (!states.isNews(state.order)) return
   if (state.protection?.certificate_shown === false && app.get().protection?.certificate_shown !== false) say('Your server doesn’t show your security keys to others. New contacts can’t write to you.', 'error')
+  const before = app.get().phase
   app.set(state)
   if (CLOSED.includes(state.phase)) forget()
   else if (state.phase === 'ready' && !rooms.get()) void loadRooms()
   if (state.phase === 'signed_out') absences.set([])
-  if (state.phase === 'signed_out') ofAccount.forEach((clear) => clear())
+  // A try to sign in that didn't work says it once more. Then the address that was typed stays.
+  if (state.phase === 'signed_out' && before !== 'signed_out') ofAccount.forEach((clear) => clear())
 })
 listen('app.connection', connection.set)
 listen('account.absences', absences.set)
@@ -467,7 +481,12 @@ function listOf({ rooms: list, order }: List) {
     if (here.has(id)) gone.delete(id)
     else forgetWordsOf(id)
   }
-  rooms.set(list)
+  // Those that didn't change stay the same, so that only the others are drawn again.
+  const before = new Map(rooms.get()?.map((room) => [room.id, room]))
+  rooms.set(list.map((room) => {
+    const was = before.get(room.id)
+    return was && JSON.stringify(was) === JSON.stringify(room) ? was : room
+  }))
 }
 /** What was said and written in a chat goes from the memory of this window with it. */
 function forgetWordsOf(room: string) {
@@ -475,7 +494,7 @@ function forgetWordsOf(room: string) {
     clearTimeout(saving.timer)
     saving = null
   }
-  for (const kept of [drafts, unsentVoices, unsentFiles, onItsWay, sessions, early]) kept.delete(room)
+  for (const kept of [drafts, answers, unsentVoices, unsentFiles, onItsWay, sessions, early]) kept.delete(room)
   halfChanged.forEach((one, item) => one.room === room && halfChanged.delete(item))
   noteLeftOver(room, '')
   if (chats.get()[room]) chats.set(({ [room]: _, ...others }) => others)
@@ -534,6 +553,7 @@ function forget() {
   if (saving) clearTimeout(saving.timer)
   saving = null
   drafts.clear()
+  answers.clear()
   unsentVoices.clear()
   unsentFiles.clear()
   halfChanged.clear()

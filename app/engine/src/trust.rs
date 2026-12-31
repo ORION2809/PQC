@@ -458,7 +458,7 @@ impl Engine {
             "trust.unlock_recovery" => {
                 let Unlock { recovery_key } = parse(args)?;
                 let storage = encryption.secret_storage();
-                let store = in_time(storage.open_secret_store(recovery_key.trim()))
+                let store = in_time(storage.open_secret_store(&only_the_key(&recovery_key)))
                     .await?
                     .map_err(|error| match error {
                         SecretStorageError::Sdk(error) => error.into(),
@@ -1677,9 +1677,33 @@ fn secret_storage(error: impl std::fmt::Display) -> Error {
     )
 }
 
+/// The recovery key without the title of the file that the app saves it in, for whoever pastes all of it.
+fn only_the_key(typed: &str) -> String {
+    let title = "nacre recovery key";
+    let lines = typed.lines().map(str::trim);
+    lines
+        .filter(|line| line.to_lowercase() != title)
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim()
+        .to_owned()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::tidy;
+    use super::{only_the_key, tidy};
+
+    #[test]
+    fn the_whole_file_with_the_recovery_key_is_a_recovery_key() {
+        for typed in [
+            "EsTc 7hKq",
+            " EsTc 7hKq\n",
+            "Nacre recovery key\n\nEsTc 7hKq\n",
+            "Nacre recovery key\r\n\r\nEsTc 7hKq\r\n",
+        ] {
+            assert_eq!(only_the_key(typed), "EsTc 7hKq");
+        }
+    }
 
     #[test]
     fn names_of_devices_stay_on_one_line() {

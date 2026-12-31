@@ -5,7 +5,7 @@ import { inApp } from './engine'
 import { unmarked } from './names'
 import { hasPassed } from './shown'
 import { app, notify, openOrShow, openRoom, recoveryKept, ringing, rooms, Store } from './store'
-import { closeWindows, inView, PHONE } from './system'
+import { APPLE_TOUCH, closeWindows, inView, PHONE } from './system'
 import type { AppState, RoomSummary } from './types'
 
 /** Whether the system shows what this app reports. A phone only does once the person allowed it. */
@@ -67,7 +67,7 @@ export function useNotifications(state: AppState) {
         const old = before!.get(room.id)
         // The number alone isn't enough: reading one message and getting the next can arrive as one change.
         const newer = room.unread > 0 && (room.at ?? 0) > (old?.at ?? 0) && room.preview?.content.kind === 'message' && !room.preview.content.edited
-        const isNew = room.invited ? !old && !waiting(room.inviter?.user_id) : room.unread > (old?.unread ?? 0) || newer
+        const isNew = room.invited ? !old?.invited && !waiting(room.inviter?.user_id) : room.unread > (old?.unread ?? 0) || newer
         const { at } = shown.get(room.id) ?? {}
         // What was missed comes in parts after a break, and each makes the number higher. The newest message is the same.
         if (isNew && (room.invited || at !== (room.at ?? 0)) && isForNow(room)) announce(room, me)
@@ -151,10 +151,13 @@ async function remove(tags: string[]) {
 }
 
 /** Someone calls, or called and nobody answered. */
-export function showCall(room: RoomSummary, body: string) {
-  if (room.muted || inView()) return
+/** Says whether anybody can see it. */
+export function showCall(room: RoomSummary, body: string): boolean {
+  if (inView()) return true
+  if (room.muted) return false
   const close = post(room, body, `call ${room.id}`)
   if (close) calls.set(room.id, { close, counted: false })
+  return Boolean(close)
 }
 const calls = new Map<string, { close: () => void; counted: boolean }>()
 
@@ -182,7 +185,7 @@ function post(room: RoomSummary, body: string, tag: string): (() => void) | unde
     return () => note.close()
   }
   // The system knows it by a number, and gives the chat back when someone presses it. A phone wants a drawing of one color.
-  const phone = PHONE && { icon: 'ic_stat_nacre', ...(sorted && { channelId: tag === room.id ? 'messages' : 'calls' }) }
+  const phone = PHONE && { icon: 'ic_stat_nacre', ...(APPLE_TOUCH && { sound: 'default' }), ...(sorted && { channelId: tag === room.id ? 'messages' : 'calls' }) }
   const show = () => void new Notification(title, { ...words, id: number(tag), extra: { room: room.id }, ...phone } as NotificationOptions)
   // On Linux the older one of the same chat would stay next to it.
   if (LINUX) void remove([tag]).then(show)
@@ -209,11 +212,15 @@ if (inApp && /Android/.test(navigator.userAgent)) {
   }).catch(() => {})
 }
 
+let pressed: string | undefined
 const MAC = /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints < 2
 if (inApp) {
   void import('@tauri-apps/api/core').then(({ addPluginListener }) => {
     // See the shell's lib.rs for why not on a Mac.
-    if (!MAC) void addPluginListener('notification', 'actionPerformed', ({ notification }: { notification?: { extra?: { room?: string } } }) => {
+    if (!MAC) void addPluginListener('notification', 'actionPerformed', ({ notification, press }: { notification?: { extra?: { room?: string } }; press?: string }) => {
+      // An iPhone says it more than once when the press started the app.
+      if (press && press === pressed) return
+      pressed = press
       if (notification?.extra?.room) follow(notification.extra.room)
     })
     // It started the app, and nobody listened yet.

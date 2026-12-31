@@ -669,11 +669,13 @@ impl Engine {
         self.close_old(active, &mut timelines);
         drop(timelines);
 
-        let draft = room
-            .load_composer_draft(None)
-            .await?
-            .map(|draft| draft.plain_text);
-        Ok(json!({ "items": items, "draft": draft, "session": session }))
+        let draft = room.load_composer_draft(None).await?;
+        let answers = draft.as_ref().and_then(|draft| match &draft.draft_type {
+            ComposerDraftType::Reply { event_id } => Some(event_id.clone()),
+            _ => None,
+        });
+        let draft = draft.map(|draft| draft.plain_text);
+        Ok(json!({ "items": items, "draft": draft, "answers": answers, "session": session }))
     }
 
     /// Starts to tell the interface what changes in a chat, and gives what is in it now.
@@ -995,12 +997,19 @@ impl Engine {
         struct Draft {
             room: OwnedRoomId,
             text: String,
+            /// The message that it answers.
+            #[serde(default)]
+            answers: Option<OwnedEventId>,
         }
-        let Draft { room, text } = parse(args)?;
+        let Draft {
+            room,
+            text,
+            answers,
+        } = parse(args)?;
         let active = self.active().await?;
         let room = self.room(&active, &room)?;
         let _turn = active.drafts.lock().await;
-        keep_draft(&room, text).await
+        keep_draft(&room, text, answers).await
     }
 
     /// Don't send what nobody could open. A server that holds back keys, or
@@ -1376,7 +1385,7 @@ fn missing_quote(item: &EventTimelineItem) -> Option<OwnedEventId> {
     reply.event.is_unavailable().then(|| reply.event_id.clone())
 }
 
-async fn keep_draft(room: &Room, text: String) -> Result<()> {
+async fn keep_draft(room: &Room, text: String, answers: Option<OwnedEventId>) -> Result<()> {
     if text.trim().is_empty() {
         room.clear_composer_draft(None).await?;
         return Ok(());
@@ -1384,7 +1393,10 @@ async fn keep_draft(room: &Room, text: String) -> Result<()> {
     let draft = ComposerDraft {
         plain_text: text,
         html_text: None,
-        draft_type: ComposerDraftType::NewMessage,
+        draft_type: match answers {
+            Some(event_id) => ComposerDraftType::Reply { event_id },
+            None => ComposerDraftType::NewMessage,
+        },
         attachments: Vec::new(),
     };
     Ok(room.save_composer_draft(draft, None).await?)
@@ -1399,7 +1411,13 @@ async fn take_out_of_draft(active: &Active, room: &Room, words: &str) -> Result<
         return Ok(());
     };
     match without(&draft.plain_text, words) {
-        Some(rest) => keep_draft(room, rest).await,
+        Some(rest) => {
+            let answers = match draft.draft_type {
+                ComposerDraftType::Reply { event_id } => Some(event_id),
+                _ => None,
+            };
+            keep_draft(room, rest, answers).await
+        }
         None => Ok(()),
     }
 }

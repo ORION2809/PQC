@@ -211,6 +211,11 @@ impl Said {
 struct Book {
     #[serde(flatten)]
     words: Words,
+    /// Words that count, from when this device couldn't ask who is in the chat. They're read again once
+    /// it knows, also if whoever said them is out by that time. But then no more: they could name
+    /// somebody who only comes after that.
+    #[serde(default)]
+    partly: BTreeMap<String, String>,
     /// Those whom this user let in. The others in the chat have to hear of it.
     #[serde(default)]
     mine: BTreeSet<OwnedUserId>,
@@ -765,11 +770,12 @@ async fn learn_from(room: &Room, words: BTreeMap<OwnedUserId, Signed>) -> Result
 
     let mut seen = everyone_seen(room).await?;
     let mut are_all_here = room.are_members_synced();
+    let mut asked = false;
     // Each one can bring others in who have something to say.
     loop {
-        let next = all
-            .iter()
-            .position(|(_, user, _)| user == own || book.words.has(user));
+        let next = all.iter().position(|(place, user, signed)| {
+            user == own || book.words.has(user) || book.partly.get(place) == Some(&signed.name())
+        });
         let Some(next) = next else { break };
         let (place, user, signed) = all.swap_remove(next);
         let Some(mut said) = signed.read(room, &user).await else {
@@ -778,10 +784,13 @@ async fn learn_from(room: &Room, words: BTreeMap<OwnedUserId, Signed>) -> Result
         };
         // Whoever has just come into a group has seen only some of the others. These words may not count
         // any more later on, when the person who said them is gone.
-        if user != own && !are_all_here && said.clone().only_about(&seen) {
-            are_all_here = true;
+        if user != own && !are_all_here && !asked && said.clone().only_about(&seen) {
+            asked = true;
             match crate::error::soon(room.sync_members()).await {
-                Ok(_) => seen = everyone_seen(room).await?,
+                Ok(_) => {
+                    are_all_here = true;
+                    seen = everyone_seen(room).await?;
+                }
                 Err(error) => tracing::info!("Who is in a group isn't known yet: {error}"),
             }
         }
@@ -835,7 +844,13 @@ async fn learn_from(room: &Room, words: BTreeMap<OwnedUserId, Signed>) -> Result
             book.who.insert(place.clone(), said.who);
             if again {
                 book.read.remove(&place);
+                if are_all_here {
+                    book.partly.remove(&place);
+                } else {
+                    book.partly.insert(place, signed.name());
+                }
             } else {
+                book.partly.remove(&place);
                 book.read.insert(place, signed.name());
             }
         })

@@ -18,7 +18,7 @@ use matrix_sdk::{
     ruma::{
         OwnedEventId, OwnedRoomId,
         api::client::membership::{forget_room, joined_rooms},
-        events::AnyToDeviceEventContent,
+        events::{AnyToDeviceEventContent, tag::TagName},
         serde::Raw,
     },
 };
@@ -233,6 +233,15 @@ impl Active {
             .await;
         if let Err(error) = unmuted {
             tracing::info!("The account still has the rule of a deleted chat: {error}");
+        }
+        // And whoever is asked back later would find it in the archive, or at the top.
+        let tags = room.tags().await.ok().flatten().unwrap_or_default();
+        for tag in [rooms::archived(), TagName::Favorite] {
+            if tags.contains_key(&tag)
+                && let Err(error) = room.remove_tag(tag).await
+            {
+                tracing::info!("The account still has the place of a deleted chat: {error}");
+            }
         }
         self.clear(room, true).await?;
         self.gone_now(room).await

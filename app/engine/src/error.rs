@@ -179,6 +179,30 @@ pub(crate) fn of_a_full_disk(error: &(dyn std::error::Error + 'static)) -> Optio
         .then(disk_full)
 }
 
+/// Why what's on this device can't be opened. Only with a wrong key, or in a file that isn't what it was, is it
+/// lost. Another program can hold a file, or a disk can be slow to wake up: then the next try finds all.
+pub(crate) fn of_a_store(error: &(dyn std::error::Error + 'static)) -> Error {
+    const LOST: [&str; 5] = [
+        "file is not a database",
+        "database disk image is malformed",
+        "Missing database version",
+        "Invalid database version",
+        "Failed to initialize the store cipher",
+    ];
+    let lost = std::iter::successors(Some(error), |error| error.source()).any(|error| {
+        let words = error.to_string();
+        LOST.iter().any(|one| words.contains(one))
+    });
+    if lost {
+        return VaultError::Damaged.into();
+    }
+    tracing::warn!("The databases don't open right now: {error}");
+    Error::new(
+        "storage",
+        "Your chats can’t be opened right now. Perhaps another program holds them.",
+    )
+}
+
 fn internal(error: &impl std::fmt::Display) -> Error {
     let words = error.to_string();
     if says_full(&words) {
@@ -288,6 +312,15 @@ mod tests {
         let full = || std::io::Error::from(std::io::ErrorKind::StorageFull);
         assert_eq!(of_a_full_disk(&full()).unwrap().code, "disk_full");
         assert_eq!(Error::from(VaultError::Io(full())).code, "disk_full");
+    }
+
+    #[test]
+    fn only_what_cant_be_opened_any_more_is_lost() {
+        let why = |words: &'static str| of_a_store(&Outside(std::io::Error::other(words))).code;
+        assert_eq!(why("file is not a database"), "damaged");
+        assert_eq!(why("database disk image is malformed"), "damaged");
+        assert_eq!(why("disk I/O error"), "storage");
+        assert_eq!(why("unable to open database file"), "storage");
     }
 
     #[test]

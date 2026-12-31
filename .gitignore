@@ -12,3 +12,4 @@ target/
 /app/ui/public/licences.txt
 /app/shell/gen/
 __pycache__/
+.tauri/

@@ -94,6 +94,8 @@ export type RoomSummary = {
   over?: boolean
   /** The other one of a chat for two went out of it. Nothing is sent there any more. */
   left?: boolean
+  /** The other one of a chat for two is blocked. Nothing is sent to them. */
+  blocked?: boolean
   inviter: { user_id?: string; name?: string } | null
   encrypted: boolean
   unread: number
@@ -121,6 +123,7 @@ export type Person = {
   invited?: boolean
   me?: boolean
   verified?: boolean
+  blocked?: boolean
   keys?: Keys | null
 }
 

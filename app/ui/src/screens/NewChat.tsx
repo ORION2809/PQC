@@ -8,7 +8,7 @@ import { app, connection, openChat, rooms, say, useStore } from '../store'
 import type { Person } from '../types'
 
 /** Who fits, or nobody known yet, and why the server didn't say. */
-export function usePeople(query: string) {
+export function usePeople(query: string, without: Person[] = []) {
   const [people, setPeople] = useState<Person[] | null>(null)
   const [lost, setLost] = useState<string | null>(null)
   const [again, setAgain] = useState(0)
@@ -19,11 +19,12 @@ export function usePeople(query: string) {
   const friends = () => {
     const people = new Map<string, Person>()
     for (const { contact, invited, name, avatar } of known ?? []) if (contact && !invited && !people.has(contact)) people.set(contact, { user_id: contact, name, avatar })
+    for (const { user_id } of without) people.delete(user_id)
     return [...people.values()]
   }
   useEffect(() => {
     if (!wanted) setPeople(friends().slice(0, 12))
-  }, [wanted, known])
+  }, [wanted, known, without.length])
   // The chats change with every message that arrives, and nobody is looked for again because of that.
   useEffect(() => {
     if (lost && online === 'online') setAgain((times) => times + 1)

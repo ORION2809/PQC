@@ -22,6 +22,7 @@ use futures_util::StreamExt;
 use matrix_sdk::{
     Room, RoomState,
     encryption::{Encryption, identities::Device},
+    reqwest::StatusCode,
     ruma::{
         MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
         UInt, UserId,
@@ -622,7 +623,7 @@ impl Engine {
         call: &str,
         me: &Member,
     ) -> Result<Ticket> {
-        let unavailable = || Error::new("calls_unavailable", "Calls aren’t set up on this server.");
+        let unavailable = || no_ticket(StatusCode::NOT_FOUND);
         let server = active.client.homeserver();
         let service = server.join("/_nacre/call/ticket");
         let service = service.map_err(|_| unavailable())?.to_string();
@@ -646,7 +647,7 @@ impl Engine {
             .map_err(|_| Error::new("offline", "The server can’t be reached."))?;
         if !answer.status().is_success() {
             tracing::warn!("The call service answered {}", answer.status());
-            return Err(unavailable());
+            return Err(no_ticket(answer.status()));
         }
         let answer = answer.bytes().await.map_err(|_| unavailable())?;
         let ticket: Ticket = serde_json::from_slice(&answer).map_err(|_| unavailable())?;
@@ -1273,6 +1274,19 @@ impl Signals {
 }
 
 /// Afterwards `devices` holds those that it didn't reach.
+/// The ticket service said no. Only one that isn't there means that the server has no calls: it can start
+/// anew, or wait for the chat server, and be back in a moment.
+fn no_ticket(status: StatusCode) -> Error {
+    match status.as_u16() {
+        429 => Error::new("slow_down", "Too many tries. Wait a little and try again."),
+        500..600 => Error::new(
+            "offline",
+            "The server isn’t ready for calls right now. Try again in a moment.",
+        ),
+        _ => Error::new("calls_unavailable", "Calls aren’t set up on this server."),
+    }
+}
+
 async fn send_to(
     encryption: &Encryption,
     kind: &str,
@@ -1515,6 +1529,14 @@ mod tests {
     use matrix_sdk::ruma::{room_id, user_id};
 
     use super::*;
+
+    #[test]
+    fn a_ticket_service_that_starts_anew_isnt_a_server_without_calls() {
+        let code = |status| no_ticket(StatusCode::from_u16(status).unwrap()).code;
+        assert_eq!([502, 503, 504].map(code), ["offline"; 3]);
+        assert_eq!(code(429), "slow_down");
+        assert_eq!([401, 404].map(code), ["calls_unavailable"; 2]);
+    }
 
     /// With `stream::select` in place of `Signals`, the last line never gets its turn.
     #[tokio::test]
