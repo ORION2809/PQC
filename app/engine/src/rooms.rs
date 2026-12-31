@@ -23,7 +23,7 @@ use matrix_sdk::{
         events::{
             StateEventType,
             ignored_user_list::IgnoredUserListEventContent,
-            room::{member::MembershipState, power_levels::UserPowerLevel},
+            room::{avatar::ImageInfo, member::MembershipState, power_levels::UserPowerLevel},
             tag::{TagInfo, TagName},
         },
         serde::Raw,
@@ -38,7 +38,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    Active, Engine, Error, Result, done, ended, let_in, names, parse,
+    Active, Engine, Error, Result, done, ended, let_in,
+    names::{self, Picture},
+    parse,
     timeline::{self, Reader},
     timer,
     trust::Keys,
@@ -283,15 +285,29 @@ impl Engine {
                 }
                 if let Some(picture) = picture {
                     use base64::{Engine as _, engine::general_purpose::STANDARD};
-                    if picture.is_empty() {
+                    let said = if picture.is_empty() {
                         room.remove_avatar().await?;
+                        Picture::none()
                     } else {
                         let mime = mime.as_deref().unwrap_or("image/jpeg").parse();
                         let mime = mime.map_err(|_| Error::bad_request("Unknown picture type"))?;
                         let bytes = STANDARD
                             .decode(picture)
                             .map_err(|_| Error::bad_request("The picture is damaged"))?;
-                        crate::error::soon(room.upload_avatar(&mime, bytes, None)).await?;
+                        let said = Picture::of("", &bytes);
+                        let answer = client.media().upload(&mime, bytes, None);
+                        let url = crate::error::soon(answer).await?.content_uri;
+                        let mut info = ImageInfo::new();
+                        info.mimetype = Some(mime.to_string());
+                        crate::error::soon(room.set_avatar_url(&url, Some(info))).await?;
+                        let url = url.to_string();
+                        Picture { url, ..said }
+                    };
+                    if other_person(&room).await.is_none() {
+                        let_in::picture_it(&room, said).await?;
+                        if let Err(error) = let_in::tell(&room).await {
+                            tracing::warn!("The others hear of the new picture later: {error}");
+                        }
                     }
                 }
                 if let Some(seconds) = disappearing {
@@ -1354,6 +1370,9 @@ pub(crate) async fn came_after(
                 _ => false,
             })
     });
+    if !newer.is_empty() {
+        tracing::info!("{newer:?} came after a message from {sent:?}: {first:?}, {invited:?}");
+    }
     Ok(newer.into_iter().collect())
 }
 
@@ -1365,11 +1384,13 @@ async fn is_direct(room: &Room) -> bool {
 }
 
 async fn avatar(room: &Room, contact: Option<&UserId>) -> Option<String> {
-    if let Some(avatar) = room.avatar_url() {
-        return Some(avatar.to_string());
-    }
-    let member = room.get_member_no_sync(contact?).await.ok()??;
-    member.avatar_url().map(ToString::to_string)
+    let of_room = room.avatar_url().map(|avatar| avatar.to_string());
+    let Some(contact) = contact else {
+        return let_in::picture(room, of_room).await;
+    };
+    let member = room.get_member_no_sync(contact).await.ok().flatten();
+    let theirs = member.and_then(|member| Some(member.avatar_url()?.to_string()));
+    names::picture_of(room.own_user_id(), contact, of_room.or(theirs))
 }
 
 /// The newest message was deleted because its time was over.
@@ -1624,7 +1645,11 @@ async fn info(room: &Room) -> Result<Value> {
             json!({
                 "user_id": member.user_id(),
                 "name": names::of(room, member.user_id(), Some(member.name())),
-                "avatar": member.avatar_url(),
+                "avatar": names::picture_of(
+                    room.own_user_id(),
+                    member.user_id(),
+                    member.avatar_url().map(ToString::to_string),
+                ),
                 "admin": is_admin(member),
                 "role_stays": !may_change_role_of(me, member),
                 "invited": *member.membership() == MembershipState::Invite,

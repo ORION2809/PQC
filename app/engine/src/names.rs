@@ -1,16 +1,20 @@
-//! What people call themselves.
+//! What people call themselves, and what they look like.
 //!
 //! Names stand in the list of members, and the server can write any name there. If it gave two people
 //! in a group each other's names, everything that one of them says would seem to come from the other.
 //! So each message says inside the encryption what its sender is called, and from then on that counts.
 //! Until someone has written something, their name is what the server says, as for everyone whom this
 //! person has never heard from.
+//!
+//! The same goes for their picture. It lies on the server for everyone to see, so each message also says
+//! the hash of it, and the app shows no other one.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::{LazyLock, RwLock},
 };
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use matrix_sdk::{
     Client, Room,
     deserialized_responses::{EncryptionInfo, VerificationLevel, VerificationState},
@@ -18,6 +22,7 @@ use matrix_sdk::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::{Active, Engine, Result, clock::there};
 
@@ -29,6 +34,47 @@ const KEY: &[u8] = b"nacre.names";
 const CLOCKS_DIFFER: u64 = 10 * 60 * 1000;
 /// Nobody reads more of a name.
 const LONGEST: usize = 100;
+/// No address of a picture is longer.
+const LONGEST_ADDRESS: usize = 512;
+
+/// A picture that lies on the server.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Picture {
+    /// Empty for none.
+    pub url: String,
+    /// SHA-256, base64.
+    #[serde(default)]
+    pub hash: String,
+}
+
+impl Picture {
+    pub(crate) fn of(url: &str, bytes: &[u8]) -> Self {
+        Self {
+            url: url.to_owned(),
+            hash: hash_of(bytes),
+        }
+    }
+
+    pub(crate) fn none() -> Self {
+        Self {
+            url: String::new(),
+            hash: String::new(),
+        }
+    }
+
+    pub(crate) fn is_fine(&self) -> bool {
+        self.url.len() <= LONGEST_ADDRESS && self.hash.len() <= 64
+    }
+
+    /// Its address, or nothing if there's none.
+    pub(crate) fn address(self) -> Option<String> {
+        Some(self.url).filter(|url| !url.is_empty())
+    }
+}
+
+fn hash_of(bytes: &[u8]) -> String {
+    STANDARD.encode(Sha256::digest(bytes))
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Said {
@@ -36,6 +82,9 @@ struct Said {
     /// Since when, in milliseconds since 1970. Older messages can come later, and another device of
     /// the same person may not know of it yet.
     at: u64,
+    /// Nothing if they never said it. Then it's the server's word.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    picture: Option<Picture>,
 }
 
 impl Said {
@@ -50,17 +99,19 @@ type Names = BTreeMap<OwnedUserId, Said>;
 static HEARD: LazyLock<RwLock<HashMap<OwnedUserId, Names>>> = LazyLock::new(Default::default);
 
 /// Whether that is news.
-fn hear(names: &mut Names, user: &UserId, name: &str, at: u64, now: u64) -> bool {
-    let name: String = name.trim().chars().take(LONGEST).collect();
-    if name.is_empty() || at > now.saturating_add(CLOCKS_DIFFER) {
+fn hear(names: &mut Names, user: &UserId, said: Said, now: u64) -> bool {
+    let name: String = said.name.trim().chars().take(LONGEST).collect();
+    if name.is_empty() || said.at > now.saturating_add(CLOCKS_DIFFER) {
         return false;
     }
+    let picture = said.picture.filter(Picture::is_fine);
     let before = names.get(user);
-    if before.is_some_and(|before| before.at >= at) {
+    if before.is_some_and(|before| before.at >= said.at) {
         return false;
     }
-    let is_news = before.is_none_or(|before| before.name != name);
-    names.insert(user.to_owned(), Said { name, at });
+    let is_news = before.is_none_or(|before| before.name != name || before.picture != picture);
+    let at = said.at;
+    names.insert(user.to_owned(), Said { name, at, picture });
     is_news
 }
 
@@ -81,14 +132,14 @@ pub(crate) async fn start(client: &Client) -> Result<()> {
     Ok(())
 }
 
-async fn note(client: &Client, user: &UserId, name: &str, at: u64) -> Result<bool> {
+async fn note(client: &Client, user: &UserId, said: Said) -> Result<bool> {
     let Some(own) = client.user_id() else {
         return Ok(false);
     };
     let (is_news, names) = {
         let mut heard = HEARD.write().expect("not poisoned");
         let names = heard.entry(own.to_owned()).or_default();
-        (hear(names, user, name, at, there()), names.clone())
+        (hear(names, user, said, there()), names.clone())
     };
     if is_news {
         if user == own
@@ -107,8 +158,28 @@ pub(crate) async fn call_oneself(client: &Client, name: &str, is_new: bool) -> R
     if let Some(own) = client.user_id() {
         // A word of the server's doesn't count more than what another device said.
         let at = if is_new { there() } else { 1 };
-        note(client, own, name, at).await?;
+        let picture = said_by(own, own).and_then(|said| said.picture);
+        let name = name.to_owned();
+        note(client, own, Said { name, at, picture }).await?;
     }
+    Ok(())
+}
+
+/// This user has a new picture, or none any more.
+pub(crate) async fn show_oneself(client: &Client, picture: Picture) -> Result<()> {
+    let Some(own) = client.user_id() else {
+        return Ok(());
+    };
+    let name = match heard_by(own, own) {
+        Some(name) => Some(name),
+        None => client.account().get_display_name().await?,
+    };
+    let said = Said {
+        name: name.unwrap_or_else(|| own.localpart().to_owned()),
+        at: there(),
+        picture: Some(picture),
+    };
+    note(client, own, said).await?;
     Ok(())
 }
 
@@ -151,7 +222,7 @@ pub(crate) async fn read(
     let Ok(said) = Said::deserialize(&content[NAME]) else {
         return Ok(false);
     };
-    note(client, &info.sender, &said.name, said.at).await
+    note(client, &info.sender, said).await
 }
 
 /// What a person is called: as they said themselves, or else as the server says.
@@ -160,8 +231,53 @@ pub(crate) fn of(room: &Room, user: &UserId, server: Option<&str>) -> Option<Str
 }
 
 pub(crate) fn heard_by(own: &UserId, user: &UserId) -> Option<String> {
+    Some(said_by(own, user)?.name)
+}
+
+fn said_by(own: &UserId, user: &UserId) -> Option<Said> {
     let heard = HEARD.read().expect("not poisoned");
-    Some(heard.get(own)?.get(user)?.name.clone())
+    heard.get(own)?.get(user).cloned()
+}
+
+/// What a person looks like: as they said themselves, or else as the server says.
+pub(crate) fn picture_of(own: &UserId, user: &UserId, server: Option<String>) -> Option<String> {
+    match said_by(own, user).and_then(|said| said.picture) {
+        Some(picture) => picture.address(),
+        None => server,
+    }
+}
+
+/// The pictures of groups that somebody in them signed: address and hash, for each account.
+static OF_GROUPS: LazyLock<RwLock<HashMap<OwnedUserId, BTreeSet<(String, String)>>>> =
+    LazyLock::new(Default::default);
+
+pub(crate) fn lies_there(own: &UserId, picture: &Picture) {
+    let place = (picture.url.clone(), picture.hash.clone());
+    let mut all = OF_GROUPS.write().expect("not poisoned");
+    all.entry(own.to_owned()).or_default().insert(place);
+}
+
+/// Whether these bytes are the picture that somebody said lies there. If nobody said anything about it,
+/// there's nothing to compare.
+pub(crate) fn is_that_picture(own: &UserId, url: &str, bytes: &[u8]) -> bool {
+    let (heard, groups) = (
+        HEARD.read().expect("not poisoned"),
+        OF_GROUPS.read().expect("not poisoned"),
+    );
+    let of_people = heard.get(own).into_iter().flat_map(|names| names.values());
+    let of_people = of_people
+        .filter_map(|said| said.picture.as_ref())
+        .map(|picture| (&picture.url, &picture.hash));
+    let of_groups = groups.get(own).into_iter().flatten();
+    let of_groups = of_groups.map(|(url, hash)| (url, hash));
+    let mut said = of_people
+        .chain(of_groups)
+        .filter(|(place, _)| *place == url)
+        .peekable();
+    said.peek().is_none() || {
+        let hash = hash_of(bytes);
+        said.any(|(_, known)| *known == hash)
+    }
 }
 
 impl Engine {
@@ -179,24 +295,59 @@ impl Engine {
 mod tests {
     use matrix_sdk::ruma::user_id;
 
-    use super::{Names, hear};
+    use super::{Names, Picture, Said, hear, is_that_picture, lies_there};
+
+    fn said(name: &str, at: u64) -> Said {
+        Said {
+            name: name.to_owned(),
+            at,
+            picture: None,
+        }
+    }
 
     #[test]
     fn the_newest_name_that_somebody_said_counts() {
         let (ann, now) = (user_id!("@ann:x"), 100_000_000);
         let mut names = Names::new();
-        assert!(hear(&mut names, ann, " Ann ", 1000, now));
-        assert!(!hear(&mut names, ann, "Ann", 2000, now));
+        assert!(hear(&mut names, ann, said(" Ann ", 1000), now));
+        assert!(!hear(&mut names, ann, said("Ann", 2000), now));
         // An older message comes later, or once more.
         for at in [500, 2000] {
-            assert!(!hear(&mut names, ann, "Annabel", at, now));
+            assert!(!hear(&mut names, ann, said("Annabel", at), now));
         }
-        assert!(hear(&mut names, ann, "Anna", 3000, now));
+        assert!(hear(&mut names, ann, said("Anna", 3000), now));
         // One from tomorrow would stay for ever.
-        assert!(!hear(&mut names, ann, "Nobody", now + 3_600_000, now));
-        assert!(!hear(&mut names, ann, "  ", 4000, now));
+        assert!(!hear(&mut names, ann, said("Nobody", now + 3_600_000), now));
+        assert!(!hear(&mut names, ann, said("  ", 4000), now));
         assert_eq!(names[ann].name, "Anna");
-        assert!(hear(&mut names, ann, &"x".repeat(1000), 5000, now));
+        assert!(hear(&mut names, ann, said(&"x".repeat(1000), 5000), now));
         assert_eq!(names[ann].name.len(), 100);
+    }
+
+    #[test]
+    fn only_the_picture_that_was_said_is_shown() {
+        let own = user_id!("@own:pictures");
+        let face = Picture::of("mxc://x/group", b"a group");
+        assert!(is_that_picture(own, &face.url, b"anything"));
+        lies_there(own, &face);
+        assert!(is_that_picture(own, &face.url, b"a group"));
+        assert!(!is_that_picture(own, &face.url, b"another one"));
+        assert!(is_that_picture(own, "mxc://x/else", b"another one"));
+    }
+
+    #[test]
+    fn a_new_picture_is_news() {
+        let (ann, now) = (user_id!("@ann:x"), 100_000_000);
+        let mut names = Names::new();
+        let with = |picture, at| Said {
+            picture: Some(picture),
+            ..said("Ann", at)
+        };
+        let face = Picture::of("mxc://x/face", b"a face");
+        assert!(hear(&mut names, ann, said("Ann", 1000), now));
+        assert!(hear(&mut names, ann, with(face.clone(), 2000), now));
+        assert!(!hear(&mut names, ann, with(face, 3000), now));
+        assert!(hear(&mut names, ann, with(Picture::none(), 4000), now));
+        assert_eq!(names[ann].picture.clone().unwrap().address(), None);
     }
 }

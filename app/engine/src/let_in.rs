@@ -56,6 +56,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     Active, Engine, Error, Result,
     clock::{there, there_for_sure},
+    names::Picture,
     rooms,
 };
 
@@ -106,6 +107,14 @@ struct Named {
     at: u64,
 }
 
+/// What it looks like, and since when. The server shows no other picture then.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Pictured {
+    #[serde(flatten)]
+    picture: Picture,
+    at: u64,
+}
+
 /// All that is signed.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Said {
@@ -115,6 +124,8 @@ struct Said {
     who: Who,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     named: Option<Named>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pictured: Option<Pictured>,
 }
 
 /// What this device knows about who belongs in a chat.
@@ -139,6 +150,11 @@ struct Book {
     /// This user gave it that name.
     #[serde(default)]
     named_here: bool,
+    #[serde(default)]
+    pictured: Option<Pictured>,
+    /// This user gave it that picture.
+    #[serde(default)]
+    pictured_here: bool,
     /// The chat was here before there were books: whoever is in it then belongs in it.
     #[serde(default)]
     from_before: bool,
@@ -421,10 +437,32 @@ pub(crate) async fn name(room: &Room) -> Option<String> {
     Some(book.named?.name).filter(|name| !name.is_empty())
 }
 
-/// Whether this member may give the group a name, as far as that's known.
-async fn may_name_it(room: &Room, user: &UserId) -> bool {
+/// This user gave the group its picture, or took it away.
+pub(crate) async fn picture_it(room: &Room, picture: Picture) -> Result<()> {
+    change(room, |book| {
+        let last = book.pictured.as_ref().map_or(0, |known| known.at);
+        let at = there().max(last + 1);
+        book.pictured = Some(Pictured { picture, at });
+        book.pictured_here = true;
+    })
+    .await?;
+    Ok(())
+}
+
+/// What the group looks like, if somebody in it signed that, or else as the server says.
+pub(crate) async fn picture(room: &Room, server: Option<String>) -> Option<String> {
+    let book: Book = load(&room.client(), &key(room)).await.unwrap_or_default();
+    let Some(Pictured { picture, .. }) = book.pictured else {
+        return server;
+    };
+    crate::names::lies_there(room.own_user_id(), &picture);
+    picture.address()
+}
+
+/// Whether this member may give the group a name or a picture, as far as that's known.
+async fn may_set(room: &Room, user: &UserId, what: StateEventType) -> bool {
     let levels = room.power_levels().await.ok();
-    levels.is_none_or(|levels| levels.user_can_send_state(user, StateEventType::RoomName))
+    levels.is_none_or(|levels| levels.user_can_send_state(user, what))
 }
 
 /// This user took them out.
@@ -610,7 +648,15 @@ async fn learn_from(room: &Room, words: BTreeMap<OwnedUserId, Signed>) -> Result
         }
         let named = match said.named {
             Some(named) if named.at <= there() + CLOCKS_DIFFER => {
-                may_name_it(room, &user).await.then_some(named)
+                let may = may_set(room, &user, StateEventType::RoomName).await;
+                may.then_some(named)
+            }
+            _ => None,
+        };
+        let pictured = match said.pictured {
+            Some(one) if one.at <= there() + CLOCKS_DIFFER && one.picture.is_fine() => {
+                let may = may_set(room, &user, StateEventType::RoomAvatar).await;
+                may.then_some(one)
             }
             _ => None,
         };
@@ -620,6 +666,15 @@ async fn learn_from(room: &Room, words: BTreeMap<OwnedUserId, Signed>) -> Result
             {
                 book.named = Some(named);
                 book.named_here = false;
+            }
+            if let Some(pictured) = pictured
+                && book
+                    .pictured
+                    .as_ref()
+                    .is_none_or(|known| known.at < pictured.at)
+            {
+                book.pictured = Some(pictured);
+                book.pictured_here = false;
             }
             book.words.take_in(&said.words);
             book.who.insert(place.clone(), said.who);
@@ -850,15 +905,19 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
             let unheard = said.words.most(user) < book.words.most(user);
             book.words.has(user) && (unheard || nameless)
         })
-        || book.named_here && said.named != book.named;
+        || book.named_here && said.named != book.named
+        || book.pictured_here && said.pictured != book.pictured;
     let mut known = said.words;
     known.take_in(&noted.words);
     let known_name = [&said.named, &noted.named].contains(&&book.named);
-    let to_note = !to_say && (is_old(&noted.who) || !known.covers(&book.words) || !known_name);
+    let known_picture = [&said.pictured, &noted.pictured].contains(&&book.pictured);
+    let known_look = known_name && known_picture;
+    let to_note = !to_say && (is_old(&noted.who) || !known.covers(&book.words) || !known_look);
     let now = Said {
         words: book.words,
         who,
         named: book.named,
+        pictured: book.pictured,
     };
 
     for (due, to_all) in [(to_say, true), (to_note, false)] {
@@ -978,10 +1037,11 @@ impl Engine {
         if room.state() != RoomState::Joined || rooms::other_person(room).await.is_some() {
             return;
         }
-        let called = name(room).await;
+        let looks = async || (name(room).await, picture(room, None).await);
+        let looked = looks().await;
         let now = async {
             learn(room).await?;
-            if name(room).await != called {
+            if looks().await != looked {
                 self.emit("rooms.list", rooms::room_list(active).await?);
                 self.emit("trust.identities", json!({ "people": [] }));
             }

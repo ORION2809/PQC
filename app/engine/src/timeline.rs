@@ -592,7 +592,16 @@ impl Engine {
                     size,
                     unasked,
                 } = parse(args)?;
+                let address = match &source {
+                    MediaSource::Plain(url) => Some(url.to_string()),
+                    MediaSource::Encrypted(_) => None,
+                };
                 let bytes = self.file(&active, source, size, unasked).await?;
+                if let (Some(url), Some(own)) = (address, active.client.user_id())
+                    && !names::is_that_picture(own, &url, &bytes)
+                {
+                    return Err(Error::new("another_picture", "That’s another picture."));
+                }
                 Some(json!({ "data": STANDARD.encode(bytes) }))
             }
             // Which files aren't on this device and only come when someone asks.
@@ -1488,6 +1497,8 @@ fn event_json(event: &EventTimelineItem, reader: &Reader) -> Value {
         _ => (None, None),
     };
     let name = names::heard_by(&reader.own, event.sender()).or(name);
+    let avatar = avatar.map(|avatar| avatar.to_string());
+    let avatar = names::picture_of(&reader.own, event.sender(), avatar);
     let (state, problem) = match event.send_state() {
         Some(EventSendState::NotSentYet { .. }) => ("sending", None),
         Some(EventSendState::SendingFailed {

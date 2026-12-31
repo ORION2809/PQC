@@ -244,7 +244,10 @@ the app shows a name, whatever the server says. Whoever gives themselves a new n
 nothing else in it, so that the others know it before the next message. Until somebody has written something, their name is the server's word.
 A group's name could be swapped with another one's as well, and what was meant for one would go to the other. So whoever
 gives a group its name signs that too, as `named` in the words above, if they may name it.
-The pictures of people and groups are its word always, and the address stands on the page about each person.
+Pictures of people and groups lie on the server for everyone to see. So the name comes with
+`"picture": {"url", "hash"}`, the SHA-256 of the file, and `pictured` in the signed words is the same for a group.
+The app shows no other file, or the first letters of the name if the server gives one. Until somebody has said what they look
+like, it's the server's word. The address stands on the page about each person.
 
 How long messages stay is a setting on the server, which could write “off” there, and nothing would go any more. So
 whoever sets it says it encrypted first, and each message in the chat says it again: `"io.github.orion2809.timer":
