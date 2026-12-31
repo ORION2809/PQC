@@ -126,6 +126,8 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
   // Someone can be in the settings, or look at a picture. Those windows lie over everything else,
   // and nothing beside them can be pressed. So the call comes as one of them then.
   const box = useRef<HTMLDialogElement>(null)
+  /** Where the keyboard was before one of its buttons was pressed. */
+  const wrote = useRef<HTMLElement | null>(null)
   const layer = useStore(layers)
   useLayoutEffect(() => {
     const dialog = box.current!
@@ -136,11 +138,16 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
       dialog.showModal()
       // Not on a button: whoever is typing would decline with the next space.
       dialog.focus()
-      return () => before?.focus()
+      return () => {
+        // Nothing beside it can have the keyboard as long as it's open.
+        dialog.close()
+        giveBack(before)
+      }
     }
     dialog.show()
     before?.focus()
     if (document.activeElement !== before) (document.activeElement as HTMLElement | null)?.blur()
+    return () => { if (dialog.contains(document.activeElement)) giveBack(wrote.current ?? before) }
   }, [layer, below])
 
   const answer = async (video: boolean) => {
@@ -152,7 +159,7 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
     await attempt(joinCall(room, video, { rings: false, answers: ring.event }))
   }
   return (
-    <dialog ref={box} tabIndex={-1} className="incoming" onCancel={(event) => event.preventDefault()} onKeyDown={(event) => event.key === 'Escape' && event.preventDefault()} role="alertdialog" aria-label={`Call from ${ring.room_name}`} data-testid="incoming">
+    <dialog ref={box} tabIndex={-1} className="incoming" onFocus={({ relatedTarget: from }) => { if (from instanceof HTMLElement && !box.current?.contains(from)) wrote.current = from }} onCancel={(event) => event.preventDefault()} onKeyDown={(event) => event.key === 'Escape' && event.preventDefault()} role="alertdialog" aria-label={`Call from ${ring.room_name}`} data-testid="incoming">
       <Avatar name={ring.room_name} seed={room?.contact ?? ring.room} url={room?.avatar} size={52} />
       <span>
         <b>{ring.room_name}</b>
@@ -175,11 +182,18 @@ function Round({ icon, label, look = '', on, onClick }: { icon: ReactNode; label
 
 const nameIn = (now: Call | null, seat: Seat) => (seat.me ? 'You' : (now?.names[seat.user] ?? shortName(seat.user)))
 
-function statusWords(now: Call, clock: string | null) {
+function statusWords(now: Call) {
   if (now.status === 'connecting') return 'Connecting…'
   if (now.status === 'reconnecting') return 'Reconnecting…'
   if (now.status === 'waiting' && !now.since) return now.direct ? 'Ringing…' : 'Waiting for others…'
-  return clock ?? ''
+  return ''
+}
+
+/** The keyboard goes back to where it was, or else to the text box. */
+function giveBack(before: HTMLElement | null) {
+  const there = before?.isConnected && before !== document.body
+  if (there) before.focus()
+  else if (!matchMedia('(pointer: coarse)').matches) document.querySelector<HTMLElement>('.composer textarea')?.focus()
 }
 
 /** The call covers everything, so the keyboard and a screen reader stay in it. */
@@ -192,7 +206,7 @@ function useCovering() {
     box.current?.focus()
     return () => {
       below?.toggleAttribute('inert', false)
-      if (before?.isConnected) before.focus()
+      giveBack(before)
     }
   }, [])
   return box
@@ -245,7 +259,7 @@ function FullCall({ now }: { now: Call }) {
         {unread > 0 && <button type="button" className="call-unread" onClick={() => { call.set({ ...now, small: true }); void openChat(now.room) }}><MessageCircle size={15} aria-hidden /> {unread === 1 ? '1 new message' : `${unread} new messages`}</button>}
         <div className="call-head">
           <b>{now.name}</b>
-          <small role="status">{now.status === 'reconnecting' && <WifiOff size={13} aria-hidden />}{statusWords(now, clock)}</small>
+          <small>{now.status === 'reconnecting' && <WifiOff size={13} aria-hidden />}<span role="status">{statusWords(now)}</span>{!statusWords(now) && <span role="timer">{clock}</span>}</small>
         </div>
         {allOpen && <span className="call-protected" data-testid="call-protected"><ShieldCheck size={14} aria-hidden /> Encrypted end to end</span>}
         {others.length > 1 && !sharing && (
@@ -263,7 +277,7 @@ function FullCall({ now }: { now: Call }) {
               <Avatar name={now.name} seed={now.contact ?? now.room} url={now.avatar} size={132} />
             </div>
             <h2 className="call-name" aria-hidden>{now.name}</h2>
-            <p className="call-words" aria-hidden>{statusWords(now, clock)}</p>
+            <p className="call-words" aria-hidden>{statusWords(now) || clock}</p>
             {/* Without a picture nothing else says why it's quiet. */}
             <p className="call-quiet" role="status">
               {main?.muted ? <><MicOff size={15} aria-hidden /> {nameIn(now, main)} is muted</> : main && !main.open && now.status === 'on' ? 'Waiting for the key…' : main?.weak ? <><WifiOff size={15} aria-hidden /> {nameIn(now, main)} has a weak connection</> : !main && now.since && !now.direct ? 'Nobody else is here right now' : null}
@@ -344,7 +358,7 @@ function SmallCall({ now }: { now: Call }) {
     <div className="small-call" data-testid="small-call">
       <button type="button" className="small-call-main" onClick={() => call.set({ ...now, small: false })}><span className="unseen">Open the call</span>
         {picture ? <Picture track={(picture.screen ?? picture.camera)!} /> : <Avatar name={now.name} seed={now.contact ?? now.room} url={now.avatar} size={38} />}
-        <span><b>{now.name}</b><small>{statusWords(now, clock)}</small></span>
+        <span><b>{now.name}</b><small>{statusWords(now) || clock}</small></span>
         <Maximize2 size={16} aria-hidden />
       </button>
       <Round icon={now.mic ? <Mic size={18} /> : <MicOff size={18} />} label={now.mic ? 'Mute' : 'Unmute'} on={!now.mic} onClick={() => setMic(!now.mic)} />

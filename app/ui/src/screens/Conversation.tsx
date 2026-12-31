@@ -6,11 +6,11 @@ import { Composer, type Editing } from '../parts/Composer'
 import { type Called, MessageRow, Note } from '../parts/Message'
 import { call, joinCall, setCamera } from '../call'
 import { run } from '../engine'
-import { countsAsUnread, isBubble, people, day, keysOf, withDays, OVER, shortName, shownState, exactly } from '../format'
+import { countsAsUnread, gist, isBubble, people, day, keysOf, withDays, OVER, shortName, shownState, exactly } from '../format'
 import { twins } from '../names'
-import { goesInOrOut, howCallsEnded } from '../notes'
+import { goesInOrOut, howCallsEnded } from '../ended'
 import { inView } from '../system'
-import { type Absence, absences, app, attempt, chats, connection, draftOf, identities, keepDraft, loadOlder, markRead, openChat, openRoom, say, shorten, stillWaits, today, typing, useStore, wantedEvent } from '../store'
+import { type Absence, absences, app, attempt, chats, connection, draftOf, identities, keepDraft, loadOlder, markRead, NEW_AT_MOST, openChat, openRoom, say, shorten, stillWaits, today, typing, useStore, wantedEvent } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
 
@@ -559,7 +559,7 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
     }
   }, [wanted, items, atStart, looked])
 
-  const calls = useMemo(() => howCallsEnded(items, me, room.in_call), [items, me, room.in_call])
+  const calls = useMemo(() => howCallsEnded(items, me, room.in_call, room.direct), [items, me, room.in_call, room.direct])
 
   // Whoever has read a message, or written one, has read those before it. Without the second,
   // the marks would go away as soon as someone answers: a mark stands at one message only.
@@ -569,11 +569,18 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
   const { missing, late } = useWithheld(room.id, items)
   const outOfSight = (atEnd && shown.length > 0) || start > 0
 
+  // A screen reader says what comes from others, and nothing else that changes: the whole list would be
+  // read out again when older messages load. It goes with the message.
+  const [heard, setHeard] = useState(() => ({ old: arrived?.at ?? 0, id: '' }))
+  if (arrived && countsAsUnread(arrived) && arrived.at > heard.old && arrived.id !== heard.id) setHeard({ old: arrived.at, id: arrived.id })
+  const says = heard.id ? shown.find((item) => item.id === heard.id) : undefined
+
   /** When this person was invited and came in. */
   const came = shown.filter((item) => item.kind === 'membership' && item.person === me && ['Invited', 'Joined', 'InvitationAccepted'].includes(item.change ?? '')).map((item) => item.at)
   return (
     <>
-      <div className="timeline" ref={box} onScroll={onScroll} tabIndex={0} role="log" aria-label="Messages">
+      <span className="unseen" role="status">{says && `${called(says.sender, says.name)}: ${gist(says, me)}`}</span>
+      <div className="timeline" ref={box} onScroll={onScroll} tabIndex={0} role="log" aria-live="off" aria-label="Messages">
         <div className="timeline-inner">
           {/* It turns only while someone can see it: an animation costs battery, also out of sight. */}
           {atStart && start === 0 ? <Beginning room={room} /> : <span className={`older ${outOfSight ? 'spinner still' : 'spinner'}`} role="status" aria-label={outOfSight ? undefined : 'Loading older messages'} />}
@@ -622,10 +629,13 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
   )
 }
 
-/** Where the messages begin that nobody has read here, or -1. The oldest can be missing on this device. */
+/** Where the messages begin that nobody has read here, or -1. The oldest can be missing on this device, or
+ *  still be loading on a slow one. Then it's the first one that's there: at the end, all would count as read. */
 function firstNew(shown: Item[], unread: number) {
+  if (!unread || unread > NEW_AT_MOST) return -1
   let left = unread
-  return left ? shown.findLastIndex((item) => countsAsUnread(item) && !--left) : -1
+  const first = shown.findLastIndex((item) => countsAsUnread(item) && !--left)
+  return first < 0 ? shown.findIndex(countsAsUnread) : first
 }
 
 type Place = { height: number; top: number; row: HTMLElement | null; rowAt: number; first?: string }

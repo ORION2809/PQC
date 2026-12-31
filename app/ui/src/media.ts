@@ -258,7 +258,9 @@ export async function prepare(file: File, original = false): Promise<{ ready: Re
   if (picture && !['jpeg', 'png', 'gif', 'webp', 'bmp'].includes(String(kind)) && mime !== 'image/avif') {
     return { ready: { name: file.name, mime: 'application/octet-stream', data: await toBase64(new Blob([bytes])) }, clean }
   }
-  return { ready: { name: clean ? name : file.name, mime, data: await toBase64(new Blob([bytes])), ...still }, clean }
+  // Without a small one everybody would see a grey box until they press it.
+  const small = still ?? (picture ? await stillOf(new Blob([bytes], { type: mime.startsWith('image/') ? mime : `image/${kind}` })) : {})
+  return { ready: { name: clean ? name : file.name, mime, data: await toBase64(new Blob([bytes])), ...small }, clean }
 }
 
 /** The small picture that goes along with a photo or a video. For one that is sent on it's drawn anew,
@@ -270,7 +272,7 @@ export async function stillOf(file: Blob): Promise<Partial<Ready>> {
   if (!picture) return {}
   try {
     const small = await shrink(picture, picture.width, picture.height, 640, 0.72, 320, 1e6)
-    return { thumbnail: await toBase64(small.blob), thumbnail_width: small.width, thumbnail_height: small.height }
+    return { width: picture.width, height: picture.height, thumbnail: await toBase64(small.blob), thumbnail_width: small.width, thumbnail_height: small.height }
   } finally {
     picture.close()
   }
@@ -313,6 +315,8 @@ export const hush = () => {
   sounding?.pause()
   document.querySelectorAll<HTMLVideoElement>('.viewer video').forEach((video) => video.pause())
 }
+/** A film has a sound of its own. */
+export const silence = () => sounding?.pause()
 export function plays(sound: HTMLAudioElement) {
   if (sounding !== sound) hush()
   sounding = sound

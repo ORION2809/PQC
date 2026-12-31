@@ -375,18 +375,23 @@ export function Toasts() {
   const all = useStore(toasts)
   const layer = useStore(layers)
   const box = useRef<HTMLDivElement>(null)
+  // A window makes everything beside it silent for a screen reader, so it stands inside of the topmost one.
+  const [inside, setInside] = useState<Element | null>(null)
+  useEffect(() => setInside([...document.querySelectorAll('dialog:modal')].at(-1) ?? null), [layer])
   // Over the settings too. Else someone presses a button there, and what went wrong stands behind it.
   useEffect(() => {
-    if (!box.current?.showPopover) return
+    // The window that it was in can be gone. Then this runs once more, where it stands next.
+    if (!box.current?.showPopover || !box.current.isConnected) return
     if (box.current.matches(':popover-open')) box.current.hidePopover()
     box.current.showPopover()
-  }, [layer])
-  return (
+  }, [layer, inside])
+  return createPortal(
     <div ref={box} className="toasts" popover="manual" role="status" aria-live="polite">
       {all.map((toast) => (
         <div key={toast.id} className={`toast ${toast.tone}`}>{toast.text}</div>
       ))}
-    </div>
+    </div>,
+    inside ?? document.body,
   )
 }
 

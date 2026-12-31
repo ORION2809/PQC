@@ -5383,9 +5383,10 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         await ann.enter(pair); await ann.button('Video call').first().click()
         if (!(await until(() => page.evaluate(() => window.asked), 30_000, 50))) return { there: null, seen: 'the camera wasn’t opened' }
         await ann.button('Turn the camera off').click(); await wait(300); await ann.button('Turn the camera on').click()
-        const shows = await until(() => page.evaluate(() => [...document.querySelectorAll('.call video')].some((one) => one.videoWidth > 0)), 12_000)
+        const said = new Set(), heard = async () => (await ann.look()).toasts.forEach((one) => said.add(one.text))
+        const shows = await until(async () => { await heard(); return page.evaluate(() => [...document.querySelectorAll('.call video')].some((one) => one.videoWidth > 0)) }, 25_000)
         await wait(1500); const { toasts } = await ann.look(), on = await ann.button('Turn the camera off').count()
-        return { there: !shows || !on || toasts.some((one) => /went off/.test(one.text)), seen: { shows: Boolean(shows), on, toasts: toasts.map((one) => one.text) } }
+        return { there: !shows || !on || toasts.some((one) => /went off/.test(one.text)), seen: { shows: Boolean(shows), on, said: [...said], asked: await page.evaluate(() => window.asked), call: (await ann.look()).call, toasts: toasts.map((one) => one.text) } }
       } finally { await page.evaluate(() => window.cameraAsItWas()); if ((await ann.look()).call) await ann.button('Leave the call').first().click().catch(() => {}); await until(async () => !(await ben.look()).incoming, 10_000) }
     },
   },
@@ -5559,10 +5560,10 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         for (let at = 0; at < 110; at++) { await ask(ann, 'rooms.change', { room, name: `Full of notes ${at}` }); await ask(ann, 'timeline.send', { room, text: `news ${at}` }) }
         const unread = async () => (await ask(ben, 'rooms.list')).rooms?.find((one) => one.id === room)?.unread
         if (!(await until(async () => (await unread()) === 110, 30_000))) return { there: null, seen: { unread: await unread() } }
-        // Started again: only the newest are on the page, and the others load.
-        await ben.reload(); await ben.enter(room); await wait(3000)
+        // Started again: only the newest are there, and the others load.
+        await ben.crash(); await until(async () => (await ben.look()).heading === 'home', 20_000); const before = await unread(); await ben.enter(room); await wait(3000)
         const seen = await ben.page.evaluate(() => ({ line: !!document.querySelector('.new-line'), next: document.querySelector('.new-line')?.parentElement?.querySelector('.new-line ~ .message')?.innerText?.slice(0, 30) }))
-        return { there: !seen.line, seen: { ...seen, unread: await unread() } }
+        return { there: !seen.line, seen: { ...seen, before, unread: await unread(), drawn: await ben.page.locator('.message, .note').count() } }
       } finally { await ben.home().catch(() => {}) }
     },
   },
@@ -5587,6 +5588,61 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         await until(async () => (await read()).length, 20_000); await wait(3000); const got = await read()
         return { there: early || !got.length ? null : !got.includes('welcome back'), seen: { asked, early, accepted, got } }
       } finally { g.engine.line.late = undefined }
+    },
+  },
+  B355: {
+    words: 'A voice message goes on recording through a call in the same chat, a photo dropped meanwhile doesn’t show, and files that were chosen are gone after answering a call',
+    async run({ ann, ben, pair }) {
+      const drop = (name) => ann.page.evaluate((name) => { const all = new DataTransfer(); all.items.add(new File(['words of a file'], name, { type: 'text/plain' })); document.querySelector('.conversation').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: all })) }, name)
+      const files = ann.page.locator('dialog.dialog[open]'), incoming = ann.page.getByTestId('incoming')
+      await ann.enter(pair); await ben.enter(pair)
+      await ann.button('Record a voice message').click(); await ann.page.getByText('Recording', { exact: true }).waitFor(); await wait(1500)
+      await drop('while-speaking.txt'); const dropped = Boolean(await until(() => files.count(), 3000))
+      if (dropped) { await files.getByRole('textbox', { name: 'Caption' }).fill('for later') }
+      const talk = async () => { await ben.button('Voice call').first().click(); if (!(await until(() => incoming.count(), 15_000, 50))) throw new Error('no call'); await wait(600); await incoming.getByRole('button', { name: 'Answer', exact: true }).first().click(); await until(async () => (await ann.look()).call === 'on', 20_000); await wait(1500) }
+      await talk(); await ben.button('Leave the call').first().click(); await until(async () => !(await ann.look()).call, 15_000); await wait(1500)
+      const caption = dropped && await files.count() ? await files.getByRole('textbox', { name: 'Caption' }).inputValue() : null
+      if (await files.count()) await files.getByRole('button', { name: 'Cancel' }).click()
+      const still = await ann.page.getByText('Recording', { exact: true }).count(), waits = await ann.page.getByText('Not sent', { exact: true }).count()
+      for (const one of ['Throw away']) if (await ann.button(one).count()) await ann.button(one).first().click()
+      return { there: !dropped || caption !== 'for later' || still > 0 || waits < 1, seen: { dropped, caption, still, waits } }
+    },
+  },
+  B357: {
+    words: 'One file that can’t be read, like a folder, keeps all files after it from being sent, however often someone presses Send',
+    async run({ ann, ben, pair }) {
+      await ann.enter(pair); await ben.enter(pair); const name = `after-${Date.now()}.txt`
+      await ann.page.evaluate((name) => { const all = new DataTransfer(), folder = new File(['x'], 'a folder'); all.items.add(folder); all.items.add(new File(['words'], name, { type: 'text/plain' })); const read = Blob.prototype.arrayBuffer; window.readAsItWas = () => { Blob.prototype.arrayBuffer = read }; Blob.prototype.arrayBuffer = function () { return this.name === 'a folder' ? Promise.reject(new DOMException('no', 'NotFoundError')) : read.call(this) }; document.querySelector('.conversation').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: all })) }, name)
+      try {
+        const box = ann.page.locator('dialog.dialog[open]')
+        await box.getByRole('button', { name: 'Send', exact: true }).click(); await wait(2500)
+        const came = await until(async () => (await ben.messages()).some((one) => one.file?.includes(name)), 8000)
+        if (await box.count()) await box.getByRole('button', { name: 'Cancel' }).click()
+        return { there: !came, seen: { came: Boolean(came) } }
+      } finally { await ann.page.evaluate(() => window.readAsItWas()) }
+    },
+  },
+  B364: {
+    words: 'The keyboard belongs to nothing: after a click on Send the next space starts a recording, and after declining a call the words get lost. Escape in the pictures also ends the answer',
+    async run({ ann, ben, pair }) {
+      await ann.enter(pair); await ben.enter(pair); await ann.field.click()
+      const has = () => ann.page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.tagName)
+      await ann.field.fill('one'); await ann.button('Send').click(); await wait(300)
+      const sent = await has(); await ann.page.keyboard.type(' and more'); const records = await ann.page.getByText('Recording', { exact: true }).count(), typed = records ? null : await ann.field.inputValue()
+      if (records) await ann.button('Throw away').click()
+      await ann.field.fill('half a'); await ann.field.click()
+      await ben.button('Voice call').first().click(); const incoming = ann.page.getByTestId('incoming')
+      if (!(await until(() => incoming.count(), 15_000, 50))) return { there: null, seen: 'no call' }
+      await incoming.getByRole('button', { name: 'Decline' }).click(); await until(async () => !(await incoming.count()), 5000); await wait(300)
+      const declined = await has(); await ann.field.fill('')
+      await until(async () => !(await ben.look()).call, 15_000)
+      await ben.field.fill('to be answered'); await ben.button('Send').click(); await until(async () => (await ann.messages()).at(-1)?.text === 'to be answered', 10_000)
+      await ask(ann, 'timeline.typing', { room: pair, on: false })
+      const row = ann.page.locator('.message', { hasText: 'to be answered' }).last(); await row.locator('.bubble').click({ button: 'right' }); await ann.page.getByRole('menuitem', { name: 'Reply' }).click()
+      await ann.page.getByRole('button', { name: 'Emoji', exact: true }).click(); await ann.page.locator('.emoji-grid button').first().click(); await ann.page.keyboard.press('Escape'); await wait(300)
+      const answers = await ann.page.locator('.editing').count(), open = await ann.page.locator('.emoji-picker').count()
+      await ann.field.fill(''); await ann.page.keyboard.press('Escape')
+      return { there: sent !== 'Message' || typed !== ' and more' || records > 0 || declined !== 'Message' || answers !== 1 || open > 0, seen: { sent, typed, records, declined, answers, open } }
     },
   },
   B332: {

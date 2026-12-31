@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { changed } from '../src/changes.ts'
 import * as format from '../src/format.ts'
+import { howCallsEnded } from '../src/ended.ts'
 
 test('No time that a server can write stops the app', () => {
   for (const at of [Number.MAX_SAFE_INTEGER, -1e300, Infinity, NaN, 0, 8.64e15 + 1, Date.now(), undefined]) {
@@ -100,4 +101,23 @@ test('A line names three people of many', () => {
   const names = Array.from({ length: 60 }, (_, at) => `P${at}`)
   for (const keys of ['older', 'needs_update', 'incomplete']) assert.ok(format.keysMissing(keys, names, false).length < 260, keys)
   assert.match(format.keysMissing('older', names, false), /P0, P1, P2 and 57 others use/)
+})
+
+test('Two people who call each other at the same moment had one call', () => {
+  const minute = 60_000, me = '@ann:x', ben = '@ben:x'
+  const call = (id, own, at) => ({ id, kind: 'call', own, at, sender: own ? me : ben })
+  const move = (sender, at) => ({ id: `${sender}${at}`, kind: 'state', type: 'm.call.member', sender, at })
+  const both = (first, second) => [call('one', first, 0), move(first ? me : ben, 100), call('two', second, 900), move(first ? ben : me, 1000), move(me, 20 * minute), move(ben, 20 * minute + 500)]
+  for (const mine of [true, false]) {
+    const ended = howCallsEnded(both(mine, !mine), me, false, true)
+    assert.equal(ended.get('one'), 'met')
+    assert.equal(ended.get('two'), '20')
+    // While they talk, neither of them is a missed call.
+    const now = howCallsEnded(both(mine, !mine).slice(0, 4), me, true, true)
+    assert.deepEqual([...now], [['one', 'met']])
+  }
+  // One after the other are two calls, and in a group so are two at once.
+  const later = howCallsEnded([call('one', true, 0), move(me, 100), call('two', false, 5 * minute), move(ben, 5 * minute + 100)], me, false, true)
+  assert.deepEqual([...later].sort(), [['one', 'unanswered'], ['two', 'missed']])
+  assert.ok(![...howCallsEnded(both(true, false), me, false).values()].includes('met'))
 })

@@ -1,11 +1,12 @@
 import { ArrowUp, Check, Hourglass, Mic, Paperclip, Smile, Trash2, X } from 'lucide-react'
 import { type ClipboardEvent, type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
+import { call, inCall } from '../call'
 import { code, run, words as problem } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
 import { hush, prepare, type Ready, VoiceRecorder } from '../media'
 import { askedFor, byName, direction, fileName, folded, mentionedIn } from '../names'
-import { app, attempt, draftOf, halfChanged, handOver, keepChange, keepDraft, keepVoice, say, sendVoice, unsentVoices, useStore } from '../store'
+import { app, attempt, draftOf, halfChanged, handOver, keepChange, keepDraft, keepVoice, say, sendVoice, unsentFiles, unsentVoices, useStore } from '../store'
 import { closedByApp, watchDrops } from '../system'
 import type { Item, Person, RoomInfo, RoomSummary } from '../types'
 import { Avatar, Button, composing, Confirm, Dialog, endOfWriting, IconButton, measured, onEnter, useQuiet } from './basics'
@@ -18,7 +19,8 @@ const nameOfItem = ({ event, transaction }: Item) => event ?? transaction ?? ''
 export function Composer({ room, info, editing, onEditing, nameOf }: { room: RoomSummary; info: RoomInfo | null; editing: Editing; onEditing: (editing: Editing) => void; nameOf: (user: string) => string }) {
   const me = useStore(app).user_id
   const [text, setText] = useState(() => draftOf(room.id))
-  const [files, setFiles] = useState<File[]>([])
+  const [files, setFiles] = useState<File[]>(() => unsentFiles.get(room.id)?.files ?? [])
+  const covered = useStore(call)?.small === false
   const waiting = useRef(files)
   waiting.current = files
   const [emoji, setEmoji] = useState(false)
@@ -63,12 +65,22 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
     if (starting.current) return
     starting.current = true
     hush()
+    const before = inCall()
     const voice = await attempt(VoiceRecorder.start(() => {}))
     starting.current = false
-    if (gone.current) return void voice?.cancel()
+    if (gone.current || (inCall() && !before)) return void voice?.cancel()
     recording.current = voice ?? null
     setVoice(voice ?? null)
   }
+  // Whoever goes into a call speaks to the people there. What they said until then waits here.
+  const speaks = useStore(call) !== null
+  useEffect(() => {
+    const voice = recording.current
+    if (!speaks || !voice) return
+    recording.current = null
+    setVoice(null)
+    void keepVoice(room.id, voice).then(() => !gone.current && setUnsent(unsentVoices.get(room.id) ?? null))
+  }, [speaks])
 
   // To see whether the box can be lower, it has to start again from one line. That moves the whole
   // chat above twice, which a slow phone feels at every letter. So only when it can be.
@@ -159,6 +171,8 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
     if (typed.current) run('timeline.typing', { room: room.id, on: false }).catch(() => {})
     typed.current = 0
     endOfWriting()
+    // The button that was pressed has the keyboard now, and the next space would start a recording.
+    if (!matchMedia('(pointer: coarse)').matches) box.current?.focus()
     if (editing?.kind === 'edit') {
       const { event, transaction } = editing.item
       onEditing(null)
@@ -238,6 +252,8 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
       }
       if (event.key === 'Escape') return setAsking(null)
     }
+    // It closes one thing at a time.
+    if (event.key === 'Escape' && emoji) return setEmoji(false)
     if (event.key === 'Escape' && editing) onEditing(null)
     // On a phone, Enter makes a new line and the button sends.
     if (event.key === 'Enter' && !event.shiftKey && !matchMedia('(pointer: coarse)').matches) {
@@ -295,16 +311,20 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
     setUnsent(unsentVoices.get(room.id) ?? null)
     if (answered && !latest.current.editing) onEditing(answered)
   }
+  // Over everything in here: a photo can be dropped on the chat while someone speaks. A call covers it.
+  const chosen = files.length > 0 && !covered && (
+    <SendFiles files={files} onLeft={setFiles} room={room} disappearing={disappearing} replyTo={editing?.kind === 'reply' ? editing.item.event : null} onClose={() => { unsentFiles.delete(room.id); setFiles([]); if (editing?.kind === 'reply') onEditing(null) }} />
+  )
   if (voice) {
-    return <Recording voice={voice} onStop={() => (recording.current = null)} onEnd={(ready) => {
+    return <><Recording voice={voice} onStop={() => (recording.current = null)} onEnd={(ready) => {
       setVoice(null)
       if (ready) void sendSound(ready)
       else if (editing?.kind === 'reply') onEditing(null)
-    }} />
+    }} />{chosen}</>
   }
   // Whoever spoke for three minutes doesn't want to say it all again.
   if (unsent && editing?.kind !== 'edit') {
-    return (
+    return <>
       <footer className="composer" ref={measured}>
         <div className="composer-line recording" role="status">
           <IconButton icon={Trash2} label="Throw away" onClick={() => { unsentVoices.delete(room.id); setUnsent(null); onEditing(null) }} />
@@ -312,15 +332,15 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
           <span className="recording-words">Not sent</span>
           <IconButton icon={ArrowUp} label="Send voice message" look="send" onClick={() => sendSound(unsent)} />
         </div>
-      </footer>
-    )
+      </footer>{chosen}
+    </>
   }
-  return (
+  return <>
     <footer className="composer" ref={measured}>
       {suggestions.length > 0 && (
-        <ul className="suggestions" role="listbox" aria-label="Mention someone">
+        <ul id="suggestions" className="suggestions" role="listbox" aria-label="Mention someone">
           {suggestions.map((person, index) => (
-            <li key={person.user_id} role="option" aria-selected={index === choice}>
+            <li key={person.user_id} id={`suggestion-${index}`} role="option" aria-selected={index === choice}>
               <button type="button" onMouseDown={(event) => { event.preventDefault(); mention(index) }}>
                 <Avatar name={person.name ?? person.user_id} seed={person.user_id} url={person.avatar} size={26} /> {person.name ?? shortName(person.user_id)}
               </button>
@@ -337,6 +357,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
           <IconButton icon={X} label="Stop" size={17} onClick={() => onEditing(null)} />
         </div>
       )}
+      <span className="unseen" role="status">{suggestions.length > 0 && `${suggestions.length === 1 ? '1 person' : `${suggestions.length} people`} to mention, ${suggestions[choice]?.name ?? shortName(suggestions[choice]?.user_id ?? '')} is chosen. Enter puts the name in.`}</span>
       {Boolean(info?.disappearing) && <p className="disappears"><Hourglass size={12} aria-hidden /> Messages disappear after {disappearWords(info!.disappearing)}</p>}
       <div className="composer-line">
         <IconButton icon={Paperclip} label="Attach files" onClick={() => picker.current?.click()} disabled={editing?.kind === 'edit'} />
@@ -352,14 +373,17 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
             onChange={(event) => write(event.target.value, event.target.selectionStart)}
             onKeyDown={onKeyDown}
             onPaste={onPaste}
+            aria-autocomplete={room.direct ? undefined : 'list'}
+            aria-controls={suggestions.length ? 'suggestions' : undefined}
+            aria-activedescendant={suggestions.length ? `suggestion-${choice}` : undefined}
             autoFocus={!matchMedia('(pointer: coarse)').matches}
           />
           <IconButton icon={Smile} label="Emoji" onClick={() => setEmoji(!emoji)} aria-expanded={emoji} />
         </div>
         {text.trim() || editing?.kind === 'edit' ? (
-          <IconButton icon={editing?.kind === 'edit' ? Check : ArrowUp} label={editing?.kind === 'edit' ? 'Save' : 'Send'} look="send" onClick={send} />
+          <IconButton key="send" icon={editing?.kind === 'edit' ? Check : ArrowUp} label={editing?.kind === 'edit' ? 'Save' : 'Send'} look="send" onClick={send} />
         ) : (
-          <IconButton icon={Mic} label="Record a voice message" look="send soft" onClick={record} />
+          <IconButton key="speak" icon={Mic} label="Record a voice message" look="send soft" onClick={record} />
         )}
       </div>
       {newcomers && quiet && (
@@ -368,9 +392,8 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
         </Confirm>
       )}
       {emoji && <EmojiPicker onClose={() => setEmoji(false)} onPick={insert} />}
-      {files.length > 0 && <SendFiles files={files} onLeft={setFiles} room={room} disappearing={disappearing} replyTo={editing?.kind === 'reply' ? editing.item.event : null} onClose={() => { setFiles([]); if (editing?.kind === 'reply') onEditing(null) }} />}
-    </footer>
-  )
+    </footer>{chosen}
+  </>
 }
 
 /** `onStop`: sent or thrown away. The sound may take a moment to be ready after that. */
@@ -391,11 +414,11 @@ function Recording({ voice, onStop, onEnd }: { voice: VoiceRecorder; onStop: () 
   }
   return (
     <footer className="composer" ref={measured}>
-      <div className="composer-line recording" role="status">
+      <div className="composer-line recording">
         <IconButton icon={Trash2} label="Throw away" onClick={end(async () => { await voice.cancel(); return null })} />
         <span className="recording-dot" aria-hidden />
-        <span className="recording-time">{length(elapsed)}</span>
-        <span className="recording-words">Recording</span>
+        <span className="recording-time" role="timer">{length(elapsed)}</span>
+        <span className="recording-words" role="status">Recording</span>
         <IconButton icon={ArrowUp} label="Send voice message" look="send" onClick={end(async () => {
           if (voice.elapsed() >= 600) return voice.finish()
           await voice.cancel()
@@ -411,8 +434,8 @@ const MOST_FILES = 20
 
 /** `onLeft` gets the files that didn't go, so that trying again sends only those. */
 function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { files: File[]; onLeft: (files: File[]) => void; room: RoomSummary; disappearing?: number; replyTo?: string | null; onClose: () => void }) {
-  const [caption, setCaption] = useState('')
-  const [original, setOriginal] = useState(false)
+  const [caption, setCaption] = useState(() => unsentFiles.get(room.id)?.caption ?? '')
+  const [original, setOriginal] = useState(() => unsentFiles.get(room.id)?.original ?? false)
   const [busy, setBusy] = useState(false)
   const [previews, setPreviews] = useState<string[]>([])
   const pictures = files.some((file) => /^(image|video)\//.test(file.type))
@@ -436,7 +459,9 @@ function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { fi
   /** A call or a notification can take the window away while they go out. Nobody has stopped them. */
   const goesOn = useRef(false)
   const close = () => {
-    goesOn.current ||= closedByApp() && sending.current
+    // They stay with their chat, and stand there again after the call.
+    if (closedByApp() && !sending.current) return void unsentFiles.set(room.id, { files: now.current, caption, original })
+    goesOn.current ||= closedByApp()
     onClose()
   }
   const stopped = () => !open.current && !goesOn.current
@@ -464,8 +489,8 @@ function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { fi
       } catch (error) {
         say(files.length > 1 ? `${file.name}: ${problem(error)}` : problem(error), 'error')
         left.push(file)
-        // One file can be too big. Anything else stands in the way of the others as well.
-        if (code(error) !== 'too_big') {
+        // One file can be too big, or not be there any more. Anything else stands in the way of the others as well.
+        if (!['too_big', 'file'].includes(code(error))) {
           left.push(...these.slice(index + 1))
           break
         }

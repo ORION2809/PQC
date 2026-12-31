@@ -1,0 +1,47 @@
+import type { Item } from './types'
+
+export const goesInOrOut = (item: Item) => item.kind === 'state' && Boolean(item.type?.endsWith('call.member'))
+
+/**
+ * How each call in the chat ended: 'missed', 'unanswered', or how many minutes it took. A call that
+ * goes on isn't in the answer. Who goes into a call or leaves it writes that into the chat, though
+ * nobody sees it there.
+ *
+ * Two people can call each other at the same moment. Both devices write that into the chat, and then
+ * meet in one of the two calls. Of the two notes, the first is 'met' and doesn't show.
+ */
+export function howCallsEnded(items: Item[], me: string, goingOn: boolean, direct = false): Map<string, string> {
+  const ended = new Map<string, string>()
+  let end = items.length
+  const met = (at: number) => {
+    const call = items[at]
+    if (!direct || call.declined_by?.length) return -1
+    for (let before = at - 1; before >= 0 && call.at - items[before].at < 10_000; before--) {
+      if (items[before].kind === 'call') return items[before].own !== call.own && !items[before].declined_by?.length ? before : -1
+    }
+    return -1
+  }
+  for (let at = items.length - 1; at >= 0; at--) {
+    const call = items[at]
+    if (call.kind !== 'call') continue
+    const last = end === items.length
+    const other = met(at)
+    const moves = items.slice((other < 0 ? at : other) + 1, end).filter(goesInOrOut)
+    end = other < 0 ? at : other
+    if (other >= 0) {
+      ended.set(items[other].id, 'met')
+      at = other
+    }
+    if (last && goingOn) continue
+    if (other >= 0) {
+      // They talked from when the second one was in it.
+      const [mine, theirs] = [moves.find((move) => move.sender === me), moves.find((move) => move.sender !== me)]
+      if (mine && theirs) ended.set(call.id, String(Math.max(0, Math.round((moves.at(-1)!.at - Math.max(mine.at, theirs.at)) / 60_000))))
+      continue
+    }
+    const answered = moves.find((move) => (call.own ? move.sender !== me : move.sender === me))
+    if (answered) ended.set(call.id, String(Math.max(0, Math.round((moves.at(-1)!.at - answered.at) / 60_000))))
+    else if (!call.declined_by?.length) ended.set(call.id, call.own ? 'unanswered' : 'missed')
+  }
+  return ended
+}
