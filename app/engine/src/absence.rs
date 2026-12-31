@@ -65,7 +65,10 @@ impl Engine {
                 return;
             };
             if let Some(new) = days.and_then(|days| absence(last, now, days)) {
-                let mut all = self.absences(active).await;
+                // Asked again next time as well, or the earlier ones would go.
+                let Ok(mut all) = known(active).await else {
+                    return;
+                };
                 all.push(new);
                 let first = all.len().saturating_sub(MOST);
                 let all = serde_json::to_vec(&all[first..]).expect("plain data");
@@ -84,11 +87,16 @@ impl Engine {
     }
 
     pub(crate) async fn absences(&self, active: &Active) -> Vec<Absence> {
-        let store = active.client.state_store();
-        let all = store.get_custom_value(ABSENCES).await.ok().flatten();
-        all.and_then(|all| serde_json::from_slice(&all).ok())
-            .unwrap_or_default()
+        known(active).await.unwrap_or_default()
     }
+}
+
+async fn known(active: &Active) -> crate::Result<Vec<Absence>> {
+    let store = active.client.state_store();
+    let all = store.get_custom_value(ABSENCES).await?;
+    Ok(all
+        .and_then(|all| serde_json::from_slice(&all).ok())
+        .unwrap_or_default())
 }
 
 #[cfg(test)]

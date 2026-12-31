@@ -206,12 +206,30 @@ async fn the_server_cant_hide_that_somebody_is_out() {
         register(&server, "carol"),
         register(&server, "dan")
     );
-    let people = [(&bob, &*bob_id), (&carol, &*carol_id), (&dan, &*dan_id)];
+    let (erin, erin_id, _) = register(&server, "erin").await;
+    let people = [
+        (&bob, &*bob_id),
+        (&carol, &*carol_id),
+        (&dan, &*dan_id),
+        (&erin, &*erin_id),
+    ];
     let room = group(&alice, &people).await;
+    // Bob has his invitation from Alice, and Dan may take people out, too.
+    let admin = json!({ "room": room, "user": dan_id, "admin": true });
+    alice.run("rooms.set_role", admin).await;
+    for one in [&bob, &dan] {
+        let there = json!({ "room": room });
+        one.until("the new admin", "rooms.info", there, |info| {
+            let all = info["people"].as_array().unwrap();
+            all.iter()
+                .any(|one| one["user_id"] == *dan_id && one["admin"] == true)
+        })
+        .await;
+    }
     assert_eq!(says(&bob, &room, "Hello").await, "fine");
     carol.sees(&room, "Hello").await;
 
-    let hidden = [carol_id.clone(), dan_id.clone()];
+    let hidden = [carol_id.clone(), dan_id.clone(), erin_id.clone()];
     to_bob.tell(move |_, answer| {
         fn hide(answer: &mut Value, who: &[String]) {
             let is_news = |one: &Value| {
@@ -230,16 +248,18 @@ async fn the_server_cant_hide_that_somebody_is_out() {
         }
         hide(answer, &hidden);
     });
-    // One is taken out, and the other one goes.
+    // One is taken out by whoever invited Bob, one by the other admin, and that one goes.
     alice
         .run("rooms.remove", json!({ "room": room, "user": carol_id }))
         .await;
+    dan.run("rooms.remove", json!({ "room": room, "user": erin_id }))
+        .await;
     dan.run("rooms.leave", json!({ "room": room })).await;
     let there = json!({ "room": room });
-    bob.until("that both are out", "rooms.strangers", there, |said| {
+    bob.until("that all three are out", "rooms.strangers", there, |said| {
         let mut out: Vec<_> = said["people"].as_array().unwrap().iter().collect();
         out.sort_by_key(|one| one.to_string());
-        out == [&json!(carol_id), &json!(dan_id)]
+        out == [&json!(carol_id), &json!(dan_id), &json!(erin_id)]
     })
     .await;
     assert_eq!(says(&bob, &room, "Not for them").await, "not_let_in");

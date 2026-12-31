@@ -160,6 +160,20 @@ impl Book {
     }
 }
 
+impl Book {
+    /// Whether this person's word counts when they say that somebody is out.
+    ///
+    /// Only the server says who may take people out. If it lies, a member who helps it can shut someone
+    /// out, and nobody gets to read more by that.
+    async fn counts_who_is_out(&self, room: &Room, from: &UserId, user: &UserId) -> bool {
+        if from == room.own_user_id() || self.hosts.contains(from) {
+            return true;
+        }
+        let levels = room.power_levels().await.ok();
+        self.words.most(from) > 0 && levels.is_some_and(|all| all.user_can_kick_user(from, user))
+    }
+}
+
 /// By the server's clock.
 pub(crate) fn right_now() -> u64 {
     there_for_sure().unwrap_or_else(there)
@@ -206,7 +220,7 @@ impl Words {
     }
 
     /// Whoever was let in most often counts, in whatever order the words come.
-    fn take_in(&mut self, other: &Self, also_who_is_out: bool) {
+    fn take_in(&mut self, other: &Self) {
         let is_news = |mine: &BTreeMap<_, u64>, most: u64, user: &OwnedUserId, often: u64| {
             often > mine.get(user).copied().unwrap_or(0) && often <= most + STEPS
         };
@@ -219,11 +233,22 @@ impl Words {
                 };
             }
         }
-        for (user, often) in other.outside.iter().filter(|_| also_who_is_out) {
+        for (user, often) in &other.outside {
             if is_news(&self.outside, self.most(user), user, *often) {
                 self.outside.insert(user.clone(), *often);
             }
         }
+    }
+
+    /// What counts of these words when they're from this person. Nobody lets themselves in, or they
+    /// would count as let in later than they were taken out. And nobody can say of somebody that they
+    /// were let in tomorrow: until then they couldn't leave.
+    fn said_by(mut self, user: &UserId, now: u64) -> Self {
+        self.inside.remove(user);
+        for at in self.at.values_mut() {
+            *at = (*at).min(now + CLOCKS_DIFFER);
+        }
+        self
     }
 
     fn covers(&self, other: &Self) -> bool {
@@ -421,8 +446,8 @@ pub(crate) async fn tell_who_is_out(room: &Room, user: &UserId, since: u64) {
 
 /// Look whether that's what a message says.
 ///
-/// It counts from whoever is out, from the user's own devices, and from the person whose invitation
-/// was accepted. Otherwise any member could shut out all others.
+/// It counts from whoever is out, from the user's own devices, from the person whose invitation was
+/// accepted, and from whoever may take them out. Otherwise any member could shut out all others.
 pub(crate) async fn read_who_is_out(
     room: &Room,
     event: &Raw<AnySyncTimelineEvent>,
@@ -447,7 +472,7 @@ pub(crate) async fn read_who_is_out(
     let at = at.min(written.unwrap_or_else(there));
     let sender = &info.sender;
     let before: Book = load(&room.client(), &key(room)).await?;
-    if *sender != user && sender != room.own_user_id() && !before.hosts.contains(sender) {
+    if *sender != user && !before.counts_who_is_out(room, sender, &user).await {
         return Ok(false);
     }
     let after = change(room, |book| book.words.left_at(&user, at)).await?;
@@ -543,10 +568,16 @@ async fn learn(room: &Room) -> Result<Book> {
             .position(|(_, user, _)| user == own || book.words.has(user));
         let Some(next) = next else { break };
         let (place, user, signed) = all.swap_remove(next);
-        let Some(said) = signed.read(room, &user).await else {
+        let Some(mut said) = signed.read(room, &user).await else {
             tracing::warn!("Nobody knows whether {user} said who is in a chat");
             continue;
         };
+        said.words = said.words.said_by(&user, right_now());
+        for out in said.words.outside.keys().cloned().collect::<Vec<_>>() {
+            if !book.counts_who_is_out(room, &user, &out).await {
+                said.words.outside.remove(&out);
+            }
+        }
         let named = match said.named {
             Some(named) if named.at <= there() + CLOCKS_DIFFER => {
                 may_name_it(room, &user).await.then_some(named)
@@ -560,8 +591,7 @@ async fn learn(room: &Room) -> Result<Book> {
                 book.named = Some(named);
                 book.named_here = false;
             }
-            let also_who_is_out = user == own || book.hosts.contains(&user);
-            book.words.take_in(&said.words, also_who_is_out);
+            book.words.take_in(&said.words);
             book.who.insert(place.clone(), said.who);
             book.read.insert(place, signed.name());
         })
@@ -786,7 +816,7 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
         })
         || book.named_here && said.named != book.named;
     let mut known = said.words;
-    known.take_in(&noted.words, true);
+    known.take_in(&noted.words);
     let known_name = [&said.named, &noted.named].contains(&&book.named);
     let to_note = !to_say && (is_old(&noted.who) || !known.covers(&book.words) || !known_name);
     let now = Said {
@@ -935,6 +965,7 @@ impl Engine {
         };
         let last = before.remove(room.room_id()).unwrap_or_default();
         if last != now {
+            self.look_at_call(active, room).await;
             self.emit("trust.identities", json!({ "people": now }));
         }
         for known in last.iter().filter(|user| !now.contains(user)) {
@@ -1003,26 +1034,23 @@ mod tests {
         anns.let_in(eve);
         let old = anns.clone();
         let mut bens = Words::default();
-        bens.take_in(&old, false);
+        bens.take_in(&old);
         assert!(bens.has(eve));
 
         bens.put_out(eve);
         assert!(!bens.has(eve));
         // The word from before, once more.
-        bens.take_in(&old, false);
+        bens.take_in(&old);
         assert!(!bens.has(eve));
 
-        // Only who invited someone also says who is out.
         let mut zoes = old.clone();
-        zoes.take_in(&bens, false);
-        assert!(zoes.has(eve));
-        zoes.take_in(&bens, true);
+        zoes.take_in(&bens);
         assert!(!zoes.has(eve));
 
         anns.put_out(eve);
         anns.let_in(eve);
         for all in [&mut bens, &mut zoes] {
-            all.take_in(&anns, false);
+            all.take_in(&anns);
             assert!(all.has(eve));
             assert!(all.covers(&anns));
         }
@@ -1047,9 +1075,9 @@ mod tests {
         let mut zoes = bens.clone();
         bens.left_at(eve, first + 30_000);
         assert!(!bens.has(eve));
-        bens.take_in(&anns, false);
+        bens.take_in(&anns);
         assert!(bens.has(eve));
-        zoes.take_in(&anns, false);
+        zoes.take_in(&anns);
         zoes.left_at(eve, first + 30_000);
         assert!(zoes.has(eve));
         assert_eq!(bens.at, zoes.at);
@@ -1059,13 +1087,36 @@ mod tests {
     }
 
     #[test]
+    fn nobody_stays_in_because_of_what_was_said_ahead_of_time() {
+        let (eve, mallory, now) = (user_id!("@eve:x"), user_id!("@mallory:x"), 100_000_000);
+        let mut anns = Words::default();
+        for user in [eve, mallory] {
+            anns.let_in(user);
+            anns.at.insert(user.to_owned(), now);
+        }
+        // Mallory says that both were let in once more, and tomorrow at that.
+        let mut ahead = Words::default();
+        for user in [eve, mallory] {
+            ahead.inside.insert(user.to_owned(), 5);
+            ahead.at.insert(user.to_owned(), now + 86_400_000);
+        }
+        anns.take_in(&ahead.said_by(mallory, now));
+        assert_eq!(anns.inside[eve], 5);
+        assert_eq!(anns.inside[mallory], 1);
+        for user in [eve, mallory] {
+            anns.left_at(user, now + 60_000);
+            assert!(!anns.has(user), "{user}");
+        }
+    }
+
+    #[test]
     fn nobody_can_be_shut_out_for_good() {
         let eve: OwnedUserId = user_id!("@eve:x").to_owned();
         let mut book = Words::default();
         let mut too_often = Words::default();
         too_often.inside.insert(eve.clone(), u64::MAX);
         too_often.outside.insert(eve.clone(), STEPS + 1);
-        book.take_in(&too_often, true);
+        book.take_in(&too_often);
         assert_eq!(book, Words::default());
         book.let_in(&eve);
         assert!(book.has(&eve));

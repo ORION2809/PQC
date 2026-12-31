@@ -537,14 +537,26 @@ impl Active {
     }
 
     async fn saved<T: serde::de::DeserializeOwned>(&self, key: &[u8]) -> Option<T> {
-        let saved = self.client.state_store().get_custom_value(key).await;
-        serde_json::from_slice(&saved.ok().flatten()?).ok()
+        self.saved_for_sure(key).await.ok().flatten()
+    }
+
+    /// Whether it's there, or can't be read right now.
+    async fn saved_for_sure<T: serde::de::DeserializeOwned>(
+        &self,
+        key: &[u8],
+    ) -> crate::Result<Option<T>> {
+        let saved = self.client.state_store().get_custom_value(key).await?;
+        Ok(saved.and_then(|saved| serde_json::from_slice(&saved).ok()))
     }
 
     async fn waiting(&self) -> Vec<Waiting> {
         let mut all = self.files.waiting.lock().await;
         if all.is_none() {
-            *all = Some(self.saved(WAITING).await.unwrap_or_default());
+            // If it can't be read right now, that isn't kept: the list would be begun anew.
+            match self.saved_for_sure(WAITING).await {
+                Ok(saved) => *all = Some(saved.unwrap_or_default()),
+                Err(error) => tracing::warn!("Nobody knows which files are to come: {error}"),
+            }
         }
         all.clone().unwrap_or_default()
     }
