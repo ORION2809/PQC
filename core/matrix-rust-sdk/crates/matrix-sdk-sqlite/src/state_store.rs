@@ -1634,18 +1634,29 @@ impl StateStore for SqliteStateStore {
                             .get_state_event_by_id(&encoded_room_id, &event_id)?
                             .map(|value| this.deserialize_json::<Raw<AnySyncStateEvent>>(&value))
                         {
-                            let Some(event_type) = raw_event.get_field::<String>("type")? else {
+                            let Some(event_type) = raw_event.get_field::<String>("type").ok().flatten()
+                            else {
                                 warn!("Skipping redaction of state event without a type");
                                 continue;
                             };
-                            let Some(state_key) = raw_event.get_field::<String>("state_key")? else {
+                            let Some(state_key) = raw_event.get_field::<String>("state_key").ok().flatten()
+                            else {
                                 warn!("Skipping redaction of state event without a state key");
                                 continue;
                             };
+                            // Not part of the upstream SDK: with an error here, nothing of the
+                            // whole answer would be stored, however often it comes.
+                            let (Ok(whole), Ok(because)) = (
+                                raw_event.deserialize_as::<CanonicalJsonObject>(),
+                                RedactedBecause::from_raw_event(&redaction),
+                            ) else {
+                                warn!("Skipping redaction of a state event that can't be read");
+                                continue;
+                            };
                             let redacted = redact(
-                                raw_event.deserialize_as::<CanonicalJsonObject>()?,
+                                whole,
                                 redaction_rules.get_or_insert_with(make_redaction_rules),
-                                Some(RedactedBecause::from_raw_event(&redaction)?),
+                                Some(because),
                             )
                             .map_err(Error::Redaction)?;
                             let data = this.serialize_json(&redacted)?;
@@ -3715,7 +3726,12 @@ mod migration_tests {
         let secret = b"the key of the backup";
         let is_on_disk = || {
             std::fs::read_dir(&path).unwrap().any(|file| {
-                let bytes = std::fs::read(file.unwrap().path()).unwrap();
+                // SQLite puts its log away when the last connection closes, also
+                // between the two looks.
+                let bytes = match std::fs::read(file.unwrap().path()) {
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
+                    bytes => bytes.unwrap(),
+                };
                 bytes.windows(secret.len()).any(|part| part == secret)
             })
         };

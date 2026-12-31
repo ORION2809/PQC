@@ -38,7 +38,7 @@ export function usePart<T, P extends string | number | boolean | null | undefine
   return useSyncExternalStore(store.subscribe, () => part(store.get()))
 }
 
-export const ofAccount: (() => void)[] = []
+export const ofAccount: ((atStart: boolean) => void)[] = []
 /** A setting that stays on this device. Never anything from a chat. With `account`, it goes when that signs out. */
 export function kept<T>(name: string, initial: T, account = false): Store<T> {
   let value = initial
@@ -49,7 +49,9 @@ export function kept<T>(name: string, initial: T, account = false): Store<T> {
   }
   const store = new Store(value)
   store.subscribe(() => localStorage.setItem(name, JSON.stringify(store.get())))
-  if (account) ofAccount.push(() => {
+  if (account) ofAccount.push((atStart) => {
+    // A page that has just been opened hears of a try to sign in from before that.
+    if (atStart && name === 'server') return
     store.set(initial)
     localStorage.removeItem(name)
   })
@@ -451,7 +453,7 @@ listen('app.state', (state: AppState) => {
   else if (state.phase === 'ready' && !rooms.get()) void loadRooms()
   if (state.phase === 'signed_out') absences.set([])
   // A try to sign in that didn't work says it once more. Then the address that was typed stays.
-  if (state.phase === 'signed_out' && before !== 'signed_out') ofAccount.forEach((clear) => clear())
+  if (state.phase === 'signed_out' && before !== 'signed_out') ofAccount.forEach((clear) => clear(before === 'starting'))
 })
 listen('app.connection', connection.set)
 listen('account.absences', absences.set)

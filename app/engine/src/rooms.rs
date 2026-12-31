@@ -291,6 +291,7 @@ impl Engine {
                 // The others have heard it, and write no more until somebody who has said this is
                 // out. So a break in the middle must not leave this person in.
                 let began = Instant::now();
+                let _leaving = Leaving::begin(&active, &room);
                 let mut left = active
                     .delete_chat(&room, heard.load(Ordering::Relaxed))
                     .await;
@@ -2097,6 +2098,23 @@ async fn heir_now(room: &Room) -> Option<OwnedUserId> {
         .or_else(|| others.first().map(|user| (*user).clone()))
 }
 
+/// A chat that is being left. It's tried again for a while, so nothing else begins to leave it as well.
+pub(crate) struct Leaving(Arc<Active>, OwnedRoomId);
+
+impl Leaving {
+    fn begin(active: &Arc<Active>, room: &Room) -> Self {
+        let id = room.room_id().to_owned();
+        active.leaving.lock().unwrap().insert(id.clone());
+        Self(active.clone(), id)
+    }
+}
+
+impl Drop for Leaving {
+    fn drop(&mut self) {
+        self.0.leaving.lock().unwrap().remove(&self.1);
+    }
+}
+
 /// Who may do what is one list, and it only goes out as a whole. So the server is asked for the newest
 /// one. What this device knows can be older than what it did itself a moment ago, or than what another
 /// admin did while it had no connection, and that would be undone.
@@ -2128,16 +2146,21 @@ async fn set_level(room: &Room, user: &UserId, level: i64) -> Result<()> {
                 let settled = match newest_roles(&room).await {
                     Ok(list) if level_in(&list, user) == level => true,
                     Ok(list) if !may_oneself(&room, &list, "m.room.power_levels").await => true,
-                    Ok(_) if was_meant(&room, user, &own).await => true,
-                    Ok(_) => {
-                        match change_roles(&room, user, level).await {
-                            Ok(own) => drop(wishes.insert(key.clone(), (level, since, own))),
-                            Err(error) => {
-                                tracing::warn!("A role was undone by another change: {error}");
+                    Ok(_) => match was_meant(&room, user, &own).await {
+                        Some(true) => true,
+                        // The server doesn't say, or can't be reached. Then it's better to look
+                        // once more than to give back a role that somebody took away.
+                        None => false,
+                        Some(false) => {
+                            match change_roles(&room, user, level).await {
+                                Ok(own) => drop(wishes.insert(key.clone(), (level, since, own))),
+                                Err(error) => {
+                                    tracing::warn!("A role was undone by another change: {error}");
+                                }
                             }
+                            false
                         }
-                        false
-                    }
+                    },
                     Err(error) => {
                         tracing::info!("Couldn't look at the roles again: {error}");
                         false
@@ -2176,41 +2199,36 @@ async fn change_roles(room: &Room, user: &UserId, level: i64) -> Result<OwnedEve
 /// asked for before it. Every change is about one thing. A list that changes something else as well takes
 /// back what its writer didn't know. And if two reach the server at the same moment, `own` can be a list
 /// that never counted: then no other one was written on top of it.
-async fn was_meant(room: &Room, user: &UserId, own: &EventId) -> bool {
+async fn was_meant(room: &Room, user: &UserId, own: &EventId) -> Option<bool> {
     let mut ask = get_state_event_for_key::v3::Request::new(
         room.room_id().to_owned(),
         StateEventType::RoomPowerLevels,
         String::new(),
     );
     ask.format = get_state_event_for_key::v3::StateEventFormat::Event;
-    let Ok(answer) = room.client().send(ask).await else {
-        return false;
-    };
-    let mut list: Option<Value> = serde_json::from_str(answer.event_or_content.get()).ok();
+    let answer = room.client().send(ask).await.ok()?;
+    let mut one: Value = serde_json::from_str(answer.event_or_content.get()).ok()?;
     let mut meant = None;
     for _ in 0..8 {
-        let Some(one) = list else { return false };
-        if one["event_id"].as_str() == Some(own.as_str()) {
-            return meant == Some(true);
+        if one["event_id"].as_str()? == own.as_str() {
+            return Some(meant == Some(true));
         }
-        let (new, before) = (&one["content"], &one["unsigned"]["prev_content"]);
-        if !before.is_object() {
-            return false;
-        }
-        let was = level_in(before, user);
+        let Some(id) = one["unsigned"]["replaces_state"].as_str() else {
+            return Some(false);
+        };
+        let ask =
+            get_room_event::v3::Request::new(room.room_id().to_owned(), EventId::parse(id).ok()?);
+        let answer = room.client().send(ask).await.ok()?;
+        let before: Value = serde_json::from_str(answer.event.json().get()).ok()?;
+        let (new, old) = (&one["content"], &before["content"]);
+        let was = level_in(old, user);
         if meant.is_none() && level_in(new, user) != was {
             let as_before = with_level(new.clone(), user, was);
-            meant = Some(as_before == with_level(before.clone(), user, was));
+            meant = Some(as_before == with_level(old.clone(), user, was));
         }
-        let Ok(before) = EventId::parse(one["unsigned"]["replaces_state"].as_str().unwrap_or(""))
-        else {
-            return false;
-        };
-        let ask = get_room_event::v3::Request::new(room.room_id().to_owned(), before);
-        let answer = room.client().send(ask).await.ok();
-        list = answer.and_then(|answer| serde_json::from_str(answer.event.json().get()).ok());
+        one = before;
     }
-    false
+    Some(false)
 }
 
 async fn newest_roles(room: &Room) -> Result<Value> {

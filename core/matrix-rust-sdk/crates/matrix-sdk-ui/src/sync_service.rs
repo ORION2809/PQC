@@ -55,8 +55,10 @@ use crate::{
 
 const OFFLINE_MODE_SLEEP_TIME: Duration = Duration::from_secs(1);
 /// Not part of the upstream SDK: how long it rests at most between two rounds of
-/// asking whether the server is there again.
-const OFFLINE_MODE_LONGEST_SLEEP_TIME: Duration = Duration::from_secs(15);
+/// asking whether the server is there again, for the first rounds and later.
+const OFFLINE_MODE_LONGEST_SLEEP_TIME: Duration = Duration::from_secs(4);
+const OFFLINE_MODE_LONGEST_SLEEP_TIME_LATER: Duration = Duration::from_secs(15);
+const OFFLINE_MODE_FIRST_ROUNDS: usize = 60;
 
 /// The longest pause between two syncs that failed at once.
 const LONGEST_PAUSE: Duration = Duration::from_secs(5);
@@ -216,7 +218,7 @@ impl SyncTaskSupervisor {
             // Not part of the upstream SDK: a device without a connection for hours, or
             // a server that is down, is asked less and less often.
             let mut rest = OFFLINE_MODE_SLEEP_TIME;
-            loop {
+            for round in 0.. {
                 // Encountering network failures when sending a request which
                 // has with no retry limit set in the `RequestConfig` are
                 // treated as permanent failures and our exponential backoff
@@ -242,7 +244,11 @@ impl SyncTaskSupervisor {
                     Ok(_) => break,
                     Err(_) => sleep(rest).await,
                 }
-                rest = (rest * 2).min(OFFLINE_MODE_LONGEST_SLEEP_TIME);
+                rest = (rest * 2).min(if round < OFFLINE_MODE_FIRST_ROUNDS {
+                    OFFLINE_MODE_LONGEST_SLEEP_TIME
+                } else {
+                    OFFLINE_MODE_LONGEST_SLEEP_TIME_LATER
+                });
             }
         };
 

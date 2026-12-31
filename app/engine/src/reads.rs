@@ -68,6 +68,11 @@ fn known(room: &Room) -> Option<OwnedEventId> {
 }
 
 impl Reads {
+    /// Also when the server's word on it isn't here yet.
+    pub(crate) async fn is_marked(&self, room: &Room) -> bool {
+        self.flags.lock().await.get(room.room_id()) == Some(&true) || room.is_marked_unread()
+    }
+
     /// Marks a chat as unread, or takes the mark off again, also when it was only just set.
     pub(crate) async fn flag(&self, room: &Room, unread: bool) -> matrix_sdk::Result<()> {
         let id = room.room_id().to_owned();

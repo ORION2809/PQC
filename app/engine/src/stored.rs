@@ -4,7 +4,7 @@
 //! arrives after them. The same goes for deletions. So this follows what is stored, however it came.
 
 use std::{
-    collections::BTreeSet,
+    collections::BTreeMap,
     sync::{Arc, Weak},
     time::Duration,
 };
@@ -45,8 +45,8 @@ const A_MOMENT: Duration = Duration::from_millis(500);
 /// the server deletes it after a while, and then no scrolling brings it back. The search finds it then,
 /// too.
 async fn fetch_history(account: Weak<Active>) {
-    // Where the server has no more, although it doesn't say so.
-    let mut complete = BTreeSet::new();
+    // Where the server has no more, although it doesn't say so, and when something came there last.
+    let mut complete = BTreeMap::new();
     for turn in 0_u32.. {
         // Right after signing in, not all of them are here yet.
         let mut rest = turn < 5;
@@ -67,8 +67,13 @@ async fn fetch_history(account: Weak<Active>) {
                 let Some(cache) = active.client.event_cache() else {
                     return;
                 };
-                // Something can have been missed since, for example in a sleep.
-                if complete.contains(&id) && !cache.has_gaps(&id).await.unwrap_or(false) {
+                // Something can have been missed since, for example in a sleep. A chat that is quiet for
+                // longer than the server keeps anything has a gap for ever, and isn't asked for again.
+                let newest = room.recency_stamp();
+                let is_as_before = complete.get(&id) == Some(&newest) && turn % 60 != 59;
+                if complete.contains_key(&id)
+                    && (is_as_before || !cache.has_gaps(&id).await.unwrap_or(false))
+                {
                     break;
                 }
                 if is_open && turn % 10 != 9 {
@@ -78,7 +83,7 @@ async fn fetch_history(account: Weak<Active>) {
                 let history = cache.fetch_history(&id).await;
                 drop(active);
                 match history {
-                    Ok(History::Complete) => drop(complete.insert(id.clone())),
+                    Ok(History::Complete) => drop(complete.insert(id.clone(), newest)),
                     Ok(History::HasMore) => {
                         tokio::time::sleep(A_MOMENT).await;
                         continue;

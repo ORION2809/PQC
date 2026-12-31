@@ -665,6 +665,16 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
             all.iter().find(|(id, _)| event.event_id() == Some(id)).map(|(_, place)| *place)
         };
 
+        // The homeserver leaves out all that somebody said, or nothing. It keeps what
+        // they changed in the room.
+        let heard = events
+            .iter()
+            .filter(|event| {
+                !matches!(event.raw().get_field::<serde::de::IgnoredAny>("state_key"), Ok(Some(_)))
+            })
+            .filter_map(|event| event.sender())
+            .collect::<BTreeSet<_>>();
+
         // What is known, oldest first, and whether it's in memory.
         let mut known = Vec::new();
         let linked_chunk = &self.state.room_linked_chunk;
@@ -705,7 +715,9 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
             }
             // Nobody blocks themselves. Ours stand in the wrong place now and then,
             // and the answer puts them right.
-            if event.sender().as_ref() == Some(&self.state.own_user_id)
+            if event
+                .sender()
+                .is_none_or(|sender| sender == self.state.own_user_id || heard.contains(&sender))
                 || events.iter().any(|one| one.event_id() == event.event_id())
             {
                 continue;

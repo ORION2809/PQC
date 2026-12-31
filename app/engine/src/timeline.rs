@@ -568,12 +568,16 @@ impl Engine {
                     active.reads.flag(room, false).await?;
                     return Ok(done());
                 };
+                // The receipt can take until the connection is back. A mark that another device set
+                // meanwhile stays.
+                let marked = active.reads.is_marked(room).await;
                 self.read(&active, room, event.clone(), left, quietly).await;
                 let told = match up_to {
                     Some(event) => timeline.send_single_receipt(kind, event).await,
                     None => timeline.mark_as_read(kind).await,
                 };
                 let answer = match told {
+                    Ok(_) if !marked => Ok(()),
                     Ok(_) => active.reads.flag(room, false).await.map_err(Error::from),
                     Err(error) => Err(error.into()),
                 };

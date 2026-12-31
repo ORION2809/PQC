@@ -830,21 +830,24 @@ mod tests {
         for at in 0..3 {
             index.execute(add(format!("first{at}"))).unwrap();
         }
-        let long = |index: &RoomIndex| -> Vec<_> {
+        let longest = |index: &RoomIndex| {
             let all = index.index.searchable_segment_metas().unwrap();
             // The new ones don't pile up, since each has files of its own.
             assert!(all.len() < 5, "{}", all.len());
-            all.iter().filter(|one| one.num_docs() > 400).map(|one| one.id()).collect()
+            all.iter().max_by_key(|one| one.num_docs()).unwrap().id()
         };
-        let before = long(&index);
-        assert!(!before.is_empty());
+        let mut before = longest(&index);
+        let mut written_anew = 0;
         for at in 0..100 {
             index.execute(add(format!("new{at}"))).unwrap();
+            let after = longest(&index);
+            written_anew += usize::from(after != before);
+            before = after;
         }
-        // How the threads shared the old ones is chance. A part that was just short
-        // of being a long one may have grown by the new ones.
-        let after = long(&index);
-        assert!(before.iter().all(|one| after.contains(one)), "{before:?} {after:?}");
+        // How the threads shared the old ones is chance. A shorter part can grow by
+        // the new ones until it belongs to the longest, but that's once or twice,
+        // and not for each new message.
+        assert!(written_anew <= 2, "{written_anew}");
         assert_eq!(index.search("wordnew99", 5, None).unwrap().events.len(), 1);
     }
 

@@ -266,6 +266,9 @@ struct Book {
     /// for this device, but not for saying it to the others.
     #[serde(default)]
     late: BTreeSet<OwnedUserId>,
+    /// Who went, and when, while nobody has looked yet at whom they let in before that.
+    #[serde(default)]
+    goodbyes: BTreeMap<OwnedUserId, u64>,
 }
 
 /// Somebody is out of a group.
@@ -899,15 +902,12 @@ async fn note_who_is_out(
     // Whoever goes says so themselves, and that can be here before the news of whom they let in. Those
     // words count: they could have said them a moment earlier. When somebody else puts them out, it's
     // not so, or they and the server could bring in whomever they like after that.
-    if before.words.has(sender)
-        && let Some(out) = count.iter().find(|out| out.user == *sender)
-        && let Some(signed) = words_of(room, sender).await
-    {
-        let words = BTreeMap::from([(sender.clone(), signed)]);
-        learn_late(room, words, sender, out.at.min(until)).await?;
-    }
+    // They're read in `learn`, because the news of all chats wait for this here.
     let after = change(room, |book| {
         for Out { user, at, often } in &count {
+            if user == sender && book.words.has(user) {
+                book.goodbyes.insert(user.clone(), (*at).min(until));
+            }
             // Whoever goes doesn't know how often others say that they came.
             if let Some(often) = often.filter(|_| user != sender) {
                 book.words.out_after(user, often);
@@ -920,34 +920,59 @@ async fn note_who_is_out(
 }
 
 async fn left(room: &Room, user: &UserId, time: u64) -> Result<()> {
-    // Whom they let in before they went is still in the chat. After a break, both can come together.
-    let book: Book = load(&room.client(), &key(room)).await?;
-    if user != room.own_user_id() && book.words.has(user) {
-        let learned = async { learn_late(room, all_words(room).await?, user, time).await };
-        if let Err(error) = learned.await {
-            tracing::warn!("What somebody said before they left isn't known: {error}");
+    let own = room.own_user_id();
+    change(room, |book| {
+        // Whom they let in before they went is still in the chat. After a break, both can come
+        // together. All other chats wait for this here, so nobody is asked anything yet.
+        if user != own && book.words.has(user) {
+            book.goodbyes.insert(user.to_owned(), time);
         }
-    }
-    change(room, |book| book.words.left_at(user, time)).await?;
+        book.words.left_at(user, time);
+    })
+    .await?;
     Ok(())
 }
 
-/// Read what somebody said until they went at that time. A server that keeps to itself that they went,
-/// and lets them say more, gets nobody in by that.
-async fn learn_late(
-    room: &Room,
-    words: BTreeMap<OwnedUserId, Signed>,
-    user: &UserId,
-    time: u64,
-) -> Result<()> {
-    let before: Book = load(&room.client(), &key(room)).await?;
-    let after = learn_from(room, words, Some((user, time))).await?;
+/// Read what those said who went, until they went. A server that keeps to itself that they went, and lets
+/// them say more, gets nobody in by that.
+async fn learn_late(room: &Room, before: Book) -> Result<Book> {
+    // Whom they name counts only once this device knows that they're in the chat.
+    if !room.are_members_synced() {
+        let _ = crate::error::soon(room.sync_members()).await;
+    }
+    for (user, time) in &before.goodbyes {
+        let (signed, is_newest) = last_words_of(room, user).await?;
+        if let Some(signed) = signed {
+            let words = BTreeMap::from([(user.clone(), signed)]);
+            learn_from(room, words, Some((user, *time))).await?;
+        }
+        if is_newest && room.are_members_synced() {
+            change(room, |book| {
+                // Unless they went once more meanwhile.
+                if book.goodbyes.get(user) == Some(time) {
+                    book.goodbyes.remove(user);
+                }
+            })
+            .await?;
+        }
+    }
+    let after = learn_from(room, all_words(room).await?, None).await?;
     let new = |one: &&OwnedUserId| after.words.has(one) && !before.words.has(one);
     let new: Vec<_> = after.words.inside.keys().filter(new).cloned().collect();
-    if !new.is_empty() {
-        change(room, |book| book.late.extend(new)).await?;
+    if new.is_empty() {
+        return Ok(after);
     }
-    Ok(())
+    change(room, |book| book.late.extend(new)).await
+}
+
+/// What somebody said, and whether that's all: without a connection there can be more.
+async fn last_words_of(room: &Room, user: &UserId) -> Result<(Option<Signed>, bool)> {
+    let known = all_words(room).await?.remove(user);
+    Ok(match ask_for_words_of(room, user).await {
+        Some(Ok(signed)) => (Some(signed), true),
+        Some(Err(())) => (known, true),
+        None => (known, false),
+    })
 }
 
 /// This user accepted the invitation of someone, and so believes whom that person let in. What this user
@@ -1052,19 +1077,33 @@ async fn ask_for_words(
 
 /// One that hangs doesn't take the others' answers along.
 async fn words_of(room: &Room, user: &UserId) -> Option<Signed> {
+    ask_for_words_of(room, user).await?.ok()
+}
+
+/// Nothing without an answer, and an error if the server has nothing to read.
+async fn ask_for_words_of(room: &Room, user: &UserId) -> Option<Result<Signed, ()>> {
     let ask = get_state_event_for_key::v3::Request::new(
         room.room_id().to_owned(),
         StateEventType::from(PEOPLE),
         user.to_string(),
     );
     let answer = tokio::time::timeout(ON_ITS_WAY, room.client().send(ask).into_future());
-    let answer = answer.await.ok()?.ok()?;
-    serde_json::from_str(answer.event_or_content.get()).ok()
+    Some(match answer.await.ok()? {
+        Ok(answer) => serde_json::from_str(answer.event_or_content.get()).map_err(drop),
+        Err(error) => {
+            error.as_client_api_error()?;
+            Err(())
+        }
+    })
 }
 
 /// Read whatever is new from the people who belong in the chat.
 async fn learn(room: &Room) -> Result<Book> {
-    learn_from(room, all_words(room).await?, None).await
+    let book = learn_from(room, all_words(room).await?, None).await?;
+    if book.goodbyes.is_empty() {
+        return Ok(book);
+    }
+    learn_late(room, book).await
 }
 
 /// `left` is somebody who went, and when: whom they say they let in after that doesn't count.
@@ -1107,7 +1146,10 @@ async fn learn_from(
     // Each one can bring others in who have something to say.
     loop {
         let next = all.iter().position(|(place, user, signed)| {
-            user == own || book.words.has(user) || book.partly.get(place) == Some(&signed.name())
+            user == own
+                || book.words.has(user)
+                || book.partly.get(place) == Some(&signed.name())
+                || left.is_some_and(|(gone, _)| gone == user)
         });
         let Some(next) = next else { break };
         let (place, user, signed) = all.swap_remove(next);
@@ -1182,7 +1224,8 @@ async fn learn_from(
             book.who.insert(place.clone(), said.who);
             if again {
                 book.read.remove(&place);
-                if are_all_here {
+                // Those of somebody who went are read again as long as they stand in `goodbyes`.
+                if are_all_here || left.is_some() {
                     book.partly.remove(&place);
                 } else {
                     book.partly.insert(place, signed.name());

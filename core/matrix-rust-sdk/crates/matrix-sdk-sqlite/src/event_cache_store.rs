@@ -1794,7 +1794,15 @@ impl EventCacheStore for SqliteEventCacheStore {
                     return Ok(None);
                 };
 
-                Ok(Some(encryption.decode_event(&event)?))
+                // Not part of the upstream SDK. An event that can't be read is one that
+                // we don't have. With an error, an answer of the server that has to do
+                // with it would never count as received.
+                Ok(encryption
+                    .decode_event(&event)
+                    .inspect_err(|error| {
+                        tracing::error!("A stored event can't be read: {error}");
+                    })
+                    .ok())
             })
             .await
     }
@@ -2055,7 +2063,14 @@ fn find_event_relations_transaction(
 
         for result in transaction {
             let (event, chunk_id, index): (Vec<u8>, Option<u64>, _) = result?;
-            let event = encryption.decode_event(&event)?;
+            // Not part of the upstream SDK, see `find_event`.
+            let event = match encryption.decode_event(&event) {
+                Ok(event) => event,
+                Err(error) => {
+                    tracing::error!("A stored event can't be read: {error}");
+                    continue;
+                }
+            };
 
             // Only build the position if both the chunk_id and position were
             // present; in theory, they should either be present at the same
