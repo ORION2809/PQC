@@ -4,7 +4,7 @@
 //     node tests/users/bugs.mjs --out <folder> [--only B1,B4] [--offset 100]
 //
 // Each says `there: true` when the bug shows. BUGS.md in the project's folder tells more about each.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -8755,7 +8755,9 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
     words: 'In a chat whose messages disappear, the app goes through all that ever disappeared there each time the chat is opened, and with very many it never ends',
     async run({ ann, ben }, c) {
       const room = await c.together(ben.owner, [ann.owner], `Gone by itself ${Date.now() % 1000}`), seen = {}; await ann.enter(room); await ask(ben, 'timeline.open', { room }); await ask(ben, 'rooms.change', { room, disappearing: 30 }); await until(async () => ann.page.locator('.disappears').count(), 15_000)
-      await sayMany(ben, room, 'Over soon', 400); await until(async () => !(await ask(ben, 'timeline.open', { room })).items?.some((one) => one.text?.startsWith('Over soon') && one.state !== 'sent') && (await ask(ben, 'account.unsent')).unsent === 0, 120_000); await wait(38_000); await ann.home(); await ann.page.reload(); await until(async () => (await ann.look()).heading === 'home', 30_000)
+      await sayMany(ben, room, 'Over soon', 400); await until(async () => !(await ask(ben, 'timeline.open', { room })).items?.some((one) => one.text?.startsWith('Over soon') && one.state !== 'sent') && (await ask(ben, 'account.unsent')).unsent === 0, 120_000); await wait(38_000); await ann.home()
+      // A new start: what is still loaded in the engine isn't asked for.
+      await ann.crash(); await until(async () => (await ann.look()).heading === 'home', 30_000)
       await ann.page.evaluate(() => { const { send } = WebSocket.prototype; window.asked = 0; WebSocket.prototype.send = function (text) { if (String(text).includes('"timeline.older"')) window.asked++; return send.call(this, text) } })
       await ann.enter(room); await wait(9000); seen.asked = await ann.page.evaluate(() => window.asked); seen.stays = (await ann.messages()).length; seen.some = (await ask(ann, 'timeline.open', { room })).items.slice(-3).map(({ text, at, expires_at, kind }) => [kind, text, expires_at - at, Date.now() - at]); seen.heading = (await ann.look()).title
       const view = await ann.page.locator('.timeline').boundingBox(); await ann.page.mouse.move(view.x + 200, view.y + 200); for (let turn = 0; turn < 12; turn++) { await ann.page.mouse.wheel(0, -300); await wait(500) } seen.pulled = await ann.page.evaluate(() => window.asked)
@@ -9231,6 +9233,67 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       const find = async (more) => (await ask(ann, 'timeline.search', { query: word, ...more })); await until(async () => (await find()).results?.length === 10, 20_000)
       const [first, last] = await Promise.all([find({ typed: true }), find({ typed: true })]); seen.first = first.code ?? first.results?.length; seen.last = last.results?.map((one) => Number(one.content.text.split(' ')[1])).join(' '); seen.at = last.results?.every((one, index, all) => !index || all[index - 1].at >= one.at)
       return { there: seen.first !== 'newer_search' || last.results?.length !== 10 || !seen.at, seen }
+    },
+  },
+  B686: {
+    words: 'Somebody is taken out of a group while the app reads a lot: from then on the whole app answers nothing any more',
+    async run({ ann, ben, cleo }, c) {
+      const seen = { tries: 0 }, room = await c.together(ann.owner, [ben.owner], 'In and out'); let stop = false
+      const reads = Promise.all(Array.from({ length: 24 }, async () => { while (!stop) await Promise.race([ask(ann, 'rooms.members', { room }), wait(20_000)]) }))
+      const soon = (command, args) => Promise.race([ask(ann, command, args), wait(20_000).then(() => 'no answer')])
+      try { for (; seen.tries < 14 && !seen.silent; seen.tries++) for (const command of ['rooms.invite', 'rooms.remove']) { const said = await soon(command, { room, user: cleo.owner.user }); if (said === 'no answer') seen.silent = command; await wait(command === 'rooms.remove' ? 700 : 50) } } finally { stop = true }
+      await reads; seen.answers = await soon('account.profile', {}) !== 'no answer'
+      if (!seen.answers) await ann.crash()
+      return { there: Boolean(seen.silent) || !seen.answers, seen }
+    },
+  },
+  B687: {
+    words: 'The file that holds the photos is damaged: the app doesn’t open any more, though every chat is still there',
+    async run({ ann, pair }) {
+      const seen = {}, word = `kept ${Date.now()}`, store = join(ann.engine.folder, readdirSync(ann.engine.folder).find((one) => existsSync(join(ann.engine.folder, one, 'store'))), 'store'), media = join(store, 'matrix-sdk-media.sqlite3')
+      await ask(ann, 'timeline.send', { room: pair, text: word, mentions: [] }); await wait(2500); await ann.engine.kill()
+      for (const end of ['-wal', '-shm']) rmSync(media + end, { force: true })
+      writeFileSync(media, Buffer.alloc(40_000, 7)); await ann.engine.up(); await ann.reload()
+      seen.opens = Boolean(await until(async () => (await ann.look()).heading === 'home', 25_000))
+      if (seen.opens) { await ann.enter(pair); seen.message = Boolean(await until(async () => (await ann.messages()).some((one) => one.text === word), 15_000)) } else { await ann.engine.kill(); rmSync(media); await ann.engine.up(); await ann.reload() }
+      return { there: !seen.opens || !seen.message, seen }
+    },
+  },
+  B688: {
+    words: 'The folder of the app can’t be written: only the logo stands there, and nothing says why',
+    async run({ ann }) {
+      const seen = {}; await ann.page.addInitScript(() => { const send = WebSocket.prototype.send; WebSocket.prototype.send = function (text) { const { id, command } = String(text).startsWith('{"id"') && localStorage.noFolder ? JSON.parse(text) : {}; if (command !== 'app.start') return send.call(this, text); setTimeout(() => this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ id, error: { code: 'storage', message: 'Nacre isn’t allowed to write in its folder.' } }) })), 50) } })
+      await ann.page.evaluate(() => { localStorage.noFolder = 1 }); await ann.reload()
+      try { seen.says = Boolean(await until(async () => /isn’t allowed to write/.test(await ann.page.locator('main').innerText()) && await ann.button('Try again').count(), 6000)); await wait(5500); seen.stays = await ann.button('Try again').count() > 0 } finally { await ann.page.evaluate(() => { delete localStorage.noFolder }) }
+      seen.opens = Boolean(await until(async () => (await ann.look()).heading === 'home', 15_000))
+      return { there: !seen.says || !seen.stays || !seen.opens, seen }
+    },
+  },
+  B689: {
+    words: 'Two people who can’t be added stand in the way of a new group, and it only says so of one',
+    async run({ ann }) {
+      const people = ['nobody-one', 'nobody-two'].map((name) => ann.owner.user.replace(/^@[^:]+/, `@${name}`)), said = await ask(ann, 'rooms.start_group', { name: 'Not yet', people })
+      return { there: !people.every((one) => said.error?.includes(one)), seen: said }
+    },
+  },
+  B690: {
+    words: 'The connection is back before the search for people has given up: it says that it starts again, and doesn’t',
+    async run({ ann }) {
+      const seen = {}; await ann.home(); await ann.button('New chat').first().click()
+      try {
+        await tamper(ann, { 'people.search': { error: { code: 'offline', message: 'No connection.' } } }); await ann.page.getByLabel('Find people').fill('cleo'); seen.lost = Boolean(await until(async () => /No connection/.test(await ann.page.locator('dialog[open]').last().innerText()), 8000))
+        await ann.page.evaluate(() => window.tampered.back()); seen.again = Boolean(await until(async () => !/No connection/.test(await ann.page.locator('dialog[open]').last().innerText()), 9000))
+      } finally { await ann.page.keyboard.press('Escape'); await ann.home() }
+      return { there: !seen.lost ? null : !seen.again, seen }
+    },
+  },
+  B691: {
+    words: 'A large photo becomes the profile picture for seconds, and meanwhile a second one can be picked',
+    async run({ ann }) {
+      const seen = {}; await settings(ann); await ann.page.locator('.profile-row').click(); await wait(800); await ann.page.evaluate(() => { const real = window.createImageBitmap; window.quickAgain = () => { window.createImageBitmap = real }; window.createImageBitmap = async (...all) => { await new Promise((done) => setTimeout(done, 3000)); return real(...all) } })
+      const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'), change = ann.button('Change your picture')
+      try { await ann.page.locator('.details-head input[type=file]').setInputFiles({ name: 'one.png', mimeType: 'image/png', buffer: pixel }); await wait(900); seen.busy = await change.isDisabled() || await change.getAttribute('aria-busy') === 'true'; seen.free = Boolean(await until(async () => await change.isEnabled() && await change.getAttribute('aria-busy') !== 'true', 25_000)) } finally { await ann.page.evaluate(() => window.quickAgain()); await ask(ann, 'account.set_profile', { picture: '' }); await ann.home() }
+      return { there: !seen.busy || !seen.free, seen }
     },
   },
 }

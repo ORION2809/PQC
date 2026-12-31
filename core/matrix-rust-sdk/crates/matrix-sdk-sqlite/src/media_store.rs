@@ -41,7 +41,7 @@ use tokio::{
     fs,
     sync::{Mutex, OwnedMutexGuard},
 };
-use tracing::{debug, instrument};
+use tracing::{debug, instrument, warn};
 
 use crate::{
     OpenStoreError, RuntimeConfig, Secret, SqliteStoreConfig,
@@ -95,6 +95,32 @@ impl fmt::Debug for SqliteMediaStore {
     }
 }
 
+/// Whether the file isn't what SQLite wrote, as after a power cut or on a bad
+/// disk. A wrong key looks different.
+fn is_damaged(error: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(error), |error| error.source()).any(|error| {
+        let words = error.to_string();
+        words.contains("file is not a database")
+            || words.contains("database disk image is malformed")
+    })
+}
+
+/// Give a damaged database another name. An earlier one of that name goes.
+async fn set_aside(path: &Path) {
+    for ending in ["", "-wal", "-shm"] {
+        let mut from = path.as_os_str().to_owned();
+        from.push(ending);
+        let mut to = path.as_os_str().to_owned();
+        to.push(".damaged");
+        to.push(ending);
+        if let Err(error) = fs::rename(&from, &to).await
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            warn!(%error, "A damaged database keeps its name");
+        }
+    }
+}
+
 impl EncryptableStore for SqliteMediaStore {
     fn get_cypher(&self) -> Option<&StoreCipher> {
         self.store_cipher.as_deref()
@@ -133,11 +159,21 @@ impl SqliteMediaStore {
         let pool_config = config.pool_config();
         let runtime_config = config.runtime_config();
 
-        let pool = config.build_pool_of_connections(DATABASE_NAME)?;
-
-        let this =
-            Self::open_with_pool(pool, db_path, pool_config, runtime_config, config.secret.clone())
-                .await?;
+        let open = || async {
+            let pool = config.build_pool_of_connections(DATABASE_NAME)?;
+            let (path, secret) = (db_path.clone(), config.secret.clone());
+            Self::open_with_pool(pool, path, pool_config, runtime_config, secret).await
+        };
+        let this = match open().await {
+            // Media can be fetched again. This one database, the largest and the one that is written
+            // most, isn't a reason to give up everything in the others.
+            Err(error) if is_damaged(&error) => {
+                warn!(%error, "The media database is damaged, beginning with a new one");
+                set_aside(&db_path).await;
+                open().await?
+            }
+            opened => opened?,
+        };
 
         // Apply runtime config on the write connection.
         this.write().await?.apply_runtime_config(runtime_config).await?;
@@ -412,7 +448,11 @@ impl MediaStore for SqliteMediaStore {
         let format = self.encode_key(keys::MEDIA, request.format_key());
 
         let conn = self.write().await?;
-        conn.execute("DELETE FROM media WHERE uri = ? AND format = ?", (uri, format)).await?;
+        if conn.execute("DELETE FROM media WHERE uri = ? AND format = ?", (uri, format)).await? > 0
+        {
+            // Deleting files is how space is made on a full disk.
+            conn.incremental_vacuum().await?;
+        }
 
         Ok(())
     }
@@ -424,7 +464,9 @@ impl MediaStore for SqliteMediaStore {
         let uri = self.encode_key(keys::MEDIA, uri);
 
         let conn = self.write().await?;
-        conn.execute("DELETE FROM media WHERE uri = ?", (uri,)).await?;
+        if conn.execute("DELETE FROM media WHERE uri = ?", (uri,)).await? > 0 {
+            conn.incremental_vacuum().await?;
+        }
 
         Ok(())
     }
@@ -836,6 +878,46 @@ mod tests {
             })
             .await
             .expect("querying media cache content by last access failed")
+    }
+
+    #[async_test]
+    async fn test_a_removed_file_gives_its_space_back() {
+        let path = new_media_store_workspace();
+        let store = SqliteMediaStore::open(&path, None).await.unwrap();
+        let file = path.join(super::DATABASE_NAME);
+        let size = async || {
+            store.write().await.unwrap().wal_checkpoint().await;
+            std::fs::metadata(&file).unwrap().len()
+        };
+        let request = MediaRequestParameters {
+            source: MediaSource::Plain(mxc_uri!("mxc://localhost/film").to_owned()),
+            format: MediaFormat::File,
+        };
+        let content = vec![7; 3_000_000];
+        store
+            .add_media_content(&request, content, IgnoreMediaRetentionPolicy::No)
+            .await
+            .unwrap();
+        assert!(size().await > 3_000_000);
+        store.remove_media_content(&request).await.unwrap();
+        assert!(size().await < 200_000);
+    }
+
+    #[async_test]
+    async fn test_a_damaged_database_is_set_aside() {
+        let path = new_media_store_workspace();
+        drop(SqliteMediaStore::open(&path, Some("secret")).await.unwrap());
+        let file = path.join(super::DATABASE_NAME);
+        // A wrong key isn't damage, and nothing is touched then.
+        SqliteMediaStore::open(&path, Some("another")).await.unwrap_err();
+        assert!(!path.join(format!("{}.damaged", super::DATABASE_NAME)).exists());
+
+        for ending in ["-wal", "-shm"] {
+            let _ = std::fs::remove_file(path.join(format!("{}{ending}", super::DATABASE_NAME)));
+        }
+        std::fs::write(&file, vec![7; 20_000]).unwrap();
+        SqliteMediaStore::open(&path, Some("secret")).await.unwrap();
+        assert!(path.join(format!("{}.damaged", super::DATABASE_NAME)).exists());
     }
 
     #[async_test]

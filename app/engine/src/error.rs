@@ -75,6 +75,18 @@ impl From<VaultError> for Error {
                 )
             }
             VaultError::Io(error) if of_a_full_disk(&error).is_some() => disk_full(),
+            VaultError::Io(error)
+                if [
+                    std::io::ErrorKind::PermissionDenied,
+                    std::io::ErrorKind::ReadOnlyFilesystem,
+                ]
+                .contains(&error.kind()) =>
+            {
+                Self::new(
+                    "storage",
+                    "Nacre may not write to the folder where it keeps your chats. Give your user account the rights to it, or start the device again.",
+                )
+            }
             other => Self::new("storage", other.to_string()),
         }
     }
@@ -89,7 +101,16 @@ impl From<matrix_sdk::Error> for Error {
         if let matrix_sdk::Error::ConcurrentRequestFailed = &error {
             return Self::new("offline", "The server can’t be reached.");
         }
-        of_a_full_disk(&error).unwrap_or_else(|| internal(&error))
+        let chain = std::iter::successors(
+            std::error::Error::source(&error),
+            |error: &&(dyn std::error::Error + 'static)| error.source(),
+        );
+        let words: String = chain.map(|error| format!("; {error}")).collect();
+        let damaged = DAMAGED.iter().any(|one| words.contains(one));
+        of_a_full_disk(&error).unwrap_or_else(|| match damaged {
+            true => internal(&words),
+            false => internal(&error),
+        })
     }
 }
 
@@ -217,12 +238,16 @@ pub(crate) fn of_a_full_disk(error: &(dyn std::error::Error + 'static)) -> Optio
         .then(disk_full)
 }
 
+/// What the databases say when a part of their file isn't what it was. That can come to light only when that
+/// part is read.
+const DAMAGED: [&str; 2] = ["file is not a database", "database disk image is malformed"];
+
 /// Why what's on this device can't be opened. Only with a wrong key, or in a file that isn't what it was, is it
 /// lost. Another program can hold a file, or a disk can be slow to wake up: then the next try finds all.
 pub(crate) fn of_a_store(error: &(dyn std::error::Error + 'static)) -> Error {
     const LOST: [&str; 5] = [
-        "file is not a database",
-        "database disk image is malformed",
+        DAMAGED[0],
+        DAMAGED[1],
         "Missing database version",
         "Invalid database version",
         "Failed to initialize the store cipher",
@@ -245,6 +270,10 @@ fn internal(error: &impl std::fmt::Display) -> Error {
     let words = error.to_string();
     if says_full(&words) {
         return disk_full();
+    }
+    if DAMAGED.iter().any(|one| words.contains(one)) {
+        tracing::warn!("A database is damaged: {words}");
+        return VaultError::Damaged.into();
     }
     // Some parts of the library only hand on the words of a lost connection, with the address in
     // it, or say that a rule for notifications couldn't be changed. Nobody can do much with those.

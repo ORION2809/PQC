@@ -483,8 +483,11 @@ impl Engine {
                 tokio::time::sleep(Duration::from_secs(5)).await;
                 let Some(active) = weak.upgrade() else { return };
                 // The server doesn't have them any more.
-                let too_old =
-                    |one: &Waiting| !one.gone && now().saturating_sub(one.since) > FILES_LAST;
+                // By the server's clock. One here that was wrong by a month would give up all of them.
+                let today = crate::clock::there_for_sure();
+                let too_old = |one: &Waiting| {
+                    !one.gone && today.is_some_and(|now| now.saturating_sub(one.since) > FILES_LAST)
+                };
                 if active.waiting().await.iter().any(too_old) {
                     active
                         .change_waiting(|all| {
@@ -834,7 +837,7 @@ impl Active {
                         no_space: false,
                         small: *small,
                         from: from.clone(),
-                        since: now(),
+                        since: crate::clock::there(),
                         gone: false,
                     });
                 }

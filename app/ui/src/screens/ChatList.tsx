@@ -160,7 +160,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
               {found.map((message) => (
                 <li key={message.event}>
                   <button type="button" className="chat-row" onClick={() => openChat(message.room, message.event)}>
-                    <Avatar name={message.room_name} seed={message.room} />
+                    <Avatar name={message.room_name} seed={names.get(message.room)?.contact ?? message.room} url={names.get(message.room)?.avatar} />
                     <span className="chat-main">
                       <span className="chat-top"><b>{message.room_name}</b>{same.has(names.get(message.room)?.contact ?? message.room) && <small className="address">{whose(names.get(message.room))}</small>}<time>{when(message.at)}</time></span>
                       <span className="chat-bottom"><span className="preview" dir={direction(message.content.text)}>{wrote(names.get(message.room), message, message.sender === state.user_id)}{hit(message.content, wanted, state.user_id)}</span></span>
@@ -331,7 +331,7 @@ function Invite({ room, onDecline }: { room: RoomSummary; onDecline: () => void 
   const from = room.inviter?.name ?? shortName(room.inviter?.user_id ?? '')
   return (
     <div className="invite" data-testid="invite">
-      <Avatar name={room.direct ? from : room.name} seed={room.inviter?.user_id ?? room.id} />
+      <Avatar name={room.direct ? from : room.name} seed={(room.direct && room.inviter?.user_id) || room.id} />
       <div>
         <b>{room.direct ? from : room.name}</b>
         <small>{!room.inviter ? 'Someone invited you' : room.direct ? `${room.inviter.user_id} wants to chat` : `${from} (${room.inviter.user_id}) invited you`}</small>
