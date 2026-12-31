@@ -1,12 +1,19 @@
 //! What is begun has to be finished, also if the server keeps its answer to itself.
 
-use std::time::Duration;
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use serde_json::{Value, json};
 use tokio::time::sleep;
 
 use crate::{
-    Between, ByHand, Device, PASSWORD, find, forger::Liar, group, people::code, register, server,
+    Between, ByHand, Device, PASSWORD, chat, find, forger::Liar, group, people::code, register,
+    server,
 };
 
 async fn signs_in(server: &str, user: &str, recovery: &str) -> Device {
@@ -186,6 +193,123 @@ async fn a_choice_about_receipts_gets_to_the_other_devices_later() {
     tablet
         .until("the choice", "account.receipts", json!({}), |answer| {
             answer["on"] == false
+        })
+        .await;
+}
+
+/// The server holds back whatever is addressed to one device, and hands it out later.
+fn hold_back(answer: &mut Value, last: &mut Value) {
+    let Some(mail) = answer.pointer_mut("/extensions/to_device") else {
+        return;
+    };
+    if last.is_null() {
+        *last = mail["next_batch"].clone();
+    }
+    mail["next_batch"] = last.clone();
+    mail["events"] = json!([]);
+}
+
+/// Bob writes, and the server holds the key for it back until Alice has deleted the chat. It comes into her
+/// backup then, and has to go from there: the server may have kept the message.
+/// `cargo test --test live late_key -- --ignored`
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "takes some minutes"]
+async fn a_late_key_of_a_deleted_chat_goes_from_the_backup_too() {
+    let Some(server) = server() else { return };
+    let to_alice = Liar::new(&server).await;
+    let ((alice, alice_id, _), (bob, bob_id, _)) = tokio::join!(
+        register(&to_alice.address, "alice"),
+        register(&server, "bob")
+    );
+    let room = chat(&alice, &bob, &bob_id).await;
+    let holds = Arc::new(AtomicBool::new(true));
+    let (held, last) = (holds.clone(), Mutex::new(Value::Null));
+    to_alice.tell(move |path, answer| {
+        if held.load(Ordering::Relaxed) && path.contains("/sync") {
+            hold_back(answer, &mut last.lock().unwrap());
+        }
+    });
+    let send = json!({ "room": room, "text": "The last word" });
+    bob.run("timeline.send", send).await;
+    sleep(Duration::from_secs(3)).await;
+    alice.run("rooms.leave", json!({ "room": room })).await;
+    sleep(Duration::from_secs(5)).await;
+    let hand = ByHand::new(&server, &alice_id).await;
+    let in_backup = async || {
+        let now = hand.ask("GET", "room_keys/version", Value::Null).await;
+        let version = now["version"].as_str().unwrap();
+        let path = format!("room_keys/keys?version={version}");
+        let keys = hand.ask("GET", &path, Value::Null).await;
+        let of_it = keys["rooms"][&room]["sessions"].as_object();
+        of_it.map_or(0, |all| all.len())
+    };
+    assert_eq!(in_backup().await, 0);
+
+    holds.store(false, Ordering::Relaxed);
+    let mut came = false;
+    for _ in 0..60 {
+        came = in_backup().await > 0;
+        if came {
+            break;
+        }
+        sleep(Duration::from_millis(500)).await;
+    }
+    assert!(
+        came,
+        "the key never came into the backup, so this shows nothing"
+    );
+    // Anything that happens has it look for what was deleted.
+    let other = group(&alice, &[]).await;
+    for _ in 0..50 {
+        if in_backup().await == 0 {
+            return;
+        }
+        let send = json!({ "room": other, "text": "Something else" });
+        alice.run("timeline.send", send).await;
+        sleep(Duration::from_secs(5)).await;
+    }
+    panic!("the key is still in the backup");
+}
+
+/// The laptop is closed before it has read what the phone told it. The phone says it only once by itself.
+/// `cargo test --test live asks_for_it -- --ignored`
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "takes some minutes"]
+async fn a_new_device_that_heard_nothing_asks_for_it() {
+    let Some(server) = server() else { return };
+    let (phone, alice_id, recovery) = register(&server, "alice").await;
+    let carol = "@carol:pqc.localhost";
+    let block = json!({ "user": carol, "on": true });
+    phone.run("people.block", block).await;
+    let to_laptop = Liar::new(&server).await;
+    let loses = Arc::new(AtomicBool::new(true));
+    let lost = loses.clone();
+    to_laptop.tell(move |path, answer| {
+        // It has only the phone to hear it from.
+        if path.contains("m.ignored_user_list") {
+            *answer = json!({});
+        }
+        if let Some(all) = answer.pointer_mut("/extensions/account_data/global") {
+            let all = all.as_array_mut().unwrap();
+            all.retain(|one| one["type"] != "m.ignored_user_list");
+        }
+        if lost.load(Ordering::Relaxed)
+            && let Some(mail) = answer.pointer_mut("/extensions/to_device/events")
+        {
+            *mail = json!([]);
+        }
+    });
+    let laptop = signs_in(&to_laptop.address, &alice_id, &recovery).await;
+    sleep(Duration::from_secs(15)).await;
+    loses.store(false, Ordering::Relaxed);
+    let blocked = laptop.run("people.blocked", json!({})).await;
+    assert_eq!(blocked["people"], json!([]), "it knows it already");
+    sleep(Duration::from_secs(125)).await;
+    // It looks when it's opened, and now and then.
+    let laptop = laptop.starts_again().await;
+    laptop
+        .until("whom she blocked", "people.blocked", json!({}), |list| {
+            list["people"] == json!([carol])
         })
         .await;
 }

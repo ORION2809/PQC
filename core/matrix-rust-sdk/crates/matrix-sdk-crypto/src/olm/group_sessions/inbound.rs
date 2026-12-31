@@ -565,18 +565,21 @@ impl InboundGroupSession {
         self.from_backup.as_ref()
     }
 
+    #[cfg(feature = "post-quantum")]
     pub(crate) fn came_from_backup(&mut self, from: FromBackup) {
         self.from_backup = Some(from);
     }
 
     /// What this session says about its sender doesn't count, now or later: whoever wrote it into the
     /// backup could say what they like. A copy that came another way takes its place.
+    #[cfg(feature = "post-quantum")]
     pub(crate) fn doubt_sender(&mut self) {
         self.sender_data =
             SenderData::UnknownDevice { legacy_session: false, owner_check_failed: true };
         self.imported = true;
     }
 
+    #[cfg(feature = "post-quantum")]
     pub(crate) fn is_doubted(&self) -> bool {
         self.imported && self.sender_data.should_recalculate()
     }

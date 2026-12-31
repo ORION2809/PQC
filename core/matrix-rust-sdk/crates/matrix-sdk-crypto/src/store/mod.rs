@@ -76,8 +76,8 @@ use crate::{
     gossiping::GossippedSecret,
     identities::{Device, DeviceData, UserDevices, UserIdentityData, user::UserIdentity},
     olm::{
-        Account, ExportedRoomKey, ForwarderData, FromBackup, InboundGroupSession,
-        PrivateCrossSigningIdentity, SenderData, Session, StaticAccountData,
+        Account, ExportedRoomKey, ForwarderData, InboundGroupSession, PrivateCrossSigningIdentity,
+        SenderData, Session, StaticAccountData,
     },
     store::types::{RoomKeyWithheldEntry, SecretsInboxItem},
     types::{
@@ -1734,7 +1734,7 @@ impl Store {
     ) -> Result<RoomKeyImportResult> {
         let at = MilliSecondsSinceUnixEpoch::now();
         for session in &mut sessions {
-            session.came_from_backup(FromBackup { key: key.to_owned(), at });
+            session.came_from_backup(crate::olm::FromBackup { key: key.to_owned(), at });
         }
         self.import_sessions_impl(sessions.into_iter(), Some(backup_version), |_, _| {}).await
     }
