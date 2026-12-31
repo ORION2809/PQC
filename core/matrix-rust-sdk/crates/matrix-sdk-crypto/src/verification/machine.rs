@@ -167,17 +167,18 @@ impl VerificationMachine {
             let Some(one) = early.iter().find(|one| known(one)) else { return Ok(()) };
             one.content.from_device.clone()
         };
-        let device_data = self.store.get_device(sender, &device_id).await?;
+        let Some(device_data) = self.store.get_device(sender, &device_id).await? else {
+            // It can ask a moment before the server has its keys. So the request waits, as long as it's
+            // fresh.
+            warn!(?sender, "The device that wants to verify isn't known to the server either");
+            return Ok(());
+        };
 
         // It can have been cancelled just now.
         let request = {
             let mut early = self.early_requests.write();
             let Some(place) = early.iter().position(known) else { return Ok(()) };
             early.remove(place)
-        };
-        let Some(device_data) = device_data else {
-            warn!(?sender, "The device that wants to verify isn't known to the server either");
-            return Ok(());
         };
         if !Self::is_timestamp_valid(request.content.timestamp) {
             return Ok(());
@@ -865,6 +866,11 @@ mod tests {
             ),
         ));
         machine.receive_any_event(&cancel).await.unwrap();
+
+        // The server doesn't have the keys yet either.
+        machine.take_up_early_request(bob_id(), "second").await.unwrap();
+        assert!(machine.has_early_request(bob_id(), "second"));
+        assert!(machine.get_request(bob_id(), "second").is_none());
 
         // The keys come.
         let mut changes = Changes::default();

@@ -42,6 +42,7 @@ use matrix_sdk_base::{
 use matrix_sdk_store_encryption::StoreCipher;
 use ruma::{
     EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, RoomId, events::relation::RelationType,
+    serde::Raw,
 };
 use rusqlite::{OptionalExtension, ToSql, Transaction, params, params_from_iter};
 use tokio::{
@@ -113,6 +114,15 @@ impl Encryption {
             state_key,
             relates_to: relates_to
                 .map(|relates_to| self.encode_event_id(keys::EVENTS, &relates_to)),
+        })
+    }
+
+    /// Not part of the upstream SDK: a single event that can't be read doesn't
+    /// take the others with it. It keeps its place, without anything in it.
+    fn decode_event_or_nothing(&self, raw_encoded_event: &[u8]) -> Event {
+        self.decode_event(raw_encoded_event).unwrap_or_else(|error| {
+            tracing::error!("A stored event can't be read: {error}");
+            Event::from_plaintext(Raw::from_json_string("{}".to_owned()).expect("valid JSON"))
         })
     }
 
@@ -467,8 +477,12 @@ impl TransactionExtForLinkedChunks for Transaction<'_> {
             (chunk_id.index(), &linked_chunk_id),
             |row| row.get(0),
         )?;
-        let prev_token_bytes = encryption.decode_value(&encoded_prev_token)?;
-        let prev_token = String::from_utf8(prev_token_bytes.into_owned())?;
+        let prev_token_bytes = encryption.decode_value(&encoded_prev_token);
+        let prev_token = prev_token_bytes.and_then(|bytes| Ok(String::from_utf8(bytes.into_owned())?));
+        // Not as upstream: this one won't be readable later either.
+        let prev_token = prev_token.map_err(|error| Error::InvalidData {
+            details: format!("the token of a gap can't be read: {error}"),
+        })?;
         Ok(Gap { token: prev_token })
     }
 
@@ -490,7 +504,7 @@ impl TransactionExtForLinkedChunks for Transaction<'_> {
             )?
             .query_map((chunk_id.index(), &linked_chunk_id), |row| row.get::<_, Vec<u8>>(0))?
         {
-            events.push(encryption.decode_event(&event_data?)?);
+            events.push(encryption.decode_event_or_nothing(&event_data?));
         }
 
         Ok(events)
@@ -1940,7 +1954,7 @@ impl EventCacheStore for SqliteEventCacheStore {
                 statement
                     .query_map(keys, |row| row.get::<_, Vec<u8>>(0))?
                     .map(|maybe_encoded_event| {
-                        encryption.decode_event(&maybe_encoded_event?)
+                        Ok(encryption.decode_event_or_nothing(&maybe_encoded_event?))
                     })
                     .collect::<Result<Vec<_>>>()
             })

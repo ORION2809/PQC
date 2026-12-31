@@ -239,11 +239,15 @@ function Left({ room, contact }: { room: RoomSummary; contact: string }) {
   )
 }
 
+const Away = ({ from, days }: Absence) => (
+  <div className="note" data-testid="away">Messages may be missing here, and some above may have been changed or deleted since. This device was away since {day(from)}, and the server deletes messages after {days} days.</div>
+)
+
 function Day({ at, away }: { at: number; away?: Absence }) {
   useStore(today)
   return (
     <>
-      {away && <div className="note">Messages may be missing here, and some above may have been changed or deleted since. This device was away since {day(away.from)}, and the server deletes messages after {away.days} days.</div>}
+      {away && <Away {...away} />}
       <div className="day"><span>{day(at)}</span></div>
     </>
   )
@@ -286,6 +290,8 @@ function LeftOut({ all, me, called }: { all: Missing[]; me: string; called: Call
 /** The time that this device was away and the server didn't keep messages for it, if it lies between these two. */
 const between = (all: Absence[], before?: Item, after?: Item) =>
   before && after && before.kind !== 'start' ? all.find(({ to }) => before.at < to && after.at >= to) : undefined
+/** The same when nothing was written since. */
+const sinceThen = (all: Absence[], last?: Item) => (last ? all.findLast(({ to }) => last.at < to) : undefined)
 
 function OngoingCall({ room, nameOf }: { room: RoomSummary; nameOf: (user: string) => string }) {
   const [there, setThere] = useState<string[]>([])
@@ -452,6 +458,14 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
     observer.observe(view.firstElementChild!)
     return () => observer.disconnect()
   }, [])
+
+  const connected = useStore(connection) === 'online'
+  // When most of what is loaded doesn't show, like who came and went, there's nothing to scroll, and scrolling
+  // is what asks for older messages.
+  useEffect(() => {
+    const view = box.current!
+    if (!atStart && start === 0 && connected && view.clientHeight && view.scrollHeight <= view.clientHeight + 1) void loadOlder(room.id)
+  }, [items, atStart, start, connected, room.id])
 
   useEffect(() => {
     // What someone looks for further up would go again.
@@ -631,6 +645,7 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
   }
 
   const absent = useStore(absences)
+  const quietSince = sinceThen(absent, shown.at(-1))
   const { missing, late, moved } = useWithheld(room.id, items)
   // Once for all rows: each look goes through the messages from the beginning.
   const gaps = new Map<number | undefined, Missing[]>()
@@ -689,6 +704,7 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
               /></Boundary>
             )
           })}
+          {quietSince && <Away {...quietSince} />}
           <LeftOut all={gaps.get(shown.length) ?? []} me={me} called={called} />
         </div>
       </div>

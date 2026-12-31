@@ -29,7 +29,7 @@ use eyeball::{SharedObservable, Subscriber};
 use futures_core::{Stream, ready};
 use matrix_sdk_base::{
     event_cache::{Event, Gap},
-    linked_chunk::{ChunkContent, LinkedChunkId, Update},
+    linked_chunk::{ChunkContent, LinkedChunkId},
 };
 use pin_project_lite::pin_project;
 use ruma::api::Direction;
@@ -43,6 +43,7 @@ use super::{
         super::{
             EventCacheError, EventsOrigin, Result, RoomEventCacheGenericUpdate,
             deduplicator::{DeduplicationOutcome, filter_duplicate_events},
+            persistence::repair_order,
         },
         TimelineVectorDiffs,
         event_linked_chunk::AroundGap,
@@ -213,14 +214,11 @@ impl PaginatedCache for Arc<RoomEventCacheInner> {
             Err(err) => {
                 error!("error when loading the previous chunk of a linked chunk: {err}");
 
-                // Clear storage for this room.
-                state
-                    .store
-                    .handle_linked_chunk_updates(linked_chunk_id, vec![Update::Clear])
-                    .await?;
-
-                // Return the error.
-                return Err(err.into());
+                // Upstream clears the storage for this room. See `repair_order`.
+                let room_id = state.state.room_id.clone();
+                repair_order(&state.store, LinkedChunkId::Room(&room_id), err.into()).await?;
+                state.reload_from_store().await?;
+                return Err(EventCacheError::PaginationStopped);
             }
         };
 
@@ -236,17 +234,11 @@ impl PaginatedCache for Arc<RoomEventCacheInner> {
         if let Err(err) = state.room_linked_chunk_mut().insert_new_chunk_as_first(new_first_chunk) {
             error!("error when inserting the previous chunk into its linked chunk: {err}");
 
-            // Clear storage for this room.
-            state
-                .store
-                .handle_linked_chunk_updates(
-                    LinkedChunkId::Room(&state.state.room_id),
-                    vec![Update::Clear],
-                )
-                .await?;
-
-            // Return the error.
-            return Err(err.into());
+            // Upstream clears the storage for this room. See `repair_order`.
+            let room_id = state.state.room_id.clone();
+            repair_order(&state.store, LinkedChunkId::Room(&room_id), err.into()).await?;
+            state.reload_from_store().await?;
+            return Err(EventCacheError::PaginationStopped);
         }
 
         // ⚠️ Let's not propagate the updates to the store! We already have

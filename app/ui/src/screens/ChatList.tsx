@@ -154,6 +154,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   )
 }
 
+const MONTH = 30 * 86_400_000
 const isUnread = (room: RoomSummary) => room.unread > 0 || room.marked_unread || missedCall(room) !== null
 
 /** `null` as long as nobody knows. Then nobody can say that nothing was found. */
@@ -250,7 +251,7 @@ const ChatRow = memo(function ChatRow({ room, twin, me, index, onMenu }: { room:
           </span>
           <span className="chat-bottom">
             <span className="preview" dir={room.over || writing ? undefined : direction(draft && !open ? draft : preview?.content.text)}>
-              {room.over ? OVER : writing ? <i className="writing">{room.direct ? 'typing' : 'someone is typing'}<Dots /></i> : draft && !open ? <><i className="draft">Draft:</i> {draft}</> : preview ? <>{['message', 'deleted'].includes(preview.content.kind) ? who : ''}{missedCall(room) ?? gist(preview.content, me, preview.sender, preview.name)}</> : room.at ? '' : 'No messages yet'}
+              {room.over ? OVER : writing ? <i className="writing">{room.direct ? 'typing' : 'someone is typing'}<Dots /></i> : draft && !open ? <><i className="draft">Draft:</i> {draft}</> : preview ? <>{['message', 'deleted'].includes(preview.content.kind) ? who : ''}{missedCall(room) ?? gist(preview.content, me, preview.sender, preview.name)}</> : room.at && !room.quiet ? '' : room.at && room.at < Date.now() - MONTH ? 'No messages lately' : 'No messages yet'}
             </span>
             {preview?.state === 'failed' && <span className="failed-dot" title="Not sent">!</span>}
             {room.in_call && <Phone size={14} className="in-call" aria-label="Call going on" />}

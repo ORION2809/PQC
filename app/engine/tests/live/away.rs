@@ -45,7 +45,14 @@ impl Device {
         engine.dispatch("app.lock", json!({})).await.unwrap();
         drop(engine);
         let passcode = "2718281";
-        let vault = Vault::new(_dir.path(), secret.clone()).unwrap();
+        // From a copy, since the app has its folder for itself.
+        let copy = tempfile::tempdir().unwrap();
+        std::fs::copy(
+            _dir.path().join("vault.json"),
+            copy.path().join("vault.json"),
+        )
+        .unwrap();
+        let vault = Vault::new(copy.path(), secret.clone()).unwrap();
         let key = vault.open(Some(passcode)).unwrap();
         let store = SqliteStateStore::open_with_key(_dir.path().join("store"), Some(&*key));
         let store = store.await.unwrap();

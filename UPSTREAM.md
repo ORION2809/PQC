@@ -131,6 +131,7 @@ Changed:
 - `crates/matrix-sdk-search/src/index/mod.rs`
 - `crates/matrix-sdk-search/src/schema.rs`
 - `crates/matrix-sdk-sqlite/src/crypto_store.rs`
+- `crates/matrix-sdk-sqlite/src/error.rs`
 - `crates/matrix-sdk-sqlite/src/event_cache_store.rs`
 - `crates/matrix-sdk-sqlite/src/lib.rs`
 - `crates/matrix-sdk-sqlite/src/media_store.rs`

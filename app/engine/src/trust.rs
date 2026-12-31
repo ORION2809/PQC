@@ -1,7 +1,7 @@
 //! Devices, identities, the recovery key and the encrypted backup.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Weak, atomic::Ordering},
     time::{Duration, Instant},
 };
@@ -42,7 +42,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::time::timeout;
 
-use crate::{Active, Engine, Error, Result, account, done, parse};
+use crate::{Active, Engine, Error, Result, account, devices, done, parse};
 
 /// What protects the account right now. All of it is read from live state.
 #[derive(Serialize)]
@@ -127,6 +127,17 @@ const HOUR: Duration = Duration::from_secs(60 * 60);
 /// Followed by a person: the changed identity that this device told its user about first. What they
 /// ask that person counts for this one, and not for another that the server shows afterwards.
 const TOLD: &str = "nacre.told.";
+
+/// A device that has just signed in can ask before the server has its keys. So the server is asked for them
+/// after these pauses.
+const STRANGER_AGAIN: [Duration; 6] = [
+    Duration::ZERO,
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+];
 
 const BACKUP_KEY_EVENT: &str = "io.github.orion2809.backup_key";
 /// Such a key from another device, until the server let this one use it.
@@ -305,6 +316,83 @@ async fn own_fingerprint(client: &Client) -> Result<Option<String>> {
     let user = client.user_id().expect("signed in");
     let identity = client.encryption().get_user_identity(user).await?;
     Ok(identity.and_then(|identity| identity.fingerprint()))
+}
+
+/// Those that it didn't reach.
+async fn send_backup_key(
+    client: &Client,
+    devices: Vec<&Device>,
+    key: &SymmetricBackupKey,
+) -> Result<Vec<OwnedDeviceId>> {
+    let message = BackupKey {
+        key: key.to_base64().to_string(),
+    };
+    let content: Raw<AnyToDeviceEventContent> = Raw::new(&message)?.cast_unchecked();
+    let strategy = CollectStrategy::IdentityBasedStrategy;
+    let missed = client
+        .encryption()
+        .encrypt_and_send_raw_to_device(devices, BACKUP_KEY_EVENT, content, strategy)
+        .await?;
+    Ok(missed.into_iter().map(|(_, device)| device).collect())
+}
+
+/// Which devices got the key of the backup from this one, and of which.
+const GIVEN: &[u8] = b"nacre.backup.given";
+/// A device that has just been approved may not know yet that this one is approved, and throws the key
+/// away then. So it gets it a few times.
+const GIVE: u8 = 3;
+const GIVE_AGAIN: u64 = 60 * 1000;
+
+#[derive(Default, PartialEq, Serialize, Deserialize)]
+struct Given {
+    version: String,
+    /// How often, and when for the last time.
+    devices: BTreeMap<String, (u8, u64)>,
+}
+
+/// Give the key of the backup to those of the user's approved devices that don't have it from this one. One
+/// that was approved with pictures gets it nowhere else, and couldn't open anything from before. Returns
+/// whether all got it.
+pub(crate) async fn give_backup_key(client: &Client, devices: &[&Device]) -> Result<bool> {
+    let backup = client.encryption().symmetric_backup();
+    let (Some(version), Some(key)) = (backup.version().await?, backup.key().await?) else {
+        return Ok(true);
+    };
+    let store = client.state_store();
+    let saved = store.get_custom_value(GIVEN).await?;
+    let saved = saved.and_then(|saved| serde_json::from_slice::<Given>(&saved).ok());
+    let before = saved
+        .filter(|saved| saved.version == version)
+        .unwrap_or_default();
+    let now = crate::disappearing::now();
+    let there = devices.iter().copied().filter(|one| !one.is_blacklisted());
+    let there: Vec<_> = there.map(|one| (devices::mark(one), one)).collect();
+    let is_due = |mark: &str| {
+        let (times, last) = before.devices.get(mark).copied().unwrap_or_default();
+        times < GIVE && now.abs_diff(last) >= GIVE_AGAIN
+    };
+    let due: Vec<_> = there.iter().filter(|(mark, _)| is_due(mark)).collect();
+    if due.is_empty() {
+        return Ok(true);
+    }
+    let missed = send_backup_key(client, due.iter().map(|(_, one)| *one).collect(), &key).await?;
+    let mut given = Given {
+        version,
+        devices: before.devices.clone(),
+    };
+    given
+        .devices
+        .retain(|mark, _| there.iter().any(|(one, _)| one == mark));
+    for (mark, one) in due {
+        if !missed.iter().any(|id| id == one.device_id()) {
+            let (times, last) = given.devices.entry(mark.clone()).or_default();
+            (*times, *last) = (*times + 1, now);
+        }
+    }
+    store
+        .set_custom_value(GIVEN, serde_json::to_vec(&given)?)
+        .await?;
+    Ok(missed.is_empty())
 }
 
 /// There as long as a new recovery key was made and nobody said that they have it.
@@ -902,21 +990,7 @@ impl Engine {
         if devices.is_empty() {
             return;
         }
-        let message = BackupKey {
-            key: key.to_base64().to_string(),
-        };
-        let content: Raw<AnyToDeviceEventContent> =
-            Raw::new(&message).expect("valid JSON").cast_unchecked();
-        let strategy = CollectStrategy::IdentityBasedStrategy;
-        let sent = encryption
-            .encrypt_and_send_raw_to_device(
-                devices.iter().collect(),
-                BACKUP_KEY_EVENT,
-                content,
-                strategy,
-            )
-            .await;
-        if let Err(error) = sent {
+        if let Err(error) = send_backup_key(client, devices.iter().collect(), &key).await {
             tracing::warn!("The other devices didn't get the backup's key: {error}");
         }
     }
@@ -978,6 +1052,10 @@ impl Engine {
             return Ok(());
         }
         let backup = client.encryption().symmetric_backup();
+        let known = backup.key().await?;
+        if backup.is_enabled().await? && known.as_ref() == Some(&key) {
+            return forget_waiting_key(client).await;
+        }
         // Only if the server's backup was made with this key.
         match backup.go_over_to(&key).await {
             Err(BackupError::OtherKey) => {
@@ -985,6 +1063,10 @@ impl Engine {
                 return Err(BackupError::OtherKey.into());
             }
             used => used?,
+        }
+        if known.is_none() {
+            // This device was approved with pictures. What was written before opens now.
+            backup.restore().await?;
         }
         forget_waiting_key(client).await?;
         backup.upload().await?;
@@ -1630,16 +1712,24 @@ impl Engine {
         let (engine, account) = (self.clone(), Arc::downgrade(&active));
         let (sender, flow) = (sender.to_owned(), flow.to_owned());
         active.spawn(async move {
-            let Some(active) = account.upgrade() else {
-                return;
-            };
-            let _turn = active.strangers.lock().await;
-            let taken = encryption.take_up_verification_request(&sender, &flow);
-            match crate::error::soon(taken).await {
-                Ok(Some(request)) => drop(engine.follow_request(&active, request).await),
-                Ok(None) => (),
-                Err(error) => {
-                    tracing::warn!("A request to compare pictures from a new device: {error}");
+            for pause in STRANGER_AGAIN {
+                tokio::time::sleep(pause).await;
+                let Some(active) = account.upgrade() else {
+                    return;
+                };
+                let _turn = active.strangers.lock().await;
+                let taken = encryption.take_up_verification_request(&sender, &flow);
+                match crate::error::soon(taken).await {
+                    Ok(Some(request)) => {
+                        return drop(engine.follow_request(&active, request).await);
+                    }
+                    Ok(None) => (),
+                    Err(error) => {
+                        tracing::warn!("A request to compare pictures from a new device: {error}");
+                    }
+                }
+                if !encryption.verification_request_waits(&sender, &flow).await {
+                    return;
                 }
             }
         });

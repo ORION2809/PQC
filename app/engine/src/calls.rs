@@ -401,6 +401,15 @@ impl Engine {
                 }
                 let Decline { room, event } = parse(args)?;
                 let room = self.room(&active, &room)?;
+                // Another device of this person answered a moment ago. The call goes on there.
+                let answered = everyone_in_calls(&room).await.is_ok_and(|all| {
+                    let own = room.own_user_id();
+                    all.iter().any(|one| one.member.user == own)
+                        && all.iter().any(|one| one.member.user != own)
+                });
+                if answered {
+                    return Ok(done());
+                }
                 // The user's other devices stop ringing as well. First, because
                 // the chat's own note about the call may not be here, or not
                 // open yet.

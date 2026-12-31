@@ -12,7 +12,7 @@ use matrix_sdk::{
     notification_settings::RoomNotificationMode,
     room::RoomMember,
     ruma::{
-        EventId, Int, OwnedRoomId, OwnedUserId, UserId,
+        EventId, Int, OwnedRoomId, OwnedUserId, RoomId, UserId,
         api::client::{
             membership::{joined_members, joined_rooms},
             room::create_room::v3::{Request as CreateRoom, RoomPreset},
@@ -251,6 +251,16 @@ impl Engine {
             "rooms.leave" => {
                 let RoomArg { room } = parse(args)?;
                 let room = self.room(&active, &room)?;
+                if room.state() == RoomState::Invited && accepted_elsewhere(&room).await? {
+                    // This device didn't hear of it. "Decline" would leave the chat, and delete it
+                    // on the other devices as well.
+                    active.is_back(&room).await?;
+                    self.emit("rooms.list", room_list(&active).await?);
+                    return Err(Error::new(
+                        "accepted_elsewhere",
+                        "You accepted this invitation on another device. The chat is in your list now.",
+                    ));
+                }
                 hand_over(&room).await;
                 if room.state() == RoomState::Joined {
                     // Nobody waits long for that.
@@ -493,7 +503,8 @@ impl Engine {
                             return;
                         }
                         for room in waiting {
-                            if let Err(error) = room.leave().await {
+                            // On the other devices as well.
+                            if let Err(error) = active.delete_chat(&room).await {
                                 tracing::warn!("An invitation stays: {error}");
                             }
                         }
@@ -1213,6 +1224,21 @@ pub(crate) async fn is_shut_out(room: &Room) -> bool {
     })
 }
 
+/// Whether an invitation that still stands here was accepted on another device. Then it's a chat here
+/// too from now on. An answer to it can't be undone, so the server has to say it.
+async fn accepted_elsewhere(room: &Room) -> Result<bool> {
+    let there = room
+        .client()
+        .send(joined_rooms::v3::Request::new())
+        .await?
+        .joined_rooms;
+    let joined = there.iter().any(|one| one == room.room_id());
+    if joined && room.state() == RoomState::Invited {
+        room.joined_elsewhere().await?;
+    }
+    Ok(joined)
+}
+
 pub(crate) fn was_only_an_invitation(room: &Room) -> bool {
     matches!(
         std::ops::Deref::deref(room).latest_event(),
@@ -1248,6 +1274,7 @@ async fn summary(room: &Room) -> Value {
     let invited = room.state() == RoomState::Invited;
     let over = !invited && room.state() != RoomState::Joined;
     let (preview, at) = preview(room).await;
+    let quiet = preview.is_null() && room.latest_event_timestamp().is_none();
     let tags = room.tags().await.ok().flatten().unwrap_or_default();
     let is_dm = is_direct(room).await;
     let contact = if is_dm {
@@ -1306,6 +1333,7 @@ async fn summary(room: &Room) -> Value {
         "people": room.active_members_count(),
         "preview": preview,
         "at": at.map(crate::disappearing::sane),
+        "quiet": quiet,
     })
 }
 
@@ -1411,6 +1439,16 @@ async fn is_with(room: &Room, contact: &UserId) -> Result<()> {
             .set_custom_value(key.as_bytes(), contact.as_bytes().to_vec())
             .await?;
     }
+    Ok(())
+}
+
+/// That chat is deleted. Whoever is asked to it again says anew whom it's with.
+pub(crate) async fn forget_contact(client: &Client, room: &RoomId) -> Result<()> {
+    let key = format!("{FOR_TWO}{room}");
+    client
+        .state_store()
+        .remove_custom_value(key.as_bytes())
+        .await?;
     Ok(())
 }
 
@@ -1667,8 +1705,22 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
                 Some(timestamp.get().into()),
             )
         }
-        _ => (Value::Null, recency),
+        // On a new device nothing is known of a chat in which nobody wrote for a month. The server deleted it.
+        _ => (Value::Null, recency.or(came_in(room).await)),
     }
+}
+
+/// When this person came into a chat.
+async fn came_in(room: &Room) -> Option<u64> {
+    let kind = StateEventType::RoomMember;
+    let own = room
+        .get_state_event(kind, room.own_user_id().as_str())
+        .await;
+    use matrix_sdk_base::deserialized_responses::RawAnySyncOrStrippedState::Sync;
+    let Ok(Some(Sync(own))) = own else {
+        return None;
+    };
+    own.get_field("origin_server_ts").ok().flatten()
 }
 
 /// The server lets nobody change the role of whoever made the group, nor of someone who stands as high

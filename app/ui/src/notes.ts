@@ -19,7 +19,8 @@ export function callWords(item: Item, name: string, direct: boolean, ended?: str
   if (!direct) return started
   if (ended === 'missed') return `Missed ${kind} from ${name}`
   if (ended === 'unanswered') return `You called, no answer`
-  if (item.declined_by?.length) return `${started}, declined`
+  // With minutes, somebody talked: “Decline” was pressed on a second device, a moment after the first one answered.
+  if (item.declined_by?.length && !/^\d+$/.test(ended ?? '')) return `${started}, declined`
   if (!ended) return started
   return `${item.own ? 'You' : name} called, ${ended === '0' ? 'less than a minute' : ended === '1' ? '1 minute' : `${ended} minutes`}`
 }

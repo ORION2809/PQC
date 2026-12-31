@@ -126,7 +126,10 @@ export function Composer({ room, info, editing, onEditing, nameOf, called }: { r
       // Whom it names already. With two people of one name, the words alone don't say it.
       mentions.current = new Map(editing.item.mentions?.map((user) => [user, [nameOf(user), shortName(user)].find((name) => editing.item.text?.includes(`@${name}`)) ?? nameOf(user)]))
       const id = nameOfItem(editing.item)
-      setText(halfChanged.get(id)?.text ?? editing.item.text ?? '')
+      // It was changed since, on another device for example. Going on from the older words would undo that.
+      const half = halfChanged.get(id)
+      if (half && half.from !== (editing.item.text ?? '')) say('This message was changed since then, so your unfinished change isn’t used.')
+      setText(half && half.from === (editing.item.text ?? '') ? half.text : (editing.item.text ?? ''))
       halfChanged.delete(id)
     } else if (was?.kind === 'edit') {
       setText(kept.current)
@@ -150,7 +153,7 @@ export function Composer({ room, info, editing, onEditing, nameOf, called }: { r
   useEffect(() => () => {
     latest.current.here = false
     const { editing, text } = latest.current
-    if (editing?.kind === 'edit' && text.trim() && text !== editing.item.text) keepChange(nameOfItem(editing.item), room.id, text)
+    if (editing?.kind === 'edit' && text.trim() && text !== editing.item.text) keepChange(nameOfItem(editing.item), room.id, text, editing.item.text ?? '')
     keepDraft(room.id, latest.current.editing?.kind === 'edit' ? kept.current : latest.current.text, 0)
     if (typed.current) run('timeline.typing', { room: room.id, on: false }).catch(() => {})
   }, [room.id])
@@ -212,14 +215,14 @@ export function Composer({ room, info, editing, onEditing, nameOf, called }: { r
           const answer = yes ? await attempt(run<{ newcomers?: string[] } | null>('timeline.edit', { ...change, also_to: people }).then((answer) => answer ?? {})) : undefined
           // Someone else came while the question stood there.
           if (answer?.newcomers?.length) return latest.current.here ? ask(answer.newcomers) : notSent(answer.newcomers)
-          if (!answer) keepChange(nameOfItem(editing.item), room.id, words)
+          if (!answer) keepChange(nameOfItem(editing.item), room.id, words, editing.item.text ?? '')
           setNewcomers(null)
         } })
         return ask(newcomers)
       }
       if (answer) return
       // Whoever writes something else by now keeps the box. The words wait for the next “Edit”.
-      keepChange(nameOfItem(editing.item), room.id, words)
+      keepChange(nameOfItem(editing.item), room.id, words, editing.item.text ?? '')
       if (latest.current.here && !latest.current.editing && !latest.current.text) onEditing({ ...editing })
       return
     }

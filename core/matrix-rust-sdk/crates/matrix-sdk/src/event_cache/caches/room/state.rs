@@ -27,7 +27,7 @@ use matrix_sdk_base::{
         store::{DEFAULT_CHUNK_CAPACITY, EventCacheStoreLockGuard},
     },
     linked_chunk::{
-        ChunkContent, ChunkIdentifier, ChunkIdentifierGenerator, LinkedChunkId, OwnedLinkedChunkId,
+        ChunkContent, ChunkIdentifier, LinkedChunkId, OwnedLinkedChunkId,
         Position, Update, lazy_loader,
     },
     read_receipts::ReadReceipts,
@@ -52,16 +52,17 @@ use super::super::super::redecryptor::MaybeResolvedEvent;
 use super::{
     super::{
         super::{
-            EventCacheError,
+            EventCacheError, EventsOrigin, RoomEventCacheGenericUpdate,
             back_pagination_queue::BackPaginationQueue,
             deduplicator::{DeduplicationOutcome, filter_duplicate_events},
             persistence::{
                 find_event, find_event_relations, find_event_with_relations,
-                go_back_to_what_is_stored, load_linked_chunk_metadata, send_updates_to_store,
+                go_back_to_what_is_stored, load_linked_chunk_metadata, repair_order,
+                send_updates_to_store,
             },
             states::{ReloadPreprocessing, StateLockReadGuard, StateLockWriteGuard},
         },
-        EventLocation,
+        EventLocation, TimelineVectorDiffs,
         event_linked_chunk::EventLinkedChunk,
         pagination::SharedPaginationStatus,
         read_receipts::{
@@ -70,7 +71,7 @@ use super::{
         },
         subscriber::SubscribersHandle,
     },
-    RFindMapOutcome, RoomEventCacheUpdateSender, sort_positions_descending,
+    RFindMapOutcome, RoomEventCacheUpdate, RoomEventCacheUpdateSender, sort_positions_descending,
 };
 #[cfg(feature = "e2e-encryption")]
 use crate::event_cache::redecryptor;
@@ -176,49 +177,23 @@ impl RoomEventCacheState {
         let linked_chunk_id = LinkedChunkId::Room(&room_id);
 
         // Load the full linked chunk's metadata, so as to feed the order
-        // tracker.
+        // tracker, and the last chunk.
         //
-        // If loading the full linked chunk failed, we'll clear the event cache,
-        // as it indicates that at some point, there's some malformed data.
-        let mut full_linked_chunk_metadata =
-            match load_linked_chunk_metadata(&store_guard, linked_chunk_id).await {
-                Ok(metas) => metas,
-                Err(err) => {
-                    error!("error when loading a linked chunk's metadata from the store: {err}");
-
-                    // Try to clear storage for this room.
-                    store_guard
-                        .handle_linked_chunk_updates(linked_chunk_id, vec![Update::Clear])
-                        .await?;
-
-                    // Restart with an empty linked chunk.
-                    None
-                }
-            };
-
-        let linked_chunk = match store_guard
-            .load_last_chunk(linked_chunk_id)
-            .await
-            .map_err(EventCacheError::from)
-            .and_then(|(last_chunk, chunk_identifier_generator)| {
-                lazy_loader::from_last_chunk(last_chunk, chunk_identifier_generator)
-                    .map_err(EventCacheError::from)
-            }) {
-            Ok(linked_chunk) => linked_chunk,
+        // Upstream clears the event cache if that fails. See `repair_order`.
+        let load = async || {
+            let metadata = load_linked_chunk_metadata(&store_guard, linked_chunk_id).await?;
+            let (last_chunk, chunk_identifier_generator) =
+                store_guard.load_last_chunk(linked_chunk_id).await?;
+            let linked_chunk =
+                lazy_loader::from_last_chunk(last_chunk, chunk_identifier_generator)?;
+            Ok::<_, EventCacheError>((metadata, linked_chunk))
+        };
+        let (full_linked_chunk_metadata, linked_chunk) = match load().await {
+            Ok(loaded) => loaded,
             Err(err) => {
-                error!("error when loading a linked chunk's latest chunk from the store: {err}");
-
-                // The metadata no longer reflects the storage, which is about
-                // to be cleared. Drop it, so that the order
-                // tracker doesn't start from a stale state.
-                full_linked_chunk_metadata = None;
-
-                // Try to clear storage for this room.
-                store_guard
-                    .handle_linked_chunk_updates(linked_chunk_id, vec![Update::Clear])
-                    .await?;
-
-                None
+                error!("error when loading a linked chunk from the store: {err}");
+                repair_order(&store_guard, linked_chunk_id, err).await?;
+                load().await?
             }
         };
 
@@ -427,6 +402,21 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         find_event(event_id, &self.room_id, &self.room_linked_chunk, &self.store).await
     }
 
+    /// Not part of the upstream SDK: start again from what the store holds, and
+    /// say so.
+    pub async fn reload_from_store(&mut self) -> Result<(), EventCacheError> {
+        let diffs = self.reload(ReloadPreprocessing::None).await?;
+        let room_id = self.state.room_id.clone();
+        self.state.update_sender.send(
+            RoomEventCacheUpdate::UpdateTimelineEvents(TimelineVectorDiffs {
+                diffs,
+                origin: EventsOrigin::Cache,
+            }),
+            Some(RoomEventCacheGenericUpdate { room_id }),
+        );
+        Ok(())
+    }
+
     /// Reload the room: only the last events will be reloaded, shrinking the
     /// in-memory size of the cache.
     ///
@@ -480,43 +470,20 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         // Attempt to load the last chunk.
         let linked_chunk_id = LinkedChunkId::Room(&self.state.room_id);
 
-        let mut full_linked_chunk_metadata =
-            match load_linked_chunk_metadata(&self.store, linked_chunk_id).await {
-                Ok(metas) => metas,
+        let store = &self.store;
+        let load = async || {
+            let metadata = load_linked_chunk_metadata(store, linked_chunk_id).await?;
+            let (last_chunk, chunk_identifier_generator) =
+                store.load_last_chunk(linked_chunk_id).await?;
+            Ok::<_, EventCacheError>((metadata, last_chunk, chunk_identifier_generator))
+        };
+        let (full_linked_chunk_metadata, last_chunk, chunk_identifier_generator) =
+            match load().await {
+                Ok(loaded) => loaded,
                 Err(err) => {
-                    error!("error when reloading a linked chunk's metadata from the store: {err}");
-
-                    // Try to clear storage for this room.
-                    self.store
-                        .handle_linked_chunk_updates(linked_chunk_id, vec![Update::Clear])
-                        .await?;
-
-                    // Restart with an empty linked chunk.
-                    None
-                }
-            };
-
-        let (last_chunk, chunk_identifier_generator) =
-            match self.store.load_last_chunk(linked_chunk_id).await {
-                Ok(pair) => pair,
-
-                Err(err) => {
-                    // If loading the last chunk failed, clear the entire linked
-                    // chunk.
-                    error!("error when reloading a linked chunk from memory: {err}");
-
-                    // The metadata no longer reflects the storage, which is
-                    // about to be cleared. Drop it, so that the order tracker
-                    // doesn't start from a stale state.
-                    full_linked_chunk_metadata = None;
-
-                    // Clear storage for this room.
-                    self.store
-                        .handle_linked_chunk_updates(linked_chunk_id, vec![Update::Clear])
-                        .await?;
-
-                    // Restart with an empty linked chunk.
-                    (None, ChunkIdentifierGenerator::new_from_scratch())
+                    error!("error when reloading a linked chunk from the store: {err}");
+                    repair_order(store, linked_chunk_id, err).await?;
+                    load().await?
                 }
             };
 

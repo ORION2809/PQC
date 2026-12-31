@@ -149,7 +149,9 @@ passed on. A quoted message is held to the same rules as the message itself.
 One random 32-byte key per account, made on the device and kept in secret storage, which the
 recovery key opens. Making a new recovery key removes what the old one opened and makes a new backup
 key: everything on the device is uploaded again, and then the old backup is deleted. The user's other
-approved devices get the new key in an encrypted message. A server that kept an old copy could still
+approved devices get the new key in an encrypted message. So does a device that was approved with pictures
+and not with the recovery key: otherwise it couldn't open anything from before. One that its owner was
+asked about and hasn't confirmed, after another one was removed, gets nothing. A server that kept an old copy could still
 use a stolen old key on it to be a device of the user, so "Someone saw my recovery key" also makes a
 new identity. Each Megolm key is sealed with XChaCha20-Poly1305, a fresh 24-byte nonce, and
 room and session as associated data, after padding to a multiple of 512
@@ -157,16 +159,29 @@ bytes. The server can't add keys, because it can't make a valid box. What the de
 the key's sender is inside, so an imported key doesn't look better checked than it was.
 
 Whoever approves a device of their own with somebody's password and recovery key, or with their open
-phone, reads what comes from then on. So every device writes down which approved devices it has seen, by
+phone, reads what comes from then on, and what the server still has from before. So every device writes down which approved devices it has seen, by
 name and key, and an hour after a new one it asks its owner about it. The server has no say in that.
 
 The server deletes messages after 30 days ([PRIVACY.md](PRIVACY.md)), and the app is built for that. The
 device keeps every message in its own encrypted store. When it was away for longer, it shows what it
 had, then what the server still has, without an error in between. It fetches files when their message
-gets onto the device, as news or with older history, not when someone opens them. Very large files, and more than enough in one day, wait until
+gets onto the device, as news or with older history, not when someone opens them. A new device fetches the older messages of every chat by itself. Very large files, and more than enough in one day, wait until
 someone opens them, so that nobody can fill a device. The app says so next to them. A new device gets only what the server still has, and the app
 says so when it makes and shows the recovery key. There is no other backup: a lost phone takes the
 older history with it. The owner chose that, so that a break-in at the server has little to find.
+
+What was said to a device while it was away for longer is gone from the server as well, also that somebody
+deleted a message or that its owner deleted a chat on another device. So a device that was away for longer than the
+server keeps messages asks the user's other devices, encrypted (`io.github.orion2809.known_ask`, with the
+time since when), and only those that it tells things itself. They answer only an approved device of the
+same user that isn't still being asked about (8), with what a new device gets (`io.github.orion2809.known`) and, since then: the
+chats that the user deleted, and the deletions of messages with the signature of whoever deleted them (8b). Without that
+signature none counts here, so nobody's words are taken away in their name. Each device remembers for 400 days which
+chats were deleted. If the user has no other device, or none of them heard of it either, the messages stay, and the note in the
+chat says that some may have been changed or deleted since.
+
+Whether others see what the user has read is one choice for all of the user's devices. They tell each other,
+and the latest choice counts.
 
 ## 6b. Messages that disappear
 
