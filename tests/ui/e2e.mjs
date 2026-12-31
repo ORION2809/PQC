@@ -1612,7 +1612,8 @@ await step(['C2', 'P5'], 'Someone who takes another contact’s name is told apa
   }
   await name('tomás  Reyes')
   await M.locator('.note', { hasText: `is now called tomás Reyes (${address('ines')})` }).waitFor()
-  for (const who of ['ines', 'tomas']) await M.locator('.chat-row .address', { hasText: address(who) }).waitFor()
+  // What a search still shows of his says it, too.
+  for (const who of ['ines', 'tomas']) await M.locator('.chat-row .address', { hasText: address(who) }).first().waitFor()
   await M.locator('.conversation-title small', { hasText: address('ines') }).waitFor()
   await picture('mira', '30-same-name')
   await name('Ines Okafor')
