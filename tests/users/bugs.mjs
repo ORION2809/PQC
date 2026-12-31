@@ -8427,7 +8427,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   B613: {
     words: 'A message isn’t taken after its writer has gone to another chat and come back: its words are nowhere',
     async run({ ann, ben, cleo, pair, second }, c) {
-      const other = second, room = pair, seen = {}; await ann.enter(room)
+      const other = second, room = pair, seen = {}; await ann.enter(room); await wait(1500)
       const page = await tamper(ann, { 'timeline.send': { hold: true, error: { code: 'no_keys', message: 'There is no key for them.' } } }), words = `come back to me ${Date.now()}`
       try { await ann.field.fill(words); await ann.button('Send').click(); await until(() => page.held(), 4000); await ann.enter(other); await ann.enter(room); await wait(500) } finally { await page.honest() }
       seen.box = await until(async () => (await ann.field.inputValue()).includes(words), 4000); await ann.field.press('End'); await ann.page.keyboard.type(' now'); await ann.enter(other); await ann.enter(room); seen.later = await ann.field.inputValue(); await ann.field.fill('')
@@ -8437,7 +8437,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   B614: {
     words: 'A voice message isn’t taken after its speaker has gone to another chat and come back: nothing there says that it still waits',
     async run({ ann, ben, cleo, pair, second }, c) {
-      const other = second, room = pair, seen = {}; await ann.enter(room)
+      const other = second, room = pair, seen = {}; await ann.enter(room); await wait(1500)
       const page = await tamper(ann, { 'timeline.send_file': { hold: true, error: { code: 'no_keys', message: 'There is no key for them.' } } }), waits = ann.page.getByRole('button', { name: 'Send voice message' })
       try { await ann.button('Record a voice message').click(); await wait(1500); await waits.click(); if (!await until(() => page.held(), 8000)) return { there: null, seen: 'nothing sent' }; await ann.enter(other); await ann.enter(room); await wait(500) } finally { await page.honest() }
       seen.waits = Boolean(await until(() => waits.count(), 4000)); if (seen.waits) await waits.click()
@@ -8641,8 +8641,8 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   B633: {
     words: 'On a slow device the list of chats says 12 new messages, and 13 are there: the line stands below the first one, and that one counts as read',
     async run({ ann, ben, pair }, c) {
-      const room = await longChat(c, ann, ben, 'Behind', 20), seen = {}; await ann.enter(room)
-      await until(async () => { await ann.page.locator('.to-end').click({ timeout: 300 }).catch(() => {}); return (await ann.rooms())?.find((one) => one.id === room)?.unread === 0 }, 15_000, 300); await ann.enter(pair); const page = await tamper(ann, {}); await ask(ben, 'timeline.open', { room })
+      const room = await longChat(c, ann, ben, 'Behind', 20), seen = {}; await ann.enter(room); await wait(1500)
+      await until(async () => { await ann.page.locator('.to-end').click({ timeout: 300 }).catch(() => {}); return (await ann.rooms())?.find((one) => one.id === room)?.unread === 0 }, 15_000, 300); seen.rest = [(await ann.rooms())?.find((one) => one.id === room)?.unread, (await ask(ann, 'rooms.list')).rooms.find((one) => one.id === room)?.unread, (await reading(ann))]; await ann.enter(pair); const page = await tamper(ann, {}); await ask(ben, 'timeline.open', { room })
       await ask(ben, 'timeline.send', { room, text: `The first new one\n${'and on it goes\n'.repeat(90)}`, mentions: [] }); await sayMany(ben, room, 'After it', 12)
       seen.counted = Boolean(await until(async () => ((await ann.rooms())?.find((one) => one.id === room)?.unread ?? 0) >= 13, 45_000)); await wait(1500)
       const list = await ask(ann, 'rooms.list'); seen.said = list.rooms.find((one) => one.id === room).unread; await page.say('rooms.list', { ...list, order: undefined, rooms: list.rooms.map((one) => (one.id === room ? { ...one, unread: 12 } : one)) }); await wait(300)
