@@ -717,6 +717,39 @@ impl EventCache {
         self.inner.linked_chunk_update_sender.unseen_from_before().await
     }
 
+    /// Not part of the upstream SDK: whether a search can miss something that is
+    /// stored already.
+    #[cfg(feature = "experimental-search")]
+    pub async fn is_search_behind(&self) -> bool {
+        self.inner.linked_chunk_update_sender.is_index_behind().await
+    }
+
+    /// Not part of the upstream SDK: open what a search in these rooms needs, all
+    /// at once.
+    #[cfg(feature = "experimental-search")]
+    pub async fn open_search_of(&self, rooms: Vec<OwnedRoomId>) {
+        if let Ok(client) = self.inner.client() {
+            client.search_index().open_indexes(rooms.into_iter()).await;
+        }
+    }
+
+    /// Not part of the upstream SDK: words are cut in another way now than when
+    /// these rooms were indexed. Once, all that is stored of them is indexed again.
+    #[cfg(feature = "experimental-search")]
+    pub async fn renew_search_of(&self, rooms: Vec<OwnedRoomId>) {
+        let Ok(client) = self.inner.client() else { return };
+        let Some(dir) = client.search_index().directory() else { return };
+        let marker = dir.join(crate::search_index::REINDEX_MARKER);
+        if marker.exists() {
+            return;
+        }
+        self.inner.linked_chunk_update_sender.index_again(rooms).await;
+        // What is left to do is noted by now.
+        if let Err(error) = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(marker, b"")) {
+            tracing::warn!("couldn't write the reindex marker: {error}");
+        }
+    }
+
     /// Cleanly clear all the rooms' event caches.
     ///
     /// This will notify any live observers that the room has been cleared.

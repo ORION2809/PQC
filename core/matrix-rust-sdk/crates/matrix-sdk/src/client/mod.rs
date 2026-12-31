@@ -2311,6 +2311,15 @@ impl Client {
     /// # };
     /// ```
     pub async fn create_room(&self, request: create_room::v3::Request) -> Result<Room> {
+        Ok(self.create_room_and_say(request).await?.0)
+    }
+
+    /// The same, and whether the account knows now whom a chat for two is with. If not, the chat is
+    /// a group on the person's other devices until it's told.
+    pub async fn create_room_and_say(
+        &self,
+        request: create_room::v3::Request,
+    ) -> Result<(Room, bool)> {
         let invite = request.invite.clone();
         let is_direct_room = request.is_direct;
 
@@ -2360,11 +2369,11 @@ impl Client {
             && let Err(error) =
                 self.account().mark_as_dm(joined_room.room_id(), invite.as_slice()).await
         {
-            // FIXME: Retry in the background
             error!("Failed to mark room as DM: {error}");
+            return Ok((joined_room, false));
         }
 
-        Ok(joined_room)
+        Ok((joined_room, true))
     }
 
     /// Create a DM room.

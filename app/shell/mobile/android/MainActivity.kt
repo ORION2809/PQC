@@ -125,6 +125,8 @@ class MainActivity : TauriActivity() {
     override fun onDestroy() {
         Ring.set(this, false)
         CallService.set(this, call = false, stay = false, offline = false)
+        // Not when the phone is turned, or the app is made anew for another reason.
+        if (!isChangingConfigurations) CallService.sayClosed(this)
         super.onDestroy()
     }
 

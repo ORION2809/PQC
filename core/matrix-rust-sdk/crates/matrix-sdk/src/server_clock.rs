@@ -32,6 +32,13 @@ static BETWEEN: Mutex<Option<(i64, i64)>> = Mutex::new(None);
 /// When the server said so, by both clocks of this device.
 static HEARD: Mutex<Option<(SystemTime, Instant)>> = Mutex::new(None);
 
+/// The time that the server told last, in milliseconds since 1970, and when that was. However often
+/// the clock of this device is set, that stays.
+pub fn last_told() -> Option<(u64, Instant)> {
+    *TOLD.lock().unwrap_or_else(|broken| broken.into_inner())
+}
+static TOLD: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
+
 /// Whether the clock of this device just went on since the server last told the
 /// time. Not if someone set it, or if the device slept meanwhile.
 pub fn ran_on_since() -> bool {
@@ -117,6 +124,8 @@ pub(crate) fn heard(headers: &HeaderMap, took: Duration) {
         time.duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as i64)
     };
     let now = SystemTime::now();
+    *TOLD.lock().unwrap_or_else(|broken| broken.into_inner()) =
+        Some((millis(there).max(0) as u64, Instant::now()));
     // It comes in whole seconds, and was written between the question and now.
     let (there, here) = (millis(there), millis(now));
     let heard = (there - here, there + 1000 - (here - took.as_millis() as i64));

@@ -1295,6 +1295,13 @@ impl Engine {
         };
         let mut results = Vec::new();
         let mut failed = false;
+        // Asked before: what comes in meanwhile may or may not be found.
+        let mut behind = false;
+        if let Some(cache) = active.client.event_cache() {
+            behind = cache.is_search_behind().await;
+            let all = rooms.iter().map(|room| room.room_id().to_owned());
+            cache.open_search_of(all.collect()).await;
+        }
         // Whether a chat has older ones that aren't shown.
         let mut more = false;
         for room in rooms {
@@ -1329,7 +1336,16 @@ impl Engine {
                 let sender = event.sender();
                 // A changed message stands in the chat under the name of the first one.
                 let id = changes(event.raw()).or_else(|| event.event_id().map(ToOwned::to_owned));
-                let ends = disappearing::expires_at(event.raw());
+                // An edit has no time of its own. The first one has it.
+                let first = match changes(event.raw()) {
+                    Some(first) => disappearing::on_this_device(&room, &first).await,
+                    None => None,
+                };
+                let timed = first.as_ref().unwrap_or(&event);
+                if disappearing::is_over(timed.raw()) {
+                    continue;
+                }
+                let ends = disappearing::expires_at(timed.raw());
                 let Some(content) = TimelineItemContent::from_event(&room, event.clone()).await
                 else {
                     continue;
@@ -1346,17 +1362,14 @@ impl Engine {
                 {
                     continue;
                 }
-                if found == 20 {
+                if found == MOST_HITS {
                     more = true;
                     break;
                 }
                 found += 1;
                 // It stands in the chat where the first one was written, also in time.
                 let mut at = at.get().into();
-                if let Some(first) = changes(event.raw())
-                    && let Some(first) = disappearing::on_this_device(&room, &first).await
-                    && let Some(written) = first.timestamp()
-                {
+                if let Some(written) = first.and_then(|first| first.timestamp()) {
                     at = written.get().into();
                 }
                 let hit = json!({
@@ -1397,7 +1410,7 @@ impl Engine {
             hit["room_name"] = json!(room_name);
             hits.push(hit);
         }
-        Ok(json!({ "results": hits, "more": more }))
+        Ok(json!({ "results": hits, "more": more, "behind": behind }))
     }
 }
 
@@ -1691,6 +1704,13 @@ fn item_json(item: &TimelineItem, reader: &Reader) -> Value {
 
 fn event_json(event: &EventTimelineItem, reader: &Reader) -> Value {
     let mut value = content(event.content(), reader);
+    // Whoever goes out of a call leaves an entry with nothing in it.
+    if value["kind"] == "state"
+        && let Some(raw) = event.original_json()
+    {
+        let content = raw.get_field::<Value>("content").ok().flatten();
+        value["empty"] = json!(content.is_none_or(|content| content == json!({})));
+    }
     let shield = event.get_shield(true);
     let in_clear = event.is_remote_event() && event.encryption_info().is_none();
     if in_clear && (value["kind"] == "message" || value["kind"] == "call") {

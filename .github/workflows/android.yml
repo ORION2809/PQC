@@ -110,6 +110,9 @@ jobs:
           grep -E 'WARN|ERROR' out/logcat.txt | grep nacre_engine | grep -ivE 'token|eyJ' | tail -40 | cut -c1-300 || true
           grep -E 'WARN|ERROR' ~/servers/logs/bridge.log | grep nacre_engine | grep -ivE 'token|eyJ' | tail -40 | cut -c1-300 || true
           cp ~/servers/logs/{tickets,livekit,bridge}.log emulator.log machine.log out/ || true
+      # The app for the test takes orders from outside. Nobody should install that one.
+      - if: always()
+        run: rm -f out/*.apk
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
-        with: { name: android, path: out }
+        with: { name: android, path: out, retention-days: 3 }

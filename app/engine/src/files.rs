@@ -7,7 +7,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, LazyLock},
+    sync::{Arc, LazyLock, Weak},
     time::Duration,
 };
 
@@ -29,7 +29,7 @@ use matrix_sdk::{
         },
     },
 };
-use matrix_sdk_ui::timeline::EventTimelineItem;
+use matrix_sdk_ui::{sync_service::State, timeline::EventTimelineItem};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::{
@@ -166,6 +166,9 @@ struct Waiting {
     /// Since when it's in the list.
     #[serde(default = "now")]
     since: u64,
+    /// The server doesn't have it any more. It stays in the list, so that its message says so.
+    #[serde(default)]
+    gone: bool,
 }
 
 impl Waiting {
@@ -295,6 +298,8 @@ pub(crate) struct Files {
     /// Like STILL_HERE, for when not even that could be saved.
     still_here: std::sync::Mutex<BTreeSet<OwnedEventId>>,
     turns: Semaphore,
+    /// What is on its way right now, so that whoever wants it too waits for that one.
+    on_its_way: std::sync::Mutex<BTreeMap<String, Weak<Mutex<()>>>>,
 }
 
 impl Default for Files {
@@ -305,6 +310,7 @@ impl Default for Files {
             owners: Default::default(),
             still_here: Default::default(),
             turns: Semaphore::new(2),
+            on_its_way: Default::default(),
         }
     }
 }
@@ -452,13 +458,30 @@ impl Engine {
         let (engine, weak) = (self.clone(), Arc::downgrade(active));
         active.spawn(async move {
             loop {
-                tokio::time::sleep(Duration::from_secs(60)).await;
+                // As soon as there's a connection. Somebody can have the app open for a minute only.
+                let Some(mut state) = weak.upgrade().map(|active| active.sync.state()) else {
+                    return;
+                };
+                let running = |state: &State| matches!(state, State::Running);
+                let mut online = running(&state.get());
+                while !online {
+                    match state.next().await {
+                        Some(now) => online = running(&now),
+                        None => return,
+                    }
+                }
+                tokio::time::sleep(Duration::from_secs(5)).await;
                 let Some(active) = weak.upgrade() else { return };
                 // The server doesn't have them any more.
-                let too_old = |one: &Waiting| now().saturating_sub(one.since) > FILES_LAST;
+                let too_old =
+                    |one: &Waiting| !one.gone && now().saturating_sub(one.since) > FILES_LAST;
                 if active.waiting().await.iter().any(too_old) {
                     active
-                        .change_waiting(|all| all.retain(|one| !too_old(one)))
+                        .change_waiting(|all| {
+                            for one in all.iter_mut().filter(|one| too_old(one)) {
+                                (one.gone, one.later) = (true, true);
+                            }
+                        })
                         .await;
                     engine.emit("media.waiting", active.files_for_later().await);
                 }
@@ -467,7 +490,19 @@ impl Engine {
                 }
                 active.forget_what_is_still_here().await;
                 drop(active);
-                tokio::time::sleep(Duration::from_secs(60 * 60)).await;
+                // Once an hour, and after each break. Not at every one of a bad line: what broke off
+                // begins at the start again.
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                let broke = async {
+                    let mut online = running(&state.get());
+                    while online {
+                        let Some(now) = state.next().await else {
+                            return;
+                        };
+                        online = running(&now);
+                    }
+                };
+                let _ = tokio::time::timeout(Duration::from_secs(60 * 60), broke).await;
             }
         });
     }
@@ -533,6 +568,9 @@ impl Engine {
         let Some(mut one) = find(active.waiting().await) else {
             return;
         };
+        if one.gone {
+            return;
+        }
         let before = (one.tries, one.no_space);
         let most = at_most(&one.source, one.size, one.small).min(LIMITS.file);
         let enough = one.is_too_much(&active.fetched_today().await);
@@ -547,7 +585,7 @@ impl Engine {
         }
         if !enough {
             let claimed = active.is_claimed(file).await;
-            let (result, fetched) = fetch(&active.client, one.source.clone(), most).await;
+            let (result, fetched) = active.fetch_once(one.source.clone(), most).await;
             if claimed {
                 active.forget_if_unclaimed(file).await;
             }
@@ -561,7 +599,7 @@ impl Engine {
                 Err(error) => {
                     tracing::warn!("A file didn't get here: {error}");
                     if error.code == "not_found" {
-                        return self.is_here(active, file).await;
+                        return self.is_gone(active, file).await;
                     }
                     one.failed(&error);
                 }
@@ -621,7 +659,7 @@ impl Engine {
         }
         let most = at_most(&source, size, unasked);
         let claimed = active.is_claimed(&source).await;
-        let (bytes, fetched) = fetch(&active.client, source.clone(), most).await;
+        let (bytes, fetched) = active.fetch_once(source.clone(), most).await;
         if claimed {
             active.forget_if_unclaimed(&source).await;
         }
@@ -629,19 +667,58 @@ impl Engine {
             let from = from.and_then(|one| one.from);
             active.add_to_today(from, fetched).await;
         }
-        // One that the server has deleted won't come any more either.
-        let over = match &bytes {
-            Ok(_) => active.is_waiting(&source).await && is_cached(&active.client, &source).await,
-            Err(error) => error.code == "not_found",
-        };
-        if over {
-            self.is_here(active, &source).await;
+        match bytes {
+            Ok(bytes) => {
+                if active.is_waiting(&source).await && is_cached(&active.client, &source).await {
+                    self.is_here(active, &source).await;
+                }
+                Ok(bytes)
+            }
+            Err(error) if error.code == "not_found" => {
+                self.is_gone(active, &source).await;
+                Err(Error::new(
+                    "not_found",
+                    "The server has deleted this file, and it isn’t on this device.",
+                ))
+            }
+            Err(error) => Err(error),
         }
-        bytes
+    }
+
+    /// The server has deleted it. Its message says so from now on.
+    async fn is_gone(&self, active: &Active, file: &MediaSource) {
+        let all = active.waiting().await;
+        if !all.iter().any(|one| is(&one.source, file) && !one.gone) {
+            return;
+        }
+        active
+            .change_waiting(|all| {
+                for one in all.iter_mut().filter(|one| is(&one.source, file)) {
+                    (one.gone, one.later) = (true, true);
+                }
+            })
+            .await;
+        self.emit("media.waiting", active.files_for_later().await);
     }
 }
 
 impl Active {
+    /// The same file can come by itself and be opened meanwhile. Twice at once, both take twice as long.
+    async fn fetch_once(&self, source: MediaSource, most: u64) -> (Result<Vec<u8>>, u64) {
+        let turn = {
+            let mut all = self.files.on_its_way.lock().expect("not poisoned");
+            all.retain(|_, one| one.strong_count() > 0);
+            let there = all.get(&name(&source)).and_then(Weak::upgrade);
+            there.unwrap_or_else(|| {
+                let turn = Arc::new(Mutex::new(()));
+                all.insert(name(&source), Arc::downgrade(&turn));
+                turn
+            })
+        };
+        let _turn = turn.lock().await;
+        fetch(&self.client, source, most).await
+    }
+
     async fn save(&self, key: &[u8], value: &impl Serialize) {
         let value = serde_json::to_vec(value).unwrap_or_default();
         let store = self.client.state_store();
@@ -732,6 +809,7 @@ impl Active {
                         small: *small,
                         from: from.clone(),
                         since: now(),
+                        gone: false,
                     });
                 }
             }

@@ -154,6 +154,16 @@ function useKept(key: string | null, get: () => Kept, picture: boolean, drawn = 
 export const useMedia = (source: MediaSource | null | undefined, mime: string | undefined, picture: boolean, size?: number, unasked?: boolean, drawn?: number) =>
   useKept(source ? keyOf(source) : null, () => file(source!, mime, size, unasked), picture, drawn)
 
+/** What was sent from here has an address of this device until it's on the server. When that changes, what is on the screen stays there: a film would begin anew. */
+export function useSame(...[source, mime, picture, size, unasked, drawn]: Parameters<typeof useMedia>) {
+  const [now, setNow] = useState(source)
+  const got = useMedia(now, mime, picture, size, unasked, drawn)
+  const key = (one: typeof source) => (one ? keyOf(one) : '')
+  const stays = key(now) === key(source) || (got.url !== null && key(now).includes('send-queue.localhost') && !key(source).includes('send-queue.localhost') && key(source) !== '')
+  useEffect(() => { if (!stays) setNow(source) }, [stays, key(source)])
+  return got
+}
+
 /** Profile pictures come from anyone, at any size. They are drawn small, one after the other. */
 let turn: Promise<unknown> = Promise.resolve()
 export const useFace = (url: string | null | undefined, of: string) =>
@@ -367,17 +377,23 @@ async function firstFrame(file: Blob): Promise<Partial<Ready>> {
 /** One sound at a time: the next one ends the one before. */
 let sounding: HTMLAudioElement | null = null
 let hushed = 0
+/** What the person wishes for last. Of two that take a moment to load, only the second one plays. */
+let wishes = 0
+export const askedLast = () => { const mine = ++wishes; return () => wishes === mine }
 /** To ask before something plays that took a moment to load: does a call or a recording want silence since? */
 export const quietSince = () => { const then = hushed; return () => hushed !== then || VoiceRecorder.running > 0 }
 export const hush = () => {
   hushed++
+  stop()
+}
+const stop = () => {
   sounding?.pause()
   document.querySelectorAll<HTMLVideoElement>('.viewer video').forEach((video) => video.pause())
 }
 /** A film has a sound of its own. */
-export const silence = () => sounding?.pause()
+export const silence = () => { wishes++; sounding?.pause() }
 export function plays(sound: HTMLAudioElement) {
-  if (sounding !== sound) hush()
+  if (sounding !== sound) stop()
   sounding = sound
 }
 /** Someone listens, watches or speaks, and touches nothing meanwhile. */

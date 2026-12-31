@@ -6,7 +6,7 @@ import { sameNames, whose, wrote } from './whose'
 import { inApp } from './engine'
 import { unmarked } from './names'
 import { hasPassed } from './shown'
-import { app, connection, followed, notify, openOrShow, openRoom, recoveryKept, ringing, rooms, Store } from './store'
+import { app, awoke, connection, followed, notify, openOrShow, openRoom, recoveryKept, ringing, rooms, Store } from './store'
 import { APPLE_TOUCH, closeWindows, inView, isCovered, PHONE } from './system'
 import type { AppState, RoomSummary } from './types'
 
@@ -90,6 +90,18 @@ export function useNotifications(state: AppState) {
         // What was missed comes in parts after a break, and each makes the number higher. The newest message is the same.
         // The first news after a break come while the person looks at the list, and the numbers in it say it all.
         const words = since.get(room.id)!
+        // It was announced when it couldn't be opened yet, and now it can. That's no other message.
+        const known = opened.get(room.id)
+        if (known !== undefined && newer && room.unread <= known) {
+          opened.delete(room.id)
+          const one = shown.get(room.id)
+          if (one && !PHONE && notify.get().show_content && isForNow(room)) show(room, me, true)
+          else if (one) one.at = room.at ?? 0
+          continue
+        }
+        if (!room.unread || room.unread > (known ?? Infinity)) opened.delete(room.id)
+        // A call that came while this device was out of reach, or slept. It never rang here.
+        if (missedCall(room) && !(old && missedCall(old))) missedOne(room.id, me)
         const quiet = isNew && inView() && Date.now() - online < CATCHES_UP
         if (quiet) words.told = !room.invited
         // What else was missed comes in parts, and makes the number higher.
@@ -149,7 +161,27 @@ const since = new Map<string, { at?: number | null; seen: number; told: boolean 
 /** After a break it takes a moment until everything is here that came meanwhile. */
 const CATCHES_UP = 4000
 let online = 0
-connection.subscribe(() => { if (connection.get() === 'online') online = Date.now() })
+const back = () => { online = Date.now() }
+connection.subscribe(() => { if (connection.get() === 'online') back() })
+awoke.subscribe(back)
+let phase = app.get().phase
+app.subscribe(() => {
+  const now = app.get().phase
+  if (now === 'ready' && phase !== now) back()
+  phase = now
+})
+
+/** Chats in which a message was announced that couldn't be opened yet, and how many were unread then. */
+const opened = new Map<string, number>()
+
+/** What rang here says so itself, when it's over. And an answer on another device can come a moment later. */
+function missedOne(id: string, me: string) {
+  setTimeout(() => {
+    const now = rooms.get()?.find((one) => one.id === id)
+    if (!now || !missedCall(now) || app.get().user_id !== me || calls.has(id) || ringing.get().some((ring) => ring.room === id)) return
+    showCall(now, 'Missed call')
+  }, 3000)
+}
 
 /** Something new came, and the list still shows this person's own words: they have one there that couldn't be sent.
  *  Mostly the new words are in the list a moment later. */
@@ -157,7 +189,10 @@ function lookAgain(id: string, me: string, closed?: number | null) {
   setTimeout(() => {
     const now = rooms.get()?.find((one) => one.id === id)
     if (closed !== undefined) closedAfter.set(id, closed)
-    if (now && now.unread > 0 && app.get().user_id === me && isForNow(now, true) && shown.get(id)?.at !== (now.at ?? 0)) announce(now, me)
+    if (now && now.unread > 0 && app.get().user_id === me && isForNow(now, true) && shown.get(id)?.at !== (now.at ?? 0)) {
+      if (closed !== undefined) opened.set(id, now.unread)
+      announce(now, me)
+    }
   }, 1200)
 }
 

@@ -4,7 +4,7 @@ import { flushSync } from 'react-dom'
 import { run } from '../engine'
 import { clock, exactly, FILE_WORDS, gist, isOnlyEmoji, length, machine, membership, profileChange, size, thumbnail, shortName } from '../format'
 import { callWords, setting } from '../notes'
-import { DRAWN_SMALL, hold as keep, mediaUrl, playUrl, plays, quietSince, silence, useMedia, useNotHere, VoiceRecorder } from '../media'
+import { DRAWN_SMALL, hold as keep, mediaUrl, playUrl, plays, askedLast, quietSince, useSame, silence, useNotHere, VoiceRecorder } from '../media'
 import { shownName } from '../pictures'
 import { direction, elsewhere, fileName, links, pieces, plainName, steady } from '../names'
 import { attempt, say } from '../store'
@@ -397,7 +397,7 @@ function Picture({ kind, file, away }: { kind: string; file: FileInfo; away: boo
   // Without a small picture the whole one is fetched. A large one only when someone asks for it.
   const waits = small ? smallAway : kind === 'image' && (away || !((file.info?.size ?? Infinity) <= 2e6))
   const shown = small ?? (kind === 'image' ? file.source : null)
-  const { url, failed, why } = useMedia(waits ? null : shown, small ? 'image/jpeg' : file.info?.mimetype, true, small ? file.info?.thumbnail_info?.size : file.info?.size, true, small ? DRAWN_SMALL : undefined)
+  const { url, failed, why } = useSame(waits ? null : shown, small ? 'image/jpeg' : file.info?.mimetype, true, small ? file.info?.thumbnail_info?.size : file.info?.size, true, small ? DRAWN_SMALL : undefined)
   const [w, h] = [file.info?.w || 4, file.info?.h || 3]
   /** Damaged, or of a kind that this system doesn't know. */
   const [broken, setBroken] = useState<string | null>(null)
@@ -426,7 +426,9 @@ const NOT_SHOWN: Record<string, string> = {
 const stay = (event: SyntheticEvent) => event.stopPropagation()
 
 function Viewer({ kind, file, onClose }: { kind: string; file: FileInfo; onClose: () => void }) {
-  const { url, failed, why } = useMedia(file.source, file.info?.mimetype, kind === 'image', file.info?.size)
+  const { url, failed, why } = useSame(file.source, file.info?.mimetype, kind === 'image', file.info?.size)
+  /** Somebody calls while a film is still on its way. */
+  const interrupted = useRef(quietSince())
   /** Not every system knows every kind of film. */
   const [unknown, setUnknown] = useState(false)
   const box = useRef<HTMLDialogElement>(null)
@@ -459,7 +461,7 @@ function Viewer({ kind, file, onClose }: { kind: string; file: FileInfo; onClose
         <button type="button" onClick={() => save(file, true)}>Save</button>
         <button type="button" onClick={onClose}>Close</button>
       </header>
-      {url && !unknown ? kind === 'image' ? <div ref={stage} className="viewer-stage" data-large={Boolean(wide)} tabIndex={wide ? 0 : undefined}><img src={url} alt={file.name} onClick={closer} onError={() => setUnknown(true)} style={wide ? { width: wide } : undefined} /></div> : <video src={url} controls autoPlay playsInline onPlay={silence} onError={() => setUnknown(true)} /> : failed || unknown ? <p role="status">{NOT_SHOWN[why ?? ''] ?? 'Nacre can’t show this file. You can still save it.'}</p> : <span className="spinner" />}
+      {url && !unknown ? kind === 'image' ? <div ref={stage} className="viewer-stage" data-large={Boolean(wide)} tabIndex={wide ? 0 : undefined}><img src={url} alt={file.name} onClick={closer} onError={() => setUnknown(true)} style={wide ? { width: wide } : undefined} /></div> : <video src={url} controls autoPlay={!interrupted.current()} playsInline onPlay={silence} onError={() => setUnknown(true)} /> : failed || unknown ? <p role="status">{NOT_SHOWN[why ?? ''] ?? 'Nacre can’t show this file. You can still save it.'}</p> : <span className="spinner" />}
     </dialog>
   )
 }
@@ -489,11 +491,11 @@ function Sound({ file, voice, sent }: { file: FileInfo; voice: boolean; sent: bo
     if (!audio.current) {
       loading.current = true
       setWaits(true)
-      const interrupted = quietSince()
+      const [interrupted, last] = [quietSince(), askedLast()]
       const url = await attempt(playUrl(file.source, file.info?.mimetype ?? 'audio/webm', file.info?.size))
       loading.current = false
       setWaits(false)
-      if (!url || !here.current || interrupted()) return
+      if (!url || !here.current || interrupted() || !last()) return
       release.current = keep(file.source)
       const player = (audio.current = new Audio(url))
       player.ontimeupdate = () => setAt(player.currentTime * 1000)

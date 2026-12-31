@@ -219,7 +219,8 @@ export function withDays<One extends { id: string; kind: string; at: number }>(i
   })
 }
 
-export const people = (count: number) => (count === 1 ? 'Only you' : `${count} people`)
+/** `out`: this person isn't in there any more, and the others are counted. */
+export const people = (count: number, out = false) => (count !== 1 ? `${count || 'No'} people` : out ? '1 person' : 'Only you')
 
 /** In a large group it names three, or the line would push the messages off the screen. */
 const list = (names: string[]) => names.length > 4 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} others` : names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]

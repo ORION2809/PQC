@@ -30,7 +30,7 @@ use matrix_sdk::{
             delayed_events::update_delayed_event::UpdateAction, state::get_state_event_for_key,
         },
         events::{
-            AnyToDeviceEvent, AnyToDeviceEventContent, Mentions, StateEventType,
+            AnySyncStateEvent, AnyToDeviceEvent, AnyToDeviceEventContent, Mentions, StateEventType,
             room::member::MembershipState,
             rtc::notification::{CallIntent, NotificationType, RtcNotificationEventContent},
         },
@@ -1838,8 +1838,21 @@ pub(crate) async fn was_in_one_since(room: &Room, then: u64) -> bool {
             .flatten()
             .as_deref()
             == Some(room.own_user_id())
-            && event.get_field::<u64>("origin_server_ts").ok().flatten() >= Some(then)
+            && came_at(&event) >= Some(then)
     })
+}
+
+/// When they were in it for sure. What says that they left can come long after that: the server says it
+/// for somebody whose app was closed.
+fn came_at(event: &Raw<AnySyncStateEvent>) -> Option<u64> {
+    let said = event.get_field::<u64>("origin_server_ts").ok().flatten();
+    let content = event.get_field::<Value>("content").ok().flatten();
+    if content.is_some_and(|content| content != json!({})) {
+        return said;
+    }
+    let unsigned = event.get_field::<Value>("unsigned").ok().flatten();
+    let before = unsigned.and_then(|all| all["prev_content"]["created_ts"].as_u64());
+    before.or(said)
 }
 
 async fn everyone_in_calls(room: &Room) -> Result<Vec<InCall>> {

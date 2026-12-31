@@ -126,7 +126,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
 
         {!info.direct && (
           <section>
-            <h4>{people(info.people.length)}</h4>
+            <h4>{people(info.people.length, room.over)}</h4>
             {info.can.invite && <Row icon={UserPlus} title="Add people" onClick={() => setAsking('invite')} />}
             {everyone.slice(0, all ? undefined : MANY).map((person) => (
               <PersonRow

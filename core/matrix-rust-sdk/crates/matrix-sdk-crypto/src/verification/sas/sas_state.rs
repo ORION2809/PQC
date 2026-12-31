@@ -103,8 +103,9 @@ fn the_protocol_definitions(
 // The max time a SAS flow can take from start to done.
 const MAX_AGE: Duration = Duration::from_secs(60 * 5);
 
-// The max time a SAS object will wait for a new event to arrive.
-const MAX_EVENT_TIMEOUT: Duration = Duration::from_secs(60);
+// The max time a SAS object will wait for a new event to arrive. Upstream it's a
+// minute. People who fetch the other device from another room need longer.
+const MAX_EVENT_TIMEOUT: Duration = MAX_AGE;
 
 /// The list of Message authentication code methods we currently support.
 ///

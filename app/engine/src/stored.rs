@@ -147,6 +147,12 @@ impl Engine {
                     }
                 }
             }
+            if let Some(active) = weak.upgrade() {
+                let all = active.client.rooms().into_iter();
+                cache
+                    .renew_search_of(all.map(|room| room.room_id().to_owned()).collect())
+                    .await;
+            }
             loop {
                 let got = stored.recv().await;
                 let Some(active) = weak.upgrade() else { return };

@@ -19,8 +19,10 @@ export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => vo
   useEffect(() => { here.current = true; return () => void (here.current = false) }, [])
   // Somebody took it back, or its time was over, while the person looks for the chat.
   const stands = item.kind === 'message'
+  const gone = useRef(false)
   useEffect(() => {
     if (stands) return
+    gone.current = true
     say('That message isn’t here any more.')
     onClose()
   }, [stands])
@@ -32,6 +34,7 @@ export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => vo
     const sent = await attempt((async () => {
       await run('timeline.need', { room })
       if (item.type === 'text' || !item.file) {
+        if (gone.current) return false
         await run('timeline.send', { room, text: item.text, forwarded: true })
       } else {
         const { info, name: file, source, waveform } = item.file
@@ -41,7 +44,9 @@ export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => vo
           say(`“${file}” may say where and with what it was made. Choose the chat again to send it as it is.`)
           return false
         }
-        await run('timeline.send_file', { room, name: file, mime: info?.mimetype ?? 'application/octet-stream', data: await toBase64(bytes), caption: item.text, width: info?.w, height: info?.h, duration: info?.duration, waveform: waveform?.map((level) => level / 1024), ...(await stillOf(bytes)), forwarded: true })
+        const data = await toBase64(bytes)
+        if (gone.current) return false
+        await run('timeline.send_file', { room, name: file, mime: info?.mimetype ?? 'application/octet-stream', data, caption: item.text, width: info?.w, height: info?.h, duration: info?.duration, waveform: waveform?.map((level) => level / 1024), ...(await stillOf(bytes)), forwarded: true })
       }
       // The engine closes it by itself later on. The person can be in that chat by now.
       return true

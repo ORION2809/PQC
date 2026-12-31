@@ -169,7 +169,7 @@ export function Conversation({ room }: { room: RoomSummary }) {
 
   const status = writing.length
     ? writing.length === 1 ? `${room.direct ? '' : `${called(writing[0])} is `}typing` : `${writing.length} people are typing`
-    : room.direct ? `${contact?.verified ? 'Verified · ' : ''}${contact?.user_id ?? room.contact ?? ''}` : people(info?.people.length ?? room.people)
+    : room.direct ? `${contact?.verified ? 'Verified · ' : ''}${contact?.user_id ?? room.contact ?? ''}` : people(info?.people.length ?? room.people, room.over)
   const tone = writing.length ? 'writing' : wary ? 'wary' : contact?.verified ? 'safe' : ''
 
   return (
@@ -846,7 +846,7 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
         if (through) setLooked((n) => n + 1)
         else {
           wantedEvent.set(null)
-          if (!quietly) say('Older messages can’t be loaded right now.', 'error')
+          if (!quietly) say(connection.get() === 'online' ? 'Older messages can’t be loaded right now.' : 'You’re offline. That message shows once you’re back.', 'error')
         }
       })
       return () => void (current = false)

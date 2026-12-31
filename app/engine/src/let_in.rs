@@ -1231,7 +1231,7 @@ pub(crate) async fn picture(room: &Room, server: Option<String>) -> Option<Strin
 }
 
 /// Whether this member may give the group a name or a picture, as far as that's known.
-async fn may_set(room: &Room, user: &UserId, what: StateEventType) -> bool {
+pub(crate) async fn may_set(room: &Room, user: &UserId, what: StateEventType) -> bool {
     let levels = room.power_levels().await.ok();
     levels.is_none_or(|levels| levels.user_can_send_state(user, what))
 }

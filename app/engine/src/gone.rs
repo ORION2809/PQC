@@ -227,15 +227,15 @@ impl Active {
         Ok(())
     }
 
-    /// Delete a chat here, with everything that belongs to it, and let the other devices know.
-    pub(crate) async fn delete_chat(&self, room: &Room, announced: bool) -> Result<()> {
-        // The server can make an invitation out of a chat. Whoever turns that down doesn't mean what
-        // was said before.
-        if room.state() == RoomState::Invited && has_messages(room).await {
-            room.leave().await?;
-            return Ok(());
-        }
-        let word = Gone {
+    /// This person leaves a group. The others hear it first, and then the server. If the app is closed in
+    /// between, it goes on from here.
+    pub(crate) async fn will_go(&self, room: &Room) -> Result<()> {
+        let (id, word) = (room.room_id().to_owned(), self.word(room, true).await);
+        self.change_gone(|gone| drop(gone.insert(id, word))).await
+    }
+
+    async fn word(&self, room: &Room, announced: bool) -> Gone {
+        Gone {
             // By the server's clock, like the times of the messages. What this device has read counts in any case.
             at: to_sign().max(self.newest(room).await),
             heard: None,
@@ -247,7 +247,18 @@ impl Active {
             unlocked: false,
             emptied: false,
             announced,
-        };
+        }
+    }
+
+    /// Delete a chat here, with everything that belongs to it, and let the other devices know.
+    pub(crate) async fn delete_chat(&self, room: &Room, announced: bool) -> Result<()> {
+        // The server can make an invitation out of a chat. Whoever turns that down doesn't mean what
+        // was said before.
+        if room.state() == RoomState::Invited && has_messages(room).await {
+            room.leave().await?;
+            return Ok(());
+        }
+        let word = self.word(room, announced).await;
         // Before and after, because the app can be closed in between, and until it's left the server
         // still lists it.
         for left in [false, true] {

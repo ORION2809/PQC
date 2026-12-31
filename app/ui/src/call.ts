@@ -493,6 +493,7 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
     if (!started && rings) void ringIfAlone(mine, chat, video)
     // Whoever called can have given up while this device was still connecting.
     if (!started && !rings && live) void endWhenAlone(live.room)
+    if (!started && !rings && live && !chat.direct) void leaveWhenOver(live.room, 'The call is over.')
   } catch (error) {
     if (over()) return
     await leaveCall()
@@ -646,6 +647,11 @@ async function nobodyAnswers(mine: number) {
   await wait(RINGS + 5000)
   const now = call.get()
   if (turn !== mine || !now || now.since) return
+  // They have answered, and are still connecting.
+  const { members } = await run<{ members: { user: string }[] }>('calls.members', { room: now.room }).catch(() => ({ members: [] }))
+  if (turn !== mine || !live || call.get()?.since) return
+  const me = userOf(live.room.localParticipant.identity)
+  if (members.some(({ user }) => user !== me)) return endWhenAlone(live.room)
   say(`${now.name} didn’t answer.`)
   await leaveCall()
 }
@@ -870,7 +876,8 @@ async function onceMore(room: Room, without: { mic?: Error; camera?: Error }, be
   await wait(4000)
   if (live?.room !== room || recovering) return
   wishAgain(without, before)
-  const still = await switchOn(room)
+  // While a headset opens, a microphone that is off for a second isn’t one that was turned off.
+  const still = await whileSwitching(switchOn(room))
   if (live?.room !== room) return
   if (still.mic) say(whyNot('microphone', still.mic, 'Allow the microphone, so that the others can hear you.'), 'error')
   if (still.camera) say(whyNot('camera', still.camera), 'error')
@@ -953,8 +960,8 @@ const COMES_BACK = 120_000
 let aloneSince: number | null = null
 
 /** A laptop that slept comes back into a group's call that everybody has left, or left for another one. */
-async function leaveWhenOver(room: Room) {
-  await seeWhetherOver(room)
+async function leaveWhenOver(room: Room, words?: string) {
+  await seeWhetherOver(room, words)
   // One that broke once more in the meantime asks again.
   if (live?.room === room) unsure = false
 }
@@ -962,7 +969,7 @@ async function leaveWhenOver(room: Room) {
 /** Nobody has looked yet whether the others are still there, after a break. */
 let unsure = false
 
-async function seeWhetherOver(room: Room) {
+async function seeWhetherOver(room: Room, words = 'The call ended while you were away.') {
   // Right after a break the news of who is in it are still on their way.
   for (let times = 0; times < 4; times++) {
     await wait(2000)
@@ -973,7 +980,7 @@ async function seeWhetherOver(room: Room) {
     if (live?.room !== room || others) continue
     if (running && running !== now.call && there.some(wasIn)) return void attempt(joinCall({ ...now, id: now.room }, wanted.camera, { mic: wanted.mic, rings: false }))
     if (times < 3) continue
-    say('The call ended while you were away.')
+    say(words)
     const ring = refused
     await leaveCall()
     // It rings now, if it still does for the others.

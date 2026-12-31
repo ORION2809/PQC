@@ -706,10 +706,17 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
 
         // The last one before it that the answer has too, or that was added.
         let mut before: Option<Event> = None;
+        // Our own copy of what we sent has the time at which its answer was here, and
+        // somebody can have written in between. So it says nothing about others.
+        let is_own = |event: &Event| event.sender().is_some_and(|it| it == self.state.own_user_id);
+        let mut last_heard = None;
         for (place, event, in_memory) in known {
             let Some(event_id) = event.event_id().map(ToOwned::to_owned) else { continue };
             let told = if in_memory { &*in_memory_events } else { &*in_store_events };
             if place_of(told, &event) == Some(place) {
+                if !is_own(&event) {
+                    last_heard = event.timestamp();
+                }
                 before = Some(event);
                 continue;
             }
@@ -724,7 +731,7 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
             }
             let Some(last) = &before else { continue };
             // Otherwise it's from before all that the answer tells.
-            if event.timestamp() < last.timestamp() {
+            if event.timestamp() < last_heard {
                 continue;
             }
             let Some(after) =
@@ -732,10 +739,13 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
             else {
                 continue;
             };
-            let newer = events[after..].iter().position(|one| one.timestamp() > event.timestamp());
+            let newer = events[after..]
+                .iter()
+                .position(|one| !is_own(one) && one.timestamp() > event.timestamp());
             events.insert(newer.map_or(events.len(), |at| after + at), event.clone());
             let told = if in_memory { &mut *in_memory_events } else { &mut *in_store_events };
             told.push((event_id, place));
+            last_heard = event.timestamp();
             before = Some(event);
         }
 

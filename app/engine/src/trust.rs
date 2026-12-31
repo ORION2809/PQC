@@ -721,7 +721,7 @@ impl Engine {
                     }
                     encryption.symmetric_backup().enable_from(&opened).await
                 };
-                match in_time(complete).await?.map_err(Error::from) {
+                match in_long_time(complete).await?.map_err(Error::from) {
                     Ok(true) => (),
                     Err(error) if error.is_for_now() => return Err(error),
                     _ => {
@@ -771,7 +771,7 @@ impl Engine {
                 // Is there one that stays closed? Then the person hears of it.
                 let locked =
                     !has_backup && !matches!(in_time(backup.server_backup()).await, Ok(Ok(None)));
-                in_time(store.import_secrets())
+                in_long_time(store.import_secrets())
                     .await?
                     .map_err(secret_storage)?;
                 in_time(self.see_own_approval(client)).await??;
@@ -1214,8 +1214,24 @@ impl Engine {
             recovery
         };
         let refused = self.0.identity_refused.load(Ordering::Relaxed);
+        let mut identity = encryption.get_user_identity(user).await?.is_some();
+        if !identity && !refused && !self.0.identity_asked.load(Ordering::Relaxed) {
+            // The app was closed before the server had said whether there is one. Without its answer nobody
+            // may tell this person that there is none, or they'd make a new one.
+            let ask = timeout(
+                Duration::from_secs(3),
+                encryption.request_user_identity(user),
+            );
+            identity = match ask.await {
+                Ok(Ok(found)) => {
+                    self.0.identity_asked.store(true, Ordering::Relaxed);
+                    found.is_some()
+                }
+                _ => true,
+            };
+        }
         Ok(Protection {
-            identity: !refused && encryption.get_user_identity(user).await?.is_some(),
+            identity: !refused && identity,
             device_approved: device.is_some_and(|device| device.is_cross_signed_by_owner())
                 && encryption
                     .cross_signing_status()
@@ -1343,8 +1359,21 @@ impl Engine {
             *under_way = account.clone();
         }
         active.spawn(async move {
-            for wait in [3, 10, 30, 60, 300, 900] {
-                tokio::time::sleep(Duration::from_secs(wait)).await;
+            for wait in [0, 7, 27, 57].into_iter().chain([300; 2]).chain([900; 40]) {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                // At once when the connection is back.
+                let Some(mut state) = account.upgrade().map(|active| active.sync.state()) else {
+                    break;
+                };
+                let back = async {
+                    while let Some(now) = state.next().await {
+                        if matches!(now, matrix_sdk_ui::sync_service::State::Running) {
+                            return;
+                        }
+                    }
+                    std::future::pending().await
+                };
+                let _ = tokio::time::timeout(Duration::from_secs(wait), back).await;
                 let Some(active) = account.upgrade() else {
                     break;
                 };
@@ -1536,6 +1565,7 @@ impl Engine {
     /// device has an identity that the server never got, and nobody could read what it sends.
     fn complete_identity(&self, active: &Arc<Active>) {
         self.0.identity_refused.store(false, Ordering::Relaxed);
+        self.0.identity_asked.store(false, Ordering::Relaxed);
         let (engine, account) = (self.clone(), Arc::downgrade(active));
         active.spawn(async move {
             let mut wait = Duration::from_secs(2);
@@ -1779,7 +1809,12 @@ impl Engine {
                     VerificationRequestState::Cancelled(info) => {
                         return tell(
                             "cancelled",
-                            cancelled(info.reason(), info.cancel_code(), only_asked),
+                            cancelled(
+                                info.reason(),
+                                info.cancel_code(),
+                                only_asked,
+                                info.cancelled_by_us(),
+                            ),
                         );
                     }
                 }
@@ -1857,7 +1892,12 @@ impl Engine {
                 SasState::Cancelled(info) => {
                     return tell(
                         "cancelled",
-                        cancelled(info.reason(), info.cancel_code(), false),
+                        cancelled(
+                            info.reason(),
+                            info.cancel_code(),
+                            false,
+                            info.cancelled_by_us(),
+                        ),
                     );
                 }
                 _ => (),
@@ -2290,13 +2330,15 @@ async fn newest_identity(
 }
 
 /// A comparison ended early. An app that doesn't know our way to compare says so with this code.
-fn cancelled(reason: &str, code: &CancelCode, only_asked: bool) -> Value {
+fn cancelled(reason: &str, code: &CancelCode, only_asked: bool, by_us: bool) -> Value {
     json!({
         "reason": reason,
         "update": *code == CancelCode::UnknownMethod,
         // Another device of the same person took it, and goes on with it. Later on this could
         // only be somebody who wants a warning to go away.
         "elsewhere": only_asked && *code == CancelCode::Accepted,
+        // This device didn't wait any longer. Of somebody else that could be an excuse.
+        "late": by_us && *code == CancelCode::Timeout,
     })
 }
 
@@ -2320,6 +2362,13 @@ pub(crate) fn tidy(name: &str) -> String {
 /// Nobody waits that long in front of a button.
 async fn in_time<T>(work: impl Future<Output = T>) -> Result<T> {
     let answer = timeout(Duration::from_secs(20), work).await;
+    answer.map_err(|_| Error::new("offline", "The server doesn’t answer. Try again later."))
+}
+
+/// The same for a row of requests. On a slow server each of them takes seconds, and cut off in the middle
+/// all begin anew with the next try.
+async fn in_long_time<T>(work: impl Future<Output = T>) -> Result<T> {
+    let answer = timeout(Duration::from_secs(120), work).await;
     answer.map_err(|_| Error::new("offline", "The server doesn’t answer. Try again later."))
 }
 
