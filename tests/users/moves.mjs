@@ -293,7 +293,7 @@ export const MOVES = {
       const person = g.page.locator('.dialog .person', { hasText: who })
       if (!(await until(async () => (await person.count()) > 0, 3000))) { await shut(g); throw new Skip('is in the group already') }
       await person.click()
-      await until(async () => !(await g.look()).dialogs.length, 12_000)
+      await until(async () => (await person.filter({ hasText: 'Invited' }).count()) > 0, 12_000)
       await shut(g)
     },
   },
@@ -634,7 +634,7 @@ export const MOVES = {
       await page.keyboard.press('ArrowDown')
       if (!(await page.evaluate(() => document.activeElement?.classList.contains('chat-row')))) { await g.home(); return { note: 'the arrow key found no chat' } }
       await page.keyboard.press('Enter')
-      if (!(await until(() => page.evaluate(() => document.activeElement?.tagName === 'TEXTAREA'), 5000))) return ((now) => now.blocked || now.recording)(await g.look()) ? { note: 'nothing can be written there' } : { finding: 'keyboard-no-focus', words: 'After opening a chat with the keyboard, typing goes nowhere', seen: await g.look() }
+      if (!(await until(() => page.evaluate(() => document.activeElement?.tagName === 'TEXTAREA'), 5000))) return ((now) => now.blocked || now.recording || (now.changed && now.draft === null))(await g.look()) ? { note: 'nothing can be written there' } : { finding: 'keyboard-no-focus', words: 'After opening a chat with the keyboard, typing goes nowhere', seen: await g.look() }
       if ((await g.look()).room !== room) { await g.home(); return { note: 'two chats with the same name' } }
       await page.keyboard.press('Control+a')
       await page.keyboard.type(text)

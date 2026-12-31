@@ -568,7 +568,7 @@ impl Caches {
     }
 
     /// Get all the events of this room saved in the store.
-    #[cfg(feature = "experimental-search")]
+    #[cfg(any(feature = "experimental-search", feature = "post-quantum"))]
     pub async fn stored_events(&self) -> Result<Vec<Event>> {
         let state = self.internals.state.read().await?;
         Ok(state.store.get_room_events(self.room.room_id(), None, None).await?)

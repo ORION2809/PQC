@@ -1,5 +1,5 @@
 import { X, type LucideIcon } from 'lucide-react'
-import { type ButtonHTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type TouchEvent, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { type ButtonHTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject, type TouchEvent, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { initials } from '../format'
 import { useFace } from '../media'
@@ -36,6 +36,23 @@ const comesNear = new WeakMap<Element, () => void>()
 const nearby = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver((all) => {
   for (const { isIntersecting, target } of all) if (isIntersecting) comesNear.get(target)?.()
 }, { rootMargin: '600px' })
+
+/** The same for photos, a few screens ahead. One that is far away again is let go. */
+const near = new WeakMap<Element, (near: boolean) => void>()
+const around = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver((all) => {
+  for (const { isIntersecting, target } of all) near.get(target)?.(isIntersecting)
+}, { rootMargin: '2500px' })
+export function useNear(place: RefObject<Element | null>): boolean {
+  const [is, set] = useState(!around)
+  useEffect(() => {
+    if (!around) return
+    const here = place.current!
+    near.set(here, set)
+    around.observe(here)
+    return () => around.unobserve(here)
+  }, [])
+  return is
+}
 
 export function Avatar({ name, seed, url, size = 44 }: { name: string; seed: string; url?: string | null; size?: number }) {
   const place = useRef<HTMLSpanElement>(null)

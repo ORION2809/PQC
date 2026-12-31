@@ -252,6 +252,9 @@ impl Engine {
             // A phone lets an app run on only for a moment once it isn't shown.
             "app.rest" => {
                 empty_logs(self.store_dir()).await;
+                if let Ok(active) = self.active().await {
+                    active.write_what_waits().await;
+                }
                 done()
             }
             "app.lock" => {
@@ -319,7 +322,7 @@ impl Engine {
             // For how many days the server keeps messages, if it says so.
             "account.server_keeps" => {
                 let active = self.active().await?;
-                let days = self.server_keeps(&active).await.ok().flatten();
+                let days = self.server_kept(&active).await;
                 Some(json!({ "days": days }))
             }
             // The newest version of the app that people can get, if the server says so.
@@ -1453,6 +1456,7 @@ impl Engine {
             let _ = tokio::time::timeout(CALL_ENDS, self.leave_call(&active)).await;
             active.sync.stop().await;
             active.stop();
+            active.write_what_waits().await;
             // What still waits for an answer would hold on to the old client, beside the next one.
             let client = active.client.clone();
             drop(active);

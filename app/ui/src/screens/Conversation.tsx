@@ -1,12 +1,12 @@
 import { ArrowDown, ArrowLeft, Info, Phone, ShieldAlert, ShieldCheck, Shield, Video, WifiOff } from 'lucide-react'
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Avatar, Button, Dots, Empty, IconButton, layers, Mark, measured } from '../parts/basics'
 import { Boundary } from '../parts/Boundary'
 import { Composer, type Editing } from '../parts/Composer'
 import { Busy, type Called, MessageRow, Note } from '../parts/Message'
 import { call, joinCall, setCamera } from '../call'
 import { run } from '../engine'
-import { countsAsUnread, gist, isBubble, people, day, keysOf, withDays, OVER, shortName, shownState, exactly, counted } from '../format'
+import { countsAsUnread, gist, inOneLine, isBubble, people, day, keysOf, withDays, OVER, shortName, shownState, exactly, counted } from '../format'
 import { twins } from '../names'
 import { goesInOrOut, howCallsEnded } from '../ended'
 import { inView, isCovered, OPEN_WINDOWS } from '../system'
@@ -97,7 +97,9 @@ function useStrangers(room: string, seen: number, newest?: string) {
   return strangers
 }
 
-export function Conversation({ room }: { room: RoomSummary }) {
+/** News from all other chats come by here as well, and this one stays as it is. */
+export const Conversation = memo(OpenChat)
+function OpenChat({ room }: { room: RoomSummary }) {
   const chat = useOne(chats, room.id)
   const me = useStore(app).user_id!
   const writing = (useOne(typing, room.id) ?? []).filter((person) => person !== me)
@@ -174,7 +176,7 @@ export function Conversation({ room }: { room: RoomSummary }) {
 
   const status = writing.length
     ? writing.length === 1 ? `${room.direct ? '' : `${called(writing[0])} is `}typing` : `${writing.length} people are typing`
-    : room.direct ? `${contact?.verified ? 'Verified · ' : ''}${contact?.user_id ?? room.contact ?? ''}` : people(info?.people.length ?? room.people, room.over)
+    : room.direct ? `${contact?.verified ? 'Verified · ' : ''}${contact?.user_id ?? room.contact ?? ''}` : people(!info ? room.people : info.complete === false ? Math.max(room.people, info.people.length) : info.people.length, room.over)
   const tone = writing.length ? 'writing' : wary ? 'wary' : contact?.verified ? 'safe' : ''
 
   return (
@@ -198,7 +200,7 @@ export function Conversation({ room }: { room: RoomSummary }) {
           <IconButton icon={Info} label="Chat details" aria-pressed={details} onClick={() => setDetails(!details)} />
         </header>
         {online === 'offline' && <p className="offline in-chat"><WifiOff size={15} aria-hidden /> Offline. Messages are sent when you’re back.</p>}
-        {room.in_call && !inThisCall && <OngoingCall room={room} many={(info?.people.length ?? 0) > 100} nameOf={called} />}
+        {room.in_call && !inThisCall && <OngoingCall room={room} me={me} many={(info?.people.length ?? 0) > 100} nameOf={called} />}
         {!chat || chat.loading ? (
           <div className="timeline loading"><span className="spinner" aria-label="Loading messages" /></div>
         ) : chat.problem ? (
@@ -299,11 +301,14 @@ function useWithheld(room: string, items: Item[]) {
   const inOrder = useInOrder()
   const newest = items.at(-1)?.id
   const many = items.length
+  /** Each time the newest 500 messages are looked through. In a lively group that would never stop. */
+  const asked = useRef({ room, at: 0 })
   useEffect(() => {
     const isNews = inOrder()
     const wait = window.setTimeout(() => {
+      asked.current = { room, at: Date.now() }
       run<Withheld>('timeline.missing', { room }).then((said) => isNews() && setWithheld(said), () => {})
-    }, 4000)
+    }, Math.max(4000, asked.current.room === room ? asked.current.at + 12_000 - Date.now() : 0))
     return () => clearTimeout(wait)
   }, [room, newest, many, inOrder])
   return withheld
@@ -329,7 +334,7 @@ const between = (all: Absence[], before?: Item, after?: Item) =>
 /** The same when nothing was written since. */
 const sinceThen = (all: Absence[], last?: Item) => (last ? all.findLast(({ to }) => last.at < to) : undefined)
 
-function OngoingCall({ room, many, nameOf }: { room: RoomSummary; many: boolean; nameOf: (user: string) => string }) {
+function OngoingCall({ room, me, many, nameOf }: { room: RoomSummary; me: string; many: boolean; nameOf: (user: string) => string }) {
   const [there, setThere] = useState<string[]>([])
   useEffect(() => {
     const look = () => run<{ members: { user: string }[] }>('calls.members', { room: room.id }).then(({ members }) => setThere([...new Set(members.map(({ user }) => user))]), () => {})
@@ -339,10 +344,12 @@ function OngoingCall({ room, many, nameOf }: { room: RoomSummary; many: boolean;
     return () => clearInterval(again)
   }, [room.id, many])
   const names = there.slice(0, 2).map((user) => nameOf(user)).join(there.length > 2 ? ', ' : ' and ')
+  // Two microphones and two speakers of one call in the same room howl.
+  const already = there.includes(me)
   return (
     <div className="ongoing">
-      <Phone size={16} aria-hidden /> <span>{!there.length ? 'There’s a call in this chat.' : there.length > 2 ? `${names} and ${there.length - 2} more are in a call.` : `${names} ${there.length > 1 ? 'are' : 'is'} in a call.`}</span>
-      <Button look="main" onClick={() => attempt(joinCall(room, false))}>Join</Button>
+      <Phone size={16} aria-hidden /> <span>{already ? 'You’re in this call on another device.' : !there.length ? 'There’s a call in this chat.' : there.length > 2 ? `${names} and ${there.length - 2} more are in a call.` : `${names} ${there.length > 1 ? 'are' : 'is'} in a call.`}</span>
+      <Button look="main" onClick={() => attempt(joinCall(room, false, { mic: !already }))}>{already ? 'Join here too, muted' : 'Join'}</Button>
     </div>
   )
 }
@@ -938,6 +945,7 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
     return list
   }
 
+  const sameNotes = inOneLine(drawn, me)
   /** When this person was invited and came in. */
   const came = shown.filter((item) => item.kind === 'membership' && item.person === me && ['Invited', 'Joined', 'InvitationAccepted'].includes(item.change ?? '')).map((item) => item.at)
   return (
@@ -950,7 +958,8 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
           {withThoseAside(drawn.map((item, place) => {
             const index = start + place
             if (item.kind === 'day') return <Day key={item.id} at={item.at} away={between(absent, shown[index - 1], shown[index + 1])} />
-            if (NOTES.includes(item.kind)) return <Note key={item.id} item={item} me={me} nameOf={nameOf} called={called} title={room.name} timer={item === lastTimer ? timer : undefined} />
+            if (sameNotes.others.has(place)) return null
+            if (NOTES.includes(item.kind)) return <Note key={item.id} item={item} all={sameNotes.first.get(place)} me={me} nameOf={nameOf} called={called} title={room.name} timer={item === lastTimer ? timer : undefined} />
             const before = shown[index - 1]
             const after = shown[index + 1]
             const together = (other?: Item) => Boolean(other && other.sender === item.sender && isBubble(other) && Math.abs(other.at - item.at) < 300_000)

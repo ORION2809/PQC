@@ -105,11 +105,15 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
     const missed = () => {
       wasMissed = true
       stopRinging(ring)
-      say(`Missed call from ${ring.room_name}`)
       const about = chat()
+      // In a group the others can be in it, and then nobody has missed it yet.
+      const goesOn = about?.direct === false && talking
+      say(goesOn ? `The call in ${ring.room_name} goes on. You can still join it.` : `Missed call from ${ring.room_name}`)
       if (inView()) endCall(ring.room)
-      else if (about) showCall(about, 'Missed call')
+      else if (about) showCall(about, goesOn ? 'A call goes on. You can still join it.' : 'Missed call')
     }
+    /** Whether anybody was in it when somebody last looked. */
+    let talking = false
     const end = setTimeout(missed, Math.max(0, ring.until - Date.now()))
     // Another device of ours answered or declined, or the caller gave up.
     const stop = [
@@ -125,6 +129,7 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
     const check = setInterval(async () => {
       const { members } = await run('calls.members', { room: ring.room }).catch(() => ({ members: null }))
       if (!ringing.get().includes(ring)) return
+      if (members) talking = members.some(({ user }: { user: string }) => user !== ring.me)
       // Another device of ours answered. One that was in the call before it rang didn't: its app was
       // closed or lost its line, and that is why they call back. Clocks differ a little.
       if (members?.some(({ user, since }: { user: string; since: number }) => user === ring.me && since > ring.began - 5000)) stopRinging(ring)
@@ -200,7 +205,7 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
     for (let tries = 0; !there && tries < 5; tries++) {
       if (tries) await new Promise((then) => setTimeout(then, 400))
       const { members } = await run<{ members: { user: string }[] }>('calls.members', { room: ring.room }).catch(() => ({ members: null }))
-      there = !members || members.some(({ user }) => user === ring.from)
+      there = !members || members.some(({ user }) => user === ring.from || (room?.direct === false && user !== ring.me))
     }
     stopRinging(ring)
     if (!there) return say('The call is over.')
@@ -291,7 +296,8 @@ function FullCall({ now }: { now: Call }) {
   view.order = [...known, ...screens.map((seat) => seat.identity).filter((one) => !known.includes(one))]
   const theirs = screens.filter((seat) => !seat.me).sort((a, b) => view.order.indexOf(b.identity) - view.order.indexOf(a.identity))
   const sharing = theirs.find((seat) => seat.identity === picked) ?? theirs[0] ?? screens[0]
-  view.loudest = others.find((seat) => seat.speaking)?.identity ?? view.loudest
+  // Whoever speaks stays in view while others cough.
+  if (!others.some((seat) => seat.identity === view.loudest && seat.speaking)) view.loudest = others.find((seat) => seat.speaking)?.identity ?? view.loudest
   const main = others.find((seat) => seat.identity === view.loudest) ?? others.find((seat) => !seat.away) ?? others[0]
   const anyPicture = now.seats.some((seat) => seat.camera || seat.screen)
   const focus = sharing ?? (speakerView || others.length === 1 ? main : undefined)
@@ -329,7 +335,7 @@ function FullCall({ now }: { now: Call }) {
         )}
       </header>
 
-      <div className="call-stage">
+      <div className="call-stage" data-sharing={Boolean(focus?.screen)}>
         {!anyPicture && others.length <= 1 ? (
           <div className="call-column">
             <div className="call-voice" data-speaking={main?.speaking}>
@@ -412,7 +418,13 @@ function SmallCall({ now }: { now: Call }) {
   // What goes out is said first. The buttons for it aren't here.
   const sends = now.screen ? ' · Screen shared' : now.camera ? ' · Camera on' : ''
   const only = now.direct || !others.length ? '' : others.length === 1 ? ` · ${nameIn(now, others[0])}` : ` · ${others.length} others`
-  const picture = others.find((seat) => seat.open && (seat.screen || seat.camera))
+  // What the large window would show: a screen first, the picked one or the newest, and then whoever speaks.
+  const newest = [...view.order].reverse()
+  const shares = others.filter((seat) => seat.open && seat.screen).sort((a, b) => Number(b.identity === view.picked) - Number(a.identity === view.picked) || newest.indexOf(a.identity) - newest.indexOf(b.identity))
+  const faces = others.filter((seat) => seat.open && seat.camera)
+  const spoke = useRef<string | null>(view.call === now.call ? view.loudest : null)
+  if (!faces.some((seat) => seat.identity === spoke.current && seat.speaking)) spoke.current = faces.find((seat) => seat.speaking)?.identity ?? spoke.current
+  const picture = shares[0] ?? faces.find((seat) => seat.identity === spoke.current) ?? faces[0]
   // Lists leave room for it at their end.
   useEffect(() => {
     document.documentElement.toggleAttribute('data-small-call', true)
@@ -421,7 +433,7 @@ function SmallCall({ now }: { now: Call }) {
   return (
     <div className="small-call" data-testid="small-call">
       <button type="button" className="small-call-main" onClick={() => call.set({ ...now, small: false })}><span className="unseen">Open the call</span>
-        {picture ? <Picture track={(picture.screen ?? picture.camera)!} /> : <Avatar name={now.name} seed={now.contact ?? now.room} url={now.avatar} size={38} />}
+        {picture ? <Picture key={`${picture.identity} ${Boolean(picture.screen)}`} track={(picture.screen ?? picture.camera)!} contain={Boolean(picture.screen)} /> : <Avatar name={now.name} seed={now.contact ?? now.room} url={now.avatar} size={38} />}
         <span><b>{now.name}</b><small>{statusWords(now) || clock}{sends || only}</small></span>
         <Maximize2 size={16} aria-hidden />
       </button>

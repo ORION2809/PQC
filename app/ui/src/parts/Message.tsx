@@ -2,7 +2,7 @@ import { Ban, Check, CheckCheck, Clock3, Copy, CornerUpLeft, Ellipsis, FileText,
 import { type MouseEvent, type ReactNode, type SyntheticEvent, createContext, memo, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { run } from '../engine'
-import { clock, exactly, FILE_WORDS, gist, isOnlyEmoji, length, machine, membership, profileChange, size, thumbnail, shortName, counted } from '../format'
+import { clock, exactly, FILE_WORDS, gist, isOnlyEmoji, length, machine, membership, membershipOfMany, profileChange, size, thumbnail, shortName, counted } from '../format'
 import { callWords, setting } from '../notes'
 import { DRAWN_SMALL, hold as keep, mediaUrl, playUrl, plays, askedLast, quietSince, useSame, silence, useNotHere, VoiceRecorder } from '../media'
 import { shownName } from '../pictures'
@@ -10,7 +10,7 @@ import { calledThen, direction, elsewhere, fileName, links, pieces, plainName, s
 import { attempt, notToBeSent, say, today, useStore } from '../store'
 import { openLink, saveFile } from '../system'
 import type { FileInfo, Item, Quote } from '../types'
-import { Avatar, Confirm, IconButton, Menu, modal, spot, useHold } from './basics'
+import { Avatar, Confirm, IconButton, Menu, modal, spot, useHold, useNear } from './basics'
 import { ForwardDialog } from './Forward'
 
 /** Others decide how many reactions, readers and bars there are. More than this helps nobody. */
@@ -46,9 +46,10 @@ const PROBLEMS: Record<string, string> = {
 /** The name of a person, or another one for them, with the address if someone could take them for somebody else. */
 export type Called = (user: string, name?: string | null) => string
 
-export function Note({ item, me, nameOf, called, title, timer }: { item: Item; me: string; nameOf: (user: string) => string; called: Called; title: string; timer?: number | null }) {
+export function Note({ item, all, me, nameOf, called, title, timer }: { item: Item; /** Those that say the same of others. */ all?: Item[]; me: string; nameOf: (user: string) => string; called: Called; title: string; timer?: number | null }) {
   if (item.kind === 'profile') return <div className="note">{item.change === 'picture' ? `${nameOf(item.sender)} changed their picture` : profileChange(item)}</div>
   const by = item.sender === me ? 'You' : called(item.sender, item.name)
+  if (all) return <div className="note">{membershipOfMany(item.change, all.map((one) => called(one.person ?? '', one.person_name)), by)}</div>
   const who = item.person === me ? 'You' : called(item.person ?? '', item.person_name)
   return <div className="note">{item.kind === 'state' ? setting(item, by, (user) => (user === me ? 'you' : called(user)), title, timer) : membership(item.change, who, by)}</div>
 }
@@ -394,7 +395,11 @@ export async function save(file: FileInfo, shown = false) {
   clearTimeout(slow)
   if (url) await attempt((async () => {
     const bytes = await (await fetch(url)).blob()
-    await saveFile(shown ? shownName(file.name, new Uint8Array(await bytes.slice(0, 1024).arrayBuffer())) : file.name, bytes)
+    const name = shown ? shownName(file.name, new Uint8Array(await bytes.slice(0, 1024).arrayBuffer())) : file.name
+    let writes: ReturnType<typeof setTimeout> | undefined
+    // Whoever closes the app in the middle has half a film.
+    const begins = () => { writes = setTimeout(() => say(`Saving “${fileName(file.name)}”. That can take a moment.`), 1500) }
+    if (await saveFile(name, bytes, false, begins).finally(() => clearTimeout(writes))) say('Saved.')
   })())
   beingSaved.delete(key)
 }
@@ -408,10 +413,18 @@ function Picture({ kind, file, away }: { kind: string; file: FileInfo; away: boo
   const small = thumbnail(file)
   const smallAway = useNotHere(small ?? file.source)
   // Without a small picture the whole one is fetched. A large one only when someone asks for it.
-  // It's drawn before anyone asks for it, so it may not take much room. Opened, it can be larger.
-  const waits = small ? smallAway : kind === 'image' && (away || !((file.info?.size ?? Infinity) <= 2e6))
-  const shown = small ?? (kind === 'image' ? file.source : null)
-  const { url, failed, why } = useSame(waits ? null : shown, small ? 'image/jpeg' : file.info?.mimetype, true, small ? file.info?.thumbnail_info?.size : file.info?.size, true, DRAWN_SMALL)
+  // It's drawn before anyone asks for it, so it may not take much room. Opened, it can be larger, and stays so.
+  // A film without one has nothing to show here.
+  const heavy = kind === 'video' || away || !((file.info?.size ?? Infinity) <= 2e6)
+  /** It has been looked at, so it's here. */
+  const [seen, setSeen] = useState(false)
+  const whole = kind === 'image' && seen && (small ? smallAway : heavy)
+  const waits = !whole && (small ? smallAway : heavy)
+  const shown = whole ? file.source : small ?? (kind === 'image' ? file.source : null)
+  const isSmall = Boolean(small) && !whole
+  const place = useRef<HTMLButtonElement>(null)
+  const near = useNear(place)
+  const { url, failed, why } = useSame(waits || !near ? null : shown, isSmall ? 'image/jpeg' : file.info?.mimetype, true, isSmall ? file.info?.thumbnail_info?.size : file.info?.size, true, whole ? undefined : DRAWN_SMALL)
   const [w, h] = [file.info?.w || 4, file.info?.h || 3]
   /** Damaged, or of a kind that this system doesn't know. */
   const [broken, setBroken] = useState<string | null>(null)
@@ -419,12 +432,12 @@ function Picture({ kind, file, away }: { kind: string; file: FileInfo; away: boo
   const instead = url && url !== broken ? '' : (url || failed) && why !== 'large' ? 'Not shown' : waits || failed ? `${FILE_WORDS[kind]}${file.info?.size ? `, ${size(file.info.size)}` : ''}` : ''
   return (
     <>
-      <button type="button" className="picture-button" style={{ width, aspectRatio: `${w} / ${h}` }} onClick={() => (kind === 'video' && VoiceRecorder.running ? say(RECORDING) : setOpen(true))} aria-label={`Open ${FILE_WORDS[kind].toLowerCase()} ${file.name}${kind === 'video' && file.info?.duration ? `, ${length(file.info.duration)}` : ''}${instead && `, ${instead}`}`}>
+      <button ref={place} type="button" className="picture-button" style={{ width, aspectRatio: `${w} / ${h}` }} onClick={() => (kind === 'video' && VoiceRecorder.running ? say(RECORDING) : setOpen(true))} aria-label={`Open ${FILE_WORDS[kind].toLowerCase()} ${file.name}${kind === 'video' && file.info?.duration ? `, ${length(file.info.duration)}` : ''}${instead && `, ${instead}`}`}>
         {url && !instead ? <img src={url} alt="" onError={() => setBroken(url)} /> : instead ? <span className="picture-gone" data-why={why ?? (url ? 'damaged' : undefined)}>{instead}</span> : !away && <span className="picture-wait" />}
         {kind === 'video' && <span className="play"><Play size={24} fill="currentColor" aria-hidden /></span>}
         {kind === 'video' && file.info?.duration && <span className="duration">{length(file.info.duration)}</span>}
       </button>
-      {open && <Viewer kind={kind} file={file} onClose={() => setOpen(false)} />}
+      {open && <Viewer kind={kind} file={file} onClose={(shows) => { setOpen(false); if (shows) setSeen(true) }} />}
     </>
   )
 }
@@ -439,14 +452,18 @@ const NOT_SHOWN: Record<string, string> = {
 
 const stay = (event: SyntheticEvent) => event.stopPropagation()
 
-function Viewer({ kind, file, onClose }: { kind: string; file: FileInfo; onClose: () => void }) {
+/** `onClose` hears whether the file came. */
+function Viewer({ kind, file, onClose: over }: { kind: string; file: FileInfo; onClose: (shows: boolean) => void }) {
   const { url, failed, why } = useSame(file.source, file.info?.mimetype, kind === 'image', file.info?.size)
   /** Somebody calls while a film is still on its way. */
   const interrupted = useRef(quietSince())
   /** Not every system knows every kind of film. */
   const [unknown, setUnknown] = useState(false)
+  const onClose = () => over(Boolean(url) && !unknown)
   const box = useRef<HTMLDialogElement>(null)
   useEffect(() => modal(box.current!), [])
+  // The browser picks “Save”, and the space that stops a film would open the window for that.
+  useEffect(() => (box.current?.querySelector<HTMLElement>('video, .viewer-stage') ?? box.current)?.focus({ preventScroll: true }), [url, unknown])
   /** Whoever clicks a photo twice opened it with the first click. The second one doesn't close it again. */
   const opened = useRef(performance.now())
   const tooSoon = () => performance.now() - opened.current < 400
@@ -456,18 +473,22 @@ function Viewer({ kind, file, onClose }: { kind: string; file: FileInfo; onClose
   /** Closer to where they pressed, or back. A long screenshot gets as wide as the window. */
   function closer(event: MouseEvent<HTMLImageElement>) {
     event.stopPropagation()
-    if (tooSoon()) return
-    if (wide) return setWide(null)
-    const { left, top, width, height } = event.currentTarget.getBoundingClientRect()
+    if (!tooSoon() && !look(event.currentTarget, event)) onClose()
+  }
+  /** False when it can't get any larger. With the keyboard, where it begins gets larger. */
+  function look(image: HTMLImageElement, at?: { clientX: number; clientY: number }) {
+    if (wide) return setWide(null), true
+    const { left, top, width, height } = image.getBoundingClientRect()
     const { clientWidth, clientHeight } = stage.current!
-    const times = Math.min(event.currentTarget.naturalWidth / width, Math.max(clientWidth / width, clientHeight / height, 2.5))
-    if (times < 1.2) return onClose()
-    const [x, y] = [event.clientX - left, event.clientY - top]
+    const times = Math.min(image.naturalWidth / width, Math.max(clientWidth / width, clientHeight / height, 2.5))
+    if (times < 1.2) return false
+    const [x, y] = at ? [at.clientX - left, at.clientY - top] : [width / 2, 0]
     flushSync(() => setWide(width * times))
     stage.current!.scrollTo(x * times - clientWidth / 2, y * times - clientHeight / 2)
+    return true
   }
   return (
-    <dialog ref={box} className="viewer" onCancel={onClose} onClick={(event) => (event.target as HTMLElement).tagName !== 'VIDEO' && !tooSoon() && onClose()} aria-label={file.name}
+    <dialog ref={box} tabIndex={-1} className="viewer" onCancel={onClose} onClick={(event) => (event.target as HTMLElement).tagName !== 'VIDEO' && !tooSoon() && onClose()} aria-label={file.name}
       // It lies in the message for React, and what is done here isn't meant for that: no menu and no reply behind it.
       onTouchStart={stay} onTouchMove={stay} onTouchEnd={stay} onMouseDown={stay} onDoubleClick={stay} onContextMenu={(event) => { stay(event); event.preventDefault() }}>
       <header onClick={(event) => event.stopPropagation()}>
@@ -475,7 +496,13 @@ function Viewer({ kind, file, onClose }: { kind: string; file: FileInfo; onClose
         <button type="button" onClick={() => save(file, true)}>Save</button>
         <button type="button" onClick={onClose}>Close</button>
       </header>
-      {url && !unknown ? kind === 'image' ? <div ref={stage} className="viewer-stage" data-large={Boolean(wide)} tabIndex={wide ? 0 : undefined}><img src={url} alt={file.name} onClick={closer} onError={() => setUnknown(true)} style={wide ? { width: wide } : undefined} /></div> : <video src={url} controls autoPlay={!interrupted.current()} playsInline onPlay={silence} onError={() => setUnknown(true)} /> : failed || unknown ? <p role="status">{NOT_SHOWN[why ?? ''] ?? 'Nacre can’t show this file. You can still save it.'}</p> : <span className="spinner" />}
+      {url && !unknown ? kind === 'image' ? <div ref={stage} className="viewer-stage" data-large={Boolean(wide)} tabIndex={0} onKeyDown={(event) => {
+        const turns = event.key === 'Enter' || event.key === ' ' || event.key === (wide ? '-' : '+')
+        const image = stage.current?.querySelector('img')
+        if (!turns || !image) return
+        event.preventDefault()
+        if (!event.repeat) look(image)
+      }}><img src={url} alt={file.name} onClick={closer} onError={() => setUnknown(true)} style={wide ? { width: wide } : undefined} /></div> : <video src={url} controls autoPlay={!interrupted.current()} playsInline onPlay={silence} onError={() => setUnknown(true)} /> : failed || unknown ? <p role="status">{NOT_SHOWN[why ?? ''] ?? 'Nacre can’t show this file. You can still save it.'}</p> : <span className="spinner" />}
     </dialog>
   )
 }
@@ -522,9 +549,16 @@ function Sound({ file, voice, sent }: { file: FileInfo; voice: boolean; sent: bo
       player.onended = () => setAt(0)
     }
     if (playing) return audio.current.pause()
-    await audio.current.play().catch((error: DOMException) => {
+    // Another one can still be on its way. This is the last wish.
+    if (!loading.current) askedLast()
+    const player = audio.current
+    await player.play().catch((error: DOMException) => {
       // Stopped before it began is no problem.
-      if (error.name !== 'AbortError') say('This device can’t play this sound.', 'error')
+      if (error.name === 'AbortError') return
+      // The browser goes on as if it played, and the app wouldn't lock itself meanwhile.
+      player.pause()
+      setPlaying(false)
+      say('This device can’t play this sound.', 'error')
     })
   }
   /** Whoever taps into the middle of one that doesn't play yet wants to hear it from there. */

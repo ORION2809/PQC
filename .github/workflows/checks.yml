@@ -19,7 +19,8 @@ jobs:
           - { name: Matrix encryption, folder: core/matrix-rust-sdk, run: "cargo test -p matrix-sdk-crypto --lib --features post-quantum && python3 -m venv /tmp/v && /tmp/v/bin/pip install -q cryptography==50.0.1 && /tmp/v/bin/python crates/matrix-sdk-crypto/contrib/check_certificate.py" }
           - { name: "Matrix encryption, original mode", folder: core/matrix-rust-sdk, run: "cargo test -p matrix-sdk-crypto --lib && cargo test -p matrix-sdk-search --lib" }
           - { name: Chats as they are stored, folder: core/matrix-rust-sdk, run: "cargo test -p matrix-sdk --features testing,experimental-search --lib --test integration -- event_cache cross_signing && cargo test -p matrix-sdk-base --features testing --lib" }
-          - { name: "Chats as they are stored, as the app does it", folder: core/matrix-rust-sdk, run: "cargo test -p matrix-sdk --features post-quantum,testing,experimental-search --lib --test integration -- event_cache" }
+          - { name: "Chats as they are stored, as the app does it", folder: core/matrix-rust-sdk, run: "cargo test -p matrix-sdk --features post-quantum,testing,experimental-search --lib --test integration -- event_cache symmetric_backup test_with_a_guard test_a_late_answer test_the_server_names_no_other_room missed_changes ignored && cargo test -p matrix-sdk --features post-quantum,testing,experimental-search --lib -- latest_events send_queue" }
+          - { name: The list of chats and the messages in one, folder: core/matrix-rust-sdk, run: "cargo test -p matrix-sdk-ui --lib" }
           - { name: Engine, folder: app, run: "cargo test --locked -p nacre-engine --lib && cargo build --locked -p nacre-call-token -p nacre-bridge" }
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04

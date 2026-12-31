@@ -24,12 +24,14 @@ use matrix_sdk::{
 };
 use matrix_sdk_base::crypto::olm::{AFTER, PLACE, PLACES, WRITTEN};
 use serde::{Serialize, de::DeserializeOwned};
+use serde_json::value::RawValue;
 
 use crate::{
     Result,
     absence::Absence,
     clock::there,
     disappearing::{internal, is_deleted},
+    let_in::OUT,
 };
 
 /// About as many of the newest messages are looked at.
@@ -267,6 +269,44 @@ pub(crate) async fn newest(room: &Room) -> Result<Vec<TimelineEvent>> {
     events.map_err(internal)
 }
 
+/// Those that say who is out of the group, each word once.
+///
+/// All messages of whoever took somebody out say it, for a month, and to look into it takes a while.
+/// The newest one counts, because nobody can say it of a time after their message.
+pub(crate) fn who_is_out_once(events: &[TimelineEvent]) -> Vec<&TimelineEvent> {
+    let words = events.iter().map(|event| {
+        let kind = event.raw().get_field::<String>("type").ok().flatten();
+        if kind.as_deref() == Some(OUT) {
+            return Some(format!("{:?}", event.event_id()));
+        }
+        let content = event
+            .raw()
+            .get_field::<BTreeMap<String, Box<RawValue>>>("content");
+        let content = content.ok().flatten()?;
+        let (word, info) = (content.get(OUT)?, event.encryption_info()?);
+        let sure = &info.verification_state;
+        Some(format!(
+            "{} {:?} {sure:?} {}",
+            info.sender,
+            info.sender_device,
+            word.get()
+        ))
+    });
+    let last = last_of_each(words.collect());
+    last.into_iter().map(|at| &events[at]).collect()
+}
+
+/// Where each word stands for the last time.
+fn last_of_each(words: Vec<Option<String>>) -> Vec<usize> {
+    let mut said = BTreeSet::new();
+    let mut last: Vec<_> = (0..words.len())
+        .rev()
+        .filter(|at| words[*at].as_ref().is_some_and(|word| said.insert(word)))
+        .collect();
+    last.reverse();
+    last
+}
+
 pub(crate) async fn in_chat(
     room: &Room,
     events: &[TimelineEvent],
@@ -342,6 +382,17 @@ mod tests {
             is_blank: true,
             ..one("", "")
         }
+    }
+
+    #[test]
+    fn a_word_that_every_message_says_is_looked_into_once() {
+        let mut words = vec![Some("ben is out".to_owned()); 500];
+        words[3] = None;
+        assert_eq!(super::last_of_each(words.clone()), [499]);
+        words[498] = Some("cleo is out, too".to_owned());
+        words[499] = None;
+        assert_eq!(super::last_of_each(words), [497, 498]);
+        assert!(super::last_of_each(Vec::new()).is_empty());
     }
 
     #[test]

@@ -609,7 +609,7 @@ impl EventCache {
     }
 
     /// All the events of a room that are saved in the store.
-    #[cfg(feature = "experimental-search")]
+    #[cfg(any(feature = "experimental-search", feature = "post-quantum"))]
     pub async fn stored_events(
         &self,
         room_id: &RoomId,

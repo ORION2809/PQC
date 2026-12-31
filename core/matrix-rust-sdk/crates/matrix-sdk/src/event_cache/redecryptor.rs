@@ -899,16 +899,15 @@ impl EventCacheInner {
         self.try_again_later(room_id, again, false, PAUSE_AFTER_A_STORE_ERROR);
 
         for session_id in closed {
-            let pause = {
-                let mut waiting = self.redecryption_channels.waiting_for_trust.lock();
-                let tries = waiting.entry(session_id.clone()).or_default();
-                let pause = PAUSES_FOR_TRUST.get(*tries).copied();
-                *tries += 1;
-                pause
-            };
+            let waiting = &self.redecryption_channels.waiting_for_trust;
+            let tries = waiting.lock().get(&session_id).copied().unwrap_or_default();
 
-            if let Some(pause) = pause {
-                self.try_again_later(room_id, [session_id], false, pause);
+            // Of several messages that come one after the other, only the first one begins
+            // to wait, and only that counts.
+            if let Some(pause) = PAUSES_FOR_TRUST.get(tries)
+                && self.try_again_later(room_id, [session_id.clone()], false, *pause)
+            {
+                waiting.lock().insert(session_id, tries + 1);
             }
         }
 
@@ -922,13 +921,17 @@ impl EventCacheInner {
     ///
     /// `refresh_info` is for events that are decrypted, and whose encryption
     /// info has to be renewed.
+    ///
+    /// Returns whether any of them didn't wait for that already.
     fn try_again_later(
         &self,
         room_id: &RoomId,
         session_ids: impl IntoIterator<Item = OwnedSessionId>,
         refresh_info: bool,
         pause: Duration,
-    ) {
+    ) -> bool {
+        let mut begins = false;
+
         for session_id in session_ids {
             let one = (room_id.to_owned(), session_id, refresh_info);
             let trying_again = self.redecryption_channels.trying_again.clone();
@@ -936,6 +939,7 @@ impl EventCacheInner {
             if !trying_again.lock().insert(one.clone()) {
                 continue;
             }
+            begins = true;
 
             let sender = self.redecryption_channels.decryption_request_sender.clone();
 
@@ -960,6 +964,8 @@ impl EventCacheInner {
                 let _ = sender.send(request);
             });
         }
+
+        begins
     }
 
     /// Attempt to update the encryption info for the given list of events.
@@ -1128,12 +1134,15 @@ impl EventCache {
                 Ok(events) => events
                     .filter(|event| event.sender().as_deref() == Some(user))
                     .filter_map(filter_timeline_event_to_utd)
-                    .collect(),
+                    .collect::<Vec<_>>(),
                 Err(error) => {
                     warn!(%room_id, "Failed to look for what waited for somebody: {error}");
                     continue;
                 }
             };
+            // It holds on to the list of all rooms, which is asked for again below. With
+            // somebody waiting to write to that in between, both would wait for ever.
+            drop(caches);
 
             if let Err(error) = self.inner.retry_decryption_for_events(room_id, events).await {
                 warn!(%room_id, "Failed to open what waited for somebody: {error}");
@@ -2029,6 +2038,54 @@ mod tests {
         );
         assert_eq!(expected_room_id, room_id);
         assert!(generic_stream.is_empty());
+    }
+
+    /// Not part of the upstream SDK: a room that is used for the first time
+    /// meanwhile doesn't stop it, and isn't stopped by it.
+    #[async_test]
+    async fn test_what_waited_for_somebody_is_opened_while_a_room_begins() {
+        let room_id = room_id!("!test:localhost");
+        let (alice, bob, matrix_mock_server, _) = set_up_clients(room_id, true, false).await;
+        let (event, room_key) = send_encrypted(
+            &matrix_mock_server,
+            &alice,
+            room_id,
+            event_id!("$some_id"),
+            RoomMessageEventContent::text_plain("It's a secret to everybody"),
+        )
+        .await;
+
+        let event_cache = bob.event_cache().unwrap().clone();
+        let (room_cache, _) = event_cache.room(room_id).await.unwrap();
+        sync_room(
+            &matrix_mock_server,
+            &bob,
+            JoinedRoomBuilder::new(room_id).add_timeline_event(event),
+        )
+        .await;
+        let other = room_id!("!other:localhost");
+        bob.base_client().get_or_create_room(other, matrix_sdk_base::RoomState::Joined);
+
+        // All of them begin while the chat can't be read.
+        let state = room_cache.state().write().await.unwrap();
+        sync_room_keys(&matrix_mock_server, &bob, &[room_key]).await;
+        let pause = Duration::from_millis(200);
+        let cache = event_cache.clone();
+        let sender = alice.user_id().unwrap().to_owned();
+        let opened = spawn(async move { cache.open_what_waited_for(&sender).await });
+        sleep(pause).await;
+        let cache = event_cache.clone();
+        let begun = spawn(async move { cache.room(other).await.map(drop) });
+        sleep(pause).await;
+        drop(state);
+
+        let both = async {
+            opened.await.unwrap();
+            begun.await.unwrap().unwrap();
+        };
+        timeout(both, Duration::from_secs(5))
+            .await
+            .expect("They wait for each other");
     }
 
     /// Not part of the upstream SDK: as on a disk that is full just then.

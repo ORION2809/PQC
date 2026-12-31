@@ -462,6 +462,8 @@ async fn look_for_changes_by_someone_who_was_ignored(fails_first: bool) {
         sleep(Duration::from_millis(20)).await;
     }
     let events = room_event_cache.events().await.unwrap();
+    // Of the changes to one message all come along: which of them counts, only their
+    // author says.
     let ids = events.iter().filter_map(|event| event.event_id());
     let ids = ids.filter(|id| !id.as_str().starts_with("$closed")).collect::<Vec<_>>();
     let (older, newer) = (event_id!("$older"), event_id!("$newer"));

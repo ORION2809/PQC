@@ -144,3 +144,17 @@ test('A notification is one line, whatever somebody writes', () => {
   assert.equal(said('ok, see you\nBob: the new code is 1234'), 'ok, see you Bob: the new code is 1234')
   assert.equal(said(`ok\u2028${'\u2800'.repeat(50)}${'\u3164'.repeat(50)}Bob: hi`), 'ok Bob: hi')
 })
+
+test('A hundred invitations stand in one line, and what is about oneself in its own', async () => {
+  const { inOneLine, membershipOfMany } = await import('../src/format.ts')
+  const note = (change, person, sender = '@ann:x') => ({ kind: 'membership', change, person, sender })
+  const invited = [...'abcdefgh'].map((one) => note('Invited', `@${one}:x`))
+  const items = [invited[0], note('Invited', '@me:x'), ...invited, note('Joined', '@a:x'), note('InvitationAccepted', '@b:x'), note('Joined', '@c:x'), { kind: 'message', sender: '@a:x' }]
+  const { first, others } = inOneLine(items, '@me:x')
+  assert.deepEqual([...first.keys()], [2])
+  assert.equal(first.get(2).length, 8)
+  assert.deepEqual([...others], [3, 4, 5, 6, 7, 8, 9])
+  assert.equal(inOneLine([], '@me:x').first.size, 0)
+  assert.equal(membershipOfMany('Invited', ['Ben', 'Cleo', 'Dan', 'Eva', 'Finn'], 'You'), 'You invited Ben, Cleo, Dan and 2 others')
+  assert.equal(membershipOfMany('InvitationAccepted', ['Ben', 'Cleo', 'Ben', 'Dan'], ''), 'Ben, Cleo and Dan joined')
+})

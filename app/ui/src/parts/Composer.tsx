@@ -186,7 +186,8 @@ export function Composer({ room, info, editing, asItIs, onEditing, nameOf, calle
 
   // What the line above the text box says, also when the chat's setting changes at this moment.
   const disappearing = info ? (info.disappearing ?? 0) : undefined
-  const people = info?.people.filter((person) => !person.me && !person.invited) ?? []
+  // Whoever hasn't accepted yet reads it later, and hears of it then.
+  const people = info?.people.filter((person) => !person.me) ?? []
   const begins = (person: Person) => Number(folded(person.name ?? shortName(person.user_id)).startsWith(folded(asking!.word)))
   const suggestions = asking && !room.direct
     // Some people are called by their last name, or by the one in their address.
@@ -431,7 +432,7 @@ export function Composer({ room, info, editing, asItIs, onEditing, nameOf, calle
   }
   // Over everything in here: a photo can be dropped on the chat while someone speaks. A call covers it.
   const chosen = files.length > 0 && !covered && (
-    <SendFiles files={files} onPaste={onPaste} mentionsOf={mentionsOf} onLeft={setFiles} stands={() => latest.current.here} room={room} disappearing={disappearing} replyTo={editing?.kind === 'reply' ? editing.item.event : null} onClose={(sent) => { unsentFiles.delete(room.id); setFiles([]); if (sent && editing?.kind === 'reply') onEditing(null) }} />
+    <SendFiles files={files} onPaste={onPaste} mentionsOf={mentionsOf} onLeft={setFiles} onBack={(back) => setFiles((there) => [...back, ...there])} stands={() => latest.current.here} room={room} disappearing={disappearing} replyTo={editing?.kind === 'reply' ? editing.item.event : null} onClose={(sent) => { unsentFiles.delete(room.id); setFiles([]); if (sent && editing?.kind === 'reply') onEditing(null) }} />
   )
   if (voice) {
     return <><Recording voice={voice} onStop={() => (recording.current = null)} onEnd={(ready, thrown) => {
@@ -567,8 +568,8 @@ function Recording({ voice, onStop, onEnd }: { voice: VoiceRecorder; onStop: () 
 
 const MOST_FILES = 20
 
-/** `onLeft` gets the files that didn't go, so that trying again sends only those. `onClose` hears whether any did. */
-function SendFiles({ files, onPaste, mentionsOf, onLeft, stands, room, disappearing, replyTo, onClose }: { files: File[]; /** Whether the text box that this belongs to is still there. */ stands: () => boolean; onPaste: (event: ClipboardEvent) => void; mentionsOf: (words: string) => string[]; onLeft: (files: File[]) => void; room: RoomSummary; disappearing?: number; replyTo?: string | null; onClose: (sent: boolean) => void }) {
+/** `onLeft` gets the files that didn't go, so that trying again sends only those. `onBack` gets them when others may have been picked meanwhile. `onClose` hears whether any did. */
+function SendFiles({ files, onPaste, mentionsOf, onLeft, onBack, stands, room, disappearing, replyTo, onClose }: { files: File[]; /** Whether the text box that this belongs to is still there. */ stands: () => boolean; onPaste: (event: ClipboardEvent) => void; mentionsOf: (words: string) => string[]; onLeft: (files: File[]) => void; onBack: (files: File[]) => void; room: RoomSummary; disappearing?: number; replyTo?: string | null; onClose: (sent: boolean) => void }) {
   const [caption, setCaption] = useState(() => unsentFiles.get(room.id)?.caption ?? '')
   const [original, setOriginal] = useState(() => unsentFiles.get(room.id)?.original ?? false)
   const [busy, setBusy] = useState(false)
@@ -592,7 +593,11 @@ function SendFiles({ files, onPaste, mentionsOf, onLeft, stands, room, disappear
   now.current = files
   const went = useRef(false)
   const open = useRef(true)
-  useEffect(() => { open.current = true; return () => void (open.current = false) }, [])
+  /** What goes out is no longer what stands in the text box: other files can be picked there, also after a call that covered this. */
+  const hidden = useRef(() => {})
+  const away = useRef(false)
+  hidden.current = () => { if (sending.current && !away.current && !closed.current && stands()) onClose(true) }
+  useEffect(() => { open.current = true; return () => { open.current = false; setTimeout(() => hidden.current()) } }, [])
   /** Only the person stops them. The window can also go because of a call, a notification, another chat or a warning. */
   const closed = useRef(false)
   const close = () => {
@@ -604,7 +609,12 @@ function SendFiles({ files, onPaste, mentionsOf, onLeft, stands, room, disappear
   const [throwing, setThrowing] = useState(false)
   /** “Back”, Escape and a press beside the window. While they go out they go on without it, and what somebody has put together doesn't go by a slip. */
   const aside = () => {
-    if (sending.current) return onClose(true)
+    if (sending.current) {
+      away.current = true
+      return onClose(true)
+    }
+    // Nobody pressed anything here: a notification brought them to this chat.
+    if (closedByApp()) return close()
     if (files.length > 1 || caption.trim()) return setThrowing(true)
     close()
   }
@@ -656,10 +666,11 @@ function SendFiles({ files, onPaste, mentionsOf, onLeft, stands, room, disappear
     // Those that didn't go, also from an earlier try.
     const rest = now.current.filter((file) => !these.includes(file) || left.includes(file) || unclear.includes(file))
     if (!open.current) {
-      // Only covered, by a call: what is left stands there again after it.
+      // Only out of sight: what is left stands there again, with what was picked since.
       if (stands() && !closed.current) {
-        if (rest.length) unsentFiles.set(room.id, { files: rest, caption: words, original: anyway, reply_to: answers.current })
-        return rest.length ? onLeft(rest) : onClose(went.current)
+        if (!rest.length) return
+        if (!unsentFiles.has(room.id)) unsentFiles.set(room.id, { files: rest, caption: words, original: anyway, reply_to: answers.current })
+        return onBack(rest)
       }
       if (rest.length && app.get().phase === 'ready') say(`${rest.length === 1 ? `“${fileName(rest[0].name)}” wasn’t` : `${rest.length} files weren’t`} sent to ${room.name}. Pick ${rest.length === 1 ? 'it' : 'them'} again.`, 'error')
       return

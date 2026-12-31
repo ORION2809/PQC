@@ -221,6 +221,8 @@ export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
     const before = recoveryKept.get()
     const mine = { busy: true, key: null }
     newRecovery.set(mine)
+    // Whoever writes the new key down isn't taken to the chats when the line breaks.
+    recoveryLater.set(false)
     recoveryKept.set(false)
     let made: string | null = null
     try {

@@ -92,6 +92,7 @@ export const recoveryKept = new Store(true)
 ofAccount.push(() => recoveryKept.set(true))
 /** Without a connection no key can be made, and the chats are here all the same. */
 export const recoveryLater = new Store(false)
+ofAccount.push(() => recoveryLater.set(false))
 /** The settings are showing a new recovery key right now, so the big screen for it isn't needed. */
 export const recoveryInSettings = new Store(false)
 /** Here, and not in the screen that asks for it, so that a new key outlives a closed dialog. */
@@ -659,10 +660,12 @@ function listOf({ rooms: list, order, comes }: List) {
   }
   // Those that didn't change stay the same, so that only the others are drawn again.
   const before = new Map(rooms.get()?.map((room) => [room.id, room]))
-  rooms.set(list.map((room) => {
+  const all = list.map((room) => {
     const was = before.get(room.id)
     return was && JSON.stringify(was) === JSON.stringify(room) ? was : room
-  }))
+  })
+  const now = rooms.get()
+  if (now?.length !== all.length || all.some((room, index) => room !== now[index])) rooms.set(all)
 }
 /** What was said and written in a chat goes from the memory of this window with it. */
 function forgetWordsOf(room: string) {

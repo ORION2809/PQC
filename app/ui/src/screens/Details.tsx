@@ -4,7 +4,7 @@ import { Avatar, Button, Confirm, Dialog, Empty, Field, IconButton, Menu, onEnte
 import { code, run } from '../engine'
 import { people, disappearChoices, keysMissing, disappearWords, shortName } from '../format'
 import { portrait } from '../media'
-import { byName, pieces } from '../names'
+import { byName, folded, pieces } from '../names'
 import { attempt, identities, leaving, openChat, openRoom, say, underWay, stillWaits, useStore } from '../store'
 import type { Keys, Person, RoomInfo, RoomSummary } from '../types'
 import { NobodyYet, PersonRow, Said, usePeople } from './NewChat'
@@ -28,6 +28,8 @@ export function useContact(user: string | undefined) {
 export function Details({ room, info, onChange, onClose }: { room: RoomSummary; info: RoomInfo | null; onChange: () => Promise<void>; onClose: () => void }) {
   const [asked, setAsked] = useState(false)
   const [all, setAll] = useState(false)
+  /** Who is looked for in a large group. */
+  const [wanted, setWanted] = useState('')
   const [asking, show] = useState<null | 'leave' | Person | { blocks: Person } | { steps: Person } | 'block' | 'rename' | 'invite' | 'timer'>(null)
   /** Counts the windows, because the same one can be opened twice. */
   const opened = useRef(0)
@@ -59,7 +61,8 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
   }
 
   const gone = info.direct || room.over
-  const everyone = [...info.people].sort((a, b) => Number(b.admin) - Number(a.admin) || byName(a.name ?? shortName(a.user_id), b.name ?? shortName(b.user_id)))
+  const isWanted = (person: Person) => wanted.trim().split(/\s+/).every((word) => ` ${folded(person.name ?? '')} ${folded(person.user_id)}`.includes(folded(word)))
+  const everyone = info.people.filter(isWanted).sort((a, b) => Number(b.admin) - Number(a.admin) || byName(a.name ?? shortName(a.user_id), b.name ?? shortName(b.user_id)))
   const change = async (args: object) => {
     const changed = await attempt(run('rooms.change', { room: room.id, ...args }).then(() => true))
     await onChange()
@@ -74,10 +77,12 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
     let later = false
     const left = await attempt(run('rooms.leave', { room: room.id }).then(() => true, (error) => {
       // It can go long after this, and then it was still this person who wanted it.
-      later = code(error) === 'offline'
-      if (!blocked || !later) throw error
+      const goes = code(error) === 'leaves_later'
+      later = goes || code(error) === 'offline'
+      if (!goes && (!blocked || !later)) throw error
       // The engine deletes it as soon as it can.
-      say(`${info.name} is blocked. This chat goes as soon as there’s a connection.`)
+      say(blocked ? `${info.name} is blocked. This chat goes as soon as there’s a connection.` : `You leave “${info.name}” as soon as there’s a connection.`)
+      if (goes && openRoom.get() === room.id) openRoom.set(null)
       return false
     }))
     if (!later) setTimeout(() => leaving.delete(room.id), 5000)
@@ -126,8 +131,11 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
 
         {!info.direct && (
           <section>
-            <h4>{people(info.people.length, room.over)}</h4>
+            <h4>{people(info.complete === false ? Math.max(room.people, info.people.length) : info.people.length, room.over)}</h4>
+            {info.complete === false && <p className="small-print" role="status">Not everybody is shown yet. The others are still on their way.</p>}
             {info.can.invite && <Row icon={UserPlus} title="Add people" onClick={() => setAsking('invite')} />}
+            {info.people.length > MANY && <div className="search"><input type="search" value={wanted} onChange={(event) => setWanted(event.target.value)} placeholder="Name or address" aria-label="Find somebody in this group" autoCapitalize="none" /></div>}
+            {wanted.trim() && !everyone.length && <p className="small-print">Nobody here is called that.</p>}
             {everyone.slice(0, all ? undefined : MANY).map((person) => (
               <PersonRow
                 key={person.user_id}
@@ -274,9 +282,24 @@ function Rename({ now, onDone }: { now: string; onDone: (name: string | null) =>
 
 function Invite({ room, already, onClose }: { room: string; already: Person[]; onClose: () => void }) {
   const [query, setQuery] = useState('')
-  const [busy, setBusy] = useState<string | null>(null)
+  /** One after the other: somebody who adds twenty people doesn't wait for each. */
+  const [busy, setBusy] = useState<string[]>([])
+  const [added, setAdded] = useState<string[]>([])
+  const last = useRef(Promise.resolve())
   const { people: found, lost, more } = usePeople(query, already)
-  const people = found?.filter((person) => !already.some((one) => one.user_id === person.user_id))
+  const people = found?.filter((person) => added.includes(person.user_id) || !already.some((one) => one.user_id === person.user_id))
+  const invite = (person: Person) => {
+    const { user_id: user } = person
+    if (busy.includes(user) || added.includes(user)) return
+    setBusy((all) => [...all, user])
+    last.current = last.current.then(async () => {
+      if (await attempt(run('rooms.invite', { room, user }).then(() => true))) {
+        say(`Invited ${person.name ?? shortName(user)}`)
+        setAdded((all) => [...all, user])
+      }
+      setBusy((all) => all.filter((one) => one !== user))
+    })
+  }
   return (
     <Dialog title="Add people" onClose={onClose}>
       <p>They see what is written from now on, not what was said before.</p>
@@ -284,15 +307,7 @@ function Invite({ room, already, onClose }: { room: string; already: Person[]; o
       <Said people={people ?? null} lost={lost} query={query} more={more} />
       <div className="people">
         {people?.map((person) => (
-          <PersonRow key={person.user_id} person={person} end={busy === person.user_id && <span className="spinner" />} onClick={async () => {
-            if (busy) return
-            setBusy(person.user_id)
-            if (await attempt(run('rooms.invite', { room, user: person.user_id }).then(() => true))) {
-              say(`Invited ${person.name ?? shortName(person.user_id)}`)
-              onClose()
-            }
-            setBusy(null)
-          }} />
+          <PersonRow key={person.user_id} person={person} end={busy.includes(person.user_id) ? <span className="spinner" /> : added.includes(person.user_id) && <span className="person-tags"><small>Invited</small></span>} onClick={() => invite(person)} />
         ))}
         {more && !!people?.length && <p className="small-print">There are more. Type more of the name to see them.</p>}
         <NobodyYet people={found} lost={lost} />

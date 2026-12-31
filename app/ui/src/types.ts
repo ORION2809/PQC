@@ -164,6 +164,8 @@ export type RoomInfo = {
   encrypted: boolean
   disappearing: number | null
   people: Person[]
+  /** False while the server hasn't said yet who else is in it. */
+  complete?: boolean
   /** Who becomes admin when you, the only one, leave. */
   heir?: string | null
   can: Record<'rename' | 'invite' | 'remove' | 'set_roles' | 'set_disappearing', boolean>

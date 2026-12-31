@@ -69,6 +69,7 @@ Changed:
 - `crates/matrix-sdk-base/src/event_cache/store/controlled_memory_store.rs`
 - `crates/matrix-sdk-base/src/media/mod.rs`
 - `crates/matrix-sdk-base/src/media/store/integration_tests.rs`
+- `crates/matrix-sdk-base/src/media/store/traits.rs`
 - `crates/matrix-sdk-base/src/response_processors/changes.rs`
 - `crates/matrix-sdk-base/src/response_processors/room/msc4186/mod.rs`
 - `crates/matrix-sdk-base/src/response_processors/state_events.rs`
