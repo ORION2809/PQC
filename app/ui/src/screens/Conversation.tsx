@@ -208,7 +208,8 @@ export function Conversation({ room }: { room: RoomSummary }) {
         ) : keys.nobody ? (
           <p ref={measured} className="blocked" role="alert" data-testid="keys-missing">{keys.lines.join(' ')}</p>
         ) : (
-          chat && !chat.loading && (
+          // Beside “didn’t open” its draft isn’t known, and an empty box would be kept over it.
+          chat && !chat.loading && !chat.problem && (
             <>
               {keys.lines.map((line) => <p key={line} className="keys-line">{line}</p>)}
               <Composer key={room.id} room={room} info={info} editing={editing} asItIs={asItIs} onEditing={setEditing} nameOf={nameOf} called={called} />
@@ -332,6 +333,7 @@ function OngoingCall({ room, many, nameOf }: { room: RoomSummary; many: boolean;
 }
 
 function Changed({ people, nameOf }: { people: ChangedPerson[]; nameOf: (user: string) => string }) {
+  const { busy, act } = useActs()
   const names = people.map(({ user }) => `${nameOf(user)} (${user})`).join(', ')
   const again = people.some((one) => one.again)
   const otherwise = !again && people.every((one) => one.otherwise)
@@ -345,16 +347,28 @@ function Changed({ people, nameOf }: { people: ChangedPerson[]; nameOf: (user: s
           : 'That happens when someone starts over with a new account identity. It would also happen if someone got in between you. Nothing is sent until you decide, and what they write now stays closed.'}</p>
         <div className="pair">
           {again
-            ? <Button onClick={() => people.forEach(({ user, identity }) => void attempt(run('trust.ask_again', { user, identity })))}>I’ll ask again</Button>
-            : <Button onClick={() => people.forEach(({ user, identity }) => void attempt(run('trust.accept_identity', { user, identity })))}>I asked them, it’s fine</Button>}
-          <Button look="main" onClick={() => attempt(run('trust.verify', { user: people[0].user }))}>Compare pictures</Button>
+            ? <Button busy={busy === 'say'} onClick={() => act('say', people.map(({ user, identity }) => run('trust.ask_again', { user, identity })))}>I’ll ask again</Button>
+            : <Button busy={busy === 'say'} onClick={() => act('say', people.map(({ user, identity }) => run('trust.accept_identity', { user, identity })))}>I asked them, it’s fine</Button>}
+          <Button look="main" busy={busy === 'do'} onClick={() => act('do', [run('trust.verify', { user: people[0].user })])}>Compare pictures</Button>
         </div>
       </div>
     </section>
   )
 }
 
+/** The buttons of a warning show that they're at it: on a slow line that takes a while. */
+function useActs() {
+  const [busy, setBusy] = useState<'say' | 'do' | null>(null)
+  const act = async (which: 'say' | 'do', all: Promise<unknown>[]) => {
+    setBusy(which)
+    await Promise.all(all.map(attempt))
+    setBusy(null)
+  }
+  return { busy, act }
+}
+
 function Strangers({ room, people, nameOf, mayRemove }: { room: string; people: string[]; nameOf: (user: string) => string; mayRemove: boolean }) {
+  const { busy, act } = useActs()
   const names = people.map((user) => `${nameOf(user)} (${user})`).join(', ')
   const one = people.length === 1
   return (
@@ -364,8 +378,8 @@ function Strangers({ room, people, nameOf, mayRemove }: { room: string; people: 
         <b>Nobody you know let {names} into this group.</b>
         <p>The server says that {one ? 'they’re' : 'they are all'} in it, but no member’s app confirms it, or their own app said that they left. It would also look like this if the server had put someone in. Nothing is sent until you decide. Ask someone from the group in person or on the phone.</p>
         <div className="pair">
-          <Button onClick={() => attempt(run('rooms.they_belong', { room, people }))}>I asked, {one ? 'they belong' : 'they all belong'} here</Button>
-          {mayRemove && <Button look="main" onClick={() => people.forEach((user) => void attempt(run('rooms.remove', { room, user })))}>Remove {one ? 'them' : 'them all'}</Button>}
+          <Button busy={busy === 'say'} onClick={() => act('say', [run('rooms.they_belong', { room, people })])}>I asked, {one ? 'they belong' : 'they all belong'} here</Button>
+          {mayRemove && <Button look="main" busy={busy === 'do'} onClick={() => act('do', people.map((user) => run('rooms.remove', { room, user })))}>Remove {one ? 'them' : 'them all'}</Button>}
         </div>
       </div>
     </section>

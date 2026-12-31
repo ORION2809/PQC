@@ -399,3 +399,17 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 431 | With “Sign out my other devices”, the server is asked first whether it takes the new password | If it didn't, the other devices had cleared themselves for nothing |
 | 432 | Comparing pictures says at once if nobody is signed in who could answer | It waited for ten minutes |
 | 433 | New names of people reach the interface at most every 3 seconds, all at once (`somebody_has_a_name`) | A new phone hears of everybody one after the other, and for each the whole list was made anew, with the news from the server waiting |
+| 434 | Whoever answers a call never starts one. If nobody is there for 4 seconds, the call is over | At the moment the caller gave up, “Answer” began a new call and rang on their side |
+| 435 | A new call shows at once, also while the server still hears the goodbye of the last one | For up to 10 seconds nothing showed, and it couldn't be stopped |
+| 436 | What the engine refuses goes back into the text box that its chat has by then, not the one it was written in | After leaving the chat and coming back there is another box, and the words were in neither |
+| 437 | While a chat for two is being made, nothing else in that window can be pressed | A late answer closed the window, and a group that was begun meanwhile went with it |
+| 438 | “You have a recovery key” says “Not known yet” until the server has told | “No” would make people create a second one |
+| 439 | Mail addresses, and web addresses without “https://” or “www.”, stay plain text | “example.org/map” can't be told from a file or a sentence without a space. A wrong link is worse than one more step |
+| 440 | Whoever calls while a call is on is heard as two soft notes every 7 seconds, and a phone doesn't ring or shake | The full ring lay over the voices for 45 seconds |
+| 441 | Somebody who is named by a change to a message they had read gets the “@” in the list of chats, but no notification | Changes don't make themselves heard, and the message can be hours old |
+| 442 | Signs that join or change letters belong to the word in the search, and the index is made anew once for that (`reindexed-v2`) | In Hindi, Telugu and Tamil words came apart, and a search found messages without them |
+| 443 | “Answer” during a call looks first whether the caller is still there | Otherwise the call that was on ended for nothing |
+| 444 | A group's call that a device comes back to after a break is left after 8 seconds if everybody has gone, or changed for the one that is on. Whoever was alone before stays | A laptop that had slept stood in it alone, with the microphone on, and everybody saw a call going on |
+| 445 | Whoever is still “Reconnecting” when the others call once more goes into the new call without a ring | They haven't hung up, and for the others the first call was over |
+| 446 | When the system takes the microphone or the camera away, the app says so, and the button stays as the person left it | Shown as off, it would send again by itself as soon as the system gives it back, and nobody would expect that |
+| 447 | A file on its way says how far it is, in percent beside the clock, at most every 0.7 seconds | On a slow line a large file stood at “Sending” for minutes. Each part that goes out would push other news of the sending out of the channel |

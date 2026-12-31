@@ -12,7 +12,7 @@ use tantivy::{
         AsciiFoldingFilter, LowerCaser, RemoveLongFilter, TextAnalyzer, Token, TokenStream, Tokenizer,
     },
 };
-use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 /// The name of the tokenizer in the schema of indexes that exist already.
 const NAME: &str = "default";
@@ -64,7 +64,7 @@ impl Tokenizer for Cutter {
                 word = Token { offset_from: at, offset_to: end, ..Token::default() };
                 word.text.push(letter);
                 finish(&mut word);
-            } else if letter.is_alphanumeric() || (is_accent(letter) && !word.text.is_empty()) {
+            } else if letter.is_alphanumeric() || (belongs(letter) && !word.text.is_empty()) {
                 if word.text.is_empty() {
                     word.offset_from = at;
                 }
@@ -101,7 +101,28 @@ impl TokenStream for Words {
 fn is_emoji(letter: char) -> bool {
     // Not the colors of a skin, which only change the one before.
     !matches!(letter, '\u{1F3FB}'..='\u{1F3FF}')
-        && matches!(letter, '\u{2600}'..='\u{27BF}' | '\u{2B50}' | '\u{2B55}' | '\u{1F000}'..='\u{1FAFF}')
+        && matches!(letter,
+            '\u{203C}' | '\u{2049}'
+            | '\u{2194}'..='\u{2199}' | '\u{21A9}' | '\u{21AA}'
+            | '\u{231A}' | '\u{231B}' | '\u{2328}' | '\u{23CF}' | '\u{23E9}'..='\u{23FA}'
+            | '\u{25AA}' | '\u{25AB}' | '\u{25B6}' | '\u{25C0}' | '\u{25FB}'..='\u{25FE}'
+            | '\u{2600}'..='\u{27BF}'
+            | '\u{2934}' | '\u{2935}' | '\u{2B05}'..='\u{2B07}' | '\u{2B1B}' | '\u{2B1C}'
+            | '\u{2B50}' | '\u{2B55}'
+            | '\u{1F000}'..='\u{1FAFF}')
+}
+
+/// What stands inside of a word without being a letter. In the scripts of India, two letters without
+/// a vowel between them are joined by a sign, and in some of them other signs tell how a letter
+/// sounds. Without those a word came apart: “प्यार” was “प” and “यार”.
+fn belongs(letter: char) -> bool {
+    is_accent(letter) || is_combining_mark(letter) || is_joiner(letter)
+}
+
+/// They say how the letters around them are drawn, and nobody sees them. The others belong to an
+/// emoji or a digit in a box.
+fn is_joiner(letter: char) -> bool {
+    matches!(letter, '\u{200C}' | '\u{200D}' | '\u{FE00}'..='\u{FE0F}' | '\u{20E3}')
 }
 
 /// An accent that stands after its letter as a character of its own, the way
@@ -124,7 +145,7 @@ fn folded(letter: char) -> Option<char> {
     Some(match letter {
         // Without a dot of its own, the small letter would get one as an accent.
         'İ' => 'i',
-        _ if is_accent(letter) => return None,
+        _ if is_accent(letter) || is_joiner(letter) => return None,
         'ё' | 'Ё' => 'е',
         'ґ' | 'Ґ' => 'г',
         'ά' | 'Ά' => 'α',

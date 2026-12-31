@@ -153,9 +153,9 @@ function ProtectionPage() {
   const state = useStore(app)
   const protection = state.protection!
   const https = !/^http:/.test(state.server ?? '')
-  const checks: [boolean, string, string][] = [
+  const checks: [boolean | null, string, string][] = [
     [protection.device_approved, 'This device is approved', 'Only approved devices get keys.'],
-    [protection.recovery, 'You have a recovery key', 'It brings your messages to a new device.'],
+    [protection.recovery_known === false ? null : protection.recovery, 'You have a recovery key', 'It brings your messages to a new device.'],
     [protection.backup, 'Your message keys are backed up', 'The backup is locked with a key that only your devices and your recovery key hold.'],
     [state.has_passcode, 'App lock is on', 'Nacre asks for your passcode, and makes whoever guesses wait. Against someone who copies the device, only a long one helps.'],
     // Only when it goes wrong. There's nothing to turn on.
@@ -173,7 +173,7 @@ function ProtectionPage() {
         </span>
       </div>
       <section className="card">
-        {checks.map(([on, title, hint]) => <Row key={title} icon={on ? ShieldCheck : ShieldAlert} title={title} hint={hint} end={<small className={on ? 'good' : 'bad'}>{on ? 'Yes' : 'No'}</small>} />)}
+        {checks.map(([on, title, hint]) => <Row key={title} icon={on ? ShieldCheck : ShieldAlert} title={title} hint={hint} end={<small className={on ? 'good' : 'bad'}>{on ? 'Yes' : on === null ? 'Not known yet' : 'No'}</small>} />)}
       </section>
       <section>
         <h3>Safe against a future quantum computer</h3>
@@ -247,6 +247,7 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
   const [list, setList] = useState<Device[] | null>(null)
   const [removing, setRemoving] = useState<Device | null>(null)
   const [renaming, setRenaming] = useState<Device | null>(null)
+  const [approving, setApproving] = useState<string | null>(null)
   const load = useCallback(() => attempt(run<{ devices: Device[] }>('trust.devices')).then((answer) => answer && setList(answer.devices)), [])
   const seen = useStore(identities)
   // Whoever opened this without a connection sees the list once there is one.
@@ -265,7 +266,7 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
           />
           <div className="card-actions">
             <Button look="plain" onClick={() => setRenaming(device)}>Rename</Button>
-            {!device.this && !device.approved && <Button look="plain" onClick={() => attempt(run('trust.verify', { device: device.id }))}>Approve</Button>}
+            {!device.this && !device.approved && <Button look="plain" busy={approving === device.id} onClick={async () => { setApproving(device.id); await attempt(run('trust.verify', { device: device.id })); setApproving(null) }}>Approve</Button>}
             {!device.this && <Button look="plain" className="danger-text" onClick={() => setRemoving(device)}>Remove</Button>}
           </div>
         </section>
@@ -376,6 +377,11 @@ function PasscodeForm({ changing, onDone }: { changing?: boolean; onDone: () => 
   const [problem, setProblem] = useState<{ code: string; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const old = ['wrong_passcode', 'wait'].includes(problem?.code ?? '')
+  const here = useRef(true)
+  useEffect(() => {
+    here.current = true
+    return () => void (here.current = false)
+  }, [])
   return (
     <form className="stack" onSubmit={async (event) => {
       event.preventDefault()
@@ -385,6 +391,8 @@ function PasscodeForm({ changing, onDone }: { changing?: boolean; onDone: () => 
         await run('app.set_passcode', { passcode: first, ...(changing && { current }) })
         onDone()
       } catch (error) {
+        // Whoever has left the page would believe that the new one counts.
+        if (!here.current) return say(changing ? `Your passcode is still the old one. ${words(error)}` : `App lock isn’t on. ${words(error)}`, 'error')
         setProblem({ code: code(error), text: words(error) })
         setBusy(false)
       }

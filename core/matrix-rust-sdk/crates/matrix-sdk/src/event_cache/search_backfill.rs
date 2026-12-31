@@ -197,6 +197,18 @@ impl EventCache {
             return;
         }
 
+        // Not part of the upstream SDK: what is in the index already isn't added again, and was cut
+        // into words in another way.
+        if dir.is_some_and(|dir| dir.join("reindexed-v1").exists())
+            && let Err(err) = async {
+                client.search_index().clear().await?;
+                dir.map_or(Ok(()), |dir| std::fs::remove_file(dir.join("reindexed-v1")))
+            }
+            .await
+        {
+            warn!("couldn't begin the search index anew: {err}");
+        }
+
         let started = Instant::now();
         let rooms = client.joined_rooms();
         info!(total_rooms = rooms.len(), "reindexing stored events");

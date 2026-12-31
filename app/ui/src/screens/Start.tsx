@@ -147,7 +147,7 @@ export function Welcome() {
         <Button type="submit" look="main" wide busy={busy}>{creating ? 'Create account' : 'Sign in'}</Button>
         {creating && <p className="small-print">Your messages live on your phone. The server keeps an encrypted copy for a while, then deletes it.</p>}
       </form>
-      <button type="button" className="link" onClick={() => { setMode(creating ? 'login' : 'register'); setProblem(null) }}>
+      <button type="button" className="link" disabled={busy} onClick={() => { setMode(creating ? 'login' : 'register'); setProblem(null) }}>
         {creating ? 'I already have an account' : 'Create a new account'}
       </button>
     </Frame>
@@ -437,10 +437,21 @@ function OldBackup({ onClose, onOpened, onLost }: { onClose: () => void; onOpene
   const [key, setKey] = useState('')
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
+  const here = useRef(true)
+  useEffect(() => {
+    here.current = true
+    return () => void (here.current = false)
+  }, [])
+  const failed = (why: string) => {
+    // Whoever has closed the window waits for messages that don't come.
+    if (!here.current) return say(`Your older messages aren’t open. ${why}`, 'error')
+    setProblem(why)
+    setBusy(false)
+  }
   return (
     <Dialog title="Open your older messages first?" onClose={onClose} footer={
       <>
-        <Button look="plain" onClick={onLost}>I don’t have the key</Button>
+        <Button look="plain" disabled={busy} onClick={onLost}>I don’t have the key</Button>
         <Button look="main" busy={busy} disabled={!key.trim()} onClick={async () => {
           setBusy(true)
           try {
@@ -449,11 +460,9 @@ function OldBackup({ onClose, onOpened, onLost }: { onClose: () => void; onOpene
               say('Your older messages are back.')
               return onOpened()
             }
-            setProblem('The server’s backup doesn’t open with this key.')
-            setBusy(false)
+            failed('The server’s backup doesn’t open with this key.')
           } catch (error) {
-            setProblem(words(error))
-            setBusy(false)
+            failed(words(error))
           }
         }}>Open them</Button>
       </>
@@ -553,7 +562,7 @@ export function Closed() {
 
 export function Damaged() {
   const [sure, setSure] = useState(false)
-  const elsewhere = useStore(app).key_gone
+  const { key_gone: elsewhere, has_passcode: locks } = useStore(app)
   return (
     <Frame title="This device lost its key." lead={elsewhere ? 'Your chats are still here, but the key storage of this computer doesn’t have the key that opens them.' : 'Nacre can’t open what it keeps here. That happens when files of the app were damaged or moved to another device.'}>
       <p>{elsewhere ? 'That happens when you sign in to another desktop than before, because it has a key storage of its own. Go back to the one that you used, and everything is there again. Otherwise clear this device and sign in with your recovery key.' : 'If you have a copy of the app’s folder, put it back and start Nacre again. Otherwise clear this device and sign in with your recovery key.'}</p>
@@ -562,7 +571,7 @@ export function Damaged() {
       {sure && (
         <Confirm title="Clear this device?" action="Clear" danger onDone={async (yes) => {
           // With another key the engine can't tell a passcode from damage, and this asks for neither.
-          if (yes) await attempt(run(elsewhere ? 'app.forget' : 'app.clear'))
+          if (yes) await attempt(run(elsewhere || locks ? 'app.forget' : 'app.clear'))
           setSure(false)
         }}>
           <p>The chats on this device can’t be brought back after that. Your account and your other devices stay as they are.</p>
@@ -627,6 +636,8 @@ export function Lock() {
           const { refresh } = await import('../store')
           await refresh()
         } catch (error) {
+          // The passcode was right. Another one wouldn't help.
+          if (code(error) === 'damaged') app.set((now) => ({ ...now, phase: 'damaged' }))
           setProblem(words(error))
           setPasscode('')
         }

@@ -31,7 +31,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   const openMenu = useCallback((room: RoomSummary, x: number, y: number) => setMenu({ room, x, y }), [])
   const open = useStore(openRoom)
   const wanted = useDeferredValue(query.trim().toLowerCase())
-  const { found, more, failed } = useSearch(wanted)
+  const { found, more, failed, short } = useSearch(wanted)
 
   const allInvites = list?.filter((room) => room.invited) ?? []
   // Nobody can fill the whole list. The next ones come up as these are answered.
@@ -90,7 +90,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
       </header>
       <div className="search">
         <Search size={17} aria-hidden />
-        <input type="search" dir="auto" placeholder="Search chats and messages" aria-label="Search chats and messages" value={query} onChange={(event) => { goal.current = null; setQuery(event.target.value) }} onKeyDown={(event) => {
+        <input type="search" dir="auto" placeholder="Search chats and messages" aria-label="Search chats and messages" value={query} onBlur={() => (goal.current = null)} onChange={(event) => { goal.current = null; setQuery(event.target.value) }} onKeyDown={(event) => {
           if (composing(event) || (event.key !== 'ArrowDown' && (event.key !== 'Enter' || !query.trim()))) return
           event.preventDefault()
           // On a phone, Enter only puts the keyboard away.
@@ -159,7 +159,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
           </>
         )}
         {list && !shown.length && !(wanted ? allInvites.some(isWanted) : invites.length) && found?.length === 0 && (
-          <Nothing filter={filter} archived={Boolean(list?.some((room) => room.archived))} searching={Boolean(wanted)} failed={failed} onNew={() => onSheet('new')} />
+          <Nothing filter={filter} archived={Boolean(list?.some((room) => room.archived))} searching={Boolean(wanted)} short={short} failed={failed} onNew={() => onSheet('new')} />
         )}
       </div>
       {menu && <RoomMenu {...menu} onClose={() => setMenu(null)} />}
@@ -168,10 +168,12 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
 }
 
 const MONTH = 30 * 86_400_000
-const isUnread = (room: RoomSummary) => room.unread > 0 || room.marked_unread || missedCall(room) !== null
+/** Somebody wrote their name with an @. A message can be changed to that after it was read. */
+const isNamed = (room: RoomSummary) => !room.direct && !room.muted && (room.mentions ?? 0) > 0 && room.preview?.content.kind !== 'call'
+const isUnread = (room: RoomSummary) => room.unread > 0 || room.marked_unread || isNamed(room) || missedCall(room) !== null
 
 /** `null` as long as nobody knows. Then nobody can say that nothing was found. */
-function useSearch(query: string): { found: Found[] | null; more: boolean; failed: boolean } {
+function useSearch(query: string): { found: Found[] | null; more: boolean; failed: boolean; short: boolean } {
   const [answer, setAnswer] = useState<{ query: string; results: Found[]; more?: boolean; failed?: boolean }>({ query: '', results: [] })
   const [tick, again] = useState(0)
   const list = useStore(rooms)
@@ -210,7 +212,7 @@ function useSearch(query: string): { found: Found[] | null; more: boolean; faile
     const wait = setTimeout(() => again((n) => n + 1), Math.min(next - Date.now() + 50, 2 ** 31 - 1))
     return () => clearTimeout(wait)
   }, [next, tick])
-  return useMemo(() => ({ found: short ? [] : answer.query === query ? results : null, more: Boolean(!short && answer.more), failed: Boolean(!short && answer.query === query && answer.failed) }), [query, answer, results])
+  return useMemo(() => ({ short, found: short ? [] : answer.query === query ? results : null, more: Boolean(!short && answer.more), failed: Boolean(!short && answer.query === query && answer.failed) }), [query, answer, results])
 }
 
 function moveInList(event: KeyboardEvent<HTMLUListElement>) {
@@ -231,8 +233,7 @@ const ChatRow = memo(function ChatRow({ room, twin, me, index, onMenu }: { room:
   const { preview } = room
   const draft = useOne(leftOver, room.id)?.trim()
   const unread = isUnread(room)
-  /** Somebody wrote their name with an @. */
-  const named = !room.direct && !room.muted && (room.mentions ?? 0) > 0 && room.preview?.content.kind !== 'call'
+  const named = isNamed(room)
   const hold = useHold(({ x, y }) => (!room.over || room.pinned || room.archived) && onMenu(room, x, y))
   const who = preview?.own || preview?.content.kind === 'message' ? wrote(room, preview, preview.own) : ''
   return (
@@ -347,8 +348,9 @@ function Skeleton() {
   )
 }
 
-function Nothing({ filter, archived, searching, failed, onNew }: { filter: Filter; archived: boolean; searching: boolean; failed: boolean; onNew: () => void }) {
+function Nothing({ filter, archived, searching, short, failed, onNew }: { filter: Filter; archived: boolean; searching: boolean; short: boolean; failed: boolean; onNew: () => void }) {
   if (searching && failed) return <Empty icon={Search} title="The search doesn’t work right now">It’s tried again in a moment.</Empty>
+  if (searching && short) return <Empty icon={Search} title="No chat has that in its name">Type one more letter, and the messages are searched too.</Empty>
   if (searching) return <Empty icon={Search} title="Nothing found">Search looks through the messages on this device.</Empty>
   if (filter === 'unread') return <Empty title="You’ve read everything" />
   if (filter === 'archived') return <Empty icon={Archive} title="The archive is empty">Right-click a chat, or hold it, to put it here.</Empty>

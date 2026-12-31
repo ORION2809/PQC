@@ -1014,6 +1014,14 @@ impl<P: RoomDataProvider> TimelineController<P> {
             return;
         };
 
+        // Not part of the upstream SDK: word of how far an upload is comes a moment
+        // later, and can be overtaken by its end.
+        if matches!(send_state, EventSendState::NotSentYet { progress: Some(_) })
+            && !matches!(local_item.send_state, EventSendState::NotSentYet { .. })
+        {
+            return;
+        }
+
         // The event was already marked as sent, that's a broken state, let's
         // emit an error but also override to the given sent state.
         if let EventSendState::Sent { event_id: existing_event_id } = &local_item.send_state {

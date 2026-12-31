@@ -989,7 +989,9 @@ await step(['U4'], 'Notifications hide what was written, unless they’re allowe
   await I.evaluate(() => {
     window.notes = []
     window.gone = []
-    window.Notification = class { constructor(title, { body }) { window.notes.push(`${title}: ${body}`); this.body = body } close() { window.gone.push(this.body) } static permission = 'granted'; static requestPermission = async () => 'granted' }
+    // A newer one with the same tag takes the place of the one before, as systems do it.
+    const tags = new Map()
+    window.Notification = class { constructor(title, { body, tag }) { window.notes.push(`${title}: ${body}`); this.body = body; if (tag) { tags.get(tag)?.close(); tags.set(tag, this) } } close() { window.gone.push(this.body) } static permission = 'granted'; static requestPermission = async () => 'granted' }
     document.hasFocus = () => false
   })
   await mira.say('The tide is at six')

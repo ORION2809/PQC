@@ -522,6 +522,8 @@ impl Engine {
             {
                 tracing::warn!("The other devices don't hear again who was removed: {error}");
             }
+            // Told until nobody is left there as well: another device may have answered or removed them.
+            let mut told = false;
             loop {
                 let wait = {
                     let Some(active) = account.upgrade() else {
@@ -533,12 +535,14 @@ impl Engine {
                     })
                 };
                 let state = engine.state().await;
-                if let Ok(state) = state
-                    && state["new_devices"]
+                if let Ok(state) = state {
+                    let some = state["new_devices"]
                         .as_array()
-                        .is_some_and(|all| !all.is_empty())
-                {
-                    engine.emit("app.state", state);
+                        .is_some_and(|all| !all.is_empty());
+                    if some || told {
+                        engine.emit("app.state", state);
+                    }
+                    told = some;
                 }
                 // A computer that sleeps doesn't count the time, so it looks again now and then.
                 let wait = wait.map_or(LATER, |wait| wait.as_millis() as u64 + 1000);

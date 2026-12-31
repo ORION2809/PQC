@@ -1471,6 +1471,7 @@ impl Engine {
         // and at once when the connection is back.
         let client = active.client.clone();
         let held = weak.clone();
+        client.send_queue().enable_upload_progress(true);
         let mut failures = client.send_queue().subscribe_errors();
         let mut line = active.sync.state();
         active.spawn(async move {

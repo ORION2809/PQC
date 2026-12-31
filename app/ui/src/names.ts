@@ -49,8 +49,9 @@ export function elsewhere(link: string): { host: string; href: string } | null {
 
 /** The web addresses in a text, with where they start. What ends a sentence or stands around an address isn't
  *  part of it: Chinese and Japanese signs too, because nobody writes a space before those. */
-// The end of a link as it's written in Markdown, or the next address behind a comma, isn't either.
-const ADDRESS = /(?:https?:\/\/|www\.(?=[\p{L}\p{N}]))(?:(?!\]\(|[,;|]https?:\/\/)[^\s<>"“”„«»‹›、。〈〉《》「」『』【】，；：！？（）])+/giu
+// The end of a link as it's written in Markdown, or the next address behind a comma, isn't either. Neither is a
+// sign that nobody sees, which comes along when a text is copied.
+const ADDRESS = /(?:https?:\/\/|www\.(?=[\p{L}\p{N}]))(?:(?!\]\(|[,;|]https?:\/\/)[^\s\u200b\u200e\u200f\u2060\ufeff<>"“”„«»‹›、。〈〉《》「」『』【】，；：！？（）])+/giu
 const EMOJI = /[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\u200d\ufe0f]/u
 /** Emoji that somebody put right behind an address. Where a place is named by one, it follows a slash. */
 function withoutEmoji(found: string, all: number) {
@@ -140,9 +141,23 @@ export const folded = (text: string) =>
 
 /** The part of a text where a word stands that was looked for, for a place where only the beginning fits. */
 export function around(text: string, query: string): string {
-  const word = folded(query.trim().split(/\s+/)[0] ?? '')
+  const typed = folded(query.trim().split(/\s+/)[0] ?? '')
+  const word = typed.replace(/^[\p{P}\p{S}]+/u, '').replace(/[\p{P}\p{S}]+$/u, '') || typed
   const parts = text.split(/(\s+)/)
   const at = word ? parts.findIndex((part) => folded(part).includes(word)) : -1
+  const part = parts[at] ?? ''
+  // Chinese, Japanese and Thai have no blanks. There the part begins a few letters before the word.
+  if (part.length > 40) {
+    const start = parts.slice(0, at).join('').length
+    let [from, to] = [0, part.length]
+    while (from < to) {
+      const middle = (from + to) >> 1
+      if (folded(part.slice(0, middle)).includes(word)) to = middle
+      else from = middle + 1
+    }
+    const letters = [...text.slice(0, start + to)].slice(0, -(word.length + 8))
+    if (letters.length > 16) return `…${text.slice(letters.join('').length).trimStart()}`
+  }
   // Two words before it, if it isn't near the beginning anyway.
   const from = parts.slice(0, Math.max(0, at - 4)).join('').length
   return from > 24 ? `…${text.slice(from).trimStart()}` : text
@@ -153,6 +168,8 @@ export function around(text: string, query: string): string {
 export const asWritten = (text: string) => (/\n/.test(text.trim()) ? text.replace(/^(?:[^\S\n]*\n)+/, '').trimEnd() : text.trim())
 
 export type Called = { user: string; names: string[] }
+const EAST = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u
+const ENDINGS = /^(님|씨|군|양|선배|쌤|은|는|이|가|을|를|과|와|도|의|께|에게|한테|さん|さま|様|くん|君|ちゃん|先生|氏)/u
 /** The word after an “@” right before the cursor. In many scripts a vowel is a sign of its own (\p{M}). */
 export const askedFor = (before: string) => /(?:^|[\s([{（「“"\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])@([\p{L}\p{M}\p{N}_.-]*)$/u.exec(before)?.[1]
 
@@ -178,13 +195,17 @@ export function mentionedIn(text: string, picked: Called[], people: Called[]): s
   for (const [name, users] of whose) if (users.size > 1 && !chosen.has(name)) whose.delete(name)
   // “@Jonas” isn't Jo.
   const names = [...whose.keys()].sort((a, b) => b.length - a.length)
+  // In Korean and Japanese the polite ending, and what a name is in the sentence, stand right behind it.
+  const ends = (name: string, rest: string) =>
+    !/^[\p{L}\p{M}\p{N}]/u.test(rest) || (EAST.test(rest) && (!EAST.test(name.at(-1)!) || chosen.has(name) || ENDINGS.test(rest)))
   const found = new Set<string>()
   const lower = text.normalize('NFC').toLowerCase()
   for (let at = lower.indexOf('@'); at >= 0; at = lower.indexOf('@', at + 1)) {
     // In Chinese and Japanese there's no space before it.
     const before = lower.slice(Math.max(0, at - 2), at)
-    if (/[\p{L}\p{M}\p{N}]$/u.test(before) && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]$/u.test(before)) continue
-    const name = names.find((one) => lower.startsWith(one, at + 1) && !/^[\p{L}\p{M}\p{N}]/u.test(lower.slice(at + 1 + one.length)))
+    // Many addresses name an account that way: youtube.com/@sam
+    if (/[\p{L}\p{M}\p{N}/]$/u.test(before) && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]$/u.test(before)) continue
+    const name = names.find((one) => lower.startsWith(one, at + 1) && ends(one, lower.slice(at + 1 + one.length, at + 7 + one.length)))
     whose.get(name ?? '')?.forEach((user) => found.add(user))
   }
   return [...found]

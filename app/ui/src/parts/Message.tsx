@@ -252,7 +252,7 @@ function onWord(x: number, y: number) {
 
 function Delivery({ item, read }: { item: Item; read: boolean }) {
   if (item.state === 'failed') return <TriangleAlert size={13} aria-label="Not sent" />
-  if (item.state !== 'sent') return <Clock3 size={12} aria-label={item.state === 'waiting' ? 'Waiting for a connection' : 'Sending'} />
+  if (item.state !== 'sent') return <>{item.state === 'sending' && item.uploaded ? <span>{item.uploaded}%</span> : null}<Clock3 size={12} aria-label={item.state === 'waiting' ? 'Waiting for a connection' : 'Sending'} /></>
   return read ? <CheckCheck size={14} className="read" aria-label="Read" /> : <Check size={14} aria-label="Sent" />
 }
 
@@ -464,6 +464,7 @@ function Sound({ file, voice, sent }: { file: FileInfo; voice: boolean; sent: bo
   const release = useRef(() => {})
   const here = useRef(false)
   const loading = useRef(false)
+  const [waits, setWaits] = useState(false)
   useEffect(() => {
     here.current = true
     return () => { here.current = false; audio.current?.pause(); release.current() }
@@ -474,9 +475,11 @@ function Sound({ file, voice, sent }: { file: FileInfo; voice: boolean; sent: bo
     if (!playing && VoiceRecorder.running) return say('You’re recording. Finish that first.')
     if (!audio.current) {
       loading.current = true
+      setWaits(true)
       const interrupted = quietSince()
       const url = await attempt(mediaUrl(file.source, file.info?.mimetype ?? 'audio/webm', file.info?.size))
       loading.current = false
+      setWaits(false)
       if (!url || !here.current || interrupted()) return
       release.current = keep(file.source)
       const player = (audio.current = new Audio(url))
@@ -505,8 +508,8 @@ function Sound({ file, voice, sent }: { file: FileInfo; voice: boolean; sent: bo
   }
   const sound = (
     <span className="sound">
-      <button type="button" className="sound-play" onClick={toggle} aria-label={playing ? 'Pause' : `Play ${voice ? 'voice message' : file.name}`}>
-        {playing ? <Pause size={18} fill="currentColor" aria-hidden /> : <Play size={18} fill="currentColor" aria-hidden />}
+      <button type="button" className="sound-play" onClick={toggle} aria-busy={waits} aria-label={playing ? 'Pause' : `Play ${voice ? 'voice message' : file.name}`}>
+        {waits ? <span className="spinner" aria-hidden /> : playing ? <Pause size={18} fill="currentColor" aria-hidden /> : <Play size={18} fill="currentColor" aria-hidden />}
       </button>
       <span className="wave" aria-hidden onClick={(event) => {
         const { left, width } = event.currentTarget.getBoundingClientRect()

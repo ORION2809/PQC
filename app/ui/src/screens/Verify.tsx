@@ -16,7 +16,7 @@ export function VerificationDialog() {
   // Only then can the pictures have been different.
   const compared = useRef<string | null>(null)
   if (flow?.step === 'compare') compared.current = flow.flow
-  const [quiet, seen] = useQuiet(flow?.step === 'asked' ? flow.flow : null)
+  const [quiet, seen] = useQuiet(flow && (flow.step === 'asked' || (!flow.incoming && flow.step === 'waiting')) ? flow.flow : null)
   const covered = usePart(call, (now) => now?.small === false)
   const name = flow && !flow.own_device ? (known?.find((room) => room.direct && room.contact === flow.user)?.name ?? shortName(flow.user)) : null
   const asks = covered && quiet && flow?.step === 'asked'

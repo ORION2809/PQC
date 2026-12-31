@@ -3,6 +3,8 @@ export type Protection = {
   identity: boolean
   device_approved: boolean
   recovery: boolean
+  /** `false` until the server has told what the account has. */
+  recovery_known?: boolean
   backup: boolean
   /** False once the server has refused to show this device's certificate to others. */
   certificate_shown: boolean
@@ -82,6 +84,8 @@ export type Item = Content & {
   at: number
   state: 'sending' | 'waiting' | 'failed' | 'sent'
   problem: string | null
+  /** Of a file that is on its way, in percent. */
+  uploaded?: number | null
   reactions: { key: string; mine: boolean; people: string[] }[]
   read_by: string[]
   mentions_me: boolean
