@@ -311,6 +311,19 @@ echo "${NACRE_VERSION:-by hand}" > /var/lib/nacre/chats
 turn restart livekit /usr/local/bin/livekit-server /etc/nacre/livekit.yaml
 turn restart nacre-ticket /usr/local/bin/nacre-call-token /etc/nacre/ticket.env
 turn reload-or-restart nginx /etc/nginx/nginx.conf
+# nginx can refuse new settings that its own test takes, and goes on with the old ones. Its youngest
+# process is as old as its last settings then.
+heeds() {
+  local since youngest
+  for _ in $(seq 10); do
+    since=$(($(date +%s) - $(stat -c %Y /var/lib/nacre/runs/nginx)))
+    youngest=$(ps -o etimes= --ppid "$(cat /run/nginx.pid)" | sort -n | head -1)
+    [ "${youngest:-999999999}" -gt $((since + 5)) ] || return 0
+    sleep 1
+  done
+  return 1
+}
+heeds || systemctl restart nginx
 turn restart caddy /usr/local/bin/caddy /etc/nacre/Caddyfile
 systemctl start nacre-guard.timer nacre-backup.timer nacre-forget.timer nacre-update.timer
 nacre-check

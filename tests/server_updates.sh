@@ -43,6 +43,14 @@ is "$(version)" "$next" "a version that passed gets in by itself"
 curl -fsS --resolve "$name:443:127.0.0.1" "https://$name/" | grep -q changed
 is "$(main_pid livekit) $(main_pid synapse)" "$calls $chats" "chats and calls went on meanwhile"
 
+# nginx refuses that on the way, goes on as before, and says so only in its log.
+way=$(main_pid nginx)
+next=$(change "A limit counts by something else" hosting/server/nginx.conf 's/_zone \$from zone=names:/_zone "of $from" zone=names:/')
+echo "$next" >> /srv/passed
+nacre-update
+is "$(version)" "$next" "a version with another kind of limit gets in"
+[ "$(main_pid nginx)" != "$way" ] && echo "ok   and nginx goes by its settings"
+
 git push -qf origin "$first:deployment"
 nacre-update && exit 1
 is "$(version)" "$next" "it doesn't go back to an older version by itself"
