@@ -7219,7 +7219,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       seen.sent = await until(async () => { const said = await ask(finn, 'timeline.send', { room, text: 'it is still me', mentions: [] }); seen.refused = said.error; return !said.error }, 20_000, 1000)
       // B501: finn’s own identity is new, not Ann’s.
       if (/identity changed/.test(seen.refused)) return { there: true, seen }
-      const row = ann.page.locator('.message').last(); seen.says = await until(async () => { const text = await row.innerText({ timeout: 1000 }).catch(() => ''); return /key for this|still them/.test(text) && text }, 30_000)
+      const row = ann.page.locator('.message').last(); seen.says = await until(async () => { const text = await row.innerText({ timeout: 1000 }).catch(() => ''); return /key for this|say that it’s them/.test(text) && text }, 30_000)
       if (!seen.says) return { there: null, seen: { ...seen, engine: (await ask(ann, 'timeline.open', { room })).items?.slice(-4).map((one) => [one.kind, one.type, one.change, one.why, one.text]) } }
       await ann.page.getByRole('button', { name: 'I asked them' }).click(); seen.opens = Boolean(await until(async () => (await ann.messages()).some((one) => one.text === 'it is still me'), 30_000))
       return { there: /key for this/.test(seen.says) || !seen.opens, seen }
