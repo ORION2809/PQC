@@ -8,6 +8,7 @@ import {
   KeyProviderEvent,
   LocalTrack,
   type Participant,
+  ParticipantEvent,
   type RemoteParticipant,
   RemoteTrack,
   RemoteVideoTrack,
@@ -255,7 +256,7 @@ function seat(participant: Participant): Seat {
     user: userOf(participant.identity),
     me: participant.isLocal,
     speaking: live?.voices.speaks(participant.identity) ?? false,
-    muted: !participant.isMicrophoneEnabled,
+    muted: participant.isLocal && live ? !isHeard(live.room) : !participant.isMicrophoneEnabled,
     camera: track(Track.Source.Camera),
     screen: track(Track.Source.ScreenShare),
     weak: participant.connectionQuality === ConnectionQuality.Poor || participant.connectionQuality === ConnectionQuality.Lost,
@@ -288,8 +289,7 @@ function sound(room: Room) {
  * shared screen that way.
  */
 function shownAsOff(room: Room) {
-  const me = room.localParticipant
-  const off = { mic: wanted.mic && !me.isMicrophoneEnabled, camera: wanted.camera && !me.isCameraEnabled, screen: shared.length > 0 && !me.isScreenShareEnabled }
+  const off = { mic: wanted.mic && !isHeard(room), camera: wanted.camera && !isSeen(room), screen: shared.length > 0 && !isShared(room) }
   const calm = room.state === 'connected' && !live?.rebuilt && !starting && !recovering && !switching
   return calm && (off.mic || off.camera || off.screen) ? off : null
 }
@@ -404,9 +404,9 @@ function look() {
       status,
       since: now.since ?? (answered ? Date.now() : null),
       // While they are being switched on, what counts is what the person wants.
-      mic: starting || recovering ? wanted.mic : room.localParticipant.isMicrophoneEnabled,
-      camera: starting || recovering ? wanted.camera : room.localParticipant.isCameraEnabled,
-      screen: room.localParticipant.isScreenShareEnabled,
+      mic: starting || recovering ? wanted.mic : isHeard(room),
+      camera: starting || recovering ? wanted.camera : isSeen(room),
+      screen: isShared(room),
     }
   })
 }
@@ -548,6 +548,13 @@ const mute = <T>(source: Track.Source, work: Promise<T>) => {
   return work.finally(() => muting.delete(source))
 }
 
+/** What this device is really sending. While LiveKit sends everything once more, it says that there's nothing. */
+const goesOut = (...sources: Track.Source[]) => [...(live?.sent ?? [])].filter((track) => sources.includes(track.source) && track.mediaStreamTrack.readyState === 'live')
+const isHeard = (room: Room) => room.localParticipant.isMicrophoneEnabled || goesOut(Track.Source.Microphone).some((track) => track.mediaStreamTrack.enabled && !track.isMuted)
+const isSeen = (room: Room) => room.localParticipant.isCameraEnabled || goesOut(Track.Source.Camera).some((track) => track.mediaStreamTrack.enabled && !track.isMuted)
+const SCREEN = [Track.Source.ScreenShare, Track.Source.ScreenShareAudio]
+const isShared = (room: Room) => room.localParticipant.isScreenShareEnabled || goesOut(...SCREEN).length > 0
+
 /** What the microphone of one connection is doing, and what has been opened for it and isn't out yet. */
 let micWork: { room: Room; work: Promise<unknown> } | null = null
 let opened: LocalTrack[] = []
@@ -557,12 +564,11 @@ function turnMic(room: Room, on: boolean): Promise<unknown> {
   const publication = () => me.getTrackPublication(Track.Source.Microphone)
   const off = () => mute(Track.Source.Microphone, me.setMicrophoneEnabled(false))
   // Silent at once, and the server hears of it as soon as it knows the track.
-  const out = publication()?.track
-  if (!on) [...opened, ...(out ? [out] : [])].forEach((track) => (track.mediaStreamTrack.enabled = false))
+  if (!on) [...opened, ...goesOut(Track.Source.Microphone)].forEach((track) => (track.mediaStreamTrack.enabled = false))
   if (!on && publication()) return off()
   const heardAgain = () => {
     const track = publication()?.track
-    if (track && !track.isMuted) track.mediaStreamTrack.enabled = true
+    if (track && !track.isMuted && wanted.mic) track.mediaStreamTrack.enabled = true
   }
   const step = async () => {
     // LiveKit may be sending everything once more, and waits for that.
@@ -609,11 +615,16 @@ function turnCamera(room: Room, on: boolean) {
     await room.switchActiveDevice('videoinput', other.deviceId)
     await press()
   })
+  if (!on) goesOut(Track.Source.Camera).forEach((track) => (track.mediaStreamTrack.enabled = false))
+  const seenAgain = () => {
+    const track = me.getTrackPublication(Track.Source.Camera)?.track
+    if (track && !track.isMuted && wanted.camera) track.mediaStreamTrack.enabled = true
+  }
   const press = async () => {
     // Pressed once more meanwhile.
-    if (on !== wanted.camera) return
+    if (on !== wanted.camera) return seenAgain()
     if (!on) return void (await mute(Track.Source.Camera, me.setCameraEnabled(false)))
-    if (me.getTrackPublication(Track.Source.Camera)) return void (await me.setCameraEnabled(true))
+    if (me.getTrackPublication(Track.Source.Camera)) return void (await me.setCameraEnabled(true).then(seenAgain))
     const tracks = await me.createTracks({ video: true })
     const off = () => tracks.forEach((track) => track.stop())
     if (live?.room !== room || !wanted.camera) return off()
@@ -624,6 +635,7 @@ function turnCamera(room: Room, on: boolean) {
       throw error
     }
     if (live?.room !== room) off()
+    seenAgain()
   }
   const work = (cameraWork?.room === room ? cameraWork.work.catch(() => {}) : Promise.resolve()).then(step)
   cameraWork = { room, work }
@@ -725,17 +737,25 @@ async function connect(ticket: Ticket) {
     if (mic && !wanted.mic) say('Your microphone went off, so the others don’t hear you.', 'error')
     if (camera && !wanted.camera) say('Your camera went off.', 'error')
   })
+  const names = new Map<LocalTrack, string | undefined>()
   // Each track goes by the name and the kind that the server gives it in its answer. With wrong ones a button would
   // switch off another track, or none, and the microphone would stay on behind it.
   room.on(RoomEvent.LocalTrackPublished, ({ source, track }) => {
     if (!track || live?.room !== room) return
-    const isMixedUp = source !== track.source || [...live.sent].some((other) => other !== track && other.sid === track.sid)
-    live.sent.add(track)
+    const isMixedUp = source !== track.source || [...names].some(([other, sid]) => other !== track && sid === track.sid)
+    names.set(track, track.sid)
     if (!isMixedUp) return
     say('The call ended, because the server mixed up what goes out from here.', 'error')
     void leaveCall()
   })
-  room.on(RoomEvent.LocalTrackUnpublished, ({ track }) => { if (track && live?.room === room) live.sent.delete(track) })
+  room.on(RoomEvent.LocalTrackUnpublished, ({ trackSid }) => names.forEach((sid, track) => { if (sid === trackSid) names.delete(track) }))
+  // It goes out from here on, and the server can take its time with the answer.
+  room.localParticipant.on(ParticipantEvent.LocalSenderCreated, (_, sent) => {
+    const track = sent as LocalTrack
+    if (live?.room !== room) return track.stop()
+    live.sent.add(track)
+    if ((track.source === Track.Source.Microphone && !wanted.mic) || (track.source === Track.Source.Camera && !wanted.camera)) track.mediaStreamTrack.enabled = false
+  })
   // The system can keep the microphone or the camera to itself, for example for a phone call or with a key of the laptop.
   room.on(RoomEvent.LocalTrackPublished, ({ track }) => {
     const what = track?.source === Track.Source.Microphone ? 'microphone' : track?.source === Track.Source.Camera ? 'camera' : null
@@ -1099,6 +1119,7 @@ export async function setScreen(on: boolean) {
     call.set((now) => now && { ...now, screen: false })
   }
   if (!on) {
+    goesOut(...SCREEN).forEach((track) => track.stop())
     if (live) await whileSwitching(live.room.localParticipant.setScreenShareEnabled(false)).catch(() => {})
     forgetShared()
     return look()

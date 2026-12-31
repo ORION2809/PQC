@@ -910,6 +910,18 @@ impl Words {
     }
 }
 
+impl Words {
+    /// Whether it says of all who are out that they went then, or later.
+    fn knows_when(&self, other: &Self) -> bool {
+        let mut out = other.gone.iter();
+        out.all(|(user, at)| {
+            other.has(user)
+                || !other.outside.contains_key(user)
+                || self.gone.get(user).is_some_and(|known| known >= at)
+        })
+    }
+}
+
 /// Words and their signature, as they stand on the server.
 #[derive(Clone, Deserialize)]
 struct Signed {
@@ -3181,7 +3193,10 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
     }
     let known_look = (named.is_none() || noted.named == book.named)
         && (pictured.is_none() || noted.pictured == book.pictured);
-    let to_note = is_old(&noted.who) || !noted.words.covers(&own_words) || !known_look;
+    let to_note = is_old(&noted.who)
+        || !noted.words.covers(&own_words)
+        || !noted.words.knows_when(&own_words)
+        || !known_look;
     if there.is_none() && (to_say || to_note) {
         // Names of people who never came would be passed on. This is tried again.
         return Err(Error::new(

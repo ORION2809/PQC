@@ -1,3 +1,4 @@
+import { UNSEEN, unpiled } from './names'
 import type { Content, FileInfo, Keys, Person } from './types'
 
 /**
@@ -124,7 +125,7 @@ export const isOnlyEmoji = (text: string) => text.length < 200 && UP_TO_THREE.te
 export function gist(content: Content | undefined, me: string | undefined, sender?: string, name?: string | null): string {
   const line = lineOf(content, me, sender, name)
   // In a notification a second line would look like the next message, from whomever it names.
-  return (content?.forwarded ? `Forwarded: ${line}` : line).replace(/[\s\p{Cc}]+/gu, ' ')
+  return unpiled(content?.forwarded ? `Forwarded: ${line}` : line).replace(UNSEEN, '').replace(/[\s\p{Cc}]+/gu, ' ')
 }
 
 function lineOf(content: Content | undefined, me: string | undefined, sender?: string, name?: string | null): string {

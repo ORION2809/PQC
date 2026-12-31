@@ -1,12 +1,12 @@
 /** Names that others chose: made harmless to show, and compared the way eyes compare them. */
 
 /** They change the direction of what stands around them, or can't be seen at all. Not the joiners that emoji and some scripts need. */
-const UNSEEN = /[\u00ad\u061c\u115f\u1160\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\u2800\u3164\ufeff\uffa0]/gu
+export const UNSEEN = /[\u00ad\u061c\u115f\u1160\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\u2800\u3164\ufeff\uffa0]/gu
 /** More signs on one letter than any script needs. They'd cover what stands above and below. */
-const PILED = /(\p{M}{4})\p{M}+/gu
+const PILED = /((?:[\u200c\u200d]*\p{M}){4})(?:[\u200c\u200d]*\p{M})+/gu
 
 /** The same for longer texts. Some scripts put a few more on one letter there. */
-export const unpiled = (text: string) => text.replace(/(\p{M}{8})\p{M}+/gu, '$1')
+export const unpiled = (text: string) => text.replace(/((?:[\u200c\u200d]*\p{M}){8})(?:[\u200c\u200d]*\p{M})+/gu, '$1')
 
 /** Nobody reads that far, and going through an endless name again and again would hold up the whole app. */
 const LONG = 1000

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { around, asWritten, askedFor, byName, calledThen, direction, elsewhere, fileName, fold, folded, links, mentionedIn, pieces, plainName, steady, tidy, twins, unmarked } from '../src/names.ts'
+import { around, asWritten, askedFor, byName, calledThen, direction, elsewhere, fileName, fold, folded, links, mentionedIn, pieces, plainName, steady, tidy, twins, unmarked, unpiled } from '../src/names.ts'
 
 test('A file’s name is only a name', () => {
   for (const [given, wanted] of [
@@ -259,4 +259,11 @@ test('whoever changed their name is still named in what was written before', () 
   assert.deepEqual(then('@Anna or @Eve, look', '@am77:x'), {})
   assert.deepEqual(then('mail@example.org', '@am77:x'), {})
   assert.deepEqual(mentionedIn('@Anna can you please look?', [{ user: '@am77:x', names: ['Anna'] }], [{ user: '@am77:x', names: now['@am77:x'] }]), ['@am77:x'])
+})
+
+test('Signs don’t pile up on one letter, whatever stands between them', () => {
+  const many = 'a' + '\u0301'.repeat(8) + ('\u200d' + '\u0301'.repeat(8)).repeat(50)
+  assert.ok(unpiled(many).length < 12, unpiled(many).length)
+  assert.ok(plainName(many).length < 12)
+  assert.equal(unpiled('👩‍👩‍👧 é కా'), '👩‍👩‍👧 é కా')
 })

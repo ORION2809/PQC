@@ -347,13 +347,10 @@ impl VerificationMachine {
         // have for this user if someone tries to have two verifications going
         // on at once.
         for old_verification in user_requests.values_mut() {
-            // Not part of the upstream SDK: the device that asks once more was closed in between, and
-            // knows nothing of its first question. Only the newer one counts.
-            let asks_again = !old_verification.we_started()
-                && !request.we_started()
-                && (old_verification.is_unanswered()
-                    || old_verification.other_device_id().is_some()
-                        && old_verification.other_device_id() == request.other_device_id());
+            // Not part of the upstream SDK: whoever asks once more was closed in between, and
+            // knows nothing of the first question, or asks from another device now. Only the
+            // newer one counts.
+            let asks_again = !old_verification.we_started() && !request.we_started();
             if asks_again {
                 let is_unanswered = old_verification.is_unanswered();
                 if !old_verification.is_cancelled()

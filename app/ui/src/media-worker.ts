@@ -16,6 +16,8 @@ type Transformer = { options: { kind: string } & Data; readable: ReadableStream<
 
 let people = new Map<string, Once>()
 const pipes = new Set<Pipe>()
+/** Names of tracks that LiveKit has given to a line which stays silent. */
+const unclear = new Set<string>()
 
 /**
  * LiveKit finds what opens a line by the name of its track, and the media server gives the names. With one
@@ -57,9 +59,13 @@ const page = self as unknown as { onmessage: (event: { data: { kind: string; dat
 function used(before: string, person: string, track: string): string | null {
   // Two lines can have one name also with the same person: one of them would go on under it, and carry the next one.
   const lines = [...pipes].filter((pipe) => pipe.track === before)
-  if (lines.length > 1) return null
-  const name = named(lines[0]?.person ?? person, before)
-  for (const line of lines) Object.assign(line, { person, track })
+  if (lines.length !== 1 || unclear.has(before)) {
+    // LiveKit goes by the new name all the same. That means this line from now on, whoever else has it.
+    unclear.add(track)
+    return null
+  }
+  const name = named(lines[0].person, before)
+  Object.assign(lines[0], { person, track })
   return name
 }
 
