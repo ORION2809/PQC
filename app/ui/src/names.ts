@@ -59,7 +59,7 @@ export function* links(text: string): Generator<{ at: number; link: string; href
     for (; end; end--) {
       const last = found[end - 1]
       // As in the address of a page about one of several things: …/Nacre_(shell)
-      if (PAIRS[last] ? left[last] <= (left[PAIRS[last]] ?? 0) : !/[.,;:!?'’…*]/.test(last)) break
+      if (PAIRS[last] ? left[last] <= (left[PAIRS[last]] ?? 0) : !/[.,;:!?'’…*`—–।॥،؛؟۔]/.test(last)) break
       if (PAIRS[last]) left[last]--
     }
     const link = found.slice(0, end)

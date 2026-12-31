@@ -17,7 +17,7 @@ export type Editing = { kind: 'reply' | 'edit'; item: Item; quiet?: boolean } | 
 
 const nameOfItem = ({ event, transaction }: Item) => event ?? transaction ?? ''
 
-export function Composer({ room, info, editing, onEditing, nameOf }: { room: RoomSummary; info: RoomInfo | null; editing: Editing; onEditing: (editing: Editing) => void; nameOf: (user: string) => string }) {
+export function Composer({ room, info, editing, onEditing, nameOf, called }: { room: RoomSummary; info: RoomInfo | null; editing: Editing; onEditing: (editing: Editing) => void; nameOf: (user: string) => string; called: (user: string, name?: string | null) => string }) {
   const me = useStore(app).user_id
   const [text, setText] = useState(() => draftOf(room.id))
   const [files, setFiles] = useState<File[]>(() => unsentFiles.get(room.id)?.files ?? [])
@@ -44,6 +44,9 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
   const typed = useRef(0)
   /** What was half written when a message was picked to be changed. */
   const kept = useRef('')
+  /** What that answered, and whom it named. */
+  const keptReply = useRef<Editing>(null)
+  const keptMentions = useRef(new Map<string, string>())
   const before = useRef<Editing>(null)
   /** What someone made of a message, when the change didn't go through. */
   /** Messages the engine didn't take, as they stand at the top of the box, and how many were sent. */
@@ -52,12 +55,14 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
   // The microphone goes off with the view: another chat, the lock, a warning in its place. Except
   // for the lock, what was said stays.
   const recording = useRef<VoiceRecorder | null>(null)
+  const answered = useRef<string | null>(null)
+  answered.current = editing?.kind === 'reply' ? editing.item.event : null
   const gone = useRef(false)
   useEffect(() => {
     gone.current = false
     return () => {
       gone.current = true
-      if (recording.current) void keepVoice(room.id, recording.current)
+      if (recording.current) void keepVoice(room.id, recording.current, answered.current)
     }
   }, [])
   const starting = useRef(false)
@@ -80,7 +85,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
     if (!voice) return
     recording.current = null
     setVoice(null)
-    void keepVoice(room.id, voice).then(() => !gone.current && setUnsent(unsentVoices.get(room.id) ?? null))
+    void keepVoice(room.id, voice, answered.current).then(() => !gone.current && setUnsent(unsentVoices.get(room.id) ?? null))
   }
   useEffect(() => { if (speaks) waits() }, [speaks])
   // Android gives an app that isn't in front only silence. The rest of the message would be empty.
@@ -113,11 +118,22 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
     const was = before.current
     before.current = editing
     if (editing?.kind === 'edit') {
-      if (was?.kind !== 'edit') kept.current = text
+      if (was?.kind !== 'edit') {
+        kept.current = text
+        keptReply.current = was && { ...was, quiet: true }
+        keptMentions.current = mentions.current
+      }
+      // Whom it names already. With two people of one name, the words alone don't say it.
+      mentions.current = new Map(editing.item.mentions?.map((user) => [user, [nameOf(user), shortName(user)].find((name) => editing.item.text?.includes(`@${name}`)) ?? nameOf(user)]))
       const id = nameOfItem(editing.item)
       setText(halfChanged.get(id)?.text ?? editing.item.text ?? '')
       halfChanged.delete(id)
-    } else if (was?.kind === 'edit') setText(kept.current)
+    } else if (was?.kind === 'edit') {
+      setText(kept.current)
+      mentions.current = keptMentions.current
+      if (!editing && keptReply.current) onEditing(keptReply.current)
+      keptReply.current = null
+    }
     setAsking(null)
   }, [editing])
   // After the menu has given the focus back to where it was.
@@ -176,7 +192,8 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
 
   async function send() {
     const words = text.trim()
-    if (!words) return
+    if (!words) return void (editing?.kind === 'edit' && say('A message can’t be empty. You can delete it instead.', 'error'))
+    setAsking(null)
     if (typed.current) run('timeline.typing', { room: room.id, on: false }).catch(() => {})
     typed.current = 0
     endOfWriting()
@@ -214,10 +231,16 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
     latest.current.text = ''
     onEditing(null)
     mentions.current.clear()
-    const sent = await handOver(room.id, words, () => attempt(run('timeline.send', { room: room.id, text: words, reply_to, mentions: mentioned, disappearing }).then(() => true)))
+    let lost = false
+    const sent = await handOver(room.id, words, () => attempt(run('timeline.send', { room: room.id, text: words, reply_to, mentions: mentioned, disappearing }).then(() => true, (error) => {
+      // An answer from long ago, and what it answers is neither here nor on the server any more.
+      lost = !!editing && !editing.item.sender && code(error) === 'not_found'
+      throw lost ? new Error('What this answers isn’t here any more. Your words are back in the box, without it.') : error
+    })))
     if (sent) return
     // It goes back into the box, before what was typed since. Of several, the first one stays on top.
-    picked.forEach((name, user) => mentions.current.set(user, name))
+    const whose = latest.current.here && latest.current.editing?.kind === 'edit' ? keptMentions : mentions
+    picked.forEach((name, user) => whose.current.set(user, name))
     const before = (now: string) => {
       const top = back.current.map((one) => one.words).join('\n')
       const stands = top !== '' && (now === top || now.startsWith(`${top}\n`))
@@ -226,13 +249,16 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
     }
     const { here, editing: doing, text: now } = latest.current
     // A message that is being changed has the box now.
-    if (here && doing?.kind === 'edit') kept.current = before(kept.current)
+    if (here && doing?.kind === 'edit') {
+      if (editing && !lost && !keptReply.current && !kept.current) keptReply.current = editing
+      kept.current = before(kept.current)
+    }
     else if (here) {
       setText((latest.current.text = before(now)))
       // It was an answer, and still is one.
-      if (editing && !doing && !now) onEditing(editing)
+      if (editing && !lost && !doing && !now) onEditing(editing)
     } else {
-      if (editing?.item.event && !draftOf(room.id).trim()) keepAnswer(room.id, editing.item.event)
+      if (editing?.item.event && !lost && !draftOf(room.id).trim()) keepAnswer(room.id, editing.item.event)
       keepDraft(room.id, before(draftOf(room.id)), 0)
     }
   }
@@ -246,6 +272,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
 
   /** Puts something where the cursor is. */
   function insert(piece: string) {
+    setAsking(null)
     const field = box.current
     if (!field) return setText((now) => now + piece)
     put(text.slice(0, field.selectionStart) + piece, text.slice(field.selectionEnd))
@@ -325,7 +352,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
   }
   // Over everything in here: a photo can be dropped on the chat while someone speaks. A call covers it.
   const chosen = files.length > 0 && !covered && (
-    <SendFiles files={files} onLeft={setFiles} room={room} disappearing={disappearing} replyTo={editing?.kind === 'reply' ? editing.item.event : null} onClose={() => { unsentFiles.delete(room.id); setFiles([]); if (editing?.kind === 'reply') onEditing(null) }} />
+    <SendFiles files={files} onLeft={setFiles} room={room} disappearing={disappearing} replyTo={editing?.kind === 'reply' ? editing.item.event : null} onClose={(sent) => { unsentFiles.delete(room.id); setFiles([]); if (sent && editing?.kind === 'reply') onEditing(null) }} />
   )
   if (voice) {
     return <><Recording voice={voice} onStop={() => (recording.current = null)} onEnd={(ready) => {
@@ -354,7 +381,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
           {suggestions.map((person, index) => (
             <li key={person.user_id} id={`suggestion-${index}`} role="option" aria-selected={index === choice}>
               <button type="button" onMouseDown={(event) => { event.preventDefault(); mention(index) }}>
-                <Avatar name={person.name ?? person.user_id} seed={person.user_id} url={person.avatar} size={26} /> {person.name ?? shortName(person.user_id)}
+                <Avatar name={person.name ?? person.user_id} seed={person.user_id} url={person.avatar} size={26} /> {called(person.user_id, person.name)}
               </button>
             </li>
           ))}
@@ -369,7 +396,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
           <IconButton icon={X} label="Stop" size={17} onClick={() => onEditing(null)} />
         </div>
       )}
-      <span className="unseen" role="status">{suggestions.length > 0 && `${suggestions.length === 1 ? '1 person' : `${suggestions.length} people`} to mention, ${suggestions[choice]?.name ?? shortName(suggestions[choice]?.user_id ?? '')} is chosen. Enter puts the name in.`}</span>
+      <span className="unseen" role="status">{suggestions.length > 0 && `${suggestions.length === 1 ? '1 person' : `${suggestions.length} people`} to mention, ${called(suggestions[choice]?.user_id ?? '', suggestions[choice]?.name)} is chosen. Enter puts the name in.`}</span>
       {Boolean(info?.disappearing) && <p className="disappears"><Hourglass size={12} aria-hidden /> Messages disappear after {disappearWords(info!.disappearing)}</p>}
       <div className="composer-line">
         <IconButton icon={Paperclip} label="Attach files" onClick={() => picker.current?.click()} disabled={editing?.kind === 'edit'} />
@@ -444,8 +471,8 @@ function Recording({ voice, onStop, onEnd }: { voice: VoiceRecorder; onStop: () 
 
 const MOST_FILES = 20
 
-/** `onLeft` gets the files that didn't go, so that trying again sends only those. */
-function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { files: File[]; onLeft: (files: File[]) => void; room: RoomSummary; disappearing?: number; replyTo?: string | null; onClose: () => void }) {
+/** `onLeft` gets the files that didn't go, so that trying again sends only those. `onClose` hears whether any did. */
+function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { files: File[]; onLeft: (files: File[]) => void; room: RoomSummary; disappearing?: number; replyTo?: string | null; onClose: (sent: boolean) => void }) {
   const [caption, setCaption] = useState(() => unsentFiles.get(room.id)?.caption ?? '')
   const [original, setOriginal] = useState(() => unsentFiles.get(room.id)?.original ?? false)
   const [busy, setBusy] = useState(false)
@@ -461,22 +488,22 @@ function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { fi
   }, [files])
 
   const sending = useRef(false)
+  const answers = useRef(replyTo ?? unsentFiles.get(room.id)?.reply_to)
   // The whole page can be drawn anew, for example in another time zone. They stand there again then.
-  useEffect(() => { if (!sending.current) unsentFiles.set(room.id, { files, caption, original }) }, [files, caption, original])
+  useEffect(() => { if (!sending.current) unsentFiles.set(room.id, { files, caption, original, reply_to: answers.current }) }, [files, caption, original])
   /** Another one can come while the first ones go out. */
   const now = useRef(files)
   now.current = files
   const went = useRef(false)
-  const answers = useRef(replyTo)
   const open = useRef(true)
   useEffect(() => { open.current = true; return () => void (open.current = false) }, [])
   /** A call or a notification can take the window away while they go out. Nobody has stopped them. */
   const goesOn = useRef(false)
   const close = () => {
     // They stay with their chat, and stand there again after the call.
-    if (closedByApp() && !sending.current) return void unsentFiles.set(room.id, { files: now.current, caption, original })
+    if (closedByApp() && !sending.current) return void unsentFiles.set(room.id, { files: now.current, caption, original, reply_to: answers.current })
     goesOn.current ||= closedByApp()
-    onClose()
+    onClose(went.current || goesOn.current)
   }
   const stopped = () => !open.current && !goesOn.current
   const byLock = (count: number) => { if (app.get().phase === 'locked') leftBehind(count) }
@@ -518,7 +545,7 @@ function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { fi
       if (rest.length && app.get().phase === 'ready') say(`${rest.length === 1 ? `“${fileName(rest[0].name)}” wasn’t` : `${rest.length} files weren’t`} sent to ${room.name}. Pick ${rest.length === 1 ? 'it' : 'them'} again.`, 'error')
       return
     }
-    if (!rest.length) return onClose()
+    if (!rest.length) return onClose(went.current)
     sending.current = false
     setCaption(words)
     onLeft(rest)
@@ -528,7 +555,7 @@ function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { fi
   /** The person keeps these to themselves. What else didn't go stays in the window. */
   function without(these: File[]) {
     const rest = files.filter((file) => !these.includes(file))
-    if (!rest.length) return onClose()
+    if (!rest.length) return onClose(went.current)
     onLeft(rest)
     setDoubtful(null)
   }
@@ -548,7 +575,7 @@ function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { fi
   return (
     <Dialog title={files.length === 1 ? `Send ${FILE_WORDS[files[0].type.split('/')[0]]?.toLowerCase() ?? 'file'}` : `Send ${files.length} files`} onClose={close} footer={
       <>
-        <Button look="plain" onClick={onClose}>Cancel</Button>
+        <Button look="plain" onClick={close}>Cancel</Button>
         <Button look="main" busy={busy} onClick={() => send()}>Send</Button>
       </>
     }>

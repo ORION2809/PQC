@@ -107,6 +107,7 @@ test('The addresses in a text', () => {
     ['「https://example.org/a」です', 'https://example.org/a'],
     ['“https://example.org/a” «https://example.org/b» <https://example.org/c>', 'https://example.org/a', 'https://example.org/b', 'https://example.org/c'],
     ['*https://example.org/a*, https://example.org/b…', 'https://example.org/a', 'https://example.org/b'],
+    ['`https://example.org/a`, https://example.org/b।  https://example.org/c، https://example.org/d؟ https://example.org/e—', 'https://example.org/a', 'https://example.org/b', 'https://example.org/c', 'https://example.org/d', 'https://example.org/e'],
     ['https://example.org:8443/a:b', 'https://example.org:8443/a:b'],
     ['mail ann@www.example.org, awww.nice, www. and https://, http://?', ],
     ['javascript:alert(1) data:text/html,x file:///etc/passwd'],

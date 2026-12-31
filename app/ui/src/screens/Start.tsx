@@ -496,16 +496,33 @@ export function StartOver({ seen, onClose }: { seen?: boolean; onClose: () => vo
 }
 
 /** The key to what's on this device is gone or broken. */
+/** The system's key storage is locked, or there is none. */
+export function Closed() {
+  const { problem } = useStore(app)
+  const [busy, setBusy] = useState(false)
+  return (
+    <Frame title="Nacre can’t open your chats." lead={problem}>
+      <Button look="main" wide busy={busy} onClick={async () => {
+        setBusy(true)
+        await refresh()
+        setBusy(false)
+      }}>Try again</Button>
+    </Frame>
+  )
+}
+
 export function Damaged() {
   const [sure, setSure] = useState(false)
+  const elsewhere = useStore(app).key_gone
   return (
-    <Frame title="This device lost its key." lead="Nacre can’t open what it keeps here. That happens when files of the app were damaged or moved to another device.">
-      <p>If you have a copy of the app’s folder, put it back and start Nacre again. Otherwise clear this device and sign in with your recovery key.</p>
+    <Frame title="This device lost its key." lead={elsewhere ? 'Your chats are still here, but the key storage of this computer doesn’t have the key that opens them.' : 'Nacre can’t open what it keeps here. That happens when files of the app were damaged or moved to another device.'}>
+      <p>{elsewhere ? 'That happens when you sign in to another desktop than before, because it has a key storage of its own. Go back to the one that you used, and everything is there again. Otherwise clear this device and sign in with your recovery key.' : 'If you have a copy of the app’s folder, put it back and start Nacre again. Otherwise clear this device and sign in with your recovery key.'}</p>
       <Button look="main" wide onClick={() => void refresh()}>Try again</Button>
       <Button look="danger" wide onClick={() => setSure(true)}>Clear this device</Button>
       {sure && (
         <Confirm title="Clear this device?" action="Clear" danger onDone={async (yes) => {
-          if (yes) await attempt(run('app.clear'))
+          // With another key the engine can't tell a passcode from damage, and this asks for neither.
+          if (yes) await attempt(run(elsewhere ? 'app.forget' : 'app.clear'))
           setSure(false)
         }}>
           <p>The chats on this device can’t be brought back after that. Your account and your other devices stay as they are.</p>

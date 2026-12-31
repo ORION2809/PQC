@@ -52,13 +52,33 @@ pub fn get(
     }
 }
 
+/// Whether this desktop has no key storage at all.
+pub fn is_missing(error: &(dyn std::error::Error + Send + Sync + 'static)) -> bool {
+    match error.downcast_ref::<Error>() {
+        Some(Error::Unavailable) => true,
+        // The bus is there, and knows nobody who keeps keys.
+        Some(problem @ (Error::Zbus(_) | Error::ZbusFdo(_))) => {
+            let words = problem.to_string();
+            ["ServiceUnknown", "NameHasNoOwner"]
+                .iter()
+                .any(|one| words.contains(one))
+        }
+        _ => false,
+    }
+}
+
 pub fn set(
     service: &str,
     user: &str,
     secret: &[u8],
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let store = SecretService::connect(EncryptionType::Dh)?;
-    let collection = store.get_default_collection()?;
+    let collection = match store.get_default_collection() {
+        // Nobody has kept anything there yet, for example after signing in without a password. The
+        // system asks for a new password then.
+        Err(Error::NoResult) => store.create_collection("Default keyring", "default")?,
+        found => found?,
+    };
     if collection.is_locked()? {
         collection.unlock()?;
     }

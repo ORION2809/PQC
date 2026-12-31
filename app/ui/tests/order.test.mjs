@@ -38,6 +38,8 @@ test('“off” waits for “on”, and nothing waits for another chat', () => {
 test('a draft doesn’t wait for the messages of its chat, and what only asks waits for nothing', () => {
   assert.equal(queueOf('timeline.send', { room: '!a' }), queueOf('timeline.edit', { room: '!a' }))
   assert.notEqual(queueOf('timeline.save_draft', { room: '!a' }), queueOf('timeline.send', { room: '!a' }))
+  assert.notEqual(queueOf('timeline.react', { room: '!a' }), queueOf('timeline.send', { room: '!a' }))
+  assert.equal(queueOf('timeline.react', { room: '!a' }), queueOf('timeline.react', { room: '!a' }))
   assert.equal(queueOf('rooms.info', { room: '!a' }), null)
   assert.equal(queueOf('app.state', {}), null)
 })

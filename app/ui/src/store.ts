@@ -2,9 +2,10 @@
 import { countsAsUnread, shortName } from './format'
 import { useSyncExternalStore } from 'react'
 import { type Change, changed } from './changes'
-import { listen, run, words } from './engine'
+import { code, listen, run, words } from './engine'
 import { forgetMedia, type Ready, type VoiceRecorder } from './media'
 import { inOrder, type Order } from './order'
+import { PHONE } from './system'
 import type { AppState, Item, MediaSource, Ringing, RoomSummary, Verification } from './types'
 
 export class Store<T> {
@@ -188,12 +189,14 @@ export function keepChange(item: string, room: string, text: string) {
   // The text box goes a moment after everything else.
   if (!CLOSED.includes(app.get().phase) && !gone.has(room)) halfChanged.set(item, { room, text })
 }
-export const unsentVoices = new Map<string, Ready>()
+type Answers = { reply_to?: string | null }
+export const unsentVoices = new Map<string, Ready & Answers>()
 /** Files that someone chose, and hadn't sent yet when a call or a notification took them away from it. */
-export const unsentFiles = new Map<string, { files: File[]; caption: string; original: boolean }>()
-export async function sendVoice(room: string, ready: Ready, about: { reply_to?: string | null; disappearing?: number }) {
+export const unsentFiles = new Map<string, { files: File[]; caption: string; original: boolean } & Answers>()
+export async function sendVoice(room: string, voice: Ready & Answers, about: Answers & { disappearing?: number }) {
   const now = life
   unsentVoices.delete(room)
+  const ready = { ...voice, reply_to: about.reply_to ?? voice.reply_to }
   const sent = await attempt(run('timeline.send_file', { room, ...about, ...ready }).then(() => true))
   if (!sent && life === now) unsentVoices.set(room, ready)
   return sent
@@ -212,12 +215,12 @@ export async function signOut() {
   if (answer?.still_listed) say('The server can’t be reached, so this device is still in your list. Remove it under Devices on another one.', 'error')
 }
 /** Someone went to another chat, or answered a call, while they spoke. What they said waits in its chat. */
-export async function keepVoice(room: string, voice: VoiceRecorder) {
+export async function keepVoice(room: string, voice: VoiceRecorder, reply_to?: string | null) {
   const now = life
   if (CLOSED.includes(app.get().phase) || voice.elapsed() < 1000) return void voice.cancel()
   const ready = await voice.finish().catch(() => null)
   if (!ready || life !== now || gone.has(room)) return
-  unsentVoices.set(room, ready)
+  unsentVoices.set(room, { ...ready, reply_to })
   say('Your voice message isn’t sent. It waits in its chat.')
 }
 export function keepDraft(room: string, text: string, wait = 600) {
@@ -597,13 +600,22 @@ let newPage = true
 export async function refresh() {
   // Now, and not when the answer comes: news can show the chats before that, and someone opens one.
   openedNow.clear()
-  const answer = await attempt(run<AppState>('app.start', { new_page: newPage }))
-  if (answer) newPage = false
-  else {
-    // Nothing is lost: the account is still there. Perhaps the connection is back in a moment.
-    if (app.get().phase === 'starting') setTimeout(() => void refresh(), 5000)
-    return
-  }
+  const answer = await run<AppState>('app.start', { new_page: newPage }).catch((error) => {
+    const { phase } = app.get()
+    // Another desktop on this computer keeps its keys elsewhere. Everything is still here.
+    if (code(error) === 'key_gone') app.set((now) => ({ ...now, phase: 'damaged', key_gone: true }))
+    // The system asks for a password now, and whoever presses “Cancel” there doesn't want to be asked every
+    // five seconds. A phone answers once it's unlocked.
+    else if (code(error) === 'device_storage' && !PHONE && ['starting', 'closed'].includes(phase)) app.set((now) => ({ ...now, phase: 'closed', problem: words(error) }))
+    else {
+      say(words(error), 'error')
+      // Nothing is lost: the account is still there. Perhaps the connection is back in a moment.
+      if (phase === 'starting') setTimeout(() => void refresh(), 5000)
+    }
+    return undefined
+  })
+  if (!answer) return
+  newPage = false
   if (states.isNews(answer.order)) app.set(answer)
   // Locked in the meantime, for example.
   const state = app.get()

@@ -20,6 +20,15 @@ const UNKNOWN: i64 = i64::MIN;
 /// Milliseconds that the server is ahead of this device.
 static AHEAD: AtomicI64 = AtomicI64::new(UNKNOWN);
 
+/// The least and the most that the server can be ahead, by all that it said.
+///
+/// It tells the time in whole seconds, so one answer alone is up to half a second
+/// off, and the next one is off by something else. What we sent would stand
+/// before or behind what others wrote in that time, as chance has it. But each
+/// answer leaves only a part of the second, and what fits all of them is right to
+/// a few milliseconds.
+static BETWEEN: Mutex<Option<(i64, i64)>> = Mutex::new(None);
+
 /// When the server said so, by both clocks of this device.
 static HEARD: Mutex<Option<(SystemTime, Instant)>> = Mutex::new(None);
 
@@ -34,6 +43,18 @@ fn ran_on(shown: SystemTime, passed: Duration, now: SystemTime) -> bool {
     const A_LITTLE: Duration = Duration::from_secs(5 * 60);
     let expected = shown + passed;
     now.duration_since(expected).unwrap_or_else(|earlier| earlier.duration()) < A_LITTLE
+}
+
+/// What still fits, now that this was heard too. The clocks don't run at quite the
+/// same speed, and someone can set one of them: then nothing fits any more, and
+/// only the newest answer counts.
+fn narrowed(before: Option<(i64, i64)>, now: (i64, i64)) -> (i64, i64) {
+    match before {
+        Some((least, most)) if least.max(now.0) <= most.min(now.1) => {
+            (least.max(now.0), most.min(now.1))
+        }
+        _ => now,
+    }
 }
 
 /// Milliseconds that the server is ahead of this device, to about a second.
@@ -68,11 +89,25 @@ pub fn start_with(ahead: i64) {
     }
 }
 
+/// Tests write events a millisecond apart, on a server that has the clock of this
+/// device but tells only its seconds. From here on it isn't asked any more.
+#[cfg(feature = "testing")]
+pub fn is_the_same_for_tests() {
+    THE_SAME.store(true, Ordering::Relaxed);
+    AHEAD.store(0, Ordering::Relaxed);
+}
+#[cfg(feature = "testing")]
+static THE_SAME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Look at the time in an answer that took this long.
 ///
 /// A server can write the time when it begins to answer, and a request for news
 /// is held for half a minute. So only quick answers count.
 pub(crate) fn heard(headers: &HeaderMap, took: Duration) {
+    #[cfg(feature = "testing")]
+    if THE_SAME.load(Ordering::Relaxed) {
+        return;
+    }
     if took > Duration::from_secs(2) || headers.contains_key(header::AGE) {
         return;
     }
@@ -81,12 +116,19 @@ pub(crate) fn heard(headers: &HeaderMap, took: Duration) {
     let millis = |time: SystemTime| {
         time.duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as i64)
     };
-    // It comes in whole seconds.
-    let there = millis(there) + 500 + took.as_millis() as i64 / 2;
     let now = SystemTime::now();
-    *HEARD.lock().unwrap_or_else(|broken| broken.into_inner()) = Some((now, Instant::now()));
-    let ahead = there - millis(now);
-    AHEAD.store(ahead, Ordering::Relaxed);
+    // It comes in whole seconds, and was written between the question and now.
+    let (there, here) = (millis(there), millis(now));
+    let heard = (there - here, there + 1000 - (here - took.as_millis() as i64));
+    let ahead = {
+        let mut between = BETWEEN.lock().unwrap_or_else(|broken| broken.into_inner());
+        let (least, most) = narrowed(*between, heard);
+        *between = Some((least, most));
+        *HEARD.lock().unwrap_or_else(|broken| broken.into_inner()) = Some((now, Instant::now()));
+        let ahead = (least + most) / 2;
+        AHEAD.store(ahead, Ordering::Relaxed);
+        ahead
+    };
     tell_the_crypto(ahead);
 }
 
@@ -130,6 +172,25 @@ mod tests {
         start_with(5 * 3_600_000);
         assert!(ahead().unwrap() < 4 * 3_600_000);
         assert!(ran_on_since());
+    }
+
+    #[test]
+    fn test_many_answers_tell_the_time_better_than_one() {
+        // The server is 12,345 ms ahead, and says whole seconds. Each answer takes 40 ms.
+        let said = |here: i64| {
+            let there = (here - 20 + 12_345) / 1000 * 1000;
+            (there - here, there + 1000 - (here - 40))
+        };
+        let mut between = None;
+        for turn in 0..60 {
+            let (least, most) = narrowed(between, said(1_000_000 + turn * 777));
+            assert!(least <= 12_345 && 12_345 <= most);
+            between = Some((least, most));
+        }
+        let (least, most) = between.unwrap();
+        assert!(((least + most) / 2 - 12_345).abs() <= 40, "{least} to {most}");
+        // Somebody set the clock of this device: what was known before doesn't fit.
+        assert_eq!(narrowed(between, (-5_000, -3_960)), (-5_000, -3_960));
     }
 
     #[test]

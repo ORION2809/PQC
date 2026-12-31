@@ -211,7 +211,10 @@ function Who({ x, y, people, me, called, onClose }: { x: number; y: number; peop
 }
 
 const copy = (text: string) => navigator.clipboard.writeText(text).then(() => say('Copied'), () => say('That couldn’t be copied.', 'error'))
-const linkAt = (target: EventTarget) => (target as Element).closest<HTMLAnchorElement>('a[href]')?.href
+const linkAt = (target: EventTarget) => {
+  const link = (target as Element).closest<HTMLElement>('a[href], .unclear-link')
+  return link instanceof HTMLAnchorElement ? link.href : link?.dataset.href
+}
 
 /** Whether a word that is marked lies under this point. Beside the words the browser marks the nearest one. */
 function onWord(x: number, y: number) {
@@ -286,7 +289,7 @@ function UnclearLink({ link, host, href }: { link: string; host: string; href: s
   const [asking, setAsking] = useState(false)
   return (
     <>
-      <button type="button" className="unclear-link" onClick={() => setAsking(true)}><bdi>{plainName(link)}</bdi></button>
+      <button type="button" className="unclear-link" data-href={href} onClick={() => setAsking(true)}><bdi>{plainName(link)}</bdi></button>
       {asking && (
         <Confirm title="Open this link?" action="Open" onDone={async (yes) => {
           setAsking(false)

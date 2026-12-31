@@ -213,8 +213,9 @@ main() {
   api=${NACRE_API:-https://api.github.com/repos/ORION2809/PQC}
   [ -d "$state/repository" ] || git init -q --bare "$state/repository"
 
-  local stuck=''
-  if [ -e "$state/mend" ]; then go_back || stuck=yes; fi
+  # `well` is 1 as long as the version that should run doesn't.
+  local stuck='' well=0
+  if [ -e "$state/mend" ]; then go_back || { stuck=yes; well=1; }; fi
   [ -z "$have" ] || newest_certificate
   [ -z "$have" ] || [ -n "$stuck" ] || heed_answers "${1:-}" || [ "${1:-}" != again ] || return 1
 
@@ -225,15 +226,15 @@ main() {
     rm -f "$state/tries"
   fi
   newest_app
-  [ "$want" != "$have" ] || return 0
-  ! grep -qxF "$want" "$state/refused" || return 0
+  [ "$want" != "$have" ] || return $well
+  ! grep -qxF "$want" "$state/refused" || return $well
   local tried='' broke=0 wait=0
   read -r tried broke wait 2> /dev/null < "$state/tries" || true
   [ "$tried" = "$want" ] || { broke=0; wait=0; }
-  [ "$(date +%s)" -ge "$wait" ] || return 0
+  [ "$(date +%s)" -ge "$wait" ] || return $well
   # While the version before doesn't come up, only a new one is worth a try.
   [ -z "$stuck" ] || [ "$tried" != "$want" ] || return 1
-  passed "$want" || return 0
+  passed "$want" || return $well
   if [ -n "$have" ] && [ "${1:-}" != allow ]; then
     case $(ask "compare/$have...$want?per_page=1" | python3 -c 'import json, sys; print(json.load(sys.stdin)["status"])') in
       ahead | diverged) ;;

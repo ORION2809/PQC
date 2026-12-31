@@ -43,7 +43,18 @@ pub(crate) async fn end_of(client: &Client, event: &EventId) -> Option<u64> {
 pub(crate) async fn mark(room: &Room, items: impl Iterator<Item = &mut Value>) {
     // Asked for only when it's needed, and once.
     let mut lasts = None;
-    for item in items.filter(|item| item["kind"] == "deleted") {
+    for item in items {
+        // What it answers can have ended before it. That one was emptied, and doesn't say why any more.
+        if item["reply"]["content"]["kind"] == "deleted"
+            && let Some(event) = item["reply"]["event"].as_str()
+            && let Ok(event) = OwnedEventId::try_from(event)
+            && let Some(end) = end_of(&room.client(), &event).await
+        {
+            item["reply"]["expires_at"] = json!(end);
+        }
+        if item["kind"] != "deleted" {
+            continue;
+        }
         let event = item["event"].as_str();
         let Some(event) = event.and_then(|id| OwnedEventId::try_from(id).ok()) else {
             continue;

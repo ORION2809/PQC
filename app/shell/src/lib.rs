@@ -38,19 +38,30 @@ use tokio::sync::{OnceCell, broadcast::error::RecvError};
 struct Shell(OnceCell<Engine>);
 
 impl Shell {
-    async fn engine(&self, app: &AppHandle) -> nacre_engine::Result<&Engine> {
-        self.0.get_or_try_init(|| start(app)).await
+    /// Whoever clears a device whose key is gone needs an engine with a new one for that.
+    async fn engine(&self, app: &AppHandle, command: &str) -> nacre_engine::Result<&Engine> {
+        self.0
+            .get_or_try_init(|| start(app, command == "app.forget"))
+            .await
     }
 }
 
-async fn start(app: &AppHandle) -> nacre_engine::Result<Engine> {
+async fn start(app: &AppHandle, anew: bool) -> nacre_engine::Result<Engine> {
     let problem = |text: String| nacre_engine::Error::new("device_storage", text);
     let dir = app
         .path()
         .app_local_data_dir()
         .map_err(|error| problem(error.to_string()))?;
-    let secret = secret::device_secret(app).await.map_err(|error| {
+    let secret = secret::device_secret(app, anew).await.map_err(|error| {
         tracing::error!("The device secret isn't available: {error}");
+        if error.is::<secret::Gone>() {
+            let words = "The key storage of this computer doesn’t have the key of Nacre.";
+            return nacre_engine::Error::new("key_gone", words);
+        }
+        #[cfg(target_os = "linux")]
+        if desktop_keys::is_missing(&*error) {
+            return problem("Nacre keeps its key in the key storage of the desktop, and there is none here. Install GNOME Keyring or KWallet, sign in to the desktop again, and start Nacre.".into());
+        }
         problem("This device’s key storage doesn’t answer. Unlock the device and try again.".into())
     })?;
     let engine = Engine::new(&dir.join("engine"), secret)?;
@@ -81,7 +92,11 @@ async fn engine(
     command: String,
     args: Value,
 ) -> Result<Value, nacre_engine::Error> {
-    shell.engine(&app).await?.dispatch(&command, args).await
+    shell
+        .engine(&app, &command)
+        .await?
+        .dispatch(&command, args)
+        .await
 }
 
 /// What the page has just saved came from somebody else. Only for a file that the person chose a
@@ -117,6 +132,39 @@ fn copy_secret(window: tauri::WebviewWindow, text: String) -> bool {
     #[cfg(not(windows))]
     let _ = (window, text);
     false
+}
+
+/// The number of unread messages, for whoever doesn't see the window. The title of the page alone
+/// stays inside it.
+#[tauri::command]
+fn show_unread(window: tauri::WebviewWindow, count: u32) {
+    #[cfg(desktop)]
+    {
+        let title = match count {
+            0 => "Nacre".to_owned(),
+            count => format!("({count}) Nacre"),
+        };
+        let _ = window.set_title(&title);
+        #[cfg(not(windows))]
+        let _ = window.set_badge_count((count > 0).then_some(count.into()));
+        #[cfg(windows)]
+        let _ = window.set_overlay_icon((count > 0).then(unread_dot));
+    }
+    #[cfg(not(desktop))]
+    let _ = (window, count);
+}
+
+/// The taskbar of Windows shows a small picture over the app's own, and no number.
+#[cfg(any(windows, test))]
+fn unread_dot() -> tauri::image::Image<'static> {
+    const SIZE: u32 = 16;
+    let dot = (0..SIZE * SIZE).flat_map(|at| {
+        let from_middle = |at: u32| at as f32 - (SIZE as f32 - 1.0) / 2.0;
+        let (x, y) = (from_middle(at % SIZE), from_middle(at / SIZE));
+        let edge = (SIZE as f32 / 2.0 - x.hypot(y)).clamp(0.0, 1.0);
+        [0xe5, 0x48, 0x4d, (edge * 255.0) as u8]
+    });
+    tauri::image::Image::new_owned(dot.collect(), SIZE, SIZE)
 }
 
 /// Whether this is the app's own page. The engine's events go to whatever page the window shows, so
@@ -165,7 +213,7 @@ fn allow_test_servers<R: tauri::Runtime>(mut context: tauri::Context<R>) -> taur
     context
 }
 
-#[cfg(desktop)]
+#[cfg(all(desktop, not(target_os = "macos")))]
 fn to_front(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
@@ -191,8 +239,18 @@ pub fn run() {
     let context = allow_test_servers(context);
 
     let builder = tauri::Builder::default();
-    // Two of them on the same files would each miss what the other one got.
-    #[cfg(desktop)]
+    // Whoever is asked here has just pressed “call” or “record”. Windows would keep a “Block” for ever,
+    // in a place that neither the app nor the system's settings show. Those settings still count.
+    #[cfg(windows)]
+    let builder = builder.on_permission_request(|_, kind| match kind {
+        tauri::webview::PermissionKind::Microphone | tauri::webview::PermissionKind::Camera => {
+            tauri::webview::PermissionResponse::Allow
+        }
+        _ => tauri::webview::PermissionResponse::Default,
+    });
+    // Two of them on the same files would each miss what the other one got. A Mac starts an app only once by
+    // itself, and there any other user of the computer could answer in place of the first one.
+    #[cfg(all(desktop, not(target_os = "macos")))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
         to_front(app)
     }));
@@ -205,6 +263,7 @@ pub fn run() {
             engine,
             came_from_elsewhere,
             copy_secret,
+            show_unread,
             #[cfg(target_os = "linux")]
             dropped::read_dropped,
             driver::test_answer
@@ -214,6 +273,7 @@ pub fn run() {
         engine,
         came_from_elsewhere,
         copy_secret,
+        show_unread,
         #[cfg(target_os = "linux")]
         dropped::read_dropped
     ]);
@@ -257,13 +317,57 @@ mod tests {
     /// after signing out.
     #[test]
     fn the_web_view_remembers_nothing_that_was_typed() {
-        let config: serde_json::Value =
-            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
-        let windows = config["app"]["windows"].as_array().unwrap();
-        assert!(!windows.is_empty());
-        for window in windows {
+        for window in windows() {
             assert_eq!(window["generalAutofillEnabled"], false);
         }
+    }
+
+    /// Each system can have a file of its own, and it takes the place of the whole list.
+    fn windows() -> Vec<serde_json::Value> {
+        [
+            include_str!("../tauri.conf.json"),
+            include_str!("../tauri.linux.conf.json"),
+            include_str!("../tauri.macos.conf.json"),
+        ]
+        .iter()
+        .flat_map(|file| {
+            let config: serde_json::Value = serde_json::from_str(file).unwrap();
+            let windows = config["app"]["windows"].as_array().unwrap().clone();
+            assert!(!windows.is_empty());
+            windows
+        })
+        .collect()
+    }
+
+    /// The box for writing would lie behind the taskbar of a small laptop, and F5 would end a call.
+    #[test]
+    fn the_window_fits_the_screen_and_no_key_starts_the_page_again() {
+        for window in windows() {
+            assert_eq!(window["preventOverflow"], true);
+            assert_eq!(window["browserAcceleratorKeys"], false);
+        }
+    }
+
+    /// Without these a signed app never even asks for the microphone.
+    #[test]
+    fn a_signed_app_for_the_mac_may_ask_for_the_microphone_and_the_camera() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(
+            config["bundle"]["macOS"]["entitlements"],
+            "Entitlements.plist"
+        );
+        let rights = include_str!("../Entitlements.plist");
+        for right in ["audio-input", "camera"] {
+            assert!(rights.contains(&format!("com.apple.security.device.{right}</key>")));
+        }
+    }
+
+    #[test]
+    fn the_dot_on_the_taskbar_is_round() {
+        let dot = super::unread_dot();
+        let opaque = |x: usize, y: usize| dot.rgba()[(y * 16 + x) * 4 + 3];
+        assert_eq!((opaque(0, 0), opaque(8, 8), opaque(15, 15)), (0, 255, 0));
     }
 
     #[test]
