@@ -228,6 +228,11 @@ async function line(ports, seed, port = 0) {
       request.resume()
       return void answer.writeHead(413, { 'content-type': 'application/json' }).end('{"errcode":"M_TOO_LARGE","error":"event too large"}')
     }
+    // 'weak': the server has a rule for passwords, and takes no new one.
+    if (me.mode === 'weak' && /\/account\/password/.test(request.url)) {
+      request.resume()
+      return void answer.writeHead(400, { 'content-type': 'application/json' }).end('{"errcode":"M_PASSWORD_TOO_SHORT","error":"Password must be at least 14 characters long"}')
+    }
     const bad = me.mode === 'lossy'
     // The request never arrives.
     if (bad && dice.chance(0.15)) { me.counts.lost++; return request.destroy() }

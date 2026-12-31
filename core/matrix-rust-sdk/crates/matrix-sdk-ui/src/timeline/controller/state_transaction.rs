@@ -855,7 +855,9 @@ impl<'a, P: RoomDataProvider> TimelineStateTransaction<'a, P> {
             TimelineEventKind::UnableToDecrypt { utd_info, event } => (event, Some(utd_info)),
             _ => (event.kind.into_raw(), None),
         };
-        let shows_reading = matrix_sdk::event_cache::shows_reading(&raw);
+        // What is still closed counts as something that a person wrote.
+        let shows_reading =
+            utd_info.is_some() || matrix_sdk::event_cache::shows_reading(&raw);
 
         let (
             event_id,
@@ -1157,9 +1159,6 @@ impl<'a, P: RoomDataProvider> TimelineStateTransaction<'a, P> {
         {
             self.load_read_receipts_for_event(&event_id, room_data_provider).await;
 
-            self.maybe_add_implicit_read_receipt(&event_id, sender, timestamp);
-        } else if settings.track_read_receipts.is_enabled() {
-            // Only now it can be opened, and shows that its sender wrote it.
             self.maybe_add_implicit_read_receipt(&event_id, sender, timestamp);
         }
     }
