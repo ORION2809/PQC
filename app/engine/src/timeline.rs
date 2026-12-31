@@ -1089,7 +1089,7 @@ impl Engine {
             .ok_or_else(|| Error::not_found("message"))
     }
 
-    async fn send_file(&self, timeline: &Timeline, args: SendFile) -> Result<()> {
+    async fn send_file(&self, timeline: &Timeline, mut args: SendFile) -> Result<()> {
         must_fit(args.caption.as_deref().unwrap_or_default(), LONGEST / 2)?;
         let mime: mime::Mime = args.mime.parse().unwrap_or(mime::APPLICATION_OCTET_STREAM);
         let decode = |data: &str| {
@@ -1097,7 +1097,7 @@ impl Engine {
                 .decode(data)
                 .map_err(|_| Error::bad_request("The file is damaged"))
         };
-        let bytes = decode(&args.data)?;
+        let bytes = decode(&std::mem::take(&mut args.data))?;
         let size = u32::try_from(bytes.len()).ok().map(UInt::from);
         // Without a connection the file waits like any message, and the server has the last word.
         let client = timeline.room().client();

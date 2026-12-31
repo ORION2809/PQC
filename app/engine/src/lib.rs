@@ -223,10 +223,19 @@ impl Engine {
         let closed = self.0.closed.load(Ordering::SeqCst);
         let area = command.split_once('.').map_or(command, |(area, _)| area);
         let mut tries = 0;
+        // A file that is sent is a big one, and nothing is sent twice.
+        let more_than_once = HARMLESS_TWICE.contains(&command);
+        let mut args = Some(args);
         let answer = loop {
+            let these = if more_than_once {
+                args.clone()
+            } else {
+                args.take()
+            };
+            let these = these.expect("only what is harmless twice comes here again");
             let from = Instant::now();
             let answer = tokio::select! {
-                answer = self.carry_out(area, command, args.clone()) => answer,
+                answer = self.carry_out(area, command, these) => answer,
                 full = self.waits_for_space(area) => Err(full),
             };
             let brief = |error: &Error| {
@@ -235,7 +244,7 @@ impl Engine {
             };
             tries += 1;
             if tries == 3
-                || !HARMLESS_TWICE.contains(&command)
+                || !more_than_once
                 || !answer.as_ref().is_err_and(brief)
                 || closed != self.0.closed.load(Ordering::SeqCst)
             {

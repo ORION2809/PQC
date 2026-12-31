@@ -156,6 +156,12 @@ impl Reads {
             || moved && now == 0
         {
             all.remove(room.room_id());
+            // The entry can be from before the server's answer.
+            if chat["unread"].as_u64().is_some_and(|seen| seen > now) {
+                chat["unread"] = json!(now);
+                chat["mentions"] = json!(room.num_unread_mentions());
+                chat["marked_unread"] = json!(room.is_marked_unread());
+            }
             return;
         }
         for (name, seen) in [("unread", read.unread), ("mentions", read.mentions)] {

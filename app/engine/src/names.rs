@@ -139,21 +139,23 @@ async fn note(client: &Client, user: &UserId, said: Said) -> Result<bool> {
     let Some(own) = client.user_id() else {
         return Ok(false);
     };
-    let (is_news, names) = {
+    let (_, news) = {
         let mut heard = HEARD.write().expect("not poisoned");
         let names = heard.entry(own.to_owned()).or_default();
-        (hear(names, user, said, there()), names.clone())
+        let is_news = hear(names, user, said, there());
+        // Nearly always it's what everyone knows, and the list holds all people ever heard of.
+        (is_news, is_news.then(|| names.clone()))
     };
-    if is_news {
+    if let Some(names) = &news {
         if user == own
             && let Some(said) = names.get(own)
         {
             said.say(client);
         }
-        let names = serde_json::to_vec(&names)?;
+        let names = serde_json::to_vec(names)?;
         client.state_store().set_custom_value(KEY, names).await?;
     }
-    Ok(is_news)
+    Ok(news.is_some())
 }
 
 /// This user has a new name, or signed in on a new device, and the server said what it is.

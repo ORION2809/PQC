@@ -80,7 +80,11 @@ export function forgetMedia() {
 /** `unasked` is what nobody opened. It has to be small, and there's only so much of it in a day. */
 async function fetched(source: MediaSource, mime?: string, size?: number, unasked = false): Promise<Opened> {
   const { data } = await run<{ data: string }>('media.get', { source, size, unasked })
-  const bytes = Uint8Array.from(atob(data), (letter) => letter.charCodeAt(0))
+  // Letter by letter: made from the text at once, a list of all its letters would be there for a moment, and a
+  // video fills the memory of a small phone with that.
+  const letters = atob(data)
+  const bytes = new Uint8Array(letters.length)
+  for (let at = 0; at < letters.length; at++) bytes[at] = letters.charCodeAt(at)
   return { blob: new Blob([bytes], { type: safeType(mime) }), size: sizeOf(bytes) }
 }
 const file = (source: MediaSource, mime?: string, size?: number, unasked?: boolean) => keep(keyOf(source), () => fetched(source, mime, size, unasked))

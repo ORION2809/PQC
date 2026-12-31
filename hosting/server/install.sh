@@ -143,7 +143,8 @@ if [ ! -x "$programs/nacre-call-token" ]; then
   install -d -o nacre-build -g nacre-build "$build"
   cp -r "$repo/app/call-token" "$repo/app/Cargo.toml" "$repo/app/Cargo.lock" "$build/"
   # Only this one member, so that the build doesn't need the rest of the app.
-  sed -i -E 's/^members = .*/members = ["call-token"]/' "$build/Cargo.toml"
+  # The library that the app uses in a version of its own isn't here either.
+  sed -i -E -e 's/^members = .*/members = ["call-token"]/' -e '/^\[patch\./,/^$/d' "$build/Cargo.toml"
   chown -R nacre-build: "$build"
   cargo=$(ls /usr/bin/cargo-1.[0-9]* 2> /dev/null | sort -V | tail -1 || true)
   in_build() {
@@ -265,7 +266,10 @@ turn() {
     echo "$now" > "/var/lib/nacre/runs/$what"
   fi
 }
+# Whose chats run, for nacre-update: from here on the database can be this version's.
+rm -f /var/lib/nacre/chats
 turn restart synapse "$here/requirements.txt" /etc/nacre/synapse/*
+echo "${NACRE_VERSION:-by hand}" > /var/lib/nacre/chats
 turn restart livekit /usr/local/bin/livekit-server /etc/nacre/livekit.yaml
 turn restart nacre-ticket /usr/local/bin/nacre-call-token /etc/nacre/ticket.env
 turn reload-or-restart nginx /etc/nginx/nginx.conf

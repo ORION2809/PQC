@@ -2,12 +2,12 @@
 # Keeps the copies of two nights on the machine. No longer, or old messages would live on in them.
 # The night starts at a time that varies a little, so what is 35 hours old counts as the copy before last.
 set -euo pipefail
+# Never while an update or nacre-restore moves databases about. Others have to be able to open this file.
+exec 9> /run/nacre-update.lock
 umask 077
 to=/var/backups/nacre
 mkdir -p "$to"
 cd /
-# Never while an update or nacre-restore moves databases about.
-exec 9> /run/nacre-update.lock
 flock -w 7200 9 || { echo "nacre-backup: an update has run for two hours"; exit 1; }
 # The copy before last makes room first, but the newest one stays until there's a new one.
 newest=$(find "$to" -name 'synapse-*.dump' | sort | tail -1)

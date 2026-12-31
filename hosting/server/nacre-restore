@@ -5,6 +5,7 @@
 # `restored` below that it was the server that forgot them, and ask for the password. Without it they
 # would take themselves for removed, and delete the chats that they hold.
 set -euo pipefail
+exec 9> /run/nacre-update.lock
 umask 077
 copy=${1:-$(find /var/backups/nacre -name 'synapse-*.dump' | sort | tail -1)}
 [ -s "$copy" ] || { echo "There's no copy at '$copy'"; exit 1; }
@@ -15,7 +16,6 @@ exec 8< "$copy"
 cd /
 # An update would start Synapse again in the middle of this. One that has begun comes to its end first,
 # and so does what runs at night.
-exec 9> /run/nacre-update.lock
 flock 9
 # Next to the one that runs, so that a broken copy costs nothing. A half one would only take the room.
 trap 'sql -c "drop database if exists synapse_copy"' EXIT
@@ -25,6 +25,7 @@ needs=$(sql -At -c "select coalesce(max(pg_database_size(datname)), 0) / 1000000
 room=$(df --output=avail -BMB /var/lib/postgresql | tail -1 | tr -dc 0-9)
 if [ "$needs" -gt "$room" ]; then
   echo "The database takes $needs MB and a second one has to fit beside it, but only $room MB are free. Nothing was changed."
+  echo "If it was put back today already, the one from before still lies there: sudo -u postgres dropdb synapse_failed"
   exit 1
 fi
 sql -c "create database synapse_copy owner synapse encoding 'UTF8' locale 'C' template template0"

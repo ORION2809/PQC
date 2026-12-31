@@ -31,6 +31,12 @@ export function useOne<T>(store: Store<Record<string, T>>, room: string): T | un
   return useSyncExternalStore(store.subscribe, () => store.get()[room])
 }
 
+/** One plain value out of a store. Whoever wants to know only that isn't drawn again when the rest changes: a
+ *  call changes whenever somebody in it begins or stops to speak. */
+export function usePart<T, P extends string | number | boolean | null | undefined>(store: Store<T>, part: (all: T) => P): P {
+  return useSyncExternalStore(store.subscribe, () => part(store.get()))
+}
+
 export const ofAccount: (() => void)[] = []
 /** A setting that stays on this device. Never anything from a chat. With `account`, it goes when that signs out. */
 export function kept<T>(name: string, initial: T, account = false): Store<T> {

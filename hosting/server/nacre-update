@@ -74,7 +74,6 @@ swap() { sql -1 -c "alter database synapse rename to $1" -c "alter database $2 r
 # The database as it was before the update. The one that went wrong is kept beside it until the next
 # night, and comes back if it wasn't the reason. Only once for each update.
 turn_back_database() {
-  touch "$state/turned"
   sql -c 'drop database if exists synapse_before' || return
   if [ "$(sql -At -c "select pg_database_size('synapse') / 1000000")" -gt "$(df --output=avail -BMB /var/lib/postgresql | tail -1 | tr -dc 0-9)" ]; then
     say "There's no room for the database from before beside this one"
@@ -86,6 +85,7 @@ turn_back_database() {
   systemctl stop synapse
   forgot || return
   sql -c 'drop database if exists synapse_failed' || return
+  touch "$state/turned"
   swap synapse_failed synapse_before || return
   apply "$have" put || {
     # With this one people can write again, so it stays, whatever else is broken.
@@ -151,9 +151,9 @@ heed_answers() {
 
 # certbot tells of a new certificate only once, and never again if something was in the way just then.
 newest_certificate() {
-  local live=/etc/letsencrypt/live/nacre/fullchain.pem hook=/etc/letsencrypt/renewal-hooks/deploy/nacre-certificate
-  [ -s "$live" ] && [ -x "$hook" ] || return 0
-  cmp -s "$live" /etc/nacre/tls/fullchain.pem || "$hook" || true
+  local live=/etc/letsencrypt/live/nacre hook=/etc/letsencrypt/renewal-hooks/deploy/nacre-certificate
+  [ -s "$live/fullchain.pem" ] && [ -x "$hook" ] || return 0
+  [ "$(cat "$live/privkey.pem" "$live/fullchain.pem" | sha256sum)" = "$(cat /etc/nacre/tls/handed 2> /dev/null)" ] || "$hook" || true
 }
 
 # Whatever happens to the new version, what people use goes on. Only when something was changed here:
@@ -198,7 +198,11 @@ main() {
   fi
 
   exec 9> /run/nacre-update.lock
-  flock -n 9 || return 0
+  if [ -n "${1:-}" ]; then
+    flock -n 9 || { say "Something else is at work: an update, or what runs at night. This begins after it"; flock 9; }
+  else
+    flock -n 9 || return 0
+  fi
   if [ -f /etc/nacre/answers ]; then
     set -a
     # shellcheck disable=SC1091
@@ -255,8 +259,9 @@ main() {
     fi
     # When the machine went off in the middle of the step below, the database can be the new version's
     # already. Then the copy from before that is the good one.
-    # With the version before, people can write to this one: so it is good, and newer.
-    if { [ -z "$stuck" ] && [ ! -e "$state/putting" ]; } || [ ! -s "$copy" ] || chats_run; then
+    # While the version before runs with it and people write, though, it's good, and newer than the copy.
+    if { [ -z "$stuck" ] && [ ! -e "$state/putting" ]; } || [ ! -s "$copy" ] ||
+      { [ "$(cat "$state/chats" 2> /dev/null)" = "$have" ] && chats_run; }; then
       copy_database "$copy" || { later 10; return 1; }
     fi
     rm -f "$state/turned"

@@ -216,6 +216,14 @@ impl RoomIndex {
         self.incomplete.as_mut().is_some_and(|one| !std::mem::replace(&mut one.told, true))
     }
 
+    /// Not part of the upstream SDK: whether something about it is only known in
+    /// memory, so that it has to stay open.
+    pub fn has_to_stay(&self) -> bool {
+        self.incomplete.is_some()
+            || !self.uncommitted_adds.is_empty()
+            || !self.uncommitted_removes.is_empty()
+    }
+
     /// Not part of the upstream SDK: all of the room's events are in it again.
     pub fn is_whole_again(&mut self) {
         if let Some(Incomplete { mark, .. }) = self.incomplete.take()
@@ -241,6 +249,11 @@ impl RoomIndex {
 
         let mut merge_policy = LogMergePolicy::default();
         merge_policy.set_min_num_segments(2);
+        // Not part of the upstream SDK. By default all segments of up to 10,000
+        // messages are of the same layer, so each new message was merged with all of
+        // them: in a long chat megabytes were decrypted, put together and written for
+        // one word.
+        merge_policy.set_min_layer_size(256);
         // A deleted message stays in its segment until that is merged. In a chat
         // where nobody writes any more, that would be for ever.
         merge_policy.set_del_docs_ratio_before_merge(deleted);
@@ -796,6 +809,40 @@ mod tests {
 
         assert_eq!(index.index.searchable_segment_ids().unwrap().len(), 1);
         assert_eq!(index.search("body", 100, None).unwrap().events.len(), 10);
+    }
+
+    #[test]
+    fn test_a_new_message_leaves_a_long_chat_as_it_is() {
+        let room_id = room_id!("!room_id:localhost");
+        let mut index = RoomIndexBuilder::new_in_memory(room_id).build();
+        let add = |id: String| {
+            let event_id = EventId::parse(format!("${id}:localhost")).unwrap();
+            RoomIndexOperation::Add(IndexableEvent::new(
+                event_id.clone(),
+                event_id,
+                user_id!("@user_id:localhost").to_owned(),
+                None,
+                format!("word{id}"),
+            ))
+        };
+        index.bulk_execute((0..2000).map(|at| add(format!("old{at}"))).collect()).unwrap();
+        // What several threads wrote at once comes together first.
+        for at in 0..3 {
+            index.execute(add(format!("first{at}"))).unwrap();
+        }
+        let long = |index: &RoomIndex| -> Vec<_> {
+            let all = index.index.searchable_segment_metas().unwrap();
+            // The new ones don't pile up, since each has files of its own.
+            assert!(all.len() < 5, "{}", all.len());
+            all.iter().filter(|one| one.num_docs() > 400).map(|one| one.id()).collect()
+        };
+        let before = long(&index);
+        assert!(!before.is_empty());
+        for at in 0..100 {
+            index.execute(add(format!("new{at}"))).unwrap();
+        }
+        assert_eq!(long(&index), before);
+        assert_eq!(index.search("wordnew99", 5, None).unwrap().events.len(), 1);
     }
 
     #[test]

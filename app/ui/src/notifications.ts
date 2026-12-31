@@ -212,15 +212,15 @@ if (inApp && /Android/.test(navigator.userAgent)) {
   }).catch(() => {})
 }
 
-let pressed: string | undefined
+const pressed = new Set<string>()
 const MAC = /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints < 2
 if (inApp) {
   void import('@tauri-apps/api/core').then(({ addPluginListener }) => {
     // See the shell's lib.rs for why not on a Mac.
     if (!MAC) void addPluginListener('notification', 'actionPerformed', ({ notification, press }: { notification?: { extra?: { room?: string } }; press?: string }) => {
       // An iPhone says it more than once when the press started the app.
-      if (press && press === pressed) return
-      pressed = press
+      if (press && pressed.has(press)) return
+      if (press) pressed.add(press)
       if (notification?.extra?.room) follow(notification.extra.room)
     })
     // It started the app, and nobody listened yet.

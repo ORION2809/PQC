@@ -1148,9 +1148,14 @@ async fn list(active: &Active, changed: Option<&BTreeSet<OwnedRoomId>>) -> Resul
     rooms.retain(|room| !room.is_space());
     // An answer that was on its way when a chat was deleted brings it back until it's cleared again.
     let gone = active.deleted_chats().await;
-    let before = match changed {
-        Some(_) => active.listed.lock().expect("not poisoned").clone(),
-        None => Listed::new(),
+    let before = {
+        let mut listed = active.listed.lock().expect("not poisoned");
+        // Whoever begins after this looks at all of them, too. What was changed here just now, like
+        // “Mute”, would otherwise come back for a while, out of an entry from before.
+        if changed.is_none() {
+            listed.clear();
+        }
+        listed.clone()
     };
     let looks = rooms.iter().map(async |room| {
         let id = room.room_id();
@@ -1171,16 +1176,14 @@ async fn list(active: &Active, changed: Option<&BTreeSet<OwnedRoomId>>) -> Resul
     let mut chats = join_all(looks).await;
     {
         let mut listed = active.listed.lock().expect("not poisoned");
-        if changed.is_none() {
-            listed.retain(|id, _| rooms.iter().any(|room| room.room_id() == id));
-        }
         for (room, chat) in rooms.iter().zip(&mut chats) {
             let id = room.room_id();
-            let looked = changed.is_none_or(|changed| changed.contains(id));
+            let looked =
+                !before.contains_key(id) || changed.is_none_or(|changed| changed.contains(id));
             // Someone else can have looked later, and be done already.
             match listed.get(id) {
                 Some((newer, known)) if *newer > order => *chat = known.clone(),
-                Some(_) if !looked => (),
+                _ if !looked => (),
                 _ => drop(listed.insert(id.to_owned(), (order, chat.clone()))),
             }
         }

@@ -40,8 +40,8 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
   const contact = useContact(other?.user_id)
   // The keyboard goes where the eyes go, and back again.
   const panel = useRef<HTMLElement>(null)
+  const [before] = useState(() => document.activeElement as HTMLElement | null)
   useEffect(() => {
-    const before = document.activeElement as HTMLElement | null
     panel.current?.focus()
     return () => void (before?.isConnected && document.activeElement === document.body && before.focus())
   }, [Boolean(info)])

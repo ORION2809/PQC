@@ -18,14 +18,14 @@ what it leaves:
 """
 
 import json
-import os
 import shutil
 import time
 
 import psycopg2
 import psycopg2.errors
 
-days = float(os.environ.get("NACRE_KEEP_DAYS", "30"))
+# What the server's other parts were told last, see settings.py and install.sh.
+days = int(open("/var/www/nacre/about/keep").read())
 now = int(time.time() * 1000)
 old = now - int(days * 86_400_000)
 ROOM = "/var/lib/postgresql"
