@@ -6,7 +6,7 @@ import { Composer, type Editing } from '../parts/Composer'
 import { Busy, type Called, MessageRow, Note } from '../parts/Message'
 import { call, joinCall, setCamera } from '../call'
 import { run } from '../engine'
-import { countsAsUnread, gist, isBubble, people, day, keysOf, withDays, OVER, shortName, shownState, exactly } from '../format'
+import { countsAsUnread, gist, isBubble, people, day, keysOf, withDays, OVER, shortName, shownState, exactly, counted } from '../format'
 import { twins } from '../names'
 import { goesInOrOut, howCallsEnded } from '../ended'
 import { inView, isCovered, OPEN_WINDOWS } from '../system'
@@ -276,7 +276,7 @@ function Left({ room, contact }: { room: RoomSummary; contact: string }) {
 }
 
 const Away = ({ from, days }: Absence) => (
-  <div className="note" data-testid="away">Messages may be missing here, and some above may have been changed or deleted since. This device was away since {day(from)}, and the server deletes messages after {days} days.</div>
+  <div className="note" data-testid="away">Messages may be missing here, and some above may have been changed or deleted since. This device was away since {day(from)}, and the server deletes messages after {counted(days, 'day')}.</div>
 )
 
 function Day({ at, away }: { at: number; away?: Absence }) {
@@ -487,6 +487,7 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
   // One time for the whole page. A message is either still shown and has a wake-up ahead, or it's gone:
   // with two looks at the clock it could be neither, and stayed until something else happened.
   const now = Date.now()
+  useStore(today)
   const shown = withDays(withoutSetup(items.filter(visible(now, room.direct)), room.direct), (id, at) => ({ id, at, kind: 'day', event: null }) as Item)
   // Whoever comes back wants to go on where they stopped. If all that is new fits on the screen, that
   // is the end. Otherwise it's the first of the new ones, and the chat counts as read at its end.
@@ -720,6 +721,8 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
   // Whoever was at the end has seen them, also when nothing new came since.
   useEffect(() => { if (atEnd) setMissed(0) }, [atEnd])
 
+  // What waited to be sent can come first, and what others wrote meanwhile then goes above it.
+  const both = arrived && [arrived, shown.findLast((item) => item.event && countsAsUnread(item))].map((item) => item && keyOf(item)).join(' ')
   useEffect(() => {
     if (lacks) return
     const read = () => {
@@ -731,13 +734,13 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
       away.current = false
       if (!atEnd) return readHere.current()
       gotTo.current = markOf(arrived)
-      saidRead.current = arrived && keyOf(arrived)
+      saidRead.current = both
       void markRead(room.id)
     }
     // Whoever marks the open chat as unread and comes back to the window later, or closes the settings
     // that lay over it, hasn't read it once more.
     const back = () => {
-      if (!(atEnd && !covered && !wanted && inView() && arrived && saidRead.current === keyOf(arrived))) return read()
+      if (!(atEnd && !covered && !wanted && inView() && arrived && saidRead.current === both)) return read()
       away.current = false
     }
     back()
@@ -747,7 +750,7 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
       removeEventListener('focus', back)
       document.removeEventListener('visibilitychange', back)
     }
-  }, [arrived?.event, atEnd, room.id, covered, Boolean(wanted), lacks])
+  }, [both, atEnd, room.id, covered, Boolean(wanted), lacks])
 
   // Messages that disappear go when their time comes, also without news.
   const nextEnd = Math.min(...[...shown, ...[...inUse.current.values()].map(({ item }) => item)].flatMap((item) => [item.expires_at, item.reply?.expires_at]).filter((at): at is number => !!at && at > now))

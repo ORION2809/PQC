@@ -147,6 +147,7 @@ pub(crate) fn watch(active: &Arc<Active>) {
     active.spawn(async move {
         let mut saved = None;
         let mut used = ahead();
+        let mut told = server_clock::ahead();
         let mut latest_saved = 0;
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
@@ -162,7 +163,10 @@ pub(crate) fn watch(active: &Arc<Active>) {
                 }
             }
             let now = believed(server_clock::ahead());
-            if (used - now).abs() >= A_LITTLE {
+            // One that is off by days isn't used, but the times on the screen are other ones once it's right.
+            let was = std::mem::replace(&mut told, server_clock::ahead());
+            let corrected = was.unwrap_or(0).abs_diff(told.unwrap_or(0)) >= A_LITTLE as u64;
+            if corrected || (used - now).abs() >= A_LITTLE {
                 used = now;
                 // What ends was reckoned with the other difference.
                 if let Some(active) = weak.upgrade() {

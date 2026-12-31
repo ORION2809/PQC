@@ -63,6 +63,7 @@ impl From<VaultError> for Error {
             VaultError::Wait(left) => {
                 let seconds = left.as_secs() + 1;
                 let left = match seconds.div_ceil(60) {
+                    1 if seconds == 1 => "a second".to_owned(),
                     1 if seconds < 60 => format!("{seconds} seconds"),
                     1 => "a minute".to_owned(),
                     minutes => format!("{minutes} minutes"),

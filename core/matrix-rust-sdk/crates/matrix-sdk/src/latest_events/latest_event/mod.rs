@@ -53,6 +53,10 @@ pub(super) struct LatestEvent {
     /// more.
     buffer_of_values_for_local_events: BufferOfValuesForLocalEvents,
 
+    /// Not part of the upstream SDK: whether the value that was stored is of a
+    /// local event, and the buffer doesn't know it yet.
+    is_from_before: bool,
+
     /// The latest event value.
     current_value: SharedObservable<LatestEventValue, AsyncLock>,
 }
@@ -67,12 +71,14 @@ impl LatestEvent {
             None => weak_room.get().map(|room| room.latest_event()).unwrap_or_default(),
         };
         let is_none = latest_event_value.is_none();
+        let is_from_before = latest_event_value.is_local();
 
         With {
             result: Self {
                 weak_room: weak_room.clone(),
                 _thread_id: thread_id.map(ToOwned::to_owned),
                 buffer_of_values_for_local_events: BufferOfValuesForLocalEvents::new(),
+                is_from_before,
                 current_value: SharedObservable::new_async(latest_event_value),
             },
             with: is_none,
@@ -87,6 +93,22 @@ impl LatestEvent {
     #[cfg(test)]
     pub async fn get(&self) -> LatestEventValue {
         self.current_value.get().await
+    }
+
+    /// Not part of the upstream SDK: without what the send queue holds, a remote
+    /// event would replace a message that couldn't be sent, and nobody would hear
+    /// of it.
+    async fn look_into_send_queue(&mut self) {
+        if !std::mem::take(&mut self.is_from_before) {
+            return;
+        }
+
+        let Some(room) = self.weak_room.get() else { return };
+
+        match room.send_queue().subscribe().await {
+            Ok((echoes, _)) => self.buffer_of_values_for_local_events.fill(echoes),
+            Err(error) => warn!("What waits to be sent can't be read: {error}"),
+        }
     }
 
     /// Update the inner latest event value, based on the event cache
@@ -107,6 +129,8 @@ impl LatestEvent {
         own_user_id: &UserId,
         power_levels: Option<&RoomPowerLevels>,
     ) -> NeedMoreEvents {
+        self.look_into_send_queue().await;
+
         // At least one `LatestEventValue` exists for local events (i.e. coming
         // from the send queue)?
         let last_local = self.buffer_of_values_for_local_events.last_value().cloned();
@@ -179,6 +203,8 @@ impl LatestEvent {
         own_user_id: &UserId,
         power_levels: Option<&RoomPowerLevels>,
     ) {
+        self.look_into_send_queue().await;
+
         let current_event = self.current_value.get().await;
         let new_value = Builder::new_local(
             send_queue_update,

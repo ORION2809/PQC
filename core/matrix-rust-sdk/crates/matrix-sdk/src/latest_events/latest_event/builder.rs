@@ -39,7 +39,7 @@ use crate::{
     Room,
     event_cache::{RFindMapOutcome, RoomEventCache, edits::latest_valid_edit},
     room::Invite,
-    send_queue::RoomSendQueueUpdate,
+    send_queue::{LocalEcho, LocalEchoContent, RoomSendQueueUpdate},
 };
 
 /// The maximum number of stored chunks [`Builder::new_remote`] reads, past the
@@ -165,8 +165,6 @@ impl Builder {
         own_user_id: &UserId,
         power_levels: Option<&RoomPowerLevels>,
     ) -> Option<LatestEventValue> {
-        use crate::send_queue::{LocalEcho, LocalEchoContent};
-
         match send_queue_update {
             // A new local event is being sent.
             //
@@ -178,6 +176,27 @@ impl Builder {
                 LocalEchoContent::Event { serialized_event: serialized_event_content, .. } => {
                     Some(match serialized_event_content.deserialize() {
                         Ok(content) => {
+                            // Not part of the upstream SDK: it was queued before
+                            // this app started, and is here already.
+                            if let Some(position) =
+                                buffer_of_values_for_local_events.position(transaction_id)
+                            {
+                                return Some(
+                                    buffer_of_values_for_local_events.buffer[position].1.clone(),
+                                );
+                            }
+
+                            // Not part of the upstream SDK: new words for what the
+                            // list shows, which wait to be sent.
+                            if let Some(value) =
+                                new_words(&content, serialized_event_content, &current_event)
+                            {
+                                buffer_of_values_for_local_events
+                                    .push(transaction_id.to_owned(), value.clone());
+
+                                return Some(value);
+                            }
+
                             if filter_any_message_like_event_content(
                                 content,
                                 current_event.event_id().as_ref(),
@@ -437,6 +456,53 @@ impl Builder {
     }
 }
 
+/// Not part of the upstream SDK: what the latest event says with this edit, if
+/// it's one of the latest event. It keeps its time.
+fn new_words(
+    edit: &AnyMessageLikeEventContent,
+    serialized: &SerializableEventContent,
+    current: &LatestEventValue,
+) -> Option<LatestEventValue> {
+    #[derive(serde::Deserialize)]
+    struct RelatesTo {
+        rel_type: Option<String>,
+        event_id: Option<OwnedEventId>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Content {
+        #[serde(rename = "m.relates_to")]
+        relates_to: Option<RelatesTo>,
+    }
+
+    let AnyMessageLikeEventContent::RoomMessage(RoomMessageEventContent {
+        relates_to: Some(Relation::Replacement(Replacement { event_id, .. })),
+        ..
+    }) = edit
+    else {
+        return None;
+    };
+    let LatestEventValue::Remote(event) = current else {
+        return None;
+    };
+
+    if event.event_id() != Some(event_id) {
+        // What is shown can be an edit itself.
+        let content = event.raw().get_field::<Content>("content").ok()??;
+        let relates_to = content.relates_to?;
+        if relates_to.rel_type.as_deref() != Some("m.replace")
+            || relates_to.event_id.as_ref() != Some(event_id)
+        {
+            return None;
+        }
+    }
+
+    let new_content = serialized.raw().0.get_field("m.new_content").ok()??;
+    Some(LatestEventValue::LocalIsSending(LocalLatestEventValue {
+        timestamp: current.timestamp()?,
+        content: SerializableEventContent::from_raw(new_content, "m.room.message".to_owned()),
+    }))
+}
+
 /// A buffer of the current [`LatestEventValue`] computed for local events seen
 /// by the send queue. It is used by
 /// [`LatestEvent::buffer_of_values_for_local_events`].
@@ -481,6 +547,32 @@ impl BufferOfValuesForLocalEvents {
     /// Create a new [`BufferOfValuesForLocalEvents`].
     pub fn new() -> Self {
         Self { buffer: Vec::with_capacity(2) }
+    }
+
+    /// Not part of the upstream SDK: what the send queue holds from before this
+    /// app started, or before it was locked.
+    pub fn fill(&mut self, echoes: Vec<LocalEcho>) {
+        for LocalEcho { transaction_id, content } in echoes {
+            let LocalEchoContent::Event { serialized_event, send_handle, send_error } = content
+            else {
+                continue;
+            };
+            let suits = serialized_event
+                .deserialize()
+                .is_ok_and(|content| filter_any_message_like_event_content(content, None).is_break());
+            if !suits || self.position(&transaction_id).is_some() {
+                continue;
+            }
+            let value = LocalLatestEventValue {
+                timestamp: send_handle.created_at,
+                content: serialized_event,
+            };
+            let value = match send_error {
+                Some(_) => LatestEventValue::LocalCannotBeSent(value),
+                None => LatestEventValue::LocalIsSending(value),
+            };
+            self.push(transaction_id, value);
+        }
     }
 
     /// Get the last [`LatestEventValue`].

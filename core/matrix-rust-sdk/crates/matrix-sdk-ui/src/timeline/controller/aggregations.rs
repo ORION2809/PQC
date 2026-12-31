@@ -1102,9 +1102,12 @@ fn resolve_edits(
             // but not echoed yet. If the edit is coming from a local echo, we
             // can't validate it as we don't have a raw JSON, but this isn't that
             // important as we're sure we won't send ourselves invalid edits.
+            //
+            // Not as in the upstream SDK: of several that wait, the last one says
+            // what its author sees.
             if a.send_state.is_some() {
                 best_edit = Some((pending_edit.clone(), true));
-                break;
+                continue;
             }
 
             match &a.own_id {
@@ -1112,7 +1115,6 @@ fn resolve_edits(
                     // A local echo is always the most recent edit: use this
                     // one.
                     best_edit = Some((pending_edit.clone(), true));
-                    break;
                 }
 
                 TimelineEventItemId::EventId(event_id) => {

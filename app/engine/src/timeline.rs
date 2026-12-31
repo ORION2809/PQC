@@ -409,7 +409,7 @@ impl Engine {
                 let timeline = self.timeline(&active, &room).await?;
                 self.may_queue(timeline.room()).await?;
                 let text = text.trim_end();
-                if text.trim().is_empty() {
+                if says_nothing(text) {
                     return Err(Error::bad_request("There’s nothing to send."));
                 }
                 must_fit(text, LONGEST)?;
@@ -729,9 +729,12 @@ impl Engine {
             _ => None,
         });
         let draft = draft.map(|draft| draft.plain_text);
+        // Without what was read here and the server hasn't heard of yet.
+        let mut chat = json!({ "unread": room.num_unread_messages(), "mentions": 0 });
+        active.reads.take_off(&room, &mut chat);
         Ok(json!({
             "items": items, "draft": draft, "answers": answers, "session": session,
-            "unread": room.num_unread_messages(),
+            "unread": chat["unread"],
         }))
     }
 
@@ -1615,6 +1618,17 @@ fn missing_quote(item: &EventTimelineItem) -> Option<OwnedEventId> {
     };
     let reply = message.in_reply_to.as_ref()?;
     reply.event.is_unavailable().then(|| reply.event_id.clone())
+}
+
+/// Signs without a picture of their own are nothing to read either.
+pub(crate) fn says_nothing(text: &str) -> bool {
+    text.chars().all(|one| {
+        one.is_whitespace()
+            || one.is_control()
+            || matches!(one, '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}'
+                | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
+                | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}')
+    })
 }
 
 async fn keep_draft(room: &Room, text: String, answers: Option<OwnedEventId>) -> Result<()> {

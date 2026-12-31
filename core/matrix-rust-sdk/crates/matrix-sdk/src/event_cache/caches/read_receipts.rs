@@ -867,7 +867,8 @@ fn count_from(
 /// Whether somebody who sent this event had the messages before it in front of them.
 ///
 /// Much goes out by itself, or from somewhere else in the app: a new name, a declined call, the
-/// deletion of a message whose time is over.
+/// deletion of a message whose time is over, or a message from another chat that is passed on.
+/// What waited for a connection, or for its file, comes after messages that its sender doesn't know.
 pub fn shows_reading(event: &Raw<AnySyncTimelineEvent>) -> bool {
     #[derive(serde::Deserialize)]
     struct Membership {
@@ -876,6 +877,18 @@ pub fn shows_reading(event: &Raw<AnySyncTimelineEvent>) -> bool {
     #[derive(serde::Deserialize)]
     struct Before {
         prev_content: Option<Membership>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Content {
+        #[serde(default, rename = "io.github.orion2809.late")]
+        late: bool,
+        #[serde(default, rename = "io.github.orion2809.forwarded")]
+        forwarded: bool,
+    }
+
+    let content = event.get_field::<Content>("content").ok().flatten();
+    if content.is_some_and(|content| content.late || content.forwarded) {
+        return false;
     }
 
     let kind = event.get_field::<String>("type").ok().flatten();
@@ -1530,6 +1543,10 @@ mod tests {
         assert!(!shows(json!({ "type": "m.room.power_levels", "state_key": "", "content": {} })));
         assert!(!shows(json!({ "type": "org.matrix.msc4310.rtc.decline", "content": {} })));
         assert!(!shows(json!({ "type": "m.room.encrypted", "content": {} })));
+        for more in ["late", "forwarded"] {
+            let more = format!("io.github.orion2809.{more}");
+            assert!(!shows(json!({ "type": "m.room.message", "content": { more: true } })));
+        }
     }
 
     #[test]

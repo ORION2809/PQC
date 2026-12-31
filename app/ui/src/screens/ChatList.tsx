@@ -87,7 +87,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   return (
     <section ref={pane} className="chat-list" aria-label="Chats" role={open ? 'complementary' : 'main'} onKeyDown={(event) => {
       // From a result back to the search field, and out of the search.
-      if (event.key !== 'Escape' || !query || menu) return
+      if (event.key !== 'Escape' || !query || menu || composing(event)) return
       goal.current = null
       setQuery('')
       event.currentTarget.querySelector<HTMLElement>('input[type=search]')?.focus()

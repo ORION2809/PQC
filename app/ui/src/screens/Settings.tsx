@@ -6,7 +6,7 @@ import { exactly, shortName } from '../format'
 import { lockNow } from '../lock'
 import { portrait } from '../media'
 import { DOWNLOAD, newer, RELEASES, version } from '../newest'
-import { allowNotifications, askSystem, permitted, SYSTEM_KEEPS_THEM } from '../notifications'
+import { callsShown, allowNotifications, askSystem, permitted, SYSTEM_KEEPS_THEM } from '../notifications'
 import { app, attempt, chooseReceipts, draftOf, goingOut, leftOver, openRoom, unsentFiles, unsentVoices, connection, identities, lockAfter, notify, passwordStays, readReceipts, say, shieldScreen, signOut, stayConnected, textSize, theme, type Theme, usePart, useStore } from '../store'
 import { call } from '../call'
 import { closedByApp, ENDS_WITH_WINDOW, openLink, PHONE, shieldScreenHere } from '../system'
@@ -473,11 +473,12 @@ function NotificationsPage() {
   const connected = useStore(stayConnected)
   // What the system doesn't allow isn't on, whatever was chosen here.
   const on = useStore(permitted) && now.on
+  const rings = useStore(callsShown)
   useEffect(() => void askSystem(), [])
   return (
     <div className="stack">
       <section className="card">
-        <Switch label="Show notifications" hint={PHONE && !window.NacreScreen ? 'An iPhone or iPad only shows them while Nacre is open. Nothing arrives while it’s closed.' : ENDS_WITH_WINDOW ? 'Closing the window closes Nacre, and nothing arrives then. You can make the window small instead.' : undefined} on={on} onChange={async (on) => {
+        <Switch label="Show notifications" hint={PHONE && !window.NacreScreen ? 'An iPhone or iPad only shows them while Nacre is open. Nothing arrives while it’s closed.' : ENDS_WITH_WINDOW ? 'Closing the window closes Nacre, and nothing arrives then. You can make the window small instead.' : on && !rings ? 'Calls are switched off for Nacre in Android’s settings, so this phone doesn’t ring while another app is open.' : undefined} on={on} onChange={async (on) => {
           if (on && !(await allowNotifications())) return say('Allow notifications for Nacre in your system’s settings.', 'error')
           notify.set({ ...now, on })
         }} />

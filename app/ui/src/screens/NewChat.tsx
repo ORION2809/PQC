@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Avatar, Button, Dialog, Empty, Field, onEnter, Row } from '../parts/basics'
 import { code, run, words } from '../engine'
 import { shortName } from '../format'
-import { folded } from '../names'
+import { folded, asWritten } from '../names'
 import { app, connection, openChat, rooms, say, useStore } from '../store'
 import type { Person } from '../types'
 
@@ -15,7 +15,7 @@ export function usePeople(query: string, without: Person[] = []) {
   const online = useStore(connection)
   const [more, setMore] = useState(false)
   const known = useStore(rooms)
-  const wanted = query.trim()
+  const wanted = asWritten(query.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, ''))
   /** People there's a chat with already. Whoever has two chats with someone still knows one person. */
   const friends = () => {
     const people = new Map<string, Person>()

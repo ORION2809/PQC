@@ -105,18 +105,16 @@ fn is_damaged(error: &(dyn std::error::Error + 'static)) -> bool {
     })
 }
 
-/// Give a damaged database another name. An earlier one of that name goes.
-async fn set_aside(path: &Path) {
+/// A damaged database goes. Nobody would read it any more, and it still holds
+/// what was deleted since then.
+async fn remove_database(path: &Path) {
     for ending in ["", "-wal", "-shm"] {
-        let mut from = path.as_os_str().to_owned();
-        from.push(ending);
-        let mut to = path.as_os_str().to_owned();
-        to.push(".damaged");
-        to.push(ending);
-        if let Err(error) = fs::rename(&from, &to).await
+        let mut file = path.as_os_str().to_owned();
+        file.push(ending);
+        if let Err(error) = fs::remove_file(&file).await
             && error.kind() != std::io::ErrorKind::NotFound
         {
-            warn!(%error, "A damaged database keeps its name");
+            warn!(%error, "A damaged database can't be removed");
         }
     }
 }
@@ -169,7 +167,7 @@ impl SqliteMediaStore {
             // most, isn't a reason to give up everything in the others.
             Err(error) if is_damaged(&error) => {
                 warn!(%error, "The media database is damaged, beginning with a new one");
-                set_aside(&db_path).await;
+                remove_database(&db_path).await;
                 open().await?
             }
             opened => opened?,
@@ -904,20 +902,20 @@ mod tests {
     }
 
     #[async_test]
-    async fn test_a_damaged_database_is_set_aside() {
+    async fn test_a_damaged_database_is_replaced() {
         let path = new_media_store_workspace();
         drop(SqliteMediaStore::open(&path, Some("secret")).await.unwrap());
         let file = path.join(super::DATABASE_NAME);
         // A wrong key isn't damage, and nothing is touched then.
         SqliteMediaStore::open(&path, Some("another")).await.unwrap_err();
-        assert!(!path.join(format!("{}.damaged", super::DATABASE_NAME)).exists());
+        SqliteMediaStore::open(&path, Some("secret")).await.unwrap();
 
         for ending in ["-wal", "-shm"] {
             let _ = std::fs::remove_file(path.join(format!("{}{ending}", super::DATABASE_NAME)));
         }
         std::fs::write(&file, vec![7; 20_000]).unwrap();
         SqliteMediaStore::open(&path, Some("secret")).await.unwrap();
-        assert!(path.join(format!("{}.damaged", super::DATABASE_NAME)).exists());
+        assert_ne!(std::fs::read(&file).unwrap()[..100], [7; 100]);
     }
 
     #[async_test]

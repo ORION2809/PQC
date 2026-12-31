@@ -386,7 +386,7 @@ export function Composer({ room, info, editing, asItIs, onEditing, nameOf, calle
     if (!list?.length) return
     // Whoever drags a second photo into the window wants to send both.
     const all = [...waiting.current, ...list]
-    if (all.length > MOST_FILES) say(`${MOST_FILES} files can go at a time, so the last ${all.length - MOST_FILES} are left out.`, 'error')
+    if (all.length > MOST_FILES) say(`${MOST_FILES} files can go at a time, so ${all.length === MOST_FILES + 1 ? 'the last one is' : `the last ${all.length - MOST_FILES} are`} left out.`, 'error')
     setFiles((waiting.current = all.slice(0, MOST_FILES)))
   }
   const onPaste = (event: ClipboardEvent) => {

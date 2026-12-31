@@ -4,7 +4,7 @@ import { Button, Cancel, Confirm, Dialog, Field, Mark, useHeld } from '../parts/
 import { code, run, words } from '../engine'
 import { unlock } from '../lock'
 import { app, attempt, connection, kept, newRecovery, recoveryInSettings, recoveryKept, recoveryLater, refresh, rooms, say, signedOutByServer, signOut, usePart, useSecretOnScreen, useStore } from '../store'
-import { shortName } from '../format'
+import { shortName, counted } from '../format'
 import type { AppState } from '../types'
 import { clearCopy, clearOnReturn, copySecret, saveFile } from '../system'
 
@@ -166,7 +166,7 @@ function useKeeps() {
   const [days, setDays] = useState<number | null>(null)
   useEffect(() => { void run<{ days: number | null }>('account.server_keeps').then((answer) => setDays(answer.days), () => {}) }, [])
   return days
-    ? `The server deletes messages and files after ${days} days. Your devices keep them, but a new phone gets only the last ${days} days.`
+    ? `The server deletes messages and files after ${counted(days, 'day')}. Your devices keep them, but a new phone gets only the last ${counted(days, 'day', false)}.`
     : 'A new phone gets only the messages and files that the server still has. Older ones stay on your other devices.'
 }
 

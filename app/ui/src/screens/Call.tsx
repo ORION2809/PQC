@@ -30,7 +30,7 @@ function useClock(since: number | null) {
     const timer = setInterval(() => tick((n) => n + 1), 1000)
     return () => clearInterval(timer)
   }, [since])
-  return since ? length(Date.now() - since) : null
+  return since ? length(performance.now() - since) : null
 }
 
 /** A soft two-note ring, made here so that no file is needed. */

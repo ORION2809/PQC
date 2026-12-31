@@ -550,7 +550,8 @@ async fn test_failed_edit_wins_over_a_later_pending_edit() {
     let first = timeline.handle_local_event(local_edit(original_id, "first")).await;
     assert_next_matches!(stream, VectorDiff::Set { index: 0, .. });
     let _second = timeline.handle_local_event(local_edit(original_id, "second")).await;
-    assert_next_matches!(stream, VectorDiff::Set { index: 0, .. });
+    let item = assert_next_matches!(stream, VectorDiff::Set { index: 0, value } => value);
+    assert_eq!(item.content().as_message().unwrap().body(), "second");
 
     // The first edit fails: it blocks the second one, so the item says failed.
     timeline.controller.update_event_send_state(&first, failed_state()).await;
