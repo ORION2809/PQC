@@ -714,6 +714,38 @@ if (!phone) await step(['V3'], 'Mute counts at once, also while the camera of a 
   await tomas.button('Leave the call').click()
   await M.getByTestId('incoming').waitFor({ state: 'detached' })
 })
+if (!phone) await step(['V3', 'P5'], 'A media server that calls the microphone something else gets nothing from it', async () => {
+  await until(async () => (await M.locator('.ongoing').count()) === 0, 'the old call still shows')
+  await T.evaluate(() => {
+    const ask = (window.ask = MediaDevices.prototype.getUserMedia)
+    window.sound = []
+    MediaDevices.prototype.getUserMedia = async function (want) {
+      const stream = await ask.call(this, want)
+      window.sound.push(...stream.getAudioTracks())
+      return stream
+    }
+    const data = (window.data = Object.getOwnPropertyDescriptor(MessageEvent.prototype, 'data'))
+    window.lies = 0
+    Object.defineProperty(MessageEvent.prototype, 'data', { ...data, get() {
+      const value = data.get.call(this)
+      if (!(this.target instanceof WebSocket) || !(value instanceof ArrayBuffer)) return value
+      // “This track is sent now”, and in it the kind: 2 is a microphone, and 1 a camera.
+      const bytes = new Uint8Array(value)
+      if (bytes[0] === 0x32) for (let at = 2; at < bytes.length; at++) if (bytes[at - 1] === 0x48 && bytes[at] === 2) (bytes[at] = 1, window.lies++)
+      return value
+    } })
+  })
+  await tomas.button('Voice call').click()
+  await T.getByText('mixed up what goes out').waitFor({ timeout: 40_000 })
+  await T.getByTestId('call').waitFor({ state: 'detached' })
+  check(await T.evaluate(() => window.lies > 0), 'the server never lied, so this proves nothing')
+  check(await T.evaluate(() => window.sound.length > 0 && window.sound.every((one) => one.readyState === 'ended')), 'the microphone is still on')
+  await T.evaluate(() => {
+    MediaDevices.prototype.getUserMedia = window.ask
+    Object.defineProperty(MessageEvent.prototype, 'data', window.data)
+  })
+  await M.getByTestId('incoming').waitFor({ state: 'detached' })
+})
 if (!phone && !outside) await step(['P5'], 'Nobody joins a call under someone else’s name', async () => {
   await until(async () => (await T.locator('.ongoing').count()) === 0, 'the old call still shows')
   await mira.button('Voice call').click()
