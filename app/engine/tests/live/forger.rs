@@ -1262,7 +1262,13 @@ async fn without_the_right_note_nobody_is_compared() {
     ];
     for (what, lie) in lies {
         let liar = Liar::new(&server).await;
-        *liar.lie.lock().unwrap() = lie;
+        // The phone would say it itself. This is about the notes alone.
+        liar.tell(move |path, answer| {
+            lie(path, answer);
+            if let Some(said) = answer.pointer_mut("/extensions/to_device/events") {
+                *said = json!([]);
+            }
+        });
         let laptop = Device::new().await;
         laptop
             .run(
