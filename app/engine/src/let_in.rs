@@ -75,8 +75,6 @@ const BEGUN: &[u8] = b"nacre.let_in.begun";
 const STEPS: u64 = 1_000;
 /// So long the word on someone new may take to come after the news that they're there.
 const ON_ITS_WAY: Duration = Duration::from_secs(5);
-/// So long it may take from the word that lets somebody in to their invitation, in milliseconds.
-const ABOUT_TO_COME: u64 = 60_000;
 /// More than this isn't believed, in milliseconds.
 const CLOCKS_DIFFER: u64 = 10_000;
 /// The server tells its time in whole seconds.
@@ -289,12 +287,15 @@ impl Words {
         often(&self.inside).max(often(&self.outside))
     }
 
-    /// Whoever is invited isn't there. They may have left a moment ago, and this device doesn't know it.
-    /// If the server says when they left, this is later: clocks differ a little.
+    /// Whoever is invited isn't there. If they were before, the server says when they left, and this is
+    /// right after that. This device knows the server's time only to about a second, and whoever says no
+    /// right away has to count as out: so without that it's rather a little earlier than now.
     fn let_in_again(&mut self, user: &UserId, left: Option<u64>) {
         let now = right_now();
-        let left = left.map_or(0, |left| left.min(now + CLOCKS_DIFFER) + 1);
-        let at = now.max(left);
+        let at = match left {
+            Some(left) => left.min(now + CLOCKS_DIFFER) + 1,
+            None => now.saturating_sub(UNSURE),
+        };
         self.inside.insert(user.to_owned(), self.most(user) + 1);
         self.at.insert(user.to_owned(), at);
     }
@@ -315,19 +316,6 @@ impl Words {
     fn left_at(&mut self, user: &UserId, time: u64) {
         if self.at.get(user).is_none_or(|at| *at <= time) {
             self.put_out(user);
-        }
-    }
-
-    /// The server lists them among those who went, at that time. If its list isn't whole here, somebody can
-    /// have let them in again since.
-    fn isnt_there(&mut self, user: &UserId, time: u64, is_whole: bool, now: u64) {
-        let let_in = self.at.get(user).copied().unwrap_or(0);
-        // Somebody who is about to be invited again is let in first.
-        let is_late = now > let_in.saturating_add(ABOUT_TO_COME);
-        if is_whole && is_late {
-            self.put_out(user);
-        } else {
-            self.left_at(user, time);
         }
     }
 
@@ -834,13 +822,11 @@ async fn learn_from(room: &Room, words: BTreeMap<OwnedUserId, Signed>) -> Result
     let gone = RoomMemberships::LEAVE | RoomMemberships::BAN;
     let gone = room.members_no_sync(gone).await?;
     if gone.iter().any(|member| book.words.has(member.user_id())) {
-        // Without the whole list, this can be from before somebody let them in again.
-        let is_whole = room.are_members_synced();
         book = change(room, |book| {
             for member in &gone {
+                // It can be from before somebody let them in again.
                 let time = since(member).unwrap_or(u64::MAX);
-                let user = member.user_id();
-                book.words.isnt_there(user, time, is_whole, there());
+                book.words.left_at(member.user_id(), time);
             }
         })
         .await?;
@@ -1504,26 +1490,25 @@ mod tests {
     #[test]
     fn an_old_list_puts_nobody_out() {
         let eve = user_id!("@eve:x");
-        let mut carols = Words::default();
-        carols.let_in(eve);
-        carols.at.insert(eve.to_owned(), 1_000);
-        let minute = 60_000;
-        carols.isnt_there(eve, 5 * minute, false, 6 * minute);
-        assert!(!carols.has(eve));
-        // Counts one higher, an hour later.
-        carols.inside.insert(eve.to_owned(), 2);
-        carols.at.insert(eve.to_owned(), 60 * minute);
-        carols.isnt_there(eve, 5 * minute, false, 90 * minute);
-        assert!(carols.has(eve));
-        // They're about to be invited.
-        carols.isnt_there(eve, 5 * minute, true, 60 * minute + 1_000);
-        assert!(carols.has(eve));
-        // They went again right away, by a clock that's a little behind.
-        let mut declined = carols.clone();
-        declined.isnt_there(eve, 60 * minute - 500, true, 62 * minute);
+        let (first, second) = (super::right_now() - 60_000, super::right_now() - 30_000);
+        let mut alices = Words::default();
+        alices.let_in(eve);
+        let mut carols = alices.clone();
+        // Whoever says no right away is out, whatever a clock is behind.
+        let mut declined = alices.clone();
+        declined.left_at(eve, super::right_now() - 1_000);
         assert!(!declined.has(eve));
-        carols.isnt_there(eve, 61 * minute, false, 61 * minute);
-        assert!(!carols.has(eve));
+
+        alices.at.insert(eve.to_owned(), first - 5_000);
+        alices.left_at(eve, first);
+        carols.take_in(&alices);
+        assert!(!alices.has(eve) && !carols.has(eve));
+        alices.let_in_again(eve, Some(first));
+        carols.take_in(&alices);
+        carols.left_at(eve, first);
+        assert!(carols.has(eve), "an old list");
+        carols.left_at(eve, second);
+        assert!(!carols.has(eve), "a new one");
     }
 
     /// The server takes 64 KB.
