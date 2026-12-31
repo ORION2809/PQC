@@ -54,6 +54,8 @@ export function EmojiPicker({ onPick, onClose }: { onPick: (emoji: string) => vo
     const off = (one: HTMLElement) => Math.abs(one.offsetLeft - left)
     rows.filter((one) => one.offsetTop === rows[0].offsetTop).sort((a, b) => off(a) - off(b))[0]?.focus()
   }
+  // They stay where they are while it's open. Whoever presses one three times means that one.
+  const [row] = useState(last)
   const pick = (one: string) => {
     recent.set([one, ...last.filter((other) => other !== one)].slice(0, 16))
     onPick(one)
@@ -66,7 +68,7 @@ export function EmojiPicker({ onPick, onClose }: { onPick: (emoji: string) => vo
         ))}
       </div>
       <div className="emoji-grid">
-        {group === 0 && last.length > 0 && <>{last.map((one) => <button key={`r${one}`} type="button" onClick={() => pick(one)}>{one}</button>)}<hr /></>}
+        {group === 0 && row.length > 0 && <>{row.map((one) => <button key={`r${one}`} type="button" onClick={() => pick(one)}>{one}</button>)}<hr /></>}
         {split(GROUPS[group][1]).map(colored).map((one) => <button key={one} type="button" onClick={() => pick(one)}>{one}</button>)}
       </div>
     </div>

@@ -191,11 +191,15 @@ impl Engine {
                 let room = match existing {
                     Some(room) => {
                         // Whoever begins it again looks for it in the list from now on.
-                        let tags = room.tags().await.ok().flatten().unwrap_or_default();
-                        if tags.contains_key(&archived())
-                            && let Err(error) = room.remove_tag(archived()).await
-                        {
-                            tracing::info!("A chat stays in the archive: {error}");
+                        if aside::is(&room, What::Archived) {
+                            let _ = room.remove_tag(archived()).await;
+                            let id = room.room_id();
+                            match aside::set(&active, id, What::Archived, false).await {
+                                Ok(()) => self.emit("rooms.list", room_list(&active).await?),
+                                Err(error) => {
+                                    tracing::info!("A chat stays in the archive: {error}");
+                                }
+                            }
                         }
                         room
                     }
@@ -477,6 +481,8 @@ impl Engine {
                     room.remove_tag(archived()).await?;
                 }
                 aside::set(&active, room.room_id(), What::Archived, on).await?;
+                // The server's news can have come before that.
+                self.emit("rooms.list", room_list(&active).await?);
                 done()
             }
             "rooms.mute" => {
