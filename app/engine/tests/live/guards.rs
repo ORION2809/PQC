@@ -1037,3 +1037,45 @@ async fn a_file_that_was_never_sent_goes_with_its_chat() {
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert!(!is_here(&other).await);
 }
+
+/// The server makes up more messages than a search looks at, all of them newer than the real one.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_server_makes_up_hides_nothing_from_the_search() {
+    let Some(server) = server() else { return };
+    let to_bob = Liar::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&to_bob.address, "bob"));
+    let room = group(&alice, &[(&bob, &bob_id)]).await;
+    let say = async |text: &str| {
+        let send = json!({ "room": room, "text": text });
+        alice.run("timeline.send", send).await;
+        bob.sees(&room, text).await;
+    };
+    say("The key of the harbour gate").await;
+    let place = format!("/rooms/{room}/timeline");
+    to_bob.tell(move |_, answer| {
+        let Some(Value::Array(events)) = answer.pointer_mut(&place) else {
+            return;
+        };
+        let Some(last) = events.last().cloned() else {
+            return;
+        };
+        for number in 0..1_001 {
+            events.push(json!({
+                "type": "m.room.message", "sender": last["sender"],
+                "event_id": format!("$made-up-{number}"),
+                "origin_server_ts": last["origin_server_ts"],
+                "content": { "msgtype": "m.text", "body": "harbour harbour" },
+            }));
+        }
+    });
+    say("Something else").await;
+    let finds = |found: &Value| found["results"].to_string().contains("harbour gate");
+    bob.until(
+        "it",
+        "timeline.search",
+        json!({ "query": "harbour" }),
+        finds,
+    )
+    .await;
+}

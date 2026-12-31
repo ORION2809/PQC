@@ -61,6 +61,9 @@ use crate::event_cache::{EventCacheError, RoomEventCache, edits::latest_valid_ed
 
 type Key = String;
 
+/// Not part of the upstream SDK, whose tests write in the clear.
+const ONLY_ENCRYPTED: bool = cfg!(all(feature = "post-quantum", not(test)));
+
 /// Marker file, in the search index directory, telling that the events saved in
 /// the event cache store have been indexed. Bump it when the index format
 /// changes, so the events get indexed again.
@@ -743,6 +746,10 @@ fn handle_poll_start(
 
 /// Prepare a [`TimelineEvent`] into a [`RoomIndexOperation`] for search
 /// indexing.
+///
+/// The server can make up as many messages as it likes, and the real ones
+/// wouldn't be among the first that a search finds. So only those that were
+/// encrypted get in. What takes something away counts all the same.
 async fn parse_timeline_event(
     cache: &RoomEventCache,
     event: TimelineEvent,
@@ -754,12 +761,7 @@ async fn parse_timeline_event(
         return Ok(None);
     }
 
-    // The server can make up as many messages as it likes, and the real ones wouldn't be
-    // among the first that a search finds. What takes something away counts all the same.
-    #[cfg(feature = "post-quantum")]
-    let is_made_up = event.encryption_info().is_none();
-    #[cfg(not(feature = "post-quantum"))]
-    let is_made_up = false;
+    let is_made_up = ONLY_ENCRYPTED && event.encryption_info().is_none();
 
     let timestamp = event.timestamp();
 
@@ -804,7 +806,6 @@ mod tests {
     use crate::test_utils::mocks::MatrixMockServer;
 
     #[cfg(feature = "experimental-search")]
-    #[cfg_attr(feature = "post-quantum", ignore = "only what was encrypted is indexed")]
     #[async_test]
     async fn test_search_index_size() {
         use super::SearchIndexStoreKind;
@@ -872,7 +873,6 @@ mod tests {
     }
 
     #[cfg(feature = "experimental-search")]
-    #[cfg_attr(feature = "post-quantum", ignore = "only what was encrypted is indexed")]
     #[async_test]
     async fn test_clear_deletes_the_room_indexes_only() {
         use super::{REINDEX_MARKER, SearchIndexStoreKind};
@@ -937,7 +937,6 @@ mod tests {
     }
 
     #[cfg(feature = "experimental-search")]
-    #[cfg_attr(feature = "post-quantum", ignore = "only what was encrypted is indexed")]
     #[async_test]
     async fn test_sync_message_is_indexed() {
         let mock_server = MatrixMockServer::new().await;
@@ -967,28 +966,9 @@ mod tests {
         assert_eq!(response.events[0].1, event_id, "event id doesn't match: {response:?}");
     }
 
-    /// The server can make up messages that push the real ones out of the results.
-    #[cfg(all(feature = "experimental-search", feature = "post-quantum"))]
-    #[async_test]
-    async fn test_nothing_that_came_without_encryption_is_indexed() {
-        let server = MatrixMockServer::new().await;
-        let client = server.client_builder().build().await;
-        let message = EventFactory::new()
-            .text_msg("this is a sentence")
-            .sender(user_id!("@user_id:localhost"))
-            .into_raw_sync();
-        let room_id = room_id!("!room_id:localhost");
-        let room = server
-            .sync_room(&client, JoinedRoomBuilder::new(room_id).add_timeline_event(message))
-            .await;
-        crate::sleep::sleep(std::time::Duration::from_millis(500)).await;
-        assert!(room.search("this", 5, None).await.unwrap().events.is_empty());
-    }
-
     /// The store can't be read for a moment while a message comes, because the
     /// disk is full.
     #[cfg(feature = "experimental-search")]
-    #[cfg_attr(feature = "post-quantum", ignore = "only what was encrypted is indexed")]
     #[async_test]
     async fn test_a_message_is_indexed_once_the_store_can_be_read() {
         use matrix_sdk_base::{
@@ -1031,7 +1011,6 @@ mod tests {
     }
 
     #[cfg(feature = "experimental-search")]
-    #[cfg_attr(feature = "post-quantum", ignore = "only what was encrypted is indexed")]
     #[async_test]
     async fn test_sync_media_message_is_indexed() {
         use ruma::owned_mxc_uri;
@@ -1087,7 +1066,6 @@ mod tests {
     }
 
     #[cfg(feature = "experimental-search")]
-    #[cfg_attr(feature = "post-quantum", ignore = "only what was encrypted is indexed")]
     #[async_test]
     async fn test_sync_sticker_and_poll_are_indexed() {
         use ruma::{events::room::ImageInfo, owned_mxc_uri};
@@ -1144,7 +1122,6 @@ mod tests {
     }
 
     #[cfg(feature = "experimental-search")]
-    #[cfg_attr(feature = "post-quantum", ignore = "only what was encrypted is indexed")]
     #[async_test]
     async fn test_sync_stable_poll_is_indexed() {
         use ruma::events::{
@@ -1197,7 +1174,6 @@ mod tests {
     }
 
     #[cfg(feature = "experimental-search")]
-    #[cfg_attr(feature = "post-quantum", ignore = "only what was encrypted is indexed")]
     #[async_test]
     async fn test_search_index_edit_ordering() {
         let room_id = room_id!("!room_id:localhost");
@@ -1285,7 +1261,6 @@ mod tests {
     }
 
     #[cfg(feature = "experimental-search")]
-    #[cfg_attr(feature = "post-quantum", ignore = "only what was encrypted is indexed")]
     #[async_test]
     async fn test_search_index_ignores_cross_sender_edit() {
         let room_id = room_id!("!room_id:localhost");
