@@ -110,6 +110,8 @@ nacre-update
 # Something else on the machine has the port for calls. No version is at fault, and least of all the database.
 database() { (cd / && runuser -u postgres -- psql -qAtX -c "select oid from pg_database where datname = 'synapse'"); }
 forgot() { cat /var/www/nacre/about/restored 2> /dev/null || echo never; }
+# Calls work in this one again.
+git checkout -q "$next" -- hosting/server/units/livekit.service
 fine=$(change "One more small change" hosting/server/Caddyfile 's/A newly changed Nacre/A changed again Nacre/')
 echo "$fine" >> /srv/passed
 was="$(database) $(forgot)"
