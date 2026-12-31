@@ -785,7 +785,18 @@ await step(['P5', 'FORGE'], 'Someone in the media room without a key receives th
   const real = await M.evaluate(() => [...document.querySelectorAll('.tile')].map((one) => one.dataset.identity).find((one) => one?.includes('tomas')))
   // The phone's own web view has to hold too, since it opens the media in another way.
   const both = async () => {
-    const [one, other] = await Promise.all([look(M), look(T)])
+    // A Mac that runs a simulator has machines on which one look takes seconds. Then it looks for longer,
+    // while the stranger goes on.
+    const enough = async (page) => {
+      const all = await look(page)
+      for (let times = 0; phone && all.looks <= 15 && times < 5; times++) {
+        const more = await look(page)
+        for (const what of ['red', 'played', 'looks']) all[what] += more[what]
+        all.tiles = Math.max(all.tiles, more.tiles)
+      }
+      return all
+    }
+    const [one, other] = await Promise.all([enough(M), enough(T)])
     return { ...one, other }
   }
   const stranger = await speakAs(`stranger${id}`, `${address('ines')}|STRANGER`, async () => {

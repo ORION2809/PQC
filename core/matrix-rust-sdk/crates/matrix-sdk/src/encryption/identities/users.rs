@@ -480,6 +480,17 @@ impl UserIdentity {
         }
     }
 
+    /// Not part of the upstream SDK: we verified this user before, and that
+    /// doesn't count any more, but their identity is still the one we knew.
+    pub(crate) fn lost_only_our_verification(&self) -> bool {
+        match &self.inner {
+            CryptoUserIdentity::Own(_) => false,
+            CryptoUserIdentity::Other(identity) => {
+                identity.has_verification_violation() && !identity.identity_needs_user_approval()
+            }
+        }
+    }
+
     /// Remember this identity, ensuring it does not result in a pin violation.
     ///
     /// When we first see a user, we assume their cryptographic identity has not

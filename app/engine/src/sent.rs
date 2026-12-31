@@ -116,6 +116,11 @@ impl Engine {
                             {
                                 engine.send_refused(&active, None).await;
                             }
+                            // It goes no more by itself. If it's a change, somebody has to say so.
+                            RoomSendQueueUpdate::SendError {
+                                is_recoverable: false,
+                                ..
+                            } => engine.send_refused(&active, None).await,
                             _ => (),
                         }
                     }
@@ -168,7 +173,21 @@ impl Engine {
                         send_error: Some(QueueWedgeError::GenericApiError { msg }),
                         ..
                     } if msg == NEWCOMERS || msg == NEWER => {
-                        not_changed.push((send_handle, msg == NEWCOMERS));
+                        not_changed.push((send_handle, (msg == NEWCOMERS).then_some("newcomers")));
+                        None
+                    }
+                    // The server doesn't take it, and won't the next time.
+                    LocalEchoContent::Event {
+                        serialized_event,
+                        send_handle,
+                        send_error: Some(QueueWedgeError::GenericApiError { msg }),
+                    } if !crate::timeline::REFUSED.contains(&msg.as_str()) => {
+                        let (content, kind) = serialized_event.raw();
+                        let content = content.deserialize_as_unchecked::<Value>().ok()?;
+                        if belongs_to_another(kind, &content) {
+                            let is_change = kind != "m.reaction";
+                            not_changed.push((send_handle, is_change.then_some("refused")));
+                        }
                         None
                     }
                     LocalEchoContent::Event {
@@ -189,9 +208,11 @@ impl Engine {
                 .collect();
             // The message shows its old words again, and the person can change it once more. Then
             // the app asks about whoever came.
-            for (one, somebody_came) in not_changed {
-                if one.abort().await.unwrap_or(false) && somebody_came {
-                    self.emit("timeline.not_changed", json!({ "room": id }));
+            for (one, why) in not_changed {
+                if one.abort().await.unwrap_or(false)
+                    && let Some(why) = why
+                {
+                    self.emit("timeline.not_changed", json!({ "room": id, "why": why }));
                 }
             }
             if refused.is_empty() {

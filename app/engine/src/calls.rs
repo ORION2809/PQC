@@ -9,7 +9,7 @@
 //! The server sees who is in a call and when, but no key.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     sync::{
         Arc, LazyLock,
         atomic::{AtomicU64, Ordering},
@@ -1297,6 +1297,13 @@ impl Engine {
             Some(DECLINE_EVENT) => {
                 let declined: Declined =
                     raw.get_field("content").ok().flatten().ok_or(malformed)?;
+                {
+                    let mut over = OVER.lock().expect("not poisoned");
+                    if over.len() == MOST_OVER {
+                        over.pop_front();
+                    }
+                    over.push_back((declined.event.clone(), sender.user.clone()));
+                }
                 self.emit(
                     "calls.declined",
                     json!({
@@ -1339,9 +1346,21 @@ impl Engine {
             tracing::warn!("Someone rang without a call");
             return;
         }
+        let name = crate::long("the name of a chat", crate::rooms::name(room)).await;
+        // Meanwhile this person can have declined on another device, or the caller gave up. Whoever
+        // hears that before it rings has nothing to stop.
+        let ends_it = |user: &UserId| *user == caller.user || user == room.own_user_id();
+        let is_over = {
+            let over = OVER.lock().expect("not poisoned");
+            over.iter()
+                .any(|(event, by)| *event == ring.event && ends_it(by))
+        };
+        if is_over || ring.until <= there_at_least() {
+            tracing::info!("It rang, and that is over");
+            return;
+        }
         // Don't trust a far-off end.
         let latest = now() + RING_FOR.as_millis() as u64;
-        let name = crate::long("the name of a chat", crate::rooms::name(room)).await;
         self.emit(
             "calls.ringing",
             json!({
@@ -1583,6 +1602,11 @@ async fn everyone_in_calls(room: &Room) -> Result<Vec<InCall>> {
     all.sort_by(|a, b| (a.since, &a.member).cmp(&(b.since, &b.member)));
     Ok(all)
 }
+
+/// The calls that somebody declined or gave up, by the event that rang, and who did it.
+static OVER: std::sync::Mutex<VecDeque<(OwnedEventId, OwnedUserId)>> =
+    std::sync::Mutex::new(VecDeque::new());
+const MOST_OVER: usize = 50;
 
 /// What the server said about someone who rang, before the chat did, by chat and state key.
 static SAID: LazyLock<std::sync::Mutex<HashMap<(OwnedRoomId, String), (Instant, Value)>>> =

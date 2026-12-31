@@ -317,8 +317,11 @@ impl RoomSendQueue {
                 config.mentions,
                 config.reply,
             )
-            .await
-            .map_err(|_| RoomSendQueueError::FailedToCreateAttachment)?;
+            .await;
+        let Ok(event_content) = event_content else {
+            self.forget_upload(&room, &upload_file_txn, upload_thumbnail_txn.as_deref()).await;
+            return Err(RoomSendQueueError::FailedToCreateAttachment);
+        };
 
         // For an edit, wrap the media content into a replacement of the edited
         // event. The upload chain doesn't care about the relation; once
@@ -334,7 +337,8 @@ impl RoomSendQueue {
         let created_at = MilliSecondsSinceUnixEpoch::now();
 
         // Save requests in the queue storage.
-        self.inner
+        let pushed = self
+            .inner
             .queue
             .push_media(
                 event_content.clone(),
@@ -346,7 +350,11 @@ impl RoomSendQueue {
                 queue_thumbnail_info,
                 extra_content.clone(),
             )
-            .await?;
+            .await;
+        if let Err(err) = pushed {
+            self.forget_upload(&room, &upload_file_txn, upload_thumbnail_txn.as_deref()).await;
+            return Err(err.into());
+        }
 
         trace!("manager sends a media to the background task");
 
@@ -512,6 +520,30 @@ impl RoomSendQueue {
         }));
 
         Ok(send_handle)
+    }
+
+    /// Not part of the upstream SDK: whoever sends a file hears that it didn't
+    /// work, so nothing of it stays behind, neither its copy nor a request.
+    async fn forget_upload(
+        &self,
+        room: &Room,
+        upload_file_txn: &TransactionId,
+        upload_thumbnail_txn: Option<&TransactionId>,
+    ) {
+        let client = room.client();
+        for txn in [Some(upload_file_txn), upload_thumbnail_txn].into_iter().flatten() {
+            let removed =
+                client.state_store().remove_send_queue_request(room.room_id(), txn).await;
+            if let Err(err) = removed {
+                warn!("couldn't forget an upload that failed: {err}");
+            }
+            if let Ok(media_store) = client.media_store().lock().await {
+                let uri = Media::make_local_uri(txn);
+                if let Err(err) = media_store.remove_media_content_for_uri(&uri).await {
+                    warn!("couldn't remove the copy of a file that isn't sent: {err}");
+                }
+            }
+        }
     }
 
     async fn cache_media(
@@ -709,6 +741,7 @@ impl QueueStorage {
         &self,
         client: &Client,
         event_txn: OwnedTransactionId,
+        created_at: MilliSecondsSinceUnixEpoch,
         parent_key: SentRequestKey,
         mut local_echo: RoomMessageEventContent,
         file_upload_txn: OwnedTransactionId,
@@ -742,7 +775,7 @@ impl QueueStorage {
             .save_send_queue_request(
                 &self.room_id,
                 event_txn,
-                MilliSecondsSinceUnixEpoch::now(),
+                created_at,
                 queued_media_event(content, extra_content),
                 Self::HIGH_PRIORITY,
             )

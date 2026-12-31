@@ -29,7 +29,9 @@ use matrix_sdk_base::{
 };
 use matrix_sdk_common::serde_helpers::extract_redaction_target;
 use ruma::{
-    EventId, MilliSecondsSinceUnixEpoch, OwnedUserId, UserId, events::room::member::MembershipState,
+    EventId, MilliSecondsSinceUnixEpoch, OwnedUserId, UserId,
+    events::room::member::MembershipState,
+    serde::Raw,
 };
 use serde_json::Value;
 use tracing::warn;
@@ -158,6 +160,16 @@ pub(super) async fn keep_known_events(
         };
         kept.push(match known {
             Some(mut known) if !may_replace(room, &known, event).await => {
+                // The redaction itself may never come: the server gives what it left.
+                if redacted_by(&known).is_none()
+                    && redacted_by(event).is_some_and(|sender| sender == known.sender())
+                    && let Some(event_id) = known.event_id().map(ToOwned::to_owned)
+                    && let Some(redaction) = redaction_of(event)
+                    && let Ok(redaction) = Raw::new(&redaction)
+                {
+                    let redaction = Event::from_plaintext(redaction.cast_unchecked());
+                    waiting::keep(room, &redaction, event_id).await;
+                }
                 known.waiting_on_remote_echo = false;
                 known
             }
@@ -355,6 +367,7 @@ pub(super) mod waiting {
     pub(super) const MOST: usize = if cfg!(test) { 20 } else { 500 };
     const LONGEST: u64 = 90 * 24 * 60 * 60 * 1000;
     static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    static CAME: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
     /// Only what we need of a redaction, so that nobody chooses how much we
     /// keep.
@@ -559,6 +572,7 @@ pub(super) mod waiting {
             }
         }
         save(client, &all).await;
+        CAME.notify_one();
     }
 
     impl EventCache {
@@ -631,6 +645,13 @@ pub(super) mod waiting {
                 all.extend(deletion.filter(|one| one.at >= since));
             }
             Ok(all)
+        }
+
+        /// Wait until there's one more redaction that couldn't be checked. What
+        /// is missing can have come while it was put aside, and then nothing
+        /// else calls for another look.
+        pub async fn redaction_waits(&self) {
+            CAME.notified().await;
         }
 
         /// Look again at the redactions that couldn't be checked when they
@@ -1356,6 +1377,45 @@ pub(super) mod tests {
         let signature = format!("io.github.orion2809.deletion.1:{}", "A".repeat(86));
         cache.hear_of_deletion(&room, deletion(&signature)).await.unwrap();
         assert_eq!(waiting::load(&client).await.len(), 1);
+    }
+
+    /// The server gives what a redaction left of a message, and not always the
+    /// redaction itself. Until its signature can be checked, it waits all the same.
+    #[async_test]
+    async fn test_a_deletion_that_comes_with_the_emptied_message_waits_too() {
+        let server = MatrixMockServer::new().await;
+        let (client, room) = room(&server).await;
+        let (cache, _drop_handles) =
+            client.event_cache().unwrap().room(room.room_id()).await.unwrap();
+        let ours = serde_json::json!({
+            "type": "m.room.message", "event_id": "$marked", "origin_server_ts": 1_000,
+            "sender": OwnedUserId::from(User::Alice), SIGNED_DELETIONS: true,
+            "content": { "msgtype": "m.text", "body": "ours" },
+        });
+        let ours = decrypted(Raw::from_json_string(ours.to_string()).unwrap(), User::Alice);
+        let state = cache.state().write().await.unwrap();
+        state.store.save_event(room.room_id(), ours).await.unwrap();
+
+        for (by, id) in [(User::Bob, "$bobs"), (User::Alice, "$alices")] {
+            let signature = format!("io.github.orion2809.deletion.1:{}", "A".repeat(86));
+            let emptied = serde_json::json!({
+                "type": "m.room.encrypted", "event_id": "$marked", "origin_server_ts": 1_000,
+                "sender": OwnedUserId::from(User::Alice), "content": {},
+                "unsigned": { "redacted_because": {
+                    "type": "m.room.redaction", "event_id": id, "origin_server_ts": 2_000,
+                    "sender": OwnedUserId::from(by), "redacts": "$marked",
+                    "content": { "redacts": "$marked", "reason": signature },
+                } },
+            });
+            let emptied = Raw::from_json_string(emptied.to_string()).unwrap();
+            let events = vec![Event::from_plaintext(emptied)];
+            let kept = keep_known_events(&room, &state.store, events).await.unwrap();
+            assert!(redacted_by(&kept[0]).is_none());
+        }
+
+        let all = waiting::load(&client).await;
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].redaction.as_str(), "$alices");
     }
 
     /// Nobody checks the numbers inside the encryption. A message with one that

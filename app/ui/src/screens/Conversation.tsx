@@ -139,6 +139,8 @@ export function Conversation({ room }: { room: RoomSummary }) {
   // Who goes in or out of a call changes nothing there.
   const memberEvents = chat?.items.filter((item) => NOTES.includes(item.kind) && !goesInOrOut(item)).length
   const strangers = useStrangers(room.id, memberEvents)
+  /** Whether the text box is there, and not one of the lines that stand in its place below. */
+  const writable = !room.over && !(room.contact && (room.blocked || room.left)) && !changed.length && !strangers.length && room.encrypted && !keys.nobody
   useEffect(() => void reload(), [memberEvents, room.direct, room.people, room.name, room.avatar, details, reload])
 
   const status = writing.length
@@ -173,7 +175,7 @@ export function Conversation({ room }: { room: RoomSummary }) {
         ) : chat.problem ? (
           <div className="timeline"><Empty title="This chat didn’t open">{chat.problem}</Empty></div>
         ) : (
-          <Timeline room={room} items={chat.items} atStart={chat.atStart} me={me} nameOf={nameOf} called={called} same={same} onEdit={setEditing} />
+          <Timeline room={room} items={chat.items} atStart={chat.atStart} writable={writable} me={me} nameOf={nameOf} called={called} same={same} onEdit={setEditing} />
         )}
         {room.over ? (
           <p ref={measured} className="blocked">{OVER} You can read it until you delete it.</p>
@@ -394,7 +396,7 @@ function withoutSetup(items: Item[], direct: boolean) {
   })
 }
 
-function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { room: RoomSummary; items: Item[]; atStart: boolean; me: string; nameOf: (user: string) => string; called: Called; same: Set<string>; onEdit: (editing: Editing) => void }) {
+function Timeline({ room, items, atStart, writable, me, nameOf, called, same, onEdit }: { room: RoomSummary; items: Item[]; atStart: boolean; writable: boolean; me: string; nameOf: (user: string) => string; called: Called; same: Set<string>; onEdit: (editing: Editing) => void }) {
   const box = useRef<HTMLDivElement>(null)
   const covered = usePart(call, (now) => now?.small === false)
   const [missed, setMissed] = useState(0)
@@ -462,12 +464,19 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
   }, [])
 
   const connected = useStore(connection) === 'online'
+  const [asked, askAgain] = useState(0)
   // When most of what is loaded doesn't show, like who came and went, there's nothing to scroll, and scrolling
   // is what asks for older messages. Nor does somebody scroll who waits at the top until the line is back.
   useEffect(() => {
     const view = box.current!
-    if (!atStart && start === 0 && connected && view.clientHeight && (view.scrollHeight <= view.clientHeight + 1 || (view.scrollTop < 700 && !stays.current))) void loadOlder(room.id)
-  }, [items, atStart, start, connected, room.id])
+    if (!atStart && start === 0 && connected && view.clientHeight && (view.scrollHeight <= view.clientHeight + 1 || (view.scrollTop < 700 && !stays.current))) {
+      // The server can be in trouble while everything else still comes. Nothing here changes then.
+      let wait = 0
+      let gone = false
+      void loadOlder(room.id).then((worked) => { if (!worked && !gone) wait = window.setTimeout(() => askAgain((n) => n + 1), 8000) })
+      return () => { gone = true; clearTimeout(wait) }
+    }
+  }, [items, atStart, start, connected, room.id, asked])
 
   useEffect(() => {
     // What someone looks for further up would go again.
@@ -513,6 +522,11 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
     if (wrote && last.state !== 'sent') setAtEnd(true)
     else if (arrived && !arrived.own) setMissed((count) => count + came)
   }, [last?.id, arrived?.id])
+  // What was deleted or has disappeared before anyone got to it isn't waiting further down.
+  useEffect(() => {
+    const at = shown.findIndex((item) => item.id === gotTo.current)
+    if (at >= 0) setMissed((count) => Math.min(count, shown.slice(at + 1).filter((item) => !item.own && isBubble(item) && item.kind !== 'deleted').length))
+  }, [items, shown.length])
   // Whoever was at the end has seen them, also when nothing new came since.
   useEffect(() => { if (atEnd) setMissed(0) }, [atEnd])
 
@@ -689,6 +703,7 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
                 room={room.id}
                 direct={room.direct}
                 over={Boolean(room.over)}
+                writable={writable}
                 me={me}
                 nameOf={nameOf}
                 called={called}

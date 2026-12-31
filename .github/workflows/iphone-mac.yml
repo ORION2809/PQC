@@ -117,6 +117,8 @@ jobs:
           done
           xcrun simctl spawn booted log show --last 60m --predicate 'process == "Nacre" OR process == "nacre"' --style compact > out/phone.log 2>&1 || true
           xcrun simctl spawn booted log show --last 60m --style compact --predicate '(process == "SpringBoard" OR process == "runningboardd" OR process == "ReportCrash") AND eventMessage CONTAINS "orion2809"' 2>&1 | grep -iE 'terminat|exit|crash|watchdog|jetsam|kill' | cut -c1-300 | tail -20 || true
+          echo 'What the engine on the phone said:'
+          grep -E ' (WARN|ERROR|INFO) +(nacre|matrix)' out/phone.log | grep -ivE 'token|eyJ|decrypt_room_event|segment_manager' | cut -c1-240 | awk 'NR <= 60 { print } NR > 60 { late[NR % 140] = $0 } END { for (at = NR + 1; at <= NR + 140; at++) if (late[at % 140] != "") print late[at % 140] }' || true
           grep -E ' (E|F) |panicked|fatal|terminat|exceed' out/phone.log | grep -vi token | cut -c1-260 | tail -50 || true
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()

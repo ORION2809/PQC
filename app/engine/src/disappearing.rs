@@ -330,6 +330,8 @@ impl Engine {
         let mut wait = Duration::from_secs(60 * 60);
         let mut gone = Vec::new();
         let mut due = Vec::new();
+        // The list of chats goes by this device's clock alone, and has to hear when that is right.
+        let mut tell = false;
         active
             .change_endings(|all| {
                 let mut later = Vec::new();
@@ -343,6 +345,7 @@ impl Engine {
                         later.push((id.clone(), ending.clone()));
                     }
                 }
+                tell = !later.is_empty();
                 for (id, mut ending) in later {
                     ending.doubt = None;
                     all.insert(id, ending);
@@ -359,6 +362,7 @@ impl Engine {
             if ending.is_doubtful(now(), crate::clock::there_for_sure()) {
                 if ending.doubt != before {
                     active.put_ending(&id, Some(ending)).await;
+                    tell = true;
                 }
                 wait = wait.min(TRY_AGAIN);
                 continue;
@@ -426,6 +430,9 @@ impl Engine {
             active
                 .change_endings(|all| gone.iter().for_each(|id| all.remove(id)))
                 .await;
+        }
+        if tell && let Ok(list) = crate::rooms::room_list(active).await {
+            self.emit("rooms.list", list);
         }
         wait
     }
@@ -502,6 +509,7 @@ impl Active {
             doubt: None,
         };
         crate::ended::remember(&self.client, id, ending.at).await;
+        crate::ended::remember_newest(&self.client, &ending.room, there, ending.at).await;
         self.with_endings(async |all| all.insert(id.to_owned(), ending))
             .await;
         self.endings.changed.notify_one();
@@ -613,6 +621,7 @@ impl Active {
 
     /// In a chat that is deleted nothing has to disappear any more.
     pub(crate) async fn forget_endings_in(&self, room: &RoomId) {
+        crate::ended::forget_newest(&self.client, room).await;
         self.change_endings(|all| all.retain(|ending| ending.room != room))
             .await;
     }

@@ -74,6 +74,7 @@ function ear({ skew, sluggish = 0 }) {
     if (event === 'rooms.list') listed(data)
     if (event === 'app.state') ear.state = data
     if (event === 'app.connection') ear.online = data
+    if (event === 'timeline.not_changed') tell({ command: event, args: { room: data.room }, error: null })
     if (event === 'timeline.changes') ear.follow(data.room, data.session, data.changes)
     if (event === 'timeline.typing') { ear.writing[data.room] = data.people; ear.typing = (ear.typing ?? 0) + 1 }
   }
@@ -250,7 +251,7 @@ export class Gadget {
     try {
       const told = readFileSync(this.engine.log, 'utf8').replace(/\u001b\[\d+m/g, '').split('\n').filter((line) => line.includes('matrix_sdk::news') && line.includes(room))
       const from = told.findIndex((line) => Date.parse(line.slice(0, 27)) > at - 2000)
-      return from < 0 ? [] : told.slice(Math.max(0, from - 3), from + 14).map((line) => `${line.slice(11, 23)} ${/limited=(true)/.test(line) ? 'with a gap ' : ''}${line.replace(/.*matrix_sdk::news: /, '').replace(/ room_id=.*/, '').slice(0, 420)}`)
+      return from < 0 ? [] : told.slice(Math.max(0, from - 8), from + 44).map((line) => `${line.slice(11, 23)} ${/limited=(true)/.test(line) ? 'with a gap ' : ''}${line.replace(/.*matrix_sdk::news: /, '').replace(/ room_id=.*/, '').slice(0, 360)}`)
     } catch { return [] }
   }
   /** What the engine wrote down about one key: when it was given to somebody, with the message that carried it, and when it came. */
@@ -319,6 +320,8 @@ export class Gadget {
       if (now.recording && !now.dialogs.length) { await this.button('Throw away').click().catch(() => {}); continue }
       if (now.menu || now.picker) { await this.page.keyboard.press('Escape'); await wait(80); if ((await this.look()).menu) await this.page.locator('.menu-back').click({ position: { x: 2, y: 2 } }).catch(() => {}); continue }
       if (now.dialogs.length) {
+        // This question stays until it's answered.
+        if (now.dialogs.at(-1).startsWith('Did you add ')) { await this.page.getByRole('button', { name: /^Yes, (it’s|they’re) mine$/ }).click({ timeout: 3000 }).catch(() => {}); await until(async () => !(await this.look()).dialogs.some((one) => one.startsWith('Did you add ')), 5000, 100); continue }
         // The last one is on top. Escape is what the system offers everywhere.
         await this.page.keyboard.press('Escape')
         await wait(120)

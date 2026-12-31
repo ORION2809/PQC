@@ -50,7 +50,13 @@ export class Book {
       // While it isn't clear whether the change went out, both are fine.
       if (error) note.texts = [...(note.texts ?? [note.text]), args.text]
       // Changed on two devices at nearly the same moment: the server's order decides, whichever that is.
-      else { note.texts = note.edited && at - note.edited < 60_000 ? [...(note.texts ?? []), note.text] : null; note.text = args.text; note.edited = at; note.changedOn = gadget.name }
+      else { note.was = [...(note.was ?? []), note.text]; note.texts = note.edited && at - note.edited < 60_000 ? [...(note.texts ?? []), note.text] : null; note.text = args.text; note.edited = at; note.changedOn = gadget.name }
+    }
+    // Somebody came before the change went out, so it doesn't, and the app says so. It names only the chat.
+    if (command === 'timeline.not_changed') {
+      const all = [...this.notes.values()].filter((note) => note.room === args.room && note.changedOn === gadget.name)
+      const note = all.sort((one, other) => other.edited - one.edited)[0]
+      if (note) note.texts = [...(note.texts ?? []), ...note.was]
     }
     if (command === 'timeline.delete') {
       const note = this.of(args) ?? this.notes.get(this.early.keys.get(args.event))

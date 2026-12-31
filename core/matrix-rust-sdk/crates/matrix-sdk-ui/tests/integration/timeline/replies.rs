@@ -29,7 +29,7 @@ use ruma::{
 use serde_json::json;
 use strass::assert_let;
 use stream_assert::{assert_next_matches, assert_pending};
-use tokio::task::yield_now;
+use tokio::{task::yield_now, time::sleep};
 use wiremock::{
     Mock, Request, ResponseTemplate,
     matchers::{header, method, path_regex},
@@ -234,6 +234,85 @@ async fn test_in_reply_to_details() {
         assert_eq!(*third.unique_id(), third_unique_id);
 
         assert_pending!(timeline_stream);
+    }
+}
+
+/// A replied-to event that isn't in the timeline shows its newest words, also
+/// when it's edited later.
+///
+/// With post-quantum encryption an edit that isn't encrypted counts for nothing.
+#[cfg(not(feature = "post-quantum"))]
+#[async_test]
+async fn test_details_of_an_edited_event_outside_of_the_timeline() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+
+    let room_id = room_id!("!a98sd12bjh:example.org");
+    let room = server.sync_joined_room(&client, room_id).await;
+    server.mock_room_state_encryption().plain().mount().await;
+
+    let timeline = room.timeline().await.unwrap();
+    let first = event_id!("$first");
+    let reply = event_id!("$reply");
+    let f = EventFactory::new();
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id).add_timeline_event(
+                f.text_msg("fine").reply_to(first).sender(User::Bob).event_id(reply),
+            ),
+        )
+        .await;
+    server
+        .mock_room_event()
+        .match_event_id()
+        .ok(f.text_msg("Meet at 5").sender(User::Carol).room(room_id).event_id(first).into())
+        .mount()
+        .await;
+
+    let quote = async || {
+        let items = timeline.items().await;
+        let item = items.iter().filter_map(|item| item.as_event());
+        let item = item.filter(|item| item.event_id() == Some(reply)).next_back()?.clone();
+        match item.content().in_reply_to()?.event {
+            TimelineDetails::Ready(event) => {
+                Some(event.content.as_message()?.body().to_owned())
+            }
+            _ => None,
+        }
+    };
+    // The first try can be too early.
+    for _ in 0..50 {
+        if timeline.fetch_details_for_event(reply).await.is_ok() {
+            break;
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(quote().await.as_deref(), Some("Meet at 5"));
+
+    // An edit by somebody else counts for nothing, the one by the sender does.
+    let edit = |words: &str, by: User| {
+        f.text_msg(format!("* {words}"))
+            .edit(first, RoomMessageEventContentWithoutRelation::text_plain(words))
+            .sender(by)
+    };
+    for (event, words) in [
+        (edit("Never", User::Bob), "Meet at 5"),
+        (edit("Meet at 6", User::Carol), "Meet at 6"),
+        (edit("Meet at 7", User::Carol), "Meet at 7"),
+    ] {
+        server
+            .sync_room(&client, JoinedRoomBuilder::new(room_id).add_timeline_event(event))
+            .await;
+        for _ in 0..50 {
+            if quote().await.is_none() {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(quote().await, None, "it isn't asked for again");
+        timeline.fetch_details_for_event(reply).await.unwrap();
+        assert_eq!(quote().await.as_deref(), Some(words));
     }
 }
 

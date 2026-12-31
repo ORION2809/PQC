@@ -141,6 +141,7 @@ Changed:
 - `crates/matrix-sdk-ui/src/room_list_service/mod.rs`
 - `crates/matrix-sdk-ui/src/sync_service.rs`
 - `crates/matrix-sdk-ui/src/timeline/controller/aggregations.rs`
+- `crates/matrix-sdk-ui/src/timeline/controller/mod.rs`
 - `crates/matrix-sdk-ui/src/timeline/event_handler.rs`
 - `crates/matrix-sdk-ui/src/timeline/event_item/content/reply.rs`
 - `crates/matrix-sdk-ui/src/timeline/futures.rs`
@@ -148,6 +149,7 @@ Changed:
 - `crates/matrix-sdk-ui/src/timeline/tests/encryption.rs`
 - `crates/matrix-sdk-ui/tests/integration/timeline/edit.rs`
 - `crates/matrix-sdk-ui/tests/integration/timeline/mod.rs`
+- `crates/matrix-sdk-ui/tests/integration/timeline/replies.rs`
 - `crates/matrix-sdk-ui/tests/integration/timeline/send_controls.rs`
 - `crates/matrix-sdk-ui/tests/integration/timeline/subscribe.rs`
 - `crates/matrix-sdk/Cargo.toml`
@@ -199,6 +201,7 @@ Changed:
 - `crates/matrix-sdk/src/room/mod.rs`
 - `crates/matrix-sdk/src/search_index/mod.rs`
 - `crates/matrix-sdk/src/send_queue/mod.rs`
+- `crates/matrix-sdk/src/send_queue/upload.rs`
 - `crates/matrix-sdk/src/sliding_sync/builder.rs`
 - `crates/matrix-sdk/src/sliding_sync/mod.rs`
 - `crates/matrix-sdk/src/sync.rs`

@@ -19,7 +19,7 @@
 		# A big file over a slow connection takes its time, everything else doesn't.
 		timeouts {
 			read_header 10s
-			read_body 20m
+			read_body 30m
 			idle 5m
 		}
 	}

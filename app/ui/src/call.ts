@@ -436,9 +436,9 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
   }
 }
 
-/** What the media library says is for whoever wrote it. The engine's words have a code. */
+/** What the media library says is for whoever wrote it. The engine and this file throw words for people. */
 function noWay(error: unknown) {
-  if (code(error) !== 'unknown') return error
+  if (!(error instanceof Error)) return error
   console.warn('The call couldn’t connect', error)
   return { code: 'no_way', message: 'The call couldn’t connect. This network may block calls. Try another one.' }
 }

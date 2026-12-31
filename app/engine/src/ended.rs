@@ -5,13 +5,14 @@
 
 use matrix_sdk::{
     Client, Room,
-    ruma::{EventId, OwnedEventId},
+    ruma::{EventId, OwnedEventId, RoomId},
 };
 use serde_json::{Value, json};
 
 use crate::{disappearing::on_this_device, rooms};
 
 const PREFIX: &str = "nacre.ended/";
+const NEWEST: &str = "nacre.newest_ending/";
 
 fn key(event: &EventId) -> Vec<u8> {
     format!("{PREFIX}{event}").into_bytes()
@@ -29,6 +30,43 @@ pub(crate) async fn remember(client: &Client, event: &EventId, at: u64) {
 
 pub(crate) async fn forget(client: &Client, event: &EventId) {
     let _ = client.state_store().remove_custom_value(&key(event)).await;
+}
+
+fn newest_of(room: &RoomId) -> Vec<u8> {
+    format!("{NEWEST}{room}").into_bytes()
+}
+
+/// When the newest message of a chat that has an end was written, and when it ends. Once everything
+/// in a chat has ended nothing else says when somebody last wrote there.
+pub(crate) async fn remember_newest(client: &Client, room: &RoomId, sent: u64, end: u64) {
+    if newest_in(client, room)
+        .await
+        .is_some_and(|(at, _)| at >= sent)
+    {
+        return;
+    }
+    let value = format!("{sent} {end}").into_bytes();
+    let store = client.state_store();
+    if let Err(error) = store.set_custom_value(&newest_of(room), value).await {
+        tracing::warn!("When someone last wrote couldn't be saved: {error}");
+    }
+}
+
+pub(crate) async fn newest_in(client: &Client, room: &RoomId) -> Option<(u64, u64)> {
+    let saved = client
+        .state_store()
+        .get_custom_value(&newest_of(room))
+        .await;
+    let saved = String::from_utf8(saved.ok().flatten()?).ok()?;
+    let (sent, end) = saved.split_once(' ')?;
+    Some((sent.parse().ok()?, end.parse().ok()?))
+}
+
+pub(crate) async fn forget_newest(client: &Client, room: &RoomId) {
+    let _ = client
+        .state_store()
+        .remove_custom_value(&newest_of(room))
+        .await;
 }
 
 /// When this message ended or will end, in milliseconds since 1970.

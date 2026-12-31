@@ -71,6 +71,8 @@ export function useNotifications(state: AppState) {
         const { at } = shown.get(room.id) ?? {}
         // What was missed comes in parts after a break, and each makes the number higher. The newest message is the same.
         if (isNew && (room.invited || at !== (room.at ?? 0)) && isForNow(room)) announce(room, me)
+        // A correction makes no sound. A phone would make one, so there the first words stay.
+        else if (!PHONE && !later.has(room.id) && at !== undefined && at < (room.at ?? 0) && room.preview?.content.edited && notify.get().show_content && isForNow(room)) show(room, me, true)
       }
       before = new Map(list.map((room) => [room.id, room]))
     })
@@ -124,14 +126,14 @@ function announce(room: RoomSummary, me: string) {
   }, wait + 10)
 }
 
-function show(room: RoomSummary, me: string) {
+function show(room: RoomSummary, me: string, quiet = false) {
   const { show_content } = notify.get()
   const body = room.invited
     ? 'New invitation'
     : show_content
       ? gist(room.preview?.content, me, room.preview?.sender, room.preview?.name)
       : 'New message'
-  const close = post(room, body, room.id)
+  const close = post(room, body, room.id, quiet)
   if (close) shown.set(room.id, { at: room.at ?? 0, close })
 }
 
@@ -185,13 +187,13 @@ function showUnread(count: number) {
 }
 
 /** Shows it, and gives back what takes it away again. */
-function post(room: RoomSummary, body: string, tag: string): (() => void) | undefined {
+function post(room: RoomSummary, body: string, tag: string, quiet = false): (() => void) | undefined {
   const { on, show_content } = notify.get()
   if (!on || !('Notification' in window) || Notification.permission !== 'granted') return
   const title = show_content ? room.name : 'Nacre'
   // Without a name for the sound, Windows and a Mac show it in silence.
-  const sound = inApp && !PHONE && !LINUX && { sound: /Windows/.test(navigator.userAgent) ? 'Default' : 'NSUserNotificationDefaultSoundName' }
-  const words = { body: LINUX ? unmarked(body) : body, tag, silent: false, ...sound }
+  const sound = !quiet && inApp && !PHONE && !LINUX && { sound: /Windows/.test(navigator.userAgent) ? 'Default' : 'NSUserNotificationDefaultSoundName' }
+  const words = { body: LINUX ? unmarked(body) : body, tag, silent: quiet, ...sound }
   if (!inApp) {
     const note = new Notification(title, { ...words, icon: './icon.svg' })
     note.onclick = () => {
