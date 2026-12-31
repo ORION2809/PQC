@@ -157,12 +157,17 @@ async fn note(client: &Client, user: &UserId, said: Said) -> Result<bool> {
 pub(crate) async fn call_oneself(client: &Client, name: &str, is_new: bool) -> Result<()> {
     if let Some(own) = client.user_id() {
         // A word of the server's doesn't count more than what another device said.
-        let at = if is_new { there() } else { 1 };
+        let at = if is_new { now_or_later(own) } else { 1 };
         let picture = said_by(own, own).and_then(|said| said.picture);
         let name = name.to_owned();
         note(client, own, Said { name, at, picture }).await?;
     }
     Ok(())
+}
+
+/// Later than what was said last, also if the clock went back since.
+fn now_or_later(own: &UserId) -> u64 {
+    there().max(said_by(own, own).map_or(0, |last| last.at + 1))
 }
 
 /// This user has a new picture, or none any more.
@@ -176,7 +181,7 @@ pub(crate) async fn show_oneself(client: &Client, picture: Picture) -> Result<()
     };
     let said = Said {
         name: name.unwrap_or_else(|| own.localpart().to_owned()),
-        at: there(),
+        at: now_or_later(own),
         picture: Some(picture),
     };
     note(client, own, said).await?;

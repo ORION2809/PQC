@@ -6,10 +6,10 @@
 //! alone can only make messages go earlier, and everyone sees that above the text box.
 
 use matrix_sdk::{
-    Room,
+    Client, Room,
     deserialized_responses::EncryptionInfo,
     ruma::{
-        UserId,
+        EventId, RoomId, UserId,
         events::{AnySyncTimelineEvent, StateEventType},
         serde::Raw,
     },
@@ -43,25 +43,32 @@ impl Said {
     }
 }
 
-fn key(room: &Room) -> Vec<u8> {
-    format!("{SAID}{}", room.room_id()).into_bytes()
+fn key(room: &RoomId) -> Vec<u8> {
+    format!("{SAID}{room}").into_bytes()
 }
 
 /// What the people in this chat said last.
 pub(crate) async fn said(room: &Room) -> Result<Option<Said>> {
-    let client = room.client();
+    said_in(&room.client(), room.room_id()).await
+}
+
+async fn said_in(client: &Client, room: &RoomId) -> Result<Option<Said>> {
     let saved = client.state_store().get_custom_value(&key(room)).await?;
     Ok(saved.and_then(|saved| serde_json::from_slice(&saved).ok()))
 }
 
 async fn note(room: &Room, said_now: Said) -> Result<bool> {
+    hear(&room.client(), room.room_id(), said_now).await
+}
+
+/// The same if another device of this user knows it. The chat may not be here yet.
+pub(crate) async fn hear(client: &Client, room: &RoomId, said_now: Said) -> Result<bool> {
     static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _turn = TURN.lock().await;
-    if !said_now.is_news(said(room).await?.as_ref(), there()) {
+    if !said_now.is_news(said_in(client, room).await?.as_ref(), there()) {
         return Ok(false);
     }
     let said_now = serde_json::to_vec(&said_now)?;
-    let client = room.client();
     client
         .state_store()
         .set_custom_value(&key(room), said_now)
@@ -146,10 +153,39 @@ pub(crate) fn what_counts(server: Option<AtTheServer>, said: Option<Said>) -> Op
     [server, said].into_iter().flatten().min()
 }
 
+/// The server has a newer setting than what people said here, as far as this device knows. Whoever set
+/// it said so right before that, and this device may have been away then. Without it messages would go
+/// too early for as long as nobody writes who may set it.
+pub(crate) async fn catch_up(room: &Room, setting: &EventId) -> Result<bool> {
+    let around = room.event_with_context(setting, false, 10u32.into(), None);
+    let around = crate::error::soon(around).await?;
+    let events: Vec<_> = around
+        .events_before
+        .into_iter()
+        .chain(around.events_after)
+        .collect();
+    let events = events
+        .iter()
+        .map(|event| (event.raw(), event.encryption_info().map(|info| &**info)));
+    read(room, events).await
+}
+
+/// Whether that's worth a look.
+pub(crate) async fn is_behind(room: &Room, setting: &AtTheServer) -> Result<bool> {
+    let Some(said) = said(room).await? else {
+        return Ok(false);
+    };
+    let is_newer = setting.at.is_some_and(|at| at > said.at);
+    Ok(is_newer && setting.seconds.unwrap_or(0) != said.seconds)
+}
+
 /// Nothing is left of a chat that was deleted.
 pub(crate) async fn forget(room: &Room) {
     let client = room.client();
-    let _ = client.state_store().remove_custom_value(&key(room)).await;
+    let _ = client
+        .state_store()
+        .remove_custom_value(&key(room.room_id()))
+        .await;
 }
 
 #[cfg(test)]

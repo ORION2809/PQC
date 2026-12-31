@@ -1176,7 +1176,7 @@ fn is_note(value: &Value) -> bool {
 }
 
 /// Changes each note in an answer, or takes it out.
-fn each_note(value: &mut Value, change: &dyn Fn(&Value) -> Option<Value>) {
+pub(crate) fn each_note(value: &mut Value, change: &dyn Fn(&Value) -> Option<Value>) {
     match value {
         Value::Object(fields) => fields.values_mut().for_each(|one| each_note(one, change)),
         Value::Array(items) => {

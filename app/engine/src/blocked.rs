@@ -43,13 +43,13 @@ const LONG_AGO: u64 = 1;
 
 /// Since when somebody is blocked or isn't any more, in milliseconds since 1970.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-struct Since {
+pub(crate) struct Since {
     on: bool,
     at: u64,
 }
 
 /// Whoever was blocked once stays in it, so that every device knows what was said last.
-type People = BTreeMap<OwnedUserId, Since>;
+pub(crate) type People = BTreeMap<OwnedUserId, Since>;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Book {
@@ -243,6 +243,18 @@ async fn settle(client: &Client) -> Result<Done> {
 /// This user blocks somebody, or lets them write again. The server hears of it as soon as it can.
 pub(crate) async fn block(active: &Active, user: &UserId, on: bool) -> Result<()> {
     change(&active.client, |book| book.say(user, on, right_now())).await?;
+    active.blocked.notify_one();
+    Ok(())
+}
+
+/// Also whoever isn't blocked any more.
+pub(crate) async fn all(client: &Client) -> Result<People> {
+    Ok(load(client).await?.unwrap_or_default().people)
+}
+
+/// Another device of this user knows this.
+pub(crate) async fn hear(active: &Active, people: &People) -> Result<()> {
+    change(&active.client, |book| book.take_in(people)).await?;
     active.blocked.notify_one();
     Ok(())
 }

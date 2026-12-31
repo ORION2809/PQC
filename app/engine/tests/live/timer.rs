@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::{Device, chat, forger::Liar, group, register, server};
+use super::{Between, Device, chat, forger::Liar, group, register, server};
 
 const TIMER: &str = "io.github.orion2809.disappearing";
 
@@ -92,4 +92,32 @@ async fn a_member_hears_it_only_from_who_may_set_it() {
     says(&alice, &room, "Hello Carol").await;
     carol.sees(&room, "Hello Carol").await;
     is_set(&carol, &room, json!(3600)).await;
+}
+
+/// Bob was away when Alice switched it off, and so much was written since that he gets only the end of it.
+/// His messages would go on going.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_was_away_hears_that_it_was_switched_off() {
+    let Some(server) = server() else { return };
+    let line = Between::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&line.address, "bob"),
+        register(&server, "carol")
+    );
+    let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
+    set(&alice, &room, 3600).await;
+    is_set(&bob, &room, json!(3600)).await;
+    is_set(&carol, &room, json!(3600)).await;
+    line.set(|_| Some((502, json!({}))));
+    set(&alice, &room, 0).await;
+    is_set(&carol, &room, Value::Null).await;
+    // Carol may not set it, so what she writes doesn't say it to Bob.
+    for number in 0..30 {
+        says(&carol, &room, &format!("Number {number}")).await;
+    }
+    carol.sees(&room, "Number 29").await;
+    alice.sees(&room, "Number 29").await;
+    line.set(|_| None);
+    is_set(&bob, &room, Value::Null).await;
 }

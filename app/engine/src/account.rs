@@ -1206,6 +1206,7 @@ impl Engine {
         self.watch_trust(&active);
         self.watch_people(&active);
         self.watch_blocked(&active);
+        self.hear_what_is_known(&active);
         self.watch_own_devices(&active);
         self.watch_calls(&active);
         self.watch_disappearing(&active);

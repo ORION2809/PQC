@@ -1111,6 +1111,11 @@ impl Engine {
             user: info.sender.clone(),
             device: info.sender_device.clone().ok_or("its device isn’t known")?,
         };
+        let encryption = active.client.encryption();
+        let device = encryption.get_device(&sender.user, &sender.device).await;
+        if matches!(device, Ok(Some(device)) if device.is_blacklisted()) {
+            return Err("its device was removed");
+        }
         let malformed = "it has the wrong form";
         let room = raw
             .get_field::<Value>("content")

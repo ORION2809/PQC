@@ -30,6 +30,7 @@ mod memory;
 mod missing;
 mod names;
 mod newest;
+mod own;
 mod reactions;
 mod reads;
 mod rooms;

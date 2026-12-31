@@ -1,7 +1,13 @@
 //! A server that puts people into groups. What it says about members is taken from it as in every
 //! Matrix app, but the keys of what is written next go only to people whom a member let in.
 
-use std::time::Duration;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
 use matrix_sdk::{SqliteStateStore, StateStore};
 use nacre_engine::vault::Vault;
@@ -456,4 +462,36 @@ async fn whoever_joins_hears_from_the_others_who_somebody_is() {
     assert_eq!(changed["people"], json!([]));
     assert_eq!(says(&bob, &room, "I asked you").await, "fine");
     carol.sees(&room, "I asked you").await;
+}
+
+/// Looking at a group with somebody whom nobody let in must not ask the server the same again and again.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_is_asked_about_a_stranger_once() {
+    let Some(server) = server() else { return };
+    let liar = Liar::new(&server).await;
+    let ((alice, alice_id, _), (bob, bob_id, _), (eve, eve_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&liar.address, "bob"),
+        register(&server, "eve")
+    );
+    let room = group(&alice, &[(&bob, &bob_id)]).await;
+    let forged = ByHand::new(&server, &alice_id).await;
+    let invite = json!({ "user_id": eve_id });
+    let place = format!("rooms/{room}/invite");
+    forged.ask("POST", &place, invite).await;
+    comes(&eve, &room).await;
+    are_there(&[&bob], &room, 3).await;
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    liar.tell(move |path, _| {
+        if path.contains("/state/io.github.orion2809.people/") {
+            count.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+    for _ in 0..4 {
+        assert_eq!(strangers(&bob, &room).await, json!([eve_id]));
+        assert_eq!(says(&bob, &room, "Not for Eve").await, "not_let_in");
+    }
+    // Once for each of the two who may let people in.
+    assert!(asked.load(Ordering::Relaxed) <= 2, "{asked:?}");
 }

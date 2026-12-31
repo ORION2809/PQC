@@ -1,9 +1,11 @@
 //! A server that gives two people each other's names. Everything that one of them writes would seem to
 //! come from the other.
 
+use std::time::{Duration, Instant};
+
 use serde_json::{Value, json};
 
-use super::{Device, chat, forger::Liar, group, register, server};
+use super::{Between, ByHand, Device, chat, forger::Liar, group, register, server};
 
 /// Wherever the server says what somebody is called.
 fn swap(answer: &mut Value, one: &str, other: &str) {
@@ -213,4 +215,64 @@ async fn nobody_gets_another_face_from_the_server() {
             face(info).is_null()
         })
         .await;
+}
+
+/// What a group is called lies on the server once for each member who said so.
+async fn says_the_name(hand: &ByHand, room: &str, name: &str) {
+    let place = format!("rooms/{room}/state");
+    let start = Instant::now();
+    loop {
+        let state = hand.ask("GET", &place, Value::Null).await;
+        let mut said = state.as_array().unwrap().iter().filter(|event| {
+            event["type"] == "io.github.orion2809.people" && event["state_key"] == *hand.user
+        });
+        let words = said.next().map(|event| event["content"]["words"].clone());
+        let words = words.unwrap_or_default();
+        let words: Value = serde_json::from_str(words.as_str().unwrap_or("{}")).unwrap();
+        if words["named"]["name"] == *name {
+            return;
+        }
+        assert!(start.elapsed() < Duration::from_secs(60), "{words:#}");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// The server doesn't take it at first, and then whoever gave the group its name leaves. Someone who comes
+/// later has nobody else's word for it than the other admins'.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_name_of_a_group_doesnt_get_lost() {
+    let Some(server) = server() else { return };
+    let line = Between::new(&server).await;
+    let ((alice, alice_id, _), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&line.address, "bob"));
+    let room = group(&alice, &[(&bob, &bob_id)]).await;
+    let (alices, bobs) = tokio::join!(
+        ByHand::new(&server, &alice_id),
+        ByHand::new(&server, &bob_id)
+    );
+    let admin = json!({ "room": room, "user": bob_id, "admin": true });
+    alice.run("rooms.set_role", admin).await;
+    bob.until("the role", "rooms.info", json!({ "room": room }), |info| {
+        let people = info["people"].as_array().unwrap();
+        people
+            .iter()
+            .any(|one| one["user_id"] == *bob_id && one["admin"] == true)
+    })
+    .await;
+    line.set(|request| {
+        let is_word = request.starts_with("PUT") && request.contains("io.github.orion2809.people");
+        is_word.then(|| (502, json!({})))
+    });
+    let rename = json!({ "room": room, "name": "The boat" });
+    bob.run("rooms.change", rename).await;
+    line.set(|_| None);
+    says_the_name(&bobs, &room, "The boat").await;
+    alice
+        .until("the new name", "rooms.list", json!({}), |list| {
+            let rooms = list["rooms"].as_array().unwrap();
+            rooms.iter().any(|one| one["name"] == "The boat")
+        })
+        .await;
+    bob.run("rooms.leave", json!({ "room": room })).await;
+    says_the_name(&alices, &room, "The boat").await;
 }

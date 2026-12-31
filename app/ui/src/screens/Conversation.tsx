@@ -56,8 +56,9 @@ export function useRoomInfo(room: string) {
 }
 
 /** `again`: it isn't the identity that the user was told about before, and maybe asked them about.
- *  `otherwise`: it didn't change here, but others in the group know this person with another one. */
-type ChangedPerson = { user: string; identity: string; again: boolean; otherwise?: boolean }
+ *  `otherwise`: it didn't change here, but others in the group know this person with another one, or
+ *  with `own_device` another device of this user does. */
+type ChangedPerson = { user: string; identity: string; again: boolean; otherwise?: boolean; own_device?: boolean }
 
 /** People in the chat whose security identity changed and wasn't looked at yet. */
 function useChanged(room: string) {
@@ -275,7 +276,7 @@ function Changed({ people, nameOf }: { people: ChangedPerson[]; nameOf: (user: s
     <section ref={measured} className="changed" role="alert" data-testid="identity-changed">
       <ShieldAlert size={22} aria-hidden />
       <div>
-        <b>{otherwise ? `Others in this group know ${names} with another security identity.` : `The security identity of ${names} changed${again ? ' again' : ''}.`}</b>
+        <b>{otherwise ? `${people.every((one) => one.own_device) ? 'Your other device knows' : 'Others in this group know'} ${names} with another security identity.` : `The security identity of ${names} changed${again ? ' again' : ''}.`}</b>
         <p>{again
           ? 'It isn’t the one that you were told about before. Ask them once more, or better, compare pictures.'
           : 'That happens when someone starts over with a new account identity. It would also happen if someone got in between you. Nothing is sent until you decide.'}</p>

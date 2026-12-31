@@ -246,6 +246,8 @@ the app shows a name, whatever the server says. Whoever gives themselves a new n
 nothing else in it, so that the others know it before the next message. Until somebody has written something, their name is the server's word.
 A group's name could be swapped with another one's as well, and what was meant for one would go to the other. So whoever
 gives a group its name signs that too, as `named` in the words above, if they may name it.
+It also counts from whoever's invitation this user accepted: they pass on what an admin said who may have left since.
+And when nobody who may name the group says its name any more, another admin's app does.
 Pictures of people and groups lie on the server for everyone to see. So the name comes with
 `"picture": {"url", "hash"}`, the SHA-256 of the file, and `pictured` in the signed words is the same for a group.
 The app shows no other file, or the first letters of the name if the server gives one. Until somebody has said what they look
@@ -319,9 +321,12 @@ Only devices signed by their owner's identity receive keys (the SDK's identity-b
 strategy). A changed identity stops sending until the user accepts it.
 
 A device that someone removes from their account keeps that signature. The device that removed it gives it
-nothing any more, neither keys nor secrets, whatever the server says about it later. Everyone else,
-one's own other devices included, goes by the server's list of devices. A server that goes on showing a
-lost device keeps it in the conversation with them until its owner starts over with a new identity.
+nothing any more, neither keys nor secrets, whatever the server says about it later. It also tells the
+user's other devices, encrypted (`io.github.orion2809.known`, 8a), and once more whenever it starts, and
+they do the same. If the server still shows the device an hour later, each of them asks the user whether
+it's theirs. If the user says so, it's one of them again, so whoever has a stolen device can't use this to shut out the
+others for good. Contacts go by the server's list of devices. A server that goes on showing a lost device
+keeps it in the conversation with them until its owner starts over with a new identity.
 
 ## 8a. Certificates
 
@@ -464,6 +469,14 @@ itself or that another device of the user has sealed. These are in the account's
 
 Only the user's own approved devices have the seed that these keys come from. Who makes a new identity
 begins with new notes.
+
+**What a server could still do with that** is to keep all of it from a new device, or show it an older state that the user
+signed once: somebody else as a contact, or somebody in a group who was taken out since. So as soon as a device sees a
+new approved one of the same user, it sends that one `io.github.orion2809.known`, encrypted for it: the fingerprints
+of the user's contacts, who belongs in each group (6c), whom the user blocked (8d), how long messages stay (6c) and which
+devices were removed (8). If the
+server shows the new device other people than that, the app asks before anything is sent. What stays: until an older
+device has been online once more, and for whoever has only one, the server's word is all there is.
 
 The app stores the result of the check and not the certificate, which would be read for each message.
 After the update it asks the server once for the devices of everyone it knows.
