@@ -82,6 +82,8 @@ const STARTED: &[u8] = b"nacre.let_in";
 const BEGUN: &[u8] = b"nacre.let_in.begun";
 /// Nobody is let in so often. Someone who says so wants that nobody can be let in any more.
 const STEPS: u64 = 1_000;
+/// So much more often than this device knows somebody can have been let in.
+const MOST_AHEAD: u64 = 100;
 /// So long the word on someone new may take to come after the news that they're there.
 const ON_ITS_WAY: Duration = Duration::from_secs(5);
 /// More than this isn't believed, in milliseconds.
@@ -92,6 +94,10 @@ const UNSURE: u64 = 2_000;
 const MOST_ASKED: usize = 20;
 /// Before the server is asked again about the same people whom nobody let in.
 const ASK_AGAIN: Duration = Duration::from_secs(5 * 60);
+/// The same if nobody's words came.
+const ASK_SOON: Duration = Duration::from_secs(20);
+/// How long each one leaves it to the others to say it, when somebody has gone whose words it was.
+const ONE_BY_ONE: Duration = Duration::from_secs(4);
 /// Before the same words are sent once more, because they haven't come back from the server.
 const SEND_AGAIN: Duration = Duration::from_secs(30);
 
@@ -263,6 +269,10 @@ struct Book {
     /// Whom this user took out, and what the others hear about it with each message.
     #[serde(default)]
     out_here: BTreeMap<OwnedUserId, Out>,
+    /// Those whom somebody let in who was gone by the time this device heard of it. That's good enough
+    /// for this device, but not for saying it to the others.
+    #[serde(default)]
+    late: BTreeSet<OwnedUserId>,
 }
 
 /// Somebody is out of a group.
@@ -331,19 +341,22 @@ impl Words {
     /// Whoever is invited isn't there. If they were before, the server says when they left, and this is
     /// right after that. This device knows the server's time only to about a second, and whoever says no
     /// right away has to count as out: so without that it's rather a little earlier than now.
-    fn let_in_again(&mut self, user: &UserId, left: Option<u64>) {
+    ///
+    /// `heard` is how often others say that they came or went.
+    fn let_in_again(&mut self, user: &UserId, left: Option<u64>, heard: u64) {
         let now = right_now();
-        let at = match left {
-            Some(left) => left.min(now + CLOCKS_DIFFER) + 1,
-            None => now.saturating_sub(UNSURE),
-        };
-        self.inside.insert(user.to_owned(), self.most(user) + 1);
+        let after = left.map_or(0, |left| left.min(now + CLOCKS_DIFFER) + 1);
+        let at = after.max(now.saturating_sub(UNSURE));
+        let most = self.most(user);
+        let heard = Some(heard).filter(|heard| *heard <= most + MOST_AHEAD);
+        self.inside
+            .insert(user.to_owned(), most.max(heard.unwrap_or(0)) + 1);
         self.at.insert(user.to_owned(), at);
     }
 
     fn let_in(&mut self, user: &UserId) {
         if !self.has(user) {
-            self.let_in_again(user, None);
+            self.let_in_again(user, None, 0);
         }
     }
 
@@ -391,9 +404,11 @@ impl Words {
 
     /// What counts of these words when they're from this person. Nobody lets themselves in, or they
     /// would count as let in later than they were taken out. And nobody can say of somebody that they
-    /// were let in tomorrow: until then they couldn't leave.
+    /// were let in tomorrow: until then they couldn't leave. That they left is said by the server, or by
+    /// the word they send as they go: here it would still stand when somebody lets them in again.
     fn said_by(mut self, user: &UserId, now: u64) -> Self {
         self.inside.remove(user);
+        self.outside.remove(user);
         self.until(now)
     }
 
@@ -403,6 +418,15 @@ impl Words {
             *at = (*at).min(now + CLOCKS_DIFFER);
         }
         self
+    }
+
+    /// Only those whom somebody let in until then. Says whether there were others.
+    fn only_until(&mut self, time: u64) -> bool {
+        let before = self.inside.len();
+        let at = &self.at;
+        self.inside
+            .retain(|user, _| at.get(user).is_some_and(|at| *at <= time));
+        self.inside.len() < before
     }
 
     fn covers(&self, other: &Self) -> bool {
@@ -564,8 +588,14 @@ fn since(member: &RoomMember) -> Option<u64> {
     Some(time.get().into())
 }
 
-/// The same, asked at the server. The news of it may not be here yet.
+/// When they left or were taken out. The server is asked, because the news of it may not be here yet.
 async fn newest(room: &Room, user: &UserId) -> Option<u64> {
+    let (what, time) = their_place(room, user).await?;
+    ["leave", "ban"].contains(&what.as_str()).then_some(time)
+}
+
+/// Whether they're in the chat, as the server says it now, and since when.
+async fn their_place(room: &Room, user: &UserId) -> Option<(String, u64)> {
     let mut ask = get_state_event_for_key::v3::Request::new(
         room.room_id().to_owned(),
         StateEventType::RoomMember,
@@ -574,7 +604,8 @@ async fn newest(room: &Room, user: &UserId) -> Option<u64> {
     ask.format = get_state_event_for_key::v3::StateEventFormat::Event;
     let answer = crate::error::soon(room.client().send(ask)).await.ok()?;
     let event: Value = serde_json::from_str(answer.event_or_content.get()).ok()?;
-    event["origin_server_ts"].as_u64()
+    let what = event["content"]["membership"].as_str()?;
+    Some((what.to_owned(), event["origin_server_ts"].as_u64()?))
 }
 
 /// Not later than now, though this device knows the server's time only to about a second. Otherwise
@@ -608,17 +639,52 @@ async fn when_they_went(room: &Room, user: &UserId) -> u64 {
 /// has heard so far, its word would be an old one for everybody else.
 pub(crate) async fn let_in(room: &Room, people: &[OwnedUserId]) -> Result<()> {
     let known: Book = load(&room.client(), &key(room)).await?;
+    let mut often = BTreeMap::new();
     // A group that's just being made has nobody who could have said anything.
     if known != Book::default() {
-        let heard = async { learn_from(room, ask_for_words(room, people).await?).await };
+        let heard = async {
+            let said = ask_for_words(room, people).await?;
+            often = how_often(room, people, &said).await?;
+            learn_from(room, said, None).await
+        };
         if let Err(error) = heard.await {
             tracing::warn!("What the others said about a chat can't be read now: {error}");
         }
     }
-    note_let_in(room, people).await
+    note_let_in(room, people, &often).await
 }
 
-async fn note_let_in(room: &Room, people: &[OwnedUserId]) -> Result<()> {
+/// How often these people came or went, by what anybody signed, also those who are out. Whoever uses a
+/// number that was used before lets nobody in. Nothing else of what they say counts.
+async fn how_often(
+    room: &Room,
+    people: &[OwnedUserId],
+    said: &BTreeMap<OwnedUserId, Signed>,
+) -> Result<BTreeMap<OwnedUserId, u64>> {
+    let mut often = BTreeMap::new();
+    let mut all = all_words(room).await?;
+    all.extend(said.clone());
+    for (user, signed) in all {
+        let about = |said: &Said| people.iter().any(|one| said.words.most(one) > 0);
+        if !serde_json::from_str::<Said>(&signed.words).is_ok_and(|said| about(&said)) {
+            continue;
+        }
+        let Some(said) = signed.read(room, &user).await else {
+            continue;
+        };
+        for one in people {
+            let most: &mut u64 = often.entry(one.clone()).or_default();
+            *most = said.words.most(one).max(*most);
+        }
+    }
+    Ok(often)
+}
+
+async fn note_let_in(
+    room: &Room,
+    people: &[OwnedUserId],
+    often: &BTreeMap<OwnedUserId, u64>,
+) -> Result<()> {
     let known: Book = load(&room.client(), &key(room)).await?;
     let mut left = BTreeMap::new();
     for user in people.iter().filter(|user| known.words.most(user) > 0) {
@@ -627,8 +693,10 @@ async fn note_let_in(room: &Room, people: &[OwnedUserId]) -> Result<()> {
     change(room, |book| {
         for user in people {
             let left = left.get(user).copied();
-            book.words.let_in_again(user, left);
+            let heard = often.get(user).copied().unwrap_or(0);
+            book.words.let_in_again(user, left, heard);
             book.mine.insert(user.clone());
+            book.late.remove(user);
         }
     })
     .await?;
@@ -896,6 +964,17 @@ async fn note_who_is_out(
             count.push(out);
         }
     }
+    // Whoever goes says so themselves, and that can be here before the news of whom they let in. Those
+    // words count: they could have said them a moment earlier. When somebody else puts them out, it's
+    // not so, or they and the server could bring in whomever they like after that.
+    if before.words.has(sender)
+        && !before.stay.contains(sender)
+        && let Some(out) = count.iter().find(|out| out.user == *sender)
+        && let Some(signed) = words_of(room, sender).await
+    {
+        let words = BTreeMap::from([(sender.clone(), signed)]);
+        learn_late(room, words, sender, out.at.min(until)).await?;
+    }
     let after = change(room, |book| {
         for Out { user, at, often } in &count {
             if user == sender {
@@ -918,6 +997,14 @@ async fn note_who_is_out(
 }
 
 async fn left(room: &Room, user: &UserId, time: u64) -> Result<()> {
+    // Whom they let in before they went is still in the chat. After a break, both can come together.
+    let book: Book = load(&room.client(), &key(room)).await?;
+    if user != room.own_user_id() && book.words.has(user) {
+        let learned = async { learn_late(room, all_words(room).await?, user, time).await };
+        if let Err(error) = learned.await {
+            tracing::warn!("What somebody said before they left isn't known: {error}");
+        }
+    }
     change(room, |book| {
         book.said_so.remove(user);
         book.stay.remove(user);
@@ -927,13 +1014,56 @@ async fn left(room: &Room, user: &UserId, time: u64) -> Result<()> {
     Ok(())
 }
 
-/// This user accepted the invitation of someone, and so believes whom that person let in.
+/// Read what somebody said until they went at that time. A server that keeps to itself that they went,
+/// and lets them say more, gets nobody in by that.
+async fn learn_late(
+    room: &Room,
+    words: BTreeMap<OwnedUserId, Signed>,
+    user: &UserId,
+    time: u64,
+) -> Result<()> {
+    let before: Book = load(&room.client(), &key(room)).await?;
+    let after = learn_from(room, words, Some((user, time))).await?;
+    let new = |one: &&OwnedUserId| after.words.has(one) && !before.words.has(one);
+    let new: Vec<_> = after.words.inside.keys().filter(new).cloned().collect();
+    if !new.is_empty() {
+        change(room, |book| book.late.extend(new)).await?;
+    }
+    Ok(())
+}
+
+/// This user accepted the invitation of someone, and so believes whom that person let in. What this user
+/// said before comes first: they may have been in the group when that person went the last time.
 pub(crate) async fn accepted(room: &Room, host: &UserId) -> Result<()> {
+    if let Err(error) = learn_from(room, BTreeMap::new(), None).await {
+        tracing::warn!("What was noted about a chat isn't known: {error}");
+    }
     change(room, |book| {
         book.words.let_in(host);
         book.hosts.insert(host.to_owned());
     })
     .await?;
+    Ok(())
+}
+
+/// The same once this user is in the chat, and can read there what they said themselves back then.
+pub(crate) async fn came_in(room: &Room, host: &UserId) -> Result<()> {
+    let own = room.own_user_id();
+    let Some(signed) = words_of(room, own).await else {
+        return Ok(());
+    };
+    let words = BTreeMap::from([(own.to_owned(), signed)]);
+    let before: Book = load(&room.client(), &key(room)).await?;
+    let after = learn_from(room, words, None).await?;
+    // Unless the host went meanwhile.
+    if before.words.has(host)
+        && !after.words.has(host)
+        && their_place(room, host)
+            .await
+            .is_some_and(|(what, _)| what == "join")
+    {
+        change(room, |book| book.words.let_in(host)).await?;
+    }
     Ok(())
 }
 
@@ -996,25 +1126,35 @@ async fn ask_for_words(
     let hosts: BTreeSet<_> = hosts.map(|member| member.event().sender()).collect();
     who.sort_by_key(|user| !hosts.contains(user));
     let asked = who.into_iter().take(MOST_ASKED).map(async |user| {
-        let ask = get_state_event_for_key::v3::Request::new(
-            room.room_id().to_owned(),
-            StateEventType::from(PEOPLE),
-            user.to_string(),
-        );
-        let answer = room.client().send(ask).await.ok()?;
-        let signed = serde_json::from_str(answer.event_or_content.get()).ok()?;
+        let signed = words_of(room, user).await?;
         Some((user.to_owned(), signed))
     });
-    let all = tokio::time::timeout(ON_ITS_WAY, join_all(asked)).await;
-    Ok(all.unwrap_or_default().into_iter().flatten().collect())
+    Ok(join_all(asked).await.into_iter().flatten().collect())
+}
+
+/// One that hangs doesn't take the others' answers along.
+async fn words_of(room: &Room, user: &UserId) -> Option<Signed> {
+    let ask = get_state_event_for_key::v3::Request::new(
+        room.room_id().to_owned(),
+        StateEventType::from(PEOPLE),
+        user.to_string(),
+    );
+    let answer = tokio::time::timeout(ON_ITS_WAY, room.client().send(ask).into_future());
+    let answer = answer.await.ok()?.ok()?;
+    serde_json::from_str(answer.event_or_content.get()).ok()
 }
 
 /// Read whatever is new from the people who belong in the chat.
 async fn learn(room: &Room) -> Result<Book> {
-    learn_from(room, all_words(room).await?).await
+    learn_from(room, all_words(room).await?, None).await
 }
 
-async fn learn_from(room: &Room, words: BTreeMap<OwnedUserId, Signed>) -> Result<Book> {
+/// `left` is somebody who went, and when: whom they say they let in after that doesn't count.
+async fn learn_from(
+    room: &Room,
+    words: BTreeMap<OwnedUserId, Signed>,
+    left: Option<(&UserId, u64)>,
+) -> Result<Book> {
     let own = room.own_user_id();
     let mut book: Book = load(&room.client(), &key(room)).await?;
     if book.from_before && room.are_members_synced() {
@@ -1071,6 +1211,11 @@ async fn learn_from(room: &Room, words: BTreeMap<OwnedUserId, Signed>) -> Result
         }
         // Somebody can be let in a moment before they're seen. Then these words are read once more.
         let again = user != own && said.only_about(&seen);
+        let too_late = match left {
+            Some((gone, time)) if gone == user => said.words.only_until(time),
+            _ => false,
+        };
+        let again = again || too_late;
         said.words = said.words.said_by(&user, right_now());
         for out in said.words.outside.keys().cloned().collect::<Vec<_>>() {
             // Of those of whom the user said that they belong here it's known that they say themselves
@@ -1183,7 +1328,7 @@ async fn adopt(room: &Room) -> Result<Book> {
     let Some(people) = ours.filter(|_| !others.is_empty()) else {
         return Ok(Book::default());
     };
-    note_let_in(room, &people).await?;
+    note_let_in(room, &people, &BTreeMap::new()).await?;
     load(&room.client(), &key(room)).await
 }
 
@@ -1223,7 +1368,7 @@ pub(crate) async fn strangers(room: &Room) -> Result<Vec<OwnedUserId>> {
 /// The same for somebody who can wait a moment: the word on someone new can come a little later than
 /// the news that they're there.
 pub(crate) async fn strangers_by_now(room: &Room) -> Result<Vec<OwnedUserId>> {
-    /// Who they are, since when, and when the server was asked about them.
+    /// Who they are, since when, and when the server is asked about them again.
     type Seen = (Vec<OwnedUserId>, Instant, Option<Instant>);
     type Known = HashMap<(OwnedUserId, OwnedRoomId), Seen>;
     static KNOWN: LazyLock<std::sync::Mutex<Known>> = LazyLock::new(Default::default);
@@ -1235,22 +1380,68 @@ pub(crate) async fn strangers_by_now(room: &Room) -> Result<Vec<OwnedUserId>> {
             known().remove(&place);
             return Ok(strangers);
         }
-        let (since, asked) = match known().get(&place) {
-            Some((before, since, asked)) if *before == strangers => (*since, *asked),
+        let (since, next) = match known().get(&place) {
+            Some((before, since, next)) if *before == strangers => (*since, *next),
             _ => (Instant::now(), None),
         };
-        let ask = since.elapsed() >= ON_ITS_WAY / 5
-            && asked.is_none_or(|asked| asked.elapsed() >= ASK_AGAIN);
-        let asked = if ask { Some(Instant::now()) } else { asked };
-        known().insert(place.clone(), (strangers.clone(), since, asked));
+        let ask =
+            since.elapsed() >= ON_ITS_WAY / 5 && next.is_none_or(|next| Instant::now() > next);
+        let note = |next| known().insert(place.clone(), (strangers.clone(), since, next));
+        note(if ask {
+            Some(Instant::now() + ASK_SOON)
+        } else {
+            next
+        });
         if ask {
-            learn_from(room, ask_for_words(room, &strangers).await?).await?;
+            let said = ask_for_words(room, &strangers).await?;
+            if !said.is_empty() {
+                note(Some(Instant::now() + ASK_AGAIN));
+            }
+            learn_from(room, said, None).await?;
             continue;
         }
         if since.elapsed() >= ON_ITS_WAY {
+            say_why(room, &strangers).await;
             return Ok(strangers);
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// What each of the others says about them, so that a log can tell why nobody here knows them. Once a
+/// minute for each chat.
+async fn say_why(room: &Room, strangers: &[OwnedUserId]) {
+    static SAID: LazyLock<std::sync::Mutex<HashMap<OwnedRoomId, Instant>>> =
+        LazyLock::new(Default::default);
+    {
+        let mut said = SAID.lock().expect("not poisoned");
+        let id = room.room_id();
+        if said
+            .get(id)
+            .is_some_and(|last| last.elapsed() < Duration::from_secs(60))
+        {
+            return;
+        }
+        said.insert(id.to_owned(), Instant::now());
+    }
+    let Ok(book) = load::<Book>(&room.client(), &key(room)).await else {
+        return;
+    };
+    let numbers = |words: &Words, user: &UserId| {
+        let all = [&words.inside, &words.outside, &words.at];
+        all.map(|all| all.get(user).copied().unwrap_or_default())
+    };
+    let words = all_words(room).await.unwrap_or_default();
+    for stranger in strangers {
+        let mut others = Vec::new();
+        for (user, signed) in &words {
+            let theirs = signed.read(room, user).await;
+            let theirs = theirs.map(|said| numbers(&said.words, stranger));
+            let is_read = book.read.get(user.as_str()) == Some(&signed.name());
+            others.push((user, book.words.has(user), is_read, theirs));
+        }
+        let here = numbers(&book.words, stranger);
+        tracing::warn!("Nobody let {stranger} in: here {here:?}, the others say {others:?}");
     }
 }
 
@@ -1412,6 +1603,82 @@ async fn nobody_says(
     )
 }
 
+/// People in the chat whom only somebody let in who isn't there any more. A device that hasn't read
+/// those words by now never will, and would take them for strangers.
+async fn left_without_a_word(
+    room: &Room,
+    book: &Book,
+    words: &BTreeMap<OwnedUserId, Signed>,
+) -> Result<Vec<OwnedUserId>> {
+    let own = room.own_user_id();
+    let there = room.members_no_sync(RoomMemberships::ACTIVE).await?;
+    let is_there = |user: &UserId| there.iter().any(|member| member.user_id() == user);
+    let (mut said_now, mut said_once) = (BTreeSet::new(), BTreeSet::new());
+    for (user, signed) in words {
+        let Ok(said) = serde_json::from_str::<Said>(&signed.words) else {
+            continue;
+        };
+        let counts = *user == *own || (book.words.has(user) && is_there(user));
+        for (one, often) in &said.words.inside {
+            // An older count doesn't bring anybody back.
+            if book
+                .words
+                .inside
+                .get(one)
+                .is_some_and(|known| known <= often)
+            {
+                let all = if counts {
+                    &mut said_now
+                } else {
+                    &mut said_once
+                };
+                all.insert(one.clone());
+            }
+        }
+    }
+    said_once.retain(|one| {
+        !said_now.contains(one)
+            && *one != *own
+            && book.words.has(one)
+            && !book.late.contains(one)
+            && is_there(one)
+    });
+    Ok(said_once.into_iter().collect())
+}
+
+/// Not all of those who know it say it at once: each one waits a little longer than the one before, and
+/// then looks again. Says whether it's this one's turn.
+fn is_my_turn(room: &Room, book: &Book) -> bool {
+    type Since = HashMap<(OwnedUserId, OwnedRoomId), Instant>;
+    static SINCE: LazyLock<std::sync::Mutex<Since>> = LazyLock::new(Default::default);
+    let own = room.own_user_id();
+    let before = book.words.inside.keys().filter(|user| ***user < *own);
+    let wait = ONE_BY_ONE * u32::try_from(before.count().min(10)).unwrap_or(10);
+    let place = (own.to_owned(), room.room_id().to_owned());
+    let mut since = SINCE.lock().expect("not poisoned");
+    let is_new = since.get(&place).is_none_or(|since| {
+        // The last time was about something else.
+        since.elapsed() > wait + 10 * ONE_BY_ONE
+    });
+    if !is_new {
+        return since
+            .get(&place)
+            .is_some_and(|since| since.elapsed() >= wait);
+    }
+    since.insert(place, Instant::now());
+    if wait.is_zero() {
+        return true;
+    }
+    let room = room.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(wait).await;
+        if let Err(error) = Box::pin(tell(&room)).await {
+            tracing::info!("Somebody may be a stranger to the others for now: {error}");
+        }
+    });
+    false
+}
+
 /// None of those who say it may, and this user may.
 async fn is_lost(room: &Room, what: StateEventType, say_it: &[OwnedUserId]) -> bool {
     for user in say_it {
@@ -1438,14 +1705,23 @@ pub(crate) fn tell_later(active: &Arc<Active>, room: &Room) {
     if !LATE.lock().expect("not poisoned").insert(place.clone()) {
         return;
     }
-    let (turn, room) = (Turn(place), room.clone());
+    let (turn, room, mut state) = (Turn(place), room.clone(), active.sync.state());
     active.spawn(async move {
         let _turn = turn;
         for wait in [15, 30, 60, 120, 300]
             .into_iter()
             .chain(std::iter::repeat(900))
         {
-            tokio::time::sleep(Duration::from_secs(wait)).await;
+            // At once when the connection is back.
+            let back = async {
+                while let Some(now) = state.next().await {
+                    if matches!(now, matrix_sdk_ui::sync_service::State::Running) {
+                        return;
+                    }
+                }
+                std::future::pending().await
+            };
+            let _ = tokio::time::timeout(Duration::from_secs(wait), back).await;
             match tell(&room).await {
                 Ok(()) => return,
                 Err(error) => tracing::info!("The others in a chat still wait for it: {error}"),
@@ -1457,18 +1733,29 @@ pub(crate) fn tell_later(active: &Arc<Active>, room: &Room) {
 /// Tell the others in the chat whom this user let in, and the user's own devices what this one knows.
 pub(crate) async fn tell(room: &Room) -> Result<()> {
     type Told = HashMap<(OwnedUserId, OwnedRoomId, bool), (Said, Instant)>;
+    type Turns = HashMap<(OwnedUserId, OwnedRoomId), Arc<tokio::sync::Mutex<()>>>;
     static TOLD: LazyLock<std::sync::Mutex<Told>> = LazyLock::new(Default::default);
 
     if room.state() != RoomState::Joined || rooms::other_person(room).await.is_some() {
         return Ok(());
     }
     let own = room.own_user_id();
+    // Words that hang on the line would arrive after newer ones, and take their place.
+    static TURNS: LazyLock<std::sync::Mutex<Turns>> = LazyLock::new(Default::default);
+    let turn = {
+        let place = (own.to_owned(), room.room_id().to_owned());
+        let mut turns = TURNS.lock().expect("not poisoned");
+        turns.entry(place).or_default().clone()
+    };
+    let _turn = turn.lock().await;
     let mut book: Book = load(&room.client(), &key(room)).await?;
     book.words
         .outside
         .retain(|user, _| book.words.inside.contains_key(user));
     let mut words = all_words(room).await?;
     let (name_is_lost, picture_is_lost) = nobody_says(room, &book, &words).await;
+    let left_alone = left_without_a_word(room, &book, &words).await?;
+    let says_it_for_them = !left_alone.is_empty() && is_my_turn(room, &book);
     book.named_here |= name_is_lost;
     book.pictured_here |= picture_is_lost;
     let said = match words.remove(own) {
@@ -1492,6 +1779,7 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
             let unheard = said.words.most(user) < book.words.most(user);
             book.words.has(user) && (unheard || nameless)
         })
+        || says_it_for_them
         || book.named_here && said.named != book.named
         || book.pictured_here && said.pictured != book.pictured;
     let mut known = said.words;
@@ -1784,9 +2072,9 @@ mod tests {
         let first = anns.at[eve];
         let mut bens = anns.clone();
         // Ann doesn't know yet that Eve left.
-        anns.let_in_again(eve, Some(first + 5_000));
+        anns.let_in_again(eve, Some(first + 5_000), 0);
         assert!(anns.at[eve] >= first + 5_001);
-        anns.let_in_again(eve, Some(u64::MAX));
+        anns.let_in_again(eve, Some(u64::MAX), 0);
         assert!(anns.at[eve] <= first + 20_000);
         anns.at.insert(eve.to_owned(), first + 60_000);
 
@@ -1844,7 +2132,7 @@ mod tests {
     #[test]
     fn an_old_list_puts_nobody_out() {
         let eve = user_id!("@eve:x");
-        let (first, second) = (super::right_now() - 60_000, super::right_now() - 30_000);
+        let (first, second) = (super::right_now() - 60_000, super::right_now() + 30_000);
         let mut alices = Words::default();
         alices.let_in(eve);
         let mut carols = alices.clone();
@@ -1857,12 +2145,65 @@ mod tests {
         alices.left_at(eve, first);
         carols.take_in(&alices);
         assert!(!alices.has(eve) && !carols.has(eve));
-        alices.let_in_again(eve, Some(first));
+        alices.let_in_again(eve, Some(first), 0);
         carols.take_in(&alices);
         carols.left_at(eve, first);
         assert!(carols.has(eve), "an old list");
         carols.left_at(eve, second);
         assert!(!carols.has(eve), "a new one");
+    }
+
+    /// Ben wasn't there when Ann let Eve in for the second time and put her out again.
+    #[test]
+    fn whoever_lets_somebody_in_uses_a_new_number() {
+        let eve = user_id!("@eve:x");
+        let mut anns = Words::default();
+        anns.let_in(eve);
+        let mut bens = anns.clone();
+        for _ in 0..2 {
+            anns.put_out(eve);
+            anns.let_in(eve);
+        }
+        anns.put_out(eve);
+        let mut without = bens.clone();
+        without.let_in_again(eve, None, 0);
+        bens.let_in_again(eve, None, anns.most(eve));
+        let has = |theirs: &Words| {
+            let mut now = anns.clone();
+            now.take_in(theirs);
+            now.has(eve)
+        };
+        assert!(has(&bens));
+        assert!(!has(&without));
+        // Nobody can use the numbers up.
+        bens.let_in_again(eve, None, u64::MAX);
+        assert!(bens.most(eve) < 10);
+    }
+
+    /// Ann left and said so. Later somebody lets her in again, and her old words still stand there.
+    #[test]
+    fn what_somebody_said_as_they_left_doesnt_keep_them_out() {
+        let ann = user_id!("@ann:x");
+        let mut anns = Words::default();
+        anns.inside.insert(ann.to_owned(), 1);
+        anns.outside.insert(ann.to_owned(), 1);
+        let mut bens = Words::default();
+        bens.let_in(ann);
+        bens.take_in(&anns.said_by(ann, super::right_now()));
+        assert!(bens.has(ann));
+    }
+
+    #[test]
+    fn whoever_left_lets_nobody_in_after_that() {
+        let (eve, dora, now) = (user_id!("@eve:x"), user_id!("@dora:x"), super::right_now());
+        let mut anns = Words::default();
+        for (user, at) in [(eve, now + 1), (dora, now - 60_000)] {
+            anns.let_in(user);
+            anns.at.insert(user.to_owned(), at);
+        }
+        assert!(anns.only_until(now));
+        assert!(anns.has(dora) && !anns.has(eve));
+        assert!(!anns.only_until(now));
     }
 
     /// The server takes 64 KB.

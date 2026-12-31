@@ -255,7 +255,21 @@ pub fn run() {
     let filter = tracing_subscriber::EnvFilter::new("warn");
     #[cfg(debug_assertions)]
     let filter = tracing_subscriber::EnvFilter::try_from_env("NACRE_LOG").unwrap_or(filter);
-    tracing_subscriber::fmt().with_env_filter(filter).init();
+    let words = tracing_subscriber::fmt().with_env_filter(filter);
+    // What an iPhone app says on its standard output doesn't get to whoever tests it.
+    #[cfg(all(feature = "test-driver", debug_assertions))]
+    if let Some(file) =
+        std::env::var_os("NACRE_LOG_FILE").and_then(|file| std::fs::File::create(file).ok())
+    {
+        words
+            .with_ansi(false)
+            .with_writer(std::sync::Mutex::new(file))
+            .init();
+    } else {
+        words.init();
+    }
+    #[cfg(not(all(feature = "test-driver", debug_assertions)))]
+    words.init();
 
     let context = tauri::generate_context!();
     #[cfg(debug_assertions)]

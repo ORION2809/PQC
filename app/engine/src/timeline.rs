@@ -436,7 +436,8 @@ impl Engine {
                 let args: MessageArg = parse(args)?;
                 let timeline = self.timeline(&active, &args.room).await?;
                 self.may_queue(timeline.room()).await?;
-                let text = args.text.as_deref().unwrap_or_default().trim();
+                // The first line keeps the spaces it begins with, as when it was sent.
+                let text = args.text.as_deref().unwrap_or_default().trim_end();
                 if text.is_empty() {
                     return Err(Error::bad_request("An edited message can’t be empty."));
                 }

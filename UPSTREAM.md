@@ -196,6 +196,7 @@ Changed:
 - `crates/matrix-sdk/src/lib.rs`
 - `crates/matrix-sdk/src/media.rs`
 - `crates/matrix-sdk/src/message_search.rs`
+- `crates/matrix-sdk/src/notification_settings/mod.rs`
 - `crates/matrix-sdk/src/room/futures.rs`
 - `crates/matrix-sdk/src/room/messages.rs`
 - `crates/matrix-sdk/src/room/mod.rs`

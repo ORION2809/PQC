@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { askedFor, byName, direction, elsewhere, fileName, fold, folded, links, mentionedIn, pieces, plainName, steady, tidy, twins, unmarked } from '../src/names.ts'
+import { around, asWritten, askedFor, byName, direction, elsewhere, fileName, fold, folded, links, mentionedIn, pieces, plainName, steady, tidy, twins, unmarked } from '../src/names.ts'
 
 test('A file’s name is only a name', () => {
   for (const [given, wanted] of [
@@ -116,7 +116,7 @@ test('The addresses in a text', () => {
     for (const { at, link } of links(text)) assert.equal(text.slice(at, at + link.length), link)
   }
   const start = performance.now()
-  for (const many of [')', '(', '.', '()', 'www.', 'https://', '@']) [...links(`https://example.org/${many.repeat(50_000)}`)]
+  for (const many of ['😂', '](', ')', '(', '.', '()', 'www.', 'https://', '@']) [...links(`https://example.org/${many.repeat(50_000)}`)]
   assert.ok(performance.now() - start < 1500)
 })
 
@@ -197,4 +197,35 @@ test('People stand in the same order whatever order they come in', () => {
   const wanted = ['ada', 'Ben', 'Émile', 'Eva', 'zoe']
   assert.deepEqual([...wanted].reverse().sort(byName), wanted)
   assert.deepEqual(['Jo', 'jo', 'Jo'].sort(byName), ['jo', 'Jo', 'Jo'].sort(byName))
+})
+
+test('What stands right behind an address isn’t part of it', () => {
+  const A = 'https://example.com/x'
+  for (const [text, wanted] of [
+    [`[${A}](${A})`, [A, A]], ['[https://example.com](https://example.com)', ['https://example.com', 'https://example.com']],
+    [`${A}😂`, [A]], [`${A}👍🏽❤️!`, [A]], [`${A}🇮🇳`, [A]], ['https://example.com/😂', ['https://example.com/😂']],
+    [`_${A}_`, [A]], [`~~${A}~~`, [A]], [`${A}_`, [`${A}_`]], [`${A},https://example.org`, [A, 'https://example.org']],
+  ]) assert.deepEqual([...links(text)].map(({ link }) => link), wanted, text)
+})
+
+test('A list or a program keeps the spaces that its first line begins with', () => {
+  assert.equal(asWritten('\n \n    if x:\n        y\n\n'), '    if x:\n        y')
+  assert.equal(asWritten('  hello '), 'hello')
+  assert.equal(asWritten('\n hello\n'), 'hello')
+  assert.equal(asWritten(' \n '), '')
+})
+
+test('A name can be picked behind a bracket, and where nobody writes spaces', () => {
+  for (const [text, wanted] of [['(@An', 'An'], ['你好@An', 'An'], ['mail@an', undefined], ['“@An', 'An']]) assert.equal(askedFor(text), wanted, text)
+  const people = [{ user: '@anna:x', names: ['Anna'] }]
+  assert.deepEqual(mentionedIn('你好@Anna', [], people), ['@anna:x'])
+  assert.deepEqual(mentionedIn('mail@Anna', [], people), [])
+})
+
+test('A message that was found shows the word that was looked for', () => {
+  const text = 'We could meet at the harbour on Saturday and take the ferry, José said'
+  assert.equal(around(text, 'we could'), text)
+  assert.equal(around(text, 'ferry'), '…take the ferry, José said')
+  assert.equal(around(text, 'jose'), '…the ferry, José said')
+  assert.equal(around(text, 'nothing'), text)
 })

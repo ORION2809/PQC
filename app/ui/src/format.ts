@@ -115,8 +115,12 @@ export const disappearChoices: [number, string][] = [
 export const disappearWords = (seconds: number | null) =>
   disappearChoices.find(([value]) => value === (seconds ?? 0))?.[1] ?? `${seconds} seconds`
 
-/** One line that says what a message holds. Of a long text, more than fits anywhere. */
-/** One line about a message, wherever it doesn't stand itself. What someone only passed on isn't in their words. */
+const ONE_EMOJI = /(?:\p{Regional_Indicator}{2}|[0-9#*]\uFE0F?\u20E3|(?![©®™])\p{Extended_Pictographic}(?:\p{Emoji_Modifier}|\uFE0F|[\u{E0020}-\u{E007F}]|\u200D\p{Extended_Pictographic})*)\s*/u.source
+const UP_TO_THREE = new RegExp(`^(?:${ONE_EMOJI}){1,3}$`, 'u')
+/** Up to three emoji and nothing else. They're shown large. Flags and keys with a digit are more than one sign. */
+export const isOnlyEmoji = (text: string) => text.length < 200 && UP_TO_THREE.test(text)
+
+/** One line about a message, wherever it doesn't stand itself. Of a long text, more than fits anywhere. What someone only passed on isn't in their words. */
 export function gist(content: Content | undefined, me: string | undefined, sender?: string, name?: string | null): string {
   const line = lineOf(content, me, sender, name)
   return content?.forwarded ? `Forwarded: ${line}` : line

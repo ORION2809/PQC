@@ -15,6 +15,8 @@ const here = async (g, c) => { const now = await g.look(); return now.open && !n
 const message = (c, g) => `${words(g.owner.words, c.dice)} #${c.book.token(c.dice)}`.trim()
 const others = (c, g) => Object.values(c.people).filter((one) => one !== g.owner && one.ready)
 
+/** What a round wants to hear about. */
+export const hooks = { strange: () => {} }
 /** Opens the chat and waits until it can be written to. */
 async function at(g, room) {
   if (!(await g.enter(room))) throw new Skip('the chat isn’t in the list any more')
@@ -23,7 +25,13 @@ async function at(g, room) {
   if (await g.page.evaluate(() => Boolean(window.NacreScreen))) await wait(1500)
   const now = await g.look()
   if (now.blocked) throw new Skip(`nothing can be written there: ${(await g.page.locator('.blocked').allTextContents()).join(' ').slice(0, 150)}`)
-  if (now.changed) {
+  const strangers = g.page.getByTestId('strangers')
+  if (await strangers.count()) {
+    // Everybody here is let in by somebody. So the app doesn't know something that it should.
+    hooks.strange(g, room, await strangers.innerText().catch(() => ''))
+    await strangers.getByRole('button', { name: /^I asked/ }).click(); await strangers.waitFor({ state: 'detached', timeout: 8000 })
+  }
+  else if (now.changed) {
     if (g.owner.cautious) throw new Skip('waits for a changed identity')
     // It changed twice, and the first change was never answered.
     const again = g.page.getByRole('button', { name: 'I’ll ask again' })

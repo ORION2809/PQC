@@ -236,16 +236,17 @@ kbd { display: inline-grid; place-items: center; min-width: 1.5rem; height: 1.5r
 .field > label, .field > span { font-weight: 600; font-size: 0.875rem; }
 .field-hint { font-size: 0.8125rem; color: var(--faint); line-height: 1.45; }
 .field-error { font-size: 0.8125rem; color: var(--danger); font-weight: 550; }
-input:not([type]), input[type='text'], input[type='password'], input[type='search'], select, .field textarea, .dialog-content > input {
+input:not([type]), input[type='text'], input[type='password'], input[type='search'], select, .field textarea, .dialog-content > textarea, .dialog-content > input {
   width: 100%; min-height: 2.875rem; padding: 0.5rem 1rem;
   border: 1px solid var(--line); border-radius: var(--r-m); background: var(--raised); outline-offset: -1px;
   box-shadow: var(--shadow-small);
   transition: border-color var(--fast), box-shadow var(--fast);
 }
-input:not([type]):focus, input[type='text']:focus, input[type='password']:focus, input[type='search']:focus, .field textarea:focus, select:focus, .dialog-content > input:focus {
+input:not([type]):focus, input[type='text']:focus, input[type='password']:focus, input[type='search']:focus, .field textarea:focus, .dialog-content > textarea:focus, select:focus, .dialog-content > input:focus {
   outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-glow);
 }
 .field textarea { resize: vertical; line-height: 1.5; }
+.dialog-content > textarea { resize: none; line-height: 1.5; padding-block: 0.625rem; }
 /* An iPhone zooms the whole page into any text box with smaller letters, and stays there. */
 @supports (-webkit-touch-callout: none) {
   input:not([type='range'], [type='checkbox']), textarea, select { font-size: max(16px, 1rem) !important; }

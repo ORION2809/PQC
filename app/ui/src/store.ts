@@ -521,6 +521,7 @@ listen('trust.unreachable', ({ room, people }: { room: string; people: string[] 
   if (news.length) say(`${news.map(shortName).join(', ')} can’t read this yet: the server didn’t hand over a key for them.`, 'error')
 })
 listen('timeline.not_changed', ({ why }: { why: string }) => say(why === 'refused' ? 'The server didn’t take your change, so the message is as it was.' : 'Someone has joined since that message was sent, so your change wasn’t sent. Change it again if they may read it.', 'error'))
+listen('rooms.not_sent', ({ name, waited }: { name: string; waited: number }) => say(`You left ${name} on another device. ${waited === 1 ? 'A message that waited here wasn’t sent' : `${waited} messages that waited here weren’t sent`}.`, 'error'))
 listen('app.missed_events', () => void refresh())
 /** Chats that went from this device. The text box of one goes a moment later, and keeps nothing any more. */
 const gone = new Set<string>()

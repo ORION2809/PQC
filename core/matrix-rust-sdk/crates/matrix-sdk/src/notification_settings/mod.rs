@@ -492,12 +492,15 @@ impl NotificationSettings {
             match command {
                 Command::DeletePushRule { kind, rule_id } => {
                     let request = delete_pushrule::v3::Request::new(kind.clone(), rule_id.clone());
-                    self.client.send(request).with_request_config(request_config).await.map_err(
-                        |error| {
-                            error!("Unable to delete {kind} push rule `{rule_id}`: {error}");
-                            NotificationSettingsError::UnableToRemovePushRule
-                        },
-                    )?;
+                    let answer = self.client.send(request).with_request_config(request_config);
+                    if let Err(error) = answer.await {
+                        // Another device of the same user has deleted it already.
+                        if error.as_client_api_error().is_some_and(|it| it.status_code == 404) {
+                            continue;
+                        }
+                        error!("Unable to delete {kind} push rule `{rule_id}`: {error}");
+                        return Err(NotificationSettingsError::UnableToRemovePushRule);
+                    }
                 }
                 Command::SetRoomPushRule { room_id, notify: _ } => {
                     let push_rule = command.to_push_rule()?;

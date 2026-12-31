@@ -13,7 +13,7 @@ import { parseArgs } from 'node:util'
 import { cast } from './cast.mjs'
 import { check } from './checks.mjs'
 import { Dice, until, wait } from './dice.mjs'
-import { MOVES, Skip, unlock } from './moves.mjs'
+import { hooks, MOVES, Skip, unlock } from './moves.mjs'
 import { Phone, PHONE_MOVES } from './phone.mjs'
 import { PEOPLE } from './people.mjs'
 import { REPO } from './stack.mjs'
@@ -51,6 +51,7 @@ function finding(one) {
   say(one.private ? `!! held back: something for the security review` : `!! ${one.check}: ${one.words}${one.device ? ` [${one.device}]` : ''}`)
 }
 
+hooks.strange = (g, room, text) => finding({ check: 'stranger', words: 'The app says that nobody let somebody into the group', device: g.name, room: names.get(room), seen: { text: text.split('\n')[0], log: g.said?.(/Nobody let/) } })
 // ------------------------------------------------- names that also hold when a round is played again
 const names = new Map()
 const made = new Map()

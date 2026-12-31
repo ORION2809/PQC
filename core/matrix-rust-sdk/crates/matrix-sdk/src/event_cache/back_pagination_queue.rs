@@ -280,7 +280,14 @@ pub(crate) struct BackPaginationRunResult {
 }
 
 /// Identifies a coalescable run i.e. a room back-paginated at a given priority.
-type RequestCoalescingKey = (OwnedRoomId, Priority);
+///
+/// Not part of the upstream SDK: and up to a given event. Whoever asks for what
+/// is missing after an older one has nothing of a run that stops before that.
+type RequestCoalescingKey = (OwnedRoomId, Priority, Option<OwnedEventId>);
+
+fn key_of(request: &BackPaginationRequest) -> RequestCoalescingKey {
+    (request.room_id.clone(), request.priority, request.up_to.clone())
+}
 
 /// A handle to an enqueued [`BackPaginationRequest`]. Dropping the last handle
 /// for a request cancels it.
@@ -393,7 +400,7 @@ impl BackPaginationQueue {
         &self,
         request: BackPaginationRequest,
     ) -> Result<BackPaginationHandle, BackPaginationQueueError> {
-        let key = (request.room_id.clone(), request.priority);
+        let key = key_of(&request);
         let (token, guard) = cancellation_for(&self.inner.cancellations, key);
 
         let (completion_tx, completion_rx) = oneshot::channel();
@@ -553,7 +560,7 @@ async fn scheduler(
         for event in events.drain(..) {
             match event {
                 SchedulerEvent::Submitted(submitted) => {
-                    let key = (submitted.request.room_id.clone(), submitted.request.priority);
+                    let key = key_of(&submitted.request);
 
                     if try_coalesce(&mut waiters, &key, submitted.completion) {
                         trace!(
@@ -621,7 +628,7 @@ fn schedule(
     sender: &mpsc::UnboundedSender<SchedulerEvent>,
 ) {
     for request in next_runnable(pending_requests, active_requests, max_concurrent) {
-        let key = (request.request.room_id.clone(), request.request.priority);
+        let key = key_of(&request.request);
 
         trace!(
             room_id = %key.0,
@@ -919,7 +926,7 @@ mod tests {
     fn test_cancellation_is_shared_per_key() {
         let room_id = TestRoom::Default;
         let cancellations = Mutex::new(HashMap::new());
-        let key = (room_id.into(), Priority::Normal);
+        let key = (room_id.into(), Priority::Normal, None);
 
         let (first_token, first_guard) = cancellation_for(&cancellations, key.clone());
         let (second_token, second_guard) = cancellation_for(&cancellations, key.clone());
@@ -941,7 +948,7 @@ mod tests {
         assert!(!third_token.is_cancelled());
 
         // A different priority for the same room is a different run.
-        let other = (room_id.into(), Priority::High);
+        let other = (room_id.into(), Priority::High, None);
         let (other_token, other_guard) = cancellation_for(&cancellations, other);
         drop(other_guard);
         assert!(other_token.is_cancelled());
@@ -957,8 +964,8 @@ mod tests {
         let mut waiters = HashMap::new();
 
         let completion = || tokio::sync::oneshot::channel().0;
-        let normal = (a.into(), Priority::Normal);
-        let high = (a.into(), Priority::High);
+        let normal = (a.into(), Priority::Normal, None);
+        let high = (a.into(), Priority::High, None);
 
         // First request at (a, Normal): opens a new run.
         assert!(!try_coalesce(&mut waiters, &normal, completion()));
@@ -1292,6 +1299,59 @@ mod tests {
         }
         assert_eq!(cache.stored_events(room_id).await.unwrap().len(), 3);
         assert!(!cache.fill_gaps(room_id).await.unwrap());
+    }
+
+    /// Something is missing in two places of a chat. While the newer one fills,
+    /// the older one is asked for again, and isn't given up because of it.
+    #[async_test]
+    async fn test_an_older_gap_fills_beside_a_newer_one() {
+        let server = MatrixMockServer::new().await;
+        let client = server
+            .client_builder()
+            .on_builder(|builder| builder.with_enable_automatic_back_pagination(true))
+            .build()
+            .await;
+        let cache = client.event_cache().unwrap();
+        let room_id: &RoomId = TestRoom::Default.into();
+        let f = EventFactory::new().room(room_id).sender(client.user_id().unwrap());
+        let message = |id: &str| f.text_msg(id).event_id(&EventId::parse(id).unwrap());
+
+        let known = JoinedRoomBuilder::new(room_id)
+            .set_timeline_prev_batch("history")
+            .add_timeline_event(message("$1"));
+        server.sync_room(&client, known).await;
+
+        server.mock_room_messages().match_from("older").error500().up_to_n_times(1).mount().await;
+        for (from, ids, wait) in [("older", ["$2", "$1"], 0), ("newer", ["$4", "$3"], 400)] {
+            let events = ids.map(|id| message(id).into_raw_timeline().json().to_owned());
+            let page = serde_json::json!({
+                "start": "unused",
+                "end": "before",
+                "chunk": events,
+            });
+            let answer = wiremock::ResponseTemplate::new(200)
+                .set_body_json(page)
+                .set_delay(std::time::Duration::from_millis(wait));
+            server.mock_room_messages().match_from(from).respond_with(answer).mount().await;
+        }
+        for (prev_batch, id) in [("older", "$3"), ("newer", "$5")] {
+            let news = JoinedRoomBuilder::new(room_id)
+                .set_timeline_limited()
+                .set_timeline_prev_batch(prev_batch)
+                .add_timeline_event(message(id));
+            server.sync_room(&client, news).await;
+            assert!(cache.has_gaps(room_id).await.unwrap());
+            // The first one has failed by then, and is asked for again soon.
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+
+        for _ in 0..150 {
+            if cache.stored_events(room_id).await.unwrap().len() == 5 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(cache.stored_events(room_id).await.unwrap().len(), 5);
     }
 
     /// The server leaves out what somebody wrote whom the user has blocked. A

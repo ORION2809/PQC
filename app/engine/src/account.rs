@@ -1442,9 +1442,13 @@ impl Engine {
         let client = active.client.clone();
         let held = weak.clone();
         let mut failures = client.send_queue().subscribe_errors();
+        let line = active.sync.state();
         active.spawn(async move {
             // Short at first: most breaks are over in a moment.
             let (shortest, longest) = (Duration::from_secs(1), Duration::from_secs(5));
+            // Without a connection it would only keep the device busy. Below it's started again as soon
+            // as the connection is back.
+            let without_line = Duration::from_secs(60);
             let (mut pause, mut last) = (shortest, Instant::now());
             loop {
                 // A full disk stops the queue without a word, so it's started again now and then.
@@ -1466,7 +1470,11 @@ impl Engine {
                             pause = shortest;
                         }
                         tokio::time::sleep(pause).await;
-                        (pause, last) = (longest.min(2 * pause), Instant::now());
+                        let most = match line.get() {
+                            SyncState::Running => longest,
+                            _ => without_line,
+                        };
+                        (pause, last) = (most.min(2 * pause), Instant::now());
                     }
                     Err(_) => (),
                 }

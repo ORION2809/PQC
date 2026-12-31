@@ -5,7 +5,7 @@ import { call, inCall } from '../call'
 import { code, run, words as problem } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
 import { hush, prepare, type Ready, VoiceRecorder } from '../media'
-import { askedFor, byName, direction, fileName, folded, mentionedIn } from '../names'
+import { asWritten, askedFor, byName, direction, fileName, folded, mentionedIn } from '../names'
 import { app, attempt, draftOf, dropVoice, halfChanged, handOver, keepAnswer, keepChange, keepDraft, keepVoice, leftBehind, say, sendVoice, unsentFiles, waitingVoice, usePart, useStore } from '../store'
 import { closedByApp, watchDrops } from '../system'
 import type { Item, Person, RoomInfo, RoomSummary } from '../types'
@@ -17,7 +17,7 @@ export type Editing = { kind: 'reply' | 'edit'; item: Item; quiet?: boolean } | 
 
 const nameOfItem = ({ event, transaction }: Item) => event ?? transaction ?? ''
 
-export function Composer({ room, info, editing, onEditing, nameOf, called }: { room: RoomSummary; info: RoomInfo | null; editing: Editing; onEditing: (editing: Editing) => void; nameOf: (user: string) => string; called: (user: string, name?: string | null) => string }) {
+export function Composer({ room, info, editing, asItIs, onEditing, nameOf, called }: { room: RoomSummary; info: RoomInfo | null; editing: Editing; asItIs?: Item; onEditing: (editing: Editing) => void; nameOf: (user: string) => string; called: (user: string, name?: string | null) => string }) {
   const me = useStore(app).user_id
   const [text, setText] = useState(() => draftOf(room.id))
   const [files, setFiles] = useState<File[]>(() => unsentFiles.get(room.id)?.files ?? [])
@@ -117,6 +117,11 @@ export function Composer({ room, info, editing, onEditing, nameOf, called }: { r
   useLayoutEffect(() => {
     const was = before.current
     before.current = editing
+    // Another message was picked before this change was saved.
+    if (editing && was?.kind === 'edit' && !(editing.kind === 'edit' && nameOfItem(editing.item) === nameOfItem(was.item)) && text.trim() && text !== was.item.text) {
+      keepChange(nameOfItem(was.item), room.id, text, was.item.text ?? '')
+      say('Your change isn’t saved yet. It waits there until you choose “Edit” again.')
+    }
     if (editing?.kind === 'edit') {
       if (was?.kind !== 'edit') {
         kept.current = text
@@ -189,12 +194,13 @@ export function Composer({ room, info, editing, onEditing, nameOf, called }: { r
     const person = suggestions[index]
     const name = person.name ?? shortName(person.user_id)
     mentions.current.set(person.user_id, name)
-    put(`${text.slice(0, asking!.start)}@${name} `, text.slice(asking!.start + asking!.word.length + 1))
+    const [from, to] = [asking!.start, asking!.start + asking!.word.length + 1]
+    if (!(box.current?.value === text && typeIn(box.current, `@${name} `, from, to))) put(`${text.slice(0, from)}@${name} `, text.slice(to))
     setAsking(null)
   }
 
   async function send() {
-    const words = text.trim()
+    const words = asWritten(text)
     if (!words) return void (editing?.kind === 'edit' && say('A message can’t be empty. You can delete it instead.', 'error'))
     setAsking(null)
     if (typed.current) run('timeline.typing', { room: room.id, on: false }).catch(() => {})
@@ -204,6 +210,14 @@ export function Composer({ room, info, editing, onEditing, nameOf, called }: { r
     if (!matchMedia('(pointer: coarse)').matches) box.current?.focus()
     if (editing?.kind === 'edit') {
       const { event, transaction } = editing.item
+      // Another device of this person's changed it while these words were written. Saved without a
+      // word, they would undo that.
+      const since = asItIs?.text
+      if (since !== undefined && ![editing.item.text, words].includes(since) && words !== editing.item.text) {
+        keepChange(nameOfItem(editing.item), room.id, words, since)
+        say('You changed this message on another device meanwhile. Look at it there above. If you save again, your words here replace it.')
+        return onEditing({ kind: 'edit', item: asItIs! })
+      }
       onEditing(null)
       if (words === editing.item.text) return
       const change = { room: room.id, event, transaction, text: words, mentions: mentionsOf(words) }
@@ -273,11 +287,21 @@ export function Composer({ room, info, editing, onEditing, nameOf, called }: { r
     box.current?.setSelectionRange(before.length, before.length)
   }
 
+  /** The way the keyboard would, so that it can be undone. What the page puts into the box by itself makes
+   *  the browser forget everything that was typed before. */
+  function typeIn(field: HTMLTextAreaElement, piece: string, from: number, to: number) {
+    field.focus()
+    field.setSelectionRange(from, to)
+    const wanted = field.value.slice(0, from) + piece + field.value.slice(to)
+    return document.execCommand('insertText', false, piece) && field.value === wanted
+  }
+
   /** Puts something where the cursor is. */
   function insert(piece: string) {
     setAsking(null)
     const field = box.current
     if (!field) return setText((now) => now + piece)
+    if (field.value === text && typeIn(field, piece, field.selectionStart, field.selectionEnd)) return
     put(text.slice(0, field.selectionStart) + piece, text.slice(field.selectionEnd))
   }
 
@@ -594,7 +618,7 @@ function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { fi
           </figure>
         ))}
       </div>
-      <input dir="auto" value={caption} onChange={(event) => setCaption(event.target.value)} placeholder="Add a caption" aria-label="Caption" onKeyDown={onEnter(send)} autoFocus />
+      <textarea dir="auto" rows={Math.min(4, caption.split('\n').length)} value={caption} onChange={(event) => setCaption(event.target.value)} placeholder="Add a caption" aria-label="Caption" enterKeyHint="send" onKeyDown={(event) => event.shiftKey || onEnter(send)(event)} autoFocus />
       {pictures && (
         <label className="check"><input type="checkbox" checked={original} onChange={(event) => setOriginal(event.target.checked)} />
           <span>Send the original<small>It keeps what the camera wrote into it, like the place and the device.</small></span></label>

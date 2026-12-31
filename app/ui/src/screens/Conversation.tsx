@@ -95,7 +95,8 @@ export function Conversation({ room }: { room: RoomSummary }) {
   const changed = useChanged(room.id)
   const [details, setDetails] = useState(false)
   const [editing, setEditing] = useState<Editing>(null)
-  useWhenGone(editing?.item, chat?.items, () => setEditing(null))
+  const asItIs = itemNow(editing?.item, chat?.items)
+  useWhenGone(editing?.item, asItIs, () => setEditing(null))
   // A half-written answer is still one when its writer comes back.
   const answers = editing?.kind === 'reply' ? editing.item.event : null
   const changing = editing?.kind === 'edit'
@@ -195,7 +196,7 @@ export function Conversation({ room }: { room: RoomSummary }) {
           chat && !chat.loading && (
             <>
               {keys.lines.map((line) => <p key={line} className="keys-line">{line}</p>)}
-              <Composer key={room.id} room={room} info={info} editing={editing} onEditing={setEditing} nameOf={nameOf} called={called} />
+              <Composer key={room.id} room={room} info={info} editing={editing} asItIs={asItIs} onEditing={setEditing} nameOf={nameOf} called={called} />
             </>
           )
         )}
@@ -355,10 +356,13 @@ function Strangers({ room, people, nameOf, mayRemove }: { room: string; people: 
   )
 }
 
+/** A message as the chat shows it by now. */
+const itemNow = (item: Item | undefined, items: Item[] | undefined) =>
+  item && items?.find(({ event, transaction }) => (item.event ? event === item.event : transaction === item.transaction))
+
 /** A message that is being answered or changed stands above the text box too. When it goes from the
  *  chat, it goes from there. */
-function useWhenGone(item: Item | undefined, items: Item[] | undefined, then: () => void) {
-  const its = item && items?.find(({ event, transaction }) => (item.event ? event === item.event : transaction === item.transaction))
+function useWhenGone(item: Item | undefined, its: Item | undefined, then: () => void) {
   const deleted = its?.kind === 'deleted'
   const end = its?.expires_at ?? item?.expires_at
   useEffect(() => {
