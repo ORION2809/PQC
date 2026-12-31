@@ -735,7 +735,39 @@ async fn kept_out(store: &DynCryptoStore) -> StoreResult<BTreeSet<NameAndKey>> {
     Ok(saved.map(|saved| serde_json::from_slice(&saved)).transpose()?.unwrap_or_default())
 }
 
+/// Those of the user's own devices that count, if not all of them do.
+const SHARE_ONLY_WITH: &str = "io.github.orion2809.share_only_with";
+
+/// Its ID and its Ed25519 key. Somebody can sign in with the name of one that's gone.
+fn mark(device: &DeviceData) -> String {
+    let key = device.ed25519_key().map(|key| key.to_base64()).unwrap_or_default();
+    format!("{} {key}", device.device_id())
+}
+
 impl Store {
+    /// Not part of the upstream SDK: of the user's own other devices only these
+    /// get room keys from now on, by their IDs and Ed25519 keys with a space
+    /// between them. `None` means all that are signed.
+    ///
+    /// Whoever has a device that was removed can still sign others. So it's not
+    /// enough to say which ones get nothing.
+    pub async fn share_only_with(&self, devices: Option<&BTreeSet<String>>) -> StoreResult<()> {
+        let devices = serde_json::to_vec(&devices)?;
+        let store = self.crypto_store();
+        if store.get_custom_value(SHARE_ONLY_WITH).await?.as_ref() != Some(&devices) {
+            store.set_custom_value(SHARE_ONLY_WITH, devices).await?;
+        }
+        Ok(())
+    }
+
+    /// Whether a device of the user's own gets room keys from here.
+    pub(crate) async fn who_gets_room_keys(&self) -> StoreResult<impl Fn(&DeviceData) -> bool> {
+        let saved = self.crypto_store().get_custom_value(SHARE_ONLY_WITH).await?;
+        let only: Option<BTreeSet<String>> =
+            saved.map(|saved| serde_json::from_slice(&saved)).transpose()?.flatten();
+        Ok(move |device: &DeviceData| only.as_ref().is_none_or(|only| only.contains(&mark(device))))
+    }
+
     /// Not part of the upstream SDK: from now on these devices get nothing from
     /// here, whatever the server shows of them, now or later.
     ///

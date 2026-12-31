@@ -199,15 +199,16 @@ impl UserIdentity {
     }
 
     /// Whether the user decided that this is them, and otherwise this device
-    /// just saw them first, and since when, in milliseconds since 1970. Nothing
-    /// if they're known as nobody yet.
+    /// just saw them first, since when, in milliseconds since 1970, and whether
+    /// they compared it. Nothing if they're known as nobody yet, or only by a
+    /// note.
     #[cfg(feature = "post-quantum")]
-    pub fn known_since(&self) -> Option<(bool, u64)> {
+    pub fn known_since(&self) -> Option<(bool, u64, bool)> {
         let hybrid = match self {
             UserIdentity::Own(u) => u.inner.hybrid(),
             UserIdentity::Other(u) => u.inner.hybrid(),
         };
-        hybrid.known_since().map(|(by_user, since)| (by_user, since.get().into()))
+        hybrid.known_since().map(|known| (known.by_user, known.since.get().into(), known.checked))
     }
 
     /// Accept the identity of another user if it's still the one that was shown.
@@ -1151,6 +1152,13 @@ impl OtherUserIdentityData {
     #[cfg(feature = "post-quantum")]
     pub(crate) fn take_in(&self, note: &Note) -> bool {
         self.pin_with(|hybrid| hybrid.take_in(note))
+    }
+
+    /// See [`HybridIdentity::doubt_notes`]. Returns `true` if that changed
+    /// anything.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn doubt_notes(&self, since: ruma::MilliSecondsSinceUnixEpoch) -> bool {
+        self.pin_with(|hybrid| hybrid.doubt_notes(since))
     }
 
     /// See [`HybridIdentity::known_as`].

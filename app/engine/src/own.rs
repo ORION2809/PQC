@@ -74,33 +74,36 @@ struct AsWhom {
     by_user: bool,
     /// In milliseconds since 1970.
     since: u64,
+    /// The user compared the pictures with them.
+    checked: bool,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
 enum AsWritten {
-    Whole(String, bool, u64),
+    Whole(String, bool, u64, bool),
     /// Until 31 December 2026.
     Name(String),
 }
 
 impl From<AsWritten> for AsWhom {
     fn from(written: AsWritten) -> Self {
-        let (name, by_user, since) = match written {
-            AsWritten::Whole(name, by_user, since) => (name, by_user, since),
-            AsWritten::Name(name) => (name, false, u64::MAX),
+        let (name, by_user, since, checked) = match written {
+            AsWritten::Whole(name, by_user, since, checked) => (name, by_user, since, checked),
+            AsWritten::Name(name) => (name, false, u64::MAX, false),
         };
         Self {
             name,
             by_user,
             since,
+            checked,
         }
     }
 }
 
 impl From<AsWhom> for AsWritten {
     fn from(one: AsWhom) -> Self {
-        Self::Whole(one.name, one.by_user, one.since)
+        Self::Whole(one.name, one.by_user, one.since, one.checked)
     }
 }
 
@@ -210,11 +213,12 @@ async fn known_here(client: &Client, user: &UserId) -> Result<Option<AsWhom>> {
     let identity = client.encryption().get_user_identity(user).await?;
     let identity = identity.filter(|identity| !identity.needs_approval());
     Ok(identity.and_then(|identity| {
-        let (by_user, since) = identity.known_since()?;
+        let (by_user, since, checked) = identity.known_since()?;
         Some(AsWhom {
             name: identity.fingerprint()?,
             by_user,
             since,
+            checked,
         })
     }))
 }
@@ -374,11 +378,17 @@ struct New {
     /// How many parts were read, by who sent them and when.
     #[serde(default)]
     read: BTreeMap<String, usize>,
+    /// Others were there before it.
+    #[serde(default)]
+    has_others: bool,
 }
 
+/// Whether others know better than this one. The first device of an account knows best, and if the server
+/// hides them from a new one, that one asks the user a little more.
 pub(crate) async fn is_new(client: &Client) -> Result<bool> {
     let new = client.state_store().get_custom_value(NEW).await?;
-    Ok(new.is_some())
+    let new = new.and_then(|new| serde_json::from_slice::<New>(&new).ok());
+    Ok(new.is_some_and(|new| new.has_others))
 }
 
 /// One more part was read. Once a device has said everything, and all of it has come, this one isn't new
@@ -403,11 +413,12 @@ async fn note_part(client: &Client, by: &str, round: u64, parts: Option<usize>) 
 
 /// This device was approved just now. The others tell it by themselves what they know, once each. If the
 /// app is closed before it has read that, nobody says it again.
-pub(crate) async fn has_just_come(client: &Client) -> Result<()> {
+pub(crate) async fn has_just_come(client: &Client, has_others: bool) -> Result<()> {
     let new = serde_json::to_vec(&New {
         since: now(),
         asked: 0,
         read: BTreeMap::new(),
+        has_others,
     })?;
     client.state_store().set_custom_value(NEW, new).await?;
     Ok(())
@@ -721,7 +732,7 @@ pub(crate) async fn compare(client: &Client, people: &[OwnedUserId]) -> Result<(
     for user in people {
         let Some(one) = told.get(user) else { continue };
         let encryption = client.encryption();
-        let answer = encryption.know_as(user, &one.name, one.by_user, one.since);
+        let answer = encryption.know_as(user, &one.name, one.by_user, one.since, one.checked);
         match answer.await? {
             KnownAs::KnownBetterHere => {
                 tracing::warn!("The server may have shown another device somebody else for {user}");
@@ -952,6 +963,7 @@ mod tests {
                 name,
                 by_user,
                 since,
+                checked: false,
             };
             People::from([(bob.clone(), one)])
         };
@@ -988,6 +1000,7 @@ mod tests {
                 name: "f".repeat(64),
                 by_user: false,
                 since: 1_798_724_629_844,
+                checked: true,
             };
             (UserId::parse(user).unwrap(), known)
         });

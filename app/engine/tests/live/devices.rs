@@ -295,9 +295,20 @@ async fn after_a_removed_device_a_new_one_is_asked_about_at_once() {
     tokio::time::sleep(crate::Duration::from_secs(3)).await;
     let blocked = new.run("people.blocked", json!({})).await;
     assert_eq!(blocked["people"], json!([]), "it knows it already");
+    // Nor does it get to read what the phone writes meanwhile.
+    let room = crate::group(&phone, &[]).await;
+    let send = |text: &str| json!({ "room": room, "text": text });
+    phone.run("timeline.send", send("Too early")).await;
+    phone.sees(&room, "Too early").await;
+    tokio::time::sleep(crate::Duration::from_secs(3)).await;
+    let list = new.run("timeline.open", json!({ "room": room })).await;
+    let read = crate::find(list["items"].as_array().unwrap(), "Too early");
+    assert!(read.is_none(), "{read:?}");
 
     let known = json!({ "devices": [state["new_devices"][0]["mark"]] });
     phone.run("trust.know_devices", known).await;
+    phone.run("timeline.send", send("For all of mine")).await;
+    new.sees(&room, "For all of mine").await;
     new.until("whom she blocked", "people.blocked", json!({}), |list| {
         list["people"] == json!([carol])
     })

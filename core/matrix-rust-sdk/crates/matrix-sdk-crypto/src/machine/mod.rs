@@ -1597,6 +1597,8 @@ impl OlmMachine {
         if self.is_room_key_in_use(room_id, session_id).await {
             return Ok(false);
         }
+        #[cfg(feature = "post-quantum")]
+        self.store().forget_copies(room_id, session_id).await?;
         self.inner.store.delete_room_key(room_id, session_id).await?;
         Ok(true)
     }

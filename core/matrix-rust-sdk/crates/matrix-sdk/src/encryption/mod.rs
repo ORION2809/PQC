@@ -1653,6 +1653,14 @@ impl Encryption {
         Ok(olm.store().keep_out(olm.user_id(), devices).await?)
     }
 
+    /// Not part of the upstream SDK: see
+    /// `matrix_sdk_base::crypto::store::Store::share_only_with`.
+    pub async fn share_only_with(&self, devices: Option<&BTreeSet<String>>) -> Result<(), Error> {
+        let olm = self.client.olm_machine().await;
+        let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
+        Ok(olm.store().share_only_with(devices).await?)
+    }
+
     /// Not part of the upstream SDK: the devices of our own that
     /// [`Encryption::keep_out`] was said of.
     pub async fn who_is_kept_out(&self) -> Result<Vec<OwnedDeviceId>, Error> {
@@ -1785,6 +1793,16 @@ impl Encryption {
         self.client.olm_machine().await.as_ref()?.sign_words(room, words).await
     }
 
+    /// See [`matrix_sdk_base::crypto::OlmMachine::doubt_notes`].
+    #[cfg(feature = "post-quantum")]
+    pub async fn doubt_notes(&self, since: u64) -> Result<Vec<OwnedUserId>> {
+        let since = since.try_into().unwrap_or(ruma::UInt::MAX);
+        match self.client.olm_machine().await.as_ref() {
+            Some(olm) => Ok(olm.doubt_notes(ruma::MilliSecondsSinceUnixEpoch(since)).await?),
+            None => Ok(vec![]),
+        }
+    }
+
     /// Another device of this user knows this person by that fingerprint.
     /// Returns whether this one knew somebody else until now, whom the user
     /// hasn't accepted here.
@@ -1795,9 +1813,10 @@ impl Encryption {
         fingerprint: &str,
         by_user: bool,
         since: u64,
+        checked: bool,
     ) -> Result<matrix_sdk_base::crypto::KnownAs> {
         match self.client.olm_machine().await.as_ref() {
-            Some(olm) => Ok(olm.know_as(user, fingerprint, by_user, since).await?),
+            Some(olm) => Ok(olm.know_as(user, fingerprint, by_user, since, checked).await?),
             None => Ok(matrix_sdk_base::crypto::KnownAs::NobodyYet),
         }
     }

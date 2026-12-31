@@ -1416,6 +1416,14 @@ impl Account {
     ) -> OlmResult<OlmDecryptionInfo> {
         let message_hash = OlmMessageHash::new(sender_key, ciphertext);
 
+        // Not only when it can't be opened: the first message of a session that was forgotten
+        // since opens once more for as long as its fallback key is there.
+        #[cfg(feature = "post-quantum")]
+        if store.is_message_known(&message_hash).await? {
+            info!(?sender_key, "An Olm message got replayed");
+            return Err(OlmError::ReplayedMessage(sender.to_owned(), sender_key));
+        }
+
         match self
             .decrypt_and_parse_olm_message(
                 store,

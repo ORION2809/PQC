@@ -1019,3 +1019,30 @@ async fn test_a_store_from_a_copy_sends_over_new_sessions() {
     assert!(!alice.open_session_with(&bob).await);
     assert!(bob.read(alice.write(&bob, CALL_KEY, json!({})).await).await.is_some());
 }
+
+/// The server gives out Bob's fallback key once more, and keeps the first
+/// message that Alice sent with it. Bob forgets the session after many others,
+/// and still has that key.
+#[async_test]
+async fn test_a_first_message_opens_only_once() {
+    let (alice, bob) = both().await;
+    let (id, request) =
+        alice.machine.get_missing_sessions([bob.user()].into_iter()).await.unwrap().unwrap();
+    let algorithm = &request.one_time_keys[bob.user()][bob.machine.device_id()];
+    let (_, _, fallback_keys) = bob.account().await.keys_for_upload();
+    let key = fallback_keys.into_iter().find(|(id, _)| id.algorithm() == *algorithm).unwrap();
+    let keys = BTreeMap::from([(bob.machine.device_id().to_owned(), BTreeMap::from([key]))]);
+    let response = ClaimResponse::new(BTreeMap::from([(bob.user().to_owned(), keys)]));
+    alice.machine.mark_request_as_sent(&id, &response).await.unwrap();
+
+    let message = alice.write(&bob, CALL_KEY, json!({ "number": 1 })).await;
+    assert!(bob.read(message.clone()).await.is_some());
+    let forgotten_sessions = bob.sessions_with(&alice).await;
+    assert_eq!(forgotten_sessions.len(), 1);
+    let key = alice.machine.identity_keys().curve25519.to_base64();
+    bob.machine.store().get_sessions(&key).await.unwrap().unwrap().lock().await.clear();
+    let changes = Changes { forgotten_sessions, ..Default::default() };
+    bob.machine.store().save_changes(changes).await.unwrap();
+    assert!(bob.sessions_with(&alice).await.is_empty());
+    assert!(bob.read(message).await.is_none());
+}

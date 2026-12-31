@@ -18,15 +18,15 @@ use std::collections::BTreeMap;
 
 use matrix_sdk_test::{async_test, ruma_response_from_json};
 use ruma::{
-    MilliSecondsSinceUnixEpoch, TransactionId, UserId, api::client::keys::get_keys::v3::Response, device_id, serde::Raw,
-    user_id,
+    MilliSecondsSinceUnixEpoch, TransactionId, UserId,
+    api::client::keys::get_keys::v3::Response, device_id, serde::Raw, user_id,
 };
 use serde_json::{Value, json};
 use vodozemac::base64_encode;
 
 use super::signed_sessions::{Person, alice, bob};
 use crate::{
-    OtherUserIdentity, OtherUserIdentityData,
+    OtherUserIdentity, OtherUserIdentityData, UserIdentity,
     identities::certificate::testing::require_certificates,
     machine::checked_notes::{CHECKED_NOTE_PREFIX, KnownAs, NoteKeys},
 };
@@ -420,14 +420,14 @@ async fn test_what_an_own_device_says_counts_more_than_the_first_look() {
     let (mut at, long_ago) = (0, 1_000_000);
     let mut knows = async |name: &str, by_user: bool| {
         at += 1;
-        alice.machine.know_as(bob(), name, by_user, long_ago + at).await.unwrap()
+        alice.machine.know_as(bob(), name, by_user, long_ago + at, false).await.unwrap()
     };
     let is_changed = async || identity(&alice, bob()).await.identity_needs_user_approval();
 
     // The same one, somebody without keys here, and no name at all.
     let eve = user_id!("@eve:localhost");
     assert_eq!(knows(&name, false).await, KnownAs::TheSame);
-    let hers = alice.machine.know_as(eve, &name, false, long_ago).await.unwrap();
+    let hers = alice.machine.know_as(eve, &name, false, long_ago, false).await.unwrap();
     assert_eq!(hers, KnownAs::NobodyYet);
     assert_eq!(knows("Bob", false).await, KnownAs::NobodyYet);
     assert!(!is_changed().await);
@@ -435,7 +435,7 @@ async fn test_what_an_own_device_says_counts_more_than_the_first_look() {
     // A device that has just come, and was shown somebody else.
     let real = base64_encode([7; 32]);
     let later = u64::from(MilliSecondsSinceUnixEpoch::now().get()) + 60_000;
-    let newer = alice.machine.know_as(bob(), &real, false, later).await.unwrap();
+    let newer = alice.machine.know_as(bob(), &real, false, later, false).await.unwrap();
     assert_eq!(newer, KnownAs::KnownBetterHere);
     assert!(!is_changed().await);
 
@@ -453,4 +453,76 @@ async fn test_what_an_own_device_says_counts_more_than_the_first_look() {
         assert_eq!(knows(&real, by_user).await, KnownAs::KnownBetterHere);
     }
     assert!(!is_changed().await);
+}
+
+/// A removed device keeps the keys that seal the notes. With the server's help
+/// it can say that somebody else is Bob, and that Alice compared with them.
+#[async_test]
+async fn test_the_notes_of_a_removed_device_change_nothing() {
+    require_certificates();
+    for hears_late in [false, true] {
+        let (alice, bob) = (alice_herself().await, Person::new(bob()).await);
+        compare(&alice, &bob).await;
+        let mut data = Data::new();
+        exchange(&alice, &mut data).await;
+        let stolen = her_laptop(&alice).await;
+        let false_bob = Person::new(bob.user()).await;
+        compare(&stolen, &false_bob).await;
+        exchange(&stolen, &mut data).await;
+        let removed = MilliSecondsSinceUnixEpoch::now();
+        let out = [device_id!("LAPTOP").to_owned()];
+        let signed = signed_by(&alice, &false_bob).await;
+
+        let device = her_laptop(&alice).await;
+        show(&bob, &signed_by(&alice, &bob).await, true, &device).await;
+        let name = identity(&device, bob.user()).await.name().unwrap();
+        for one in [&alice, &device] {
+            if !hears_late {
+                one.machine.store().keep_out(alice.user(), &out).await.unwrap();
+            }
+            show(&false_bob, &signed, true, one).await;
+            exchange(one, &mut data).await;
+            let shown = identity(one, bob.user()).await;
+            assert_eq!(shown.is_verified(), hears_late);
+            // It's nothing that this one knows itself, so it doesn't tell the others.
+            assert_eq!(UserIdentity::from(shown).known_since().is_none(), hears_late);
+
+            one.machine.store().keep_out(alice.user(), &out).await.unwrap();
+            let who = one.machine.doubt_notes(removed).await.unwrap();
+            assert_eq!(who.len(), usize::from(hears_late));
+            exchange(one, &mut data).await;
+            let shown = identity(one, bob.user()).await;
+            assert!(!shown.is_verified() && shown.identity_needs_user_approval());
+        }
+
+        // The phone says it itself, and the server shows him again.
+        show(&bob, &signed_by(&alice, &bob).await, true, &device).await;
+        assert!(!identity(&device, bob.user()).await.is_verified());
+        let since = 1_000_000;
+        device.machine.know_as(bob.user(), &name, true, since, true).await.unwrap();
+        assert!(identity(&device, bob.user()).await.is_verified());
+    }
+}
+
+/// What another device says itself counts more than a note, which can be from
+/// any of them.
+#[async_test]
+async fn test_a_word_counts_more_than_a_note() {
+    require_certificates();
+    let (alice, bob) = (alice_herself().await, Person::new(bob()).await);
+    let false_bob = Person::new(bob.user()).await;
+    let (stolen, laptop) = (her_laptop(&alice).await, her_laptop(&alice).await);
+    compare(&stolen, &false_bob).await;
+    let mut data = Data::new();
+    exchange(&stolen, &mut data).await;
+    show(&bob, &master_key(&bob).await, true, &alice).await;
+    let name = identity(&alice, bob.user()).await.name().unwrap();
+
+    show(&false_bob, &signed_by(&alice, &false_bob).await, true, &laptop).await;
+    exchange(&laptop, &mut data).await;
+    assert!(identity(&laptop, bob.user()).await.is_verified());
+    let answer = laptop.machine.know_as(bob.user(), &name, false, 1_000_000, false).await.unwrap();
+    assert_eq!(answer, KnownAs::SomebodyElseIsShown);
+    let shown = identity(&laptop, bob.user()).await;
+    assert!(!shown.is_verified() && shown.identity_needs_user_approval());
 }

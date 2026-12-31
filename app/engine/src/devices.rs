@@ -456,13 +456,17 @@ async fn shut_out(active: &Active, new: &Removed) -> Result<()> {
     let client = &active.client;
     let ids: Vec<_> = new.keys().cloned().collect();
     client.encryption().keep_out(&ids).await.map_err(internal)?;
-    let mut known = saved(client).await?.unwrap_or_default();
-    known.ask_about(&ids, now());
-    save(client, &known).await?;
+    let mut known = saved(client).await?;
+    if let Some(known) = &mut known {
+        known.ask_about(&ids, now());
+        save(client, known).await?;
+    }
     let mut all = removed(client).await?;
     all.extend(new.clone());
-    let all = serde_json::to_vec(&all)?;
-    client.state_store().set_custom_value(REMOVED, all).await?;
+    put(client, REMOVED, &all).await?;
+    if let Some(known) = &known {
+        say_who_gets_keys(client, known).await?;
+    }
     distrust_what_they_have(client).await?;
     doubt_what_they_wrote(client).await
 }
@@ -484,7 +488,17 @@ async fn doubt_what_they_wrote(client: &Client) -> Result<()> {
             here.unwrap_or(at.saturating_sub(CLOCKS_DIFFER)),
         )
     });
-    let when = when.collect();
+    let when: BTreeMap<_, _> = when.collect();
+    if let Some(since) = when.values().min() {
+        let who = client.encryption().doubt_notes(*since).await;
+        let who = who.map_err(internal)?;
+        if !who.is_empty() {
+            tracing::warn!(
+                "A removed device could write the notes about {} people",
+                who.len()
+            );
+        }
+    }
     let backup = client.encryption().symmetric_backup();
     let doubted = backup.doubt_what_they_wrote(&when).await?;
     if doubted > 0 {
@@ -589,7 +603,18 @@ pub(crate) async fn seen(client: &Client) -> Result<Vec<OwnedDeviceId>> {
 }
 
 async fn save(client: &Client, known: &Known) -> Result<()> {
-    put(client, KNOWN, known).await
+    put(client, KNOWN, known).await?;
+    say_who_gets_keys(client, known).await
+}
+
+/// Once a device was removed, the user's others get the keys of messages from here only if the user knows
+/// them. Whoever has the one that was removed can approve more. The question about a new one covers the
+/// app, so little is written before the answer.
+async fn say_who_gets_keys(client: &Client, known: &Known) -> Result<()> {
+    let clear = known.0.keys().filter(|mark| known.is_clear(mark)).cloned();
+    let clear = (!removed(client).await?.is_empty()).then(|| clear.collect());
+    let said = client.encryption().share_only_with(clear.as_ref()).await;
+    said.map_err(internal)
 }
 
 /// Remembers which approved devices there are. Returns how long it is until there's something to ask.
@@ -611,7 +636,7 @@ async fn look(active: &Active) -> Result<Option<Duration>> {
     let had = before.as_ref().map(|known| known.0.clone());
     let mut known = Known::look(before, devices.iter().map(mark).collect(), now());
     if first {
-        crate::own::has_just_come(client).await?;
+        crate::own::has_just_come(client, !devices.is_empty()).await?;
         put(client, FIRST, &known.0.keys().collect::<Vec<_>>()).await?;
     }
     if let Some(heard) = load::<BTreeMap<String, Marks>>(client, HEARD).await? {
@@ -631,6 +656,8 @@ async fn look(active: &Active) -> Result<Option<Duration>> {
     if first || had.as_ref() != Some(&known.0) {
         save(client, &known).await?;
     }
+    // Until 31 December 2026 nobody said it.
+    say_who_gets_keys(client, &known).await?;
     // Where one was removed before, a new one hears nothing until the user knows it.
     let unclear = unclear(client).await?;
     let (unclear, clear): (Vec<_>, Vec<_>) =

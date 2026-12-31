@@ -1748,6 +1748,8 @@ impl Store {
         key: &str,
         since: MilliSecondsSinceUnixEpoch,
     ) -> Result<usize> {
+        // Some are kept a second time, as somebody else's.
+        self.note_doubted_backup(key, since).await?;
         let is_doubtful = |session: &InboundGroupSession| {
             session.from_backup().is_some_and(|from| from.key == key && from.at >= since)
                 && !session.is_doubted()

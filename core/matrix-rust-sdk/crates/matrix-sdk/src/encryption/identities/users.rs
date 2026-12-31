@@ -529,9 +529,10 @@ impl UserIdentity {
     }
 
     /// Whether the user decided that this is them, or this device just saw them
-    /// first, and since when, in milliseconds since 1970.
+    /// first, since when, in milliseconds since 1970, and whether they compared
+    /// it.
     #[cfg(feature = "post-quantum")]
-    pub fn known_since(&self) -> Option<(bool, u64)> {
+    pub fn known_since(&self) -> Option<(bool, u64, bool)> {
         self.inner.known_since()
     }
 

@@ -386,7 +386,7 @@ Whoever holds such a device also keeps the keys of the identity that were on it.
 another device under a new name, and sign what an account says about itself (6c, 8a, 8d). So once a device was removed,
 the app asks about every new one at once and not an hour later, and tells it nothing (8a) before the user has said that it's theirs.
 Until then it isn't believed either: a new key for the backup from it waits, and what it says about deleted chats, removed devices and
-people doesn't count. The answer is for the key that the question was about, not for the device's name. A device that was there for a
+people doesn't count. The user's other devices give it no keys of messages either. The answer is for the key that the question was about, not for the device's name. A device that was there for a
 while and is gone again is still asked about, and one that comes after it doesn't begin a new hour. A new device takes the
 ones that it finds for known, but only until an older one tells it which ones that has seen.
 The removed device also has the key of the backup. Whatever comes after its removal goes there under the same key, until the user
@@ -404,7 +404,9 @@ What another device says about removed devices and old keys is limited in number
 counts as now: the one that says so can be the one that is about to be removed.
 A new device that opens the backup before it has heard who was removed can't know better. So each key remembers which backup it
 came from and when. Once the device hears that somebody else could write there since then, those keys say nothing any more about
-who sent them, here and in the next backup; a copy that comes another way does. And a device that was there before this one gets
+who sent them, here and in the next backup; a copy that comes another way does. The same goes for the notes about people (8a): a removed
+device still has the keys that seal them. So a device that knows of a removal takes in no more of them, and takes back what they
+have said since; what the others know they say themselves, encrypted. And a device that was there before this one gets
 the key of a new backup only once a device that speaks to this one knows it.
 Only a new identity ends all of this for good. That a device was once compared with pictures ends with the identity, too: a
 device counts by itself only from the comparison until its owner has another identity, and gets none of the new private keys. A backup key that another device sent is thrown away then, too, if it still waits.
@@ -555,7 +557,8 @@ itself or that another device of the user has sealed. These are in the account's
 - **The server** can hold a note back or show an older one. It can't make one, change one, or put one in
   another's place. It sees how many there are and when they change, and no names.
 
-Only the user's own approved devices have the seed that these keys come from. Who makes a new identity
+Only devices that the user approved have the seed that these keys come from. One that was removed keeps it, so after a removal
+the notes don't count any more (see above). Who makes a new identity
 begins with new notes.
 
 **What a server could still do with that** is to keep all of it from a new device, or show it an older state that the user
