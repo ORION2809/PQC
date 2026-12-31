@@ -760,6 +760,37 @@ impl Store {
         }
         self.save_changes(changes).await
     }
+
+    /// Those of this user that [`Store::keep_out`] was said of.
+    pub async fn who_is_kept_out(&self, user: &UserId) -> StoreResult<Vec<OwnedDeviceId>> {
+        let all = kept_out(&**self.crypto_store()).await?;
+        Ok(all.into_iter().filter(|(one, ..)| one == user).map(|(_, id, _)| id).collect())
+    }
+
+    /// The opposite of [`Store::keep_out`], for a device that is there after
+    /// all.
+    pub async fn let_back_in(&self, user: &UserId, devices: &[OwnedDeviceId]) -> StoreResult<()> {
+        let store = self.crypto_store();
+        let _guard = store.identities_lock.lock().await;
+        let mut all = kept_out(&**store).await?;
+        let before = all.len();
+        all.retain(|(one, id, _)| one != user || !devices.contains(id));
+        if all.len() == before {
+            return Ok(());
+        }
+        store.set_custom_value(KEPT_OUT, serde_json::to_vec(&all)?).await?;
+
+        let mut changes = Changes::default();
+        for id in devices {
+            if let Some(device) = store.get_device(user, id).await?
+                && device.is_blacklisted()
+            {
+                device.set_trust_state(LocalTrust::Unset);
+                changes.devices.changed.push(device);
+            }
+        }
+        self.save_changes(changes).await
+    }
 }
 
 impl DeviceData {

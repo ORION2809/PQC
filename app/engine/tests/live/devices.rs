@@ -8,7 +8,7 @@ use std::sync::{
 use serde_json::{Value, json};
 
 use crate::{
-    Between, Device, PASSWORD, chat,
+    Between, ByHand, Device, PASSWORD, chat,
     forger::{Liar, each_note},
     register, server,
 };
@@ -194,4 +194,75 @@ async fn a_new_device_hears_from_the_old_one_who_somebody_is() {
         )
         .await;
     bob.sees(&room, "I asked you").await;
+}
+
+/// A phone gets lost, and the laptop removes it. The server goes on showing it to the tablet.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_device_is_out_for_the_other_ones_too() {
+    let Some(server) = server() else { return };
+    let ((laptop, alice_id, recovery), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let liar = Liar::new(&server).await;
+    let (tablet, phone) = (Device::new().await, Device::new().await);
+    for (device, address) in [(&phone, &server), (&tablet, &liar.address)] {
+        let sign_in = json!({ "server": address, "username": alice_id, "password": PASSWORD });
+        device.run("account.login", sign_in).await;
+        let unlock = json!({ "recovery_key": recovery });
+        device.run("trust.unlock_recovery", unlock).await;
+    }
+    let room = chat(&laptop, &bob, &bob_id).await;
+    let send = |text: &str| json!({ "room": room, "text": text });
+    laptop.run("timeline.send", send("one")).await;
+    for device in [&phone, &tablet, &bob] {
+        device.sees(&room, "one").await;
+    }
+    tablet.run("timeline.send", send("two")).await;
+    phone.sees(&room, "two").await;
+
+    let id = phone.run("app.state", json!({})).await["device_id"].clone();
+    let id = id.as_str().unwrap().to_owned();
+    let hand = ByHand::new(&server, &bob_id).await;
+    let query = json!({ "device_keys": { &alice_id: [] } });
+    let all = hand.ask("POST", "keys/query", query).await;
+    let keys = all["device_keys"][&alice_id][&id].clone();
+    assert!(keys.is_object(), "{all:#}");
+    let (own, name) = (alice_id.clone(), id.clone());
+    liar.tell(move |path, answer| {
+        if path.contains("/keys/query") && answer["device_keys"][&own].is_object() {
+            answer["device_keys"][&own][&name] = keys.clone();
+        }
+    });
+    let remove = json!({ "device": id, "password": PASSWORD });
+    laptop.run("trust.remove_device", remove).await;
+
+    // The tablet hears it, and asks an hour later whether that device is really theirs.
+    let find = |list: &Value| {
+        let all = list["devices"].as_array().unwrap();
+        all.iter().find(|one| one["id"] == *id).cloned()
+    };
+    tablet
+        .until(
+            "that the phone is out",
+            "trust.devices",
+            json!({}),
+            |list| find(list).is_some_and(|one| one["added"].is_u64()),
+        )
+        .await;
+    let gets = async |text: &str| {
+        liar.take(|_| true);
+        tablet.run("timeline.send", send(text)).await;
+        bob.sees(&room, text).await;
+        let given = liar.take(|path| path.contains("/sendToDevice/m.room.encrypted/"));
+        assert!(!given.is_empty(), "no new key");
+        let gets = |(_, body): &(String, Value)| !body["messages"][&alice_id][&id].is_null();
+        given.iter().any(gets)
+    };
+    assert!(!gets("three").await, "the phone got something");
+
+    // If the user says that it is, it's one of them again.
+    let mine = json!({ "devices": [id] });
+    tablet.run("trust.know_devices", mine).await;
+    let list = tablet.run("trust.devices", json!({})).await;
+    assert!(find(&list).unwrap()["added"].is_null(), "{list:#}");
+    assert!(gets("four").await, "the phone got nothing");
 }

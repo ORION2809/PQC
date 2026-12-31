@@ -2437,6 +2437,14 @@ pub(crate) mod tests {
         manager.receive_keys_query_response(&TransactionId::new(), &renamed).await.unwrap();
         assert!(find().await.is_blacklisted());
 
+        // The user knows it after all.
+        let who = async || manager.store.who_is_kept_out(other_user_id()).await.unwrap();
+        assert_eq!(who().await, id);
+        manager.store.let_back_in(other_user_id(), &id).await.unwrap();
+        assert!(who().await.is_empty() && !find().await.is_blacklisted());
+        manager.receive_keys_query_response(&TransactionId::new(), &answer).await.unwrap();
+        assert!(!find().await.is_blacklisted());
+
         // And it waits for one that is being looked at.
         let guard = manager.store.crypto_store();
         let guard = guard.identities_lock.lock().await;

@@ -1,4 +1,4 @@
-//! What a device tells a new one of the same user.
+//! What a device tells a new one of the same user, and all of them when one is removed.
 //!
 //! Whoever signs in on another device has only the server there to ask who their contacts are, and who
 //! is out of a group. It could show the new device somebody else, or an older state that this user signed
@@ -15,14 +15,14 @@ use futures_util::StreamExt;
 use matrix_sdk::{
     Client, RoomMemberships, ToDeviceMessage,
     encryption::identities::Device,
-    ruma::{OwnedRoomId, OwnedUserId, events::AnyToDeviceEventContent, serde::Raw},
+    ruma::{OwnedDeviceId, OwnedRoomId, OwnedUserId, events::AnyToDeviceEventContent, serde::Raw},
 };
 use matrix_sdk_base::crypto::CollectStrategy;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::Mutex;
 
-use crate::{Active, Engine, Result, blocked, let_in, timer, trust};
+use crate::{Active, Engine, Result, blocked, devices, let_in, timer, trust};
 
 const KIND: &str = "io.github.orion2809.known";
 const KEY: &[u8] = b"nacre.own.known";
@@ -45,6 +45,9 @@ struct Known {
     groups: BTreeMap<OwnedRoomId, let_in::Known>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     timers: BTreeMap<OwnedRoomId, timer::Said>,
+    /// The devices of this user that were removed, and when.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    out: BTreeMap<OwnedDeviceId, u64>,
 }
 
 fn in_parts<K: Ord, V>(all: BTreeMap<K, V>) -> Vec<BTreeMap<K, V>> {
@@ -78,9 +81,30 @@ async fn contacts(client: &Client) -> Result<Who> {
     Ok(who)
 }
 
+/// Tell the user's other devices which ones were removed. The server could keep that to itself, and
+/// then they would go on giving them everything.
+pub(crate) async fn tell_who_is_out(client: &Client) -> Result<()> {
+    let out = devices::who_is_out(client).await?;
+    let devices = trust::devices_to_tell(client).await?;
+    if out.is_empty() || devices.is_empty() {
+        return Ok(());
+    }
+    let known = Known {
+        out,
+        ..Known::default()
+    };
+    send(client, devices.iter().collect(), &known).await
+}
+
 /// Everything that a new device should know, in parts that fit into a message.
 async fn all(client: &Client) -> Result<Vec<Known>> {
     let mut parts = Vec::new();
+    for out in in_parts(devices::who_is_out(client).await?) {
+        parts.push(Known {
+            out,
+            ..Known::default()
+        });
+    }
     for people in in_parts(contacts(client).await?) {
         parts.push(Known {
             people,
@@ -119,7 +143,7 @@ async fn all(client: &Client) -> Result<Vec<Known>> {
 /// change, and now and then, because the server may not have taken it.
 pub(crate) async fn tell_new_ones(client: &Client, devices: &[Device]) -> Result<()> {
     let store = client.state_store();
-    let names: BTreeSet<_> = devices.iter().map(crate::devices::mark).collect();
+    let names: BTreeSet<_> = devices.iter().map(devices::mark).collect();
     let told: Option<BTreeSet<String>> = match store.get_custom_value(TOLD).await? {
         Some(told) => Some(serde_json::from_slice(&told)?),
         None => None,
@@ -128,7 +152,7 @@ pub(crate) async fn tell_new_ones(client: &Client, devices: &[Device]) -> Result
     if let Some(told) = &told {
         let new = devices
             .iter()
-            .filter(|device| !told.contains(&crate::devices::mark(device)));
+            .filter(|device| !told.contains(&devices::mark(device)));
         let new: Vec<_> = new.filter(|device| !device.is_blacklisted()).collect();
         if !new.is_empty() {
             tell(client, new).await?;
@@ -144,13 +168,18 @@ pub(crate) async fn tell_new_ones(client: &Client, devices: &[Device]) -> Result
 
 async fn tell(client: &Client, devices: Vec<&Device>) -> Result<()> {
     for part in all(client).await? {
-        let content: Raw<AnyToDeviceEventContent> = Raw::new(&part)?.cast_unchecked();
-        let strategy = CollectStrategy::IdentityBasedStrategy;
-        client
-            .encryption()
-            .encrypt_and_send_raw_to_device(devices.clone(), KIND, content, strategy)
-            .await?;
+        send(client, devices.clone(), &part).await?;
     }
+    Ok(())
+}
+
+async fn send(client: &Client, devices: Vec<&Device>, known: &Known) -> Result<()> {
+    let content: Raw<AnyToDeviceEventContent> = Raw::new(known)?.cast_unchecked();
+    let strategy = CollectStrategy::IdentityBasedStrategy;
+    client
+        .encryption()
+        .encrypt_and_send_raw_to_device(devices, KIND, content, strategy)
+        .await?;
     Ok(())
 }
 
@@ -178,6 +207,9 @@ async fn hear(active: &Active, message: ToDeviceMessage) -> Result<Vec<OwnedUser
         all.extend(known.people);
         let all = serde_json::to_vec(&all)?;
         client.state_store().set_custom_value(KEY, all).await?;
+    }
+    if !known.out.is_empty() {
+        devices::are_out(active, known.out).await?;
     }
     if !known.blocked.is_empty() {
         blocked::hear(active, &known.blocked).await?;

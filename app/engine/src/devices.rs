@@ -23,6 +23,8 @@ const KNOWN: &[u8] = b"nacre.own_devices";
 /// Whoever holds this device right now may be the one who approved the other. So the question comes
 /// when they are likely to have given it back.
 const LATER: u64 = 60 * 60 * 1000;
+/// Those that were removed, here or on another device of this user, and when.
+const REMOVED: &[u8] = b"nacre.own_devices.removed";
 
 /// The approved devices that were seen so far. Those the user doesn't know about yet have the time
 /// when they were first seen here.
@@ -50,6 +52,16 @@ impl Known {
     fn gone(&mut self, devices: &[String]) {
         self.0
             .retain(|one, since| since.is_some() || !devices.contains(one));
+    }
+
+    /// Whoever sees one of these from now on is asked whether they know it.
+    fn ask_about(&mut self, ids: &[OwnedDeviceId], now: u64) {
+        for (one, since) in &mut self.0 {
+            let id = one.split(' ').next().unwrap_or_default();
+            if ids.iter().any(|gone| gone == id) {
+                *since = Some(now);
+            }
+        }
     }
 
     fn added(&self, device: &str) -> Option<u64> {
@@ -88,7 +100,7 @@ pub(crate) async fn to_ask_about(client: &Client) -> Result<Vec<Value>> {
     Ok(all)
 }
 
-/// The user said that these are theirs.
+/// The user said that these are theirs. If one of them was removed, it's one of them again.
 pub(crate) async fn are_known(active: &Active, ids: &[OwnedDeviceId]) -> Result<()> {
     let _turn = active.own_devices.lock().await;
     let client = &active.client;
@@ -98,7 +110,8 @@ pub(crate) async fn are_known(active: &Active, ids: &[OwnedDeviceId]) -> Result<
             known.0.insert(mark(&device), None);
         }
     }
-    save(client, &known).await
+    save(client, &known).await?;
+    client.encryption().let_back_in(ids).await.map_err(internal)
 }
 
 /// Takes note that these aren't there any more, neither in the list nor among the keys.
@@ -112,14 +125,76 @@ pub(crate) async fn are_gone(active: &Active, devices: &[Device]) -> Result<()> 
 /// Removes devices from the account with `remove`. From then on they get nothing from here, whatever
 /// the server says about them: the news of it takes a moment, and the server could keep it back. It
 /// could also hide one just while it's removed, so they count by name.
+///
+/// The user's other devices hear it from this one, because they have only the server's list otherwise.
+/// And if the server still shows it later on, the user is asked about it.
 pub(crate) async fn remove(
     active: &Active,
     ids: &[OwnedDeviceId],
     remove: impl Future<Output = Result<()>>,
 ) -> Result<()> {
     remove.await?;
-    let encryption = active.client.encryption();
-    encryption.keep_out(ids).await.map_err(internal)
+    let turn = active.own_devices.lock().await;
+    let at = now();
+    shut_out(active, &ids.iter().map(|id| (id.clone(), at)).collect()).await?;
+    drop(turn);
+    let client = active.client.clone();
+    active.spawn(async move {
+        if let Err(error) = crate::own::tell_who_is_out(&client).await {
+            tracing::warn!("The other devices hear later that one was removed: {error}");
+        }
+    });
+    Ok(())
+}
+
+type Removed = BTreeMap<OwnedDeviceId, u64>;
+
+async fn removed(client: &Client) -> Result<Removed> {
+    let saved = client.state_store().get_custom_value(REMOVED).await?;
+    let saved = saved.map(|saved| serde_json::from_slice(&saved));
+    Ok(saved.transpose()?.unwrap_or_default())
+}
+
+async fn shut_out(active: &Active, new: &Removed) -> Result<()> {
+    let client = &active.client;
+    let ids: Vec<_> = new.keys().cloned().collect();
+    client.encryption().keep_out(&ids).await.map_err(internal)?;
+    let mut known = saved(client).await?.unwrap_or_default();
+    known.ask_about(&ids, now());
+    save(client, &known).await?;
+    let mut all = removed(client).await?;
+    all.extend(new.clone());
+    let all = serde_json::to_vec(&all)?;
+    client.state_store().set_custom_value(REMOVED, all).await?;
+    Ok(())
+}
+
+/// The devices that get nothing from here, and since when.
+pub(crate) async fn who_is_out(client: &Client) -> Result<Removed> {
+    let ids = client.encryption().who_is_kept_out().await;
+    let since = removed(client).await?;
+    let ids = ids.map_err(internal)?.into_iter();
+    // Those without a time are from before it was noted.
+    Ok(ids
+        .map(|id| {
+            let at = since.get(&id).copied().unwrap_or(1);
+            (id, at)
+        })
+        .collect())
+}
+
+/// Another device of this user removed these. It says so again whenever it starts, and that counts
+/// once: the user can have said since that one is theirs.
+pub(crate) async fn are_out(active: &Active, mut all: Removed) -> Result<()> {
+    let _turn = active.own_devices.lock().await;
+    let known = removed(&active.client).await?;
+    all.retain(|id, at| {
+        Some(&**id) != active.client.device_id() && known.get(id).is_none_or(|known| known < at)
+    });
+    if all.is_empty() {
+        return Ok(());
+    }
+    shut_out(active, &all).await
 }
 
 /// The names of the approved devices that were ever seen here and not signed out since.
@@ -179,6 +254,11 @@ impl Engine {
             let people =
                 identities.map(|now| now.new.contains_key(&own) || now.changed.contains_key(&own));
             let mut changes = pin!(futures_util::stream::select(devices, people));
+            if let Some(active) = account.upgrade()
+                && let Err(error) = crate::own::tell_who_is_out(&active.client).await
+            {
+                tracing::warn!("The other devices don't hear again who was removed: {error}");
+            }
             loop {
                 let wait = {
                     let Some(active) = account.upgrade() else {

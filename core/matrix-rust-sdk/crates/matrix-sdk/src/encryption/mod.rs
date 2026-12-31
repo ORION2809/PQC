@@ -1636,6 +1636,21 @@ impl Encryption {
         Ok(olm.store().keep_out(olm.user_id(), devices).await?)
     }
 
+    /// Not part of the upstream SDK: the devices of our own that
+    /// [`Encryption::keep_out`] was said of.
+    pub async fn who_is_kept_out(&self) -> Result<Vec<OwnedDeviceId>, Error> {
+        let olm = self.client.olm_machine().await;
+        let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
+        Ok(olm.store().who_is_kept_out(olm.user_id()).await?)
+    }
+
+    /// Not part of the upstream SDK: the opposite of [`Encryption::keep_out`].
+    pub async fn let_back_in(&self, devices: &[OwnedDeviceId]) -> Result<(), Error> {
+        let olm = self.client.olm_machine().await;
+        let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
+        Ok(olm.store().let_back_in(olm.user_id(), devices).await?)
+    }
+
     /// Get the E2EE identity of a user from the crypto store.
     ///
     /// Usually, we only have the E2EE identity of a user locally if the user is
