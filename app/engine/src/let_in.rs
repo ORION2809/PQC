@@ -279,6 +279,9 @@ struct Book {
     /// for this device, but not for saying it to the others.
     #[serde(default)]
     late: BTreeSet<OwnedUserId>,
+    /// Whom this user let in and couldn't invite then. The others heard of the first only.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    not_come: BTreeSet<OwnedUserId>,
     /// Those who are only known to belong here because these said so first.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     through: BTreeMap<OwnedUserId, BTreeSet<OwnedUserId>>,
@@ -845,9 +848,16 @@ async fn may_set(room: &Room, user: &UserId, what: StateEventType) -> bool {
 }
 
 /// This user took them out.
-pub(crate) async fn put_out(room: &Room, user: &UserId) -> Result<()> {
+///
+/// Returns what [`take_back`] needs if the server doesn't do it.
+pub(crate) async fn put_out(room: &Room, user: &UserId) -> Result<Before> {
     let at = about_now(room, user).await;
+    let mut before = Before::default();
     change(room, |book| {
+        before = Before {
+            outside: book.words.outside.get(user).copied(),
+            out_here: book.out_here.get(user).cloned(),
+        };
         let often = book.words.inside.get(user).copied();
         let often = often.filter(|_| book.words.has(user));
         book.words.put_out(user);
@@ -863,7 +873,52 @@ pub(crate) async fn put_out(room: &Room, user: &UserId) -> Result<()> {
         }
     })
     .await?;
+    Ok(before)
+}
+
+/// How it stood about somebody before they were put out.
+#[derive(Default)]
+pub(crate) struct Before {
+    outside: Option<u64>,
+    out_here: Option<Out>,
+}
+
+/// The server says no: this user isn't an admin any more, for example.
+pub(crate) async fn take_back(room: &Room, user: &UserId, before: Before) -> Result<()> {
+    change(room, |book| {
+        match before.outside {
+            Some(often) => book.words.outside.insert(user.to_owned(), often),
+            None => book.words.outside.remove(user),
+        };
+        match before.out_here {
+            Some(out) => book.out_here.insert(user.to_owned(), out),
+            None => book.out_here.remove(user),
+        };
+    })
+    .await?;
     Ok(())
+}
+
+/// They were let in and then couldn't be invited. The others heard of it, and the server could bring them in
+/// at any time without anybody being asked.
+pub(crate) async fn nobody_came(room: &Room, user: &UserId) {
+    let place = their_place(room, user).await;
+    if place.is_some_and(|(what, _)| ["join", "invite"].contains(&what.as_str())) {
+        return;
+    }
+    let noted = change(room, |book| {
+        if book.mine.remove(user) {
+            book.words.put_out(user);
+            book.not_come.insert(user.to_owned());
+        }
+    });
+    if let Err(error) = noted.await {
+        tracing::warn!("Somebody who couldn't be invited still counts as let in: {error}");
+        return;
+    }
+    if let Err(error) = tell(room).await {
+        tracing::info!("The others hear later that somebody wasn't invited: {error}");
+    }
 }
 
 /// Whom this user took out lately. Each message says it: the server can keep one of them to itself, but
@@ -2068,6 +2123,10 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
             book.words.has(user) && who.contains_key(user) && (unheard || nameless)
         })
         || says_it_for_them
+        || book
+            .not_come
+            .iter()
+            .any(|user| said.words.has(user) && !book.words.has(user))
         || book.named_here && said.named != book.named
         || book.pictured_here && said.pictured != book.pictured;
     let mut known = said.words;

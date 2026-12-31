@@ -657,6 +657,14 @@ impl Active {
                 tracing::warn!("Keys of a deleted chat stay for now: {error}");
             }
         }
+        // The server can hold a key back for as long as it likes.
+        let gone = all(client).await;
+        for id in all_before(client).await?.into_keys() {
+            let back = client.get_room(&id).is_some() || there.joined_rooms.contains(&id);
+            if !back && !gone.contains_key(&id) {
+                self.forget_late_keys(&id).await?;
+            }
+        }
         Ok(changed)
     }
 
@@ -701,10 +709,19 @@ impl Active {
         let (client, room) = (self.client.clone(), room.clone());
         self.spawn(async move {
             tokio::time::sleep(ASKED_BACK).await;
-            if client.get_room(&room).is_some() || !all(&client).await.contains_key(&room) {
+            if client.get_room(&room).is_some() {
                 return;
             }
             for key in keys {
+                // It can be in there already: whatever comes goes to the backup a moment later. That goes
+                // first, or nobody would know any more that there's something left to do.
+                let backup = client.encryption().symmetric_backup();
+                if let Err(error) = backup.forget_session(&room, &key).await {
+                    tracing::warn!(
+                        "A late key of a deleted chat stays in the backup for now: {error}"
+                    );
+                    continue;
+                }
                 if let Err(error) = client.encryption().forget_room_key(&room, &key).await {
                     tracing::warn!("A late key of a deleted chat stays for now: {error}");
                 }

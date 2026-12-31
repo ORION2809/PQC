@@ -42,6 +42,10 @@ const KIND: &str = "io.github.orion2809.known";
 const ASK: &str = "io.github.orion2809.known_ask";
 /// Since when the others are to be asked, until they were.
 const ASK_SINCE: &[u8] = b"nacre.own.ask_since";
+/// This device has just come, and the others may not have told it everything yet.
+const NEW: &[u8] = b"nacre.own.new";
+/// The choice about receipts, while there's a device that hasn't heard it.
+const RECEIPTS_UNHEARD: &[u8] = b"nacre.own.receipts_unheard";
 const RECEIPTS: &[u8] = b"nacre.own.receipts";
 const DAY: u64 = 24 * 60 * 60 * 1000;
 /// A new device hears what was deleted since then.
@@ -96,6 +100,18 @@ struct Known {
     /// The messages that whoever wrote them deleted, with their signatures.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     deletions: BTreeMap<OwnedRoomId, Vec<Deletion>>,
+    /// That was everything. The app there can be closed while it still reads the rest.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    last: bool,
+}
+
+impl Known {
+    fn last() -> Self {
+        Self {
+            last: true,
+            ..Self::default()
+        }
+    }
 }
 
 fn in_parts<K: Ord, V>(all: BTreeMap<K, V>) -> Vec<BTreeMap<K, V>> {
@@ -273,8 +289,52 @@ pub(crate) async fn note_absence(client: &Client, since: u64) -> Result<()> {
     Ok(())
 }
 
+#[derive(Serialize, Deserialize)]
+struct New {
+    since: u64,
+    asked: u8,
+}
+
+/// This device was approved just now. The others tell it by themselves what they know, once each. If the
+/// app is closed before it has read that, nobody says it again.
+pub(crate) async fn has_just_come(client: &Client) -> Result<()> {
+    let new = serde_json::to_vec(&New {
+        since: now(),
+        asked: 0,
+    })?;
+    client.state_store().set_custom_value(NEW, new).await?;
+    Ok(())
+}
+
+/// So long they have for it.
+const BY_THEMSELVES: u64 = 2 * 60 * 1000;
+/// One with an older app never says that it's through.
+const ASKS_WHEN_NEW: u8 = 4;
+
+async fn ask_if_new(client: &Client) -> Result<()> {
+    let store = client.state_store();
+    let new = store.get_custom_value(NEW).await?;
+    let Some(mut new) = new.and_then(|new| serde_json::from_slice::<New>(&new).ok()) else {
+        return Ok(());
+    };
+    let waits = now().abs_diff(new.since);
+    if new.asked >= ASKS_WHEN_NEW || waits > NOBODY_THERE {
+        store.remove_custom_value(NEW).await?;
+    } else if waits > BY_THEMSELVES * (u64::from(new.asked) + 1)
+        && !trust::devices_to_tell(client).await?.is_empty()
+    {
+        note_absence(client, now().saturating_sub(LONG_AGO)).await?;
+        new.asked += 1;
+        store
+            .set_custom_value(NEW, serde_json::to_vec(&new)?)
+            .await?;
+    }
+    Ok(())
+}
+
 /// Ask the user's other devices, if that's still to be done.
 pub(crate) async fn ask_what_happened(client: &Client) -> Result<()> {
+    ask_if_new(client).await?;
     let store = client.state_store();
     let Some(since) = store.get_custom_value(ASK_SINCE).await? else {
         return Ok(());
@@ -362,6 +422,7 @@ async fn answer(client: &Client, message: &ToDeviceMessage) -> Result<()> {
     let since = since.saturating_sub(DAY);
     let mut parts = all(client).await?;
     parts.extend(gone_since(client, since).await?);
+    parts.push(Known::last());
     for part in parts {
         send(client, vec![&by], &part).await?;
     }
@@ -409,13 +470,30 @@ pub(crate) async fn set_receipts(client: &Client, on: bool) -> Result<()> {
         .state_store()
         .set_custom_value(RECEIPTS, known)
         .await?;
+    let store = client.state_store();
+    store.set_custom_value(RECEIPTS_UNHEARD, vec![1]).await?;
+    tell_about_receipts(client).await
+}
+
+/// Until all of them have it. Without a connection none does, and they'd go on as before.
+pub(crate) async fn tell_about_receipts(client: &Client) -> Result<()> {
+    let store = client.state_store();
+    if store.get_custom_value(RECEIPTS_UNHEARD).await?.is_none() {
+        return Ok(());
+    }
+    let receipts = said_about_receipts(client).await?;
     let known = Known {
-        receipts: Some(receipts),
+        receipts,
         ..Known::default()
     };
     let devices = trust::devices_to_tell(client).await?;
-    if !devices.is_empty() {
-        send(client, devices.iter().collect(), &known).await?;
+    let missed = match devices.is_empty() {
+        true => Vec::new(),
+        false => send(client, devices.iter().collect(), &known).await?,
+    };
+    let now = said_about_receipts(client).await?;
+    if missed.is_empty() && now.map(|now| now.at) == receipts.map(|said| said.at) {
+        store.remove_custom_value(RECEIPTS_UNHEARD).await?;
     }
     Ok(())
 }
@@ -428,8 +506,16 @@ async fn tell(client: &Client, devices: &[&Device]) -> Result<BTreeSet<OwnedDevi
     let mut missed = BTreeSet::new();
     let mut parts = all(client).await?;
     parts.extend(gone_since(client, now().saturating_sub(LONG_AGO)).await?);
+    parts.push(Known::last());
     for part in parts {
-        missed.extend(send(client, devices.to_vec(), &part).await?);
+        let mut there = Vec::new();
+        for device in devices {
+            // It can have been removed since the last part.
+            if !devices::is_out(client, device.user_id(), device.device_id()).await {
+                there.push(*device);
+            }
+        }
+        missed.extend(send(client, there, &part).await?);
     }
     Ok(missed)
 }
@@ -599,6 +685,9 @@ async fn hear(active: &Active, message: ToDeviceMessage) -> Result<News> {
                 heard.map_err(internal)?;
             }
         }
+    }
+    if known.last {
+        client.state_store().remove_custom_value(NEW).await?;
     }
     news.people = people;
     Ok(news)

@@ -4077,6 +4077,8 @@ mod forger;
 mod fresh;
 #[path = "live/guards.rs"]
 mod guards;
+#[path = "live/halfway.rs"]
+mod halfway;
 #[path = "live/missing.rs"]
 mod missing;
 #[path = "live/names.rs"]

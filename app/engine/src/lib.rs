@@ -128,6 +128,10 @@ pub(crate) struct Active {
     /// Something of the backup didn't work out, and `watch_trust` goes on with it.
     pub backup_behind: Arc<tokio::sync::Notify>,
     pub own_devices: Mutex<()>,
+    /// How many removals of the user's other devices wait for the server's answer.
+    pub removing: Arc<std::sync::atomic::AtomicUsize>,
+    /// The other devices are being told what this one knows.
+    pub telling: Mutex<()>,
     /// The user blocked somebody, or the server has another list of blocked people.
     pub blocked: Arc<tokio::sync::Notify>,
     /// Something was muted or archived here.

@@ -404,7 +404,13 @@ impl Engine {
                         Ok(()) => (),
                     }
                 }
-                room.invite_user_by_id(&user).await?;
+                let invited = room.invite_user_by_id(&user).await.map_err(Error::from);
+                if let Err(error) = &invited
+                    && !error.may_have_worked()
+                {
+                    let_in::nobody_came(&room, &user).await;
+                }
+                invited?;
                 done()
             }
             // The people in this group whom nobody let in who belongs there.
@@ -429,14 +435,22 @@ impl Engine {
             "rooms.remove" => {
                 let RoomUser { room, user } = parse(args)?;
                 let room = self.room(&active, &room)?;
-                room.kick_user(&user, None).await?;
-                // At once. The app can end before anything else is done.
-                let_in::put_out(&room, &user).await?;
+                // First: the server decides when its answer comes, and the app can end before that. The
+                // others have to hear of it all the same.
+                let before = let_in::put_out(&room, &user).await?;
+                let removed = room.kick_user(&user, None).await.map_err(Error::from);
+                if let Err(error) = &removed
+                    && !error.may_have_worked()
+                {
+                    let_in::take_back(&room, &user, before).await?;
+                    return Err(error.clone());
+                }
                 // The news of it takes a moment. A message that is sent meanwhile would still have a
                 // key that this person has, so the server is asked who is left before the next one.
                 room.mark_members_missing();
                 self.call_goes_on_without(&active, &room).await;
                 active.spawn(async move { let_in::tell_who_was_taken_out(&room, &user).await });
+                removed?;
                 done()
             }
             "rooms.set_role" => {

@@ -31,6 +31,10 @@ impl Error {
     pub(crate) fn is_for_now(&self) -> bool {
         ["offline", "server", "slow_down"].contains(&self.code)
     }
+    /// Nobody knows whether the server did it. It can have, and only its answer got lost, or was held back.
+    pub(crate) fn may_have_worked(&self) -> bool {
+        ["offline", "server", "internal"].contains(&self.code)
+    }
     pub fn not_found(what: &str) -> Self {
         Self::new("not_found", format!("That {what} isn’t here any more."))
     }

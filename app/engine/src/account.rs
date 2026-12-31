@@ -1229,6 +1229,8 @@ impl Engine {
             backup: Default::default(),
             backup_behind: Default::default(),
             own_devices: Default::default(),
+            removing: Default::default(),
+            telling: Default::default(),
             blocked: Default::default(),
             aside: Default::default(),
             files: Default::default(),

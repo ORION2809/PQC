@@ -17,7 +17,7 @@ use super::{
     Anyone, Between, ByHand, Device, PASSWORD, find, forger::Liar, group, register, server,
 };
 
-async fn code(device: &Device, command: &str, args: Value) -> &'static str {
+pub(super) async fn code(device: &Device, command: &str, args: Value) -> &'static str {
     match device.engine.dispatch(command, args).await {
         Ok(_) => "fine",
         Err(error) => error.code,

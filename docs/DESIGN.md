@@ -374,7 +374,8 @@ Only devices signed by their owner's identity receive keys (the SDK's identity-b
 strategy). A changed identity stops sending until the user accepts it.
 
 A device that someone removes from their account keeps that signature. The device that removed it gives it
-nothing any more, neither keys nor secrets, whatever the server says about it later. It also tells the
+nothing any more, neither keys nor secrets, whatever the server says about it later. That begins when the server says yes,
+and also when its answer doesn't come or the app is closed before it: only a plain no leaves things as they were. It also tells the
 user's other devices, encrypted (`io.github.orion2809.known`, 8a), and once more whenever it starts, and
 they do the same. If the server still shows the device an hour later, each of them asks the user whether
 it's theirs. If the user says so, it's one of them again, so whoever has a stolen device can't use this to shut out the
