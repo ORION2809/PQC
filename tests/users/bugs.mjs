@@ -8615,12 +8615,12 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   B631: {
     words: 'A large file goes out on a slow line, and for minutes nothing says how far it is',
     async run({ ann, pair }) {
-      const seen = {}, large = join(mkdtempSync(join(tmpdir(), 'large-')), 'large.bin'); writeFileSync(large, Buffer.alloc(40_000_000, 7)); await ann.enter(pair); ann.engine.line.set('hang')
+      const seen = {}, large = join(mkdtempSync(join(tmpdir(), 'large-')), 'large.bin'); writeFileSync(large, Buffer.alloc(40_000_000, 7)); await ann.enter(pair); ann.engine.line.uploads = 3_000_000
       try {
         await ann.page.getByTestId('files').setInputFiles(large)
         await ann.page.locator('.dialog').getByRole('button', { name: /^Send/ }).last().click(); const last = ann.page.locator('.message', { hasText: 'large.bin' }).last()
         seen.says = await until(async () => /\d+%/.exec(await last.locator('.meta').innerText({ timeout: 500 }).catch(() => ''))?.[0], 25_000)
-      } finally { ann.engine.line.set('good'); rmSync(dirname(large), { recursive: true }) }
+      } finally { ann.engine.line.uploads = 0; rmSync(dirname(large), { recursive: true }) }
       seen.sent = Boolean(await until(async () => (await ann.messages()).findLast((one) => one.file)?.state === 'sent', 40_000)); seen.after = await ann.page.locator('.message', { hasText: 'large.bin' }).last().locator('.meta').innerText()
       return { there: !seen.says || /%/.test(seen.after), seen }
     },
@@ -8641,14 +8641,65 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   B633: {
     words: 'On a slow device the list of chats says 12 new messages, and 13 are there: the line stands below the first one, and that one counts as read',
     async run({ ann, ben, pair }, c) {
-      const room = await longChat(c, ann, ben, 'Behind', 20), seen = {}; await ann.enter(pair); const page = await tamper(ann, {}); await ask(ben, 'timeline.open', { room })
+      const room = await longChat(c, ann, ben, 'Behind', 20), seen = {}; await ann.enter(room)
+      await until(async () => { await ann.page.locator('.to-end').click({ timeout: 300 }).catch(() => {}); return (await ann.rooms())?.find((one) => one.id === room)?.unread === 0 }, 15_000, 300); await ann.enter(pair); const page = await tamper(ann, {}); await ask(ben, 'timeline.open', { room })
       await ask(ben, 'timeline.send', { room, text: `The first new one\n${'and on it goes\n'.repeat(90)}`, mentions: [] }); await sayMany(ben, room, 'After it', 12)
       seen.counted = Boolean(await until(async () => ((await ann.rooms())?.find((one) => one.id === room)?.unread ?? 0) >= 13, 45_000)); await wait(1500)
       const list = await ask(ann, 'rooms.list'); seen.said = list.rooms.find((one) => one.id === room).unread; await page.say('rooms.list', { ...list, order: undefined, rooms: list.rooms.map((one) => (one.id === room ? { ...one, unread: 12 } : one)) }); await wait(300)
       await ann.enter(room); await wait(1200); seen.unread = (await ann.rooms())?.find((one) => one.id === room)?.unread; seen.drawn = (await ann.messages()).length
       seen.next = await ann.page.evaluate(() => { let next = document.querySelector('.new-line'); while (next && !next.querySelector?.('.text') && !next.matches?.('.message')) next = next.nextElementSibling ?? next.parentElement; return next?.innerText.slice(0, 40) })
       if (!seen.counted) return { there: null, seen }
-      return { there: !/first new one/.test(seen.next ?? ''), seen }
+      return { there: !/first new one/.test(seen.next ?? '') || !seen.unread, seen }
+    },
+  },
+  B634: {
+    words: 'Whoever gets new keys while a call goes on in the small window can’t press “Create recovery key”: the window lies over it',
+    async run({ ann, ben }, c) {
+      const g = (await c.add(`kim${Date.now() % 10000}`, ['desktop'])).gadgets[0], seen = {}
+      const room = await c.together(g.owner, [ben.owner], `Kim ${Date.now() % 1000}`); await g.enter(room); await g.button('Voice call').first().click(); await until(async () => (await g.look()).call === 'waiting', 15_000); await g.button('Make the call small').click()
+      await settings(g, 'Account'); await g.page.locator('.settings .row', { hasText: 'Someone saw my recovery key' }).click(); await g.page.getByLabel('Your password').fill(PASSWORD); await g.button('Get new keys').click()
+      const create = g.button('Create recovery key'); if (!await create.waitFor({ timeout: 30_000 }).then(() => true, () => false)) return { there: null, seen: { heading: (await g.look()).heading } }
+      await wait(1500); seen.over = await create.evaluate((button) => { const { x, y, width, height } = button.getBoundingClientRect(); return [0.05, 0.5, 0.95].map((part) => document.elementFromPoint(x + width * part, y + height / 2)?.closest('.small-call, button')?.className) })
+      seen.call = (await g.look()).call; await g.shot(join(out, 'shots', 'B634-now.png')); seen.made = await create.click({ timeout: 4000 }).then(() => true, () => false) && await g.page.getByTestId('recovery-key').waitFor({ timeout: 30_000 }).then(() => true, () => false)
+      return { there: !seen.made, seen }
+    },
+  },
+  B635: {
+    words: 'A message is deleted by hand, and a timer was set in the chat after it was written: it vanishes without “Message deleted”',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ben.owner, [ann.owner], `Taken back ${Date.now() % 1000}`), seen = {}; await ann.enter(room); await ask(ben, 'timeline.open', { room })
+      await ask(ben, 'timeline.send', { room, text: 'written before the timer', mentions: [] }); let event; if (!await until(async () => (event = (await ann.messages()).find((one) => one.text === 'written before the timer')?.event), 20_000)) return { there: null, seen }
+      await wait(6000); seen.set = await ask(ben, 'rooms.change', { room, disappearing: 5 }); await wait(2500); seen.gone = await ask(ben, 'timeline.delete', { room, event })
+      seen.says = Boolean(await until(() => ann.page.evaluate((event) => /Message deleted/.test(document.querySelector(`[data-event="${event}"]`)?.innerText ?? ''), event), 15_000)); await wait(1500)
+      seen.stays = await ann.page.evaluate((event) => document.querySelector(`[data-event="${event}"]`)?.innerText ?? null, event); return { there: !/Message deleted/.test(seen.stays ?? ''), seen }
+    },
+  },
+  B636: {
+    words: 'A double click on a quoted message begins an answer to the one that quotes it',
+    async run({ ann, ben, pair }) {
+      const word = `quoted ${Date.now() % 10000}`; await ann.enter(pair); await ask(ben, 'timeline.open', { room: pair }); await ask(ben, 'timeline.send', { room: pair, text: word, mentions: [] })
+      let event; if (!await until(async () => (event = (await ann.messages()).find((one) => one.text === word)?.event), 20_000)) return { there: null, seen: {} }
+      await ask(ben, 'timeline.send', { room: pair, text: `about ${word}`, mentions: [], reply_to: event }); const quote = ann.page.locator('.message', { hasText: `about ${word}` }).locator('.quoted'); await quote.waitFor({ timeout: 20_000 })
+      await quote.dblclick(); await wait(500); const answers = await ann.page.locator('.editing').count(); if (answers) await ann.field.press('Escape'); return { there: Boolean(answers), seen: { answers } }
+    },
+  },
+  B637: {
+    words: '“Forward” is open while the message is deleted: the window stays, and a press on a chat shows “missing field `text`”',
+    async run({ ann, ben, pair }) {
+      const word = `to forward ${Date.now() % 10000}`; await ann.enter(pair); await ask(ben, 'timeline.open', { room: pair }); await ask(ben, 'timeline.send', { room: pair, text: word, mentions: [] })
+      let event; if (!await until(async () => (event = (await ann.messages()).find((one) => one.text === word)?.event), 20_000)) return { there: null, seen: {} }
+      await ann.menu(event, 'Forward'); const open = ann.page.getByRole('dialog'); await open.waitFor({ timeout: 8000 }); await ask(ben, 'timeline.delete', { room: pair, event })
+      const closes = Boolean(await until(async () => !await open.count(), 12_000)), toasts = (await ann.look()).toasts; if (!closes) await ann.page.keyboard.press('Escape'); return { there: !closes, seen: { closes, toasts } }
+    },
+  },
+  B638: {
+    words: 'Whoever corrects a message that they had forwarded: the list of chats shows it as their own words, without “Forwarded”',
+    async run({ ann, ben, pair }) {
+      const word = `passed on ${Date.now() % 10000}`, seen = {}; await ann.enter(pair); await ann.home(); await ask(ben, 'timeline.open', { room: pair }); await ask(ben, 'timeline.send', { room: pair, text: word, mentions: [], forwarded: true })
+      const preview = async () => (await ann.rooms())?.find((one) => one.id === pair)?.preview?.content; seen.before = await until(async () => { const one = await preview(); return one?.text === word && one }, 20_000)
+      let event; await until(async () => (event = (await ask(ben, 'timeline.open', { room: pair })).items?.findLast((one) => one.text === word)?.event), 10_000); if (!seen.before?.forwarded || !event) return { there: null, seen }
+      await ask(ben, 'timeline.edit', { room: pair, event, text: `${word} corrected`, mentions: [] }); seen.after = await until(async () => { const one = await preview(); return one?.text === `${word} corrected` && one }, 20_000)
+      return { there: !seen.after?.forwarded, seen }
     },
   },
 }

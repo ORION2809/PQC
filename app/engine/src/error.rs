@@ -305,6 +305,10 @@ impl From<matrix_sdk_ui::timeline::Error> for Error {
             Chat::EventNotInTimeline(_) | Chat::FailedToToggleReaction => {
                 Self::not_found("message")
             }
+            // It's still there, without its words.
+            Chat::EditError(matrix_sdk_ui::timeline::EditError::RoomError(
+                matrix_sdk::room::edit::EditError::IncompatibleEditType { .. },
+            )) => Self::not_found("message"),
             Chat::SendQueueError(Queue::RoomNotJoined | Queue::RoomDisappeared) => {
                 Self::new("forbidden", "You aren’t in this chat any more.")
             }

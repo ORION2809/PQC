@@ -15,6 +15,13 @@ export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => vo
   const [busy, setBusy] = useState<string | null>(null)
   const here = useRef(true)
   useEffect(() => { here.current = true; return () => void (here.current = false) }, [])
+  // Somebody took it back, or its time was over, while the person looks for the chat.
+  const stands = item.kind === 'message'
+  useEffect(() => {
+    if (stands) return
+    say('That message isn’t here any more.')
+    onClose()
+  }, [stands])
   const shown = list.filter((room) => !room.invited && !room.over && !room.left && room.encrypted && folded(`${room.name} ${room.contact ?? ''}`).includes(folded(query.trim())))
 
   async function send(room: string, name: string) {

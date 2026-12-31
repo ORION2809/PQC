@@ -1965,6 +1965,10 @@ async fn what_it_belongs_to(room: &Room, message: &EventId, how: &str) -> Map<St
         let left = end.saturating_sub(disappearing::now()) / 1000 + 1;
         more.insert(EXPIRES_IN.to_owned(), left.into());
     }
+    // The list of chats, the notices and the search only see the change.
+    if how == "m.replace" && is_passed_on(message.raw()) {
+        more.insert(FORWARDED.to_owned(), json!(true));
+    }
     more
 }
 

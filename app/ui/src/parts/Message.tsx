@@ -1,4 +1,4 @@
-import { Ban, Check, CheckCheck, Clock3, Copy, CornerUpLeft, FileText, Forward, Hourglass, LockKeyholeOpen, Pause, Pencil, Phone, PhoneMissed, Play, RotateCcw, ShieldAlert, SmilePlus, Trash2, TriangleAlert, UserRound, Video } from 'lucide-react'
+import { Ban, Check, CheckCheck, Clock3, Copy, CornerUpLeft, Ellipsis, FileText, Forward, Hourglass, LockKeyholeOpen, Pause, Pencil, Phone, PhoneMissed, Play, RotateCcw, ShieldAlert, SmilePlus, Trash2, TriangleAlert, UserRound, Video } from 'lucide-react'
 import { type MouseEvent, type ReactNode, type SyntheticEvent, createContext, memo, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { run } from '../engine'
@@ -144,7 +144,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, w
             onMouseDown={({ clientX, clientY }) => { marked.current = onWord(clientX, clientY) ? getSelection()!.toString().trim() : '' }}
             {...hold}
             // On a word it marks that word, to copy it.
-            onDoubleClick={({ clientX, clientY }) => canAnswer && !onWord(clientX, clientY) && onReply(item)}
+            onDoubleClick={({ clientX, clientY, target }) => canAnswer && !onWord(clientX, clientY) && !(target as Element).closest('button, a, .sound') && onReply(item)}
           >
             {item.forwarded && isMessage && <span className="forwarded"><Forward size={13} aria-hidden /> Forwarded</span>}
             {item.reply && <Quoted quote={item.reply} over={quoteOver} me={me} called={called} onJump={onJump} />}
@@ -156,6 +156,12 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, w
               {item.own && isMessage && <Delivery item={item} read={read} />}
             </span>
           </div>
+          {/* Without a pointer there's no other way to its menu. */}
+          {isMessage && !canAct && (
+            <span className="message-tools">
+              <IconButton icon={Ellipsis} label="More" size={17} onClick={(event) => setMenu(spot(event))} />
+            </span>
+          )}
           {canAct && (
             <span className="message-tools">
               <IconButton icon={SmilePlus} label="React" size={17} onClick={(event) => setMenu(spot(event))} />
@@ -180,7 +186,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, w
           </p>
         )}
         {readBy.length > 0 && !direct && (
-          <span className="readers" role="button" tabIndex={0} onClick={(event) => setWho({ ...spot(event), people: readBy })} onKeyDown={(event) => event.key === 'Enter' && setWho({ ...spot({ clientX: 0, clientY: 0, currentTarget: event.currentTarget }), people: readBy })} title={`Read by ${readBy.slice(0, MOST).map((user) => called(user)).join(', ')}${readBy.length > MOST ? ` and ${readBy.length - MOST} more` : ''}`}>
+          <span className="readers" role="button" tabIndex={0} onClick={(event) => setWho({ ...spot(event), people: readBy })} onKeyDown={(event) => ['Enter', ' '].includes(event.key) && (event.preventDefault(), true) && setWho({ ...spot({ clientX: 0, clientY: 0, currentTarget: event.currentTarget }), people: readBy })} title={`Read by ${readBy.slice(0, MOST).map((user) => called(user)).join(', ')}${readBy.length > MOST ? ` and ${readBy.length - MOST} more` : ''}`}>
             <span className="unseen">Read by {readBy.slice(0, 5).map((user) => called(user)).join(', ')}</span>
             {readBy.slice(0, 5).map((user) => <Avatar key={user} name={nameOf(user)} seed={user} size={16} />)}
           </span>

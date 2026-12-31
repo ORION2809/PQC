@@ -556,7 +556,10 @@ function Timeline({ room, details, items, sure, atStart, writable, me, nameOf, c
     setComes((n) => n + 1)
   }, [items, atStart, unsure, sure])
   useLayoutEffect(() => {
-    if (comes) toLine()
+    if (!comes) return
+    toLine()
+    // More is drawn above now, and what keeps the place would go back to the old one.
+    Object.assign(anchor.current, placeIn(box.current!))
   }, [comes])
 
   // Keep the place: stay at the end for new messages, and don't jump when older ones are added
