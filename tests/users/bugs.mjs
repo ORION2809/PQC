@@ -6064,6 +6064,34 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !copies || !marked.includes('müller.example'), seen: { copies, marked } }
     },
   },
+  B464: {
+    words: 'Someone blocks a person on a line that hangs, and what that person wrote until then counts as unread for ever',
+    async run({ ann, ben, second }, c) {
+      const other = ben.owner.user
+      const chat = await c.together(ann.owner, [ben.owner], 'With one who writes much')
+      const unread = async (room) => (await ask(ann, 'rooms.list')).rooms?.find((one) => one.id === room)?.unread
+      await ann.enter(chat); await ben.enter(chat); await post(ben, chat, 'the first one'); await until(async () => (await texts(ann)).includes('the first one'), 15_000)
+      await ann.enter(second); await wait(1500)
+      const seen = []
+      for (const turn of [1, 2]) {
+        // Those are here already, and unread.
+        for (let n = 1; n <= 3; n++) await post(ben, chat, `before ${turn}.${n}`)
+        if (!(await until(async () => (await unread(chat)) >= 3, 15_000))) return { there: null, seen: { nothingArrived: turn, seen, unread: await unread(chat), texts: (await ask(ann, 'timeline.open', { room: chat })).items?.slice(-4).map((one) => one.text ?? one.kind) } }
+        ann.engine.line.set('hang')
+        const sent = []
+        for (let n = 1; n <= 5; n++) { await post(ben, chat, `much ${turn}.${n}`); sent.push((await ben.messages()).at(-1).event) }
+        for (const event of sent.slice(0, 2)) await ask(ben, 'timeline.delete', { room: chat, event })
+        const block = ask(ann, 'people.block', { user: other, on: true })
+        // The second time the app ends at that moment.
+        if (turn === 1) { await wait(1500); ann.engine.line.set('good'); await block } else { await block; ann.engine.line.set('good'); await ann.crash(); await until(async () => (await ann.look()).heading === 'home') }
+        await wait(6000); seen.push(await unread(chat))
+        await ann.enter(chat); await wait(2500); await ann.enter(second); await wait(2500); seen.push(await unread(chat))
+        await ask(ann, 'people.block', { user: other, on: false }); await wait(2500); seen.push(`unblocked ${await unread(chat)}`)
+        await ann.enter(chat); await wait(2000); await ann.enter(second); await wait(1500); seen.push(await unread(chat))
+      }
+      return { there: seen.some((count) => count === undefined || count > 0), seen: { seen } }
+    },
+  },
   B427: {
     words: 'Someone types the address of their server, the password is wrong, and the app is closed meanwhile: it has forgotten the address',
     async run(_, c) {

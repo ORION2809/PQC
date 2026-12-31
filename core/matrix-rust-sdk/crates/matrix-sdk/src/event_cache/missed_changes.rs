@@ -97,6 +97,9 @@ impl EventCacheInner {
             Ok(client) => load_waiting(&client).await,
             Err(_) => return,
         };
+        // The application can have ended right after our user ignored someone,
+        // before this was counted again.
+        self.count_unread_of(ignored.clone()).await;
         let (mut pause, mut tries) = (PAUSE, 0);
 
         loop {

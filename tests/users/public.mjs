@@ -23,7 +23,7 @@ for (const line of read('findings.jsonl').split('\n').filter(Boolean)) {
   const one = JSON.parse(line)
   // Three examples of each are enough.
   if ((seen[one.check] = (seen[one.check] ?? 0) + 1) > 3) continue
-  console.log('FINDING', JSON.stringify(one).slice(0, one.seen?.news ? 7000 : 1800))
+  console.log('FINDING', JSON.stringify(one).slice(0, one.seen?.news ? 7000 : one.check === 'unreadable' ? 6000 : 1800))
   // Everything that this person did in that chat around then.
   if (['lost', 'text-differs'].includes(one.check) && one.seen?.token) {
     const note = log.find((other) => JSON.stringify(other.args ?? '').includes(one.seen.token))

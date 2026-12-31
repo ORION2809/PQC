@@ -344,6 +344,9 @@ pub(super) struct RedecryptorChannels {
         Mutex<Option<UnboundedReceiver<DecryptionRetryRequest>>>,
     /// Not part of the upstream SDK, see `EventCacheInner::try_again_later`.
     trying_again: Arc<Mutex<BTreeSet<(OwnedRoomId, OwnedSessionId, bool)>>>,
+    /// Not part of the upstream SDK: how often the events of a session were
+    /// tried again although their key is there, see `PAUSES_FOR_TRUST`.
+    waiting_for_trust: Mutex<BTreeMap<OwnedSessionId, usize>>,
 }
 
 impl RedecryptorChannels {
@@ -356,12 +359,23 @@ impl RedecryptorChannels {
             decryption_request_sender,
             decryption_request_receiver: Mutex::new(Some(decryption_request_receiver)),
             trying_again: Default::default(),
+            waiting_for_trust: Default::default(),
         }
     }
 }
 
 /// How long to wait before trying again what the store couldn't do.
 const PAUSE_AFTER_A_STORE_ERROR: Duration = Duration::from_secs(5);
+
+/// Not part of the upstream SDK. An event stays closed as long as its sender
+/// isn't trusted, and that can change without a new key: for a few seconds after
+/// someone made new keys, for example. Nothing else would look at it again then.
+const PAUSES_FOR_TRUST: [Duration; 4] = [
+    Duration::from_secs(3),
+    Duration::from_secs(15),
+    Duration::from_secs(60),
+    Duration::from_secs(600),
+];
 
 /// The session with which an event was encrypted.
 fn session_id_of(event: &Raw<AnySyncTimelineEvent>) -> Option<OwnedSessionId> {
@@ -693,6 +707,7 @@ impl EventCacheInner {
         push_context: Option<&PushContext>,
         event: &Raw<EncryptedEvent>,
         store_failed: &mut bool,
+        untrusted: &mut bool,
     ) -> Option<(DecryptedRoomEvent, Option<Vec<Action>>)> {
         if let Some(room) = room {
             match room
@@ -705,13 +720,20 @@ impl EventCacheInner {
                 Ok(maybe_decrypted) => {
                     let actions = maybe_decrypted.push_actions().map(|a| a.to_vec());
 
-                    if let TimelineEventKind::Decrypted(decrypted) = maybe_decrypted.kind {
-                        Some((decrypted, actions))
-                    } else {
-                        warn!(
-                            "Failed to redecrypt an event despite receiving a room key or request to redecrypt"
-                        );
-                        None
+                    match maybe_decrypted.kind {
+                        TimelineEventKind::Decrypted(decrypted) => Some((decrypted, actions)),
+                        TimelineEventKind::UnableToDecrypt { utd_info, .. } => {
+                            *untrusted = matches!(
+                                utd_info.reason,
+                                UnableToDecryptReason::SenderIdentityNotTrusted(_)
+                            );
+                            warn!(
+                                "{:?}: Failed to redecrypt an event despite receiving a room key or request to redecrypt",
+                                utd_info.reason
+                            );
+                            None
+                        }
+                        TimelineEventKind::PlainText { .. } => None,
                     }
                 }
                 Err(e) => {
@@ -732,6 +754,7 @@ impl EventCacheInner {
                 Ok(decrypted) => Some((decrypted, None)),
                 Err(e) => {
                     *store_failed |= matches!(e, MegolmError::Store(_));
+                    *untrusted = matches!(e, MegolmError::SenderIdentityNotTrusted(_));
                     warn!(
                         "Failed to redecrypt an event despite receiving a room key or a request to redecrypt {e:?}"
                     );
@@ -753,7 +776,10 @@ impl EventCacheInner {
         let events = self
             .all_encrypted_events(room_id, session_id)
             .await
-            .inspect_err(|_| self.try_again_later(room_id, [session_id.to_owned()], false))?;
+            .inspect_err(|_| {
+                let again = [session_id.to_owned()];
+                self.try_again_later(room_id, again, false, PAUSE_AFTER_A_STORE_ERROR);
+            })?;
         self.retry_decryption_for_events(room_id, events).await
     }
 
@@ -806,9 +832,10 @@ impl EventCacheInner {
         let mut decrypted_events = Vec::with_capacity(events.len());
         let sessions: Vec<_> = events.iter().map(|(_, event)| session_id_of(event)).collect();
         let mut again = BTreeSet::new();
+        let mut closed = BTreeSet::new();
 
         for ((event_id, event), session_id) in events.into_iter().zip(&sessions) {
-            let mut store_failed = false;
+            let (mut store_failed, mut untrusted) = (false, false);
 
             // If we managed to decrypt the event, and we should have to since
             // we received the room key for this specific event, then replace
@@ -820,6 +847,7 @@ impl EventCacheInner {
                     push_context.as_ref(),
                     event.cast_ref_unchecked(),
                     &mut store_failed,
+                    &mut untrusted,
                 )
                 .await
             {
@@ -828,6 +856,8 @@ impl EventCacheInner {
 
             if store_failed {
                 again.extend(session_id.clone());
+            } else if untrusted {
+                closed.extend(session_id.clone());
             }
         }
 
@@ -846,7 +876,21 @@ impl EventCacheInner {
             again.extend(sessions.into_iter().flatten());
         }
 
-        self.try_again_later(room_id, again, false);
+        self.try_again_later(room_id, again, false, PAUSE_AFTER_A_STORE_ERROR);
+
+        for session_id in closed {
+            let pause = {
+                let mut waiting = self.redecryption_channels.waiting_for_trust.lock();
+                let tries = waiting.entry(session_id.clone()).or_default();
+                let pause = PAUSES_FOR_TRUST.get(*tries).copied();
+                *tries += 1;
+                pause
+            };
+
+            if let Some(pause) = pause {
+                self.try_again_later(room_id, [session_id], false, pause);
+            }
+        }
 
         result
     }
@@ -863,6 +907,7 @@ impl EventCacheInner {
         room_id: &RoomId,
         session_ids: impl IntoIterator<Item = OwnedSessionId>,
         refresh_info: bool,
+        pause: Duration,
     ) {
         for session_id in session_ids {
             let one = (room_id.to_owned(), session_id, refresh_info);
@@ -875,7 +920,7 @@ impl EventCacheInner {
             let sender = self.redecryption_channels.decryption_request_sender.clone();
 
             spawn(async move {
-                sleep(PAUSE_AFTER_A_STORE_ERROR).await;
+                sleep(pause).await;
                 trying_again.lock().remove(&one);
 
                 let (room_id, session_id, refresh_info) = one;
@@ -956,7 +1001,10 @@ impl EventCacheInner {
         let events = self
             .all_decrypted_events(room_id, session_id)
             .await
-            .inspect_err(|_| self.try_again_later(room_id, [session_id.to_owned()], true))?;
+            .inspect_err(|_| {
+                let again = [session_id.to_owned()];
+                self.try_again_later(room_id, again, true, PAUSE_AFTER_A_STORE_ERROR);
+            })?;
 
         if events.is_empty() {
             trace!("No relevant events found.");
@@ -966,7 +1014,10 @@ impl EventCacheInner {
         // Let's attempt to update their encryption info.
         self.update_encryption_info_for_events(&room, events)
             .await
-            .inspect_err(|_| self.try_again_later(room_id, [session_id.to_owned()], true))
+            .inspect_err(|_| {
+                let again = [session_id.to_owned()];
+                self.try_again_later(room_id, again, true, PAUSE_AFTER_A_STORE_ERROR);
+            })
     }
 
     async fn retry_update_encryption_info_for_in_memory_events(&self) {
