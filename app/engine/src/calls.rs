@@ -1264,6 +1264,7 @@ impl Engine {
                 if !rings.may(&sender.user, Instant::now(), RINGS_A_MINUTE, MINUTE) {
                     return Err("its sender rings too often");
                 }
+                tracing::info!("Someone rings");
                 // Without waiting here: the next message may be a key.
                 let engine = self.clone();
                 active.spawn(async move { engine.ring_here(&room, ring, &sender).await });
@@ -1334,6 +1335,7 @@ impl Engine {
             tracing::info!("It rang, and that is over");
             return;
         }
+        tracing::info!("It rings");
         // Don't trust a far-off end.
         let latest = now() + RING_FOR.as_millis() as u64;
         self.emit(

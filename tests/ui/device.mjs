@@ -96,7 +96,7 @@ const PLATFORMS = {
     stop: () => execFileSync('xcrun', ['simctl', 'terminate', 'booted', APP]),
     /** What the Mac and the app are doing. The simulator's apps are processes of the Mac. */
     // The simulator puts its own folder in front of the log's path.
-    busy: `ls -t ${PHONE_LOG}-*.log.txt ${PHONE_LOG}-*.log ~/Library/Developer/CoreSimulator/Devices/*/data${PHONE_LOG}-*.log 2> /dev/null | head -1 | while read -r one; do echo "== $one, $(wc -l < "$one") lines"; grep -ivE 'token|eyJ' "$one" | tail -n 60 | cut -c1-260; done
+    busy: `for one in ${PHONE_LOG}-*.log.txt ~/Library/Developer/CoreSimulator/Devices/*/data${PHONE_LOG}-*.log.txt "$(xcrun simctl get_app_container booted ${APP} data 2> /dev/null)/tmp/nacre-engine.txt"; do [ -s "$one" ] && echo "== $one, $(wc -l < "$one") lines" && grep -ivE 'token|eyJ' "$one" | tail -n 80 | cut -c1-260; done
       for one in $(pgrep -x Nacre); do lsof -nP -a -p $one -iTCP | awk '{print $8, $9, $10}' | sort | uniq -c | head -15; done
       curl -s -m 10 -o /dev/null -w 'the server answers %{http_code} after %{time_total} s\\n' ${SERVER}/_matrix/client/versions
       uptime; top -l 2 -n 12 -o cpu -stats pid,command,cpu,mem | tail -13
