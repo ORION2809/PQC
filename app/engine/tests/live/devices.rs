@@ -1,10 +1,17 @@
 //! Someone adds a device to the account.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 use serde_json::{Value, json};
 
-use crate::{Between, Device, PASSWORD, forger::Liar, register, server};
+use crate::{
+    Between, Device, PASSWORD, chat,
+    forger::{Liar, each_note},
+    register, server,
+};
 
 /// The other devices learn of it, also if the server keeps quiet about it, until the user says that
 /// it's theirs. The question itself comes an hour later.
@@ -118,4 +125,73 @@ async fn a_new_password_that_is_cut_short_leaves_nobody_else_in() {
         json!({ "old": PASSWORD, "new": "another horse battery 43", "sign_out_others": true });
     let _ = phone.engine.dispatch("account.change_password", args).await;
     laptop.event("account.signed_out_by_server", |_| true).await;
+}
+
+/// Whoever signs in on another device has only the server there to ask who their contacts are. The phone
+/// knows better, and says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_device_hears_from_the_old_one_who_somebody_is() {
+    let Some(server) = server() else { return };
+    let liar = Liar::new(&server).await;
+    let ((phone, alice_id, recovery), (bob, bob_id, _)) =
+        tokio::join!(register(&liar.address, "alice"), register(&server, "bob"));
+    let is_frozen = Arc::new(AtomicBool::new(false));
+    let (frozen, bobs, before) = (is_frozen.clone(), bob_id.clone(), Mutex::new(Value::Null));
+    liar.tell(move |path, answer| {
+        if !path.contains("/keys/query") || answer["master_keys"][&bobs].is_null() {
+            return;
+        }
+        let mut before = before.lock().unwrap();
+        if !frozen.load(Ordering::Relaxed) {
+            *before = answer.clone();
+        }
+        for kind in ["master_keys", "self_signing_keys", "device_keys"] {
+            answer[kind][&bobs] = before[kind][&bobs].clone();
+        }
+    });
+    let room = chat(&phone, &bob, &bob_id).await;
+    phone
+        .run("timeline.send", json!({ "room": room, "text": "Hello" }))
+        .await;
+    bob.sees(&room, "Hello").await;
+
+    // From now on two people are Bob: the phone sees the one from before, and the laptop another one.
+    is_frozen.store(true, Ordering::Relaxed);
+    bob.run("trust.start_over", json!({ "password": PASSWORD }))
+        .await;
+    bob.run("trust.create_recovery", json!({})).await;
+
+    // The laptop doesn't get the note either that the phone left on the server about Bob.
+    let other_liar = Liar::new(&server).await;
+    other_liar.tell(|_, answer| each_note(answer, &|_| None));
+    let laptop = Device::new().await;
+    let address = &other_liar.address;
+    let sign_in = json!({ "server": address, "username": alice_id, "password": PASSWORD });
+    laptop.run("account.login", sign_in).await;
+    let unlock = json!({ "recovery_key": recovery });
+    laptop.run("trust.unlock_recovery", unlock).await;
+    let args = json!({ "room": room });
+    let shown = laptop
+        .until("the other Bob", "trust.changed", args.clone(), |changed| {
+            changed["people"][0]["user"] == *bob_id
+        })
+        .await;
+    assert_eq!(shown["people"][0]["otherwise"], true, "{shown:#}");
+    assert_eq!(shown["people"][0]["own_device"], true, "{shown:#}");
+    laptop.run("timeline.open", json!({ "room": room })).await;
+    let send = json!({ "room": room, "text": "Who are you?" });
+    let sent = laptop.engine.dispatch("timeline.send", send).await;
+    assert_eq!(sent.unwrap_err().code, "identity_changed");
+
+    let accept = json!({ "user": bob_id, "identity": shown["people"][0]["identity"] });
+    laptop.run("trust.accept_identity", accept).await;
+    let changed = laptop.run("trust.changed", args).await;
+    assert_eq!(changed["people"], json!([]));
+    laptop
+        .run(
+            "timeline.send",
+            json!({ "room": room, "text": "I asked you" }),
+        )
+        .await;
+    bob.sees(&room, "I asked you").await;
 }

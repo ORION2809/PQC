@@ -6,10 +6,10 @@
 //! alone can only make messages go earlier, and everyone sees that above the text box.
 
 use matrix_sdk::{
-    Room,
+    Client, Room,
     deserialized_responses::EncryptionInfo,
     ruma::{
-        UserId,
+        RoomId, UserId,
         events::{AnySyncTimelineEvent, StateEventType},
         serde::Raw,
     },
@@ -43,25 +43,32 @@ impl Said {
     }
 }
 
-fn key(room: &Room) -> Vec<u8> {
-    format!("{SAID}{}", room.room_id()).into_bytes()
+fn key(room: &RoomId) -> Vec<u8> {
+    format!("{SAID}{room}").into_bytes()
 }
 
 /// What the people in this chat said last.
 pub(crate) async fn said(room: &Room) -> Result<Option<Said>> {
-    let client = room.client();
+    said_in(&room.client(), room.room_id()).await
+}
+
+async fn said_in(client: &Client, room: &RoomId) -> Result<Option<Said>> {
     let saved = client.state_store().get_custom_value(&key(room)).await?;
     Ok(saved.and_then(|saved| serde_json::from_slice(&saved).ok()))
 }
 
 async fn note(room: &Room, said_now: Said) -> Result<bool> {
+    hear(&room.client(), room.room_id(), said_now).await
+}
+
+/// The same if another device of this user knows it. The chat may not be here yet.
+pub(crate) async fn hear(client: &Client, room: &RoomId, said_now: Said) -> Result<bool> {
     static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _turn = TURN.lock().await;
-    if !said_now.is_news(said(room).await?.as_ref(), there()) {
+    if !said_now.is_news(said_in(client, room).await?.as_ref(), there()) {
         return Ok(false);
     }
     let said_now = serde_json::to_vec(&said_now)?;
-    let client = room.client();
     client
         .state_store()
         .set_custom_value(&key(room), said_now)
@@ -149,7 +156,10 @@ pub(crate) fn what_counts(server: Option<AtTheServer>, said: Option<Said>) -> Op
 /// Nothing is left of a chat that was deleted.
 pub(crate) async fn forget(room: &Room) {
     let client = room.client();
-    let _ = client.state_store().remove_custom_value(&key(room)).await;
+    let _ = client
+        .state_store()
+        .remove_custom_value(&key(room.room_id()))
+        .await;
 }
 
 #[cfg(test)]

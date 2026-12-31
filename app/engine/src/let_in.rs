@@ -35,7 +35,7 @@ use matrix_sdk::{
     Client, Room, RoomMemberships, RoomState,
     room::RoomMember,
     ruma::{
-        OwnedRoomId, OwnedUserId, UserId,
+        OwnedRoomId, OwnedUserId, RoomId, UserId,
         api::client::state::get_state_event_for_key,
         events::{
             AnyRoomAccountDataEvent, AnySyncStateEvent, AnySyncTimelineEvent,
@@ -416,18 +416,27 @@ async fn save(client: &Client, key: &[u8], what: &impl Serialize) -> Result<()> 
 }
 
 fn key(room: &Room) -> Vec<u8> {
-    format!("{BOOK}{}", room.room_id()).into_bytes()
+    key_of(room.room_id())
+}
+
+fn key_of(room: &RoomId) -> Vec<u8> {
+    format!("{BOOK}{room}").into_bytes()
 }
 
 async fn change(room: &Room, change: impl FnOnce(&mut Book)) -> Result<Book> {
+    change_at(&room.client(), room.room_id(), change).await
+}
+
+/// The chat may not be here yet.
+async fn change_at(client: &Client, room: &RoomId, change: impl FnOnce(&mut Book)) -> Result<Book> {
     static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _turn = TURN.lock().await;
-    let (client, key) = (room.client(), key(room));
-    let before: Book = load(&client, &key).await?;
+    let key = key_of(room);
+    let before: Book = load(client, &key).await?;
     let mut book = before.clone();
     change(&mut book);
     if book != before {
-        save(&client, &key, &book).await?;
+        save(client, &key, &book).await?;
     }
     Ok(book)
 }
@@ -918,7 +927,8 @@ async fn known_as(room: &Room, book: &Book) -> Result<Who> {
 /// Followed by a person: the identity of theirs that this user accepted, whatever others know.
 const ACCEPTED: &str = "nacre.let_in.accepted.";
 
-/// Those of these people whom others in the group know as somebody else than the server shows here.
+/// Those of these people whom others in the group, or another device of this user, know as somebody else
+/// than the server shows here.
 /// Whoever compared pictures with them knows better, and so does whoever asked them.
 pub(crate) async fn known_otherwise(
     room: &Room,
@@ -926,10 +936,18 @@ pub(crate) async fn known_otherwise(
 ) -> Result<Vec<OwnedUserId>> {
     let client = room.client();
     let book: Book = load(&client, &key(room)).await?;
+    let told = crate::own::load(&client).await?;
     let mut otherwise = Vec::new();
     for user in people {
-        let names = book.said_of(&user);
-        if names.is_empty() || user == room.own_user_id() {
+        if user == room.own_user_id() {
+            continue;
+        }
+        // What the user's own device says about them counts more than what the others say.
+        let names = match told.get(&user) {
+            Some(told) => vec![told],
+            None => book.said_of(&user),
+        };
+        if names.is_empty() {
             continue;
         }
         let encryption = client.encryption();
@@ -952,6 +970,54 @@ pub(crate) async fn known_otherwise(
         }
     }
     Ok(otherwise)
+}
+
+/// What this device knows about a group, for another one of the same user.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Known {
+    said: Said,
+    /// Those whose invitation this user accepted.
+    #[serde(default)]
+    hosts: BTreeSet<OwnedUserId>,
+}
+
+pub(crate) async fn known(room: &Room) -> Result<Option<Known>> {
+    let book: Book = load(&room.client(), &key(room)).await?;
+    if book.words == Words::default() {
+        return Ok(None);
+    }
+    Ok(Some(Known {
+        said: Said {
+            words: book.words,
+            // The whole account's contacts are told apart from that.
+            who: Who::new(),
+            named: book.named,
+            pictured: book.pictured,
+        },
+        hosts: book.hosts,
+    }))
+}
+
+/// Another device of this user knows it.
+pub(crate) async fn hear(client: &Client, room: &RoomId, known: Known) -> Result<()> {
+    let Known { said, hosts } = known;
+    change_at(client, room, |book| {
+        book.words.take_in(&said.words);
+        book.hosts.extend(hosts);
+        let newer = |here: Option<u64>, there: Option<u64>| there > here;
+        if newer(
+            book.named.as_ref().map(|one| one.at),
+            said.named.as_ref().map(|one| one.at),
+        ) {
+            book.named = said.named;
+        }
+        let at = |one: &Option<Pictured>| one.as_ref().map(|one| one.at);
+        if newer(at(&book.pictured), at(&said.pictured)) {
+            book.pictured = said.pictured;
+        }
+    })
+    .await?;
+    Ok(())
 }
 
 async fn accepted_as(client: &Client, user: &UserId) -> Result<Option<String>> {

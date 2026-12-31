@@ -465,6 +465,13 @@ itself or that another device of the user has sealed. These are in the account's
 Only the user's own approved devices have the seed that these keys come from. Who makes a new identity
 begins with new notes.
 
+**What a server could still do with that** is to keep all of it from a new device, or show it an older state that the user
+signed once: somebody else as a contact, or somebody in a group who was taken out since. So as soon as a device sees a
+new approved one of the same user, it sends that one `io.github.orion2809.known`, encrypted for it: the fingerprints
+of the user's contacts, who belongs in each group (6c), whom the user blocked (8d) and how long messages stay (6c). If the
+server shows the new device other people than that, the app asks before anything is sent. What stays: until an older
+device has been online once more, and for whoever has only one, the server's word is all there is.
+
 The app stores the result of the check and not the certificate, which would be read for each message.
 After the update it asks the server once for the devices of everyone it knows.
 

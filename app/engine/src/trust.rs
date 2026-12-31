@@ -629,8 +629,10 @@ impl Engine {
                     };
                     people.push(json!({
                         "user": user, "identity": identity, "again": told != identity,
-                        // It didn't change here. The others in the group know somebody else.
+                        // It didn't change here. The others in the group know somebody else, or another
+                        // device of this user does.
                         "otherwise": !self.identity_changed(client, &user).await?,
+                        "own_device": crate::own::load(client).await?.contains_key(&user),
                     }));
                 }
                 Some(json!({ "people": people }))

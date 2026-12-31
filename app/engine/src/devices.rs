@@ -58,7 +58,7 @@ impl Known {
 }
 
 /// Someone can sign in with the name of a device that is gone. Its key is another one.
-fn mark(device: &Device) -> String {
+pub(crate) fn mark(device: &Device) -> String {
     let key = device.get_key(DeviceKeyAlgorithm::Ed25519);
     let key = key.map(|key| key.to_base64()).unwrap_or_default();
     format!("{} {key}", device.device_id())
@@ -151,6 +151,9 @@ async fn look(active: &Active) -> Result<Option<Duration>> {
     let known = Known::look(before, devices.iter().map(mark).collect(), now());
     if first || had.as_ref() != Some(&known.0) {
         save(client, &known).await?;
+    }
+    if let Err(error) = crate::own::tell_new_ones(client, &devices).await {
+        tracing::warn!("A new device doesn't know yet what this one knows: {error}");
     }
     let due = devices
         .iter()
