@@ -1,8 +1,8 @@
 /** Files: opening encrypted ones, and getting ones ready to send. All of it happens on the device. */
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { run } from './engine'
 import { cleaned, cleanVideo, isPlaylist, kindOf, moves, plainName, safeType, saysMore, sizeOf, scaleFor } from './pictures'
-import { fileKey as keyOf, filesAway, notHere, useStore } from './store'
+import { fileKey as keyOf, filesAway, notHere } from './store'
 import { stayAwake } from './awake'
 import { PHONE } from './system'
 import type { MediaSource } from './types'
@@ -30,7 +30,9 @@ export function useNotHere(source: MediaSource): boolean {
     const mine = life
     run<MediaSource[]>('media.waiting').then((all) => { if (mine === life) filesAway(all) }, () => {})
   }, [])
-  return useStore(notHere).has(keyOf(source))
+  // Only the one that changed is drawn again: on some days there are a thousand.
+  const key = keyOf(source)
+  return useSyncExternalStore((change) => notHere.subscribe(change), () => notHere.get().has(key))
 }
 
 function keep(key: string, get: () => Promise<Opened>): Kept {
@@ -187,7 +189,8 @@ export async function toBase64(blob: Blob): Promise<string> {
     reader.onerror = () => reject({ code: 'file', message: 'That file can’t be read.' })
     reader.readAsDataURL(blob)
   })
-  return url.slice(url.indexOf(',') + 1)
+  // Of an empty file some browsers say only “data:”.
+  return url.includes(',') ? url.slice(url.indexOf(',') + 1) : ''
 }
 
 export type Ready = {

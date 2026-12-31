@@ -439,6 +439,19 @@ impl MediaStore for SqliteMediaStore {
     }
 
     #[instrument(skip_all)]
+    async fn has_media_content(&self, request: &MediaRequestParameters) -> Result<bool> {
+        let _timer = timer!("method");
+
+        let uri = self.encode_key(keys::MEDIA, request.uri());
+        let format = self.encode_key(keys::MEDIA, request.format_key());
+        let query = "SELECT 1 FROM media WHERE uri = ? AND format = ?";
+        let conn = self.read().await?;
+        let found = conn.query_row(query, (uri, format), |row| row.get::<_, i64>(0)).await;
+
+        Ok(found.optional()?.is_some())
+    }
+
+    #[instrument(skip_all)]
     async fn remove_media_content(&self, request: &MediaRequestParameters) -> Result<()> {
         let _timer = timer!("method");
 
@@ -953,6 +966,10 @@ mod tests {
             .add_media_content(&file_request, content.clone(), IgnoreMediaRetentionPolicy::No)
             .await
             .expect("adding file failed");
+
+        // To ask for it reads neither the content, nor counts as an access.
+        assert!(media_store.has_media_content(&file_request).await.unwrap());
+        assert!(!media_store.has_media_content(&thumbnail_request).await.unwrap());
 
         // Since the precision of the timestamp is in seconds, wait so the
         // timestamps differ.

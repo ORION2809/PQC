@@ -140,7 +140,12 @@ impl Engine {
             "rooms.list" => Some(room_list(&active).await?),
             "rooms.info" => {
                 let RoomArg { room } = parse(args)?;
-                Some(info(&self.room(&active, &room)?).await?)
+                let room = self.room(&active, &room)?;
+                let info = info(&room).await?;
+                if info["complete"] == false {
+                    self.say_when_all_are_known(&active, &room);
+                }
+                Some(info)
             }
             "rooms.start_chat" => {
                 let UserArg { user } = parse(args)?;
@@ -349,6 +354,32 @@ impl Engine {
                     tokio::time::sleep(Duration::from_secs(4)).await;
                     left = active.delete_chat(&room, true).await;
                 }
+                if heard.load(Ordering::Relaxed) && left.as_ref().is_err_and(Error::is_for_now) {
+                    // It isn't undone any more: `drop_deleted` goes on with it at the next connection. This
+                    // one can last, and only this answer didn't come.
+                    let (engine, account) = (self.clone(), Arc::downgrade(&active));
+                    active.spawn(async move {
+                        for wait in [10, 20, 40, 60, 120, 300, 600, 1200] {
+                            tokio::time::sleep(Duration::from_secs(wait)).await;
+                            let Some(active) = account.upgrade() else {
+                                return;
+                            };
+                            if room.state() != RoomState::Joined {
+                                return;
+                            }
+                            if active.delete_chat(&room, true).await.is_ok() {
+                                if let Ok(list) = room_list(&active).await {
+                                    engine.emit("rooms.list", list);
+                                }
+                                return;
+                            }
+                        }
+                    });
+                    return Err(Error::new(
+                        "leaves_later",
+                        "You leave this group as soon as there’s a connection.",
+                    ));
+                }
                 left?;
                 self.emit("rooms.list", room_list(&active).await?);
                 let (engine, account) = (self.clone(), Arc::downgrade(&active));
@@ -547,6 +578,14 @@ impl Engine {
                     return Err(Error::new(
                         "only_admin",
                         "You’re the only admin now. Make somebody else one first.",
+                    ));
+                }
+                // Another admin can have taken them out while this one was asked. The server doesn't mind,
+                // and they would be an admin as soon as anybody asks them back.
+                if admin && let_in::is_out(&room, &user).await {
+                    return Err(Error::new(
+                        "not_here",
+                        "They aren’t in this group any more.",
                     ));
                 }
                 set_level(&room, &user, if admin { 100 } else { 0 }).await?;
@@ -1318,10 +1357,16 @@ async fn is_only_invited(room: &Room, user: &UserId) -> bool {
 }
 
 /// A server only takes so many invitations at once, and its answer to more has no name of its own.
-/// Waiting doesn't help then.
+/// Those of the last hour count as well, so it can say that to a small group.
 fn too_many_at_once(error: Error, people: usize) -> Error {
-    if error.code != "server" || people <= 50 {
+    if error.code != "server" || people == 0 || !error.message.contains("M_UNKNOWN") {
         return error;
+    }
+    if people <= 50 {
+        return Error::new(
+            "too_many_at_once",
+            "The server didn’t take these invitations. If you invited many people just now, wait a while. Or start with fewer, and add the others afterwards.",
+        );
     }
     Error::new(
         "too_many_at_once",
@@ -1955,6 +2000,35 @@ fn contact(room: &Room) -> Option<OwnedUserId> {
     room.direct_targets()
         .iter()
         .find_map(|target| target.as_user_id().map(ToOwned::to_owned))
+}
+
+/// Chats that somebody looks at before all of the people in them are known.
+static INCOMPLETE: std::sync::Mutex<BTreeSet<OwnedRoomId>> = std::sync::Mutex::new(BTreeSet::new());
+
+impl Engine {
+    /// The page asks again when it hears of it.
+    fn say_when_all_are_known(&self, active: &Arc<Active>, room: &Room) {
+        let id = room.room_id().to_owned();
+        if !INCOMPLETE.lock().expect("not poisoned").insert(id.clone()) {
+            return;
+        }
+        let (engine, account, room) = (self.clone(), Arc::downgrade(active), room.clone());
+        active.spawn(async move {
+            // With a connection it's here in a moment, and without one nobody can do anything.
+            for wait in [1, 2, 4, 8, 15, 30, 60, 60, 60, 120, 120, 300, 300, 600] {
+                tokio::time::sleep(Duration::from_secs(wait)).await;
+                if account.strong_count() == 0 || room.state() != RoomState::Joined {
+                    break;
+                }
+                let asked = tokio::time::timeout(Duration::from_secs(60), room.sync_members());
+                if room.are_members_synced() || matches!(asked.await, Ok(Ok(()))) {
+                    engine.emit("trust.identities", json!({ "people": [] }));
+                    break;
+                }
+            }
+            INCOMPLETE.lock().expect("not poisoned").remove(&id);
+        });
+    }
 }
 
 /// Chats whose list of people didn't come in time, and when that was.
@@ -2941,6 +3015,8 @@ async fn info(room: &Room) -> Result<Value> {
     Ok(json!({
         "id": room.room_id(),
         "name": name(room).await,
+        // Otherwise some of the people are still missing here.
+        "complete": room.are_members_synced() || room.state() != RoomState::Joined,
         "topic": room.topic(),
         "direct": is_direct(room).await,
         "encrypted": room.encryption_state().is_encrypted(),
@@ -3003,7 +3079,9 @@ mod tests {
         let said = super::too_many_at_once(answer(), 61);
         assert_eq!(said.code, "too_many_at_once");
         assert!(said.message.contains("Start with 50"));
-        assert_eq!(super::too_many_at_once(answer(), 3).code, "server");
+        let said = super::too_many_at_once(answer(), 3);
+        assert!(said.message.contains("wait a while"));
+        assert_eq!(super::too_many_at_once(answer(), 0).code, "server");
         let offline = crate::Error::new("offline", "The server can’t be reached.");
         assert_eq!(super::too_many_at_once(offline, 61).code, "offline");
     }

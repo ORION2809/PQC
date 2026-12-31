@@ -1001,13 +1001,21 @@ async function leaveWhenOver(room: Room, words?: string) {
 let unsure = false
 
 async function seeWhetherOver(room: Room, words = 'The call ended while you were away.') {
-  // Right after a break the news of who is in it are still on their way.
+  // Right after a break the news of who is in it are still on their way. And somebody whose phone has died stays
+  // on the lists for half a minute.
+  const listed = Date.now() + 60_000
   for (let times = 0; times < 4; times++) {
     await wait(2000)
     const now = call.get()
-    if (!now || now.direct || live?.room !== room || [...room.remoteParticipants.values()].some(belongs)) return
+    if (!now || now.direct || live?.room !== room) return
+    if ([...room.remoteParticipants.values()].some(belongs)) {
+      if (Date.now() > listed || now.seats.some((seat) => !seat.me && seat.open && !seat.away)) return
+      times = -1
+      continue
+    }
     if (room.state !== ConnectionState.Connected) continue
     const { others, running, there } = await run<{ others: number; running: string | null; there: string[] }>('calls.members', { room: now.room }).catch(() => ({ others: 1, running: null, there: [] }))
+    if (others && Date.now() < listed) times = -1
     if (live?.room !== room || others) continue
     if (running && running !== now.call && there.some(wasIn)) return void attempt(joinCall({ ...now, id: now.room }, wanted.camera, { mic: wanted.mic, rings: false, moves: true }))
     if (times < 3) continue

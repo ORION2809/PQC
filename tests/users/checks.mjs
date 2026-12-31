@@ -285,16 +285,16 @@ export async function check({ world, book, people, note, shots }) {
     one.seen.told = await g.diagnose?.(one.room, one.seen.event).catch(() => null)
   }
   // Whether it's in what the device has stored, or only on its screen.
-  for (const one of found.filter(({ check }) => ['missing', 'order'].includes(check)).slice(0, 3)) {
+  for (const one of found.filter(({ check }) => ['missing', 'missing-new-member', 'order'].includes(check)).slice(0, 3)) {
     const g = gadgets.find((other) => other.name === one.device)
     // A real phone can't be asked that.
     if (g.kind) continue
     const events = await g.stored(one.room)
     const depths = new Map((truth.get(one.room) ?? []).map(({ id, depth }) => [id, depth]))
     const known = events?.map((id) => depths.get(id)).filter((depth) => depth !== undefined)
-    const at = one.check === 'missing' ? one.seen.at : one.seen.near.reduce((late, { at }) => Math.max(late, at ?? 0), 0)
+    const at = one.check !== 'order' ? one.seen.at : one.seen.near.reduce((late, { at }) => Math.max(late, at ?? 0), 0)
     one.seen.news = g.news(one.room, at)
-    one.seen.stored = !events ? null : one.check === 'missing' ? events.includes(one.seen.event) : known.every((depth, index) => !index || depth >= known[index - 1])
+    one.seen.stored = !events ? null : one.check !== 'order' ? events.includes(one.seen.event) : known.every((depth, index) => !index || depth >= known[index - 1])
   }
   return found
 }

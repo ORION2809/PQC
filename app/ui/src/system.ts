@@ -38,14 +38,15 @@ export const whyNotSaved = (error: unknown) =>
 /** On Android everything goes over to the app as text, about four letters for each byte. A film at once would need more memory than a phone gives. */
 const PART = 2 ** 20
 
-/** Save bytes where the person says. False when they changed their mind. */
-export async function saveFile(name: string, bytes: Blob): Promise<boolean> {
+/** Save bytes where the person says. False when they changed their mind. `begins`: they have picked a place. */
+export async function saveFile(name: string, bytes: Blob, begins?: () => void): Promise<boolean> {
   if (inApp) {
     // The shell asks where, and keeps that to itself. See its saving.rs.
     const { invoke } = await import('@tauri-apps/api/core')
     try {
       const number = await invoke<number | null>('save_begin', { name: fileName(name) })
       if (number === null) return false
+      begins?.()
       for (let at = 0; at < bytes.size; at += PART) {
         const part = new Uint8Array(await bytes.slice(at, at + PART).arrayBuffer())
         await invoke('save_part', part, { headers: { number: String(number) } })

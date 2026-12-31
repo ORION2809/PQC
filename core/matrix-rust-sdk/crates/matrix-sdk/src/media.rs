@@ -483,6 +483,16 @@ impl Media {
         Ok(content)
     }
 
+    /// Not part of the upstream SDK: whether a file is in the store.
+    ///
+    /// What earlier versions kept in another place is moved to its own by this.
+    pub async fn is_cached(&self, request: &MediaRequestParameters) -> Result<bool> {
+        if self.client.media_store().lock().await?.has_media_content(request).await? {
+            return Ok(true);
+        }
+        Ok(self.get_cached_media_content(request).await?.is_some())
+    }
+
     /// Remove a media file's content from the store.
     ///
     /// # Arguments

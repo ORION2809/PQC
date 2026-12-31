@@ -7,8 +7,11 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, LazyLock, Weak},
-    time::Duration,
+    sync::{
+        Arc, LazyLock, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 use matrix_sdk::{
@@ -34,7 +37,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::{
     io::AsyncWriteExt,
-    sync::{Mutex, Semaphore},
+    sync::{Mutex, Notify, Semaphore},
 };
 
 use crate::{Active, Engine, Error, Result, disappearing::now, stored::FILES_LAST};
@@ -45,6 +48,8 @@ use crate::{Active, Engine, Error, Result, disappearing::now, stored::FILES_LAST
 const SILENCE: Duration = Duration::from_secs(45);
 /// When a file didn't get here by itself, it's asked for again after these many seconds.
 const AGAIN: [u64; 4] = [0, 20, 120, 900];
+/// What is on its way is written no more often than that.
+const WRITTEN_EVERY: Duration = Duration::from_secs(2);
 
 #[derive(Debug)]
 pub(crate) struct Fetcher;
@@ -302,6 +307,13 @@ impl Fetched {
 
 pub(crate) struct Files {
     waiting: Mutex<Option<Vec<Waiting>>>,
+    /// When that was written the last time, and whether something of it isn't written yet. With a thousand
+    /// photos on their way it's half a megabyte, and each of them changes it three times.
+    written: std::sync::Mutex<Option<Instant>>,
+    unwritten: AtomicBool,
+    to_write: Arc<Notify>,
+    /// The page doesn't know yet which files don't come by themselves.
+    to_say: Arc<Notify>,
     fetched: Mutex<()>,
     owners: Mutex<()>,
     /// Like STILL_HERE, for when not even that could be saved.
@@ -315,6 +327,10 @@ impl Default for Files {
     fn default() -> Self {
         Self {
             waiting: Default::default(),
+            written: Default::default(),
+            unwritten: Default::default(),
+            to_write: Default::default(),
+            to_say: Default::default(),
             fetched: Default::default(),
             owners: Default::default(),
             still_here: Default::default(),
@@ -404,8 +420,8 @@ async fn remove(client: &Client, source: &MediaSource) -> bool {
         format: MediaFormat::File,
     };
     // Finds it also where earlier versions kept it.
-    let cached = client.media().get_cached_media_content(&request).await;
-    if matches!(cached, Ok(None)) {
+    let cached = client.media().is_cached(&request).await;
+    if matches!(cached, Ok(false)) {
         return true;
     }
     let removed = client.media().remove_media_content(&request).await;
@@ -420,8 +436,7 @@ async fn is_cached(client: &Client, source: &MediaSource) -> bool {
         source: source.clone(),
         format: MediaFormat::File,
     };
-    let cached = client.media().get_cached_media_content(&request).await;
-    cached.is_ok_and(|bytes| bytes.is_some())
+    client.media().is_cached(&request).await.unwrap_or(false)
 }
 
 /// Get a file from here or from the server, but not more than `most` bytes of
@@ -464,6 +479,33 @@ impl Engine {
         {
             tracing::error!("Files may not stay on this device: {error}");
         }
+        let weak = Arc::downgrade(active);
+        active.spawn(async move {
+            loop {
+                let Some(active) = weak.upgrade() else { return };
+                let news = active.files.to_write.clone();
+                drop(active);
+                news.notified().await;
+                tokio::time::sleep(WRITTEN_EVERY).await;
+                let Some(active) = weak.upgrade() else { return };
+                active.write_waiting().await;
+            }
+        });
+        let (engine, weak) = (self.clone(), Arc::downgrade(active));
+        active.spawn(async move {
+            loop {
+                let Some(active) = weak.upgrade() else { return };
+                let news = active.files.to_say.clone();
+                drop(active);
+                news.notified().await;
+                // On a day on which too much comes, that's a thousand times in a row.
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                let Some(active) = weak.upgrade() else { return };
+                engine.emit("media.waiting", active.files_for_later().await);
+                drop(active);
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        });
         // What didn't get here, because there was no connection or too much on one day.
         let (engine, weak) = (self.clone(), Arc::downgrade(active));
         active.spawn(async move {
@@ -488,7 +530,7 @@ impl Engine {
                 let too_old = |one: &Waiting| {
                     !one.gone && today.is_some_and(|now| now.saturating_sub(one.since) > FILES_LAST)
                 };
-                if active.waiting().await.iter().any(too_old) {
+                if active.any_waits(too_old).await {
                     active
                         .change_waiting(|all| {
                             for one in all.iter_mut().filter(|one| too_old(one)) {
@@ -496,7 +538,7 @@ impl Engine {
                             }
                         })
                         .await;
-                    engine.emit("media.waiting", active.files_for_later().await);
+                    active.files.to_say.notify_one();
                 }
                 for file in active.waiting().await.iter().filter(|one| !one.gone) {
                     engine.keep(&active, &file.source).await;
@@ -562,9 +604,10 @@ impl Engine {
                         return;
                     };
                     engine.keep(&active, file).await;
-                    let waiting = active.waiting().await;
-                    let mut waiting = waiting.iter().filter(|one| !one.later);
-                    if !waiting.any(|one| is(&one.source, file)) {
+                    if !active
+                        .any_waits(|one| !one.later && is(&one.source, file))
+                        .await
+                    {
                         break;
                     }
                 }
@@ -577,8 +620,7 @@ impl Engine {
         let Ok(_turn) = active.files.turns.acquire().await else {
             return;
         };
-        let find = |all: Vec<Waiting>| all.into_iter().find(|one| is(&one.source, file));
-        let Some(mut one) = find(active.waiting().await) else {
+        let Some(mut one) = active.what_waits(file).await else {
             return;
         };
         if one.gone {
@@ -631,23 +673,21 @@ impl Engine {
                 .await;
         }
         if changed {
-            self.emit("media.waiting", active.files_for_later().await);
+            active.files.to_say.notify_one();
         }
     }
 
     /// Nothing to wait for any more.
     async fn is_here(&self, active: &Active, file: &MediaSource) {
         // Most files never waited, and to change the list writes all of it.
-        if !active.is_waiting(file).await {
+        let Some(one) = active.what_waits(file).await else {
             return;
-        }
-        let later = active.files_for_later().await;
+        };
         active
             .change_waiting(|all| all.retain(|one| !is(&one.source, file)))
             .await;
-        let now = active.files_for_later().await;
-        if now.len() != later.len() {
-            self.emit("media.waiting", now);
+        if one.later {
+            active.files.to_say.notify_one();
         }
     }
 
@@ -662,8 +702,7 @@ impl Engine {
     ) -> Result<Vec<u8>> {
         let mut from = None;
         if unasked {
-            let all = active.waiting().await;
-            from = all.into_iter().find(|one| is(&one.source, &source));
+            from = active.what_waits(&source).await;
             let from = from.as_ref().and_then(|one| one.from.as_deref());
             let today = active.fetched_today().await;
             if today.is_full(from, size.unwrap_or(0)) && !is_cached(&active.client, &source).await {
@@ -700,8 +739,10 @@ impl Engine {
 
     /// The server has deleted it. Its message says so from now on.
     async fn is_gone(&self, active: &Active, file: &MediaSource) {
-        let all = active.waiting().await;
-        if !all.iter().any(|one| is(&one.source, file) && !one.gone) {
+        if !active
+            .any_waits(|one| !one.gone && is(&one.source, file))
+            .await
+        {
             return;
         }
         active
@@ -711,7 +752,7 @@ impl Engine {
                 }
             })
             .await;
-        self.emit("media.waiting", active.files_for_later().await);
+        active.files.to_say.notify_one();
     }
 }
 
@@ -754,6 +795,19 @@ impl Active {
     }
 
     async fn waiting(&self) -> Vec<Waiting> {
+        self.look_at_waiting(<[_]>::to_vec).await
+    }
+
+    async fn any_waits(&self, which: impl Fn(&Waiting) -> bool) -> bool {
+        self.look_at_waiting(|all| all.iter().any(which)).await
+    }
+
+    async fn what_waits(&self, file: &MediaSource) -> Option<Waiting> {
+        self.look_at_waiting(|all| all.iter().find(|one| is(&one.source, file)).cloned())
+            .await
+    }
+
+    async fn look_at_waiting<T>(&self, look: impl FnOnce(&[Waiting]) -> T) -> T {
         let mut all = self.files.waiting.lock().await;
         if all.is_none() {
             // If it can't be read right now, that isn't kept: the list would be begun anew.
@@ -762,26 +816,54 @@ impl Active {
                 Err(error) => tracing::warn!("Nobody knows which files are to come: {error}"),
             }
         }
-        all.clone().unwrap_or_default()
+        look(all.as_deref().unwrap_or_default())
     }
 
     async fn is_waiting(&self, file: &MediaSource) -> bool {
-        self.waiting().await.iter().any(|one| is(&one.source, file))
+        self.any_waits(|one| is(&one.source, file)).await
     }
 
+    /// Written at once, and with many changes in a row a moment later.
     async fn change_waiting(&self, change: impl FnOnce(&mut Vec<Waiting>)) {
-        self.waiting().await;
-        let mut waiting = self.files.waiting.lock().await;
-        let Some(all) = waiting.as_mut() else { return };
-        change(all);
-        self.save(WAITING, all).await;
+        self.look_at_waiting(|_| ()).await;
+        {
+            let mut waiting = self.files.waiting.lock().await;
+            let Some(all) = waiting.as_mut() else { return };
+            change(all);
+        }
+        let last = *self.files.written.lock().expect("not poisoned");
+        if last.is_some_and(|last| last.elapsed() < WRITTEN_EVERY) {
+            self.files.unwritten.store(true, Ordering::SeqCst);
+            self.files.to_write.notify_one();
+        } else {
+            self.write_waiting().await;
+        }
+    }
+
+    /// Before the app closes or rests.
+    pub(crate) async fn write_what_waits(&self) {
+        if self.files.unwritten.load(Ordering::SeqCst) {
+            self.write_waiting().await;
+        }
+    }
+
+    async fn write_waiting(&self) {
+        *self.files.written.lock().expect("not poisoned") = Some(Instant::now());
+        // Held until it's written, or an older list could be written after a newer one.
+        let waiting = self.files.waiting.lock().await;
+        self.files.unwritten.store(false, Ordering::SeqCst);
+        if let Some(all) = waiting.as_ref() {
+            self.save(WAITING, all).await;
+        }
     }
 
     /// The files that aren't here and don't come by themselves today.
     pub(crate) async fn files_for_later(&self) -> Vec<MediaSource> {
-        let all = self.waiting().await;
-        let later = all.into_iter().filter(|one| one.later);
-        later.map(|one| one.source).collect()
+        self.look_at_waiting(|all| {
+            let later = all.iter().filter(|one| one.later);
+            later.map(|one| one.source.clone()).collect()
+        })
+        .await
     }
 
     async fn fetched_today(&self) -> Fetched {

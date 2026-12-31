@@ -179,6 +179,28 @@ export function membership(change: string | undefined, who: string, by: string):
   return words[change ?? ''] ?? `${who} was updated`
 }
 
+/** Where a hundred people are invited or come in, one line says so. Each run stands at its first place, and
+ *  the others of it aren't drawn. What is about the person who reads it keeps a line of its own. */
+export function inOneLine<One extends { kind: string; change?: string; sender: string; person?: string }>(items: One[], me: string) {
+  const [first, others] = [new Map<number, One[]>(), new Set<number>()]
+  const kind = ({ kind, change, sender, person }: One) =>
+    kind !== 'membership' || person === me ? '' : change === 'Invited' ? `Invited ${sender}` : change === 'InvitationAccepted' ? 'Joined' : change === 'Joined' || change === 'Left' ? change : ''
+  for (let at = 0; at < items.length;) {
+    const [its, from] = [kind(items[at]), at]
+    do at++
+    while (its && at < items.length && kind(items[at]) === its)
+    if (at - from < 4) continue
+    first.set(from, items.slice(from, at))
+    for (let other = from + 1; other < at; other++) others.add(other)
+  }
+  return { first, others }
+}
+export function membershipOfMany(change: string | undefined, who: string[], by: string): string {
+  // Somebody can come, go and come again.
+  const names = list([...new Set(who)])
+  return change === 'Invited' ? `${by} invited ${names}` : change === 'Left' ? `${names} left` : `${names} joined`
+}
+
 /** With the address, since anyone can take any name. */
 export function profileChange({ person = '', person_name }: Content): string {
   return person_name ? `${shortName(person)} is now called ${person_name} (${person})` : `${person} changed their name`

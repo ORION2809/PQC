@@ -91,6 +91,15 @@ pub trait MediaStore: AsyncTraitDeps {
         request: &MediaRequestParameters,
     ) -> Result<Option<Vec<u8>>, Self::Error>;
 
+    /// Not part of the upstream SDK: whether it's here, without its content. A
+    /// film of 25 MB needn't be read and opened for that.
+    async fn has_media_content(
+        &self,
+        request: &MediaRequestParameters,
+    ) -> Result<bool, Self::Error> {
+        Ok(self.get_media_content(request).await?.is_some())
+    }
+
     /// Remove a media file's content from the media store.
     ///
     /// # Arguments
@@ -333,6 +342,13 @@ impl<T: MediaStore> MediaStore for EraseMediaStoreError<T> {
         request: &MediaRequestParameters,
     ) -> Result<Option<Vec<u8>>, Self::Error> {
         self.0.get_media_content(request).await.map_err(Into::into)
+    }
+
+    async fn has_media_content(
+        &self,
+        request: &MediaRequestParameters,
+    ) -> Result<bool, Self::Error> {
+        self.0.has_media_content(request).await.map_err(Into::into)
     }
 
     async fn remove_media_content(

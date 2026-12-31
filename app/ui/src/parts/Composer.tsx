@@ -186,7 +186,8 @@ export function Composer({ room, info, editing, asItIs, onEditing, nameOf, calle
 
   // What the line above the text box says, also when the chat's setting changes at this moment.
   const disappearing = info ? (info.disappearing ?? 0) : undefined
-  const people = info?.people.filter((person) => !person.me && !person.invited) ?? []
+  // Whoever hasn't accepted yet reads it later, and hears of it then.
+  const people = info?.people.filter((person) => !person.me) ?? []
   const begins = (person: Person) => Number(folded(person.name ?? shortName(person.user_id)).startsWith(folded(asking!.word)))
   const suggestions = asking && !room.direct
     // Some people are called by their last name, or by the one in their address.

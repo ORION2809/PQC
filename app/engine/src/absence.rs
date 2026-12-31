@@ -18,6 +18,8 @@ const LAST_ONLINE: &[u8] = b"nacre.last_online";
 /// From when until when this device was away, while it isn't known yet how long the server keeps messages.
 const AWAY: &[u8] = b"nacre.away";
 const ABSENCES: &[u8] = b"nacre.absences";
+/// For how many days the server kept messages when it was last asked. Nothing if it said that it keeps all.
+const KEEPS: &[u8] = b"nacre.server_keeps";
 const DAY: u64 = 24 * 60 * 60 * 1000;
 /// After so long the user's other devices are asked, whatever the server says about how long it keeps messages.
 const LONG: u64 = 7 * DAY;
@@ -58,6 +60,24 @@ impl Engine {
         let text = answer.text().await;
         let text = text.map_err(|error| Error::new("offline", error.to_string()))?;
         Ok(text.trim().parse::<u32>().ok().filter(|days| *days > 0))
+    }
+
+    /// The same, and without a connection what it said the last time.
+    pub(crate) async fn server_kept(&self, active: &Active) -> Option<u32> {
+        let store = active.client.state_store();
+        match self.server_keeps(active).await {
+            Ok(days) => {
+                let days_now = json!(days).to_string().into_bytes();
+                if let Err(error) = store.set_custom_value(KEEPS, days_now).await {
+                    tracing::warn!("Couldn't note how long the server keeps messages: {error}");
+                }
+                days
+            }
+            Err(_) => {
+                let known = store.get_custom_value(KEEPS).await.ok().flatten()?;
+                serde_json::from_slice(&known).ok().flatten()
+            }
+        }
     }
 
     /// This device is online. To be called when it gets there, and now and then while it is.
