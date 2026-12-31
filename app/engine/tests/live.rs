@@ -3807,11 +3807,11 @@ async fn a_change_that_waits_goes_with_its_message() {
         let seen = alice.sees(&room, text).await;
         events.push(seen["event"].clone());
     }
-    // Messages wait now, and everything else goes.
-    let gone = json!({ "errcode": "M_UNKNOWN", "error": "gone" });
+    // Messages wait now, and everything else goes. The server says so: after an error of its own it could have them.
+    let busy = json!({ "errcode": "M_LIMIT_EXCEEDED", "error": "busy", "retry_after_ms": 1000 });
     between.set(move |request| {
         let waits = request.contains("/send/m.room.encrypted");
-        waits.then(|| (502, gone.clone()))
+        waits.then(|| (429, busy.clone()))
     });
     for (event, text) in events.iter().zip(["The lighthouse", "The harbour"]) {
         let edit = json!({ "room": room, "event": event, "text": text });

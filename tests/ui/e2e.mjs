@@ -1515,7 +1515,7 @@ await step(['A2', 'A5', 'SEEN'], 'Someone saw the recovery key: new keys, the ol
   await rune.sees('Written before the new keys')
   await rune.button('Back to chats').click()
   await settings(rune, 'Account')
-  await rune.page.locator('.row', { hasText: 'Someone saw my recovery key' }).click()
+  await rune.page.getByRole('button', { name: 'Someone saw my recovery key' }).click()
   await rune.page.getByLabel('Your password').fill(PASS)
   await rune.button('Get new keys').click()
   await rune.button('Create recovery key').click()
