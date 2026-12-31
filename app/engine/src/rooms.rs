@@ -228,7 +228,7 @@ impl Engine {
                 } = parse(args)?;
                 people.retain(|one| Some(&**one) != client.user_id());
                 let name = name.trim().to_owned();
-                if name.is_empty() {
+                if timeline::says_nothing(&name) {
                     return Err(Error::bad_request("Give the group a name."));
                 }
                 let mut stand_in_the_way = Vec::new();
@@ -371,6 +371,9 @@ impl Engine {
                 let room = self.room(&active, &room)?;
                 if let Some(name) = name {
                     let name = name.trim().to_owned();
+                    if !name.is_empty() && timeline::says_nothing(&name) {
+                        return Err(Error::bad_request("Give the group a name."));
+                    }
                     let group = other_person(&room).await.is_none();
                     if let Err(error) = crate::error::soon(room.set_name(name.clone())).await {
                         // The answer can have got lost, and then the server has the new name and the
@@ -393,12 +396,12 @@ impl Engine {
                     }
                 }
                 if let Some(topic) = topic {
-                    room.set_room_topic(topic.trim()).await?;
+                    crate::error::soon(room.set_room_topic(topic.trim())).await?;
                 }
                 if let Some(picture) = picture {
                     use base64::{Engine as _, engine::general_purpose::STANDARD};
                     let said = if picture.is_empty() {
-                        room.remove_avatar().await?;
+                        crate::error::soon(room.remove_avatar()).await?;
                         Picture::none()
                     } else {
                         let mime = mime.as_deref().unwrap_or("image/jpeg").parse();
@@ -1007,10 +1010,16 @@ impl Engine {
     }
 }
 
+/// Around names other apps put signs that say in which direction they're written.
+fn is_unseen(one: char) -> bool {
+    timeline::says_nothing(one.encode_utf8(&mut [0; 4])) && !one.is_whitespace()
+}
+
 /// The address that someone typed or pasted. A phone begins a line with a capital letter, though
 /// addresses have none, other apps pass them on as a link, and the @ is easily left out.
 fn address(typed: &str) -> Option<OwnedUserId> {
     // Out of a sentence it can come with what stood around it.
+    let typed: String = typed.chars().filter(|one| !is_unseen(*one)).collect();
     let typed = typed
         .trim()
         .trim_start_matches(['<', '(', '[', '"', '“', '‘', '\''])
@@ -3100,6 +3109,8 @@ mod tests {
             "<@zara:example.org>",
             "(@zara:example.org),",
             "“@zara:example.org”!",
+            "\u{200e}@zara:example.org\u{200e}",
+            "\u{2068}zara:example.org\u{2069}",
         ] {
             assert_eq!(address(typed).unwrap(), "@zara:example.org", "{typed}");
         }

@@ -525,6 +525,9 @@ impl Engine {
                 let account = client.account();
                 let mut is_news = false;
                 if let Some(name) = name {
+                    if !name.is_empty() && crate::timeline::says_nothing(&name) {
+                        return Err(Error::bad_request("That name can’t be seen."));
+                    }
                     let wish = Wish {
                         name: Some(name.trim().to_owned()),
                         ..Default::default()

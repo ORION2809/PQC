@@ -2,12 +2,12 @@ import { Ban, Check, CheckCheck, Clock3, Copy, CornerUpLeft, Ellipsis, FileText,
 import { type MouseEvent, type ReactNode, type SyntheticEvent, createContext, memo, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { run } from '../engine'
-import { clock, exactly, FILE_WORDS, gist, isOnlyEmoji, length, machine, membership, profileChange, size, thumbnail, shortName } from '../format'
+import { clock, exactly, FILE_WORDS, gist, isOnlyEmoji, length, machine, membership, profileChange, size, thumbnail, shortName, counted } from '../format'
 import { callWords, setting } from '../notes'
 import { DRAWN_SMALL, hold as keep, mediaUrl, playUrl, plays, askedLast, quietSince, useSame, silence, useNotHere, VoiceRecorder } from '../media'
 import { shownName } from '../pictures'
 import { calledThen, direction, elsewhere, fileName, links, pieces, plainName, steady, unpiled } from '../names'
-import { attempt, notToBeSent, say } from '../store'
+import { attempt, notToBeSent, say, today, useStore } from '../store'
 import { openLink, saveFile } from '../system'
 import type { FileInfo, Item, Quote } from '../types'
 import { Avatar, Confirm, IconButton, Menu, modal, spot, useHold } from './basics'
@@ -96,6 +96,8 @@ function useStays(open: boolean) {
 /** In a long chat only the rows that changed are drawn again, so every prop has to stay the same
  *  thing for as long as it says the same. */
 export const MessageRow = memo(function MessageRow({ item, room, direct, over, writable, me, nameOf, called, firstOfGroup, lastOfGroup, twin, early, readBy, read, quoteOver, ended, aside, onReply, onEdit, onJump }: Props) {
+  // In another time zone each time is another one.
+  useStore(today)
   const [menu, setMenu] = useState<{ x: number; y: number; marked?: string; link?: string } | null>(null)
   const marked = useRef('')
   /** A phone shows no words beside the finger, so who reacted and who has read it stand in a menu too. */
@@ -359,8 +361,8 @@ function FileView({ kind, file, at, sent }: { kind: string; file: FileInfo; at: 
 function Away({ at }: { at: number }) {
   const [days, setDays] = useState<number | null>(null)
   useEffect(() => { run<{ days: number | null }>('account.server_keeps').then((answer) => setDays(answer.days), () => {}) }, [])
-  if (days && at < Date.now() - days * 86_400_000) return <small className="away">Not on this device. The server deleted it {days} days after it was sent.</small>
-  return <small className="away">Not on this device yet.{days ? ` The server deletes it ${days} days after it was sent, so open it before that.` : ' It comes when you open it.'}</small>
+  if (days && at < Date.now() - days * 86_400_000) return <small className="away">Not on this device. The server deleted it {counted(days, 'day')} after it was sent.</small>
+  return <small className="away">Not on this device yet.{days ? ` The server deletes it ${counted(days, 'day')} after it was sent, so open it before that.` : ' It comes when you open it.'}</small>
 }
 
 function FileBox({ kind, file, sent, away }: { kind: string; file: FileInfo; sent: boolean; away: boolean }) {

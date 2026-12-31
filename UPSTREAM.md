@@ -152,6 +152,7 @@ Changed:
 - `crates/matrix-sdk-ui/src/timeline/event_item/content/reply.rs`
 - `crates/matrix-sdk-ui/src/timeline/futures.rs`
 - `crates/matrix-sdk-ui/src/timeline/mod.rs`
+- `crates/matrix-sdk-ui/src/timeline/tests/edit.rs`
 - `crates/matrix-sdk-ui/src/timeline/tests/encryption.rs`
 - `crates/matrix-sdk-ui/tests/integration/timeline/edit.rs`
 - `crates/matrix-sdk-ui/tests/integration/timeline/mod.rs`

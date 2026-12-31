@@ -135,6 +135,11 @@ class NotificationPlugin(private val activity: Activity): Plugin(activity) {
   @Command
   fun show(invoke: Invoke) {
     val notification = invoke.parseArgs(Notification::class.java)
+    // Whoever presses it gets this back, and nothing of its words.
+    notification.sourceJson = JSObject()
+      .put("id", notification.id)
+      .put("extra", invoke.getArgs().optJSONObject("extra"))
+      .toString()
     val id = manager.schedule(notification)
 
     invoke.resolveObject(id)

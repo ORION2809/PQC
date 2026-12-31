@@ -729,7 +729,8 @@ impl RoomSendQueue {
         room_id: OwnedRoomId,
         report_media_upload_progress: Arc<AtomicBool>,
     ) -> Self {
-        let (update_sender, _) = broadcast::channel(32);
+        // Many can fail at once, and one that is missed says “sending” for ever.
+        let (update_sender, _) = broadcast::channel(512);
 
         let queue = QueueStorage::new(client.downgrade(), room_id.clone());
         let notifier = Arc::new(Notify::new());
@@ -1486,10 +1487,13 @@ impl RoomSendQueue {
                 #[cfg(feature = "unstable-msc4354")]
                 sticky_duration,
             } => {
-                #[cfg_attr(not(feature = "post-quantum"), allow(unused_mut))]
                 let (mut event, event_type) = upload::merge_extra_content(content, extra_content)
                     .map_err(|err| crate::Error::UnknownError(Box::new(err)))?
                     .into_raw();
+
+                if waited(request.created_at, MilliSecondsSinceUnixEpoch::now()) {
+                    event = went_out_late(event)?;
+                }
 
                 // In the post-quantum mode, each try begins from the start: someone can have
                 // joined since the last one, and couldn't open what was encrypted then.
@@ -3054,13 +3058,31 @@ impl QueueStorage {
                     store
                         .save_send_queue_request(
                             &self.room_id,
-                            dependent_request.own_transaction_id.into(),
+                            dependent_request.own_transaction_id.clone().into(),
                             dependent_request.created_at,
-                            serializable.into(),
+                            serializable.clone().into(),
                             Self::HIGH_PRIORITY,
                         )
                         .await
                         .map_err(RoomSendQueueStorageError::StateStoreError)?;
+
+                    // Not part of the upstream SDK: the event stands there with its
+                    // first words again now, until this one is through as well.
+                    let transaction_id: OwnedTransactionId =
+                        dependent_request.own_transaction_id.into();
+                    new_updates.push(RoomSendQueueUpdate::NewLocalEvent(LocalEcho {
+                        transaction_id: transaction_id.clone(),
+                        content: LocalEchoContent::Event {
+                            serialized_event: serializable,
+                            send_handle: SendHandle {
+                                room: room.send_queue(),
+                                transaction_id,
+                                media_handles: vec![],
+                                created_at: dependent_request.created_at,
+                            },
+                            send_error: None,
+                        },
+                    }));
                 } else {
                     // The parent event is still local; update the local echo.
                     let parent_transaction_id = &dependent_request.parent_transaction_id;
@@ -3637,6 +3659,24 @@ impl<'a> IntoFuture for SendEvent<'a> {
                 .await
         })
     }
+}
+
+/// Whether something waited so long, for a connection or its file, that others
+/// can have written meanwhile. A clock that was put back says nothing.
+fn waited(since: MilliSecondsSinceUnixEpoch, now: MilliSecondsSinceUnixEpoch) -> bool {
+    const SOON: u64 = 10_000;
+    u64::from(now.get()).saturating_sub(since.get().into()) > SOON
+}
+
+/// Says inside the encryption that this went out later than it was written.
+/// Its sender hasn't seen what came just before it then.
+fn went_out_late(
+    event: Raw<AnyMessageLikeEventContent>,
+) -> Result<Raw<AnyMessageLikeEventContent>, crate::Error> {
+    let mut content: serde_json::Map<String, serde_json::Value> =
+        event.deserialize_as_unchecked()?;
+    content.insert("io.github.orion2809.late".to_owned(), true.into());
+    Ok(Raw::new(&content)?.cast_unchecked())
 }
 
 /// Future returned by [`RoomSendQueue::send_raw`].

@@ -464,7 +464,7 @@ if (phone === 'android') {
     const app = 'io.github.orion2809.nacre'
     const notices = () => adb('dumpsys', 'notification', '--noredact').split('NotificationRecord(').slice(1).filter((one) => one.includes(`pkg=${app}`)).map((one) => ['title', 'text'].map((part) => one.match(new RegExp(`android\\.${part}=\\w+ \\((.*)\\)`))?.[1]).join(': '))
     const notice = (words) => until(async () => notices().some((one) => words.test(one)), `no notice with ${words}`, 30_000).catch((error) => { throw new Error(`${error.message}: ${notices().join(' | ')}`) })
-    await notice(/Connected/)
+    await notice(/Nacre stays open/)
     adb('input', 'keyevent', 'HOME')
     await wait(2000)
     adb('am', 'make-uid-idle', app)
@@ -487,6 +487,28 @@ if (phone === 'android') {
     adb('am', 'start', '-n', `${app}/.MainActivity`)
     await tomas.sees('Are you still there?')
     await until(async () => !notices().some((one) => /New message/.test(one)), 'the notice stays after the message was read')
+  })
+  await step(['U4', 'U5'], 'Pressing a notification on an Android phone opens its chat', async () => {
+    const adb = (...args) => askPhone(['shell', ...args], { maxBuffer: 1 << 26 }).toString()
+    const inChat = () => T.locator('.conversation-title').isVisible()
+    for (let press = 0; press < 3 && await inChat(); press++) { await tomas.back(); await wait(2500) }
+    check(!(await inChat()), 'Back doesn’t lead to the list of chats')
+    adb('input', 'keyevent', 'HOME')
+    await wait(2500)
+    await mira.say('Press me')
+    await until(async () => adb('dumpsys', 'notification', '--noredact').includes('(New message)'), 'no notice of the message', 30_000)
+    adb('cmd', 'statusbar', 'expand-notifications')
+    let screen = ''
+    for (const end = Date.now() + 40_000; Date.now() < end; await wait(1000)) {
+      screen = adb('rm -f /sdcard/nacre.xml; uiautomator dump /sdcard/nacre.xml > /dev/null; cat /sdcard/nacre.xml 2> /dev/null; true')
+      const [, x, y, right, bottom] = screen.match(/text="New message"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/)?.map(Number) ?? []
+      if (!right) continue
+      adb('input', 'tap', String((x + right) >> 1), String((y + bottom) >> 1))
+      break
+    }
+    check(/text="New message"/.test(screen), `the notice isn’t there to press: ${[...screen.matchAll(/text="([^"]+)"/g)].map(([, text]) => text).join(' | ').slice(0, 300)}`)
+    await until(inChat, 'the chat of the notification doesn’t open', 30_000)
+    await tomas.sees('Press me')
   })
   await step(['C6'], 'A film is saved on an Android phone, and all of it arrives', async () => {
     const adb = (...args) => askPhone(['shell', ...args], { maxBuffer: 1 << 26 }).toString()

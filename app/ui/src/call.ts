@@ -329,10 +329,10 @@ function absent(room: Room) {
     if (room.state !== 'connected') return
     const missing = [...members].filter((one) => one !== room.localParticipant.identity && !room.remoteParticipants.has(one))
     for (const one of since.keys()) if (!missing.includes(one)) since.delete(one)
-    for (const one of missing) if (!since.has(one)) since.set(one, Date.now())
-    const now = missing.filter((one) => Date.now() - since.get(one)! > COMES_IN)
+    for (const one of missing) if (!since.has(one)) since.set(one, performance.now())
+    const now = missing.filter((one) => performance.now() - since.get(one)! > COMES_IN)
     // Only the others see it there, and it can have been taken from this person.
-    const mine = call.get()?.direct && missing.find((one) => Date.now() - since.get(one)! > 3 * COMES_IN && userOf(one) === userOf(room.localParticipant.identity))
+    const mine = call.get()?.direct && missing.find((one) => performance.now() - since.get(one)! > 3 * COMES_IN && userOf(one) === userOf(room.localParticipant.identity))
     if (mine && !toldOfMine) {
       toldOfMine = true
       say('Another device of yours is in this call, but not connected as it should be. It may hear and see everything. If you don’t have it any more, remove it in Settings under Devices.', 'error')
@@ -402,7 +402,7 @@ function look() {
       ...now,
       seats,
       status,
-      since: now.since ?? (answered ? Date.now() : null),
+      since: now.since ?? (answered ? performance.now() : null),
       // While they are being switched on, what counts is what the person wants.
       mic: starting || recovering ? wanted.mic : isHeard(room),
       camera: starting || recovering ? wanted.camera : isSeen(room),
@@ -652,6 +652,11 @@ async function ringIfAlone(mine: number, chat: Chat, video: boolean) {
   while (turn === mine && call.get()?.status === 'reconnecting') await wait(500)
   const now = call.get()
   if (turn !== mine || !now || now.since || now.status !== 'waiting') return
+  // Another device of the same person called just now, and it rings there already. This one only joined.
+  const { members: there } = await run<{ members: { user: string; device: string; since: number }[] }>('calls.members', { room: chat.id }).catch(() => ({ members: [] }))
+  if (turn !== mine || call.get()?.since) return
+  const [user, device] = live!.room.localParticipant.identity.split('|')
+  if (there.some((one) => one.user === user && one.device !== device && Date.now() - one.since < RINGS)) return void (chat.direct && nobodyAnswers(mine))
   const ticket = await attempt(run<{ ring: string | null }>('calls.ring', { video }))
   if (turn !== mine) return
   if (ticket?.ring) {

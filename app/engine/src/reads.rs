@@ -31,6 +31,8 @@ use crate::{Active, Engine, Result, error::Error, rooms};
 const STORE_KEY: &[u8] = b"nacre.untold_reads";
 /// How long it waits after a failure before it tells the server once more.
 const ONCE_MORE: Duration = Duration::from_secs(5);
+/// By then the first answers after a break are there.
+const FIRST_NEWS: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Read {
@@ -207,6 +209,15 @@ impl Engine {
         quietly: bool,
     ) {
         let total = room.num_unread_messages();
+        // They read further before, and the server hasn't heard of it yet. It must never hear only of this.
+        if let Some(before) = active.reads.all().get_mut(room.room_id())
+            && !before.told
+            && total >= before.total
+            && left > total - before.unread
+        {
+            before.marked |= room.is_marked_unread();
+            return;
+        }
         let read = Read {
             event,
             quietly,
@@ -296,6 +307,12 @@ impl Engine {
         if waiting.is_empty() {
             return;
         }
+        // Another device can have switched the receipts off meanwhile, and that comes with the first answers.
+        if waiting.values().any(|read| !read.quietly) {
+            tokio::time::sleep(FIRST_NEWS).await;
+        }
+        let hush = crate::aside::receipts(&active.client).await;
+        let hush = matches!(hush, Ok(Some(false)));
         let only: BTreeSet<_> = waiting.keys().cloned().collect();
         for (id, read) in waiting {
             let Read {
@@ -309,7 +326,7 @@ impl Engine {
                 active.reads.save(&active.client).await;
                 continue;
             };
-            let kind = if quietly {
+            let kind = if quietly || hush {
                 ReceiptType::ReadPrivate
             } else {
                 ReceiptType::Read

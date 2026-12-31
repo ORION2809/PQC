@@ -190,6 +190,8 @@ test('the first letter says from which side a text is written', () => {
 test('Names in scripts with vowel signs can be asked for and mentioned', () => {
   for (const word of ['శ్రేయ', 'प्रिया', 'เอ็ม', 'Jose\u0301', 'Ana-Li']) assert.equal(askedFor(`Hi @${word}`), word)
   assert.equal(askedFor('a@b'), undefined)
+  for (const before of ['👋', '❤️', '\u200f', '(', '…']) assert.equal(askedFor(`${before}@an`), 'an')
+  for (const no of ['x.@b', 'x/@b', '9@b']) assert.equal(askedFor(no), undefined)
   assert.equal(askedFor('@'), '')
   const rama = [{ user: '@r:x', names: ['రామ'] }], jose = [{ user: '@j:x', names: ['Jose\u0301'] }]
   assert.deepEqual(mentionedIn('@రామ వచ్చాడు', [], rama), ['@r:x'])
@@ -215,6 +217,8 @@ test('What stands right behind an address isn’t part of it', () => {
 test('A list or a program keeps the spaces that its first line begins with', () => {
   assert.equal(asWritten('\n \n    if x:\n        y\n\n'), '    if x:\n        y')
   assert.equal(asWritten('  hello '), 'hello')
+  for (const nothing of ['\u200b', '\u2060 \u2800', '\u3164', '\u200d\ufe0f']) assert.equal(asWritten(nothing), '')
+  assert.equal(asWritten('👨\u200d👩\u200d👧'), '👨\u200d👩\u200d👧')
   assert.equal(asWritten('\n hello\n'), 'hello')
   assert.equal(asWritten(' \n '), '')
 })

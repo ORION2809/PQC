@@ -13,13 +13,13 @@ import { useNotifications } from './notifications'
 import { app, connection, recoveryInSettings, recoveryKept, recoveryLater, refresh, say, textSize, theme, today, usePart, useStore } from './store'
 import { inShell, whenClosed } from './system'
 
-/** Goes up when the device comes to another time zone. All times on the page are written anew then. */
-function useTrips() {
-  const [trips, setTrips] = useState(0)
+/** In a new day and in another time zone, whatever shows a time is written anew. Nobody loses what they're filling in. */
+let trips = 0
+function useTimes() {
   useEffect(() => {
     const look = () => {
-      if (travelled()) setTrips((now) => now + 1)
-      const day = new Date().toDateString()
+      if (travelled()) trips++
+      const day = `${new Date().toDateString()} ${trips}`
       if (day !== today.get()) today.set(day)
     }
     const timer = setInterval(look, 5000)
@@ -29,11 +29,10 @@ function useTrips() {
       document.removeEventListener('visibilitychange', look)
     }
   }, [])
-  return trips
 }
 
 export function App() {
-  const trips = useTrips()
+  useTimes()
   const state = useStore(app)
   const look = useStore(theme)
   const scale = useStore(textSize)
@@ -54,7 +53,7 @@ export function App() {
   return (
     <>
       <Boundary instead={() => <main className="splash"><Failed what="This" again={() => location.reload()} /></main>}>
-        <Screen phase={state.phase} trips={trips} />
+        <Screen phase={state.phase} />
       </Boundary>
       <Boundary instead={(again) => <CallFailed again={again} />}><CallLayer /></Boundary>
       <Boundary instead={() => null}><Closing /></Boundary>
@@ -98,7 +97,7 @@ function CallFailed({ again }: { again: () => void }) {
   return null
 }
 
-function Screen({ phase, trips }: { phase: string; trips: number }) {
+function Screen({ phase }: { phase: string }) {
   // Closing the app before the key was written down starts over with a new key.
   const keptKey = useStore(recoveryKept)
   const inSettings = useStore(recoveryInSettings)
@@ -125,8 +124,8 @@ function Screen({ phase, trips }: { phase: string; trips: number }) {
     case 'needs_approval':
       return <Approve />
     case 'needs_recovery':
-      return inSettings || (later && offline) ? <Home key={trips} /> : <Recovery key="recovery" />
+      return inSettings || (later && offline) ? <Home /> : <Recovery key="recovery" />
     default:
-      return <Home key={trips} />
+      return <Home />
   }
 }

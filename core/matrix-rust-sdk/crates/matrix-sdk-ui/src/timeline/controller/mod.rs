@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::{
+    borrow::Cow,
     collections::BTreeSet,
     fmt,
     ops::Deref,
@@ -978,6 +979,35 @@ impl<P: RoomDataProvider> TimelineController<P> {
                 let mut adjuster =
                     DateDividerAdjuster::new(self.settings.date_divider_mode.clone());
                 adjuster.run(&mut txn.items, &mut txn.meta);
+            }
+
+            // Not part of the upstream SDK: what was done with it meanwhile, a
+            // reaction for example, belongs to the remote echo from here on.
+            if let Some(event_id) = new_event_id {
+                let event_id = event_id.to_owned();
+                txn.meta.aggregations.mark_target_as_sent(txn_id.to_owned(), event_id.clone());
+
+                if let Some((idx, item)) =
+                    rfind_event_item(&txn.items, |it| it.event_id() == Some(&event_id))
+                {
+                    let internal_id = item.internal_id.to_owned();
+                    let sender = item.sender().to_owned();
+                    let mut cowed = Cow::Owned(item.inner.clone());
+                    let rules = txn.meta.room_version_rules.clone();
+                    match txn.meta.aggregations.apply_all(
+                        &TimelineEventItemId::EventId(event_id),
+                        &sender,
+                        &mut cowed,
+                        &mut txn.items,
+                        &rules,
+                    ) {
+                        Ok(()) => {
+                            let item = TimelineItem::new(cowed.into_owned(), internal_id);
+                            txn.items.replace(idx, item);
+                        }
+                        Err(err) => warn!("discarding aggregations: {err}"),
+                    }
+                }
             }
 
             txn.commit();

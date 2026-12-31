@@ -172,13 +172,15 @@ export function around(text: string, query: string): string {
 
 /** What someone wrote, without what surrounds it. In several lines, as in a list or a program, the first one
  *  keeps the spaces it begins with. */
-export const asWritten = (text: string) => (/\n/.test(text.trim()) ? text.replace(/^(?:[^\S\n]*\n)+/, '').trimEnd() : text.trim())
+/** Signs without a picture of their own are nothing to read either. */
+export const saysNothing = (text: string) => !text.replace(UNSEEN, '').replace(/[\u200c\u200d\ufe00-\ufe0f\p{Cc}]/gu, '').trim()
+export const asWritten = (text: string) => saysNothing(text) ? '' : (/\n/.test(text.trim()) ? text.replace(/^(?:[^\S\n]*\n)+/, '').trimEnd() : text.trim())
 
 export type Called = { user: string; names: string[] }
 const EAST = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u
 const ENDINGS = /^(님|씨|군|양|선배|쌤|은|는|이|가|을|를|과|와|도|의|께|에게|한테|さん|さま|様|くん|君|ちゃん|先生|氏)/u
 /** The word after an “@” right before the cursor. In many scripts a vowel is a sign of its own (\p{M}). */
-export const askedFor = (before: string) => /(?:^|[\s([{（「“"\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])@([\p{L}\p{M}\p{N}_.-]*)$/u.exec(before)?.[1]
+export const askedFor = (before: string) => /(?:^|[^\p{L}\p{M}\p{N}/._-]|[\ufe0f\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])@([\p{L}\p{M}\p{N}_.-]*)$/u.exec(before)?.[1]
 
 /** By name, as people read them, and the same on every device. */
 export const byName = (one: string, other: string) => folded(one).localeCompare(folded(other), 'en') || (one < other ? -1 : Number(one > other))

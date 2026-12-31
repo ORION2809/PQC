@@ -67,6 +67,9 @@ export function when(at: number): string {
   return write(ago < 300 ? 'shortDate' : 'longAgo', at)
 }
 
+/** “1 day” and “30 days”. */
+export const counted = (much: number, what: string, one = true) => (much === 1 ? `${one ? '1 ' : ''}${what}` : `${much} ${what}s`)
+
 export function length(ms: number): string {
   const seconds = Number.isFinite(ms) && ms > 0 ? Math.round(ms / 1000) : 0
   const rest = String(seconds % 60).padStart(2, '0')

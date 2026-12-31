@@ -13,6 +13,9 @@ import type { AppState, RoomSummary } from './types'
 /** Whether the system shows what this app reports. A phone only does once the person allowed it. */
 export const permitted = new Store(true)
 
+/** Whether Android shows calls. Somebody can have switched off this one kind. */
+export const callsShown = new Store(true)
+
 /** Looks again, because the person can allow it in the system's settings at any time. */
 export async function askSystem() {
   if (inApp && PHONE) {
@@ -20,12 +23,15 @@ export async function askSystem() {
     // The page still believes what was true when the app started. Asked now, it learns it without a question to the person.
     if (Notification.permission !== 'granted' && (await invoke('plugin:notification|is_permission_granted').catch(() => null))) await Notification.requestPermission()
   }
-  permitted.set('Notification' in window && Notification.permission === 'granted' && window.NacreScreen?.shows?.('messages') !== false)
+  permitted.set('Notification' in window && Notification.permission === 'granted' && messagesShown())
+  callsShown.set(window.NacreScreen?.shows?.('calls') !== false)
 }
+
+const messagesShown = () => window.NacreScreen?.shows?.('messages') !== false
 
 export async function allowNotifications(): Promise<boolean> {
   if (!('Notification' in window)) return false
-  const allowed = (await Notification.requestPermission()) === 'granted'
+  const allowed = (await Notification.requestPermission()) === 'granted' && messagesShown()
   permitted.set(allowed)
   return allowed
 }
@@ -179,7 +185,7 @@ const opened = new Map<string, number>()
 function missedOne(id: string, me: string) {
   setTimeout(() => {
     const now = rooms.get()?.find((one) => one.id === id)
-    if (!now || !missedCall(now) || app.get().user_id !== me || calls.has(id) || ringing.get().some((ring) => ring.room === id)) return
+    if (!now || !missedCall(now) || app.get().user_id !== me || (calls.has(id) && !calls.get(id)!.older) || ringing.get().some((ring) => ring.room === id)) return
     showCall(now, 'Missed call')
   }, 3000)
 }
@@ -239,7 +245,7 @@ function knowOlder(list: RoomSummary[]) {
   // What says “Missed call” there goes with it, as soon as that was seen on any device.
   const seen = list.filter((room) => !calls.has(room.id) && !room.mentions && !room.unread && !ringing.get().some((ring) => ring.room === room.id))
   if (seen.length) void remove(seen.map((room) => `call ${room.id}`))
-  for (const room of list) if (!calls.has(room.id) && (room.mentions || room.unread)) calls.set(room.id, { close: () => {}, counted: true, room, body: 'Missed call' })
+  for (const room of list) if (!calls.has(room.id) && (room.mentions || room.unread)) calls.set(room.id, { close: () => {}, counted: true, room, body: 'Missed call', older: true })
   for (const { id, at } of list) if (!shown.has(id) && !passed.includes(id)) shown.set(id, { at: at ?? 0, close: () => void remove([id]) })
 }
 
@@ -260,7 +266,7 @@ export function showCall(room: RoomSummary, body: string, rings = false): boolea
   if (close) calls.set(room.id, { close, counted: false, room, body })
   return Boolean(close)
 }
-const calls = new Map<string, { close: () => void; counted: boolean; room: RoomSummary; body: string }>()
+const calls = new Map<string, { close: () => void; counted: boolean; room: RoomSummary; body: string; older?: boolean }>()
 
 /** Someone answered or declined, here or on another device. Then nothing rings any more. */
 export function endCall(room: string) {
@@ -288,7 +294,7 @@ function post(room: RoomSummary, body: string, tag: string, quiet = false, stays
   const title = !show_content ? 'Nacre' : twin ? `${room.name} (${whose(room)})` : room.name
   // Without a name for the sound, Windows and a Mac show it in silence.
   const sound = !quiet && inApp && !PHONE && !LINUX && { sound: /Windows/.test(navigator.userAgent) ? 'Default' : 'NSUserNotificationDefaultSoundName' }
-  const words = { body: LINUX ? unmarked(body) : body, tag, silent: quiet, ...sound }
+  const words = { body: LINUX ? unmarked(body) : body, ...(PHONE && !APPLE_TOUCH && { largeBody: body }), tag, silent: quiet, ...sound }
   if (!inApp) {
     const note = new Notification(title, { ...words, icon: './icon.svg' })
     note.onclick = () => {
