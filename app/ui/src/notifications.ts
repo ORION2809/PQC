@@ -4,7 +4,7 @@ import { gist } from './format'
 import { inApp } from './engine'
 import { unmarked } from './names'
 import { hasPassed } from './shown'
-import { app, notify, openChat, openRoom, recoveryKept, rooms, Store } from './store'
+import { app, notify, openOrShow, openRoom, recoveryKept, ringing, rooms, Store } from './store'
 import { closeWindows, inView, PHONE } from './system'
 import type { AppState, RoomSummary } from './types'
 
@@ -53,6 +53,12 @@ export function useNotifications(state: AppState) {
       if (!before && PHONE && inApp) knowOlder(list)
       // Words that were deleted, or read on another device, don't stay on the screen.
       for (const [id, { at }] of shown) if (hasPassed(at, list.find((room) => room.id === id))) takeBack(id)
+      for (const [id, one] of calls) {
+        const room = list.find((room) => room.id === id)
+        // It counts as new a moment after it was shown, and until it was seen on any device.
+        if (room?.mentions) one.counted = true
+        else if ((one.counted || !room) && !ringing.get().some((ring) => ring.room === id)) endCall(id)
+      }
       const unread = list.reduce((sum, room) => sum + (room.muted ? 0 : room.unread), 0)
       document.title = unread ? `(${unread}) Nacre` : 'Nacre'
       // One person’s invitations make themselves heard once, until they’re answered.
@@ -86,7 +92,7 @@ export function useNotifications(state: AppState) {
 function follow(room: string) {
   closeWindows()
   call.set((now) => now && { ...now, small: true })
-  void openChat(room)
+  openOrShow(room)
 }
 
 const isForNow = (room: RoomSummary) => !room.muted && !room.preview?.own && room.preview?.content.kind !== 'blocked' && !(inView() && openRoom.get() === room.id)
@@ -148,15 +154,15 @@ async function remove(tags: string[]) {
 export function showCall(room: RoomSummary, body: string) {
   if (room.muted || inView()) return
   const close = post(room, body, `call ${room.id}`)
-  if (close) calls.set(room.id, close)
+  if (close) calls.set(room.id, { close, counted: false })
 }
-const calls = new Map<string, () => void>()
+const calls = new Map<string, { close: () => void; counted: boolean }>()
 
 /** Someone answered or declined, here or on another device. Then nothing rings any more. */
 export function endCall(room: string) {
   // An app that started again doesn't know what it showed before.
   if (inApp) void remove([`call ${room}`])
-  else calls.get(room)?.()
+  else calls.get(room)?.close()
   calls.delete(room)
 }
 
@@ -210,6 +216,9 @@ if (inApp) {
     if (!MAC) void addPluginListener('notification', 'actionPerformed', ({ notification }: { notification?: { extra?: { room?: string } } }) => {
       if (notification?.extra?.room) follow(notification.extra.room)
     })
+    // It started the app, and nobody listened yet.
+    const first = window.NacreScreen?.pressed?.()
+    if (first) follow(first)
     // What was read needs no notification any more.
     const seen = () => {
       const room = openRoom.get()

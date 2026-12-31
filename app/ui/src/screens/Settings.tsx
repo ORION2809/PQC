@@ -7,7 +7,7 @@ import { lockNow } from '../lock'
 import { portrait } from '../media'
 import { DOWNLOAD, newer, RELEASES, version } from '../newest'
 import { allowNotifications, askSystem, permitted } from '../notifications'
-import { app, attempt, connection, identities, lockAfter, notify, readReceipts, say, shieldScreen, stayConnected, textSize, theme, type Theme, useStore } from '../store'
+import { app, attempt, connection, identities, lockAfter, notify, readReceipts, say, shieldScreen, signOut, stayConnected, textSize, theme, type Theme, useStore } from '../store'
 import { openLink, PHONE, shieldScreenHere } from '../system'
 import type { Person } from '../types'
 import { PersonRow } from './NewChat'
@@ -80,7 +80,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
       <div ref={shown} className="settings" key={page}>{pages[page]()}</div>
       {leaving && (
         <Confirm title="Sign out?" action="Sign out" danger onDone={async (yes) => {
-          if (yes) await attempt(run('account.logout'))
+          if (yes) await signOut()
           setLeaving(false)
         }}>
           <p>Your chats go from this device. When you sign in again, your recovery key or another device opens the messages that the server still has. Older ones don’t come back.</p>
@@ -259,7 +259,7 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
           />
           <div className="card-actions">
             <Button look="plain" onClick={() => setRenaming(device)}>Rename</Button>
-            {!device.this && !device.approved && <Button look="plain" onClick={() => attempt(run('trust.verify', {}))}>Approve</Button>}
+            {!device.this && !device.approved && <Button look="plain" onClick={() => attempt(run('trust.verify', { device: device.id }))}>Approve</Button>}
             {!device.this && <Button look="plain" className="danger-text" onClick={() => setRemoving(device)}>Remove</Button>}
           </div>
         </section>

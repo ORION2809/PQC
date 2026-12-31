@@ -1230,7 +1230,9 @@ impl Engine {
                     continue;
                 }
                 let sender = event.sender();
-                let id = event.event_id().map(ToOwned::to_owned);
+                // A changed message stands in the chat under the name of the first one.
+                let id = changes(event.raw()).or_else(|| event.event_id().map(ToOwned::to_owned));
+                let ends = disappearing::expires_at(event.raw());
                 let Some(content) = TimelineItemContent::from_event(&room, event).await else {
                     continue;
                 };
@@ -1252,6 +1254,7 @@ impl Engine {
                     "event": id,
                     "sender": sender,
                     "at": disappearing::sane(at.get().into()),
+                    "expires_at": ends,
                     "content": content,
                 }));
             }
@@ -1688,6 +1691,16 @@ fn setting(event: &Value) -> Value {
         }
         _ => Value::Null,
     }
+}
+
+/// The message that this one changes, if it does.
+fn changes<T>(event: &Raw<T>) -> Option<OwnedEventId> {
+    let content = event.get_field::<Value>("content").ok()??;
+    let relation = &content["m.relates_to"];
+    if relation["rel_type"] != "m.replace" {
+        return None;
+    }
+    relation["event_id"].as_str()?.try_into().ok()
 }
 
 fn expires_at(event: &EventTimelineItem) -> Option<u64> {

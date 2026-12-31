@@ -21,6 +21,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
+import org.json.JSONObject
 
 class MainActivity : TauriActivity() {
     private var web: WebView? = null
@@ -39,7 +40,21 @@ class MainActivity : TauriActivity() {
         moveTaskToBack(true)
     }
 
+    /** The chat of the notification that started the app. The page asks for it once it's there: nobody
+     *  listens yet when the plugin tells of it. */
+    private var pressed = ""
+
+    private fun chatOf(intent: Intent?): String {
+        intent?.getStringExtra(PRESSED)?.let { return it }
+        // The plugin's own way to write it.
+        val notification = intent?.getStringExtra("LocalNotficationObject") ?: return ""
+        return runCatching { JSONObject(notification).getJSONObject("extra").getString("room") }.getOrDefault("")
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Not once more when Android brings an old screen back, or starts the app from the list of recent ones.
+        val recent = (intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        if (savedInstanceState == null && !recent) pressed = chatOf(intent)
         // Android took the screen away while the app went on in the background, and now wants a new
         // one. The page and its engine can't move into it, so the whole app starts again.
         if (opened) startAgain()
@@ -69,7 +84,7 @@ class MainActivity : TauriActivity() {
     }
 
     private fun startAgain() {
-        startActivity(Intent.makeRestartActivityTask(componentName))
+        startActivity(Intent.makeRestartActivityTask(componentName).putExtra(PRESSED, pressed))
         Runtime.getRuntime().exit(0)
     }
 
@@ -108,6 +123,7 @@ class MainActivity : TauriActivity() {
     }
 
     companion object {
+        private const val PRESSED = "nacre.pressed"
         /** Whether this process has had a screen before. */
         var opened = false
             private set
@@ -126,6 +142,10 @@ class MainActivity : TauriActivity() {
 
     /** What the page may call. */
     inner class Screen {
+        /** Which chat the person wants to see, or nothing. Only once. */
+        @JavascriptInterface
+        fun pressed() = pressed.also { pressed = "" }
+
         @JavascriptInterface
         fun ready() = runOnUiThread {
             // The last one that was added is asked first, and the framework has one of its own.

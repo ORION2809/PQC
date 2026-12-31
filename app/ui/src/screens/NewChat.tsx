@@ -40,7 +40,8 @@ export function usePeople(query: string) {
     const wait = setTimeout(async () => {
       try {
         const { people } = await run<{ people: Person[] }>('people.search', { query: wanted })
-        if (current) setPeople(people)
+        // The server only knows how a name begins, and tells accents apart.
+        if (current) setPeople([...sought, ...people.filter(({ user_id }) => !sought.some((one) => one.user_id === user_id))])
       } catch (error) {
         // Without an answer nobody can say that nobody was found.
         if (current) setLost(code(error) === 'offline' ? `${words(error)} The search starts again by itself once there’s a connection.` : words(error))
