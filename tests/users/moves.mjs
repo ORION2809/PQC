@@ -728,7 +728,7 @@ export const MOVES = {
     async go(g, _, c) {
       if (g.engine.line.mode !== 'good') throw new Skip('not on such a line')
       await settings(g, 'Account')
-      await g.page.locator('.settings .row', { hasText: 'Someone saw my recovery key' }).click()
+      await g.page.locator('.settings .row:not([role=switch])', { hasText: 'Someone saw my recovery key' }).click()
       await g.page.getByLabel('Your password').fill(c.password(g.owner))
       await g.button('Get new keys').click()
       const create = g.button('Create recovery key'), shown = g.page.getByTestId('recovery-key')
