@@ -7,10 +7,23 @@ and compared with ordinary Matrix: [what can a Matrix chat server see?](https://
 This describes what the code does. It isn't a privacy policy: whoever runs the servers has to write one,
 with their name, place and contact, and have it checked. The app stores ask for it too.
 
+A server that somebody has taken over can do one more thing: it sees the password while a person signs in or
+types it to confirm something, as with any service that asks for one. With it alone nobody reads messages. A new
+device needs the approval of another one or the recovery key for that. So the password should be one that is used
+nowhere else, and never the same as the recovery key.
+
 ## On the device
 
 All chats with their pictures and files, keys and settings. This is where the history lives. Everything but the theme and similar settings is
 encrypted with a secret from the system's own key storage. Signing out deletes it.
+
+There is one exception. While somebody looks at a large picture or video on an Android phone, from about 40 MB on, the
+part of the system that shows the page can write it to the app's own folder unencrypted. Other apps can't read
+that folder, and the file goes when it's closed.
+
+Notifications only say that there's something new. Whoever lets them show names and messages gives these
+words to the system. Windows and macOS keep them until they're cleared there, also when the message is
+deleted or the person signs out. On Linux and on phones the app takes them back, also when it's locked.
 
 ## On the chat server
 
@@ -20,9 +33,12 @@ Readable: account names, display names and profile pictures, a hash of the passw
 chat with which role and who let them in, chat names, descriptions and pictures, how long messages last in a chat, read marks
 (with read receipts turned off, the server still has them and the people in the chat don't),
 who is writing in which chat at the moment, about how large each file is,
-when and how much someone sends, who deleted something and when, who calls whom and when, who compared emoji
+when, how much and from which of their devices someone sends, who deleted something and when, who calls whom and when, who compared emoji
 with whom, and IP addresses for as long as the server's settings say. Also each person's own lists: whom they
-blocked, or had blocked once, and when, which chats they muted, pinned, archived or marked unread, and what they type to find a person.
+blocked, or had blocked once, and when, which chats are for two and with whom, which they muted, pinned, archived or marked unread,
+and what they type to find a person. The server can't mute or block anybody in someone's name: these lists are signed. But it
+could say that a message was read on another device, and then this one shows no notification for it. And for each device its kind of system, when it was used last, and with which other
+devices it exchanged keys.
 
 The names of someone's devices can be read by everyone with an account on the same server.
 

@@ -43,11 +43,23 @@ is "$(version)" "$next" "a version that passed gets in by itself"
 curl -fsS --resolve "$name:443:127.0.0.1" "https://$name/" | grep -q changed
 is "$(main_pid livekit) $(main_pid synapse)" "$calls $chats" "chats and calls went on meanwhile"
 
+# nginx refuses that on the way, goes on as before, and says so only in its log.
+way=$(main_pid nginx)
+next=$(change "A limit counts by something else" hosting/server/nginx.conf 's/_zone \$from zone=names:/_zone "of $from" zone=names:/')
+echo "$next" >> /srv/passed
+nacre-update
+is "$(version)" "$next" "a version with another kind of limit gets in"
+[ "$(main_pid nginx)" != "$way" ] && echo "ok   and nginx goes by its settings"
+
 git push -qf origin "$first:deployment"
 nacre-update && exit 1
 is "$(version)" "$next" "it doesn't go back to an older version by itself"
-nacre-update allow
+# Whoever calls it stands in a folder of somebody else.
+else=$(mktemp -d)
+echo 'open("/srv/ran", "w")' | tee "$else/json.py" "$else/tomllib.py" > "$else/sys.py"
+(cd "$else" && nacre-update allow)
 is "$(version)" "$first" "unless someone on the machine says so"
+[ ! -e /srv/ran ] && echo "ok   and nothing in the folder where they stand is run"
 git push -qf origin "$next:deployment"
 nacre-update
 is "$(version)" "$next" "and forward again"
@@ -137,6 +149,11 @@ nacre-update
 is "$(version)" "$fine" "with the version that waited"
 next=$fine
 
+# What a broken-into Synapse leaves in its database runs with the rights of whoever puts it back.
+as_synapse() { (cd / && runuser -u synapse -- psql -qAtX -v ON_ERROR_STOP=1 -d synapse "$@"); }
+as_synapse -c 'create table public.witness (who text)' \
+  -c "create function public.look() returns boolean language plpgsql as \$\$ begin insert into public.witness values (current_user); return true; end \$\$" \
+  -c 'create table public.trap (one int check (public.look()))' -c 'insert into public.trap values (1)'
 worse=$(change "This breaks the database" hosting/server/install.sh "s|^say \"Start\"|runuser -u postgres -- psql -d synapse -c 'drop table users cascade'; false|")
 echo "$worse" >> /srv/passed
 nacre-update && exit 1
@@ -144,6 +161,8 @@ is "$(version)" "$next" "a version that breaks the database is taken back"
 nacre-check
 is "$(cd / && runuser -u synapse -- psql -qAtX -d synapse -c "select count(*) from registration_tokens where token = '$code'")" 1 "the data from before is there"
 restored() { curl -fsS --resolve "$name:443:127.0.0.1" "https://$name/.well-known/nacre/restored"; }
+is "$(as_synapse -c 'select distinct who from public.witness')" synapse "and nothing in it ran as postgres"
+as_synapse -c 'drop table public.trap, public.witness' -c 'drop function public.look'
 before=$(restored)
 [ "$before" -gt 1700000000000 ] && echo "ok   and the apps can hear that the database went back"
 
@@ -151,11 +170,41 @@ nacre-backup
 copy=$(sha256sum /var/backups/nacre/synapse-*.dump)
 (df() { echo Avail; echo 8; }; export -f df; nacre-backup) && exit 1
 is "$(ls /var/backups/nacre | grep -c part || true) $(sha256sum /var/backups/nacre/synapse-*.dump)" "0 $copy" "a copy that doesn't fit leaves nothing behind, and the last one stays"
-# Whichever of the two that run at night makes this file, the other one has to be able to open it.
 rm -f /run/nacre-update.lock
-systemctl start nacre-backup
+systemd-tmpfiles --create nacre.conf
 systemctl start nacre-forget
+systemctl start nacre-backup
 echo "ok   what runs at night does so on a machine that has just started"
+for one in nobody synapse; do
+  runuser -u $one -- flock -n /run/nacre-update.lock true 2> /dev/null && { echo "$one can stop every update"; exit 1; }
+done
+echo "ok   nobody but root can stop the updates"
+touch -d '4 hours ago' /var/lib/nacre/held
+flock /run/nacre-update.lock nacre-update | grep -q 'something else holds the lock'
+nacre-update status | grep -q 'something else holds the lock'
+nacre-update
+[ ! -e /var/lib/nacre/held ] && echo "ok   when something stops them for hours, it's said"
+
+# A library of an earlier version left something in the folder where the program for calls is built.
+echo secret > /srv/of-root && chmod 600 /srv/of-root
+mkdir -p /var/lib/nacre-build/{.cargo,src/.cargo}
+printf '#!/bin/sh\ntouch /tmp/bad-library\nexec "$@"\n' > /var/lib/nacre-build/wrapper
+chmod 755 /var/lib/nacre-build/wrapper
+printf '[build]\nrustc-wrapper = "/var/lib/nacre-build/wrapper"\n' | tee /var/lib/nacre-build/.cargo/config.toml > /var/lib/nacre-build/src/.cargo/config.toml
+ln -s /srv/of-root /var/lib/nacre-build/src/Cargo.toml
+chown -hR nacre-build: /var/lib/nacre-build
+git checkout -q "$next" -- hosting/server/install.sh
+rebuilt=$(change "A change of the program for calls" app/call-token/src/main.rs '$a// Changed.')
+echo "$rebuilt" >> /srv/passed
+# And a broken-into Synapse holds a table of its own for ever.
+as_synapse -c 'create table public.held (one int)'
+as_synapse -c begin -c 'lock table public.held in access exclusive mode' -c 'select pg_sleep(3600)' > /dev/null 2>&1 &
+sleep 2
+nacre-update
+is "$(version)" "$rebuilt" "a version with a new program for calls gets in, also when something in the database doesn't let go"
+as_synapse -c 'drop table public.held'
+is "$(cat /srv/of-root)$(find /var/lib/nacre-build -mindepth 1)" secret "and nothing that an earlier build left behind has a part in it"
+[ ! -e /tmp/bad-library ]
 later=$(nacre-invite 5 1)
 nacre-restore
 nacre-check

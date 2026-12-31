@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { call } from './call'
-import { gist, shortName } from './format'
+import { gist } from './format'
+import { sameNames, whose, wrote } from './whose'
 import { inApp } from './engine'
 import { unmarked } from './names'
 import { hasPassed } from './shown'
@@ -86,8 +87,14 @@ export function useNotifications(state: AppState) {
     }
   }, [me])
   useEffect(() => {
-    if (state.phase !== 'signed_out') return
+    // Whoever has the device could read there what the lock hides in the app.
+    if (!['signed_out', 'needs_password'].includes(state.phase) && !(state.phase === 'locked' && notify.get().show_content)) return
     for (const room of [...shown.keys()]) takeBack(room)
+    for (const [id, { room, body }] of [...calls]) {
+      endCall(id)
+      // It still rings, and this is all that says so. But not who it is.
+      if (state.phase === 'locked' && ringing.get().some((ring) => ring.room === id)) setTimeout(() => showCall({ ...room, name: 'Nacre' }, body), 300)
+    }
     // Without any names it means all of them, also those from before the app was started.
     if (PHONE && inApp) void remove([])
   }, [state.phase])
@@ -123,16 +130,12 @@ function announce(room: RoomSummary, me: string) {
   }, wait + 10)
 }
 
-/** In a group nobody else says who wrote. */
-const writer = ({ direct, preview }: RoomSummary) =>
-  !direct && preview?.content.kind === 'message' ? `${preview.name ?? shortName(preview.sender ?? '')}: ` : ''
-
 function show(room: RoomSummary, me: string, quiet = false) {
   const { show_content } = notify.get()
   const body = room.invited
     ? 'New invitation'
     : show_content
-      ? `${writer(room)}${gist(room.preview?.content, me, room.preview?.sender, room.preview?.name)}`
+      ? `${room.preview?.content.kind === 'message' ? wrote(room, room.preview) : ''}${gist(room.preview?.content, me, room.preview?.sender, room.preview?.name)}`
       : 'New message'
   const close = post(room, body, room.id, quiet)
   if (close) shown.set(room.id, { at: room.at ?? 0, close })
@@ -165,10 +168,10 @@ export function showCall(room: RoomSummary, body: string): boolean {
   if (inView()) return true
   if (room.muted) return false
   const close = post(room, body, `call ${room.id}`)
-  if (close) calls.set(room.id, { close, counted: false })
+  if (close) calls.set(room.id, { close, counted: false, room, body })
   return Boolean(close)
 }
-const calls = new Map<string, { close: () => void; counted: boolean }>()
+const calls = new Map<string, { close: () => void; counted: boolean; room: RoomSummary; body: string }>()
 
 /** Someone answered or declined, here or on another device. Then nothing rings any more. */
 export function endCall(room: string) {
@@ -191,7 +194,9 @@ function showUnread(count: number) {
 function post(room: RoomSummary, body: string, tag: string, quiet = false): (() => void) | undefined {
   const { on, show_content } = notify.get()
   if (!on || !('Notification' in window) || Notification.permission !== 'granted') return
-  const title = show_content ? room.name : 'Nacre'
+  // Somebody can take the name of a person or a group that's in the list already.
+  const twin = show_content && sameNames(rooms.get() ?? []).has(room.contact ?? room.id)
+  const title = !show_content ? 'Nacre' : twin ? `${room.name} (${whose(room)})` : room.name
   // Without a name for the sound, Windows and a Mac show it in silence.
   const sound = !quiet && inApp && !PHONE && !LINUX && { sound: /Windows/.test(navigator.userAgent) ? 'Default' : 'NSUserNotificationDefaultSoundName' }
   const words = { body: LINUX ? unmarked(body) : body, tag, silent: quiet, ...sound }
@@ -215,6 +220,8 @@ function post(room: RoomSummary, body: string, tag: string, quiet = false): (() 
 
 /** Many desktops on Linux read the text of a notification as a little page, with links and pictures. */
 const LINUX = inApp && !PHONE && navigator.userAgent.includes('Linux')
+/** Nothing takes a notification back on Windows and a Mac. */
+export const SYSTEM_KEEPS_THEM = inApp && !PHONE && !LINUX
 
 /** The same number for the same words, so that a newer notification takes the place of an older one. */
 const number = (text: string) => [...text].reduce((sum, letter) => (Math.imul(sum, 31) + letter.codePointAt(0)!) | 0, 7)

@@ -188,6 +188,67 @@ async fn test_an_own_message_belongs_to_the_event_it_became() {
     assert_eq!(read(&bob, &original).await.unwrap(), "Hello");
 }
 
+/// The server can pass on a new message under the ID of an old one. It's opened
+/// then, but nobody gets to see it.
+#[async_test]
+async fn test_a_message_only_came_once_it_is_in_the_chat() {
+    let bob = person(user_id!("@bob:localhost")).await;
+    let machine = OlmMachine::new(alice(), device_id!("DEVICE")).await;
+    receive(&machine, session_sent_by(&bob, &bob, false).await).await;
+    let mut places = Vec::new();
+    for id in ["$one", "$two", "$three"] {
+        let content = encrypt(&bob, "Yes").await;
+        places.push(crate::olm::place_of(&content).unwrap());
+        assert_eq!(read(&machine, &event(&content, bob.user_id(), id)).await.unwrap(), "Yes");
+    }
+    let came = async |place: &str| machine.was_opened(room(), bob.user_id(), place).await.unwrap();
+    for place in &places {
+        assert_eq!(came(place).await, Some(false));
+    }
+    let two = (bob.user_id().to_owned(), places[1].clone());
+    // Whoever else says it, for example in a copy, says nothing about Bob's.
+    let theirs = (user_id!("@eve:localhost").to_owned(), places[2].clone());
+    machine.note_in_chat(room(), &[two, theirs]).await.unwrap();
+    assert_eq!(came(&places[0]).await, Some(false));
+    assert_eq!(came(&places[1]).await, Some(true));
+    assert_eq!(came(&places[2]).await, Some(false));
+
+    // An own one is there as soon as it's sent.
+    receive(&bob, session_sent_by(&bob, &bob, true).await).await;
+    let content = encrypt(&bob, "Hello").await;
+    bob.mark_message_as_sent(room(), &content, event_id!("$own")).await.unwrap();
+    let place = crate::olm::place_of(&content).unwrap();
+    assert_eq!(bob.was_opened(room(), bob.user_id(), &place).await.unwrap(), Some(true));
+}
+
+/// The server can fail the first time that a message goes out. The next one
+/// names all of its tries then.
+#[async_test]
+async fn test_a_message_names_the_one_before_it_with_all_its_names() {
+    let bob = person(user_id!("@bob:localhost")).await;
+    let machine = OlmMachine::new(alice(), device_id!("DEVICE")).await;
+    receive(&machine, session_sent_by(&bob, &bob, false).await).await;
+    let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+    let many: Vec<_> = (0..16).map(|number| format!("a:{number}")).collect();
+    for (nth, (sent, after)) in [
+        (names(&[]), Value::Null),
+        (names(&["a:1"]), json!("a:1")),
+        (names(&["a:2", "a:3"]), json!(["a:2", "a:3"])),
+        // Nobody knows all of them any more, so the one before it stays.
+        (many, json!(["a:2", "a:3"])),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        bob.set_last_sent(room(), &sent).await.unwrap();
+        let event = event(&encrypt(&bob, "Yes").await, bob.user_id(), &format!("${nth}"));
+        let event = json_convert(&event).unwrap();
+        let event = machine.decrypt_room_event(&event, room(), &SETTINGS).await.unwrap();
+        let said = event.event.get_field::<Value>(crate::olm::AFTER).unwrap();
+        assert_eq!(said.unwrap_or_default(), after);
+    }
+}
+
 /// Eve can read Bob's messages, so she can also send the key of his session to
 /// Alice as if it were hers.
 #[async_test]

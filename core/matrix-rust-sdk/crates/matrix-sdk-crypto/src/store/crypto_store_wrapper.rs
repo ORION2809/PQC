@@ -17,7 +17,7 @@ use super::{
     types::RoomKeyBundleInfo,
 };
 #[cfg(feature = "post-quantum")]
-use crate::machine::checked_notes::NotesToLookAt;
+use crate::{LocalTrust, machine::checked_notes::NotesToLookAt};
 use crate::{
     CryptoStoreError, OwnUserIdentityData, Session, UserIdentityData,
     olm::InboundGroupSession,
@@ -126,6 +126,9 @@ impl CryptoStoreWrapper {
     ///
     /// - `changes` - The set of changes that should be stored.
     pub async fn save_changes(&self, changes: Changes) -> store::Result<()> {
+        #[cfg(feature = "post-quantum")]
+        let changes = self.without_old_trust(changes).await?;
+
         let room_key_updates: Vec<_> =
             changes.inbound_group_sessions.iter().map(RoomKeyInfo::from).collect();
 
@@ -256,6 +259,48 @@ impl CryptoStoreWrapper {
         }
 
         Ok(())
+    }
+
+    /// Whoever starts over with a new identity leaves the devices behind that they had compared
+    /// under the old one: a lost one could be among them, and it would get the new private keys
+    /// from us. So nobody's comparison of a device outlasts its owner's identity.
+    #[cfg(feature = "post-quantum")]
+    async fn without_old_trust(&self, mut changes: Changes) -> store::Result<Changes> {
+        let mut left_behind = Vec::new();
+        for identity in changes.identities.new.iter().chain(&changes.identities.changed) {
+            let user = identity.user_id();
+            let Some(before) = self.store.get_user_identity(user).await? else {
+                continue;
+            };
+            if !identity.is_another_than(&before) {
+                continue;
+            }
+            left_behind.extend(
+                self.store
+                    .get_user_devices(user)
+                    .await?
+                    .into_values()
+                    .filter(|device| device.is_locally_trusted()),
+            );
+        }
+        for device in left_behind {
+            if device.user_id() == self.user_id && device.device_id() == self.device_id {
+                continue;
+            }
+            let written = [&changes.devices.new, &changes.devices.changed];
+            let mut is_written = false;
+            for other in written.into_iter().flatten().filter(|other| **other == device) {
+                if other.is_locally_trusted() {
+                    other.set_trust_state(LocalTrust::Unset);
+                }
+                is_written = true;
+            }
+            if !is_written && !changes.devices.deleted.contains(&device) {
+                device.set_trust_state(LocalTrust::Unset);
+                changes.devices.changed.push(device);
+            }
+        }
+        Ok(changes)
     }
 
     async fn check_all_identities_and_update_was_previously_verified_flag_if_needed(

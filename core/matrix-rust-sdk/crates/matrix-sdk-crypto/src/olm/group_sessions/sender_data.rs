@@ -274,7 +274,7 @@ impl SenderData {
                 let known_sender_data = KnownSenderData { user_id, device_id, master_key };
                 if sender_device.is_cross_signing_trusted() {
                     Self::SenderVerified(known_sender_data)
-                } else if device_owner.was_previously_verified() {
+                } else if device_owner.is_not_who_it_was() {
                     Self::VerificationViolation(known_sender_data)
                 } else {
                     Self::SenderUnverified(known_sender_data)

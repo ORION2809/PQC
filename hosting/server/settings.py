@@ -130,7 +130,7 @@ write(
             # Synapse looks at the sign-in when the last byte of a file is there. Its own 5 minutes are
             # over by then for a film on a slow line, and the app would begin again, for ever. Longer
             # than Caddy waits for a file (read_body).
-            "refreshable_access_token_lifetime": "30m",
+            "refreshable_access_token_lifetime": "35m",
             # So much of the disk may one person fill in a day, and in the time that files stay.
             "media_upload_limits": [
                 {"time_period": "1d", "max_size": max(disk // 50, 10**9)},

@@ -120,7 +120,9 @@ export function Conversation({ room }: { room: RoomSummary }) {
   const said = JSON.stringify(info?.people.map((person) => [person.user_id, person.name ?? shortName(person.user_id)]) ?? [])
   const names = useMemo(() => new Map<string, string>(JSON.parse(said)), [said])
   const nameOf = useCallback((user: string) => names.get(user) ?? shortName(user), [names])
-  const same = useMemo(() => twins([...names].map(([user, name]) => ({ user, name }))), [names])
+  // Whoever wrote here under somebody's name and left is one of them, or their words would stand there as that person's.
+  const wrote = useMemo(() => JSON.stringify([...new Map((chat?.items ?? []).flatMap(({ sender, name, person, person_name }) => [[sender, name], [person, person_name]]).filter(([user, name]) => user && name) as [string, string][])]), [chat?.items])
+  const same = useMemo(() => twins([...names, ...(JSON.parse(wrote) as [string, string][])].map(([user, name]) => ({ user, name }))), [names, wrote])
   /** With the address, if someone could take them for another person. */
   const called = useCallback((user: string, name?: string | null) => `${names.get(user) ?? name ?? shortName(user)}${same.has(user) ? ` (${user})` : ''}`, [names, same])
   const contact = info?.direct ? info.people.find((person) => !person.me) : undefined
@@ -243,7 +245,7 @@ function Left({ room, contact }: { room: RoomSummary; contact: string }) {
 }
 
 const Away = ({ from, days }: Absence) => (
-  <div className="note" data-testid="away">Messages may be missing here. This device was away since {day(from)}, and the server deletes messages after {days} days.</div>
+  <div className="note" data-testid="away">Messages may be missing here, and some above may have been changed or deleted since. This device was away since {day(from)}, and the server deletes messages after {days} days.</div>
 )
 
 function Day({ at, away }: { at: number; away?: Absence }) {
@@ -257,12 +259,12 @@ function Day({ at, away }: { at: number; away?: Absence }) {
 }
 
 type Missing = { from: string; at: number }
-/** What the server left out, and what was written at another time than it says. */
-type Withheld = { missing: Missing[]; late: { event: string; written: number }[] }
+/** What the server left out, what was written at another time than it says or long before what stands above, and what stands behind something that was sent later. */
+type Withheld = { missing: Missing[]; late: { event: string; written: number; disagrees: boolean }[]; moved: string[] }
 
 /** Where the server kept something to itself, or for a while. Asked a little after the last news, when what belongs together is here. */
 function useWithheld(room: string, items: Item[]) {
-  const [withheld, setWithheld] = useState<Withheld>({ missing: [], late: [] })
+  const [withheld, setWithheld] = useState<Withheld>({ missing: [], late: [], moved: [] })
   const inOrder = useInOrder()
   const newest = items.at(-1)?.id
   const many = items.length
@@ -324,7 +326,7 @@ function Changed({ people, nameOf }: { people: ChangedPerson[]; nameOf: (user: s
         <b>{otherwise ? `${people.every((one) => one.own_device) ? 'Your other device knows' : 'Others in this group know'} ${names} with another security identity.` : `The security identity of ${names} changed${again ? ' again' : ''}.`}</b>
         <p>{again
           ? 'It isn’t the one that you were told about before. Ask them once more, or better, compare pictures.'
-          : 'That happens when someone starts over with a new account identity. It would also happen if someone got in between you. Nothing is sent until you decide.'}</p>
+          : 'That happens when someone starts over with a new account identity. It would also happen if someone got in between you. Nothing is sent until you decide, and what they write now stays closed.'}</p>
         <div className="pair">
           {again
             ? <Button onClick={() => people.forEach(({ user, identity }) => void attempt(run('trust.ask_again', { user, identity })))}>I’ll ask again</Button>
@@ -344,7 +346,7 @@ function Strangers({ room, people, nameOf, mayRemove }: { room: string; people: 
       <ShieldAlert size={22} aria-hidden />
       <div>
         <b>Nobody you know let {names} into this group.</b>
-        <p>The server says that {one ? 'they’re' : 'they are all'} in it, but no member’s app confirms it. It would also look like this if the server had put someone in. Nothing is sent until you decide. Ask someone from the group in person or on the phone.</p>
+        <p>The server says that {one ? 'they’re' : 'they are all'} in it, but no member’s app confirms it, or their own app said that they left. It would also look like this if the server had put someone in. Nothing is sent until you decide. Ask someone from the group in person or on the phone.</p>
         <div className="pair">
           <Button onClick={() => attempt(run('rooms.they_belong', { room, people }))}>I asked, {one ? 'they belong' : 'they all belong'} here</Button>
           {mayRemove && <Button look="main" onClick={() => people.forEach((user) => void attempt(run('rooms.remove', { room, user })))}>Remove {one ? 'them' : 'them all'}</Button>}
@@ -386,6 +388,8 @@ const visible = (now: number, direct: boolean) => (item: Item) =>
   // Your own you know, and in a group the pictures of others aren't news.
   !(item.kind === 'profile' && (item.own || (item.change === 'picture' && !direct))) &&
   !(item.kind === 'state' && !shownState(item.type)) &&
+  // A chat for two is called after the other one, whatever name the server puts there.
+  !(direct && ['m.room.name', 'm.room.avatar', 'm.room.topic'].includes(item.type ?? '')) &&
   !(item.expires_at && item.expires_at <= now)
 
 /** What the app does by itself while a chat is made isn't news to anyone. */
@@ -671,7 +675,7 @@ function Timeline({ room, items, atStart, writable, me, nameOf, called, same, on
 
   const absent = useStore(absences)
   const quietSince = sinceThen(absent, shown.at(-1))
-  const { missing, late } = useWithheld(room.id, items)
+  const { missing, late, moved } = useWithheld(room.id, items)
   // Once for all rows: each look goes through the messages from the beginning.
   const gaps = new Map<number | undefined, Missing[]>()
   for (const one of missing) {
@@ -698,15 +702,16 @@ function Timeline({ room, items, atStart, writable, me, nameOf, called, same, on
           {drawn.map((item, place) => {
             const index = start + place
             if (item.kind === 'day') return <Day key={item.id} at={item.at} away={between(absent, shown[index - 1], shown[index + 1])} />
-            if (NOTES.includes(item.kind)) return <Note key={item.id} item={item} me={me} nameOf={nameOf} called={called} />
+            if (NOTES.includes(item.kind)) return <Note key={item.id} item={item} me={me} nameOf={nameOf} called={called} title={room.name} />
             const before = shown[index - 1]
             const after = shown[index + 1]
             const together = (other?: Item) => Boolean(other && other.sender === item.sender && isBubble(other) && Math.abs(other.at - item.at) < 300_000)
             const begins = item.id === newFrom
-            const written = item.event && late.find(({ event }) => event === item.event)?.written
+            const itsTime = late.find(({ event }) => event === item.event)
+            const itsPlace = !itsTime && item.event && moved.includes(item.event)
             const leftOut = gaps.get(index) ?? []
             return (
-              <Boundary key={item.id} instead={() => <div className="note">A message that can’t be shown</div>}>{leftOut.length > 0 && <LeftOut all={leftOut} me={me} called={called} />}{written && isBubble(item) && <div className="note" data-testid="late">The next message was written on {exactly(written)}. The server gives another time.</div>}{begins && <div className="new-line"><span>New</span></div>}<MessageRow
+              <Boundary key={item.id} instead={() => <div className="note">A message that can’t be shown</div>}>{leftOut.length > 0 && <LeftOut all={leftOut} me={me} called={called} />}{itsTime && isBubble(item) && <div className="note" data-testid="late">The next message was written on {exactly(itsTime.written)}. The server {itsTime.disagrees ? 'gives another time' : 'passed it on late'}.</div>}{itsPlace && isBubble(item) && <div className="note" data-testid="moved">The next message was sent before another one that stands above it. The server changed the order.</div>}{begins && <div className="new-line"><span>New</span></div>}<MessageRow
                 item={item}
                 room={room.id}
                 direct={room.direct}

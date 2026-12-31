@@ -127,6 +127,8 @@ use futures_core::Stream;
 use futures_util::{StreamExt, future::try_join_all};
 #[cfg(feature = "e2e-encryption")]
 use matrix_sdk_base::deserialized_responses::UnableToDecryptReason;
+#[cfg(feature = "post-quantum")]
+use matrix_sdk_base::linked_chunk::LinkedChunkId;
 #[cfg(doc)]
 use matrix_sdk_base::{BaseClient, crypto::OlmMachine};
 use matrix_sdk_base::{
@@ -145,7 +147,7 @@ use matrix_sdk_base::{
 #[cfg(doc)]
 use matrix_sdk_common::deserialized_responses::EncryptionInfo;
 use ruma::{
-    OwnedEventId, OwnedRoomId, RoomId,
+    OwnedEventId, OwnedRoomId, UserId, RoomId,
     events::{AnySyncTimelineEvent, room::encrypted::OriginalSyncRoomEncryptedEvent},
     push::Action,
     serde::Raw,
@@ -570,6 +572,27 @@ impl EventCacheInner {
                 }
             }
 
+            // The server can also wrap a message into another event. That one is
+            // stored, but nobody sees it.
+            #[cfg(feature = "post-quantum")]
+            if let Some(room) = state.weak_room.get() {
+                let resolved = maybe_resolved_events.iter().filter_map(|event| event.as_resolved());
+                let ids = resolved.clone().filter_map(|event| event.event_id());
+                let in_chat: BTreeSet<_> = state
+                    .store
+                    .filter_duplicated_events(
+                        LinkedChunkId::Room(room_id),
+                        ids.map(ToOwned::to_owned).collect(),
+                    )
+                    .await?
+                    .into_iter()
+                    .map(|(id, _)| id)
+                    .collect();
+                let in_chat = resolved
+                    .filter(|event| event.event_id().is_some_and(|id| in_chat.contains(id)));
+                super::known_events::note_in_chat(&room, in_chat).await;
+            }
+
             // Replace all resolved events in the store.
             //
             // Not part of the upstream SDK: one after the other, because the
@@ -773,13 +796,10 @@ impl EventCacheInner {
         session_id: SessionId<'_>,
     ) -> Result<(), EventCacheError> {
         // Get all the relevant UTDs.
-        let events = self
-            .all_encrypted_events(room_id, session_id)
-            .await
-            .inspect_err(|_| {
-                let again = [session_id.to_owned()];
-                self.try_again_later(room_id, again, false, PAUSE_AFTER_A_STORE_ERROR);
-            })?;
+        let events = self.all_encrypted_events(room_id, session_id).await.inspect_err(|_| {
+            let again = [session_id.to_owned()];
+            self.try_again_later(room_id, again, false, PAUSE_AFTER_A_STORE_ERROR);
+        })?;
         self.retry_decryption_for_events(room_id, events).await
     }
 
@@ -998,13 +1018,10 @@ impl EventCacheInner {
         };
 
         // Get all the relevant events.
-        let events = self
-            .all_decrypted_events(room_id, session_id)
-            .await
-            .inspect_err(|_| {
-                let again = [session_id.to_owned()];
-                self.try_again_later(room_id, again, true, PAUSE_AFTER_A_STORE_ERROR);
-            })?;
+        let events = self.all_decrypted_events(room_id, session_id).await.inspect_err(|_| {
+            let again = [session_id.to_owned()];
+            self.try_again_later(room_id, again, true, PAUSE_AFTER_A_STORE_ERROR);
+        })?;
 
         if events.is_empty() {
             trace!("No relevant events found.");
@@ -1012,12 +1029,10 @@ impl EventCacheInner {
         }
 
         // Let's attempt to update their encryption info.
-        self.update_encryption_info_for_events(&room, events)
-            .await
-            .inspect_err(|_| {
-                let again = [session_id.to_owned()];
-                self.try_again_later(room_id, again, true, PAUSE_AFTER_A_STORE_ERROR);
-            })
+        self.update_encryption_info_for_events(&room, events).await.inspect_err(|_| {
+            let again = [session_id.to_owned()];
+            self.try_again_later(room_id, again, true, PAUSE_AFTER_A_STORE_ERROR);
+        })
     }
 
     async fn retry_update_encryption_info_for_in_memory_events(&self) {
@@ -1097,6 +1112,33 @@ impl EventCache {
             self.inner.redecryption_channels.decryption_request_sender.send(request).inspect_err(
                 |_| warn!("Requesting a decryption while the redecryption task has been shut down"),
             );
+    }
+
+    /// Not part of the upstream SDK: open what this person wrote while nobody
+    /// had said that their new identity is really them.
+    ///
+    /// The key for it is there, so nothing else brings it up again.
+    pub async fn open_what_waited_for(&self, user: &UserId) {
+        let Ok(client) = self.inner.client() else { return };
+
+        for room in client.joined_rooms() {
+            let room_id = room.room_id();
+            let Ok(caches) = self.inner.all_caches_for_room(room_id).await else { continue };
+            let events = match caches.all_events_of_type(Some("m.room.encrypted"), None).await {
+                Ok(events) => events
+                    .filter(|event| event.sender().as_deref() == Some(user))
+                    .filter_map(filter_timeline_event_to_utd)
+                    .collect(),
+                Err(error) => {
+                    warn!(%room_id, "Failed to look for what waited for somebody: {error}");
+                    continue;
+                }
+            };
+
+            if let Err(error) = self.inner.retry_decryption_for_events(room_id, events).await {
+                warn!(%room_id, "Failed to open what waited for somebody: {error}");
+            }
+        }
     }
 
     /// Subscribe to reports that the redecryptor generates.

@@ -446,6 +446,12 @@ async fn handle_thread_subscriber_linked_chunk_update(
     true
 }
 
+#[cfg(feature = "experimental-search")]
+fn is_redaction(event: &matrix_sdk_base::deserialized_responses::TimelineEvent) -> bool {
+    let kind = event.raw().get_field::<String>("type").ok().flatten();
+    kind.is_some_and(|kind| kind == "m.room.redaction")
+}
+
 /// How long to wait before trying again to write to the search index.
 #[cfg(feature = "experimental-search")]
 const SHORTEST_PAUSE: std::time::Duration = std::time::Duration::from_secs(2);
@@ -613,6 +619,9 @@ pub(super) async fn search_indexing_task(
 
                     match room_cache.find_event(event_id).await {
                         Ok(Some(event)) => still_there.push(event),
+                        // One that this device made up by itself is in no store. Without it
+                        // the words would stay in the index for good.
+                        Ok(None) if is_redaction(&event) => still_there.push(event),
                         Ok(None) => {}
                         // It can't be read either at the moment.
                         Err(_) => still_there.push(event),

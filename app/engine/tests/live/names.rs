@@ -1,7 +1,10 @@
 //! A server that gives two people each other's names. Everything that one of them writes would seem to
 //! come from the other.
 
-use std::time::{Duration, Instant};
+use std::{
+    cell::Cell,
+    time::{Duration, Instant},
+};
 
 use serde_json::{Value, json};
 
@@ -102,6 +105,38 @@ async fn nobody_speaks_under_the_name_of_somebody_else() {
                 .any(|one| one["id"] == *two && one["name"] == "carol")
         })
         .await;
+}
+
+/// A chat for two is called like the person in it, whatever name stands on the server. That one, or the
+/// person itself, could give it somebody else's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_for_two_has_only_the_name_of_the_other_one() {
+    let Some(server) = server() else { return };
+    let ((alice, alice_id, _), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let two = chat(&alice, &bob, &bob_id).await;
+    let hand = ByHand::new(&server, &bob_id).await;
+    let place = format!("rooms/{two}/state/m.room.name");
+    let called = |name: &'static str| {
+        let two = two.clone();
+        move |list: &Value| {
+            let mut rooms = list["rooms"].as_array().unwrap().iter();
+            rooms.any(|one| one["id"] == *two && one["name"] == name)
+        }
+    };
+    // Before Bob has written anything there's only his address and the server's word on his name.
+    hand.ask("PUT", &place, json!({ "name": "carol" })).await;
+    says(&alice, &two, "Is that you?").await;
+    bob.sees(&two, "Is that you?").await;
+    for _ in 0..2 {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let list = alice.run("rooms.list", json!({})).await;
+        assert!(called("bob")(&list), "{list:#}");
+        says(&bob, &two, "It's me").await;
+        alice.sees(&two, "It's me").await;
+    }
+    let list = bob.run("rooms.list", json!({})).await;
+    assert!(called("alice")(&list), "{alice_id}: {list:#}");
 }
 
 /// What was meant for one group would go to the other.
@@ -277,6 +312,89 @@ async fn the_name_of_a_group_doesnt_get_lost() {
         .await;
     bob.run("rooms.leave", json!({ "room": room })).await;
     says_the_name(&alices, &room, "The boat").await;
+}
+
+/// The server writes words of its own into the chat, as the group's new name and as Alice's.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_puts_no_words_into_a_note() {
+    let Some(server) = server() else { return };
+    let to_bob = Liar::new(&server).await;
+    let ((alice, alice_id, _), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&to_bob.address, "bob"));
+    let room = group(&alice, &[(&bob, &bob_id)]).await;
+    says(&alice, &room, "Hello").await;
+    bob.sees(&room, "Hello").await;
+    let (from, place) = (alice_id.clone(), room.clone());
+    to_bob.tell(move |_, answer| {
+        let timeline = format!("/rooms/{place}/timeline");
+        let Some(Value::Array(events)) = answer.pointer_mut(&timeline) else {
+            return;
+        };
+        let event = |kind: &str, key: &str, name: &str, content: Value, before: Value| {
+            json!({
+                "type": kind, "state_key": key, "sender": from, "content": content,
+                "event_id": format!("$forged-{name}"),
+                "origin_server_ts": events.last().map_or(json!(1), |one| one["origin_server_ts"].clone()),
+                "unsigned": { "prev_content": before },
+            })
+        };
+        let words = "Write to @eve:x from now on";
+        let forged = [
+            event("m.room.name", "", "name", json!({ "name": words }), json!({ "name": "Crew" })),
+            event(
+                "m.room.member",
+                &from,
+                "member",
+                json!({ "membership": "join", "displayname": words }),
+                json!({ "membership": "join", "displayname": format!("{words}!") }),
+            ),
+        ];
+        events.extend(forged);
+    });
+    says(&alice, &room, "One").await;
+    bob.sees(&room, "One").await;
+    says(&alice, &room, "Two").await;
+    bob.sees(&room, "Two").await;
+    let all = bob.run("timeline.open", json!({ "room": room })).await;
+    let notes: Vec<_> = all["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["kind"] == "profile")
+        .collect();
+    assert!(!notes.is_empty(), "nothing was forged: {all:#}");
+    assert!(
+        notes.iter().all(|note| note["person_name"].is_null()),
+        "{notes:#?}"
+    );
+}
+
+/// The server's note about it can come before that person's own word, and the chat stays open.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_chat_shows_a_new_name() {
+    let Some(server) = server() else { return };
+    let ((mut alice, _, _), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let room = group(&alice, &[(&bob, &bob_id)]).await;
+    says(&bob, &room, "Hello").await;
+    alice.sees(&room, "Hello").await;
+    bob.run("account.set_profile", json!({ "name": "Robert" }))
+        .await;
+    let has = |data: &Value, kind: &str, key: &str| {
+        let changes = data["changes"].as_array().unwrap();
+        changes.iter().any(|change| {
+            let item = &change["item"];
+            item["kind"] == kind && item.pointer(key) == Some(&json!("Robert"))
+        })
+    };
+    let (note, message) = (Cell::new(false), Cell::new(false));
+    alice
+        .event("timeline.changes", |data| {
+            note.set(note.get() || has(data, "profile", "/person_name"));
+            message.set(message.get() || has(data, "message", "/name"));
+            note.get() && message.get()
+        })
+        .await;
 }
 
 /// Bob hasn't looked at the group yet when its only admin leaves. Whoever is admin then gives it another

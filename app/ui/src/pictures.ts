@@ -36,8 +36,14 @@ function measured(bytes: Uint8Array): Size[] {
   switch (kindOf(bytes)) {
     case 'png':
       return letters(bytes, 12) === 'IHDR' ? [{ width: data.getUint32(16), height: data.getUint32(20) }] : []
-    case 'gif':
-      return [{ width: data.getUint16(6, true), height: data.getUint16(8, true) }]
+    case 'gif': {
+      // Each picture in it says where it lies. What reads them makes the whole larger if one doesn't fit.
+      const parts = gifParts(bytes)
+      if (!parts) return []
+      const inside = parts.filter((part) => part[0] === 0x2c).map((part) => view(part))
+      const across = (at: number, place: number) => inside.reduce((most, part) => Math.max(most, part.getUint16(place, true) + part.getUint16(place + 4, true)), data.getUint16(at, true))
+      return [{ width: across(6, 1), height: across(8, 3) }]
+    }
     case 'bmp':
       return [data.getUint32(14, true) === 12 ? { width: data.getUint16(18, true), height: data.getUint16(20, true) } : { width: Math.abs(data.getInt32(18, true)), height: Math.abs(data.getInt32(22, true)) }]
     case 'jpeg':
@@ -62,6 +68,8 @@ function measured(bytes: Uint8Array): Size[] {
     case 'heif': {
       // Every picture in the file has a box with its size, the parts and the whole.
       const sizes: Size[] = []
+      // One that moves has its pictures elsewhere, in any size.
+      if (boxes(bytes, 0, bytes.length).some((box) => box.name === 'moov')) return []
       const meta = boxes(bytes, 0, bytes.length).find((box) => box.name === 'meta')
       for (let at = meta?.start ?? bytes.length; at + 16 <= (meta?.end ?? 0); at++) {
         if (bytes[at] === 0x69 && letters(bytes, at) === 'ispe') sizes.push({ width: data.getUint32(at + 8), height: data.getUint32(at + 12) })
@@ -286,4 +294,19 @@ export function plainName(name: string, kind: 'Photo' | 'Video'): string {
 export function scaleFor(width: number, height: number, longest: number, shortest = 0, points = 16e6) {
   const [short, long] = [Math.min(width, height), Math.max(width, height)]
   return Math.min(1, Math.max(longest / long, Math.min(shortest / short, Math.sqrt(points / (width * height)), 16_000 / long)))
+}
+
+const SOUNDS = 'mp4|x-m4a|m4a|aac|aacp|x-aac|mpeg|mp3|ogg|opus|webm|wav|x-wav|wave|vnd\\.wave|flac|x-flac|3gpp|3gpp2|amr|x-caf|aiff|x-aiff'
+const SAFE = new RegExp(`^(image/(jpeg|png|gif|webp|avif|bmp)|video/(mp4|webm|quicktime|ogg)|audio/(${SOUNDS}))$`)
+/** A sender picks the type. Only types that can't run as a page are used, and none for a list of other files to play. */
+export const safeType = (mime = 'image/jpeg') => (SAFE.test(mime) ? mime : 'application/octet-stream')
+
+/** A playlist, whatever its sender calls it. A player that looks inside would fetch what it names, and the sender
+ *  would learn where somebody is and when they listened. */
+export function isPlaylist(bytes: Uint8Array): boolean {
+  const start = bytes.slice(0, 512)
+  return ['utf-8', 'utf-16le', 'utf-16be'].some((letters) => {
+    const text = new TextDecoder(letters).decode(start)
+    return /#EXTM3U/i.test(text) || /^[\s\0]*(#(?!!AMR)|\[playlist\]|<|https?:)/i.test(text)
+  })
 }

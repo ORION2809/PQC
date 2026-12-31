@@ -28,14 +28,22 @@
 //!
 //! If we opened the session, the one-time key proves the other side already: it
 //! has an ML-DSA signature, and only its owner can answer.
+//!
+//! Sessions are kept by the Curve25519 key of the other side. Two devices can
+//! show the same one, and whoever breaks X25519 can use it too. So a session
+//! also says which device it was that proved itself, and it counts for no
+//! other.
 
 use ruma::{
+    OwnedDeviceId, OwnedUserId,
     events::AnyToDeviceEvent,
     serde::{JsonObject, Raw},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use vodozemac::{LabelledMessage, MlDsa65PublicKey, MlDsa65SecretKey, MlDsa65Signature};
+use vodozemac::{
+    Ed25519PublicKey, LabelledMessage, MlDsa65PublicKey, MlDsa65SecretKey, MlDsa65Signature,
+};
 
 use super::Session;
 use crate::{DeviceData, SignatureError, types::DeviceKeys};
@@ -56,10 +64,38 @@ pub(crate) enum SessionProof {
     MlDsa,
 }
 
+/// The device that a session is with.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct OtherSide {
+    user: OwnedUserId,
+    device: OwnedDeviceId,
+    key: Ed25519PublicKey,
+}
+
+impl OtherSide {
+    fn of(device: &DeviceData) -> Option<Self> {
+        Some(Self {
+            user: device.user_id().to_owned(),
+            device: device.device_id().to_owned(),
+            key: device.ed25519_key()?,
+        })
+    }
+
+    fn is(&self, device: &DeviceData) -> bool {
+        self.user == device.user_id()
+            && self.device == device.device_id()
+            && Some(self.key) == device.ed25519_key()
+    }
+}
+
 /// How far the two sides of a session have proved to each other who they are.
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SessionTrust {
     proof: SessionProof,
+    /// Whom the proof is about. Sessions that were stored without it take the
+    /// first device that they are used with.
+    #[serde(default)]
+    with: Option<OtherSide>,
     /// The other side said that it knows it's us.
     other_is_sure: bool,
 }
@@ -75,7 +111,7 @@ struct Fields {
 
 impl SessionTrust {
     pub(super) fn new(proof: SessionProof) -> Self {
-        Self { proof, other_is_sure: false }
+        Self { proof, with: None, other_is_sure: false }
     }
 }
 
@@ -90,12 +126,46 @@ pub(super) fn without_fields(message: Raw<AnyToDeviceEvent>) -> Raw<AnyToDeviceE
 
 impl Session {
     /// What proves that the session is with the right device.
+    #[cfg(test)]
     pub(crate) fn proof(&self) -> SessionProof {
         self.trust.read().proof
     }
 
-    pub(crate) fn set_proof(&self, proof: SessionProof) {
-        self.trust.write().proof = proof;
+    /// Did anybody prove more than X25519 can?
+    pub(crate) fn is_proven(&self) -> bool {
+        self.trust.read().proof != SessionProof::Missing
+    }
+
+    /// Is the session with this device, as far as we know? It isn't if it was
+    /// with another one before that shows the same Curve25519 key.
+    pub(crate) fn may_be_with(&self, device: &DeviceData) -> bool {
+        self.trust.read().with.as_ref().is_none_or(|with| with.is(device))
+    }
+
+    /// What proves that the session is with this device.
+    pub(crate) fn proof_for(&self, device: &DeviceData) -> SessionProof {
+        if self.may_be_with(device) { self.trust.read().proof } else { SessionProof::Missing }
+    }
+
+    /// Remember what proves that the session is with this device. What we
+    /// learned about another one before isn't lost for it.
+    pub(crate) fn set_proof(&self, proof: SessionProof, device: &DeviceData) {
+        if self.may_be_with(device) {
+            let mut trust = self.trust.write();
+            trust.proof = proof;
+            trust.with = OtherSide::of(device);
+        }
+    }
+
+    /// From now on the other side has to sign the session. Returns `false` if it
+    /// had to before.
+    pub(crate) fn close_if_classical(&self) -> bool {
+        let mut trust = self.trust.write();
+        let was_classical = trust.proof == SessionProof::Classical;
+        if was_classical {
+            trust.proof = SessionProof::Missing;
+        }
+        was_classical
     }
 
     /// Put our signature into a message, unless the other side has seen it.
@@ -105,12 +175,11 @@ impl Session {
         recipient: &DeviceData,
         key: Option<&MlDsa65SecretKey>,
     ) -> Result<(), SignatureError> {
-        let trust = *self.trust.read();
-
-        if trust.proof == SessionProof::MlDsa {
+        if self.proof_for(recipient) == SessionProof::MlDsa {
             message[PROVEN] = true.into();
         }
-        if let Some(key) = key.filter(|_| !trust.other_is_sure) {
+        let other_is_sure = self.trust.read().other_is_sure;
+        if let Some(key) = key.filter(|_| !other_is_sure) {
             let statement = self.statement(&self.our_device_keys, recipient.as_device_keys())?;
             message[SIGNATURE] = key.sign(&statement)?.to_base64().into();
         }
@@ -119,7 +188,8 @@ impl Session {
     }
 
     /// Look at what a message of the other side says about the session. Returns
-    /// `false` if it holds a signature that isn't right.
+    /// `false` if it holds a signature that isn't right, or if the session is
+    /// with another device.
     ///
     /// The `device` is the one that the session seems to be with, and `key` its
     /// ML-DSA key.
@@ -130,6 +200,9 @@ impl Session {
         key: &MlDsa65PublicKey,
     ) -> bool {
         let fields: Fields = serde_json::from_str(message).unwrap_or_default();
+        if !self.may_be_with(device) {
+            return false;
+        }
         let Some(signature) = fields.signature else { return true };
 
         let is_right = || {
@@ -142,7 +215,7 @@ impl Session {
             return false;
         }
 
-        self.set_proof(SessionProof::MlDsa);
+        self.set_proof(SessionProof::MlDsa, device);
         true
     }
 

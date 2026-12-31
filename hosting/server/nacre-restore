@@ -5,6 +5,8 @@
 # `restored` below that it was the server that forgot them, and ask for the password. Without it they
 # would take themselves for removed, and delete the chats that they hold.
 set -euo pipefail
+# Only root may open it: whoever holds it stops every update, the copies and what is cleared at night.
+(umask 077 && : >> /run/nacre-update.lock) && chmod 600 /run/nacre-update.lock
 exec 9> /run/nacre-update.lock
 umask 077
 copy=${1:-$(find /var/backups/nacre -name 'synapse-*.dump' | sort | tail -1)}
@@ -29,7 +31,11 @@ if [ "$needs" -gt "$room" ]; then
   exit 1
 fi
 sql -c "create database synapse_copy owner synapse encoding 'UTF8' locale 'C' template template0"
-runuser -u postgres -- pg_restore --exit-on-error -d synapse_copy <&8
+# As Synapse: what stands in the copy runs with the rights of whoever puts it back.
+runuser -u synapse -- pg_restore --exit-on-error --no-owner --no-privileges -d synapse_copy <&8
+# Everyone has to sign in again anyway. Someone else can have a copy of this one, and with the sign-ins
+# in it they would be those people again.
+runuser -u synapse -- psql -qX -v ON_ERROR_STOP=1 -d synapse_copy -c 'truncate access_tokens, refresh_tokens, open_id_tokens'
 
 # Whatever happens from here on, it starts again.
 trap 'systemctl start synapse' EXIT

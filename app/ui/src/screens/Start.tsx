@@ -3,10 +3,10 @@ import { type FormEvent, type ReactNode, useEffect, useId, useState } from 'reac
 import { Button, Confirm, Dialog, Field, Mark } from '../parts/basics'
 import { code, run, words } from '../engine'
 import { unlock } from '../lock'
-import { app, attempt, kept, newRecovery, recoveryInSettings, recoveryKept, refresh, say, signOut, useStore } from '../store'
+import { app, attempt, kept, newRecovery, recoveryInSettings, recoveryKept, refresh, say, signOut, useSecretOnScreen, useStore } from '../store'
 import { shortName } from '../format'
 import type { AppState } from '../types'
-import { copySecret, inView, saveFile } from '../system'
+import { clearCopy, clearOnReturn, copySecret, saveFile } from '../system'
 
 const server = kept('server', '', true)
 
@@ -169,18 +169,9 @@ function useKeeps() {
  * While they check their copy they may bring its last letters along, so then it waits for the end.
  */
 function useClearedCopy(copied: boolean, checking: boolean, done: () => void) {
-  useEffect(() => {
-    if (!copied || checking) return
-    let away = false
-    const left = () => { away ||= !inView() }
-    const back = () => {
-      if (away && inView()) navigator.clipboard.writeText('').then(done, () => {})
-    }
-    const events = [['blur', left], ['visibilitychange', left], ['focus', back], ['visibilitychange', back], ['click', back]] as const
-    events.forEach(([name, work]) => addEventListener(name, work, true))
-    return () => events.forEach(([name, work]) => removeEventListener(name, work, true))
-  }, [copied, checking])
-  useEffect(() => () => { if (copied) void navigator.clipboard.writeText('').catch(() => {}) }, [copied])
+  useEffect(() => (copied && !checking ? clearOnReturn(done) : undefined), [copied, checking])
+  // The app can lock in the background, and this screen is gone before anybody comes back.
+  useEffect(() => () => { if (copied) void clearCopy().catch(() => clearOnReturn()) }, [copied])
 }
 
 /** Shows the recovery key once, and goes on only when it was really kept. In the settings with `onDone`, which hears whether there's a new key. */
@@ -193,6 +184,7 @@ export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
     return () => recoveryInSettings.set(false)
   }, [inSettings])
   const { busy, key } = useStore(newRecovery)
+  useSecretOnScreen(key !== null)
   const [asking, setAsking] = useState(false)
   const [oldBackup, setOldBackup] = useState(false)
   const [checking, setChecking] = useState(false)
@@ -327,6 +319,7 @@ export function Prove({ title, action, children, onDone }: { title: string; acti
 }
 
 export function Approve() {
+  useSecretOnScreen()
   const state = useStore(app)
   const [key, setKey] = useState('')
   const [busy, setBusy] = useState(false)
@@ -400,6 +393,7 @@ interface Unlocked { restored: number; locked: boolean }
 
 /** This device was approved but never got the key of the backup. A new recovery key would lock what's in there for good. */
 function OldBackup({ onClose, onOpened, onLost }: { onClose: () => void; onOpened: () => void; onLost: () => void }) {
+  useSecretOnScreen()
   const [key, setKey] = useState('')
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)

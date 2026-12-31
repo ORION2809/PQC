@@ -69,6 +69,8 @@ const KEY_SLOTS: u8 = 16;
 const SWITCH_AFTER: Duration = Duration::from_millis(1500);
 /// A device that asks for a key again and again gets it this often at most.
 const ANSWER_EVERY: Duration = Duration::from_secs(1);
+/// How often a device can say that it's there for a new visit. Everybody gets a new key each time.
+const NEW_VISIT_EVERY: Duration = Duration::from_secs(5);
 /// The server is asked for a device that the app doesn't know this often at most.
 const LOOK_EVERY: Duration = Duration::from_secs(10);
 /// The server takes a device out of the call when it wasn't heard for this long.
@@ -186,6 +188,9 @@ struct Keys {
     shared_with: Visits,
     /// Who asked for the key again, and when.
     asked: BTreeMap<Member, Instant>,
+    /// Those who said themselves that they're here for another visit than the one that stands in the chat:
+    /// that one, and theirs. The server can keep it back that somebody left and came again.
+    came_again: BTreeMap<Member, (Option<String>, String)>,
 }
 
 impl Keys {
@@ -202,6 +207,7 @@ impl Keys {
             made: now.max(last.unwrap_or_default() + 1),
             shared_with: Visits::new(),
             asked: BTreeMap::new(),
+            came_again: BTreeMap::new(),
         }
     }
 }
@@ -810,16 +816,27 @@ impl Engine {
         // A device that was removed, or whose owner's identity changed, counts as gone.
         let others = self.approved(active, open, others).await;
         // Whoever left and came back within a moment is here for another visit.
-        let visits = visits(&all, call, &others);
-        if visits == open.state.lock().await.shared_with {
-            return;
+        let mut visits = visits(&all, call, &others);
+        {
+            let mut state = open.state.lock().await;
+            // Until the chat says something newer.
+            state
+                .came_again
+                .retain(|member, (stands, _)| visits.get(member) == Some(stands));
+            for (member, (_, said)) in &state.came_again {
+                visits.insert(member.clone(), Some(said.clone()));
+            }
+            if visits == state.shared_with {
+                return;
+            }
         }
         // Someone came or went: a new key for all that are there now.
         let (index, key) = {
             let mut state = open.state.lock().await;
             let asked = std::mem::take(&mut state.asked);
+            let came_again = std::mem::take(&mut state.came_again);
             *state = Keys::new((state.index + 1) % KEY_SLOTS);
-            state.asked = asked;
+            (state.asked, state.came_again) = (asked, came_again);
             (state.index, state.key.clone())
         };
         self.share_key(active, open, others, visits).await;
@@ -1029,12 +1046,32 @@ impl Engine {
             return;
         }
         let mut state = open.state.lock().await;
-        let recent = |at: &Instant| at.elapsed() < ANSWER_EVERY;
-        if !state.shared_with.contains_key(&sender) || state.asked.get(&sender).is_some_and(recent)
+        let Some(visit) = state.shared_with.get(&sender).cloned() else {
+            return;
+        };
+        let is_new = visit.as_ref() != Some(&ask.visit);
+        let every = if is_new {
+            NEW_VISIT_EVERY
+        } else {
+            ANSWER_EVERY
+        };
+        if state
+            .asked
+            .get(&sender)
+            .is_some_and(|at| at.elapsed() < every)
         {
             return;
         }
         state.asked.insert(sender.clone(), Instant::now());
+        if is_new {
+            // They left, and what was said before that was closed with this key. The media server could play
+            // it to them as if it was said now. So there's a new one for everybody.
+            let stands = state.came_again.get(&sender).map(|(stands, _)| stands);
+            let stands = stands.unwrap_or(&visit).clone();
+            state.came_again.insert(sender, (stands, ask.visit));
+            open.look.notify_one();
+            return;
+        }
         let devices = self.approved(active, &open, [sender].into()).await;
         let sent = self
             .send_key(active, &open, &state, &devices, vec![ask.visit])

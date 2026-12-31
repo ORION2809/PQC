@@ -1,10 +1,13 @@
 import { disappearWords, state } from './format'
 import type { Item, RoomSummary } from './types'
 
-/** A change to the chat's settings, in words that say what it is now. */
-export function setting(item: Item, by: string, nameOf: (user: string) => string): string {
+/**
+ * A change to the chat's settings, in words that say what it is now. The server can write any words here as the new
+ * name, and say that somebody else did. So they only stand here if the chat, whose name is signed, is called that.
+ */
+export function setting(item: Item, by: string, nameOf: (user: string) => string, title: string): string {
   const { name, seconds, admins = [], not_admins = [] } = item.detail ?? {}
-  if (name) return `${by} named the chat “${name}”`
+  if (name && name === title) return `${by} named the chat “${name}”`
   if (seconds !== undefined) return seconds ? `${by} set messages to disappear after ${disappearWords(seconds)}` : `${by} turned disappearing messages off`
   const list = (users: string[]) => users.map(nameOf).join(', ')
   if (admins.length && !not_admins.length) return `${by} made ${list(admins)} ${admins.length > 1 ? 'admins' : 'an admin'}`

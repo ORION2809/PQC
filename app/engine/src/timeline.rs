@@ -4,7 +4,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -71,6 +71,9 @@ const KEYS_AGAIN: Duration = Duration::from_secs(30);
 /// waits again when nothing came.
 const NEWS_WAIT: Duration = Duration::from_secs(6);
 const NEWS_AGAIN: Duration = Duration::from_secs(30);
+
+/// An open chat shows new names at once, and then not again for so long.
+const NAMES_PAUSE: Duration = Duration::from_secs(2);
 
 /// Whether this device has heard from the server since the connection last broke. A connection that
 /// breaks while it waits for news says so itself, see `Client::heard_after`. Here is what only the app
@@ -490,7 +493,13 @@ impl Engine {
                     TimelineEventItemId::EventId(event) => {
                         active.take_back(timeline.room(), &event).await?;
                     }
-                    id => timeline.redact(&id, None).await?,
+                    id => {
+                        let content = message_with(&timeline, &id).await;
+                        timeline.redact(&id, None).await?;
+                        if let Some(content) = content {
+                            active.forget_cancelled_files(&content).await;
+                        }
+                    }
                 }
                 done()
             }
@@ -515,12 +524,7 @@ impl Engine {
                     return Ok(Some(json!({ "cancelled": true })));
                 }
                 let handle = self.send_handle(&timeline, &args).await?;
-                let id = args.id()?;
-                let items = timeline.items().await;
-                let item = items.iter().filter_map(|item| item.as_event());
-                let content = item
-                    .filter(|item| item.identifier() == id)
-                    .find_map(|item| Some(item.content().as_message()?.msgtype().clone()));
+                let content = message_with(&timeline, &args.id()?).await;
                 let cancelled = handle.abort().await.map_err(|error| not_noted(&error))?;
                 if cancelled && let Some(content) = content {
                     active.forget_cancelled_files(&content).await;
@@ -629,19 +633,23 @@ impl Engine {
                     size: Option<u64>,
                     #[serde(default)]
                     unasked: bool,
+                    /// Whose picture it is: a person or a chat.
+                    of: Option<String>,
                 }
                 let Get {
                     source,
                     size,
                     unasked,
+                    of,
                 } = parse(args)?;
+                let person = of.and_then(|of| UserId::parse(of).ok());
                 let address = match &source {
                     MediaSource::Plain(url) => Some(url.to_string()),
                     MediaSource::Encrypted(_) => None,
                 };
                 let bytes = self.file(&active, source, size, unasked).await?;
                 if let (Some(url), Some(own)) = (address, active.client.user_id())
-                    && !names::is_that_picture(own, &url, &bytes)
+                    && !names::is_that_picture(own, person.as_deref(), &url, &bytes)
                 {
                     return Err(Error::new("another_picture", "That’s another picture."));
                 }
@@ -724,6 +732,7 @@ impl Engine {
         let session = SESSION.fetch_add(1, Ordering::Relaxed);
         let engine = self.clone();
         let mut blocking = active.client.subscribe_to_ignore_user_list_changes();
+        let mut renamed = names::news();
         let mut reader = Reader::new(room, blocking.next_now());
         reader.deleted_until = crate::gone::deleted_until(room).await;
         let (watched, id, mut shown) = (timeline.clone(), room_id.clone(), items.clone());
@@ -731,6 +740,9 @@ impl Engine {
         let endings = Arc::downgrade(active);
         let task = tokio::spawn(async move {
             let mut stream = std::pin::pin!(stream);
+            // Who has a new name, and when the chat may show such names the next time.
+            let mut called = BTreeSet::new();
+            let mut again = std::pin::pin!(tokio::time::sleep(Duration::ZERO));
             loop {
                 let diffs = tokio::select! {
                     diffs = stream.next() => diffs,
@@ -741,6 +753,24 @@ impl Engine {
                         reader = Reader::new(watched.room(), people);
                         reader.deleted_until = deleted_until;
                         Some(vec![VectorDiff::Reset { values: shown.clone() }])
+                    }
+                    news = renamed.recv() => {
+                        match news {
+                            Ok((own, who)) if own == reader.own => drop(called.insert(who)),
+                            Err(RecvError::Lagged(_)) => {
+                                called.extend(shown.iter().filter_map(|item| {
+                                    Some(item.as_event()?.sender().to_owned())
+                                }));
+                            }
+                            _ => (),
+                        }
+                        continue;
+                    }
+                    // Somebody can call themselves something else with each message.
+                    () = &mut again, if !called.is_empty() => {
+                        again.as_mut().reset(tokio::time::Instant::now() + NAMES_PAUSE);
+                        let called = std::mem::take(&mut called);
+                        Some(shown_with(&shown, &called))
                     }
                 };
                 let Some(diffs) = diffs else { return };
@@ -1237,7 +1267,9 @@ impl Engine {
             let hits = room.search_messages(query.to_owned());
             // Hits can turn out to be over, or from someone who is blocked. Those don't count, but
             // in a huge chat it has to end some time.
-            let mut hits = std::pin::pin!(hits.take(10).flat_map(|page| {
+            let pages = AtomicUsize::new(0);
+            let mut hits = std::pin::pin!(hits.take(PAGES).flat_map(|page| {
+                pages.fetch_add(1, Ordering::Relaxed);
                 futures_util::stream::iter(match page {
                     Ok(page) => page.events.into_iter().map(Ok).collect(),
                     Err(error) => vec![Err(error)],
@@ -1263,10 +1295,16 @@ impl Engine {
                 // A changed message stands in the chat under the name of the first one.
                 let id = changes(event.raw()).or_else(|| event.event_id().map(ToOwned::to_owned));
                 let ends = disappearing::expires_at(event.raw());
-                let Some(content) = TimelineItemContent::from_event(&room, event).await else {
+                let Some(content) = TimelineItemContent::from_event(&room, event.clone()).await
+                else {
                     continue;
                 };
-                let content = self::content(&content, &reader);
+                let mut content = self::content(&content, &reader);
+                // Its words were in the index a moment ago.
+                if content["kind"] != "message" {
+                    continue;
+                }
+                content["forwarded"] = json!(is_passed_on(event.raw()));
                 if sender
                     .as_ref()
                     .is_some_and(|sender| reader.hides(sender, &content))
@@ -1278,26 +1316,23 @@ impl Engine {
                     break;
                 }
                 found += 1;
-                let writer = match &sender {
-                    Some(user) => room.get_member_no_sync(user).await.ok().flatten(),
-                    None => None,
+                let (name, twin) = match &sender {
+                    Some(sender) => rooms::called(&room, sender).await,
+                    None => (None, false),
                 };
-                let name = sender.as_ref().and_then(|user| {
-                    let theirs = writer.as_ref().map(|member| member.name());
-                    crate::names::of(&room, user, theirs)
-                });
                 results.push(json!({
-                    "name": name,
-                    "direct": rooms::is_direct(&room).await,
                     "room": room.room_id(),
                     "room_name": rooms::name(&room).await,
                     "event": id,
                     "sender": sender,
+                    "name": name,
+                    "twin": twin,
                     "at": disappearing::sane(at.get().into()),
                     "expires_at": ends,
                     "content": content,
                 }));
             }
+            more |= pages.load(Ordering::Relaxed) == PAGES;
         }
         // As on a full disk. "Nothing found" would be wrong.
         if failed && results.is_empty() {
@@ -1307,6 +1342,9 @@ impl Engine {
         Ok(json!({ "results": results, "more": more }))
     }
 }
+
+/// How much of a chat one search looks at, at most.
+const PAGES: usize = 10;
 
 /// What goes into a message besides its words. All of it is encrypted with them.
 ///
@@ -1713,9 +1751,13 @@ fn warning(shield: TimelineEventShieldState) -> Option<&'static str> {
 }
 
 fn is_forwarded(event: &EventTimelineItem) -> bool {
-    let first = event.original_json();
-    let first = first.and_then(|json| json.get_field::<Value>("content").ok().flatten());
-    first.is_some_and(|content| content[FORWARDED] == json!(true))
+    event.original_json().is_some_and(is_passed_on)
+}
+
+/// Whether whoever sent it says that somebody else wrote it.
+pub(crate) fn is_passed_on<T>(event: &Raw<T>) -> bool {
+    let content = event.get_field::<Value>("content").ok().flatten();
+    content.is_some_and(|content| content[FORWARDED] == json!(true))
 }
 
 /// What a change to the chat's settings says, so that the note about it can name it.
@@ -1749,6 +1791,13 @@ fn setting(event: &Value) -> Value {
         }
         _ => Value::Null,
     }
+}
+
+async fn message_with(timeline: &Timeline, id: &TimelineEventItemId) -> Option<MessageType> {
+    let items = timeline.items().await;
+    let mut items = items.iter().filter_map(|item| item.as_event());
+    let item = items.find(|item| item.identifier() == *id)?;
+    Some(item.content().as_message()?.msgtype().clone())
 }
 
 /// The message that this one changes, if it does.
@@ -1886,17 +1935,11 @@ pub(crate) fn content(content: &TimelineItemContent, reader: &Reader) -> Value {
                     value
                 }
                 MsgLikeKind::Redacted => json!({ "kind": "deleted" }),
-                MsgLikeKind::UnableToDecrypt(message) => {
-                    // The key is here. What's missing is this person's word on whoever wrote it.
-                    let asks = matches!(
-                        message,
-                        EncryptedMessage::MegolmV1AesSha2 {
-                            cause: UtdCause::VerificationViolation,
-                            ..
-                        }
-                    );
-                    json!({ "kind": "undecryptable", "why": asks.then_some("identity") })
-                }
+                MsgLikeKind::UnableToDecrypt(EncryptedMessage::MegolmV1AesSha2 {
+                    cause: UtdCause::VerificationViolation,
+                    ..
+                }) => json!({ "kind": "undecryptable", "other_identity": true }),
+                MsgLikeKind::UnableToDecrypt(_) => json!({ "kind": "undecryptable" }),
                 _ => json!({ "kind": "unsupported" }),
             };
             if let Some(reply) = &message.in_reply_to {
@@ -1938,17 +1981,55 @@ pub(crate) fn content(content: &TimelineItemContent, reader: &Reader) -> Value {
             "declined_by": declined_by,
         }),
         TimelineItemContent::ProfileChange(change) => {
+            // The server can write any words here as somebody's name, before or after. So it stands
+            // here only if they say themselves that they're called that.
             let name = change.displayname_change();
+            let new = name.and_then(|name| name.new.as_ref());
+            let theirs = names::heard_by(&reader.own, change.user_id());
             json!({
                 "kind": "profile",
                 "change": if name.is_some() { "name" } else { "picture" },
                 "person": change.user_id(),
-                "person_name": name.and_then(|name| name.new.as_ref()),
-                "old_name": name.and_then(|name| name.old.as_ref()),
+                "person_name": new.filter(|new| theirs.as_deref() == Some(new.trim())),
             })
         }
         _ => json!({ "kind": "unsupported" }),
     }
+}
+
+/// Everything in the chat that shows the name of one of these, to show it again.
+fn shown_with(
+    shown: &eyeball_im::Vector<Arc<TimelineItem>>,
+    people: &BTreeSet<OwnedUserId>,
+) -> Vec<VectorDiff<Arc<TimelineItem>>> {
+    let is_with = |item: &TimelineItem| {
+        let Some(event) = item.as_event() else {
+            return false;
+        };
+        let about = match event.content() {
+            TimelineItemContent::ProfileChange(change) => Some(change.user_id()),
+            TimelineItemContent::MembershipChange(change) => Some(change.user_id()),
+            _ => None,
+        };
+        let quoted = match event.content() {
+            TimelineItemContent::MsgLike(message) => message.in_reply_to.as_ref(),
+            _ => None,
+        };
+        let quoted = quoted.and_then(|quoted| match &quoted.event {
+            TimelineDetails::Ready(quoted) => Some(&*quoted.sender),
+            _ => None,
+        });
+        [Some(event.sender()), about, quoted]
+            .into_iter()
+            .flatten()
+            .any(|user| people.contains(user))
+    };
+    let with = shown.iter().enumerate().filter(|(_, item)| is_with(item));
+    with.map(|(index, item)| VectorDiff::Set {
+        index,
+        value: item.clone(),
+    })
+    .collect()
 }
 
 /// A quoted message doesn't quote again, and is no way around what holds for
@@ -1969,6 +2050,7 @@ fn quoted(event: &EmbeddedEvent, reader: &Reader) -> Value {
         {
             return json!({ "kind": "disappeared" });
         }
+        value["forwarded"] = json!(event.original_json.as_ref().is_some_and(is_passed_on));
     }
     if let Some(value) = value.as_object_mut() {
         value.remove("reply");

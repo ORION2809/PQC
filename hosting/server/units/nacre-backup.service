@@ -3,6 +3,8 @@ Description=A copy of the database
 
 [Service]
 Type=oneshot
+# Two hours for the lock, and what it does takes minutes.
+TimeoutStartSec=5h
 ExecStart=/usr/local/bin/nacre-backup
 NoNewPrivileges=yes
 ProtectSystem=strict

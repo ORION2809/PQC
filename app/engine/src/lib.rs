@@ -13,6 +13,7 @@ const _: () = assert!(
 
 mod absence;
 mod account;
+mod aside;
 mod blocked;
 mod calls;
 mod clock;
@@ -129,6 +130,8 @@ pub(crate) struct Active {
     pub own_devices: Mutex<()>,
     /// The user blocked somebody, or the server has another list of blocked people.
     pub blocked: Arc<tokio::sync::Notify>,
+    /// Something was muted or archived here.
+    pub aside: Arc<tokio::sync::Notify>,
     pub files: files::Files,
     pub gone: gone::GoneChats,
     pub missing: keys::Missing,

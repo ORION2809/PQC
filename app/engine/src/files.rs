@@ -106,6 +106,12 @@ const LARGEST: u64 = if PHONE { 200 * MB } else { 500 * MB };
 const LARGEST_PICTURE: u64 = 5 * MB;
 /// The small picture that stands for a photo or a video, whatever its message says.
 const LARGEST_SMALL: u64 = 2 * MB;
+/// A description of an encrypted file has about 400 letters. Whoever sends a longer one gets no space for it in
+/// the list of those that are still to come.
+const LONGEST_SOURCE: usize = 2000;
+/// So many files from one person wait at most. The older ones only come when somebody opens them, and the app
+/// doesn't say so beforehand.
+const MOST_WAIT: usize = 300;
 /// After so many tries a file waits for someone who opens it.
 const TRIES: u8 = 3;
 
@@ -190,12 +196,57 @@ async fn has_space(dir: &std::path::Path, size: u64) -> bool {
 }
 
 /// Everyone in a chat knows where its files are and can name them again in a message of their own.
-/// So a file belongs to the first message that named it, and goes only with that one.
+/// So a file belongs to the first message that named it. If that one goes, it stays only as long as somebody
+/// else's message names it too.
 #[derive(Serialize, Deserialize)]
 struct CameWith {
     message: OwnedEventId,
     /// When the server got the message.
     at: u64,
+    /// Who wrote it, if that was remembered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    by: Option<OwnedUserId>,
+    /// The first ones of others that name it. Which one was first is the server's word, so if that one goes, the
+    /// file stays with these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    also: Vec<CameWith>,
+}
+
+/// Of so many others.
+const MOST_ALSO: usize = 8;
+
+impl CameWith {
+    /// One more message names the file. Says whether that changes anything.
+    fn hear(&mut self, other: Self) -> bool {
+        if self.by.is_none() || self.by == other.by {
+            // Older messages can arrive later.
+            let is_first = other.at < self.at;
+            if is_first {
+                (self.message, self.at, self.by) = (other.message, other.at, other.by);
+            }
+            return is_first;
+        }
+        let is_new = self.also.len() < MOST_ALSO && self.also.iter().all(|one| one.by != other.by);
+        if is_new {
+            self.also.push(other);
+        }
+        is_new
+    }
+
+    /// This message goes. What is left of it if another one still names the file, or if it's a later one of the
+    /// same person: then the file stays as it is.
+    fn without(mut self, message: &EventId) -> Option<Self> {
+        self.also.retain(|one| one.message != message);
+        if self.message != message {
+            return Some(self);
+        }
+        let mut also = std::mem::take(&mut self.also).into_iter();
+        let next = also.next()?;
+        Some(Self {
+            also: also.collect(),
+            ..next
+        })
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -251,6 +302,21 @@ impl Default for Files {
     }
 }
 
+/// Whoever sends more and more files loses their own first ones from the list, and nobody else's.
+fn drop_oldest(all: &mut Vec<Waiting>, from: Option<&UserId>) {
+    let is_theirs = |one: &Waiting| one.from.as_deref() == from;
+    let mut too_many = all
+        .iter()
+        .filter(|one| is_theirs(one))
+        .count()
+        .saturating_sub(MOST_WAIT);
+    all.retain(|one| {
+        let goes = too_many > 0 && is_theirs(one);
+        too_many -= usize::from(goes);
+        !goes
+    });
+}
+
 /// A file that a message names.
 struct Named {
     source: MediaSource,
@@ -268,6 +334,7 @@ fn everything_in(message: &MessageType) -> Vec<Named> {
         (&file["source"], &info["size"], false),
     ]
     .into_iter()
+    .filter(|(source, ..)| source.to_string().len() <= LONGEST_SOURCE)
     .filter_map(|(source, size, small)| {
         Some(Named {
             source: serde_json::from_value(source.clone()).ok()?,
@@ -407,7 +474,9 @@ impl Engine {
         let own = event.sender == room.own_user_id();
         let at = event.origin_server_ts.get().into();
         let files: Vec<_> = sources.iter().map(|one| one.source.clone()).collect();
-        let is_new = active.claim_files(&event.event_id, at, own, files).await;
+        let is_new = active
+            .claim_files(&event.event_id, at, &event.sender, files)
+            .await;
         if !is_new {
             // The server sends some messages twice.
             let mut missing = false;
@@ -646,6 +715,7 @@ impl Active {
                     });
                 }
             }
+            drop_oldest(all, from.as_deref());
         })
         .await;
     }
@@ -656,7 +726,7 @@ impl Active {
         &self,
         message: &EventId,
         at: u64,
-        own: bool,
+        by: &UserId,
         files: Vec<MediaSource>,
     ) -> bool {
         let key = format!("{OF_MESSAGE}{message}");
@@ -667,16 +737,25 @@ impl Active {
         }
         for file in &files {
             let key = format!("{CAME_WITH}{}", name(file));
-            let first = match self.saved::<CameWith>(key.as_bytes()).await {
-                // Older messages can arrive later.
-                Some(first) => at < first.at,
+            let own = Some(by) == self.client.user_id();
+            let this = CameWith {
+                message: message.to_owned(),
+                at,
+                by: Some(by.to_owned()),
+                also: vec![],
+            };
+            match self.saved::<CameWith>(key.as_bytes()).await {
+                Some(mut first) => {
+                    if first.hear(this) {
+                        self.save(key.as_bytes(), &first).await;
+                    }
+                }
                 // What is here already came with a message from before this was remembered, or was
                 // sent from here.
-                None => own || before.is_some() || !is_cached(&self.client, file).await,
-            };
-            if first {
-                let message = message.to_owned();
-                self.save(key.as_bytes(), &CameWith { message, at }).await;
+                None if own || before.is_some() || !is_cached(&self.client, file).await => {
+                    self.save(key.as_bytes(), &this).await;
+                }
+                None => (),
             }
         }
         self.save(key.as_bytes(), &OfMessage::Files(files)).await;
@@ -696,7 +775,7 @@ impl Active {
         if !files.is_empty() {
             let files = files.into_iter().map(|one| one.source).collect();
             let at = event.timestamp().get().into();
-            self.claim_files(id, at, event.is_own(), files).await;
+            self.claim_files(id, at, event.sender(), files).await;
         }
     }
 
@@ -710,7 +789,9 @@ impl Active {
             let files: Vec<_> = files.into_iter().map(|one| one.source).collect();
             if !files.is_empty() {
                 let at = event.timestamp().map_or(0, |at| at.get().into());
-                self.claim_files(&id, at, false, files).await;
+                if let Some(by) = event.sender() {
+                    self.claim_files(&id, at, &by, files).await;
+                }
             }
         }
         self.forget_files_of(&id).await;
@@ -746,8 +827,11 @@ impl Active {
             Some(OfMessage::Files(files)) => {
                 for file in &files {
                     let first = format!("{CAME_WITH}{}", name(file));
-                    let known = self.saved::<CameWith>(first.as_bytes()).await;
-                    if known.is_none_or(|first| first.message != message) {
+                    let Some(known) = self.saved::<CameWith>(first.as_bytes()).await else {
+                        continue;
+                    };
+                    if let Some(left) = known.without(message) {
+                        self.save(first.as_bytes(), &left).await;
                         continue;
                     }
                     self.change_waiting(|all| all.retain(|one| !is(&one.source, file)))
@@ -775,6 +859,36 @@ mod tests {
 
     use super::*;
 
+    /// Bob names Alice's file, and the server says that he was first.
+    #[test]
+    fn a_file_stays_as_long_as_somebody_elses_message_names_it() {
+        let named = |message: &str, at, by: &str| CameWith {
+            message: message.try_into().unwrap(),
+            at,
+            by: Some(by.try_into().unwrap()),
+            also: vec![],
+        };
+        let id = |name: &str| OwnedEventId::try_from(name).unwrap();
+        let (alice, bob) = ("@alice:example.org", "@bob:example.org");
+        let mut file = named("$alices", 10, alice);
+        assert!(file.hear(named("$bobs", 5, bob)));
+        assert!(!file.hear(named("$bobs2", 4, bob)), "one for each person");
+        assert!(!file.hear(named("$later", 20, alice)));
+        assert_eq!(file.message, id("$alices"));
+        let file = file.without(&id("$later")).unwrap();
+        let mut file = file.without(&id("$bobs")).unwrap();
+        assert!(file.also.is_empty());
+        assert!(file.hear(named("$alices0", 8, alice)));
+        assert!(file.without(&id("$alices0")).is_none());
+
+        // Bob's came here first.
+        let mut file = named("$bobs", 5, bob);
+        assert!(file.hear(named("$alices", 3, alice)));
+        let file = file.without(&id("$bobs")).unwrap();
+        assert_eq!(file.message, id("$alices"));
+        assert!(file.without(&id("$alices")).is_none());
+    }
+
     #[test]
     fn a_file_may_be_a_little_larger_than_its_message_says() {
         let picture = MediaSource::Plain(owned_mxc_uri!("mxc://example.org/picture"));
@@ -797,6 +911,28 @@ mod tests {
                      "k": "A".repeat(43) },
         } });
         serde_json::from_value(file).unwrap()
+    }
+
+    #[test]
+    fn nobody_fills_the_list_of_files_that_wait() {
+        let (ann, ben) = (owned_user_id!("@ann:x"), owned_user_id!("@ben:x"));
+        let waiting = |from: &OwnedUserId, size: usize| Waiting {
+            source: encrypted(),
+            size: Some(size as u64),
+            later: true,
+            tries: 0,
+            no_space: false,
+            small: false,
+            from: Some(from.clone()),
+            since: 0,
+        };
+        let mut all = vec![waiting(&ben, 0)];
+        all.extend((0..MOST_WAIT + 5).map(|size| waiting(&ann, size)));
+        drop_oldest(&mut all, Some(&ann));
+        assert_eq!(all.len(), MOST_WAIT + 1);
+        assert_eq!(all[0].from.as_ref(), Some(&ben));
+        assert_eq!(all[1].size, Some(5));
+        assert!(serde_json::to_string(&encrypted()).unwrap().len() < LONGEST_SOURCE / 2);
     }
 
     #[test]

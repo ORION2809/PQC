@@ -44,7 +44,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    Active, Engine, Error, Result, done, ended, let_in, long,
+    Active, Engine, Error, Result,
+    aside::{self, What},
+    done, ended, let_in, long,
     names::{self, Picture},
     parse,
     timeline::{self, Reader},
@@ -235,11 +237,13 @@ impl Engine {
                         .map(|person| self.must_be_reachable(&active, person));
                     join_all(asked).await.into_iter().collect::<Result<()>>()?;
                 }
-                let_in::begin(client, &people).await?;
+                let_in::begin(client, &name, &people).await?;
                 let room = create(client, Some(name.clone()), topic, people.clone())
                     .await
                     .map_err(|error| too_many_at_once(error, people.len()))?;
+                is_a_group(&room).await?;
                 let_in::let_in(&room, &people).await?;
+                let_in::is_made(client, &name, &people).await?;
                 let_in::call_it(&room, &name).await?;
                 // The others wait for it before they write. If it fails, it's told again later.
                 if let Err(error) = let_in::tell(&room).await {
@@ -456,6 +460,7 @@ impl Engine {
                 } else {
                     room.remove_tag(archived()).await?;
                 }
+                aside::set(&active, room.room_id(), What::Archived, on).await?;
                 done()
             }
             "rooms.mute" => {
@@ -471,6 +476,7 @@ impl Engine {
                     settings.delete_user_defined_room_rules(&room).await?;
                     known.clear_user_defined_notification_mode();
                 }
+                aside::set(&active, &room, What::Muted, on).await?;
                 self.emit("rooms.list", room_list(&active).await?);
                 done()
             }
@@ -922,7 +928,7 @@ async fn begun_with(client: &Client, person: &UserId) -> Option<Room> {
             .creators()
             .is_some_and(|all| all.iter().any(|one| one == room.own_user_id()));
         if is_ours
-            && contact(&room).is_none()
+            && other_person(&room).await.is_none()
             && room.name().is_none_or(|name| name.is_empty())
             && room.active_members_count() <= 2
             // The server names the members of a new room only when it's asked.
@@ -1016,8 +1022,9 @@ async fn accept(client: &Client, room: &Room) -> Result<Option<OwnedUserId>> {
             }
         })?;
     }
-    if let Some(inviter) = &inviter {
-        is_with(room, inviter).await?;
+    match &inviter {
+        Some(inviter) => is_with(room, inviter).await?,
+        None => is_a_group(room).await?,
     }
     if let Some(host) = into_group
         && let Err(error) = let_in::came_in(room, &host).await
@@ -1566,7 +1573,8 @@ async fn summary(room: &Room) -> Value {
     } else {
         None
     };
-    let muted = room.cached_user_defined_notification_mode() == Some(RoomNotificationMode::Mute);
+    // Not what the server says of it.
+    let muted = aside::is(room, What::Muted);
 
     let blocked = match &contact {
         Some(contact) => {
@@ -1611,7 +1619,7 @@ async fn summary(room: &Room) -> Value {
         "mentions": mentions,
         "marked_unread": !over && room.is_marked_unread(),
         "pinned": tags.contains_key(&TagName::Favorite),
-        "archived": tags.contains_key(&archived()),
+        "archived": aside::is(room, What::Archived),
         "muted": muted,
         "in_call": !over && long("who is in a call", crate::calls::goes_on(room)).await,
         "people": room.active_members_count(),
@@ -1631,13 +1639,19 @@ async fn is_after_what_was_read(room: &Room, at: Option<u64>) -> bool {
 }
 
 pub(crate) async fn name(room: &Room) -> String {
-    // A chat for two has the name of the other person, unless somebody gave it one.
-    if room.name().is_none_or(|name| name.is_empty())
-        && let Some(contact) = other_person(room).await
-        && let Some(name) = names::of(room, &contact, None)
+    // A chat for two has the name of the other person. The app gives it no other, and one that stands on
+    // the server could be somebody else's.
+    if let Some(contact) = other_person(room).await
         && is_for_two(room).await
     {
-        return name;
+        if let Some(name) = names::of(room, &contact, None) {
+            return name;
+        }
+        if room.name().is_some_and(|name| !name.is_empty()) {
+            let member = room.get_member_no_sync(&contact).await.ok().flatten();
+            let name = member.and_then(|member| member.display_name().map(ToOwned::to_owned));
+            return name.unwrap_or_else(|| contact.to_string());
+        }
     }
     if let Some(name) = let_in::name(room).await
         && other_person(room).await.is_none()
@@ -1719,20 +1733,30 @@ const FOR_TWO: &str = "nacre.for_two.";
 /// Remember whom this chat is with, now that something is sent to it. Later
 /// the server can't make a group of it, or put someone else in their place.
 pub(crate) async fn remember_contact(room: &Room) -> Result<()> {
-    match contact(room) {
+    match other_person(room).await {
         Some(contact) => is_with(room, &contact).await,
-        None => Ok(()),
+        None => is_a_group(room).await,
     }
+}
+
+/// Remember that this isn't a chat for two. The server could say later that it's one, with somebody of
+/// its own, and then nobody would ask any more who let them in.
+async fn is_a_group(room: &Room) -> Result<()> {
+    remember(room, "").await
 }
 
 /// The same when this device knows it by itself, because the chat was started or accepted here. The
 /// server could keep the list of such chats back, and then nobody would look who else is in it.
 async fn is_with(room: &Room, contact: &UserId) -> Result<()> {
+    remember(room, contact.as_str()).await
+}
+
+async fn remember(room: &Room, with: &str) -> Result<()> {
     if remembered(room).await?.is_none() {
         let key = format!("{FOR_TWO}{}", room.room_id());
         room.client()
             .state_store()
-            .set_custom_value(key.as_bytes(), contact.as_bytes().to_vec())
+            .set_custom_value(key.as_bytes(), with.as_bytes().to_vec())
             .await?;
     }
     Ok(())
@@ -1748,7 +1772,13 @@ pub(crate) async fn forget_contact(client: &Client, room: &RoomId) -> Result<()>
     Ok(())
 }
 
-async fn remembered(room: &Room) -> Result<Option<OwnedUserId>> {
+enum Known {
+    ForTwo(OwnedUserId),
+    Group,
+}
+
+/// What this device wrote down about whom the chat is with.
+async fn remembered(room: &Room) -> Result<Option<Known>> {
     let key = format!("{FOR_TWO}{}", room.room_id());
     let client = room.client();
     let saved = client
@@ -1757,13 +1787,31 @@ async fn remembered(room: &Room) -> Result<Option<OwnedUserId>> {
         .await?;
     Ok(saved
         .and_then(|saved| String::from_utf8(saved).ok())
-        .and_then(|saved| UserId::parse(saved).ok()))
+        .and_then(|saved| match &*saved {
+            "" => Some(Known::Group),
+            contact => UserId::parse(contact).ok().map(Known::ForTwo),
+        }))
+}
+
+/// The other person of a chat for two. The server's word on it counts only for a chat of which this
+/// device knows nothing yet.
+async fn with_whom(room: &Room) -> Result<Option<OwnedUserId>> {
+    Ok(match remembered(room).await? {
+        Some(Known::ForTwo(contact)) => Some(contact),
+        Some(Known::Group) => None,
+        None => match contact(room) {
+            Some(_) if let_in::knows_people(room).await? => None,
+            contact => contact,
+        },
+    })
 }
 
 /// The other person of a chat for two.
 pub(crate) async fn other_person(room: &Room) -> Option<OwnedUserId> {
-    let known = remembered(room).await.ok().flatten();
-    known.or_else(|| contact(room))
+    with_whom(room).await.unwrap_or_else(|error| {
+        tracing::warn!("Nobody can say whom a chat is with: {error}");
+        contact(room)
+    })
 }
 
 pub(crate) async fn has_left(room: &Room, user: &UserId) -> bool {
@@ -1785,7 +1833,7 @@ pub(crate) async fn has_left(room: &Room, user: &UserId) -> bool {
 ///
 /// If the device can't look that up right now, it's an error, or they would seem to be alone.
 pub(crate) async fn intruders(room: &Room) -> Result<Vec<OwnedUserId>> {
-    let Some(contact) = remembered(room).await?.or_else(|| contact(room)) else {
+    let Some(contact) = with_whom(room).await? else {
         return Ok(Vec::new());
     };
     let members = room.members_no_sync(RoomMemberships::ACTIVE).await?;
@@ -1918,6 +1966,9 @@ fn who_came(
 /// Whether this is a chat for two, and only two are in it. The server's word on it counts until
 /// something was sent there, see `remember_contact`.
 pub(crate) async fn is_direct(room: &Room) -> bool {
+    if matches!(remembered(room).await, Ok(Some(Known::Group))) {
+        return false;
+    }
     let known = other_person(room).await.is_some() || room.is_direct().await.unwrap_or(false);
     known && is_for_two(room).await
 }
@@ -1944,16 +1995,43 @@ async fn has_ended(room: &Room) -> bool {
     end.is_some_and(|end| end <= crate::disappearing::now())
 }
 
+/// Whether somebody else in this group has that name too, or whoever has it isn't there any more.
+/// What somebody in a chat is called, and whether somebody else there is called the same.
+pub(crate) async fn called(room: &Room, user: &UserId) -> (Option<String>, bool) {
+    let member = room.get_member_no_sync(user).await.ok().flatten();
+    let of_server = member.as_ref().and_then(|member| member.display_name());
+    let name = names::of(room, user, of_server);
+    let twin = user != room.own_user_id() && has_a_twin(room, user, name.as_deref()).await;
+    (name, twin)
+}
+
+async fn has_a_twin(room: &Room, user: &UserId, name: Option<&str>) -> bool {
+    let Some(name) = name.filter(|_| room.active_members_count() > 2) else {
+        return false;
+    };
+    let plain = |name: &str| -> String {
+        let letters = name.chars().filter(|one| one.is_alphanumeric());
+        letters.flat_map(char::to_lowercase).collect()
+    };
+    let name = plain(name);
+    let people = room.members_no_sync(RoomMemberships::ACTIVE).await;
+    people.unwrap_or_default().iter().any(|member| {
+        let theirs = names::of(room, member.user_id(), member.display_name());
+        member.user_id() != user && theirs.is_some_and(|theirs| plain(&theirs) == name)
+    })
+}
+
 async fn preview(room: &Room) -> (Value, Option<u64>) {
     let recency = room.latest_event_timestamp().map(|at| at.get().into());
-    let (unprotected, edited, over) = match std::ops::Deref::deref(room).latest_event() {
+    let (unprotected, edited, forwarded, over) = match std::ops::Deref::deref(room).latest_event() {
         BaseLatest::Remote(event) => (
             event.encryption_info().is_none(),
             timeline::changes(event.raw()).is_some(),
+            timeline::is_passed_on(event.raw()),
             crate::disappearing::is_over(event.raw())
                 || crate::disappearing::edits_what_is_over(room, event.raw()).await,
         ),
-        _ => (false, false, false),
+        _ => (false, false, false, false),
     };
     let reader = Reader::of(room);
     let (value, at) = match RoomExt::latest_event(room).await {
@@ -1967,6 +2045,16 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
             let mut content = timeline::content(&content, &reader);
             if edited && content["kind"] == "message" {
                 content["edited"] = json!(true);
+            }
+            if forwarded && content["kind"] == "message" {
+                content["forwarded"] = json!(true);
+            }
+            if content["kind"] == "deleted"
+                && let BaseLatest::Remote(event) = std::ops::Deref::deref(room).latest_event()
+                && let Some(id) = event.event_id()
+                && !ended::is_proven(room, id).await
+            {
+                content["unproven"] = json!(true);
             }
             // Words that reached us without encryption are never shown.
             let over = over || content["kind"] == "deleted" && has_ended(room).await;
@@ -1984,8 +2072,10 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
                 _ => None,
             };
             let name = names::of(room, &sender, name);
-            let value =
-                json!({ "own": is_own, "sender": sender, "name": name, "content": content });
+            let is_twin = !is_own && has_a_twin(room, &sender, name.as_deref()).await;
+            let value = json!({
+                "own": is_own, "sender": sender, "name": name, "twin": is_twin, "content": content,
+            });
             (value, Some(timestamp.get().into()))
         }
         LatestEventValue::Local {

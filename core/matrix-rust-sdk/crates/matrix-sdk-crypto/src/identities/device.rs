@@ -123,7 +123,8 @@ pub struct DeviceData {
     #[serde(default)]
     signs_since: Option<MilliSecondsSinceUnixEpoch>,
     /// We knew this device before its owner had a certificate, so it counts
-    /// without one. Devices that were stored without this field are older.
+    /// without one, until it shows its first one. Devices that were stored
+    /// without this field are older.
     #[cfg(feature = "post-quantum")]
     #[serde(default = "yes")]
     known_before: bool,
@@ -1256,7 +1257,9 @@ impl DeviceData {
     pub(crate) fn can_use(&self, _session: &Session) -> bool {
         #[cfg(feature = "post-quantum")]
         return _session.creation_time != ONLY_FOR_READING
-            && (self.ml_dsa_signing_key().is_none() || _session.proof() == SessionProof::MlDsa);
+            && _session.may_be_with(self)
+            && (self.ml_dsa_signing_key().is_none()
+                || _session.proof_for(self) == SessionProof::MlDsa);
 
         #[cfg(not(feature = "post-quantum"))]
         true
@@ -1298,6 +1301,9 @@ impl DeviceData {
         let promises = |hybrid: &Option<HybridDevice>| hybrid.as_ref().map(|h| h.signs_keys);
         let new = hybrid != self.hybrid && promises(&hybrid) >= promises(&self.hybrid);
         if new {
+            // From here on nothing less will do, also after its Ed25519 key signed something else
+            // about it.
+            self.known_before = false;
             self.hybrid = hybrid;
             if self.ml_dsa_signing_key().is_some() && self.signs_since.is_none() {
                 self.signs_since = Some(MilliSecondsSinceUnixEpoch::now());

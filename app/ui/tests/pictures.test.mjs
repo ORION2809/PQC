@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { cleaned, cleanVideo, kindOf, moves, plainName, sizeOf, scaleFor } from '../src/pictures.ts'
+import { cleaned, cleanVideo, isPlaylist, kindOf, moves, plainName, safeType, sizeOf, scaleFor } from '../src/pictures.ts'
 
 /** Three points wide and two high. All but the last two have PLACE written into them, and png, gif and webp move. */
 const PICTURES = {
@@ -29,6 +29,14 @@ test('A picture that claims to be huge says so before it’s drawn', () => {
   new DataView(png.buffer).setUint32(16, 23_000)
   new DataView(png.buffer).setUint32(20, 23_000)
   assert.deepEqual(sizeOf(png), { width: 23_000, height: 23_000 })
+})
+
+test('A GIF whose pictures are larger than it says counts as large', () => {
+  const gif = bytes('gif')
+  const first = gif.indexOf(0x2c, 60)
+  new DataView(gif.buffer).setUint16(first + 5, 23_000, true)
+  new DataView(gif.buffer).setUint16(first + 7, 20_000, true)
+  assert.deepEqual(sizeOf(gif), { width: 23_000, height: 20_000 })
 })
 
 test('A broken picture has no size, and nothing hangs', () => {
@@ -121,4 +129,18 @@ test('a long screenshot stays readable, and a photo gets as small as before', ()
   assert.deepEqual(small(4000, 3000, 640, 320, 1e6), [640, 480])
   const [w, h] = small(1080, 12000, 640, 320, 1e6)
   assert.ok(w > 250 && w * h <= 1.01e6, `${w} x ${h}`)
+})
+
+test('no sound is a list of other files', () => {
+  for (const type of ['audio/mpegurl', 'audio/x-mpegurl', 'audio/x-scpls', 'application/vnd.apple.mpegurl', 'video/x-ms-asf', 'text/html', 'image/svg+xml', 'audio/mp4\n']) assert.equal(safeType(type), 'application/octet-stream', type)
+  for (const type of ['audio/webm', 'audio/mp4', 'audio/ogg', 'audio/mpeg', 'video/mp4', 'image/png']) assert.equal(safeType(type), type)
+  const list = '#EXTM3U\n#EXTINF:1,\nhttps://example.org/a.aac'
+  const wide = (text) => new Uint8Array([...text].flatMap((one) => [one.charCodeAt(0), 0]))
+  for (const start of ['', '\ufeff', '\n  ', 'ID3']) assert.ok(isPlaylist(new TextEncoder().encode(start + list)), start)
+  assert.ok(isPlaylist(wide(list)))
+  assert.ok(isPlaylist(new TextEncoder().encode('[playlist]\nFile1=https://example.org')))
+  assert.ok(isPlaylist(new TextEncoder().encode('<asx version="3">')))
+  const clip = readFileSync(new URL('../../../tests/ui/media/clip.webm', import.meta.url))
+  assert.ok(!isPlaylist(new Uint8Array(clip)))
+  for (const first of [[0x49, 0x44, 0x33, 4], [0xff, 0xfb, 0x90], [0, 0, 0, 0x20, 0x66, 0x74, 0x79, 0x70], [0x4f, 0x67, 0x67, 0x53], [0x52, 0x49, 0x46, 0x46], [0xff, 0xf1], [...'#!AMR'].map((one) => one.charCodeAt(0))]) assert.ok(!isPlaylist(new Uint8Array(first)), String(first))
 })

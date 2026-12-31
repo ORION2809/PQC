@@ -87,7 +87,7 @@ pub(crate) struct Marks<'a> {
     /// Whether a deletion of it is going to be signed.
     pub signed_deletions: bool,
     /// The message that this device sent before it.
-    pub after: Option<&'a str>,
+    pub after: &'a [String],
     pub written: Option<ruma::MilliSecondsSinceUnixEpoch>,
 }
 
@@ -637,6 +637,13 @@ impl OutboundGroupSession {
         marks: Marks<'_>,
     ) -> OutboundGroupSessionEncryptionResult {
         #[derive(Serialize)]
+        #[serde(untagged)]
+        enum After<'a> {
+            One(&'a str),
+            Any(&'a [String]),
+        }
+
+        #[derive(Serialize)]
         struct Payload<'a> {
             #[serde(rename = "type")]
             event_type: &'a str,
@@ -650,7 +657,7 @@ impl OutboundGroupSession {
             signed_deletions: bool,
             // The name is `AFTER`.
             #[serde(rename = "io.github.orion2809.after", skip_serializing_if = "Option::is_none")]
-            after: Option<&'a str>,
+            after: Option<After<'a>>,
             // The name is `WRITTEN`.
             #[serde(
                 rename = "io.github.orion2809.written",
@@ -667,7 +674,11 @@ impl OutboundGroupSession {
             content,
             room_id: &self.room_id,
             signed_deletions: marks.signed_deletions,
-            after: marks.after,
+            after: match marks.after {
+                [] => None,
+                [name] => Some(After::One(name)),
+                names => Some(After::Any(names)),
+            },
             written: marks.written,
             pad: "",
         };

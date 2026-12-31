@@ -12,7 +12,7 @@ use std::{
 use futures_util::StreamExt;
 use matrix_sdk::{
     Client,
-    encryption::identities::Device,
+    encryption::{identities::Device, symmetric_backup::SymmetricBackup},
     ruma::{DeviceId, DeviceKeyAlgorithm, OwnedDeviceId, UserId},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 
 use crate::{
     Active, Engine, Result,
+    clock::to_sign,
     disappearing::{internal, now},
     trust::own_other_devices,
 };
@@ -34,6 +35,8 @@ const TELL_AGAIN: Duration = Duration::from_secs(20);
 const REMOVED: &[u8] = b"nacre.own_devices.removed";
 /// Those that were there when this device began to look. Only the server said so.
 const FIRST: &[u8] = b"nacre.own_devices.first";
+/// Nobody has had that many. Another device can say anything.
+const MOST_OUT: usize = 1000;
 /// By each other device of this user that said so: the ones that it knows.
 const HEARD: &[u8] = b"nacre.own_devices.heard";
 
@@ -143,10 +146,10 @@ pub(crate) async fn is_out(client: &Client, user: &UserId, device: &DeviceId) ->
 /// removed. Whoever has that one can approve more of them. So it's told nothing and isn't believed.
 pub(crate) async fn unclear(client: &Client) -> Result<impl Fn(&str) -> bool + use<>> {
     let removed = removed(client).await?;
+    let out = kept_out(client).await?;
     let known = saved(client).await?;
     Ok(move |mark: &str| {
-        let is_any_out =
-            !removed.is_empty() && !removed.contains_key(<&DeviceId>::from(id_in(mark)));
+        let is_any_out = !removed.is_empty() && !out.contains(<&DeviceId>::from(id_in(mark)));
         is_any_out && known.as_ref().is_some_and(|known| !known.is_clear(mark))
     })
 }
@@ -162,8 +165,9 @@ pub(crate) async fn added(client: &Client) -> Result<impl Fn(&Device) -> Option<
 /// removed one itself can still be on the server's list for a moment.
 async fn later(client: &Client) -> Result<impl Fn(&DeviceId) -> u64 + use<>> {
     let removed = removed(client).await?;
+    let out = kept_out(client).await?;
     Ok(move |device: &DeviceId| {
-        if removed.is_empty() || removed.contains_key(device) {
+        if removed.is_empty() || out.contains(device) {
             LATER
         } else {
             0
@@ -186,11 +190,11 @@ pub(crate) async fn to_ask_about(client: &Client) -> Result<Vec<Value>> {
     }
     // One that isn't there any more could read everything while it was.
     let there: Marks = there.iter().map(mark).collect();
-    let removed = removed(client).await?;
+    let out = kept_out(client).await?;
     for (mark, at) in saved(client).await?.unwrap_or_default().0 {
         let id = <&DeviceId>::from(id_in(&mark));
         let is_due = at.is_some_and(|at| at + later(id) <= now());
-        if is_due && !there.contains(&mark) && !removed.contains_key(id) {
+        if is_due && !there.contains(&mark) && !out.contains(id) {
             all.push(json!({ "id": id, "mark": mark, "name": null, "at": at, "gone": true }));
         }
     }
@@ -217,6 +221,14 @@ pub(crate) async fn are_known(active: &Active, marks: &Marks) -> Result<()> {
         .collect();
     let let_in = client.encryption().let_back_in(&ids).await;
     let_in.map_err(internal)?;
+    // What another device said before that counts no more, also if it gets here only now.
+    let mut out = removed(client).await?;
+    let at = to_sign();
+    out.iter_mut()
+        .filter(|(id, _)| ids.contains(id))
+        .for_each(|(_, was)| *was = at.max(*was));
+    put(client, REMOVED, &out).await?;
+    look_at_backup(client).await?;
     drop(turn);
     Ok(())
 }
@@ -255,7 +267,15 @@ pub(crate) async fn heard(active: &Active, by: String, these: Marks) -> Result<(
     let turn = active.own_devices.lock().await;
     let client = &active.client;
     let mut all: BTreeMap<String, Marks> = load(client, HEARD).await?.unwrap_or_default();
-    all.entry(by).or_default().extend(these);
+    // Those that were removed since have said nothing. And nobody has so many.
+    let out = kept_out(client).await?;
+    all.retain(|by, _| !out.contains(<&DeviceId>::from(id_in(by))));
+    let known = all.entry(by).or_default();
+    for one in these.into_iter().filter(|one| one.len() <= 400) {
+        if known.len() < MOST_OUT {
+            known.insert(one);
+        }
+    }
     put(client, HEARD, &all).await?;
     drop(turn);
     look(active).await.map(drop)
@@ -282,7 +302,15 @@ pub(crate) async fn remove(
 ) -> Result<()> {
     remove.await?;
     let turn = active.own_devices.lock().await;
-    let at = now();
+    let at = to_sign();
+    let backup = active.client.encryption().symmetric_backup();
+    if let Some(key) = backup.key().await? {
+        // Any approved device gets it, or had the recovery key.
+        let ids = ids.iter().map(ToString::to_string);
+        backup
+            .note_who_has(&SymmetricBackup::name(&key), ids)
+            .await?;
+    }
     shut_out(active, &ids.iter().map(|id| (id.clone(), at)).collect()).await?;
     drop(turn);
     let client = active.client.clone();
@@ -295,6 +323,12 @@ pub(crate) async fn remove(
 }
 
 type Removed = BTreeMap<OwnedDeviceId, u64>;
+
+/// Those that were removed, without any that the user took back since. Another one can come under that name.
+async fn kept_out(client: &Client) -> Result<BTreeSet<OwnedDeviceId>> {
+    let out = client.encryption().who_is_kept_out().await;
+    Ok(out.map_err(internal)?.into_iter().collect())
+}
 
 async fn removed(client: &Client) -> Result<Removed> {
     let saved = client.state_store().get_custom_value(REMOVED).await?;
@@ -313,7 +347,44 @@ async fn shut_out(active: &Active, new: &Removed) -> Result<()> {
     all.extend(new.clone());
     let all = serde_json::to_vec(&all)?;
     client.state_store().set_custom_value(REMOVED, all).await?;
+    distrust_what_they_have(client).await
+}
+
+/// Whoever has a device that was removed knows the key of the backup. With the server's help they can put
+/// keys there that say they're from a contact, and then write in that person's name. So nothing is taken
+/// from there until the user makes a new recovery key.
+///
+/// Other devices of this user hear the name of the key that this one has. If they have a newer one that
+/// the removed device got too, they know that by themselves.
+async fn look_at_backup(client: &Client) -> Result<()> {
+    distrust_what_they_have(client).await?;
+    let backup = client.encryption().symmetric_backup();
+    if let Some(key) = backup.key().await? {
+        let who = backup.who_has(&SymmetricBackup::name(&key)).await?;
+        if who.is_disjoint(&names_of(kept_out(client).await?)) {
+            backup.distrust(false).await?;
+        }
+    }
     Ok(())
+}
+
+/// See [`SymmetricBackup::distrust_what_they_have`].
+pub(crate) async fn distrust_what_they_have(client: &Client) -> Result<()> {
+    let out = names_of(kept_out(client).await?);
+    let backup = client.encryption().symmetric_backup();
+    Ok(backup.distrust_what_they_have(&out).await?)
+}
+
+/// Another device of this user says that whoever was removed has the key with this name.
+pub(crate) async fn distrust_key(client: &Client, name: &str) -> Result<()> {
+    let backup = client.encryption().symmetric_backup();
+    let out = names_of(kept_out(client).await?);
+    backup.note_who_has(name, out).await?;
+    Ok(backup.distrust_key(name).await?)
+}
+
+fn names_of(ids: BTreeSet<OwnedDeviceId>) -> BTreeSet<String> {
+    ids.into_iter().map(|id| id.to_string()).collect()
 }
 
 /// The devices that get nothing from here, and since when.
@@ -330,14 +401,37 @@ pub(crate) async fn who_is_out(client: &Client) -> Result<Removed> {
         .collect())
 }
 
+/// What counts of it: only news, and nothing from days to come. Of too many names, only those of devices
+/// that were `seen`.
+fn believed(all: Removed, known: &Removed, seen: Option<&[OwnedDeviceId]>, latest: u64) -> Removed {
+    all.into_iter()
+        .map(|(id, at)| (id, at.min(latest)))
+        .filter(|(id, at)| {
+            known.get(id).is_none_or(|known| known < at)
+                && seen.is_none_or(|seen| seen.contains(id))
+                && id.as_str().len() <= 255
+        })
+        .collect()
+}
+
 /// Another device of this user removed these. It says so again whenever it starts, and that counts
 /// once: the user can have said since that one is theirs.
-pub(crate) async fn are_out(active: &Active, mut all: Removed) -> Result<()> {
+///
+/// The one that says so can be the one that is to be removed. So it doesn't fill this one with names, and no
+/// time that is still to come makes its word the last one.
+pub(crate) async fn are_out(active: &Active, all: Removed) -> Result<()> {
     let _turn = active.own_devices.lock().await;
-    let known = removed(&active.client).await?;
-    all.retain(|id, at| {
-        Some(&**id) != active.client.device_id() && known.get(id).is_none_or(|known| known < at)
-    });
+    let client = &active.client;
+    let known = removed(client).await?;
+    let is_full = known.len() + all.len() > MOST_OUT;
+    let mut seen = seen(client).await?;
+    if is_full {
+        let there = own_other_devices(client).await?;
+        seen.extend(there.iter().map(|device| device.device_id().to_owned()));
+    }
+    let seen = is_full.then_some(&*seen);
+    let mut all = believed(all, &known, seen, to_sign());
+    all.retain(|id, _| Some(&**id) != client.device_id());
     if all.is_empty() {
         return Ok(());
     }
@@ -467,7 +561,26 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
-    use super::{Known, Marks};
+    use super::{Known, Marks, Removed, believed};
+
+    /// It could be the thief's device that says so.
+    #[test]
+    fn what_another_device_says_of_removed_ones_has_its_limits() {
+        let some = |all: &[(&str, u64)]| -> Removed {
+            all.iter().map(|(id, at)| ((*id).into(), *at)).collect()
+        };
+        let known = some(&[("TABLET", 1000), ("OLD", 3000)]);
+        let said = some(&[("TABLET", u64::MAX), ("OLD", 2000), ("NEW", 1500)]);
+        let news = believed(said.clone(), &known, None, 5000);
+        assert_eq!(news, some(&[("TABLET", 5000), ("NEW", 1500)]));
+        // The user said later that the tablet is theirs. The same word doesn't take that back.
+        let known = some(&[("TABLET", 6000), ("OLD", 3000), ("NEW", 1500)]);
+        assert_eq!(believed(said.clone(), &known, None, 5900), some(&[]));
+        let news = believed(said, &some(&[]), Some(&["OLD".into()]), 5000);
+        assert_eq!(news, some(&[("OLD", 2000)]));
+        let long = "A".repeat(256);
+        assert!(believed(some(&[(&long, 1)]), &known, None, 5000).is_empty());
+    }
 
     /// A thief who signs in as another device every now and then.
     #[test]

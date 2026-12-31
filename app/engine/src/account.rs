@@ -303,6 +303,20 @@ impl Engine {
                 let active = self.active().await?;
                 Some(json!({ "version": self.newest_app(&active).await? }))
             }
+            // Whether others see what this person has read. It's the same on all of their devices.
+            "account.receipts" => {
+                let active = self.active().await?;
+                Some(json!({ "on": crate::own::receipts(&active.client).await? }))
+            }
+            "account.set_receipts" => {
+                #[derive(serde::Deserialize)]
+                struct Choice {
+                    on: bool,
+                }
+                let Choice { on } = parse(args)?;
+                crate::own::set_receipts(&self.active().await?.client, on).await?;
+                done()
+            }
             "account.absences" => {
                 let active = self.active().await?;
                 Some(json!(self.absences(&active).await))
@@ -1187,6 +1201,9 @@ impl Engine {
         if let Err(error) = crate::let_in::start(&client).await {
             tracing::warn!("Couldn't note which groups were here before: {error}");
         }
+        if let Err(error) = crate::aside::start(&client).await {
+            tracing::warn!("Couldn't read which chats are muted: {error}");
+        }
         if let Err(error) = crate::blocked::start(&client).await {
             tracing::warn!("Couldn't read who is blocked: {error}");
         }
@@ -1213,6 +1230,7 @@ impl Engine {
             backup_behind: Default::default(),
             own_devices: Default::default(),
             blocked: Default::default(),
+            aside: Default::default(),
             files: Default::default(),
             gone: Default::default(),
             missing: Default::default(),
@@ -1239,6 +1257,7 @@ impl Engine {
         self.watch_trust(&active);
         self.watch_people(&active);
         self.watch_blocked(&active);
+        self.watch_aside(&active);
         self.hear_what_is_known(&active);
         self.watch_own_devices(&active);
         self.watch_calls(&active);

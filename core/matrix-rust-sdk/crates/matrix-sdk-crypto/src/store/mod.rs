@@ -948,9 +948,16 @@ impl Store {
         user_id: &UserId,
         curve_key: Curve25519PublicKey,
     ) -> Result<Option<Device>> {
-        self.get_user_devices(user_id)
-            .await
-            .map(|d| d.devices().find(|d| d.curve25519_key() == Some(curve_key)))
+        let devices = self.get_user_devices(user_id).await?;
+        let mut same: Vec<_> =
+            devices.devices().filter(|d| d.curve25519_key() == Some(curve_key)).collect();
+        // The server can show another one with the same key. The one that the user approved is
+        // the one that it's from.
+        if same.len() > 1 {
+            same.sort_by_key(|device| !device.is_cross_signed_by_owner());
+        }
+
+        Ok(same.into_iter().next())
     }
 
     /// Get all devices associated with the given [`UserId`].
@@ -1160,6 +1167,11 @@ impl Store {
             // empty, or partial, set of keys would otherwise mark our identity
             // as verified without us holding the master key.
             if diff.none_differ() && identity.has_master_key().await {
+                // We know it ourselves now, whatever the server showed first.
+                #[cfg(feature = "post-quantum")]
+                if let Some(fingerprint) = identity.fingerprint().await {
+                    public_identity.set_fingerprint(fingerprint);
+                }
                 public_identity.mark_as_verified();
                 changes.identities.changed.push(UserIdentityData::Own(public_identity.inner));
             }

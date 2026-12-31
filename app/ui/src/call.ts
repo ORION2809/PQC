@@ -19,6 +19,7 @@ import {
 import MediaWorker from './media-worker?worker'
 import { code, listen, run, words } from './engine'
 import { hush, whyNot } from './media'
+import { whoStays } from './stays'
 import { attempt, kept, ringing, say, Store } from './store'
 import { shortName } from './format'
 import { type Key, userOf, withKey } from './keys'
@@ -38,6 +39,9 @@ export type Seat = {
   weak: boolean
   /** The keys fit and what arrives can be opened. */
   open: boolean
+  /** The chat says that this device is in the call, and gets everybody's key. But it isn't connected, or the media
+   *  server doesn't say so. */
+  away?: boolean
 }
 export type Call = {
   room: string
@@ -106,6 +110,8 @@ class Keys extends BaseKeyProvider {
 
 /** Who is in the call, as the chat says. The media server's own word isn't enough. */
 let members = new Set<string>()
+/** Those of them that aren't connected, for longer than it takes to come in. */
+let away = new Set<string>()
 const belongs = (participant: RemoteParticipant) => members.has(participant.identity)
 
 let live: { room: Room; keys: Keys; worker: Worker; voices: Voices; undecodable: Set<string>; rebuilt: boolean } | null = null
@@ -150,11 +156,8 @@ listen('calls.members', ({ room, call: running, members: all }: Members) => {
   const now = call.get()
   if (now?.room === room) {
     members = new Set(all.map((one) => one.identity))
+    if (all.some(({ identity }) => !now.names[userOf(identity)])) void nameThem(room)
     look()
-    // Somebody who came into the chat during the call.
-    const news = all.map((one) => one.user).filter((user) => !now.names[user] && !nameless.has(user))
-    news.forEach((user) => nameless.add(user))
-    if (news.length) void learnNames(room).catch(() => news.forEach((user) => nameless.delete(user)))
   }
   if (now?.room !== room || !running) return
   right = running
@@ -215,6 +218,8 @@ function seat(participant: Participant): Seat {
   }
 }
 
+const missingSeat = (identity: string): Seat => ({ identity, user: userOf(identity), me: false, speaking: false, muted: true, camera: null, screen: null, weak: false, open: false, away: true })
+
 /** Play the sound of those who are in the call and encrypt it, and of nobody else. */
 function sound(room: Room) {
   for (const person of room.remoteParticipants.values()) {
@@ -244,28 +249,61 @@ const PATIENCE = 30_000
 /**
  * Whoever is removed from a chat can keep their connection to the media server, or open it again. They have no
  * key, so they hear and see nothing, and they aren't shown. But they learn who is in the call.
+ *
+ * And somebody who is in the call can connect with one more device under another name. That one has the keys, if the
+ * first one passes them on. What counts is how long each person was there like that, whatever name the device has.
  */
 function strangers(room: Room) {
-  const since = new Map<string, number>()
-  let told = 0
+  const look = whoStays(PATIENCE)
+  let before = Date.now()
   return () => {
-    const there = room.state === 'connected' ? [...room.remoteParticipants.values()].filter((one) => !belongs(one)).map((one) => one.identity) : []
-    for (const one of since.keys()) if (!there.includes(one)) since.delete(one)
-    for (const one of there) if (!since.has(one)) since.set(one, Date.now())
-    const stays = [...since].find(([, at]) => Date.now() - at > PATIENCE)
+    const passed = Math.min(Date.now() - before, 5000)
+    before = Date.now()
+    const there = new Set(room.state === 'connected' ? [...room.remoteParticipants.values()].filter((one) => !belongs(one)).map((one) => userOf(one.identity)) : [])
+    const stays = look(there, new Set([...members].map(userOf)), passed)
     if (!stays) return
-    // Once for each of them, and with new names again and again they don't get further than this.
-    since.set(stays[0], Infinity)
-    if (told++ < 3) say('Someone who isn’t in this call is still connected to it. They hear and see nothing, only who is in it. A new call, once everyone has hung up, leaves them out.', 'error')
+    const { user, isIn } = stays
+    const who = call.get()?.names[user] ?? user
+    say(isIn ? `${who} is connected to this call with one more device, which isn’t shown here. It may hear and see everything.` : 'Someone who isn’t in this call is still connected to it. They hear and see nothing, only who is in it. A new call, once everyone has hung up, leaves them out.', 'error')
   }
+}
+
+/** How long someone can take from the chat's word that they're in the call until they're connected. */
+const COMES_IN = 10_000
+/** Says who of the members isn't connected. They have the keys all the same, so they're shown. */
+function absent(room: Room) {
+  const since = new Map<string, number>()
+  return () => {
+    if (room.state !== 'connected') return
+    const missing = [...members].filter((one) => one !== room.localParticipant.identity && !room.remoteParticipants.has(one))
+    for (const one of since.keys()) if (!missing.includes(one)) since.delete(one)
+    for (const one of missing) if (!since.has(one)) since.set(one, Date.now())
+    const now = missing.filter((one) => Date.now() - since.get(one)! > COMES_IN)
+    if (now.length === away.size && now.every((one) => away.has(one))) return
+    away = new Set(now)
+    look()
+  }
+}
+
+/** The names of the people in the chat, with the address if someone could take them for another person. */
+async function nameThem(room: string) {
+  const { people } = await run<RoomInfo>('rooms.info', { room }).catch(() => ({ people: [] }))
+  if (!people.length) return
+  const all = people.map((person) => ({ user: person.user_id, name: person.name ?? shortName(person.user_id) }))
+  const same = twins(all)
+  const names = Object.fromEntries(all.map(({ user, name }) => [user, same.has(user) ? `${name} (${user})` : name]))
+  call.set((now) => (now?.room === room ? { ...now, names } : now))
+  return people
 }
 
 /** Listens for who speaks, for as long as this connection is the one. */
 async function hear(room: Room, voices: Voices) {
   let times = 0
   const watchStrangers = strangers(room)
+  const watchAbsent = absent(room)
   while (live?.room === room) {
     watchStrangers()
+    watchAbsent()
     const off = shownAsOff(room)
     times = off ? times + 1 : 0
     if (off && times > 3) {
@@ -290,7 +328,10 @@ function look() {
     if (!now) return now
     const others = [...room.remoteParticipants.values()].filter(belongs)
     for (const { identity } of others) if (!keyed(identity)) void askFor(identity)
-    const seats = [room.localParticipant, ...others].map(seat)
+    const connected = [room.localParticipant, ...others].map(seat)
+    // As long as nobody is there, or in a chat for two the other one, the window says that it waits for them.
+    const missed = others.length > 0 ? [...away].filter((one) => members.has(one) && !connected.some((seat) => seat.identity === one)) : []
+    const seats = [...connected, ...missed.map(missingSeat)]
     // In a chat for two, another device of the same person doesn't answer the call.
     const answered = now.direct ? others.some((one) => userOf(one.identity) !== userOf(room.localParticipant.identity)) : others.length > 0
     const status = room.state === 'reconnecting' || room.state === 'signalReconnecting' ? 'reconnecting' : room.state !== 'connected' ? now.status : answered ? 'on' : now.direct && now.since ? 'reconnecting' : 'waiting'
@@ -315,20 +356,6 @@ let turn = 0
 let starting = false
 /** This device called. Otherwise it answered. */
 let started = false
-
-/** Whose name was looked for already in this call. */
-const nameless = new Set<string>()
-/** What the people in the chat are called. Says who they are. */
-async function learnNames(room: string) {
-  const mine = turn
-  const { people } = await run<RoomInfo>('rooms.info', { room })
-  if (turn !== mine) return []
-  const all = people.map((person) => ({ user: person.user_id, name: person.name ?? shortName(person.user_id) }))
-  const same = twins(all)
-  const names = Object.fromEntries(all.map(({ user, name }) => [user, same.has(user) ? `${name} (${user})` : name]))
-  call.set((now) => now && { ...now, names })
-  return people
-}
 /** What rings on the others' devices, if this one called. */
 let ring: string | null = null
 /** How long the others' devices ring. */
@@ -353,7 +380,6 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
   const over = () => turn !== mine
   starting = true
   started = false
-  nameless.clear()
   ring = answers?.event ?? null
   right = null
   call.set({ room: chat.id, name: chat.name, avatar: chat.avatar, direct: chat.direct, contact: chat.contact, names: {}, calls: rings && !answers, call: '', status: 'connecting', since: null, mic, camera: video, screen: false, seats: [], small: false })
@@ -363,13 +389,13 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
     started = ticket.started ?? false
     call.set((now) => now && { ...now, calls: started })
     ring = ticket.ring ?? ring
-    void learnNames(chat.id).then((people) => {
-      if (over()) return
+    void nameThem(chat.id).then((people) => {
+      if (over() || !people) return
       const other = chat.direct && people.find((person) => !person.me)
       if (!other || !other.invited) return
       say(`${chat.name} hasn’t accepted this chat yet, so nothing rings there.`)
       void leaveCall()
-    }, () => {})
+    })
     for (let tries = 1; ; tries++) {
       try {
         await connect(ticket)
@@ -620,7 +646,7 @@ async function connect(ticket: Ticket) {
   gone()
   // Under someone else's name, LiveKit would send with their key, and we would be heard as them.
   if (room.localParticipant.identity !== ticket.identity) {
-    throw { message: 'The server gave this device someone else’s place in the call, so Nacre didn’t join.' }
+    throw { code: 'someone_elses_place', message: 'The server gave this device someone else’s place in the call, so Nacre didn’t join.' }
   }
   void hear(room, live.voices)
 }
@@ -799,6 +825,7 @@ async function hangUp() {
   heardBefore = null
   missing.clear()
   members = new Set()
+  away = new Set()
   call.set(null)
   await drop()
 }

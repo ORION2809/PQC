@@ -38,6 +38,10 @@ const NOWHERE: &str = "!blocked:nacre";
 const SEND_AGAIN: Duration = Duration::from_secs(20);
 /// When there was no connection, or this device can't sign yet.
 const TRY_AGAIN: Duration = Duration::from_secs(60);
+/// Clocks differ so much at most. Nobody can say something for days to come, or it couldn't be taken back.
+const AHEAD: u64 = 10 * 60 * 1000;
+/// More than anybody blocks. The server takes no list without end.
+const MOST: usize = 5_000;
 /// Before anything that was signed.
 const LONG_AGO: u64 = 1;
 
@@ -66,9 +70,17 @@ impl Book {
     }
 
     /// What was said last about somebody counts.
-    fn take_in(&mut self, others: &People) {
+    fn take_in(&mut self, others: &People, now: u64) {
+        let counts = |since: &&Since| since.at <= now.saturating_add(AHEAD);
         for (user, since) in others {
-            let known = self.people.get(user);
+            let known = self.people.get(user).filter(counts);
+            if !counts(&since) {
+                continue;
+            }
+            // The device that says it can be the one that is about to be removed.
+            if self.people.len() >= MOST && !self.people.contains_key(user) {
+                continue;
+            }
             // At the same moment on two devices: rather blocked.
             if known.is_none_or(|known| (known.at, known.on) < (since.at, since.on)) {
                 self.people.insert(user.clone(), *since);
@@ -81,6 +93,7 @@ impl Book {
         if known.is_some_and(|known| known.on == on) || known.is_none() && !on {
             return;
         }
+        let known = known.filter(|known| known.at <= now.saturating_add(AHEAD));
         let at = known.map_or(now, |known| now.max(known.at.saturating_add(1)));
         self.people.insert(user.to_owned(), Since { on, at });
     }
@@ -134,7 +147,13 @@ pub(crate) async fn start(client: &Client) -> Result<()> {
         let list = list.map(|list| list.deserialize()).transpose()?;
         let list = list.map(|list| list.ignored_users).unwrap_or_default();
         let people = from_before(list.into_keys());
-        change(client, |book| book.take_in(&people)).await?;
+        // Only this once, and never what the server shows to a device that has just signed in: that one
+        // would sign it, and then it would count on all the others.
+        change(client, |book| {
+            book.take_in(&people, right_now());
+            book.asked = true;
+        })
+        .await?;
     }
     Ok(())
 }
@@ -220,12 +239,9 @@ async fn settle(client: &Client) -> Result<Done> {
         return Ok(Done::Later);
     }
     let book = change(client, |book| {
-        match &there.signed {
-            Some(signed) => book.take_in(signed),
-            None if !book.asked => book.take_in(&from_before(there.people.clone())),
-            None => {}
+        if let Some(signed) = &there.signed {
+            book.take_in(signed, right_now());
         }
-        book.asked = true;
     })
     .await?;
     // Also if nobody was ever blocked. Then a new device of theirs sees that it's so.
@@ -254,7 +270,7 @@ pub(crate) async fn all(client: &Client) -> Result<People> {
 
 /// Another device of this user knows this.
 pub(crate) async fn hear(active: &Active, people: &People) -> Result<()> {
-    change(&active.client, |book| book.take_in(people)).await?;
+    change(&active.client, |book| book.take_in(people, right_now())).await?;
     active.blocked.notify_one();
     Ok(())
 }
@@ -320,14 +336,40 @@ mod tests {
         assert_eq!(phone.people[ann].at, 100, "nothing new was said");
 
         let (mut one, mut other) = (phone.clone(), laptop.clone());
-        one.take_in(&laptop.people);
-        other.take_in(&phone.people);
+        one.take_in(&laptop.people, 300);
+        other.take_in(&phone.people, 300);
         assert_eq!(one, other);
         assert_eq!(one.blocked(), BTreeSet::from([ben.to_owned()]));
         // An older list that the server shows once more changes nothing.
         let before = one.clone();
-        one.take_in(&phone.people);
+        one.take_in(&phone.people, 300);
         assert_eq!(one, before);
+    }
+
+    /// Whoever had one of the user's devices blocks a friend of theirs for all times.
+    #[test]
+    fn nobody_is_blocked_from_days_to_come() {
+        let ann = user_id!("@ann:x");
+        let for_ever = People::from([(
+            ann.to_owned(),
+            Since {
+                on: true,
+                at: u64::MAX,
+            },
+        )]);
+        let mut book = Book::default();
+        book.take_in(&for_ever, 1_000);
+        assert!(book.blocked().is_empty());
+        // It's here from before that was looked at.
+        book.people = for_ever.clone();
+        book.say(ann, false, 2_000);
+        assert_eq!(book.people[ann].at, 2_000);
+        book.take_in(&for_ever, 3_000);
+        assert!(book.blocked().is_empty());
+        let mut other = Book::default();
+        other.people = for_ever;
+        other.take_in(&book.people, 3_000);
+        assert!(other.blocked().is_empty());
     }
 
     #[test]
@@ -339,7 +381,7 @@ mod tests {
         assert!(book.blocked().is_empty());
         assert_eq!(book.people[ann].at, 501);
         // Only signed words are later than those from before there was a signature.
-        book.take_in(&from_before([ann.to_owned()]));
+        book.take_in(&from_before([ann.to_owned()]), 600);
         assert!(book.blocked().is_empty());
     }
 }

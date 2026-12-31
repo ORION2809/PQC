@@ -292,6 +292,7 @@ async fn test_false_positive_late_decryption_regression() {
 }
 
 #[async_test]
+#[cfg_attr(feature = "post-quantum", ignore = "what an edit belongs to has to be inside the encryption")]
 async fn test_retry_edit_decryption() {
     const SESSION1_KEY: &[u8] = b"\
         -----BEGIN MEGOLM SESSION DATA-----\n\
@@ -431,6 +432,7 @@ async fn test_retry_edit_decryption() {
 }
 
 #[async_test]
+#[cfg_attr(feature = "post-quantum", ignore = "what an edit belongs to has to be inside the encryption")]
 async fn test_retry_edit_and_more() {
     const DEVICE_ID: &str = "MTEGRRVPEN";
     const SENDER_KEY: &str = "NFPM2+ucU3n3sEdbDdwwv48Bsj4AiQ185lGuRFjy+gs";

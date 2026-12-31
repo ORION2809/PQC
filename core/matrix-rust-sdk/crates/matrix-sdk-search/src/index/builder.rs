@@ -25,16 +25,27 @@ use crate::{
 /// The server chooses the ID, and hardly anything in it is ruled out. As it is
 /// it could lead out of the directory for all indexes, so an ID with anything
 /// but the usual letters gets a name made from its hash.
-pub fn directory_name(room_id: &RoomId) -> String {
+///
+/// An encrypted index, which has a key, always gets such a name, made with the
+/// key. Whoever has the disk or a copy of it learns nothing about which rooms
+/// there are.
+pub fn directory_name(room_id: &RoomId, key: Option<&str>) -> String {
     let id = room_id.as_str();
+    let named = |hash: Sha256| {
+        // It begins like a room ID, so that it's found among other files.
+        hash.finalize().iter().fold("!".to_owned(), |name, byte| format!("{name}{byte:02x}"))
+    };
+    if let Some(key) = key {
+        let length = (key.len() as u64).to_be_bytes();
+        let hash = Sha256::new().chain_update("search directory/1/").chain_update(length);
+        return named(hash.chain_update(key).chain_update(id));
+    }
     let is_usual = |letter: char| letter.is_ascii_alphanumeric() || "!:._-".contains(letter);
 
     if id.len() <= 128 && id.chars().all(is_usual) {
         id.to_owned()
     } else {
-        let hash = Sha256::digest(id.as_bytes());
-        // It begins like a room ID, so that it's found among other files.
-        hash.iter().fold("!".to_owned(), |name, byte| format!("{name}{byte:02x}"))
+        named(Sha256::new().chain_update(id))
     }
 }
 
@@ -95,7 +106,7 @@ pub struct UnencryptedPhysicalRoomIndexBuilder {
 impl UnencryptedPhysicalRoomIndexBuilder {
     /// Build the [`RoomIndex`]
     pub fn build(&self) -> Result<RoomIndex, IndexError> {
-        let path = self.path.join(directory_name(&self.room_id));
+        let path = self.path.join(directory_name(&self.room_id, None));
         let mmap_dir = match MmapDirectory::open(path) {
             Ok(dir) => Ok(dir),
             Err(err) => match err {
@@ -130,7 +141,12 @@ impl EncryptedPhysicalRoomIndexBuilder {
     /// An existing index that can't be opened, e.g. because it was encrypted
     /// with another key or in an older format, is deleted and recreated.
     pub fn build(&self) -> Result<RoomIndex, IndexError> {
-        let path = self.path.join(directory_name(&self.room_id));
+        let path = self.path.join(directory_name(&self.room_id, Some(&self.key)));
+        // From before it had such a name.
+        let before = self.path.join(directory_name(&self.room_id, None));
+        if before.exists() && !path.exists() {
+            fs::rename(before, &path)?;
+        }
 
         // Any failure to open recreates the index, as it can't tell a wrong
         // key from other errors.
@@ -197,8 +213,19 @@ mod tests {
     use super::directory_name;
 
     #[test]
+    fn test_the_name_of_an_encrypted_index_says_nothing_about_its_room() {
+        let id = <&RoomId>::try_from("!abc:example.org").unwrap();
+        let name = |key| directory_name(id, Some(key));
+
+        assert_eq!(name("one"), name("one"));
+        assert_ne!(name("one"), name("other"));
+        assert!(!name("one").contains("abc"));
+        assert!(RoomId::parse(name("one")).is_ok(), "it isn't found when all are cleared");
+    }
+
+    #[test]
     fn test_an_index_stays_in_its_directory() {
-        let name = |id: &str| directory_name(<&RoomId>::try_from(id).unwrap());
+        let name = |id: &str| directory_name(<&RoomId>::try_from(id).unwrap(), None);
 
         for usual in ["!abc:example.org", "!0Zcm6tg5J4yXsAAOnvWPpDKaS6QTIoUnCJlkhYMF98o"] {
             assert_eq!(name(usual), usual);

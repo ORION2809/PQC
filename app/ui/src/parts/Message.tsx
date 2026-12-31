@@ -45,11 +45,11 @@ const PROBLEMS: Record<string, string> = {
 /** The name of a person, or another one for them, with the address if someone could take them for somebody else. */
 export type Called = (user: string, name?: string | null) => string
 
-export function Note({ item, me, nameOf, called }: { item: Item; me: string; nameOf: (user: string) => string; called: Called }) {
+export function Note({ item, me, nameOf, called, title }: { item: Item; me: string; nameOf: (user: string) => string; called: Called; title: string }) {
   if (item.kind === 'profile') return <div className="note">{item.change === 'picture' ? `${nameOf(item.sender)} changed their picture` : profileChange(item)}</div>
   const by = item.sender === me ? 'You' : called(item.sender, item.name)
   const who = item.person === me ? 'You' : called(item.person ?? '', item.person_name)
-  return <div className="note">{item.kind === 'state' ? setting(item, by, (user) => (user === me ? 'you' : called(user))) : membership(item.change, who, by)}</div>
+  return <div className="note">{item.kind === 'state' ? setting(item, by, (user) => (user === me ? 'you' : called(user)), title) : membership(item.change, who, by)}</div>
 }
 
 type Props = {
@@ -236,7 +236,7 @@ function Quoted({ quote, over, me, called, onJump }: { quote: Quote; over: boole
   return (
     <button type="button" className="quoted" onClick={() => (over ? say('That message has disappeared.') : onJump(quote.event))}>
       <b>{quote.own ? 'You' : (quote.sender ? called(quote.sender, quote.name) : (quote.name ?? 'Earlier message'))}</b>
-      <span dir={over ? undefined : direction(quote.content?.text)}>{over ? 'Message disappeared' : quote.content ? gist(quote.content, me) : 'Not loaded'}</span>
+      <span dir={over ? undefined : direction(quote.content?.text)}>{over ? 'Message disappeared' : quote.content ? `${gist(quote.content, me)}${quote.content.edited ? ' (edited)' : ''}` : 'Not loaded'}</span>
     </button>
   )
 }
@@ -244,9 +244,9 @@ function Quoted({ quote, over, me, called, onJump }: { quote: Quote; over: boole
 function Body({ item, nameOf, early }: { item: Item; nameOf: (user: string) => string; early: boolean }) {
   switch (item.kind) {
     case 'deleted':
-      return <span className="body"><Ban size={14} aria-hidden /> Message deleted</span>
+      return <span className="body"><Ban size={14} aria-hidden /> {item.unproven ? 'The server says that this message was deleted' : 'Message deleted'}</span>
     case 'undecryptable':
-      return <span className="body"><Clock3 size={14} aria-hidden /> {item.why === 'identity' ? `${item.name ?? nameOf(item.sender)}’s security identity has changed. This message opens once you have checked that it’s still them.` : early ? 'Written around the time you were added, so this device may not have got its key. Ask for it again if you need it.' : 'This device doesn’t have the key for this message.'}</span>
+      return <span className="body"><Clock3 size={14} aria-hidden /> {item.other_identity ? 'Written with another security identity than the one you know this person by. It opens once you say that it’s them.' : early ? 'Written around the time you were added, so this device may not have got its key. Ask for it again if you need it.' : 'This device doesn’t have the key for this message.'}</span>
     case 'unprotected':
       return <span className="body"><LockKeyholeOpen size={14} aria-hidden /> Something arrived here without encryption. Nacre doesn’t show it, because anyone on the way could have written it.</span>
     case 'message':

@@ -1794,15 +1794,7 @@ impl EventCacheStore for SqliteEventCacheStore {
                     return Ok(None);
                 };
 
-                // Not part of the upstream SDK. An event that can't be read is one that
-                // we don't have. With an error, an answer of the server that has to do
-                // with it would never count as received.
-                Ok(encryption
-                    .decode_event(&event)
-                    .inspect_err(|error| {
-                        tracing::error!("A stored event can't be read: {error}");
-                    })
-                    .ok())
+                Ok(Some(encryption.decode_event_or_nothing(&event)))
             })
             .await
     }
@@ -1864,7 +1856,7 @@ impl EventCacheStore for SqliteEventCacheStore {
                     .query_map((&hashed_room_id, cutoff_ms), |row| row.get::<_, Vec<u8>>(0))?;
 
                 for row in rows {
-                    let event = encryption.decode_event(&row?)?;
+                    let event = encryption.decode_event_or_nothing(&row?);
                     results.push(event);
                 }
 
@@ -1908,7 +1900,7 @@ impl EventCacheStore for SqliteEventCacheStore {
 
                 let mut results = Vec::new();
                 for row in rows {
-                    results.push(encryption.decode_event(&row?)?);
+                    results.push(encryption.decode_event_or_nothing(&row?));
                 }
 
                 Ok(results)
@@ -2063,14 +2055,7 @@ fn find_event_relations_transaction(
 
         for result in transaction {
             let (event, chunk_id, index): (Vec<u8>, Option<u64>, _) = result?;
-            // Not part of the upstream SDK, see `find_event`.
-            let event = match encryption.decode_event(&event) {
-                Ok(event) => event,
-                Err(error) => {
-                    tracing::error!("A stored event can't be read: {error}");
-                    continue;
-                }
-            };
+            let event = encryption.decode_event_or_nothing(&event);
 
             // Only build the position if both the chunk_id and position were
             // present; in theory, they should either be present at the same
@@ -2243,6 +2228,35 @@ mod tests {
 
     event_cache_store_integration_tests!();
     event_cache_store_integration_tests_time!();
+
+    /// One event that can't be read again doesn't keep the others back.
+    #[async_test]
+    async fn test_an_event_that_cant_be_read_hides_no_other() {
+        let store = get_event_cache_store().await.expect("creating cache store failed");
+        let room_id = room_id!("!test:localhost");
+        let f = EventFactory::new().room(room_id).sender(User::Alice);
+        let (good, bad) = (event_id!("$good"), event_id!("$bad"));
+        for id in [good, bad] {
+            let event = f.text_msg("hello").event_id(id).into_event();
+            store.save_event(room_id, event).await.unwrap();
+        }
+        let hidden = store.encryption.encode_value(b"{\"kind\":".to_vec()).unwrap();
+        let bad_id = store.encryption.encode_event_id(keys::EVENTS, bad);
+        let changed = store
+            .write()
+            .await
+            .unwrap()
+            .with_transaction(move |txn| {
+                txn.execute("UPDATE events SET content = ? WHERE event_id = ?", (hidden, bad_id))
+            })
+            .await
+            .unwrap();
+        assert_eq!(changed, 1);
+        assert!(store.find_event(room_id, bad).await.unwrap().is_some());
+        let all = store.get_room_events(room_id, None, None).await.unwrap();
+        assert_eq!(all.len(), 2);
+        assert!(all.iter().any(|event| event.event_id() == Some(good)));
+    }
 
     #[async_test]
     async fn test_encryption_encode_decode_thread_id_roundtrip() {

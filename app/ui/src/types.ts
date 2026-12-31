@@ -37,13 +37,14 @@ export type Content = {
   /** What keeps an undecryptable message closed, if it isn’t the key. */
   why?: string | null
   forwarded?: boolean
+  /** Only the server says that it was deleted. */
+  unproven?: boolean
   mentions?: string[]
   file?: FileInfo
   reply?: Quote
   change?: string
   person?: string
   person_name?: string | null
-  old_name?: string | null
   video?: boolean
   declined_by?: string[]
 }
@@ -85,6 +86,10 @@ export type Item = Content & {
   editable: boolean
   warning: string | null
   expires_at: number | null
+  /** It’s deleted, going by the server alone. */
+  unproven?: boolean
+  /** It stays closed, because whoever wrote it has another security identity than the one that this user goes by. */
+  other_identity?: boolean
   /** What a change to the chat's settings says. */
   detail?: { name?: string | null; seconds?: number; admins?: string[]; not_admins?: string[] } | null
 }
@@ -112,7 +117,7 @@ export type RoomSummary = {
   muted: boolean
   in_call: boolean
   people: number
-  preview: { own: boolean; state?: string; sender?: string; name?: string; content: Content } | null
+  preview: { own: boolean; state?: string; sender?: string; name?: string; /** Somebody else there has that name too. */ twin?: boolean; content: Content } | null
   at: number | null
   /** Nothing that was written there is known here: not yet, or not any more. */
   quiet?: boolean

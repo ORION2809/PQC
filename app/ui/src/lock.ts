@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { run } from './engine'
 import { inCall, leaveCall } from './call'
 import { inUse } from './media'
+import { canLock } from './phase'
 import { app, lockAfter, refresh, unsaved } from './store'
 import type { AppState } from './types'
 
@@ -35,7 +36,7 @@ const LISTENS = 60 * 60_000
 
 /** With app lock on, lock after a while without use, or in the background. */
 export function useAutoLock(state: AppState) {
-  const on = state.has_passcode && Boolean(state.user_id) && state.phase !== 'locked'
+  const on = canLock(state)
   useEffect(() => {
     if (!on) return
     let last = Date.now()

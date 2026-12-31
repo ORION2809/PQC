@@ -4021,6 +4021,7 @@ version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "block2",
+ "gtk",
  "keyring",
  "libc",
  "nacre-engine",

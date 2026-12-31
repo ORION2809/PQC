@@ -808,6 +808,9 @@ await step(['P5', 'FORGE'], 'Someone in the media room without a key receives th
   check(stranger.sent === 2 && stranger.seen.looks > (phone ? 5 : 20) && stranger.seen.other.looks > 5, `the stranger sent nothing, so this proves nothing: ${JSON.stringify(stranger)}`)
   for (const seen of [stranger.seen, stranger.seen.other]) check(seen.red === 0 && seen.played === 0 && seen.tiles === 2, `a stranger was let in: ${JSON.stringify(stranger)}`)
   if (!phone) {
+    // Somebody who is in the call and has the keys can come once more under another name. The window says so.
+    const more = `${real.split('|')[0]}|MORE`
+    await speakAs(`more${id}`, more, () => M.getByText('with one more device').waitFor({ timeout: 60_000 }))
     // His own app would come back at once, so it's kept away for as long as his double speaks.
     await T.evaluate(() => {
       window.away = true
@@ -1096,9 +1099,27 @@ await step(['A6'], 'App lock hides everything and opens with the passcode', asyn
   await M.getByLabel('Passcode', { exact: true }).fill('2718281')
   await M.getByLabel('Again').fill('2718281')
   await mira.button('Turn on').click()
+  // What a notification says goes with it, or whoever has the device could read it there.
+  if (!phone) {
+    await close(mira)
+    await settings(mira, 'Notifications')
+    await M.evaluate(() => {
+      window.notes = []
+      window.gone = []
+      window.Notification = class { constructor(title, { body }) { window.notes.push(body); this.body = body } close() { window.gone.push(this.body) } static permission = 'granted'; static requestPermission = async () => 'granted' }
+      document.hasFocus = () => false
+    })
+    await M.getByRole('switch', { name: /Show names/ }).click()
+    await tomas.chat('Mira').click()
+    await tomas.say('The key lies under the mat')
+    await until(() => M.evaluate(() => window.notes.some((note) => note.includes('under the mat'))), 'no notification came')
+    await close(mira)
+    await settings(mira, 'App lock')
+  }
   await mira.button('Lock now').click()
   await M.getByRole('heading', { name: 'Locked.' }).waitFor()
-  check((await M.locator('.bubble, .chat-row').count()) === 0, 'chats show while locked')
+  if (!phone) await until(() => M.evaluate(() => window.gone.some((note) => note.includes('under the mat'))), 'a notification shows words while the app is locked')
+  check((await M.locator('.bubble, .chat-row, .toast').count()) === 0, 'chats, or words about them, show while locked')
   await picture('mira', '19-locked')
   await M.reload()
   await M.getByLabel('Passcode').fill('1111111')
@@ -1189,7 +1210,8 @@ await step(['A2', 'P6'], 'A second device is approved with the recovery key and 
     return (await second.page.locator('.message:not(:has(.quoted)) .bubble', { hasText: 'Did you find the boat?' }).count()) > 0
   }, 'the beginning of the chat didn’t come', 40_000)
   await second.say('Sent from my new phone')
-  await tomas.chat('Mira').click()
+  // On a phone, the open chat covers the list.
+  if (await tomas.chat('Mira').isVisible()) await tomas.chat('Mira').click()
   await tomas.sees('Sent from my new phone')
   await until(async () => (await second.page.getByText(/doesn’t have the key|around the time you were added/).count()) === 0, 'some history is missing')
 })
@@ -1590,7 +1612,8 @@ await step(['C2', 'P5'], 'Someone who takes another contact’s name is told apa
   }
   await name('tomás  Reyes')
   await M.locator('.note', { hasText: `is now called tomás Reyes (${address('ines')})` }).waitFor()
-  for (const who of ['ines', 'tomas']) await M.locator('.chat-row .address', { hasText: address(who) }).waitFor()
+  // What a search still shows of his says it, too.
+  for (const who of ['ines', 'tomas']) await M.locator('.chat-row .address', { hasText: address(who) }).first().waitFor()
   await M.locator('.conversation-title small', { hasText: address('ines') }).waitFor()
   await picture('mira', '30-same-name')
   await name('Ines Okafor')

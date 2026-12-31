@@ -6,8 +6,8 @@ import { exactly, shortName } from '../format'
 import { lockNow } from '../lock'
 import { portrait } from '../media'
 import { DOWNLOAD, newer, RELEASES, version } from '../newest'
-import { allowNotifications, askSystem, permitted } from '../notifications'
-import { app, attempt, connection, identities, lockAfter, notify, readReceipts, say, shieldScreen, signOut, stayConnected, textSize, theme, type Theme, useStore } from '../store'
+import { allowNotifications, askSystem, permitted, SYSTEM_KEEPS_THEM } from '../notifications'
+import { app, attempt, chooseReceipts, connection, identities, lockAfter, notify, readReceipts, say, shieldScreen, signOut, stayConnected, textSize, theme, type Theme, useStore } from '../store'
 import { openLink, PHONE, shieldScreenHere } from '../system'
 import type { Person } from '../types'
 import { PersonRow } from './NewChat'
@@ -406,15 +406,11 @@ function NotificationsPage() {
           if (on && !(await allowNotifications())) return say('Allow notifications for Nacre in your system’s settings.', 'error')
           notify.set({ ...now, on })
         }} />
-        <Switch label="Show names and messages in them" hint="Otherwise they only say that there’s something new." on={now.show_content} disabled={!on} onChange={(show_content) => notify.set({ ...now, show_content })} />
+        <Switch label="Show names and messages in them" hint={SYSTEM_KEEPS_THEM ? 'Otherwise they only say that there’s something new. Your system keeps them until you clear them there, also when a message is deleted, when Nacre is locked, or after you sign out.' : 'Otherwise they only say that there’s something new.'} on={now.show_content} disabled={!on} onChange={(show_content) => notify.set({ ...now, show_content })} />
         {window.NacreScreen && <Switch label="Stay connected" hint="Messages and calls reach you while another app is open. Android shows a small notice for it." on={now.on && connected} disabled={!now.on} onChange={stayConnected.set} />}
       </section>
       <section className="card">
-        <Switch label="Read receipts" hint="Others see when you’ve read their messages. An answer shows it too. Each of your devices has its own switch." on={receipts} onChange={(on) => {
-          readReceipts.set(on)
-          // What was read without a connection hasn't been told yet, and now it isn't for others.
-          if (!on) run('timeline.hush_reads').catch(() => {})
-        }} />
+        <Switch label="Read receipts" hint="Others see when you’ve read their messages. An answer shows it too. This holds on all your devices." on={receipts} onChange={chooseReceipts} />
       </section>
     </div>
   )

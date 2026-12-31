@@ -26,6 +26,15 @@ UPLOAD = "/_matrix/media/v3/upload"
 TLS = ssl.create_default_context()
 
 
+def from_afar(address, body):
+    """As Caddy passes it on, from somebody with that address."""
+    way = http.client.HTTPConnection("127.0.0.1", 8009, timeout=60)
+    way.request("POST", f"{CLIENT}/register", json.dumps(body), {"Content-Type": "application/json", "X-Forwarded-For": address})
+    answer = way.getresponse()
+    answer.read()
+    return answer.status, None
+
+
 class Way(http.client.HTTPSConnection):
     def connect(self):
         self.sock = TLS.wrap_socket(socket.create_connection(("127.0.0.1", 443), 60), server_hostname=NAME)
@@ -97,6 +106,7 @@ fits(ask("GET", profile, token=ann["access_token"])[0] == 200, "also in a chat w
 fits(ask("GET", f"{CLIENT}/register/available?username=ann")[0] == 404, "nobody is told which names are taken")
 fits(ask("POST", f"{CLIENT}/knock/{room['room_id'].replace('!', '%21')}", {}, ben["access_token"])[0] == 404, "nobody knocks at a chat")
 fits(ask("POST", f"{CLIENT}/pushers/set", {}, ann["access_token"])[0] == 404, "the server calls no other computer")
+fits(ask("GET", CLIENT.replace("/v3", "/api/v1") + "/joined_rooms", None, ann["access_token"])[0] == 404, "the addresses of old apps lead nowhere")
 
 device = f"{CLIENT}/sendToDevice/m.room.encrypted/"
 text = base64.b64encode(os.urandom(20_000)).decode()
@@ -214,6 +224,9 @@ fits(found[401] >= 60 and found[429] >= 60, "nor does the server look up any num
 
 found = often(120, lambda i: ask("POST", f"{CLIENT}/register", {"username": f"name{i}", "password": "a long pass phrase"}))
 fits(found[429] >= 40, "asking for one name after the other comes to an end", found)
+found = often(120, lambda i: from_afar(f"2001:db8:5:7:{i:x}::1", {"username": f"far{i}", "password": "a long pass phrase"}))
+fits(found[429] >= 40, "also from all the addresses of one network", found)
+fits(from_afar("2001:db8:5:8::1", {"username": "far", "password": "a long pass phrase"})[0] != 429, "which the next network doesn't notice")
 
 old = ssl.create_default_context()
 old.maximum_version = ssl.TLSVersion.TLSv1_2

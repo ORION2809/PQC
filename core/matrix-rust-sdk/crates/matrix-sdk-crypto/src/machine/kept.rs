@@ -28,7 +28,7 @@ use vodozemac::Curve25519PublicKey;
 use super::OlmMachine;
 use crate::{
     store::{
-        Result as StoreResult,
+        Result as StoreResult, Store,
         types::{Changes, RoomKeyWithheldEntry},
     },
     types::events::room_key_withheld::{
@@ -114,27 +114,29 @@ impl OlmMachine {
             content: RoomKeyWithheldContent::MegolmV1AesSha2(content),
         })
     }
+}
 
-    /// Forgets the sessions with a device that weren't used for the longest
-    /// time, once there are too many.
-    pub(super) async fn forget_oldest_sessions(
-        &self,
-        sender_key: Curve25519PublicKey,
-        changes: &mut Changes,
-    ) -> StoreResult<()> {
-        let Some(sessions) = self.store().get_sessions(&sender_key.to_base64()).await? else {
-            return Ok(());
-        };
-        let mut sessions = sessions.lock().await;
+/// Forgets the sessions with a device that weren't used for the longest time,
+/// once there are too many. Those that nobody proved go first, so that made-up
+/// ones can't push out the others.
+pub(crate) async fn forget_oldest_sessions(
+    store: &Store,
+    sender_key: Curve25519PublicKey,
+    changes: &mut Changes,
+) -> StoreResult<()> {
+    let Some(sessions) = store.get_sessions(&sender_key.to_base64()).await? else {
+        return Ok(());
+    };
+    let mut sessions = sessions.lock().await;
 
-        while sessions.len() > SESSIONS {
-            let oldest = (0..sessions.len()).min_by_key(|at| sessions[*at].last_use_time);
-            let session = sessions.remove(oldest.unwrap_or_default());
-            changes.sessions.retain(|other| other.session_id() != session.session_id());
-            changes.forgotten_sessions.push(session);
-        }
-        Ok(())
+    while sessions.len() > SESSIONS {
+        let oldest = (0..sessions.len())
+            .min_by_key(|at| (sessions[*at].is_proven(), sessions[*at].last_use_time));
+        let session = sessions.remove(oldest.unwrap_or_default());
+        changes.sessions.retain(|other| other.session_id() != session.session_id());
+        changes.forgotten_sessions.push(session);
     }
+    Ok(())
 }
 
 #[cfg(test)]

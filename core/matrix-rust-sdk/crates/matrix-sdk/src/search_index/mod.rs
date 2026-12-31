@@ -26,9 +26,7 @@ use std::{
 };
 
 use futures_util::{StreamExt as _, future::join_all, stream};
-use matrix_sdk_base::{
-    check_validity_of_replacement_events, deserialized_responses::TimelineEvent,
-};
+use matrix_sdk_base::deserialized_responses::TimelineEvent;
 use matrix_sdk_search::{
     error::IndexError,
     index::{
@@ -59,9 +57,12 @@ use tokio::{
 };
 use tracing::{debug, warn};
 
-use crate::event_cache::{EventCacheError, RoomEventCache};
+use crate::event_cache::{EventCacheError, RoomEventCache, edits::latest_valid_edit};
 
 type Key = String;
+
+/// Not part of the upstream SDK, whose tests write in the clear.
+const ONLY_ENCRYPTED: bool = cfg!(all(feature = "post-quantum", not(test)));
 
 /// Marker file, in the search index directory, telling that the events saved in
 /// the event cache store have been indexed. Bump it when the index format
@@ -77,6 +78,20 @@ pub enum SearchIndexStoreKind {
     EncryptedDirectory(PathBuf, Key),
     /// Store in memory
     InMemory,
+}
+
+impl SearchIndexStoreKind {
+    /// Where the index of a room can be: under its name, or under the one that
+    /// encrypted ones had before.
+    fn directories_of(&self, room_id: &RoomId) -> Vec<PathBuf> {
+        match self {
+            Self::UnencryptedDirectory(path) => vec![path.join(directory_name(room_id, None))],
+            Self::EncryptedDirectory(path, key) => {
+                [Some(key.as_str()), None].map(|key| path.join(directory_name(room_id, key))).into()
+            }
+            Self::InMemory => vec![],
+        }
+    }
 }
 
 /// Object that handles inteeraction with [`RoomIndex`]'s for search
@@ -183,11 +198,13 @@ impl SearchIndex {
         // Its files are closed before deletion.
         room_indexes.remove(room_id);
 
-        let Some(directory) = self.directory() else { return Ok(()) };
-        match std::fs::remove_dir_all(directory.join(directory_name(room_id))) {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            result => result,
+        for directory in self.search_index_store_kind.directories_of(room_id) {
+            match std::fs::remove_dir_all(directory) {
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                result => result?,
+            }
         }
+        Ok(())
     }
 
     /// Acquire [`SearchIndexGuard`] for this [`SearchIndex`].
@@ -310,8 +327,10 @@ impl SearchIndex {
             for operation in &mut operations {
                 // An older version can be there.
                 if let RoomIndexOperation::Add(event) = operation {
-                    *operation =
-                        RoomIndexOperation::Edit(event.original_event_id().to_owned(), event.clone());
+                    *operation = RoomIndexOperation::Edit(
+                        event.original_event_id().to_owned(),
+                        event.clone(),
+                    );
                 }
             }
             self.lock().await.bulk_execute(operations, room_id)?;
@@ -352,6 +371,23 @@ fn create_index(
 }
 
 impl SearchIndexGuard<'_> {
+    /// The index of a room, whether or not it's open already.
+    fn open(&mut self, room_id: &RoomId) -> Result<&mut RoomIndex, IndexError> {
+        if !self.index_map.contains_key(room_id) {
+            let mut index = create_index(self.search_index_store_kind, room_id)?;
+            // The process can have ended before the words of deleted messages were gone from
+            // the files.
+            if let Err(error) = index.clean() {
+                warn!("Couldn't clean a search index: {error}");
+            }
+            if index.has_begun_anew() {
+                self.anew.notify_one();
+            }
+            self.index_map.insert(room_id.to_owned(), index);
+        }
+        Ok(self.index_map.get_mut(room_id).expect("index should exist"))
+    }
+
     /// Handle a [`RoomIndexOperation`] in the [`RoomIndex`] of a given
     /// [`RoomId`]
     ///
@@ -364,12 +400,7 @@ impl SearchIndexGuard<'_> {
         operation: RoomIndexOperation,
         room_id: &RoomId,
     ) -> Result<(), IndexError> {
-        if !self.index_map.contains_key(room_id) {
-            let index = create_index(self.search_index_store_kind, room_id)?;
-            self.index_map.insert(room_id.to_owned(), index);
-        }
-
-        let index = self.index_map.get_mut(room_id).expect("index should exist");
+        let index = self.open(room_id)?;
 
         index.execute(operation)
     }
@@ -384,13 +415,7 @@ impl SearchIndexGuard<'_> {
     /// Whether a [`RoomIndex`] exists for this room, in memory or on disk.
     fn has_index(&self, room_id: &RoomId) -> bool {
         self.index_map.contains_key(room_id)
-            || match self.search_index_store_kind {
-                SearchIndexStoreKind::UnencryptedDirectory(path)
-                | SearchIndexStoreKind::EncryptedDirectory(path, _) => {
-                    path.join(directory_name(room_id)).exists()
-                }
-                SearchIndexStoreKind::InMemory => false,
-            }
+            || self.search_index_store_kind.directories_of(room_id).iter().any(|dir| dir.exists())
     }
 
     /// Handle a [`RoomIndexOperation`] in the [`RoomIndex`] of a given
@@ -408,12 +433,7 @@ impl SearchIndexGuard<'_> {
             return Ok(());
         }
 
-        if !self.index_map.contains_key(room_id) {
-            let index = create_index(self.search_index_store_kind, room_id)?;
-            self.index_map.insert(room_id.to_owned(), index);
-        }
-
-        let index = self.index_map.get_mut(room_id).expect("index should exist");
+        let index = self.open(room_id)?;
 
         index.bulk_execute(operations)
     }
@@ -433,15 +453,7 @@ impl SearchIndexGuard<'_> {
             return Ok(SearchResult { total_count: 0, events: Vec::new() });
         }
 
-        if !self.index_map.contains_key(room_id) {
-            let index = create_index(self.search_index_store_kind, room_id)?;
-            if index.has_begun_anew() {
-                self.anew.notify_one();
-            }
-            self.index_map.insert(room_id.to_owned(), index);
-        }
-
-        let index = self.index_map.get_mut(room_id).expect("index should exist");
+        let index = self.open(room_id)?;
 
         index.search(query, max_number_of_results, pagination_offset)
     }
@@ -526,19 +538,7 @@ async fn get_most_recent_edit(
     // Only index valid replacements (matching sender, type, etc.); otherwise
     // anyone could rewrite another user's indexed message. Fall back to the
     // original event when there is no valid edit.
-    let latest = related
-        .iter()
-        .rev()
-        .find(|edit| {
-            check_validity_of_replacement_events(
-                original_ev.raw(),
-                original_ev.encryption_info().map(|info| &**info),
-                edit.raw(),
-                edit.encryption_info().map(|info| &**info),
-            )
-            .is_ok()
-        })
-        .unwrap_or(&original_ev);
+    let latest = latest_valid_edit(&original_ev, related).unwrap_or(original_ev);
 
     Ok(match latest.raw().deserialize() {
         Ok(AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(latest))) => {
@@ -746,6 +746,10 @@ fn handle_poll_start(
 
 /// Prepare a [`TimelineEvent`] into a [`RoomIndexOperation`] for search
 /// indexing.
+///
+/// The server can make up as many messages as it likes, and the real ones
+/// wouldn't be among the first that a search finds. So only those that were
+/// encrypted get in. What takes something away counts all the same.
 async fn parse_timeline_event(
     cache: &RoomEventCache,
     event: TimelineEvent,
@@ -757,6 +761,8 @@ async fn parse_timeline_event(
         return Ok(None);
     }
 
+    let is_made_up = ONLY_ENCRYPTED && event.encryption_info().is_none();
+
     let timestamp = event.timestamp();
 
     Ok(match event.raw().deserialize() {
@@ -766,11 +772,12 @@ async fn parse_timeline_event(
         }
         Ok(event) => match event {
             AnySyncTimelineEvent::MessageLike(event) => match event {
-                AnySyncMessageLikeEvent::RoomMessage(event) => {
-                    handle_room_message(event, timestamp, cache).await?
-                }
                 AnySyncMessageLikeEvent::RoomRedaction(event) => {
                     handle_room_redaction(event, timestamp, cache, redaction_rules).await?
+                }
+                _ if is_made_up => None,
+                AnySyncMessageLikeEvent::RoomMessage(event) => {
+                    handle_room_message(event, timestamp, cache).await?
                 }
                 AnySyncMessageLikeEvent::Sticker(event) => handle_sticker(event, timestamp),
                 AnySyncMessageLikeEvent::PollStart(event) => handle_poll_start(event, timestamp),
@@ -911,7 +918,10 @@ mod tests {
         assert!(!index.lock().await.index_map.is_empty());
         index.close_now_and_then(std::time::Duration::ZERO).await;
         assert!(index.lock().await.index_map.is_empty());
-        assert_eq!(index.lock().await.search("sentence", 10, None, room_id).unwrap().total_count, 1);
+        assert_eq!(
+            index.lock().await.search("sentence", 10, None, room_id).unwrap().total_count,
+            1
+        );
 
         // The directory can be shared with other data.
         let other_file = dir.path().join("matrix-sdk-crypto.sqlite3");

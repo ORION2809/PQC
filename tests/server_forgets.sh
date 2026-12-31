@@ -28,7 +28,8 @@ update user_daily_visits set timestamp = timestamp - $age;
 update scheduled_tasks set timestamp = timestamp - $age;
 update open_id_tokens set ts_valid_until_ms = ts_valid_until_ms - $age;
 create table if not exists nacre_nights (ts bigint primary key, stream_id bigint not null);
-insert into nacre_nights select (extract(epoch from now()) * 1000)::bigint - $age, max(stream_id) from device_inbox having count(*) > 0;
+-- The key of a message can have been sent a day before it. This much stays, and what is a day older goes.
+insert into nacre_nights select (extract(epoch from now()) * 1000)::bigint - $age - 86400000, max(stream_id) from device_inbox having count(*) > 0;
 SQL
 # Every few seconds here, every six hours on the real one.
 sed -i 's/interval: 6h/interval: 5s/' /etc/nacre/synapse/homeserver.yaml

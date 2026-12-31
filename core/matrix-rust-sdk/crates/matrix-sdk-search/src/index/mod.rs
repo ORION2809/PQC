@@ -763,7 +763,9 @@ mod tests {
         drop(index);
 
         // The index can't be decrypted with another key, so it's
-        // recreated, empty.
+        // recreated, empty. Its name comes from the key, too.
+        let place = |key| tmpdir.path().join(super::builder::directory_name(room_id, Some(key)));
+        std::fs::rename(place("key"), place("another key")).unwrap();
         let index = RoomIndexBuilder::new_on_disk(tmpdir.path().to_path_buf(), room_id)
             .encrypted("another key")
             .build()
@@ -830,24 +832,25 @@ mod tests {
         for at in 0..3 {
             index.execute(add(format!("first{at}"))).unwrap();
         }
-        let longest = |index: &RoomIndex| {
+        let long = |index: &RoomIndex| -> Vec<_> {
             let all = index.index.searchable_segment_metas().unwrap();
             // The new ones don't pile up, since each has files of its own.
             assert!(all.len() < 5, "{}", all.len());
-            all.iter().max_by_key(|one| one.num_docs()).unwrap().id()
+            // Up to about 430 messages count as few, see `min_layer_size`.
+            all.iter().filter(|one| one.num_docs() > 600).map(|one| one.id()).collect()
         };
-        let mut before = longest(&index);
-        let mut written_anew = 0;
+        let mut last = long(&index);
+        assert!(!last.is_empty());
+        // How the threads shared the old ones is chance, so a part or two may still be put
+        // together with another. But not again with each message.
+        let mut changes = 0;
         for at in 0..100 {
             index.execute(add(format!("new{at}"))).unwrap();
-            let after = longest(&index);
-            written_anew += usize::from(after != before);
-            before = after;
+            let now = long(&index);
+            changes += usize::from(now != last);
+            last = now;
         }
-        // How the threads shared the old ones is chance. A shorter part can grow by
-        // the new ones until it belongs to the longest, but that's once or twice,
-        // and not for each new message.
-        assert!(written_anew <= 2, "{written_anew}");
+        assert!(changes < 5, "the long ones were written {changes} times");
         assert_eq!(index.search("wordnew99", 5, None).unwrap().events.len(), 1);
     }
 

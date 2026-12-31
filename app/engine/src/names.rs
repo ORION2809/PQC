@@ -23,6 +23,7 @@ use matrix_sdk::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::sync::broadcast;
 
 use crate::{
     Active, Engine, Result,
@@ -112,6 +113,15 @@ impl Said {
 
 type Names = BTreeMap<OwnedUserId, Said>;
 
+/// Who said a new name or picture just now, and to which account. An open chat shows them on every
+/// message of theirs, and what the server noted about it can come before their own word.
+static NEWS: LazyLock<broadcast::Sender<(OwnedUserId, OwnedUserId)>> =
+    LazyLock::new(|| broadcast::channel(64).0);
+
+pub(crate) fn news() -> broadcast::Receiver<(OwnedUserId, OwnedUserId)> {
+    NEWS.subscribe()
+}
+
 /// The names that each account on this device has heard.
 static HEARD: LazyLock<RwLock<HashMap<OwnedUserId, Names>>> = LazyLock::new(Default::default);
 
@@ -188,6 +198,8 @@ async fn note(client: &Client, user: &UserId, said: Said) -> Result<bool> {
         }
         let names = serde_json::to_vec(names)?;
         client.state_store().set_custom_value(KEY, names).await?;
+        // Nobody listens while no chat is open.
+        let _ = NEWS.send((own.to_owned(), user.to_owned()));
     }
     Ok(news.is_some())
 }
@@ -327,20 +339,27 @@ pub(crate) fn lies_there(own: &UserId, picture: &Picture) {
     all.entry(own.to_owned()).or_default().insert(place);
 }
 
-/// Whether these bytes are the picture that somebody said lies there. If nobody said anything about it,
-/// there's nothing to compare.
-pub(crate) fn is_that_picture(own: &UserId, url: &str, bytes: &[u8]) -> bool {
+/// Whether these bytes are the picture of this person, or of a group, that somebody said lies there. If nobody
+/// said anything about it, there's nothing to compare. For a person only their own word counts: anybody else could
+/// say something wrong about that address, and nobody would see the face any more.
+pub(crate) fn is_that_picture(
+    own: &UserId,
+    person: Option<&UserId>,
+    url: &str,
+    bytes: &[u8],
+) -> bool {
     let (heard, groups) = (
         HEARD.read().expect("not poisoned"),
         OF_GROUPS.read().expect("not poisoned"),
     );
-    let of_people = heard.get(own).into_iter().flat_map(|names| names.values());
-    let of_people = of_people
-        .filter_map(|said| said.picture.as_ref())
-        .map(|picture| (&picture.url, &picture.hash));
-    let of_groups = groups.get(own).into_iter().flatten();
+    let of_person = heard.get(own).zip(person);
+    let of_person = of_person.and_then(|(names, person)| names.get(person)?.picture.as_ref());
+    let of_person = of_person.map(|picture| (&picture.url, &picture.hash));
+    let of_groups = groups.get(own).filter(|_| person.is_none());
+    let of_groups = of_groups.into_iter().flatten();
     let of_groups = of_groups.map(|(url, hash)| (url, hash));
-    let mut said = of_people
+    let mut said = of_person
+        .into_iter()
         .chain(of_groups)
         .filter(|(place, _)| *place == url)
         .peekable();
@@ -365,7 +384,7 @@ impl Engine {
 mod tests {
     use matrix_sdk::ruma::user_id;
 
-    use super::{Names, Picture, Said, hear, is_that_picture, lies_there};
+    use super::{HEARD, Names, Picture, Said, hear, is_that_picture, lies_there};
 
     fn said(name: &str, at: u64) -> Said {
         Said {
@@ -445,11 +464,28 @@ mod tests {
     fn only_the_picture_that_was_said_is_shown() {
         let own = user_id!("@own:pictures");
         let face = Picture::of("mxc://x/group", b"a group");
+        let is_that_picture = |own, url: &str, bytes| is_that_picture(own, None, url, bytes);
         assert!(is_that_picture(own, &face.url, b"anything"));
         lies_there(own, &face);
         assert!(is_that_picture(own, &face.url, b"a group"));
         assert!(!is_that_picture(own, &face.url, b"another one"));
         assert!(is_that_picture(own, "mxc://x/else", b"another one"));
+    }
+
+    /// Eve says that her picture lies where Bob's does, and is another one.
+    #[test]
+    fn nobody_hides_the_picture_of_somebody_else() {
+        let own = user_id!("@own:faces");
+        let (bob, eve) = (user_id!("@bob:x"), user_id!("@eve:x"));
+        let mut names = Names::new();
+        let picture = Some(Picture::of("mxc://x/bob", b"something else"));
+        let mut word = said("Eve", 1000);
+        word.picture = picture;
+        assert!(hear(&mut names, eve, word, 100_000_000));
+        HEARD.write().unwrap().insert(own.to_owned(), names);
+        let is_bobs = |person| is_that_picture(own, Some(person), "mxc://x/bob", b"Bob");
+        assert!(is_bobs(bob));
+        assert!(!is_bobs(eve));
     }
 
     #[test]

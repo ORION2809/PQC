@@ -1,11 +1,12 @@
 /** What the interface knows, kept current by the engine's events. */
 import { countsAsUnread, shortName } from './format'
-import { useSyncExternalStore } from 'react'
+import { useEffect, useSyncExternalStore } from 'react'
 import { type Change, changed } from './changes'
 import { code, listen, run, words } from './engine'
 import { forgetMedia, type Ready, type VoiceRecorder } from './media'
 import { inOrder, type Order } from './order'
 import { PHONE } from './system'
+import { CLOSED } from './phase'
 import type { AppState, Item, MediaSource, Ringing, RoomSummary, Verification } from './types'
 import { Store } from './value'
 
@@ -73,6 +74,7 @@ export const notify = kept<{ on: boolean; show_content: boolean }>('notification
 export const stayConnected = kept<boolean>('stay-connected', true)
 /** Android: no pictures of the screen. Until someone chooses, it goes with the app lock. */
 export const shieldScreen = kept<boolean | null>('shield-screen', null)
+/** The same on all devices of the person: the engine tells the others. */
 export const readReceipts = kept<boolean>('read-receipts', true)
 export const lockAfter = kept<number>('lock-after', 5)
 /** False from the moment a recovery key is made until the person showed that they kept it. */
@@ -80,9 +82,21 @@ export const recoveryKept = kept<boolean>('recovery-kept', true, true)
 /** The settings are showing a new recovery key right now, so the big screen for it isn't needed. */
 export const recoveryInSettings = new Store(false)
 /** Here, and not in the screen that asks for it, so that a new key outlives a closed dialog. */
+/** How many places on the screen show the recovery key, or wait for it to be written there. */
+export const secretsShown = new Store(0)
+export function useSecretOnScreen(on = true) {
+  useEffect(() => {
+    if (!on) return
+    secretsShown.set((many) => many + 1)
+    return () => secretsShown.set((many) => many - 1)
+  }, [on])
+}
 export const newRecovery = new Store<{ busy: boolean; key: string | null }>({ busy: false, key: null })
 /** Files that only come when someone opens them: very large ones, and more than enough in one day. */
-export const notHere = new Store<MediaSource[]>([])
+export const notHere = new Store<ReadonlySet<string>>(new Set())
+// Not the address alone: a profile picture is fetched unencrypted, and may have the address of an encrypted file.
+export const fileKey = (source: MediaSource) => JSON.stringify(source)
+export const filesAway = (all: MediaSource[]) => notHere.set(new Set(all.map(fileKey)))
 
 let nextToast = 1
 export function say(text: string, tone: 'info' | 'error' = 'info') {
@@ -208,8 +222,12 @@ export async function sendVoice(room: string, voice: Voice, about: Answers & { d
 let leftByLock = 0
 let voicesLeft = 0
 export const leftBehind = (count: number) => void (leftByLock += count)
+let phaseBefore = app.get().phase
 app.subscribe(() => {
   const { phase } = app.get()
+  // They name people, and stay for some seconds.
+  if (phase === 'locked' && phaseBefore !== 'locked') toasts.set([])
+  phaseBefore = phase
   if (phase === 'ready' && leftByLock) say(`${leftByLock === 1 ? 'One file wasn’t' : `${leftByLock} files weren’t`} sent, because the app locked. Choose ${leftByLock === 1 ? 'it' : 'them'} again.`, 'error')
   if (phase === 'ready' && voicesLeft) say(voicesLeft === 1 ? 'A voice message wasn’t sent, because the app locked.' : `${voicesLeft} voice messages weren’t sent, because the app locked.`, 'error')
   if (phase === 'ready' && changesLeft) say('A message still says what it said before: the app locked before your change was saved.', 'error')
@@ -435,8 +453,6 @@ function applyChanges({ room, session, changes }: Changes) {
 
 // ----------------------------------------------------------------- events
 
-/** Then nothing of a chat stays in memory here. */
-const CLOSED = ['locked', 'signed_out', 'needs_password']
 const states = inOrder()
 listen('app.state', (state: AppState) => {
   if (!states.isNews(state.order)) return
@@ -451,12 +467,23 @@ listen('app.state', (state: AppState) => {
 })
 listen('app.connection', connection.set)
 listen('account.absences', absences.set)
+listen('account.receipts', ({ on }: { on: boolean }) => receiptsAre(on))
 /** One was made here that nobody has kept yet, and another device has made a newer one since. */
 listen('trust.recovery_elsewhere', () => {
   if (newRecovery.get().key) say('Another of your devices made a newer recovery key. Only that one works, so throw this one away.', 'error')
   newRecovery.set({ busy: false, key: null })
   recoveryKept.set(true)
 })
+
+function receiptsAre(on: boolean) {
+  readReceipts.set(on)
+  // What was read without a connection hasn't been told yet, and now it isn't for others.
+  if (!on) run('timeline.hush_reads').catch(() => {})
+}
+export function chooseReceipts(on: boolean) {
+  receiptsAre(on)
+  run('account.set_receipts', { on }).catch((error) => console.warn('The other devices don’t know yet', words(error)))
+}
 
 /** Without a connection the engine keeps it, and the server hears of it as soon as there's one again. */
 /** `upTo`: someone hasn't scrolled any further, and so many are still `left`. */
@@ -535,7 +562,7 @@ listen('timeline.changes', (changes: Changes) => {
   if (waiting) waiting.push(changes)
   else applyChanges(changes)
 })
-listen('media.waiting', notHere.set)
+listen('media.waiting', filesAway)
 listen('timeline.typing', ({ room, people }) => typing.set((all) => ({ ...all, [room]: people })))
 /** Nothing tells of the end while the line is broken, or when the engine has closed a chat. */
 function nobodyTypes(room?: string) {
@@ -608,6 +635,12 @@ async function loadRooms() {
   // What someone began to write shows in the list, also after a start or a lock.
   run<Record<string, string>>('timeline.drafts').then((kept) => mine === life && leftOver.set((all) => ({ ...kept, ...all })), () => {})
   run<Absence[]>('account.absences').then((all) => mine === life && absences.set(all), () => {})
+  // Whoever switched them off here before the devices told each other means all of them.
+  run<{ on: boolean | null }>('account.receipts').then(({ on }) => {
+    if (mine !== life) return
+    if (on !== null) readReceipts.set(on)
+    else if (!readReceipts.get()) return run('account.set_receipts', { on: false })
+  }).catch(() => {})
 }
 
 /** Until the engine has heard that this page is new. It locks then, if there is a passcode. */

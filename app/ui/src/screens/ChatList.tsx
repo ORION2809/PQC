@@ -2,15 +2,16 @@ import { Archive, ArchiveRestore, BellOff, Bell, Check, Mail, MailOpen, Phone, P
 import { type KeyboardEvent, memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { Avatar, Button, composing, Confirm, Dots, Empty, IconButton, Mark, Menu, spot, useHold } from '../parts/basics'
 import { run } from '../engine'
-import { gist, OVER, people, shortName, when } from '../format'
-import { around, direction, folded, twins } from '../names'
+import { gist, OVER, shortName, when } from '../format'
+import { around, direction, folded } from '../names'
 import { missedCall } from '../notes'
 import { app, attempt, connection, leftOver, ofAccount, openChat, openRoom, readReceipts, rooms, stillWaits, today, typing, useOne, useStore } from '../store'
 import type { Content, RoomSummary } from '../types'
+import { sameNames, whose, wrote } from '../whose'
 import type { Sheet } from './Home'
 
 type Filter = 'all' | 'unread' | 'groups' | 'archived'
-type Found = { room: string; room_name: string; event: string; sender: string; name?: string | null; direct?: boolean; at: number; expires_at?: number | null; content: Content }
+type Found = { room: string; room_name: string; event: string; sender: string; name?: string | null; twin?: boolean; at: number; expires_at?: number | null; content: Content }
 
 /** What a message that was found says, with the word that was looked for in it. It can stand in the name of a file. */
 function hit(content: Content, wanted: string, me: string | undefined) {
@@ -68,7 +69,8 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   }
   useEffect(() => toFirst(), [upToDate])
 
-  const same = useMemo(() => twins((list ?? []).filter((room) => !room.invited).map((room) => ({ user: room.contact ?? room.id, name: room.name }))), [list])
+  const same = useMemo(() => sameNames(list ?? []), [list])
+  const names = useMemo(() => new Map((list ?? []).map((room) => [room.id, room])), [list])
 
   return (
     <section ref={pane} className="chat-list" aria-label="Chats" role={open ? 'complementary' : 'main'} onKeyDown={(event) => {
@@ -146,8 +148,8 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
                   <button type="button" className="chat-row" onClick={() => openChat(message.room, message.event)}>
                     <Avatar name={message.room_name} seed={message.room} />
                     <span className="chat-main">
-                      <span className="chat-top"><b>{message.room_name}</b><time>{when(message.at)}</time></span>
-                      <span className="chat-bottom"><span className="preview" dir={direction(message.content.text)}>{message.sender === state.user_id ? 'You: ' : message.direct ? '' : `${message.name ?? shortName(message.sender)}: `}{hit(message.content, wanted, state.user_id)}</span></span>
+                      <span className="chat-top"><b>{message.room_name}</b>{same.has(names.get(message.room)?.contact ?? message.room) && <small className="address">{whose(names.get(message.room))}</small>}<time>{when(message.at)}</time></span>
+                      <span className="chat-bottom"><span className="preview" dir={direction(message.content.text)}>{wrote(names.get(message.room), message, message.sender === state.user_id)}{hit(message.content, wanted, state.user_id)}</span></span>
                     </span>
                   </button>
                 </li>
@@ -230,7 +232,7 @@ const ChatRow = memo(function ChatRow({ room, twin, me, index, onMenu }: { room:
   const draft = useOne(leftOver, room.id)?.trim()
   const unread = isUnread(room)
   const hold = useHold(({ x, y }) => (!room.over || room.pinned || room.archived) && onMenu(room, x, y))
-  const who = preview?.own ? 'You: ' : !room.direct && preview?.content.kind === 'message' ? `${preview.name ?? shortName(preview.sender ?? '')}: ` : ''
+  const who = preview?.own || preview?.content.kind === 'message' ? wrote(room, preview, preview.own) : ''
   return (
     <li>
       <button
@@ -258,7 +260,7 @@ const ChatRow = memo(function ChatRow({ room, twin, me, index, onMenu }: { room:
         <span className="chat-main">
           <span className="chat-top">
             <b>{room.name}</b>
-            {twin && <small className="address">{room.contact ?? `Group, ${people(room.people)}`}</small>}
+            {twin && <small className="address">{whose(room)}</small>}
             {room.at && <time>{when(room.at)}</time>}
           </span>
           <span className="chat-bottom">

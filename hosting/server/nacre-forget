@@ -30,16 +30,20 @@ now = int(time.time() * 1000)
 old = now - int(days * 86_400_000)
 ROOM = "/var/lib/postgresql"
 
-link = psycopg2.connect(dbname="synapse", host="/var/run/postgresql")
+# It holds the lock that updates wait for. So it doesn't wait for anything here for long.
+link = psycopg2.connect(dbname="synapse", host="/var/run/postgresql", options="-c lock_timeout=60s")
 with link, link.cursor() as at:
     at.execute("UPDATE local_media_repository SET last_access_ts = created_ts WHERE last_access_ts > created_ts")
 
     # These messages have no date, but they are numbered. So each night notes how far the numbers got.
+    # They bring the keys of chats, and a key opens what is written for a day after it was sent. So they
+    # stay a day longer than that, or a device that was away would get messages without their keys.
+    waited = old - 86_400_000
     at.execute("CREATE TABLE IF NOT EXISTS nacre_nights (ts BIGINT PRIMARY KEY, stream_id BIGINT NOT NULL)")
     at.execute("INSERT INTO nacre_nights SELECT %s, max(stream_id) FROM device_inbox HAVING count(*) > 0", (now,))
-    at.execute("DELETE FROM device_inbox WHERE stream_id <= (SELECT max(stream_id) FROM nacre_nights WHERE ts < %s)", (old,))
+    at.execute("DELETE FROM device_inbox WHERE stream_id <= (SELECT max(stream_id) FROM nacre_nights WHERE ts < %s)", (waited,))
     waiting = at.rowcount
-    at.execute("DELETE FROM nacre_nights WHERE ts < (SELECT max(ts) FROM nacre_nights WHERE ts < %s)", (old,))
+    at.execute("DELETE FROM nacre_nights WHERE ts < (SELECT max(ts) FROM nacre_nights WHERE ts < %s)", (waited,))
 
     at.execute("DELETE FROM open_id_tokens WHERE ts_valid_until_ms < %s", (now,))
 
@@ -115,7 +119,10 @@ with link.cursor() as at:
                 raise psycopg2.errors.DiskFull
             at.execute("SET statement_timeout = '2min'")
             at.execute(f"VACUUM (FULL) {table}")
-        except (psycopg2.errors.QueryCanceled, psycopg2.errors.DiskFull):
-            at.execute("SET statement_timeout = 0")
-            at.execute(f"VACUUM {table}")
+        except (psycopg2.errors.QueryCanceled, psycopg2.errors.LockNotAvailable, psycopg2.errors.DiskFull):
+            at.execute("SET statement_timeout = '30min'")
+            try:
+                at.execute(f"VACUUM {table}")
+            except (psycopg2.errors.QueryCanceled, psycopg2.errors.LockNotAvailable):
+                print(f"nacre-forget: {table} isn't swept tonight")
 print(f"nacre-forget: emptied {shells} last messages, dropped {waiting} that waited too long and {former} old notes about calls and groups")

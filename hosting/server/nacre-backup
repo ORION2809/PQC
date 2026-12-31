@@ -2,7 +2,9 @@
 # Keeps the copies of two nights on the machine. No longer, or old messages would live on in them.
 # The night starts at a time that varies a little, so what is 35 hours old counts as the copy before last.
 set -euo pipefail
-# Never while an update or nacre-restore moves databases about. Others have to be able to open this file.
+# Never while an update or nacre-restore moves databases about.
+# Only root may open it: whoever holds it stops every update, the copies and what is cleared at night.
+(umask 077 && : >> /run/nacre-update.lock) && chmod 600 /run/nacre-update.lock
 exec 9> /run/nacre-update.lock
 umask 077
 to=/var/backups/nacre
@@ -21,10 +23,11 @@ done
 if ! (
   room=$(($(df --output=avail -k "$to" | tail -1) * 9 / 10))
   # Inside, because runuser gives the limits of the system back.
-  runuser -u postgres -- bash -c 'ulimit -f "$1" && exec pg_dump -Fc synapse' - "$room" > "$to/part"
+  # As Synapse, whose database it is, and not for ever if something in there doesn't let go.
+  runuser -u synapse -- bash -c 'ulimit -f "$1" && exec pg_dump --lock-wait-timeout=5min -Fc synapse' - "$room" > "$to/part"
 ); then
   rm -f "$to/part"
-  echo "nacre-backup: there's no room for a copy. The last one is ${newest:-missing}"
+  echo "nacre-backup: there's no room for a copy, or something holds the database. The last one is ${newest:-missing}"
   exit 1
 fi
 mv "$to/part" "$to/synapse-$(date -u +%F).dump"

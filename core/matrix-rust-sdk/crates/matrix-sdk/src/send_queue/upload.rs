@@ -1238,7 +1238,11 @@ async fn update_media_cache_keys_after_upload(
     {
         let from_request_params = Media::make_local_file_media_request(&info.txn);
 
-        if let Some((height, width)) = info.height.zip(info.width) {
+        // Not part of the upstream SDK: nobody asks for the second copy here, and it would
+        // stay when the message is deleted.
+        let size = info.height.zip(info.width).filter(|_| cfg!(not(feature = "post-quantum")));
+
+        if let Some((height, width)) = size {
             trace!(
                 from = ?from_req.source,
                 to = ?remote_thumbnail_source,

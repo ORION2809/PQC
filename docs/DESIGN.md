@@ -170,10 +170,25 @@ someone opens them, so that nobody can fill a device. The app says so next to th
 says so when it makes and shows the recovery key. There is no other backup: a lost phone takes the
 older history with it. The owner chose that, so that a break-in at the server has little to find.
 
+What was said to a device while it was away for longer is gone from the server as well, also that somebody
+deleted a message or that its owner deleted a chat on another device. So a device that was away for longer than the
+server keeps messages, or for more than seven days, asks the user's other devices, encrypted (`io.github.orion2809.known_ask`, with the
+time since when), and only those that it tells things itself. They answer only an approved device of the
+same user that isn't still being asked about (8), with what a new device gets (`io.github.orion2809.known`) and, since then: the
+chats that the user deleted, and the deletions of messages with the signature of whoever deleted them (8b). Without that
+signature none counts here, so nobody's words are taken away in their name. Each device remembers for 400 days which
+chats were deleted. If the user has no other device, or none of them heard of it either, the messages stay, and the note in the
+chat says that some may have been changed or deleted since.
+
+Whether others see what the user has read is one choice for all of the user's devices. They tell each other,
+and the latest choice counts.
+
 ## 6b. Messages that disappear
 
 The time is inside each encrypted message. When it's over, every device takes the message, its edits
-and its files off itself, by the time that it wrote down when the message came. A server that keeps
+and its files off itself, by the time that it wrote down when the message came. It counts from when the message was sent: from the
+later one of what the server says and what stands inside the encryption. With an older time from the server
+it would go before anybody has read it, and its sender's own devices would sign its deletion. A server that keeps
 deletions back can't bring anything back. If the server's clock says that it isn't over yet, or the
 device hasn't heard from the server since its own clock was set, the message is only hidden, for a day
 at most. A clock that is wrong for a moment would empty it for good otherwise. The
@@ -222,6 +237,13 @@ Each device keeps a book of who belongs in each group:
   accepted, from admins, and from one's own devices. Otherwise any member could shut out all others.
 - Nobody lets themselves in, and a time in `at` that lies ahead counts as now. A member could otherwise make
   sure in advance that they, or somebody they help, stay in the book after they were taken out.
+- Whoever is named without a fingerprint isn't believed to be in, and nobody says it of others: an address alone is
+  only what the server showed. Such a person counts as nobody's until somebody who knows them says so.
+- Whoever went can have said a moment before whom they let in, and that counts, for those who were in the group or invited
+  when this device heard that they went. It brings in nobody who comes later.
+- Which chats are for two is a list on the server. A device writes down that a chat is a group when it makes one, accepts
+  an invitation to one or writes there, and a chat with a book is one. After that the list can't turn it into a chat for two,
+  where nobody looks who let somebody in.
 - The book stands in the account too, signed in the same way, for one's other devices.
 - The groups that a device had before this began with everyone who was in them.
 
@@ -246,6 +268,8 @@ writes would then seem to come from the other. So each message says next to its 
 sender is called and since when: `"io.github.orion2809.name": {"name", "at"}`. The newest of these counts wherever
 the app shows a name, whatever the server says. Whoever gives themselves a new name also sends an encrypted event with
 nothing else in it, so that the others know it before the next message. Until somebody has written something, their name is the server's word.
+A chat for two is always called like the person in it. A name that stands on the server for it is ignored, because the app never gives it one.
+If two people in a chat have the same name, their addresses stand beside it, and those who wrote there and left count as well.
 Such words, and the two kinds below, count from an approved device of an identity that the user has accepted. While
 somebody shows a new identity, they keep the name that they had. A device that the user removed has nothing to say any more.
 A group's name could be swapped with another one's as well, and what was meant for one would go to the other. So whoever
@@ -265,7 +289,7 @@ the text box, but not later. Who may set it is the server's word, so they also h
 
 Whoever takes somebody out says so in the chat as well, encrypted, and so does whoever leaves
 (`io.github.orion2809.out`). It counts from the person whose invitation was accepted, from admins, from one's own devices, and from
-the one who is out. If the server hides that they are gone, nothing is sent any more until the user decides, as with
+the one who is out. Whoever is out themselves has nothing to say about others any more. If the server hides that they are gone, nothing is sent any more until the user decides, as with
 someone whom nobody let in. The server could keep this message back for as long as it likes. So the same goes to every device of
 everyone who is left, one by one, and each message in the group says for a month who was taken out of it, up to twenty people. A time at
 which somebody was let in that lies ahead counts as now here, too, or a server with a clock that is years ahead could make a word
@@ -298,7 +322,9 @@ Calls, two people included, go through LiveKit with its frame encryption on.
 - Frames aren't signed. Everyone in a call has everyone's current key, so someone in the call who
   also controls the media server could speak in another member's name. Nobody else can.
 - A device that gets frames it has no key for asks their sender again, in a v3 message. The sender
-  gives its current key only to a device that this key was made for, so nobody gets an older one.
+  gives its current key only to a device that this key was made for, so nobody gets an older one. If the device asks for
+  another visit than the one that the key was made for, everybody gets a new key first. The chat's server can hide that somebody
+  left and came again, and then the media server could play them what was said before with the same key.
 - Per-participant keys with HKDF derivation, not a shared password with PBKDF2.
 - No fallback: if frame encryption is not active for a track, the app does not play or publish.
   LiveKit's client believes the media server about which tracks are encrypted, so ours tells the
@@ -324,6 +350,10 @@ Calls, two people included, go through LiveKit with its frame encryption on.
   others when the server tells them. The media server doesn't throw them out, though. They can stay
   connected, without sound or picture, and learn who is in the call. After half a minute the app says
   that someone is there. The next call has a new name, which only the chat and its server know.
+- Everyone whom the chat lists in the call gets the keys, so everyone listed is shown, also when the media server doesn't say
+  that they are connected ("Not connected"). Somebody in the call can pass their keys on to one more connection under another
+  name. If that lasts, the app says who it is and that this device may hear and see everything. A media server that helps them
+  can hide that connection, as somebody in the call can also pass on what they hear.
 
 ## 8. Identity and signatures
 
@@ -356,7 +386,20 @@ while and is gone again is still asked about, and one that comes after it doesn'
 ones that it finds for known, but only until an older one tells it which ones that has seen.
 The removed device also has the key of the backup. Whatever comes after its removal goes there under the same key, until the user
 makes a new recovery key. So with the server's help it reads on until then, and the window that removes a device says so.
-Only a new identity ends all of this for good. A backup key that another device sent is thrown away then, too, if it still waits.
+It could also put room keys there that say they come from a contact. So until then the other devices still write to that backup, but
+take nothing from it. When a new key takes over, each device remembers the name of the old one (a hash) and hands these names on with the
+new key. An old key never comes into use again, whatever backup the server shows and whatever message it held back,
+and a device that has heard that its key is over closes nothing more with it, also while the server hides the new backup.
+A device says of the key that it gives to another one whether it made that key itself. One that is only passed on counts for a
+device that has none yet, and takes no other key's place: the removed device can have made it, and an honest one that hasn't heard
+of the removal would carry it on. That nothing is taken from a backup is remembered by the name of its key, whatever happens
+to the backup meanwhile, and it's looked at once more right before room keys from there come in. With a key goes the list of the
+devices that have it. So each device sees by itself that a removed one has a key, also a newer one than the device had that removed it.
+What another device says about removed devices and old keys is limited in number and form, and a time that is still to come
+counts as now: the one that says so can be the one that is about to be removed.
+A new device that opens the backup before it has heard who was removed can't know better.
+Only a new identity ends all of this for good. That a device was once compared with pictures ends with the identity, too: a
+device counts by itself only from the comparison until its owner has another identity, and gets none of the new private keys. A backup key that another device sent is thrown away then, too, if it still waits.
 
 ## 8a. Certificates
 
@@ -400,9 +443,14 @@ What the app does with the certificates of others, always on top of the Ed25519 
 - **New contact:** only devices with a valid certificate count, from the first day.
 - **Contact from before:** goes on as before until the first certificate comes. That one is accepted
   without asking, like the first master key, and its fingerprint is pinned. Later devices need one
-  too. Devices that were there before still count without one, as their keys can't change any more.
+  too. Devices that were there before still count without one, as their keys can't change any more, until
+  they show their first one. After that they don't go back.
 - **Another fingerprint** counts as a new identity: sending stops until the user accepts it, and an
-  earlier comparison no longer counts.
+  earlier comparison no longer counts. What the new identity writes stays closed until then, too. If the
+  server shows the earlier one again, it stays closed for good.
+- **The user's own identity:** a device that has the master key knows the fingerprint itself. One without it
+  goes by what was compared or what the recovery key brought. If the server shows another fingerprint under
+  the same Ed25519 master key, no device of the user's counts as approved and nothing is sent.
 - **A certificate that is gone:** what was checked once still holds for the same device keys. So a server
   that throws certificates away changes nothing for devices that the app has seen.
 - **One-time keys:** from a device with version `0x02` the app asks only for keys under the name
@@ -412,7 +460,9 @@ What the app does with the certificates of others, always on top of the Ed25519 
   show its older certificate, for as long as version `0x01` counts.
 
 - **Sessions:** a device with version `0x02` also signs its Olm sessions. Without its signature nothing
-  that comes over a session counts, and nothing is sent over it.
+  that comes over a session counts, and nothing is sent over it. The app keeps with each session which device
+  proved itself: user ID, device ID and Ed25519 key. For any other device with the same Curve25519 key the
+  session proves nothing.
 
 An Olm session ID is a hash of both devices' keys and all that the first message chose, so a signature
 over it is good for that session only. It travels inside the encrypted messages as
@@ -540,7 +590,19 @@ still have the message. So the app asks whether the server has the message, and 
 as an encrypted event of the type `io.github.orion2809.deletion`, with the message's `event_id` and the same
 `reason`. It counts only from the message's own sender.
 
+A deletion can come before its message, or while the message can't be opened yet. The server gives out the numbers, so
+it could also make that up. Nobody knows then whether the message asks for a signature. So the deletion waits on the
+device until the message is here and open, and only then it counts or doesn't. A message that comes without its words,
+because the server says that it was deleted, shows as "The server says that this message was deleted" unless its sender's
+signature is there.
+
+When a device clears a message away before the server has heard of it, its signature gets lost now and then, and the device signs
+anew later. It does that only for a message of its own user that was open on this device. What the server shows as deleted from the
+start gets no signature, or the server could have any message deleted on all devices.
+
 What the server can still do: hold a deletion back, and drop a message that a device hasn't seen yet, which the chat then says (8c). It
+can also take a message and say that it refused it. The app then shows "Not sent", and whoever writes it anew can't know
+that the others may get the first one, too. It
 also numbers the events. If it shows someone two messages under each other's number, and their sender
 then deletes one of them, the other goes. A device that was removed keeps the key until its owner starts
 over with a new identity, so together with the server it can sign deletions. Like messages in a group,
@@ -551,16 +613,18 @@ still read nothing.
 
 Nobody can make a server pass a message on, but it shouldn't go unnoticed. Next to the content of each event, inside the
 encryption, stands `"io.github.orion2809.after"`: the session and the number of the last message that this device sent
-to the chat and that the server took. A message that was tried twice isn't named, because it's encrypted anew each time
-and its sender can't know which one the others got.
+to the chat and that the server took. A message that was tried more than once is encrypted anew each time, and its sender
+can't know which one the others got. So all of them are named then, up to 15, or a server could keep a message from ever
+being named by failing the first time.
 
 A device that has a message, and not the one named in it, says in the chat that something from this person is
 missing. It says so only if nothing else explains it. So it says nothing if
 
-- it opened that message before, and it's gone since,
+- it had that message in the chat before, and it's gone since. To have opened it isn't enough: a new message under the
+  number of an old one is opened, and dropped,
 - it never had its key, or has nothing older from the same device: it came to the chat later,
 - there's a gap in the chat that is still being filled,
-- something was deleted there, or can't be opened, which the chat shows by itself,
+- something encrypted was deleted there, or can't be opened, which the chat shows by itself,
 - this user had blocked the person then,
 - it's more than 25 days old, so that the server may have deleted it.
 
@@ -570,8 +634,17 @@ before someone stops writing has no next one that names it.
 The server also says when a message was sent, and it can pass one on hours later. "Yes" would then answer another
 question. So `"io.github.orion2809.written"` stands next to the content as well: when the device encrypted the message,
 in milliseconds, by the server's clock as the device knows it. If the server's own time is more than ten minutes away
-from that, the chat shows above the message when it was written. A device that isn't sure of its clock, because it was
+from that, the chat shows above the message when it was written. It does so too if the server tells the true time, but
+only after it had passed on something that was written more than ten minutes later. A device that isn't sure of its clock, because it was
 set or hasn't heard from the server since the start, leaves the time out, and then nothing is said.
+
+The order in the chat is the server's word as well. If a message stands behind one of the same device that names it, the
+chat says that the server changed the order. Between two devices it can still do so within ten minutes, and nobody
+is told. Of several changes of a message the one counts that was written last, wherever the server puts it: within a session
+that's the higher number, and otherwise the later time inside the encryption.
+
+In a chat where messages disappear, a server can say of one that it was deleted when its time was over. Then nothing shows
+in its place, and nothing is said about it.
 
 ## 8d. Whom somebody blocked
 
@@ -588,8 +661,18 @@ blocked is signed too, right after the account is made.
 The server never sends what somebody did while it took them for blocked. When they're let through again, the app looks
 for what they changed or deleted meanwhile, once the server's list doesn't name them any more.
 
-What stays: a new device has only what the server shows it at first. That can be an older signed list, or one without a
-signature, which it takes once, because lists from before this version have none. The settings show whom it blocks.
+What stays: a new device has only what the server shows it at first, and that can be an older signed list. The settings show
+whom it blocks. A list without a signature counts nowhere. Lists from before this version have none, so the devices that have
+such a list take it over from their own disk, and sign it.
+
+Which chats are muted or archived goes the same way, as `io.github.orion2809.aside` for the place `!aside:nacre`. The push rules
+and tags are still set, for other apps, but nobody goes by them here.
+
+## 8e. Notes in a chat
+
+Who comes, goes, gets another name or changes the chat stands in events without encryption, so the server can write them in
+anybody's name. The app shows that something happened, but none of the words: a new name of the group only if that's what the
+group is called by its signed name (6c), and a new name of a person only if they say it themselves, encrypted.
 
 ## 9. No silent downgrade
 
@@ -611,12 +694,15 @@ The app speaks v3 only. There is no negotiation to attack.
 | Server hides that somebody left a group or was taken out | It's said in the chat, encrypted, too. Nothing goes there until the user decides (6c) |
 | Server gives two people, or two groups, each other's names | Each message says what its sender is called, and whoever names a group signs that (6c) |
 | Server blocks or unblocks somebody in a person's name | The person signs the list, the device keeps its own (8d) |
-| Server keeps a message to itself, or passes it on hours later | The next message names it, and each says when it was written. The chat shows both (8c) |
+| Server keeps a message to itself, passes it on hours later, or changes the order of what one person wrote | The next message names it, and each says when it was written. The chat shows it (8c) |
+| Server passes on an older change of a message after a newer one | The one counts that was written last (8c) |
+| Server deletes a message in its sender's name before the others have it | The deletion waits for the message, and needs the signature if that asks for one (8b) |
 | Server says that someone isn't in a chat any more | The chat stays on the device, read only. It goes only when its owner deletes it there, or another approved device of theirs says, encrypted, that it was deleted |
 | Server answers with another message when the app asks for a quoted one | Refused if it has another ID. An encrypted reply also carries a fingerprint of the message it answers, and one that doesn't fit isn't shown. Every message has 16 random bytes inside that go into it, so nobody finds the words of a message that is gone, or from before their time, by trying them |
 | Server gives a message another event ID, or that of another message | A change or a reaction says inside the encryption which message it belongs to, by the session and the number in it. It isn't shown with any other. A message that went out more than once, because the answer was lost, has a name for each time, and the change gives all of them |
 | A member encrypts something that looks like news from the server, with a state key for example | Only the kind, the content and the chat count of what was encrypted |
 | Server keeps the note with a new backup key from the other devices | This device uses the new one alone. The others go on with the old one as long as the server hides everything about the change from them. Whoever thinks that somebody has the old recovery key signs the other devices out as well |
+| Server shows another identity in a contact's name for a while | What that one writes stays closed until the user says that it's them, also after the real one is back (8a) |
 | Server switches key backup on | Ignored |
 | Contact uses an ordinary Matrix app | Shown as not reachable securely |
 

@@ -12,16 +12,16 @@ use std::{
 };
 
 use futures_util::StreamExt;
-use matrix_sdk::send_queue::{LocalEcho, LocalEchoContent};
 use matrix_sdk::{
     Client, Room, RoomState, ToDeviceMessage,
     deserialized_responses::TimelineEvent,
     ruma::{
         OwnedEventId, OwnedRoomId,
         api::client::membership::{forget_room, joined_rooms},
-        events::{AnyToDeviceEventContent, tag::TagName},
+        events::{AnyToDeviceEventContent, room::message::RoomMessageEventContent, tag::TagName},
         serde::Raw,
     },
+    send_queue::{LocalEcho, LocalEchoContent},
 };
 use matrix_sdk_base::crypto::CollectStrategy;
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,7 @@ use serde_json::Value;
 
 use crate::{
     Active, Engine, Error, Result,
+    aside::{self, What},
     clock::{there, to_sign},
     disappearing::{internal, is_deleted, now, sane},
     rooms, trust,
@@ -41,6 +42,8 @@ const BEFORE_KEY: &[u8] = b"nacre.gone_before";
 const LATE: u64 = 60 * 60 * 1000;
 /// No word waits longer than this, whether it could be passed on or not.
 const LONGEST: u64 = 90 * 24 * 60 * 60 * 1000;
+/// For so long the person's other devices can still ask what was deleted while they were away.
+const REMEMBERED: u64 = 400 * 24 * 60 * 60 * 1000;
 
 /// The server hasn't taken this person out yet.
 const NOT_YET: u64 = u64::MAX;
@@ -55,6 +58,9 @@ const REPEAT: [u64; 2] = [25 * 1000, 10 * 60 * 1000];
 struct Gone {
     /// When they did, in milliseconds since 1970.
     at: u64,
+    /// When this device heard of it from another one. That can be long after.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    heard: Option<u64>,
     /// The other devices don't know yet. Counts down with each try.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tell: Option<u8>,
@@ -113,11 +119,18 @@ async fn for_sure(client: &Client) -> Result<All> {
         .and_then(|saved| serde_json::from_slice(&saved).ok())
         .unwrap_or_default();
     let now = now();
-    gone.retain(|_, one| {
-        let done = one.done.is_some_and(|done| now > done + LATE);
-        now < one.at + LONGEST && (one.tell.is_some() || !done || !one.unlocked)
-    });
+    gone.retain(|_, one| one.counts(now));
     Ok(gone)
+}
+
+impl Gone {
+    /// Whether it's still needed, or could come back.
+    fn counts(&self, now: u64) -> bool {
+        let one = self;
+        let done = one.done.is_some_and(|done| now > done + LATE);
+        now < one.heard.unwrap_or(0).max(one.at) + LONGEST
+            && (one.tell.is_some() || !done || !one.unlocked)
+    }
 }
 
 /// Until when what was said in a chat was deleted here, for those that this person was asked back to.
@@ -127,7 +140,7 @@ async fn all_before(client: &Client) -> Result<BTreeMap<OwnedRoomId, u64>> {
         .and_then(|saved| serde_json::from_slice(&saved).ok())
         .unwrap_or_default();
     let now = now();
-    before.retain(|_, at: &mut u64| now < at.saturating_add(LONGEST));
+    before.retain(|_, at: &mut u64| now < at.saturating_add(REMEMBERED));
     Ok(before)
 }
 
@@ -156,6 +169,19 @@ pub(crate) async fn has_messages(room: &Room) -> bool {
 fn is_message(event: &TimelineEvent) -> bool {
     let state = event.raw().get_field::<Value>("state_key");
     state.ok().flatten().is_none()
+}
+
+/// The chats that this person deleted since then, and when.
+pub(crate) async fn since(client: &Client, since: u64) -> Result<BTreeMap<OwnedRoomId, u64>> {
+    let mut gone = all_before(client).await?;
+    gone.extend(
+        for_sure(client)
+            .await?
+            .into_iter()
+            .map(|(id, one)| (id, one.at)),
+    );
+    gone.retain(|_, at| *at >= since);
+    Ok(gone)
 }
 
 impl Active {
@@ -210,6 +236,7 @@ impl Active {
         let word = Gone {
             // By the server's clock, like the times of the messages. What this device has read counts in any case.
             at: to_sign().max(self.newest(room).await),
+            heard: None,
             tell: Some(TRIES),
             told: 0,
             // Nobody is told before it has worked here.
@@ -238,6 +265,9 @@ impl Active {
             .await;
         if let Err(error) = unmuted {
             tracing::info!("The account still has the rule of a deleted chat: {error}");
+        }
+        for what in [What::Muted, What::Archived] {
+            aside::set(self, room.room_id(), what, false).await?;
         }
         // And whoever is asked back later would find it in the archive, or at the top.
         let tags = room.tags().await.ok().flatten().unwrap_or_default();
@@ -382,6 +412,7 @@ impl Active {
                 Err(error) => tracing::warn!("The files of a chat stay: {error}"),
             }
         }
+        self.forget_what_waits_in(room).await;
         self.forget_endings_in(room.room_id()).await;
         // The server may have forgotten it already, or someone asked this person back just now.
         if !first || room.state() == RoomState::Joined || room.forget().await.is_err() {
@@ -392,6 +423,31 @@ impl Active {
         let _turn = self.drafts.lock().await;
         room.clear_composer_draft(None).await?;
         Ok(())
+    }
+
+    /// What was never sent lies here with its files, and nothing else knows of those.
+    async fn forget_what_waits_in(&self, room: &Room) {
+        let Ok((echoes, _)) = room.send_queue().subscribe().await else {
+            return;
+        };
+        for echo in echoes {
+            let LocalEchoContent::Event {
+                serialized_event,
+                send_handle,
+                ..
+            } = echo.content
+            else {
+                continue;
+            };
+            let (content, _) = serialized_event.raw();
+            let content = content.deserialize_as_unchecked::<RoomMessageEventContent>();
+            if let Err(error) = send_handle.abort().await {
+                tracing::warn!("Something that waited in a chat stays: {error}");
+            }
+            if let Ok(content) = content {
+                self.forget_cancelled_files(&content.msgtype).await;
+            }
+        }
     }
 
     /// Tell this person's other devices what was deleted, unless they know.
@@ -451,19 +507,29 @@ impl Active {
             .raw
             .get_field("content")?
             .ok_or_else(|| Error::bad_request("It’s empty."))?;
-        let word = Gone {
-            // A clock that is ahead doesn't reach into the future.
-            at: at.min(there()),
-            tell: None,
-            told: 0,
-            next: 0,
-            done: None,
-            unlocked: false,
-            emptied: false,
-            announced: false,
-        };
+        self.note_what_is_gone([(room, at)]).await
+    }
+
+    /// To be called with what another device of this person said, and `look_for_deleted` after it.
+    pub(crate) async fn note_what_is_gone(
+        &self,
+        all: impl IntoIterator<Item = (OwnedRoomId, u64)>,
+    ) -> Result<()> {
         self.change_gone(|gone| {
-            gone.entry(room).or_insert(word);
+            for (room, at) in all {
+                gone.entry(room).or_insert(Gone {
+                    // A clock that is ahead doesn't reach into the future.
+                    at: at.min(there()),
+                    heard: Some(now()),
+                    tell: None,
+                    told: 0,
+                    next: 0,
+                    done: None,
+                    unlocked: false,
+                    emptied: false,
+                    announced: false,
+                });
+            }
         })
         .await
     }
@@ -684,6 +750,32 @@ impl Engine {
         if let Ok(Err(error)) = told {
             tracing::info!("The other devices don't know yet what was deleted: {error}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A device from the drawer hears it from the others long after.
+    #[test]
+    fn what_was_deleted_long_ago_counts_from_when_this_device_hears_of_it() {
+        let day = 24 * 60 * 60 * 1000;
+        let now = 1_000 * day;
+        let word = |at: u64, heard: Option<u64>| Gone {
+            at,
+            heard,
+            tell: None,
+            told: 0,
+            next: 0,
+            done: None,
+            unlocked: false,
+            emptied: false,
+            announced: false,
+        };
+        assert!(word(now - 200 * day, Some(now)).counts(now));
+        assert!(!word(now - 200 * day, None).counts(now));
+        assert!(!word(now - 200 * day, Some(now - 100 * day)).counts(now));
     }
 }
 

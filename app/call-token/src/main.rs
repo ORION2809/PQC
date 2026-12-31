@@ -15,6 +15,7 @@
 
 use std::{
     collections::HashMap,
+    net::Ipv6Addr,
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -34,6 +35,21 @@ use sha2::Sha256;
 
 /// How long a ticket opens the door. Someone who is in stays in.
 const VALID_FOR: u64 = 60;
+
+/// Who a visitor is as long as nobody knows their name. With IPv6 each one has a whole network of
+/// addresses, which begin the same.
+fn visitor(headers: &HeaderMap) -> String {
+    let said = headers
+        .get("x-forwarded-for")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    match said.parse::<Ipv6Addr>() {
+        Ok(address) if address.to_ipv4_mapped().is_none() => {
+            format!("{:x?}", &address.segments()[..4])
+        }
+        _ => said.to_owned(),
+    }
+}
 
 /// Who may ask how often: so many times at once, and then again each time `every` has passed.
 struct Limit {
@@ -105,12 +121,9 @@ async fn ticket(
 ) -> Answer {
     const TOO_MANY: (StatusCode, &str) = (StatusCode::TOO_MANY_REQUESTS, "too many tickets");
     // Before Synapse has to look anything up.
-    let address = headers
-        .get("x-forwarded-for")
-        .and_then(|value| value.to_str().ok());
     if !settings
         .by_address
-        .allows(address.unwrap_or_default(), Instant::now())
+        .allows(&visitor(&headers), Instant::now())
     {
         return Err(TOO_MANY);
     }
@@ -264,6 +277,20 @@ mod tests {
         assert!(!limit.allows("ann", later(10)));
         assert!((0..3).all(|_| limit.allows("ann", later(3600))));
         assert!(!limit.allows("ann", later(3600)));
+    }
+
+    #[test]
+    fn a_network_of_ones_own_counts_as_one_visitor() {
+        let name = |address: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert("x-forwarded-for", address.parse().unwrap());
+            visitor(&headers)
+        };
+        assert_eq!(name("2001:db8:0:7::1"), name("2001:db8:0:7:a:b:c:d"));
+        assert_eq!(name("2001:db8::1"), name("2001:db8:0:0:a::"));
+        assert_ne!(name("2001:db8:0:7::1"), name("2001:db8:0:8::1"));
+        assert_ne!(name("192.0.2.1"), name("192.0.2.2"));
+        assert_ne!(name("::ffff:192.0.2.1"), name("::ffff:192.0.2.2"));
     }
 
     #[test]

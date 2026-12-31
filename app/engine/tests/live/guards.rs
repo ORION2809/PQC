@@ -29,7 +29,7 @@ const ARRIVED: Duration = Duration::from_secs(3);
 
 impl Anyone {
     /// An encrypted note to all devices of someone, as devices send them to each other.
-    async fn note(&self, to: &str, kind: &str, content: Value) {
+    pub(crate) async fn note(&self, to: &str, kind: &str, content: Value) {
         let to = UserId::parse(to).unwrap();
         let encryption = self.client.encryption();
         encryption.request_user_identity(&to).await.unwrap();
@@ -340,10 +340,70 @@ async fn an_answer_stays_with_its_question() {
         swap(answer, &[(&one.0, &other.1), (&other.0, &one.1)]);
     });
     line.set(|_| None);
-    let shown = carol.sees(&room, "Yes!").await;
+    let shown = carol.sees_whatever_is_missing(&room, "Yes!").await;
     assert_eq!(shown["reply"]["content"]["kind"], "another", "{shown:#}");
     let shown = shown.to_string();
     assert!(!shown.contains("house"), "{shown}");
+    // And she hears that the two changed places.
+    let said = carol.run("timeline.missing", json!({ "room": room })).await;
+    assert_eq!(said["moved"].as_array().unwrap().len(), 1, "{said}");
+}
+
+/// What is stored of a chat holds its newest message, and all chats are read at the start. One that can be
+/// written down and not read again would keep the app from ever opening.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_message_keeps_the_app_from_opening() {
+    let Some(server) = server() else { return };
+    let ((alice, _, _), mallory) = tokio::join!(register(&server, "alice"), Anyone::new(&server));
+    let room = group(&alice, &[]).await;
+    let invite = json!({ "room": room, "user": mallory.user });
+    alice.run("rooms.invite", invite).await;
+    mallory.join(&room).await;
+    let mut deep = json!("x");
+    for _ in 0..121 {
+        deep = json!([deep]);
+    }
+    let message = json!({ "msgtype": "m.text", "body": "hi", "x": deep });
+    mallory.send(&room, "m.room.message", message).await;
+    sleep(ARRIVED).await;
+    let alice = alice.starts_again().await;
+    let after = json!({ "msgtype": "m.text", "body": "Still there?" });
+    mallory.send(&room, "m.room.message", after).await;
+    alice.sees_whatever_is_missing(&room, "Still there?").await;
+}
+
+/// A member says that they have left, and stays. Everybody else couldn't write any more, as often as that
+/// member likes.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_says_that_they_left_and_stays_stops_nobody_twice() {
+    let Some(server) = server() else { return };
+    let ((alice, alice_id, _), mallory) =
+        tokio::join!(register(&server, "alice"), Anyone::new(&server));
+    let room = group(&alice, &[]).await;
+    let invite = json!({ "room": room, "user": mallory.user });
+    alice.run("rooms.invite", invite).await;
+    mallory.join(&room).await;
+    let hello = json!({ "msgtype": "m.text", "body": "Hello" });
+    mallory.send(&room, "m.room.message", hello).await;
+    alice.sees(&room, "Hello").await;
+    let says_so = async || {
+        sleep(Duration::from_secs(1)).await;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let at = now.unwrap().as_millis() as u64;
+        let word = json!({ "room": room, "user": mallory.user, "at": at });
+        mallory
+            .note(&alice_id, "io.github.orion2809.out", word)
+            .await;
+        sleep(ARRIVED).await;
+    };
+    let write = || json!({ "room": room, "text": "Who is here?" });
+    says_so().await;
+    assert_eq!(code(&alice, "timeline.send", write()).await, "not_let_in");
+    let belong = json!({ "room": room, "people": [mallory.user] });
+    alice.run("rooms.they_belong", belong).await;
+    alice.run("timeline.send", write()).await;
+    says_so().await;
+    alice.run("timeline.send", write()).await;
 }
 
 /// Without encryption on the way, anyone in between could read the password.
@@ -898,4 +958,124 @@ async fn what_is_known_of_a_contact_doesnt_wait_for_the_server() {
     });
     let contact = alice.run("trust.contact", json!({ "user": bob_id })).await;
     assert_eq!(contact["known"], true, "{contact}");
+}
+
+/// Whoever makes a chat can write into it that another one came before it. Whoever declines their invitation
+/// stays in that one.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_declines_an_invitation_leaves_no_other_chat() {
+    let Some(server) = server() else { return };
+    let ((alice, _, _), (bob, bob_id, _), mallory) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        Anyone::new(&server)
+    );
+    let room = group(&alice, &[(&bob, &bob_id)]).await;
+    let hand = ByHand::new(&server, &mallory.user).await;
+    let bait = json!({
+        "invite": [bob_id], "name": "Come",
+        "creation_content": { "predecessor": { "room_id": room, "event_id": "$one" } },
+    });
+    let bait = hand.ask("POST", "createRoom", bait).await["room_id"].clone();
+    let has = |list: &Value, id: &Value| {
+        let mut all = list["rooms"].as_array().unwrap().iter();
+        all.any(|one| one["id"] == *id)
+    };
+    bob.until("the invitation", "rooms.list", json!({}), |list| {
+        has(list, &bait)
+    })
+    .await;
+    bob.run("rooms.leave", json!({ "room": bait })).await;
+    bob.until("no invitation", "rooms.list", json!({}), |list| {
+        !has(list, &bait)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let people = alice.run("rooms.info", json!({ "room": room })).await["people"].clone();
+    let is_in = |one: &Value| one["user_id"] == *bob_id && one["invited"] == false;
+    assert!(people.as_array().unwrap().iter().any(is_in), "{people:#}");
+    let list = bob.run("rooms.list", json!({})).await;
+    assert!(has(&list, &json!(room)), "{list:#}");
+}
+
+/// The server doesn't take a file. The person deletes the message, or the whole chat, and then nothing of the
+/// file lies on the device any more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_was_never_sent_goes_with_its_chat() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let Some(server) = server() else { return };
+    let line = Between::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _)) =
+        tokio::join!(register(&line.address, "alice"), register(&server, "bob"));
+    let room = group(&alice, &[(&bob, &bob_id)]).await;
+    line.set(|request| {
+        let no = json!({ "errcode": "M_TOO_LARGE", "error": "No" });
+        request.contains("/upload").then_some((413, no))
+    });
+    let send = async |caption: &str| {
+        let file = json!({
+            "room": room, "name": "plan.pdf", "mime": "application/pdf", "caption": caption,
+            "data": STANDARD.encode(b"A plan".repeat(500)),
+        });
+        alice.run("timeline.send_file", file).await;
+        let has_failed = |one: &&Value| one["text"] == caption && one["state"] == "failed";
+        let fits = |items: &[Value]| items.iter().any(|one| has_failed(&one));
+        let all = alice.messages(&room, "that it failed", fits).await;
+        all.iter().find(has_failed).unwrap().clone()
+    };
+    let is_here = async |item: &Value| {
+        let source = json!({ "source": item["file"]["source"] });
+        alice.engine.dispatch("media.get", source).await.is_ok()
+    };
+    let (one, other) = (send("The first").await, send("The second").await);
+    assert!(is_here(&one).await && is_here(&other).await);
+    let delete = json!({ "room": room, "transaction": one["transaction"] });
+    alice.run("timeline.delete", delete).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!is_here(&one).await && is_here(&other).await);
+    alice.run("rooms.leave", json!({ "room": room })).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(!is_here(&other).await);
+}
+
+/// The server makes up more messages than a search looks at, all of them newer than the real one.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_server_makes_up_hides_nothing_from_the_search() {
+    let Some(server) = server() else { return };
+    let to_bob = Liar::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&to_bob.address, "bob"));
+    let room = group(&alice, &[(&bob, &bob_id)]).await;
+    let say = async |text: &str| {
+        let send = json!({ "room": room, "text": text });
+        alice.run("timeline.send", send).await;
+        bob.sees(&room, text).await;
+    };
+    say("The key of the harbour gate").await;
+    let place = format!("/rooms/{room}/timeline");
+    to_bob.tell(move |_, answer| {
+        let Some(Value::Array(events)) = answer.pointer_mut(&place) else {
+            return;
+        };
+        let Some(last) = events.last().cloned() else {
+            return;
+        };
+        for number in 0..1_001 {
+            events.push(json!({
+                "type": "m.room.message", "sender": last["sender"],
+                "event_id": format!("$made-up-{number}"),
+                "origin_server_ts": last["origin_server_ts"],
+                "content": { "msgtype": "m.text", "body": "harbour harbour" },
+            }));
+        }
+    });
+    say("Something else").await;
+    let finds = |found: &Value| found["results"].to_string().contains("harbour gate");
+    bob.until(
+        "it",
+        "timeline.search",
+        json!({ "query": "harbour" }),
+        finds,
+    )
+    .await;
 }

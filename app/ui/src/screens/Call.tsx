@@ -4,10 +4,10 @@ import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 're
 import { Avatar, Button, Dialog, layers, letterOf } from '../parts/basics'
 import { call, type Call, canShareScreen, choose, chosen, devices, flipCamera, joinCall, leaveCall, type Seat, setCamera, setMic, setScreen } from '../call'
 import { listen, run } from '../engine'
-import { length, shortName } from '../format'
+import { length } from '../format'
 import { app, attempt, connection, markRead, openChat, ringing, rooms, say, stopRinging, useStore } from '../store'
 import { endCall, showCall } from '../notifications'
-import { closeWindows, inView, OPEN_WINDOWS } from '../system'
+import { closeWindows, guardPresses, inView, OPEN_WINDOWS } from '../system'
 import type { Ringing, RoomInfo } from '../types'
 
 export function CallLayer() {
@@ -161,6 +161,11 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
     return () => { if (dialog.contains(document.activeElement)) giveBack(wrote.current ?? before) }
   }, [layer, below])
 
+  useEffect(() => {
+    guardPresses(1)
+    return () => guardPresses(-1)
+  }, [])
+
   const answer = async (video: boolean) => {
     // Just after the start the list of chats can still be on its way.
     for (let tries = 0; !rooms.get() && tries < 50; tries++) await new Promise((then) => setTimeout(then, 100))
@@ -197,7 +202,7 @@ function Round({ icon, label, look = '', on, onClick }: { icon: ReactNode; label
   )
 }
 
-const nameIn = (now: Call | null, seat: Seat) => (seat.me ? 'You' : (now?.names[seat.user] ?? shortName(seat.user)))
+const nameIn = (now: Call | null, seat: Seat) => (seat.me ? 'You' : (now?.names[seat.user] ?? seat.user))
 
 function statusWords(now: Call) {
   if (now.status === 'connecting') return 'Connecting…'
@@ -251,10 +256,11 @@ function FullCall({ now }: { now: Call }) {
   const sharing = theirs.find((seat) => seat.identity === picked) ?? theirs[0] ?? screens[0]
   const loudest = useRef<string | null>(null)
   loudest.current = others.find((seat) => seat.speaking)?.identity ?? loudest.current
-  const main = others.find((seat) => seat.identity === loudest.current) ?? others[0]
+  const main = others.find((seat) => seat.identity === loudest.current) ?? others.find((seat) => !seat.away) ?? others[0]
   const anyPicture = now.seats.some((seat) => seat.camera || seat.screen)
   const focus = sharing ?? (speakerView || others.length === 1 ? main : undefined)
-  const allOpen = others.length > 0 && others.every((seat) => seat.open)
+  const connected = others.filter((seat) => !seat.away)
+  const allOpen = connected.length > 0 && connected.every((seat) => seat.open)
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -339,7 +345,7 @@ function Tile({ seat, track, large, contain }: { seat: Seat; track: Track | null
   return (
     <div className={`tile ${large ? 'large' : ''}`} data-speaking={seat.speaking} data-user={seat.user} data-identity={seat.identity}>
       {track && (seat.open || seat.me) ? <Picture track={track} mirror={seat.me && !contain} contain={contain} /> : <Avatar name={name} seed={seat.user} size={large ? 120 : 64} />}
-      {!seat.open && !seat.me && <span className="tile-wait">{offline ? 'You’re offline, trying again…' : 'Waiting for the key…'}</span>}
+      {seat.away ? <span className="tile-wait">Not connected</span> : !seat.open && !seat.me && <span className="tile-wait">{offline ? 'You’re offline, trying again…' : 'Waiting for the key…'}</span>}
       <span className="tile-name">{seat.muted && <MicOff size={13} aria-label="Muted" />}{seat.weak && <WifiOff size={13} aria-label="Weak connection" />}{name}</span>
     </div>
   )

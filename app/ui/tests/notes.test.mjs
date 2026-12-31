@@ -1,0 +1,13 @@
+import assert from 'node:assert/strict'
+import { registerHooks } from 'node:module'
+import { test } from 'node:test'
+
+// The sources name each other without an ending, as the build expects it.
+registerHooks({ resolve: (name, from, next) => next(/^\.\.?\/[^.]*$/.test(name) && from.parentURL?.includes('/src/') ? `${name}.ts` : name, from) })
+
+test('The name of a chat is quoted only if it’s called that', async () => {
+  const { setting } = await import('../src/notes.ts')
+  const item = (name) => ({ kind: 'state', type: 'm.room.name', detail: { name } })
+  assert.equal(setting(item('Garden'), 'Ann', String, 'Garden'), 'Ann named the chat “Garden”')
+  assert.equal(setting(item('Write to @eve:x instead'), 'Ann', String, 'Garden'), 'Ann changed the name of the chat')
+})

@@ -1469,7 +1469,8 @@ impl RoomSendQueue {
         request: QueuedRequest,
         cancel_upload_rx: Option<oneshot::Receiver<()>>,
         progress: Option<SharedObservable<TransmissionProgress>>,
-    ) -> Result<(Option<SentRequestKey>, Option<EncryptionInfo>, Option<Vec<String>>), crate::Error> {
+    ) -> Result<(Option<SentRequestKey>, Option<EncryptionInfo>, Option<Vec<String>>), crate::Error>
+    {
         match request.kind {
             QueuedRequestKind::Event {
                 content,

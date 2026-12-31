@@ -68,6 +68,8 @@ use super::{SessionProof, SessionTrust, session_signature::without_fields};
 #[cfg(feature = "unstable-msc3814")]
 use crate::dehydrated_devices::DehydrationError;
 #[cfg(feature = "post-quantum")]
+use crate::machine::kept::forget_oldest_sessions;
+#[cfg(feature = "post-quantum")]
 use crate::types::HYBRID_ONE_TIME_KEY_ALGORITHM;
 #[cfg(not(feature = "post-quantum"))]
 use crate::types::events::room::encrypted::OlmV1Curve25519AesSha2Content;
@@ -1266,7 +1268,7 @@ impl Account {
                     )?;
                     // We've just checked that the key has the device's ML-DSA signature.
                     if device.ml_dsa_signing_key().is_some() {
-                        session.set_proof(SessionProof::MlDsa);
+                        session.set_proof(SessionProof::MlDsa, device);
                     }
 
                     Ok(session)
@@ -1426,7 +1428,8 @@ impl Account {
         {
             Ok((session, result)) => {
                 #[cfg(feature = "post-quantum")]
-                let closed_sessions = Self::close_classical_sessions(store, &session).await?;
+                let closed_sessions =
+                    Self::close_classical_sessions(store, sender, &session).await?;
 
                 Ok(OlmDecryptionInfo {
                     session,
@@ -1714,7 +1717,13 @@ impl Account {
                 // still have failed, store it for the error case here, this is
                 // fine since we don't expect this to happen often or at all.
                 let mut changes = Changes::default();
+                #[cfg(feature = "post-quantum")]
+                let new_with = matches!(session, SessionType::New(_)).then_some(sender_key);
                 note_used_session(store, sender, session, &mut changes).await?;
+                #[cfg(feature = "post-quantum")]
+                if let Some(sender_key) = new_with {
+                    forget_oldest_sessions(store, sender_key, &mut changes).await?;
+                }
                 store.save_changes(changes).await?;
 
                 warn!(
@@ -1747,21 +1756,22 @@ impl Account {
         session.note_if_other_is_sure(message);
 
         let device = store.get_device_from_curve_key(sender, result.sender_key).await?;
-        let Some((device, key)) = device
-            .as_ref()
-            .and_then(|device| Some((&device.inner, device.inner.ml_dsa_signing_key()?)))
-        else {
+        // Whoever it is, the app asks for more than that where it matters.
+        let Some(device) = device.as_ref().map(|device| &device.inner) else { return Ok(()) };
+        let Some(key) = device.ml_dsa_signing_key() else {
             // It can't go back to this once it had a certificate.
-            session.set_proof(SessionProof::Classical);
+            session.set_proof(SessionProof::Classical, device);
             return Ok(());
         };
 
-        if session.proof() != SessionProof::MlDsa && !session.check_signature(message, device, key)
-        {
+        if session.proof_for(device) == SessionProof::MlDsa {
+            // Older versions didn't write down whom it was with.
+            session.set_proof(SessionProof::MlDsa, device);
+        } else if !session.check_signature(message, device, key) {
             return Err(EventError::UnsignedSession.into());
         }
 
-        match (session.proof(), &*result.event) {
+        match (session.proof_for(device), &*result.event) {
             (SessionProof::MlDsa, _) => Ok(()),
             // The limit is an arm of its own: for both it would close signed sessions
             // after a day.
@@ -1778,18 +1788,22 @@ impl Account {
     #[cfg(feature = "post-quantum")]
     async fn close_classical_sessions(
         store: &Store,
+        sender: &UserId,
         session: &SessionType,
     ) -> OlmResult<Vec<Session>> {
         let session = session.get();
-        if session.proof() != SessionProof::MlDsa {
+        let Some(device) = store.get_device_from_curve_key(sender, session.sender_key()).await?
+        else {
+            return Ok(vec![]);
+        };
+        if session.proof_for(&device.inner) != SessionProof::MlDsa {
             return Ok(vec![]);
         }
 
         let mut closed = Vec::new();
         if let Some(sessions) = store.get_sessions(&session.sender_key().to_base64()).await? {
             for other in sessions.lock().await.iter() {
-                if other.proof() == SessionProof::Classical {
-                    other.set_proof(SessionProof::Missing);
+                if other.may_be_with(&device.inner) && other.close_if_classical() {
                     closed.push(other.clone());
                 }
             }
@@ -2021,7 +2035,7 @@ impl Account {
                         .device_owner_identity
                         .as_ref()
                         .expect("A device cross-signed by the owner must have an owner identity")
-                        .was_previously_verified()
+                        .is_not_who_it_was()
                     {
                         VerificationState::Unverified(VerificationLevel::VerificationViolation)
                     } else {

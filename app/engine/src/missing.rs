@@ -8,7 +8,9 @@
 //! message that is missing without a word than a word about one that isn't missing.
 //!
 //! It could also pass one on hours later. “Yes” would then answer another question. So each message
-//! says when it was written, too, and the chat shows that if the server gives another time.
+//! says when it was written, too, and the chat shows that if the server gives another time, or puts it
+//! behind something that was written much later. And if a message stands behind one that names it, the
+//! chat shows that too: two answers that change places say something else.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,7 +22,7 @@ use matrix_sdk::{
         events::ignored_user_list::IgnoredUserListEventContent,
     },
 };
-use matrix_sdk_base::crypto::olm::{AFTER, PLACE, WRITTEN};
+use matrix_sdk_base::crypto::olm::{AFTER, PLACE, PLACES, WRITTEN};
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
@@ -34,6 +36,10 @@ use crate::{
 const NEWEST: usize = 500;
 /// The server deletes messages after some time, and this device could have been away until then.
 const LONGEST: u64 = 25 * 24 * 60 * 60 * 1000;
+
+/// More names than an app writes for one message. Whoever sends thousands would keep everybody's device busy
+/// with looking for them.
+const MOST_NAMES: usize = 16;
 
 /// A message takes seconds, and clocks differ a little.
 const LATE: u64 = 10 * 60 * 1000;
@@ -78,8 +84,11 @@ struct One {
     /// The device that sent it.
     from: Option<(OwnedUserId, Option<OwnedDeviceId>)>,
     sender: Option<OwnedUserId>,
-    place: Option<String>,
-    after: Option<String>,
+    /// More than one if this device sent it more than once.
+    places: Vec<String>,
+    /// The message that its device sent before it. More than one name if that one went out more than
+    /// once: nobody knows which of them the server passed on.
+    after: Vec<String>,
     /// Nobody can say which message it was: it was deleted, or it can't be opened.
     is_blank: bool,
     at: u64,
@@ -88,47 +97,99 @@ struct One {
     written: Option<u64>,
 }
 
+fn read<T: DeserializeOwned>(event: &TimelineEvent, name: &str) -> Option<T> {
+    event.raw().get_field(name).ok().flatten()
+}
+
+/// One name, or several.
+fn names(event: &TimelineEvent, name: &str) -> Vec<String> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Names {
+        One(String),
+        Any(Vec<String>),
+    }
+    match read(event, name) {
+        Some(Names::One(name)) => vec![name],
+        Some(Names::Any(names)) if names.len() <= MOST_NAMES => names,
+        _ => vec![],
+    }
+}
+
 impl One {
     fn new(event: &TimelineEvent) -> Self {
-        fn read<T: DeserializeOwned>(event: &TimelineEvent, name: &str) -> Option<T> {
-            event.raw().get_field(name).ok().flatten()
-        }
-        let field = |name| read::<String>(event, name);
+        let names = |name| names(event, name);
         let info = event.encryption_info();
         // Inside the encryption, or the server could write it.
-        let after = info.and_then(|_| field(AFTER));
-        let place = info.and_then(|_| field(PLACE));
+        let after = info.map(|_| names(AFTER)).unwrap_or_default();
+        let places = info.map(|_| [names(PLACE), names(PLACES)].concat());
+        let places = places.unwrap_or_default();
+        // It shows as deleted if it was encrypted. The server could also put something empty there that
+        // the chat doesn't show, and then nobody would hear of what is missing.
+        let kind = read::<String>(event, "type");
+        let was_encrypted = kind.as_deref() == Some("m.room.encrypted")
+            && read::<serde_json::Value>(event, "state_key").is_none();
+        let is_emptied = is_deleted(event.raw()) && (info.is_some() || was_encrypted);
         Self {
             from: info.map(|info| (info.sender.clone(), info.sender_device.clone())),
             sender: event.sender(),
-            is_blank: event.kind.is_utd() || is_deleted(event.raw()) && place.is_none(),
-            place,
+            is_blank: event.kind.is_utd() || is_emptied && places.is_empty(),
+            places,
             after,
             at: event.timestamp().map_or(0, |at| at.get().into()),
             event: event.event_id().map(ToOwned::to_owned),
             written: info.and_then(|_| read(event, WRITTEN)),
         }
     }
+}
 
-    fn is_late(&self) -> Option<Late> {
-        let written = self.written?;
-        (written.abs_diff(self.at) > LATE).then_some(Late {
-            event: self.event.clone()?,
-            written,
-        })
+/// What was written at another time than the server says, or long before something that stands above.
+fn late(all: &[One]) -> Vec<Late> {
+    // What was written last so far, going by those whose times agree.
+    let mut newest = 0;
+    let mut found = Vec::new();
+    for one in all {
+        let Some(written) = one.written else { continue };
+        let disagrees = written.abs_diff(one.at) > LATE;
+        if disagrees || written.saturating_add(LATE) < newest {
+            found.extend(one.event.clone().map(|event| Late {
+                event,
+                written,
+                disagrees,
+            }));
+        } else {
+            // By the time that the sender gives alone, one message could make those after it look late.
+            newest = newest.max(written.min(one.at));
+        }
     }
+    found
+}
+
+/// What stands behind a message that its device sent after it.
+fn moved(all: &[One]) -> Vec<OwnedEventId> {
+    let mut named = BTreeSet::new();
+    let mut found = Vec::new();
+    for one in all {
+        // Nobody else can say it.
+        let is_named = |place| named.contains(&(&one.from, place));
+        if one.places.iter().any(is_named) {
+            found.extend(one.event.clone());
+        }
+        named.extend(one.after.iter().map(|name| (&one.from, name)));
+    }
+    found
 }
 
 /// Which of these messages, given by their position, come after one that isn't among them. Whether it
 /// was here earlier is still to be asked.
 fn suspicious(all: &[One], blocked: &Blocked, away: &[Absence], now: u64) -> Vec<usize> {
-    let here: BTreeSet<&str> = all.iter().filter_map(|one| one.place.as_deref()).collect();
+    let here: BTreeSet<&String> = all.iter().flat_map(|one| &one.places).collect();
     let mut found = Vec::new();
     for (at, one) in all.iter().enumerate() {
-        let (Some(after), Some(from)) = (&one.after, &one.from) else {
+        let (after, Some(from)) = (&one.after, &one.from) else {
             continue;
         };
-        if here.contains(after.as_str()) {
+        if after.is_empty() || after.iter().any(|name| here.contains(name)) {
             continue;
         }
         // Something older from the same device has to be here, or this device came later than that.
@@ -154,13 +215,18 @@ fn suspicious(all: &[One], blocked: &Blocked, away: &[Absence], now: u64) -> Vec
     found
 }
 
-/// Whether a message was sent before the one of this name, by the same device.
-fn is_before(one: &One, name: &str) -> bool {
+/// Whether a message was sent before the one of these names, by the same device.
+fn is_before(one: &One, names: &[String]) -> bool {
+    let is_before = |place: &String| names.iter().all(|name| is_place_before(place, name));
+    !one.places.is_empty() && one.places.iter().all(is_before)
+}
+
+fn is_place_before(place: &str, name: &str) -> bool {
     let split = |name: &str| {
         let (session, index) = name.rsplit_once(':')?;
         Some((session.to_owned(), index.parse::<u32>().ok()?))
     };
-    let (Some(place), Some(name)) = (one.place.as_deref().and_then(split), split(name)) else {
+    let (Some(place), Some(name)) = (split(place), split(name)) else {
         return false;
     };
     // A device uses one session after the other.
@@ -175,17 +241,20 @@ pub(crate) struct Missing {
     at: u64,
 }
 
-/// A message that was written at another time than the server says.
+/// A message that was written at another time than the server says, or that it passed on late.
 #[derive(Debug, PartialEq, Serialize)]
 pub(crate) struct Late {
     event: OwnedEventId,
     written: u64,
+    /// The server gives another time.
+    disagrees: bool,
 }
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Withheld {
     missing: Vec<Missing>,
     late: Vec<Late>,
+    moved: Vec<OwnedEventId>,
 }
 
 /// The newest events that this device has of a chat.
@@ -207,42 +276,60 @@ pub(crate) async fn in_chat(
     let all: Vec<One> = events.iter().map(One::new).collect();
     let mut missing = Vec::new();
     for at in suspicious(&all, &blocked(&client).await?, away, there()) {
-        let (Some(sender), Some(after)) = (&all[at].sender, &all[at].after) else {
+        let Some(sender) = &all[at].sender else {
             continue;
         };
         // It can have been here and be gone since, like one that disappeared. And without its key nobody
         // knows whether it was meant for this device.
         let encryption = client.encryption();
-        if encryption.was_opened(room.room_id(), sender, after).await? == Some(false) {
+        let mut never = true;
+        for name in &all[at].after {
+            let was_here = encryption.was_opened(room.room_id(), sender, name).await?;
+            never = was_here == Some(false);
+            if !never {
+                break;
+            }
+        }
+        if never {
             missing.push(Missing {
                 from: sender.clone(),
                 at: all[at].at,
             });
         }
     }
-    let late = all.iter().filter_map(One::is_late).collect();
-    Ok(Withheld { missing, late })
+    Ok(Withheld {
+        missing,
+        late: late(&all),
+        moved: moved(&all),
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use matrix_sdk::ruma::{device_id, event_id, user_id};
+    use matrix_sdk::{
+        deserialized_responses::TimelineEvent,
+        ruma::{OwnedEventId, device_id, event_id, serde::Raw, user_id},
+    };
 
     use super::{Absence, Blocked, LONGEST, One};
 
     fn one(place: &str, after: &str) -> One {
-        let some = |text: &str| (!text.is_empty()).then(|| text.to_owned());
+        let some = |text: &str| text.split_whitespace().map(ToOwned::to_owned).collect();
         let user = user_id!("@ann:x").to_owned();
         One {
             from: Some((user.clone(), Some(device_id!("PHONE").to_owned()))),
             sender: Some(user),
-            place: some(place),
+            places: some(place),
             after: some(after),
             is_blank: false,
             at: 1000,
             event: Some(event_id!("$one").to_owned()),
             written: None,
         }
+    }
+
+    fn ruma_id(id: &str) -> OwnedEventId {
+        id.try_into().unwrap()
     }
 
     fn suspicious(all: &[One], now: u64) -> Vec<usize> {
@@ -275,6 +362,17 @@ mod tests {
         let mut complete = all();
         complete[2] = one("a:3", "a:1");
         assert_eq!(suspicious(&complete, now), none);
+
+        // It went out more than once, and one of these is here, or none.
+        for (names, found) in [
+            ("a:2 a:1", vec![]),
+            ("a:0 a:1", vec![]),
+            ("a:2 x:7", vec![2]),
+        ] {
+            let mut twice = all();
+            twice[2] = one("a:3", names);
+            assert_eq!(suspicious(&twice, now), found, "{names}");
+        }
 
         // The last of a session, and the first of the next.
         let mut last = all();
@@ -327,7 +425,107 @@ mod tests {
             // The server says that it's older than it is.
             (Some(at + 3_600_000), true),
         ] {
-            assert_eq!(one(written).is_late().is_some(), late, "{written:?}");
+            assert_eq!(
+                super::late(&[one(written)]).len(),
+                usize::from(late),
+                "{written:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_message_that_was_held_back_is_late_with_its_true_time_too() {
+        let one = |id: &str, at: u64, written: u64| One {
+            event: Some(ruma_id(id)),
+            at,
+            written: Some(written),
+            ..one("a:0", "")
+        };
+        let hour = 3_600_000;
+        let found = super::late(&[
+            one("$question", 9 * hour, 9 * hour),
+            // The server says that it's from tomorrow. That says nothing about the next ones.
+            one("$wrong", 9 * hour, 30 * hour),
+            one("$near", 9 * hour - 60_000, 9 * hour - 60_000),
+            one("$yes", 5 * hour, 5 * hour),
+            one("$then", 9 * hour, 9 * hour),
+        ]);
+        let found: Vec<_> = found
+            .iter()
+            .map(|late| (late.event.as_str(), late.disagrees))
+            .collect();
+        assert_eq!(found, [("$wrong", true), ("$yes", false)]);
+    }
+
+    /// Somebody writes that their message is from the future, as far as nobody doubts it.
+    #[test]
+    fn nobody_makes_the_messages_of_others_late() {
+        let one = |at: u64, written: u64| One {
+            at,
+            written: Some(written),
+            ..one("a:0", "")
+        };
+        let at = 100_000_000;
+        let all = [one(at, at + 599_900), one(at + 50, at - 1000)];
+        assert_eq!(super::late(&all), []);
+    }
+
+    #[test]
+    fn a_message_with_thousands_of_names_gives_nobody_work() {
+        let after = |many: usize| {
+            let names: Vec<_> = (0..many).map(|at| format!("a:{at}")).collect();
+            let event = serde_json::json!({
+                "type": "m.room.message", "sender": "@ann:x", "event_id": "$x",
+                "origin_server_ts": 1, "content": {}, super::AFTER: names,
+            });
+            let event = Raw::new(&event).unwrap().cast_unchecked();
+            super::names(&TimelineEvent::from_plaintext(event), super::AFTER).len()
+        };
+        assert_eq!((after(16), after(17), after(8000)), (16, 0, 0));
+    }
+
+    #[test]
+    fn two_answers_that_change_places_are_noticed() {
+        let one = |id: &str, place: &str, after: &str| One {
+            event: Some(ruma_id(id)),
+            ..one(place, after)
+        };
+        let first = || one("$first", "a:1", "a:0");
+        let second = || one("$second", "a:2", "a:1");
+        let third = || one("$third", "a:3", "a:7 a:2");
+        assert!(super::moved(&[first(), second(), third()]).is_empty());
+        assert_eq!(
+            super::moved(&[second(), first(), third()]),
+            [ruma_id("$first")]
+        );
+        assert_eq!(
+            super::moved(&[first(), third(), second()]),
+            [ruma_id("$second")]
+        );
+        // Somebody else says so.
+        let mut theirs = third();
+        theirs.from.as_mut().unwrap().0 = user_id!("@eve:x").to_owned();
+        assert!(super::moved(&[first(), theirs, second()]).is_empty());
+    }
+
+    /// The server could put something there that nobody sees.
+    #[test]
+    fn only_what_shows_as_deleted_or_closed_explains_that_something_is_missing() {
+        let blank = |kind: &str, more: serde_json::Value| {
+            let mut event = serde_json::json!({
+                "type": kind, "sender": "@ann:x", "event_id": "$x", "origin_server_ts": 1,
+                "content": {},
+            });
+            let more = more.as_object().unwrap().clone();
+            event.as_object_mut().unwrap().extend(more);
+            let event = Raw::new(&event).unwrap().cast_unchecked();
+            One::new(&TimelineEvent::from_plaintext(event)).is_blank
+        };
+        assert!(blank("m.room.encrypted", serde_json::json!({})));
+        let state = serde_json::json!({ "state_key": "" });
+        assert!(!blank("m.room.encrypted", state));
+        for kind in ["x.y", "m.room.message", "org.matrix.msc3401.call.member"] {
+            assert!(!blank(kind, serde_json::json!({})), "{kind}");
         }
     }
 }

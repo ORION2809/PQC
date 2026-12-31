@@ -66,6 +66,7 @@ use crate::{
 pub(crate) mod back_pagination_queue;
 mod caches;
 mod deduplicator;
+pub(crate) mod edits;
 #[cfg(feature = "post-quantum")]
 mod known_events;
 #[cfg(feature = "post-quantum")]
@@ -79,7 +80,7 @@ mod tasks;
 
 #[cfg(feature = "e2e-encryption")]
 #[cfg(feature = "post-quantum")]
-pub use known_events::TOLD_DELETION;
+pub use known_events::{TOLD_DELETION, waiting::Deletion};
 pub use redecryptor::{DecryptionRetryRequest, RedecryptorReport};
 
 pub(crate) use self::caches::room::RFindMapOutcome;

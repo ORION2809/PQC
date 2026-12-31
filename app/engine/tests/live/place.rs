@@ -405,6 +405,16 @@ async fn nothing_more_goes_into_a_backup_that_somebody_else_can_open() {
     // Her first message here, so it comes with a new key.
     let send = json!({ "room": room, "text": "after" });
     alice.run("timeline.send", send).await;
+    let changed = bob
+        .until(
+            "the change",
+            "trust.changed",
+            json!({ "room": room }),
+            |all| all["people"][0]["identity"].is_string(),
+        )
+        .await;
+    let accept = json!({ "user": alice_id, "identity": changed["people"][0]["identity"] });
+    bob.run("trust.accept_identity", accept).await;
     bob.sees(&room, "after").await;
     sleep(WHILE).await;
     assert_eq!(count().await, before, "new keys went into the old backup");

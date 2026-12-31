@@ -477,7 +477,24 @@ impl Room {
     /// Only invited and joined rooms can be left. Will return an error if the
     /// current room fails to leave but will only warn if a predecessor fails to
     /// leave.
+    ///
+    /// Not like in the upstream SDK, in post-quantum mode only this room is left.
+    /// Which one was its predecessor is whatever somebody wrote when they made it.
+    /// Whoever declined their invitation would leave another chat with that, which
+    /// has nothing to do with it.
     pub async fn leave(&self) -> Result<()> {
+        #[cfg(feature = "post-quantum")]
+        return match self.state() {
+            RoomState::Joined | RoomState::Invited | RoomState::Knocked => self.leave_impl().await.0,
+            RoomState::Banned | RoomState::Left => Ok(()),
+        };
+
+        #[cfg(not(feature = "post-quantum"))]
+        self.leave_with_predecessors().await
+    }
+
+    #[cfg(not(feature = "post-quantum"))]
+    async fn leave_with_predecessors(&self) -> Result<()> {
         let mut rooms: Vec<Room> = vec![self.clone()];
         let mut current_room = self;
 
