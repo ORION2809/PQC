@@ -5,6 +5,8 @@
 //! holds for the app (Keychain, Keystore or the system's secret service) and,
 //! when app lock is on, the passcode as well. A copied app folder is therefore
 //! worthless without the device, and with app lock on also without the passcode.
+//! That secret changes with the passcode, so that an older copy of the folder
+//! doesn't open what is here now.
 
 use std::{
     fs,
@@ -46,7 +48,7 @@ pub enum VaultError {
     Io(#[from] io::Error),
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Sealed {
     nonce: String,
     data: String,
@@ -58,6 +60,12 @@ struct KeyFile {
     /// Salt for the passcode. Only there when app lock is on.
     passcode_salt: Option<String>,
     key: Sealed,
+    /// The same, closed with the secret from before, until the app has started once with the new one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before: Option<Sealed>,
+    /// The key storage took no new secret when the passcode changed. It's asked again.
+    #[serde(default)]
+    waits_for_secret: bool,
     /// Wrong passcodes since the last right one.
     #[serde(default)]
     wrong_tries: u32,
@@ -81,11 +89,81 @@ fn tried(times: u32, since: Option<u64>, now: u64) -> Option<Tried> {
     Some(Tried { times, since })
 }
 
+/// The platform's key storage, for a new device secret in the place of the old one.
+pub trait KeyStorage: Send + Sync {
+    /// Hold these from now on, one after the other, and nothing else. It may only say yes if it gives them back.
+    fn keep(&self, secrets: &[Secret]) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
+}
+
+/// Two while they change, and twice that if a desktop's key storage has them in two places.
+const MOST_SECRETS: usize = 4;
+
+/// What the key storage gave back. More than one if the app ended while it changed them.
+pub fn secrets_from(bytes: Vec<u8>) -> Option<Vec<Secret>> {
+    let bytes = Zeroizing::new(bytes);
+    let all: Vec<Secret> = bytes
+        .chunks(32)
+        .map(|one| Some(Zeroizing::new(one.try_into().ok()?)))
+        .collect::<Option<_>>()?;
+    (1..=MOST_SECRETS).contains(&all.len()).then_some(all)
+}
+
+/// As the key storage holds them.
+pub fn one_after_the_other(secrets: &[Secret]) -> Zeroizing<Vec<u8>> {
+    Zeroizing::new(secrets.iter().flat_map(|one| **one).collect())
+}
+
+/// The secrets of this device.
+struct Secrets {
+    /// What the storage gave back when the app started, and what was made since.
+    all: Vec<Secret>,
+    /// The one that fitted then. The storage has it for sure: what it was given a moment ago it may only have in its
+    /// memory, and after a power cut it would know nothing of it.
+    sure: Secret,
+    at_start: Vec<Secret>,
+    storage: Option<Box<dyn KeyStorage>>,
+}
+
+impl Secrets {
+    /// Make a new one. Whoever has an older copy of the folder, from before there was a passcode, could open
+    /// everything with the old one. That one goes at the next start.
+    fn renew(&mut self) -> Option<Secret> {
+        let storage = self.storage.as_ref()?;
+        let next = random_secret();
+        // The app can end at any moment, and one of them has to fit then.
+        let all = vec![self.sure.clone(), next.clone()];
+        if let Err(error) = storage.keep(&all) {
+            tracing::warn!("The key storage takes no new secret: {error}");
+            return None;
+        }
+        self.all = all;
+        Some(next)
+    }
+
+    fn was_there(&self, secret: &Secret) -> bool {
+        self.at_start.iter().any(|one| **one == **secret)
+    }
+
+    /// This one fits, and it was there at the start. The others go.
+    fn settle(&mut self, secret: &Secret) {
+        self.sure = secret.clone();
+        let only = [secret.clone()];
+        if self.all.len() < 2 {
+            return;
+        }
+        match self.storage.as_ref().map(|storage| storage.keep(&only)) {
+            Some(Ok(())) => self.all = only.to_vec(),
+            Some(Err(error)) => tracing::warn!("An old secret of this device stays: {error}"),
+            None => (),
+        }
+    }
+}
+
 pub struct Vault {
     dir: PathBuf,
     /// Locked as long as this is open.
     _only_one: Option<fs::File>,
-    device_secret: Secret,
+    secrets: Mutex<Secrets>,
     /// When the wait after a wrong passcode began. Starting the app begins it
     /// anew, because a clock that keeps running until then can be changed.
     waiting_since: Mutex<Instant>,
@@ -113,6 +191,18 @@ fn only_for_me(dir: &Path) {
 
 impl Vault {
     pub fn new(dir: &Path, device_secret: Secret) -> Result<Self, VaultError> {
+        Self::with_storage(dir, vec![device_secret], None)
+    }
+
+    /// `secrets` are those that the storage holds, see [`secrets_from`]. Without a storage they stay as they are.
+    pub fn with_storage(
+        dir: &Path,
+        secrets: Vec<Secret>,
+        storage: Option<Box<dyn KeyStorage>>,
+    ) -> Result<Self, VaultError> {
+        if secrets.is_empty() {
+            return Err(VaultError::Damaged);
+        }
         fs::create_dir_all(dir)?;
         #[cfg(unix)]
         only_for_me(dir);
@@ -127,7 +217,12 @@ impl Vault {
         Ok(Self {
             dir: dir.to_owned(),
             _only_one: only_one,
-            device_secret,
+            secrets: Mutex::new(Secrets {
+                sure: secrets[0].clone(),
+                at_start: secrets.clone(),
+                all: secrets,
+                storage,
+            }),
             waiting_since: Mutex::new(Instant::now()),
             tried: Mutex::default(),
         })
@@ -164,12 +259,11 @@ impl Vault {
                 return Err(VaultError::Damaged);
             }
             let key = random_secret();
-            self.write(&key, None)?;
+            self.write(&key, None, false)?;
             return Ok(key);
         };
         let Some(salt) = &file.passcode_salt else {
-            let wrapping = self.wrapping_key(None)?;
-            return unwrap_key(&wrapping, &file.key)?.ok_or(VaultError::Damaged);
+            return self.unwrap(None, &mut file)?.ok_or(VaultError::Damaged);
         };
         let salt = B64.decode(salt).map_err(|_| VaultError::Damaged)?;
         let passcode = passcode.ok_or(VaultError::WrongPasscode)?;
@@ -183,8 +277,8 @@ impl Vault {
         file.wrong_tries = before.saturating_add(1);
         file.wrong_since = since.or_else(|| Some(now()));
         self.store(&file)?;
-        let wrapping = self.wrapping_key(Some((passcode, &salt)))?;
-        let Some(key) = unwrap_key(&wrapping, &file.key)? else {
+        let stretched = stretch(passcode, &salt)?;
+        let Some(key) = self.unwrap(Some(&stretched), &mut file)? else {
             *waiting_since = Instant::now();
             return Err(VaultError::WrongPasscode);
         };
@@ -195,6 +289,11 @@ impl Vault {
         }
         (file.wrong_tries, file.wrong_since) = (0, None);
         self.store(&file)?;
+        if file.waits_for_secret
+            && let Err(error) = self.write(&key, Some(passcode), true)
+        {
+            tracing::warn!("The device's secret is still the old one: {error}");
+        }
         Ok(key)
     }
 
@@ -218,28 +317,69 @@ impl Vault {
     pub fn set_passcode(&self, key: &Secret, passcode: Option<&str>) -> Result<(), VaultError> {
         // A try at the same moment would write the old file back when it's counted.
         let _guard = self.waiting_since.lock().expect("not poisoned");
-        self.write(key, passcode)
+        self.write(key, passcode, true)
+    }
+
+    /// The store key, or nothing if none of the secrets fits with this passcode.
+    fn unwrap(
+        &self,
+        passcode: Option<&Secret>,
+        file: &mut KeyFile,
+    ) -> Result<Option<Secret>, VaultError> {
+        let mut secrets = self.secrets.lock().expect("not poisoned");
+        let sealed: Vec<_> = [Some(&file.key), file.before.as_ref()]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect();
+        for sealed in sealed {
+            for secret in secrets.all.clone() {
+                let Some(key) = unwrap_key(&wrapping_key(&secret, passcode), &sealed)? else {
+                    continue;
+                };
+                if secrets.was_there(&secret) {
+                    // If the disk is full, the other one stays, and then its secret has to stay as well.
+                    if file.before.take().is_some() {
+                        file.key = sealed;
+                        self.store(file)?;
+                    }
+                    secrets.settle(&secret);
+                }
+                return Ok(Some(key));
+            }
+        }
+        Ok(None)
     }
 
     /// Start with a new key and without a passcode. What the old key closed stays closed for good.
     pub fn start_over(&self) -> Result<Secret, VaultError> {
         let _guard = self.waiting_since.lock().expect("not poisoned");
         let key = random_secret();
-        self.write(&key, None)?;
+        self.write(&key, None, true)?;
         Ok(key)
     }
 
-    fn write(&self, key: &Secret, passcode: Option<&str>) -> Result<(), VaultError> {
+    fn write(&self, key: &Secret, passcode: Option<&str>, renews: bool) -> Result<(), VaultError> {
         let salt = passcode.map(|_| {
             let mut salt = [0u8; 16];
             rand::rng().fill_bytes(&mut salt);
             salt
         });
-        let wrapping = self.wrapping_key(passcode.zip(salt.as_ref().map(|s| s.as_slice())))?;
+        let stretched = passcode.zip(salt.as_ref());
+        let stretched = stretched.map(|(passcode, salt)| stretch(passcode, salt));
+        let stretched = stretched.transpose()?;
+        let mut secrets = self.secrets.lock().expect("not poisoned");
+        let next = renews.then(|| secrets.renew()).flatten();
+        let sealed = |secret: &Secret| {
+            let wrapping = wrapping_key(secret, stretched.as_ref());
+            seal(&wrapping, b"store key", &**key)
+        };
         let file = KeyFile {
             version: 1,
             passcode_salt: salt.map(|salt| B64.encode(salt)),
-            key: seal(&wrapping, b"store key", &**key),
+            key: sealed(next.as_ref().unwrap_or(&secrets.sure)),
+            before: next.as_ref().map(|_| sealed(&secrets.sure)),
+            waits_for_secret: renews && next.is_none() && secrets.storage.is_some(),
             wrong_tries: 0,
             wrong_since: None,
         };
@@ -249,24 +389,6 @@ impl Vault {
     fn store(&self, file: &KeyFile) -> Result<(), VaultError> {
         let bytes = serde_json::to_vec(file).expect("valid JSON");
         write_atomically(&self.key_file(), &bytes)
-    }
-
-    fn wrapping_key(&self, passcode: Option<(&str, &[u8])>) -> Result<Secret, VaultError> {
-        let mut input = Zeroizing::new(self.device_secret.to_vec());
-        if let Some((passcode, salt)) = passcode {
-            // 64 MiB and three passes: about a quarter of a second on a phone.
-            let params = Params::new(64 * 1024, 3, 1, Some(32)).expect("valid parameters");
-            let mut stretched = Zeroizing::new([0u8; 32]);
-            Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-                .hash_password_into(passcode.as_bytes(), salt, &mut *stretched)
-                .map_err(|_| VaultError::Damaged)?;
-            input.extend_from_slice(&*stretched);
-        }
-        let mut output = Zeroizing::new([0u8; 32]);
-        Hkdf::<Sha256>::new(None, &input)
-            .expand(LABEL, &mut *output)
-            .expect("short output");
-        Ok(output)
     }
 
     /// Store something small, encrypted with the vault's key.
@@ -334,6 +456,28 @@ pub fn random_secret() -> Secret {
     let mut key = Zeroizing::new([0u8; 32]);
     rand::rng().fill_bytes(&mut *key);
     key
+}
+
+/// 64 MiB and three passes: about a quarter of a second on a phone.
+fn stretch(passcode: &str, salt: &[u8]) -> Result<Secret, VaultError> {
+    let params = Params::new(64 * 1024, 3, 1, Some(32)).expect("valid parameters");
+    let mut stretched = Zeroizing::new([0u8; 32]);
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+        .hash_password_into(passcode.as_bytes(), salt, &mut *stretched)
+        .map_err(|_| VaultError::Damaged)?;
+    Ok(stretched)
+}
+
+fn wrapping_key(device_secret: &Secret, passcode: Option<&Secret>) -> Secret {
+    let mut input = Zeroizing::new(device_secret.to_vec());
+    if let Some(stretched) = passcode {
+        input.extend_from_slice(&**stretched);
+    }
+    let mut output = Zeroizing::new([0u8; 32]);
+    Hkdf::<Sha256>::new(None, &input)
+        .expand(LABEL, &mut *output)
+        .expect("short output");
+    output
 }
 
 /// The store key, or nothing if this isn't what it was wrapped with.
@@ -463,6 +607,111 @@ mod tests {
             Some("token")
         );
     }
+
+    /// A key storage that can fail, and says what it holds.
+    #[derive(Clone, Default)]
+    struct Storage(std::sync::Arc<Mutex<(Vec<Secret>, Vec<bool>)>>);
+
+    impl KeyStorage for Storage {
+        fn keep(&self, secrets: &[Secret]) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+            let mut held = self.0.lock().unwrap();
+            if held.1.pop() == Some(false) {
+                return Err("not now".into());
+            }
+            held.0 = secrets.to_vec();
+            Ok(())
+        }
+    }
+
+    /// Somebody has a copy of the folder from before there was a passcode, and later this device.
+    #[test]
+    fn a_copy_from_before_the_passcode_opens_nothing_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::default();
+        storage.0.lock().unwrap().0 = vec![random_secret()];
+        let vault = || {
+            let held = storage.0.lock().unwrap().0.clone();
+            Vault::with_storage(dir.path(), held, Some(Box::new(storage.clone()))).unwrap()
+        };
+        let file = dir.path().join("vault.json");
+        let key = vault().open(None).unwrap();
+        let copy = fs::read(&file).unwrap();
+        let many = || storage.0.lock().unwrap().0.len();
+        let open_file = || serde_json::from_slice::<KeyFile>(&fs::read(&file).unwrap()).unwrap();
+        let old = storage.0.lock().unwrap().0.clone();
+        {
+            let vault = vault();
+            for passcode in ["1111", "2222", "4821"] {
+                vault.set_passcode(&key, Some(passcode)).unwrap();
+                assert_eq!(*vault.open(Some(passcode)).unwrap(), *key);
+                assert_eq!(many(), 2);
+            }
+        }
+        // The power went, and the storage hadn't written the new one down yet.
+        let (new, with_both) = (
+            storage.0.lock().unwrap().0.clone(),
+            fs::read(&file).unwrap(),
+        );
+        storage.0.lock().unwrap().0 = old;
+        assert!(vault().open(Some("1111")).is_err());
+        assert_eq!(*vault().open(Some("4821")).unwrap(), *key);
+        assert_eq!(*vault().open(Some("4821")).unwrap(), *key);
+        assert!(open_file().before.is_none());
+
+        // It had. From the next start on only the new one is there.
+        fs::write(&file, with_both).unwrap();
+        storage.0.lock().unwrap().0 = new;
+        assert_eq!(*vault().open(Some("4821")).unwrap(), *key);
+        assert_eq!(many(), 1);
+        assert!(open_file().before.is_none());
+        assert_eq!(*vault().open(Some("4821")).unwrap(), *key);
+
+        let now = fs::read(&file).unwrap();
+        fs::write(&file, &copy).unwrap();
+        assert!(matches!(vault().open(None), Err(VaultError::Damaged)));
+        fs::write(&file, &now).unwrap();
+
+        // The storage takes no new one. It's asked again with the next right passcode.
+        storage.0.lock().unwrap().1 = vec![false];
+        let before = storage.0.lock().unwrap().0[0].clone();
+        vault().set_passcode(&key, Some("2718")).unwrap();
+        assert!(open_file().waits_for_secret);
+        assert_eq!(*vault().open(Some("2718")).unwrap(), *key);
+        assert!(!open_file().waits_for_secret);
+        assert_eq!(*vault().open(Some("2718")).unwrap(), *key);
+        assert_eq!(many(), 1);
+        assert!(*storage.0.lock().unwrap().0[0] != *before);
+
+        // It doesn't let the old one go.
+        vault().set_passcode(&key, Some("3141")).unwrap();
+        storage.0.lock().unwrap().1 = vec![false];
+        assert_eq!(*vault().open(Some("3141")).unwrap(), *key);
+        assert_eq!(many(), 2);
+        assert_eq!(*vault().open(Some("3141")).unwrap(), *key);
+        assert_eq!(many(), 1);
+
+        // The app ended before the new file was written.
+        storage.0.lock().unwrap().0.push(random_secret());
+        assert!(vault().open(Some("1111")).is_err());
+        assert_eq!(*vault().open(Some("3141")).unwrap(), *key);
+        assert_eq!(many(), 1);
+        assert_eq!(*vault().open(Some("3141")).unwrap(), *key);
+
+        // Whoever signs out starts anew, and nothing of that depends on the storage either.
+        let new = vault().start_over().unwrap();
+        assert_eq!(*vault().open(None).unwrap(), *new);
+        assert_eq!(many(), 1);
+    }
+
+    #[test]
+    fn what_the_key_storage_gives_back_is_checked() {
+        assert_eq!(secrets_from(vec![7; 32]).unwrap().len(), 1);
+        assert_eq!(secrets_from(vec![7; 64]).unwrap().len(), 2);
+        for wrong in [0, 31, 33, 32 * 5] {
+            assert!(secrets_from(vec![7; wrong]).is_none());
+        }
+    }
+
     #[test]
     fn wrong_passcodes_make_the_next_try_wait() {
         let dir = tempfile::tempdir().unwrap();

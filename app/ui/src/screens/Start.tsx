@@ -389,6 +389,8 @@ export function Approve() {
   const [problem, setProblem] = useState<string | null>(null)
   const [waiting, setWaiting] = useState(false)
   const [lost, setLost] = useState(false)
+  /** A whole key opened nothing. A server that wants the person to start over can bring that about. */
+  const [doubt, setDoubt] = useState(false)
   const onPaste = usePasted()
   if (state.protection && !state.protection.identity) return <NoIdentity />
   return (
@@ -401,11 +403,13 @@ export function Approve() {
         setBusy(true)
         setProblem(null)
         try {
-          const { restored, locked, came } = await run<Unlocked>('trust.unlock_recovery', { recovery_key: key })
+          const { restored, locked, came, whole } = await run<Unlocked>('trust.unlock_recovery', { recovery_key: key })
+          if (whole === false) say('Approved, but the server kept back the key with which you compare pictures and make a new recovery key. Another of your devices can give it to this one. If you have none, ask whoever runs the server.', 'error')
           if (locked) say('Approved, but the server’s backup doesn’t open with this key. Older messages stay closed here.', 'error')
           else if (came === false) say('Approved, but the server didn’t hand over the backup of your messages. Nacre asks again when you open a chat.', 'error')
           else say(restored ? 'Approved. The messages that the server still has are back.' : 'Approved.')
         } catch (error) {
+          setDoubt(['no_recovery_key', 'other_recovery_key', 'keys_kept_back'].includes(code(error)))
           setProblem(words(error))
         }
         setBusy(false)
@@ -425,7 +429,7 @@ export function Approve() {
         <button type="button" className="link" disabled={busy} onClick={() => setLost(true)}>I have neither</button>
         <SignOut />
       </div>
-      {lost && <StartOver lost onClose={() => setLost(false)} />}
+      {lost && <StartOver lost doubt={doubt} onClose={() => setLost(false)} />}
     </Frame>
   )
 }
@@ -453,8 +457,8 @@ function SignOut() {
   )
 }
 
-/** `locked`: the server has a backup that this key doesn’t open. `came`: false if the server had none now, or didn’t hand it over. */
-interface Unlocked { restored: number; locked: boolean; came?: boolean }
+/** `locked`: the server has a backup that this key doesn’t open. `came`: false if the server had none now, or didn’t hand it over. `whole`: false if it kept one of the account’s keys to itself. */
+interface Unlocked { restored: number; locked: boolean; came?: boolean; whole?: boolean }
 
 /** This device was approved but never got the key of the backup. A new recovery key would lock what's in there for good. */
 function OldBackup({ onClose, onOpened, onLost }: { onClose: () => void; onOpened: () => void; onLost: () => void }) {
@@ -532,7 +536,7 @@ function NoIdentity() {
 
 /** With `seen`, this device keeps its messages: only the keys that someone may have copied go. */
 /** With `lost`, this device isn't approved, and if it is by the time the server answers, nothing has to start over. */
-export function StartOver({ seen, lost, onClose }: { seen?: boolean; lost?: boolean; onClose: () => void }) {
+export function StartOver({ seen, lost, doubt, onClose }: { seen?: boolean; lost?: boolean; doubt?: boolean; onClose: () => void }) {
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
@@ -560,6 +564,7 @@ export function StartOver({ seen, lost, onClose }: { seen?: boolean; lost?: bool
         }}>{seen ? 'Get new keys' : 'Start over'}</Button>
       </>
     }>
+      {doubt && <p>Your recovery key is whole, and yet the server shows nothing that it opens. A server that wants you to start over can do that. Ask whoever runs it first, or try the key again later.</p>}
       {seen
         ? <p>Your messages stay on this device, and a new backup is made with a new key. Your other devices have to be approved again with the new recovery key.</p>
         : <p>You keep your account and your chats, but nobody can bring back the messages from before. Your backup is deleted, and your other devices have to be approved again. Chats that were muted or archived aren’t any more.</p>}

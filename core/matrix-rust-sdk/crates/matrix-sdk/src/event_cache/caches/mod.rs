@@ -41,6 +41,16 @@ use super::{
 };
 use crate::{client::WeakClient, room::WeakRoom};
 
+/// Not part of the upstream SDK: so many events are looked through for the newest
+/// ones that were opened.
+const MOST_AT_ONCE: usize = 50_000;
+
+/// Neither opened nor something encrypted that can't be opened, or was deleted.
+fn is_filler(event: &Event) -> bool {
+    let kind = || event.raw().get_field::<String>("type").ok().flatten();
+    event.encryption_info().is_none() && kind().as_deref() != Some("m.room.encrypted")
+}
+
 mod aggregator;
 pub mod event_focused;
 pub mod event_linked_chunk;
@@ -605,16 +615,26 @@ impl Caches {
 
     /// Not part of the upstream SDK: the newest saved events in their order, back
     /// to the first gap between them, and about as many as asked for.
+    ///
+    /// Only those that were opened count. The server can write as many others as
+    /// it likes, and what stands before them would be out of reach. Of these only
+    /// what was encrypted comes along, or tells something about the people: with
+    /// the rest a server could fill the memory.
     pub(super) async fn newest_events(&self, about: usize) -> Result<Vec<Event>> {
         let state = self.internals.state.read().await?;
         let id = LinkedChunkId::Room(self.room.room_id());
         let mut chunk = state.store.load_last_chunk(id).await?.0;
         let mut newest = Vec::new();
+        let (mut opened, mut seen) = (0, 0);
 
         while let Some(now) = chunk {
             let ChunkContent::Items(events) = now.content else { break };
-            newest.extend(events.into_iter().rev());
-            if newest.len() >= about || now.previous.is_none() {
+            seen += events.len();
+            opened += events.iter().filter(|event| event.encryption_info().is_some()).count();
+            let is_far = newest.len() >= about;
+            newest.extend(events.into_iter().rev().filter(|event| !is_far || !is_filler(event)));
+            let is_enough = opened >= about || seen >= MOST_AT_ONCE;
+            if is_enough || now.previous.is_none() {
                 break;
             }
             chunk = state.store.load_previous_chunk(id, now.identifier).await?;
@@ -731,4 +751,27 @@ pub(super) enum EventLocation {
 
     /// Event lives in the store only, it has not been loaded in memory yet.
     Store,
+}
+
+#[cfg(test)]
+mod tests {
+    use matrix_sdk_base::deserialized_responses::TimelineEvent;
+    use ruma::serde::Raw;
+    use serde_json::json;
+
+    use super::is_filler;
+
+    /// Not part of the upstream SDK: what was encrypted comes along, also if it
+    /// can't be opened or was deleted, because the chat shows that something was
+    /// there.
+    #[test]
+    fn test_only_what_was_encrypted_is_no_filler() {
+        for (kind, filler) in
+            [("m.room.encrypted", false), ("m.room.message", true), ("org.example", true)]
+        {
+            let event = json!({ "type": kind, "event_id": "$one", "content": {} });
+            let event = Raw::new(&event).unwrap().cast_unchecked();
+            assert_eq!(is_filler(&TimelineEvent::from_plaintext(event)), filler, "{kind}");
+        }
+    }
 }

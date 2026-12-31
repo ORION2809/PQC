@@ -288,7 +288,7 @@ async fn settle(client: &Client) -> Result<Done> {
     let is_any_out = crate::devices::is_any_out(client).await?
         || !crate::devices::on_their_way_out(client).await?.is_empty();
     // The others say by themselves what they know, if there are any.
-    let is_new = crate::own::is_new(client).await?
+    let is_new = crate::own::is_being_told(client).await?
         && !crate::trust::devices_to_tell(client).await?.is_empty();
     let is_unclear = there.signed.is_none() || is_any_out;
     let heard_at = clock::heard_at();

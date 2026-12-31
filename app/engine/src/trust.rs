@@ -748,13 +748,9 @@ impl Engine {
                 let opened = match opened {
                     Ok(opened) => opened,
                     Err(SecretStorageError::Sdk(error)) => return Err(error.into()),
-                    Err(_) if from_copy => {
-                        return Err(Error::new(
-                            "wrong_recovery_key",
-                            "That recovery key doesn’t fit this account.",
-                        ));
-                    }
-                    // The device that made the newer one sees to it that the user has that.
+                    Err(error) if from_copy => return Err(not_unlocked(error, &recovery_key)),
+                    // The device that made the newer one sees to it that the user has that. But it's the
+                    // server that says so, and nobody should throw away a key on its word.
                     Err(_) => {
                         store
                             .remove_custom_value(NEW_RECOVERY)
@@ -763,7 +759,7 @@ impl Engine {
                         self.emit("app.state", self.state().await?);
                         return Err(Error::new(
                             "newer_recovery_key",
-                            "Another of your devices made a newer recovery key. Only that one works, so throw this one away. If that wasn’t you, make a new one in the settings.",
+                            "The server shows a newer recovery key. If another of your devices just made one, keep that one. If not, keep this one, and make a new one in the settings.",
                         ));
                     }
                 };
@@ -803,19 +799,18 @@ impl Engine {
                 self.emit("app.state", &state);
                 Some(state)
             }
+            // Only a page that somebody looks at says so.
+            "trust.heard_nobody_tells" => {
+                crate::own::note_told(client).await?;
+                done()
+            }
             // Approves this device and brings the history back.
             "trust.unlock_recovery" => {
                 let Unlock { recovery_key } = parse(args)?;
                 let storage = encryption.secret_storage();
                 let store = in_time(storage.open_secret_store(&only_the_key(&recovery_key)))
                     .await?
-                    .map_err(|error| match error {
-                        SecretStorageError::Sdk(error) => error.into(),
-                        _ => Error::new(
-                            "wrong_recovery_key",
-                            "That recovery key doesn’t fit this account.",
-                        ),
-                    })?;
+                    .map_err(|error| not_unlocked(error, &recovery_key))?;
                 let _turn = active.backup.lock().await;
                 let backup = encryption.symmetric_backup();
                 // First of all, since nobody asks for the recovery key again once the device is
@@ -837,7 +832,13 @@ impl Engine {
                     !has_backup && !matches!(in_time(backup.server_backup()).await, Ok(Ok(None)));
                 in_long_time(store.import_secrets())
                     .await?
-                    .map_err(secret_storage)?;
+                    .map_err(|error| not_unlocked(error, &recovery_key))?;
+                // The server hands over one key after the other, and could keep one to itself.
+                let keys = encryption.cross_signing_status().await;
+                if !keys.as_ref().is_some_and(|keys| keys.has_self_signing) {
+                    return Err(kept_back());
+                }
+                let is_whole = keys.is_some_and(|keys| keys.is_complete());
                 in_time(self.see_own_approval(client)).await??;
                 let restoring = async {
                     if !has_backup {
@@ -866,7 +867,12 @@ impl Engine {
                 // This one works, whatever became of a new one.
                 let _ = client.state_store().remove_custom_value(NEW_RECOVERY).await;
                 self.emit("app.state", self.state().await?);
-                Some(json!({ "restored": restored, "locked": locked, "came": came }))
+                Some(json!({
+                    "restored": restored,
+                    "locked": locked,
+                    "came": came,
+                    "whole": is_whole,
+                }))
             }
             // Someone lost their recovery key and every approved device. They get
             // a new identity, and can't read what was written before. Everyone
@@ -1168,7 +1174,7 @@ impl Engine {
                     Error::new(
                         "nobody_there",
                         if user == own {
-                            "No other approved device of yours is signed in. Use your recovery key."
+                            "The server shows no other approved device of yours. Use your recovery key."
                         } else {
                             "They aren’t signed in anywhere right now. Try again later."
                         },
@@ -2504,6 +2510,54 @@ async fn in_long_time<T>(work: impl Future<Output = T>) -> Result<T> {
     answer.map_err(|_| Error::new("offline", "The server doesn’t answer. Try again later."))
 }
 
+/// Why a recovery key opens nothing.
+///
+/// Whoever hears that a right one is wrong starts over, and loses the messages from before and everybody's
+/// trust. That's what a dishonest server would want, and it can bring it about by showing another account's
+/// things. So what the key says about itself is one thing, and what the server shows another.
+fn not_unlocked(error: SecretStorageError, typed: &str) -> Error {
+    use matrix_sdk::encryption::{
+        identities::ManualVerifyError,
+        secret_storage::{ImportError, SecretStorageKey},
+    };
+    let said = |code, message| Error::new(code, message);
+    let is_whole = SecretStorageKey::is_whole(&only_the_key(typed));
+    match error {
+        SecretStorageError::Sdk(error)
+        | SecretStorageError::ImportError {
+            error: ImportError::Sdk(error),
+            ..
+        } => error.into(),
+        SecretStorageError::Verification(ManualVerifyError::Http(error)) => {
+            matrix_sdk::Error::from(error).into()
+        }
+        _ if !is_whole => said(
+            "wrong_recovery_key",
+            "That isn’t a whole recovery key. Look for a letter that’s missing or wrong.",
+        ),
+        // Whoever switches it off leaves something empty there.
+        SecretStorageError::MissingKeyInfo { .. } | SecretStorageError::Json(_) => said(
+            "no_recovery_key",
+            "Your key is whole, but the server shows none for this account. Don’t start over yet: ask whoever runs the server.",
+        ),
+        SecretStorageError::SecretStorageKey(_) => said(
+            "other_recovery_key",
+            "Your key is whole, but it isn’t the one that the server shows for this account. If you made a newer one, use that. If this is the newest, don’t start over yet: ask whoever runs the server.",
+        ),
+        error => {
+            tracing::warn!("The recovery key fits, but not what it opens: {error}");
+            kept_back()
+        }
+    }
+}
+
+fn kept_back() -> Error {
+    Error::new(
+        "keys_kept_back",
+        "Your key is whole, but the server doesn’t show what belongs to it. Don’t start over yet: try again, or ask whoever runs the server.",
+    )
+}
+
 fn secret_storage(error: impl std::fmt::Display) -> Error {
     tracing::warn!("Secret storage: {error}");
     Error::new(
@@ -2526,7 +2580,38 @@ fn only_the_key(typed: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{only_the_key, tidy};
+    use matrix_sdk::encryption::secret_storage::{
+        DecodeError, SecretStorageError, SecretStorageKey,
+    };
+
+    use super::{not_unlocked, only_the_key, tidy};
+
+    #[test]
+    fn a_whole_key_is_never_called_wrong() {
+        let key = SecretStorageKey::new().to_base58();
+        let code = |error: SecretStorageError| not_unlocked(error, &key).code;
+        // One letter is missing, whatever the server says.
+        for error in [
+            DecodeError::Parity(1, 2).into(),
+            SecretStorageError::MissingKeyInfo { key_id: None },
+            DecodeError::MacLength(32, 1).into(),
+        ] {
+            assert_eq!(not_unlocked(error, &key[1..]).code, "wrong_recovery_key");
+        }
+        // The server says these.
+        assert_eq!(
+            code(SecretStorageError::MissingKeyInfo { key_id: None }),
+            "no_recovery_key"
+        );
+        assert_eq!(
+            code(DecodeError::MacLength(32, 1).into()),
+            "other_recovery_key"
+        );
+        assert_eq!(
+            code(SecretStorageError::InconsistentBackupDecryptionKey),
+            "keys_kept_back"
+        );
+    }
 
     #[test]
     fn the_whole_file_with_the_recovery_key_is_a_recovery_key() {

@@ -441,6 +441,9 @@ struct New {
     /// Others were there before it.
     #[serde(default)]
     has_others: bool,
+    /// The user knows that they say nothing.
+    #[serde(default)]
+    told: bool,
 }
 
 /// Whether others know better than this one. The first device of an account knows best, and if the server
@@ -449,6 +452,15 @@ pub(crate) async fn is_new(client: &Client) -> Result<bool> {
     let new = client.state_store().get_custom_value(NEW).await?;
     let Some(new) = new else { return Ok(false) };
     Ok(serde_json::from_slice::<New>(&new)?.has_others)
+}
+
+/// Whether the others may still be saying what they know, by themselves. That takes minutes, and what the user
+/// has to be asked about can wait for so long.
+pub(crate) async fn is_being_told(client: &Client) -> Result<bool> {
+    let new = client.state_store().get_custom_value(NEW).await?;
+    let Some(new) = new else { return Ok(false) };
+    let new = serde_json::from_slice::<New>(&new)?;
+    Ok(new.has_others && new.asked < ASKS_WHEN_NEW)
 }
 
 /// One more part was read. Once a device has said everything, and all of it has come, this one isn't new
@@ -479,6 +491,7 @@ pub(crate) async fn has_just_come(client: &Client, has_others: bool) -> Result<(
         asked: 0,
         read: BTreeMap::new(),
         has_others,
+        told: false,
     })?;
     client.state_store().set_custom_value(NEW, new).await?;
     Ok(())
@@ -486,28 +499,82 @@ pub(crate) async fn has_just_come(client: &Client, has_others: bool) -> Result<(
 
 /// So long they have for it.
 const BY_THEMSELVES: u64 = 2 * 60 * 1000;
-/// One with an older app never says that it's through.
+/// After so many times it's asked once a day, and the user hears of it. A server that lets nothing through
+/// from one device to another would only have to do that for ten minutes otherwise, and nobody would know that
+/// this one has never heard who was removed or blocked, and whose pictures were compared.
 const ASKS_WHEN_NEW: u8 = 4;
+/// One with an older app never says that it's through, and one can lie in a drawer.
+const NOBODY_SAYS_ANYTHING: u64 = 30 * DAY;
 
 /// The other devices say all that they know once more.
 pub(crate) async fn ask_for_all(client: &Client) -> Result<()> {
     note_absence(client, now().saturating_sub(LONG_AGO)).await
 }
 
-async fn ask_if_new(client: &Client) -> Result<()> {
+impl New {
+    /// How long after it came it's asked the next time.
+    fn next(&self) -> u64 {
+        let asked = u64::from(self.asked);
+        let quick = u64::from(ASKS_WHEN_NEW);
+        if asked < quick {
+            BY_THEMSELVES * (asked + 1)
+        } else {
+            DAY * (asked - quick + 1)
+        }
+    }
+
+    /// Whether nothing more is to come. `others` is how many there are to ask, and `is_any_out` whether the user
+    /// removed one of them.
+    fn is_over(&self, waits: u64, others: usize, is_any_out: bool) -> bool {
+        match (self.has_others, others) {
+            (true, 1..) => waits > NOBODY_SAYS_ANYTHING,
+            // Without a removal, the server may be hiding them.
+            (true, 0) => is_any_out || waits > NOBODY_THERE,
+            (false, _) => self.asked >= ASKS_WHEN_NEW || waits > NOBODY_THERE,
+        }
+    }
+
+    /// Whether the user is to hear that the others say nothing.
+    fn is_strange(&self, waits: u64, others: usize) -> bool {
+        // An answer to the last question can still come.
+        let has_asked = others == 0 || self.asked >= ASKS_WHEN_NEW;
+        self.has_others
+            && !self.told
+            && has_asked
+            && waits > BY_THEMSELVES * (u64::from(ASKS_WHEN_NEW) + 1)
+    }
+}
+
+/// Whether the user is to hear that the other devices say nothing.
+async fn ask_if_new(client: &Client) -> Result<bool> {
     let store = client.state_store();
     let new = store.get_custom_value(NEW).await?;
     let Some(mut new) = new.and_then(|new| serde_json::from_slice::<New>(&new).ok()) else {
-        return Ok(());
+        return Ok(false);
     };
     let waits = now().abs_diff(new.since);
-    if new.asked >= ASKS_WHEN_NEW || waits > NOBODY_THERE {
+    let others = trust::devices_to_tell(client).await?.len();
+    if new.is_over(waits, others, devices::is_any_out(client).await?) {
         store.remove_custom_value(NEW).await?;
-    } else if waits > BY_THEMSELVES * (u64::from(new.asked) + 1)
-        && !trust::devices_to_tell(client).await?.is_empty()
-    {
+        return Ok(false);
+    }
+    let is_strange = new.is_strange(waits, others);
+    if others > 0 && waits > new.next() {
         ask_for_all(client).await?;
-        new.asked += 1;
+        new.asked = new.asked.saturating_add(1);
+        store
+            .set_custom_value(NEW, serde_json::to_vec(&new)?)
+            .await?;
+    }
+    Ok(is_strange)
+}
+
+/// The user has read that nobody says anything.
+pub(crate) async fn note_told(client: &Client) -> Result<()> {
+    let store = client.state_store();
+    let new = store.get_custom_value(NEW).await?;
+    if let Some(mut new) = new.and_then(|new| serde_json::from_slice::<New>(&new).ok()) {
+        new.told = true;
         store
             .set_custom_value(NEW, serde_json::to_vec(&new)?)
             .await?;
@@ -515,9 +582,18 @@ async fn ask_if_new(client: &Client) -> Result<()> {
     Ok(())
 }
 
-/// Ask the user's other devices, if that's still to be done.
-pub(crate) async fn ask_what_happened(client: &Client) -> Result<()> {
-    ask_if_new(client).await?;
+/// Ask the user's other devices, if that's still to be done. Says whether the user is to hear that they
+/// don't answer.
+pub(crate) async fn ask_what_happened(client: &Client) -> Result<bool> {
+    let nobody_answers = ask_if_new(client).await?;
+    // That's to be said whatever happens to the rest.
+    if let Err(error) = ask_since(client).await {
+        tracing::warn!("Couldn't ask what happened meanwhile, it's tried again: {error}");
+    }
+    Ok(nobody_answers)
+}
+
+async fn ask_since(client: &Client) -> Result<()> {
     hear_early_deletions(client).await?;
     let store = client.state_store();
     let Some(since) = store.get_custom_value(ASK_SINCE).await? else {
@@ -602,14 +678,40 @@ async fn answer(client: &Client, message: &ToDeviceMessage) -> Result<()> {
     let Some(Ask { since }) = message.raw.get_field::<Ask>("content")? else {
         return Ok(());
     };
+    let whom = (
+        client.device_id().map(ToOwned::to_owned),
+        devices::mark(&by),
+    );
+    if was_just_answered(&whom, since) {
+        return Ok(());
+    }
     // Their clocks differ a little, and what was just on its way then may never have come.
-    let since = since.saturating_sub(DAY);
+    let far = since.saturating_sub(DAY);
     let mut parts = all(client).await?;
-    parts.extend(gone_since(client, since).await?);
+    parts.extend(gone_since(client, far).await?);
     for part in as_one_round(parts) {
         send(client, vec![&by], &part).await?;
     }
+    let mut answered = answered().lock().expect("not poisoned");
+    answered.insert(whom, (since, std::time::Instant::now()));
     Ok(())
+}
+
+/// Whom this one answered, about which time, and when.
+type Answered =
+    std::collections::HashMap<(Option<OwnedDeviceId>, String), (u64, std::time::Instant)>;
+
+fn answered() -> &'static std::sync::Mutex<Answered> {
+    static ANSWERED: std::sync::LazyLock<std::sync::Mutex<Answered>> =
+        std::sync::LazyLock::new(Default::default);
+    &ANSWERED
+}
+
+/// A phone that lay in a drawer gets a month's questions at once, and one answer is enough for all.
+fn was_just_answered(whom: &(Option<OwnedDeviceId>, String), since: u64) -> bool {
+    let answered = answered().lock().expect("not poisoned");
+    let last = answered.get(whom);
+    last.is_some_and(|(about, at)| *about <= since && at.elapsed().as_millis() < 90_000)
 }
 
 /// The chats that this user deleted since then, and the messages that whoever wrote them deleted.
@@ -1198,6 +1300,75 @@ mod tests {
         assert_eq!((second.since, second.tries), (10 * DAY, 0));
         assert!(second.asked.is_empty(), "the phone's answer may be gone");
         assert!(second.waits_for_somebody(91 * DAY));
+    }
+
+    #[test]
+    fn a_new_device_goes_on_asking_for_a_month() {
+        let mut new = New {
+            since: 0,
+            asked: 0,
+            read: BTreeMap::new(),
+            has_others: true,
+            told: false,
+        };
+        let mut asked = Vec::new();
+        for minute in 0..31 * 24 * 60 {
+            let waits = minute * 60_000;
+            if new.is_over(waits, 1, false) {
+                break;
+            }
+            if waits > new.next() {
+                asked.push(minute);
+                new.asked += 1;
+            }
+        }
+        assert_eq!(asked[..5], [3, 5, 7, 9, 24 * 60 + 1]);
+        assert_eq!(asked.len(), 4 + 29);
+        assert!(new.is_over(31 * DAY, 1, true));
+        // Nobody is there who could say anything, because the user removed them, or the server hides them.
+        assert!(new.is_over(0, 0, true));
+        assert!(!new.is_over(6 * DAY, 0, false));
+        assert!(new.is_over(8 * DAY, 0, false));
+        // The first one of an account, or one that the server showed as such.
+        new.has_others = false;
+        assert!(new.is_over(0, 1, false));
+        new.asked = 3;
+        assert!(!new.is_over(6 * DAY, 1, false));
+    }
+
+    #[test]
+    fn the_user_hears_that_nobody_says_anything() {
+        let new = |asked, has_others, told| New {
+            since: 0,
+            asked,
+            read: BTreeMap::new(),
+            has_others,
+            told,
+        };
+        let (soon, late) = (9 * 60_000, 11 * 60_000);
+        assert!(new(4, true, false).is_strange(late, 1));
+        assert!(!new(4, true, false).is_strange(soon, 1));
+        // The app was closed meanwhile, and nobody was asked yet.
+        assert!(!new(0, true, false).is_strange(DAY, 1));
+        // The server doesn't show them any more.
+        assert!(new(0, true, false).is_strange(late, 0));
+        assert!(!new(4, true, true).is_strange(late, 1));
+        assert!(!new(3, false, false).is_strange(late, 1));
+    }
+
+    #[test]
+    fn many_questions_at_once_get_one_answer() {
+        let whom = (None, "a device of this test".to_owned());
+        assert!(!was_just_answered(&whom, 5));
+        let now = std::time::Instant::now();
+        answered().lock().unwrap().insert(whom.clone(), (5, now));
+        assert!(was_just_answered(&whom, 5) && was_just_answered(&whom, 9));
+        assert!(!was_just_answered(&whom, 4), "that's further back");
+        let before = now
+            .checked_sub(std::time::Duration::from_secs(100))
+            .unwrap();
+        answered().lock().unwrap().insert(whom.clone(), (5, before));
+        assert!(!was_just_answered(&whom, 5));
     }
 
     #[test]

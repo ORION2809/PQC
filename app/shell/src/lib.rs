@@ -75,7 +75,7 @@ async fn start(app: &AppHandle, anew: bool) -> nacre_engine::Result<Engine> {
         .path()
         .app_local_data_dir()
         .map_err(|error| problem(error.to_string()))?;
-    let secret = secret::device_secret(app, anew).await.map_err(|error| {
+    let secrets = secret::device_secrets(app, anew).await.map_err(|error| {
         tracing::error!("The device secret isn't available: {error}");
         if error.is::<secret::Gone>() {
             let words = "The key storage of this computer doesn’t have the key of Nacre.";
@@ -92,7 +92,8 @@ async fn start(app: &AppHandle, anew: bool) -> nacre_engine::Result<Engine> {
     if let Err(error) = leave_out_of_backups(&folder) {
         tracing::warn!("Backups of this device have a copy of the app's folder: {error}");
     }
-    let engine = Engine::new(&folder, secret)?;
+    let storage = secret::Storage(app.clone());
+    let engine = Engine::with_storage(&folder, secrets, Some(Box::new(storage)))?;
     let (app, mut events) = (app.clone(), engine.events());
     tauri::async_runtime::spawn(async move {
         loop {

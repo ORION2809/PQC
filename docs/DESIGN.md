@@ -159,6 +159,11 @@ room and session as associated data, after padding to a multiple of 512
 bytes. The server can't add keys, because it can't make a valid box. What the device knew about
 the key's sender is inside, so an imported key doesn't look better checked than it was.
 
+A recovery key that opens nothing can be mistyped, or the server shows something else than what belongs to it. The key itself
+says which: it carries a sign that no slip in typing leaves right but by chance. If it's whole, the app never calls it wrong, and says whom to
+ask before starting over, because a server that wants the old messages and everybody's trust gone would only have to hide what the key opens.
+A key that opens an older state of the account, because the server kept that, isn't noticed.
+
 Whoever approves a device of their own with somebody's password and recovery key, or with their open
 phone, reads what comes from then on, and what the server still has from before. So every device writes down which approved devices it has seen, by
 name and key, and an hour after a new one it asks its owner about it. The server has no say in that, nor has
@@ -171,6 +176,11 @@ gets onto the device, as news or with older history, not when someone opens them
 someone opens them, so that nobody can fill a device. The app says so next to them. A new device gets only what the server still has, and the app
 says so when it makes and shows the recovery key. There is no other backup: a lost phone takes the
 older history with it. The owner chose that, so that a break-in at the server has little to find.
+
+A new device hears from the others what no server may tell it: who was removed or blocked, who compared pictures, which chats are
+gone. It asks after two minutes, four times, and then once a day for a month. If nothing has come after ten minutes, it says so, because a
+server that lets nothing through between them looks the same as a phone in a drawer. Until then it asks its owner a little more. If the
+server shows none of the others when the device comes, there's nobody to ask, and nothing is said.
 
 What was said to a device while it was away for longer is gone from the server as well, also that somebody
 deleted a message or that its owner deleted a chat on another device. So a device that was away for longer than the
@@ -668,6 +678,10 @@ missing. It says so only if nothing else explains it. So it says nothing if
 - something encrypted was deleted there, or can't be opened, which the chat shows by itself,
 - this user had blocked the person then,
 - it's more than 25 days old, so that the server may have deleted it.
+
+The app looks at the newest 500 messages that it opened, or at as many as somebody has loaded by scrolling, up to 4000. Things that
+aren't encrypted don't count for that, or the server could push a gap out of sight with things that no chat shows. After 50,000 such
+things the app looks no further, because a phone has to go through all of them.
 
 What stays: nobody notices as long as the server holds back everything that comes after it, too. And the last message
 before someone stops writing has no next one that names it.

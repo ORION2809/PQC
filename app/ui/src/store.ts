@@ -562,6 +562,8 @@ listen('app.state', (state: AppState) => {
   if (state.protection?.certificate_shown === false && app.get().protection?.certificate_shown !== false) say('Your server doesn’t show your security keys to others. New contacts can’t write to you.', 'error')
   const before = app.get().phase
   app.set(state)
+  // It was only for a sign-in that didn't work out, and nothing here is encrypted.
+  if (state.user_id) localStorage.removeItem('server')
   if (CLOSED.includes(state.phase)) forget()
   else if (state.phase === 'ready') void (rooms.get() ? ofThisAccount() : loadRooms())
   if (state.phase === 'signed_out') absences.set([])
@@ -570,17 +572,26 @@ listen('app.state', (state: AppState) => {
 listen('app.connection', connection.set)
 listen('account.absences', absences.set)
 listen('account.receipts', ({ on }: { on: boolean }) => receiptsAre(on))
+/** This device came later, and has asked them for a while. It comes again until somebody was there to read it. */
+listen('trust.nobody_tells', () => {
+  if (document.hidden || !document.hasFocus() || app.get().phase !== 'ready') return
+  say('Your other devices haven’t told this one everything yet, like whom you removed or blocked. Open Nacre on one of them. If you have none any more, remove them in the settings, under Devices.', 'error')
+  run('trust.heard_nobody_tells').catch(() => {})
+})
 /** One was made here that nobody has kept yet, and another device has made a newer one since. */
 listen('trust.recovery_elsewhere', () => {
-  if (newRecovery.get().key) say('Another of your devices made a newer recovery key. Only that one works, so throw this one away.', 'error')
+  if (newRecovery.get().key) say('The server shows a newer recovery key. If another of your devices just made one, keep that one. If not, keep this one, and make a new one in the settings.', 'error')
   newRecovery.set({ busy: false, key: null })
   recoveryKept.set(true)
 })
 
-/** Who chose that. On a device that somebody else signs in to it doesn't count for them. */
+/**
+ * For which sign-in that was chosen. On a device that somebody else signs in to it doesn't count for them. What the
+ * page keeps isn't encrypted, so it's the device's name on the server, which says to nobody else whose app this is.
+ */
 const receiptsOf = kept<string | null>('read-receipts-of', null, true)
 function receiptsAre(on: boolean) {
-  receiptsOf.set(app.get().user_id ?? null)
+  receiptsOf.set(app.get().device_id ?? null)
   readReceipts.set(on)
   // What was read without a connection hasn't been told yet, and now it isn't for others.
   if (!on) run('timeline.hush_reads').catch(() => {})
@@ -794,7 +805,10 @@ function ofThisAccount(again = false) {
   run<{ on: boolean | null }>('account.receipts').then(({ on }) => {
     if (mine !== life) return
     if (on !== null) return receiptsAre(on)
-    if (receiptsOf.get() && receiptsOf.get() !== app.get().user_id) return readReceipts.set(true)
+    const { user_id, device_id } = app.get()
+    // As earlier versions wrote it.
+    if (receiptsOf.get() === user_id) receiptsOf.set(device_id ?? null)
+    if (receiptsOf.get() && receiptsOf.get() !== device_id) return readReceipts.set(true)
     if (!readReceipts.get()) return run('account.set_receipts', { on: false })
   }).catch(() => {})
 }

@@ -638,6 +638,7 @@ impl EventCache {
 
     /// Not part of the upstream SDK: the newest saved events of a room, in their
     /// order and back to the first gap between them, and about as many as asked for.
+    /// Only those that were opened count for that.
     pub async fn newest_events(
         &self,
         room_id: &RoomId,

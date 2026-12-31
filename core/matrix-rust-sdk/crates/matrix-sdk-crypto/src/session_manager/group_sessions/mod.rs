@@ -182,6 +182,8 @@ impl GroupSessionManager {
         for session in self.store.get_inbound_group_sessions_by_room_id(room_id).await? {
             self.store.forget_copies(room_id, session.session_id()).await?;
         }
+        #[cfg(feature = "post-quantum")]
+        self.store.forget_last_sent(room_id).await?;
         self.store.delete_room_keys(room_id).await?;
 
         Ok(())

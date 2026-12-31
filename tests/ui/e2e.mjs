@@ -1368,7 +1368,8 @@ await step(['P3'], 'A server that withholds, strips or swaps keys gets no classi
     await olaf.button('New chat').first().click()
     await olaf.page.getByLabel('Find people').fill(address(name))
     await olaf.page.locator('.person', { hasText: address(name) }).click()
-    const title = olaf.page.locator('.conversation-title', { hasText: `Eve ${mode}` })
+    // Until they accept, their address stands there.
+    const title = olaf.page.locator('.conversation-title', { hasText: new RegExp(`Eve ${mode}|${name}${id}`) })
     await title.or(olaf.page.locator('.dialog .field-error')).first().waitFor()
     const opened = (await title.count()) > 0
     if (opened) {
@@ -1398,7 +1399,7 @@ await step(['P3'], 'A server that withholds, strips or swaps keys gets no classi
     network.mode = 'off'
     if (opened) {
       // An honest server again: the same chat works.
-      await olaf.chat(`Eve ${mode}`).click()
+      await olaf.chat(new RegExp(`Eve ${mode}|${name}${id}`)).click()
       await olaf.say(`honest ${mode}`)
       await other.page.locator('.bubble', { hasText: `honest ${mode}` }).waitFor({ timeout: 90_000 })
       if (mode === 'outage') await other.page.locator('.bubble', { hasText: 'secret for outage' }).waitFor()

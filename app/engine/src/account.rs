@@ -653,8 +653,10 @@ impl Engine {
             if self.leaving().exists() && self.0.active.read().await.is_none() {
                 // The user signed out, and the app was closed before that was done.
                 if !self.0.vault.has_passcode().unwrap_or(true) {
-                    let key = self.0.vault.open(None);
-                    *self.0.key.write().await = key.ok();
+                    // The key storage can be asked for something, and that can wait for the person.
+                    let engine = self.clone();
+                    let key = tokio::task::spawn_blocking(move || engine.0.vault.open(None));
+                    *self.0.key.write().await = key.await.expect("no panic").ok();
                     self.tell_that_its_left().await;
                 }
                 self.wipe().await?;
@@ -1511,7 +1513,9 @@ impl Engine {
         // The next account on this device starts without the app lock of this one. Whatever couldn't
         // be deleted is closed for good without its key, and goes at the next start.
         *self.0.key.write().await = None;
-        *self.0.key.write().await = Some(self.0.vault.start_over()?);
+        let engine = self.clone();
+        let new = tokio::task::spawn_blocking(move || engine.0.vault.start_over());
+        *self.0.key.write().await = Some(new.await.expect("no panic")?);
         if gone.is_ok()
             && let Err(error) = std::fs::remove_file(self.leaving())
             && error.kind() != std::io::ErrorKind::NotFound

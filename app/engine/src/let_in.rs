@@ -2720,8 +2720,12 @@ async fn was_misled(client: &Client, said: &mut Said) -> Result<bool> {
             .as_ref()
             .and_then(|identity| identity.fingerprint());
         // Somebody can have a new identity since that was written. This device has only just seen them, and
-        // knows nothing better than the one that wrote it.
-        if is_new && told.get(user).is_none() {
+        // knows nothing better than the one that wrote it, unless the user said something about them here.
+        let is_known_here = identity
+            .as_ref()
+            .is_some_and(|identity| identity.is_verified())
+            || accepted_as(client, user).await?.is_some();
+        if is_new && !is_known_here && told.get(user).is_none() {
             new_names.extend(now.map(|now| (user.clone(), now)));
             continue;
         }

@@ -2234,7 +2234,7 @@ async fn a_new_recovery_key_makes_a_new_backup() {
         .engine
         .dispatch("trust.unlock_recovery", json!({ "recovery_key": recovery }))
         .await;
-    assert_eq!(refused.unwrap_err().code, "wrong_recovery_key");
+    assert_eq!(refused.unwrap_err().code, "other_recovery_key");
     let answer = phone
         .run("trust.unlock_recovery", json!({ "recovery_key": newest }))
         .await;

@@ -301,7 +301,7 @@ function useWithheld(room: string, items: Item[]) {
   const inOrder = useInOrder()
   const newest = items.at(-1)?.id
   const many = items.length
-  /** Each time the newest 500 messages are looked through. In a lively group that would never stop. */
+  /** Each time the newest 500 messages are looked through, or all that are loaded. In a lively group that would never stop. */
   const asked = useRef({ room, at: 0 })
   useEffect(() => {
     const isNews = inOrder()

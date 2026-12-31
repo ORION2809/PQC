@@ -211,6 +211,15 @@ impl Store {
         self.set_custom_value(&key, places.join(" ").into_bytes()).await
     }
 
+    /// The room is deleted here. Whoever knows it could see by these that this
+    /// device wrote there.
+    pub(crate) async fn forget_last_sent(&self, room_id: &RoomId) -> Result<()> {
+        for purpose in ["last-sent", "last-tried"] {
+            self.remove_custom_value(&key(purpose, &[room_id.as_bytes()])).await?;
+        }
+        Ok(())
+    }
+
     /// Remember that someone else also sent us the key of a session that we have.
     ///
     /// Everyone who can read a session can also pass its key on as their own,

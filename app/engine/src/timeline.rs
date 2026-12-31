@@ -363,7 +363,16 @@ impl Engine {
             "timeline.missing" => {
                 let RoomArg { room } = parse(args)?;
                 let room = self.room(&active, &room)?;
-                let events = crate::missing::newest(&room).await?;
+                // Others can go on with their chats while this one looks.
+                let open = {
+                    let timelines = active.timelines.lock().await;
+                    timelines.get(room.room_id().as_str()).cloned()
+                };
+                let shown = match open {
+                    Some(open) => open.timeline.items().await.len(),
+                    None => 0,
+                };
+                let events = crate::missing::newest(&room, shown).await?;
                 // A message can have been opened later than it came, when its key was there.
                 let mut has_news = false;
                 for event in &events {

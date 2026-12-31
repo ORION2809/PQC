@@ -459,6 +459,12 @@ impl SecretStorageKey {
         }
     }
 
+    /// Not part of the upstream SDK: whether this is a whole Base58 export, whoever's
+    /// key it is. It says so itself, and no server has a say in that.
+    pub fn is_whole(value: &str) -> bool {
+        Self::parse_base58_key(value).is_ok()
+    }
+
     /// Try to create a [`SecretStorageKey`] from a Base58 export.
     fn from_base58(
         value: &str,
