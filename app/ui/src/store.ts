@@ -409,6 +409,8 @@ async function getOlder(room: string) {
 
 function applyChanges({ room, session, changes }: Changes) {
   const chat = chats.get()[room]
+  // The engine has started this chat anew, and nobody here heard of it. It would stand still from now on.
+  if (chat && session > (sessions.get(room) ?? Infinity) && !opening.get(room)) return void load(room, true)
   if (!chat || sessions.get(room) !== session) return
   const items = changed(chat.items, changes)
   // After a long time away the engine starts again with the newest messages, and the rest has to be

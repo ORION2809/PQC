@@ -128,6 +128,17 @@ const HOUR: Duration = Duration::from_secs(60 * 60);
 /// ask that person counts for this one, and not for another that the server shows afterwards.
 const TOLD: &str = "nacre.told.";
 
+/// A device that has just signed in can ask before the server has its keys. So the server is asked for them
+/// after these pauses.
+const STRANGER_AGAIN: [Duration; 6] = [
+    Duration::ZERO,
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+];
+
 const BACKUP_KEY_EVENT: &str = "io.github.orion2809.backup_key";
 /// Such a key from another device, until the server let this one use it.
 const NEW_BACKUP_KEY: &[u8] = b"nacre.new_backup_key";
@@ -1701,16 +1712,24 @@ impl Engine {
         let (engine, account) = (self.clone(), Arc::downgrade(&active));
         let (sender, flow) = (sender.to_owned(), flow.to_owned());
         active.spawn(async move {
-            let Some(active) = account.upgrade() else {
-                return;
-            };
-            let _turn = active.strangers.lock().await;
-            let taken = encryption.take_up_verification_request(&sender, &flow);
-            match crate::error::soon(taken).await {
-                Ok(Some(request)) => drop(engine.follow_request(&active, request).await),
-                Ok(None) => (),
-                Err(error) => {
-                    tracing::warn!("A request to compare pictures from a new device: {error}");
+            for pause in STRANGER_AGAIN {
+                tokio::time::sleep(pause).await;
+                let Some(active) = account.upgrade() else {
+                    return;
+                };
+                let _turn = active.strangers.lock().await;
+                let taken = encryption.take_up_verification_request(&sender, &flow);
+                match crate::error::soon(taken).await {
+                    Ok(Some(request)) => {
+                        return drop(engine.follow_request(&active, request).await);
+                    }
+                    Ok(None) => (),
+                    Err(error) => {
+                        tracing::warn!("A request to compare pictures from a new device: {error}");
+                    }
+                }
+                if !encryption.verification_request_waits(&sender, &flow).await {
+                    return;
                 }
             }
         });

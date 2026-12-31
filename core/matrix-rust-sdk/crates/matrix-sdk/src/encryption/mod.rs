@@ -1510,6 +1510,12 @@ impl Encryption {
             .map(|r| VerificationRequest { inner: r, client: self.client.clone() })
     }
 
+    /// Whether a request to verify still waits for the keys of its device.
+    pub async fn verification_request_waits(&self, sender: &UserId, flow_id: &str) -> bool {
+        let olm = self.client.olm_machine().await;
+        olm.as_ref().is_some_and(|olm| olm.has_early_verification_request(sender, flow_id))
+    }
+
     /// Take up a request to verify that came from a device which wasn't known
     /// here yet, after querying the keys of the sender. There is none when it
     /// was cancelled meanwhile.
@@ -1518,11 +1524,7 @@ impl Encryption {
         sender: &UserId,
         flow_id: &str,
     ) -> Result<Option<VerificationRequest>> {
-        let waits = {
-            let olm = self.client.olm_machine().await;
-            olm.as_ref().is_some_and(|olm| olm.has_early_verification_request(sender, flow_id))
-        };
-        if !waits {
+        if !self.verification_request_waits(sender, flow_id).await {
             return Ok(None);
         }
         self.request_user_identity(sender).await?;

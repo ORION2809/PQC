@@ -1141,11 +1141,10 @@ const BUGS = {
       const room = await c.together(cleo.owner, [eli.owner], 'Locked')
       const run = (one, command, args) => one.page.evaluate(([command, args]) => window.ear.run(command, args).catch((error) => ({ error: error.message })), [command, args])
       const code = '271828'
-      let arrived = 0
       let whileLocked = 0
       const sends = []
       await run(eli, 'app.set_passcode', { passcode: code })
-      const wanted = 9
+      const wanted = 9, all = async () => (await run(cleo, 'timeline.open', { room })).items?.filter((item) => item.text?.startsWith('waits ')).length ?? 0
       for (let round = 0; round < 3; round++) {
         eli.engine.line.set('slow')
         for (let at = 0; at < 3; at++) sends.push(await run(eli, 'timeline.send', { room, text: `waits ${round}.${at}`, mentions: [] }))
@@ -1160,9 +1159,10 @@ const BUGS = {
         await run(eli, 'timeline.open', { room })
         const seen = async () => (await run(cleo, 'timeline.open', { room })).items?.filter((item) => item.text?.startsWith(`waits ${round}`)).length ?? 0
         await until(async () => (await seen()) >= 3, 30_000, 500)
-        arrived += await seen()
         eli.engine.line.set('good')
       }
+      // On a slow computer the last one can take longer. None may be lost.
+      await until(async () => (await all()) >= wanted, 60_000, 500); const arrived = await all()
       await run(eli, 'app.set_passcode', { passcode: null, current: code })
       const words = readFileSync(eli.engine.log, 'utf8')
       const signs = { sentTwice: words.match(/missing from storage/g)?.length ?? 0, refused: words.match(/refresh token was rejected/g)?.length ?? 0 }
@@ -5969,7 +5969,8 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       const row = ann.page.locator('.message', { hasText: asked }).last(); await row.waitFor({ timeout: 20_000 })
       const answer = async () => { await row.locator('.bubble').click({ button: 'right' }); await ann.page.getByRole('menuitem', { name: 'Reply' }).click(); await ann.page.locator('.editing').waitFor({ timeout: 5000 }) }
       const chosen = () => ann.page.getByTestId('files').setInputFiles(file(c, 'photo', 'answer1'))
-      const newest = async (kind) => until(async () => (await ask(ann, 'timeline.open', { room })).items?.findLast((one) => one.own && one.type === kind && one.event), 30_000)
+      const earlier = new Set((await ask(ann, 'timeline.open', { room })).items?.map((one) => one.event))
+      const newest = async (kind) => until(async () => (await ask(ann, 'timeline.open', { room })).items?.findLast((one) => one.own && one.type === kind && one.event && !earlier.has(one.event)), 30_000)
       await answer(); await type(ann, 'Yes, see the photo'); await chosen()
       await ann.button('Cancel').click(); await wait(500)
       const cancelled = await ann.page.locator('.editing').count()
@@ -6723,7 +6724,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       const third = await c.another(vera, 'small', `vera-new-${Date.now() % 1000}`, false)
       const last = (g) => g.page.locator('dialog.dialog[open]').last(), compares = (g) => g.page.getByTestId('emoji').count()
       await third.button('Use another device').click()
-      if (!(await until(() => last(desk).getByRole('button', { name: 'Start', exact: true }).count(), 40_000))) return { there: null, seen: { step: 'nobody asks the first device' } }
+      if (!(await until(() => last(desk).getByRole('button', { name: 'Start', exact: true }).count(), 40_000))) return { there: null, seen: { step: 'nobody asks the first device', words: await Promise.all([desk, third].map(async (g) => (await g.page.locator('body').innerText()).slice(-500))) } }
       await desk.button('Start').click(); await until(async () => (await compares(desk)) && compares(third), 40_000)
       await desk.button('They match').click(); await third.button('They match').click()
       if (!(await until(async () => (await ask(third, 'app.state')).protection?.device_approved, 40_000))) return { there: null, seen: { step: 'not approved' } }
@@ -6788,9 +6789,9 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
     words: 'A message is half changed on the computer and then changed on the phone. The next “Edit” on the computer brings the old words back, and saving them undoes the newer change',
     async run({ ann, second }, c) {
       const yves = c.people.yves ?? await c.add('yves', ['desktop', 'phone']), [desk, phone] = yves.gadgets, room = await c.together(ann.owner, [yves], `Where we meet ${Date.now() % 1000}`), seen = {}
-      await ask(desk, 'timeline.open', { room }); await desk.enter(room); await ask(desk, 'timeline.send', { room, text: 'We meet at seven', mentions: [] })
+      await ask(desk, 'timeline.open', { room }); await desk.enter(room); const said = await ask(desk, 'timeline.send', { room, text: 'We meet at seven', mentions: [] })
       const event = await until(async () => (await desk.messages()).findLast((one) => one.text === 'We meet at seven')?.event, 40_000)
-      if (!event) return { there: null, seen: { messages: (await desk.messages()).slice(-3), items: (await ask(desk, 'timeline.open', { room })).items?.slice(-3) } }
+      if (!event) return { there: null, seen: { said, messages: (await desk.messages()).slice(-3), items: (await ask(desk, 'timeline.open', { room })).items?.slice(-3) } }
       await desk.menu(event, 'Edit'); await wait(300); await type(desk, 'We meet at seven in the gar'); await wait(300)
       const other = await c.together(yves, [ann.owner], 'Elsewhere'); await desk.enter(other); await wait(600)
       await ask(phone, 'timeline.open', { room }); await until(async () => (await ask(phone, 'timeline.open', { room })).items?.some((one) => one.event === event), 10_000)

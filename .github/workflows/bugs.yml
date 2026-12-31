@@ -36,7 +36,7 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      matrix: { part: [0, 1, 2, 3] }
+      matrix: { part: [0, 1, 2, 3, 4, 5] }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -57,4 +57,4 @@ jobs:
       - name: The steps of each bug
         run: |
           export NACRE_BIN=$PWD/built PYTHON=~/synapse/bin/python LIVEKIT=/usr/local/bin/livekit-server NACRE_SHIM_LIB=/tmp/shim.so
-          tests/ci/on_a_screen.sh node --no-warnings tests/users/bugs.mjs --out ~/bugs --part ${{ matrix.part }}/4
+          tests/ci/on_a_screen.sh node --no-warnings tests/users/bugs.mjs --out ~/bugs --part ${{ matrix.part }}/6
