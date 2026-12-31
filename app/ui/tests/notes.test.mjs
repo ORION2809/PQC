@@ -20,3 +20,10 @@ test('Nobody has switched the timer off if it goes on', async () => {
   assert.doesNotMatch(setting(item(0), 'Ann', String, 'Garden', 86400), /off/)
   assert.match(setting(item(86400), 'Ann', String, 'Garden', 86400), /1 day/)
 })
+
+test('Whoever gives up the admin role hasn’t taken it from themselves', async () => {
+  const { setting } = await import('../src/notes.ts')
+  const item = (sender) => ({ kind: 'state', type: 'm.room.power_levels', sender, detail: { not_admins: ['@ann:x'] } })
+  assert.equal(setting(item('@ann:x'), 'You', () => 'you', 'Garden'), 'You gave up the admin role')
+  assert.equal(setting(item('@ben:x'), 'Ben', () => 'Ann', 'Garden'), 'Ben took the admin role from Ann')
+})

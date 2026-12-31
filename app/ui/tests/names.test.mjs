@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { around, asWritten, askedFor, byName, direction, elsewhere, fileName, fold, folded, links, mentionedIn, pieces, plainName, steady, tidy, twins, unmarked } from '../src/names.ts'
+import { around, asWritten, askedFor, byName, calledThen, direction, elsewhere, fileName, fold, folded, links, mentionedIn, pieces, plainName, steady, tidy, twins, unmarked } from '../src/names.ts'
 
 test('A file’s name is only a name', () => {
   for (const [given, wanted] of [
@@ -239,4 +239,16 @@ test('A message that was found shows the word that was looked for', () => {
   assert.equal(around(text, '(ferry'), '…take the ferry, José said')
   const chinese = `${'我们明天下午在图书馆门口见面然后一起坐车过去好吗'.repeat(3)}晚上去吃饭吧`
   assert.match(around(chinese, '吃饭'), /^….{2,12}吃饭吧$/)
+})
+
+test('whoever changed their name is still named in what was written before', () => {
+  const now = { '@am77:x': ['Anna Schmidt', 'am77'], '@ben:x': ['Ben', 'ben'] }
+  const then = (text, ...users) => Object.fromEntries(calledThen(text, users, (user) => now[user]))
+  assert.deepEqual(then('@Anna can you look?', '@am77:x'), { '@am77:x': 'Anna' })
+  assert.deepEqual(then('@Ben and @Anna, look', '@am77:x', '@ben:x'), { '@am77:x': 'Anna', '@ben:x': 'Ben' })
+  assert.deepEqual(then('@anna schmidt, look', '@am77:x'), { '@am77:x': 'Anna Schmidt' })
+  // Nobody can say which of the two it was.
+  assert.deepEqual(then('@Anna or @Eve, look', '@am77:x'), {})
+  assert.deepEqual(then('mail@example.org', '@am77:x'), {})
+  assert.deepEqual(mentionedIn('@Anna can you please look?', [{ user: '@am77:x', names: ['Anna'] }], [{ user: '@am77:x', names: now['@am77:x'] }]), ['@am77:x'])
 })

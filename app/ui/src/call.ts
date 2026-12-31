@@ -240,6 +240,10 @@ function seat(participant: Participant): Seat {
 
 const missingSeat = (identity: string): Seat => ({ identity, user: userOf(identity), me: false, speaking: false, muted: true, camera: null, screen: null, weak: false, open: false, away: true, other: changed.has(identity) })
 
+/** What plays a sound was put into the page here. A picture is drawn there by the page itself, and it would fail as a
+ *  whole when it wants to take away what is gone already. */
+const takeOff = (track: Track) => track.detach().forEach((element) => { if (element.hidden) element.remove() })
+
 /** Play the sound of those who are in the call and encrypt it, and of nobody else. */
 function sound(room: Room) {
   for (const person of room.remoteParticipants.values()) {
@@ -247,7 +251,7 @@ function sound(room: Room) {
       if (!track) continue
       const play = isEncrypted && belongs(person)
       if (play && !track.attachedElements.length) document.body.append(Object.assign(track.attach(), { hidden: true }))
-      if (!play) track.detach().forEach((element) => element.remove())
+      if (!play) takeOff(track)
     }
   }
 }
@@ -684,7 +688,7 @@ async function connect(ticket: Ticket) {
       if (live?.room === room && unsure) void leaveWhenOver(room)
     }
   })
-  room.on(RoomEvent.TrackUnsubscribed, (track) => track.detach().forEach((element) => element.remove()))
+  room.on(RoomEvent.TrackUnsubscribed, (track) => takeOff(track))
   room.on(RoomEvent.EncryptionError, (error, participant) => {
     console.warn('A frame couldn’t be opened', participant?.identity, error.message)
     if (participant && !participant.isLocal) {
@@ -899,7 +903,7 @@ async function drop() {
   live = null
   if (!old) return
   // Leaving the page's room object also removes what plays sound.
-  old.room.remoteParticipants.forEach((person) => person.trackPublications.forEach(({ track }) => track?.detach().forEach((element) => element.remove())))
+  old.room.remoteParticipants.forEach((person) => person.trackPublications.forEach(({ track }) => track && takeOff(track)))
   // The server can break the connection whenever it likes. What was heard before that doesn't play again.
   if (call.get()) heardBefore = { call: call.get()!.call, all: await heardBy(old.worker) ?? heardBefore?.all }
   await old.room.disconnect().catch(() => {})

@@ -5,7 +5,7 @@ import { call, inCall } from '../call'
 import { code, run, words as problem } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
 import { hush, prepare, type Ready, VoiceRecorder } from '../media'
-import { asWritten, askedFor, byName, direction, fileName, folded, mentionedIn } from '../names'
+import { asWritten, askedFor, byName, calledThen, direction, fileName, folded, mentionedIn } from '../names'
 import { app, attempt, draftOf, dropVoice, halfChanged, handOver, keepAnswer, keepChange, keepDraft, keepVoice, leftBehind, putBack, say, sendVoice, unsentFiles, unsentVoices, useOne, usePart, useStore } from '../store'
 import { closedByApp, watchDrops } from '../system'
 import type { Item, Person, RoomInfo, RoomSummary } from '../types'
@@ -149,7 +149,8 @@ export function Composer({ room, info, editing, asItIs, onEditing, nameOf, calle
         keptMentions.current = mentions.current
       }
       // Whom it names already. With two people of one name, the words alone don't say it.
-      mentions.current = new Map(editing.item.mentions?.map((user) => [user, [nameOf(user), shortName(user)].find((name) => editing.item.text?.includes(`@${name}`)) ?? nameOf(user)]))
+      const then = calledThen(editing.item.text ?? '', editing.item.mentions ?? [], (user) => [nameOf(user), shortName(user)])
+      mentions.current = new Map(editing.item.mentions?.map((user) => [user, then.get(user) ?? nameOf(user)]))
       const id = nameOfItem(editing.item)
       // It was changed since, on another device for example. Going on from the older words would undo that.
       const half = halfChanged.get(id)

@@ -37,7 +37,23 @@ pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
         // A second try ends the app, also when the page doesn't answer any more.
         if !call.asked.swap(true, Ordering::Relaxed) && window.emit("close_asked", ()).is_ok() {
             api.prevent_close();
+            // The question stands in the window, and it can be minimized or lie behind others. The
+            // taskbar closes it all the same.
+            let _ = window.unminimize();
+            let _ = window.set_focus();
         }
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    if window.is_fullscreen().unwrap_or(false) && window.set_fullscreen(false).is_ok() {
+        // Hidden at once, it would leave its black space behind. Leaving that takes about a second.
+        api.prevent_close();
+        let _ = window.emit("window_hidden", ());
+        let window = window.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1200));
+            let _ = window.hide();
+        });
         return;
     }
     #[cfg(target_os = "macos")]

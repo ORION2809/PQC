@@ -10,7 +10,7 @@ import { countsAsUnread, gist, isBubble, people, day, keysOf, withDays, OVER, sh
 import { twins } from '../names'
 import { goesInOrOut, howCallsEnded } from '../ended'
 import { inView, isCovered, OPEN_WINDOWS } from '../system'
-import { type Absence, absences, answerOf, app, attempt, cameAsleep, chats, connection, draftOf, followed, identities, keepAnswer, keyNews, keepDraft, lastSleep, loadOlder, markRead, NEW_AT_MOST, openChat, openRoom, say, shorten, stillWaits, today, typing, useOne, usePart, useStore, waitingVoice, waitsThere, wantedEvent } from '../store'
+import { type Absence, absences, answerOf, app, attempt, cameAsleep, chats, connection, draftOf, followed, identities, keepAnswer, keyNews, keepDraft, lastSleep, loadOlder, markRead, NEW_AT_MOST, notToBeSent, openChat, openRoom, say, shorten, stillWaits, today, typing, useOne, usePart, useStore, waitingVoice, waitsThere, wantedEvent } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
 
@@ -116,7 +116,12 @@ export function Conversation({ room }: { room: RoomSummary }) {
   // Someone pressed the notification of this chat, and on a phone its details cover it.
   useEffect(() => followed.subscribe(() => { if (isCovered()) setDetails(false) }), [])
   const [editing, setEditing] = useState<Editing>(null)
-  const asItIs = itemNow(editing?.item, chat?.items)
+  // One that waited gets another name on its way, and it's known by both only for a moment.
+  const sentAs = useRef<Item | undefined>(undefined)
+  const its = editing?.item
+  const asItIs = itemNow(its && !its.event && sentAs.current?.transaction === its.transaction ? sentAs.current : its, chat?.items)
+  if (its && !its.event && asItIs?.event && asItIs.transaction === its.transaction) sentAs.current = asItIs
+  useEffect(() => notToBeSent.subscribe(() => setEditing((now) => (now && !now.item.event && now.item.transaction === notToBeSent.get() ? null : now))), [])
   useWhenGone(editing?.item, asItIs, () => setEditing(null))
   // A half-written answer is still one when its writer comes back.
   const answers = editing?.kind === 'reply' ? editing.item.event : null
@@ -797,7 +802,10 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
     } else if (!show(goTo.current, 'instant')) return
     goTo.current = back.current = null
     // The browser tells of the new place only later. More messages above can come before that.
-    Object.assign(anchor.current, placeIn(box.current!))
+    const view = box.current!
+    Object.assign(anchor.current, placeIn(view))
+    // Near the end, or in a chat that fits on the screen, nothing moves, and then it tells nothing.
+    if (until === shown.length && view.scrollHeight - view.scrollTop - view.clientHeight < 60) onScroll()
   })
   // Loading can take long, and whoever does something else meanwhile doesn't want to be taken away from it.
   useEffect(() => {

@@ -1090,6 +1090,7 @@ mod tests {
             tries: 0,
             no_space: false,
             small: false,
+            gone: false,
             from: Some(from.clone()),
             since: 0,
         };

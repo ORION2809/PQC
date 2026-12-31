@@ -54,6 +54,8 @@ export const openRoom = new Store<string | null>(null)
 export const wantedEvent = new Store<string | null>(null)
 /** What stands in the search field. */
 export const searched = new Store('')
+/** A message that waited, by its number, and that won't be sent. Someone can be changing it right now. */
+export const notToBeSent = new Store<string | null>(null)
 export const typing = new Store<Record<string, string[]>>({})
 export const verification = new Store<Verification | null>(null)
 /** Comparisons that were closed or declined here before there was anything to compare. */
