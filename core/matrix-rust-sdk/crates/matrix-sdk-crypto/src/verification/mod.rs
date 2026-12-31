@@ -164,15 +164,6 @@ impl VerificationStore {
     ) -> Result<IdentitiesBeingVerified, CryptoStoreError> {
         // The request holds the device as it was known when the request came. Since then it may have
         // got its certificate. Other keys than those that asked never take their place.
-        #[cfg(feature = "post-quantum")]
-        let device_being_verified = self
-            .get_device(device_being_verified.user_id(), device_being_verified.device_id())
-            .await?
-            .filter(|newest| {
-                newest.hybrid().is_some() && newest.keys() == device_being_verified.keys()
-            })
-            .unwrap_or(device_being_verified);
-
         let own_public_identity =
             self.get_user_identity(&self.account.user_id).await?.and_then(|i| i.into_own());
 
@@ -180,6 +171,23 @@ impl VerificationStore {
             own_public_identity.clone().map(|i| i.into())
         } else {
             self.get_user_identity(device_being_verified.user_id()).await?
+        };
+
+        // A certificate for the identity that they had before is no reason to do so.
+        #[cfg(feature = "post-quantum")]
+        let (device_being_verified, outdated) = {
+            let current = identity_being_verified.as_ref().and_then(|one| one.fingerprint());
+            let newest = self
+                .get_device(device_being_verified.user_id(), device_being_verified.device_id())
+                .await?
+                .filter(|newest| newest.keys() == device_being_verified.keys());
+            let shown = newest.as_ref().and_then(|newest| newest.hybrid()).map(|one| one.fingerprint);
+            let outdated = shown.filter(|shown| Some(*shown) != current);
+
+            match newest {
+                Some(newest) if shown.is_some() && outdated.is_none() => (newest, None),
+                _ => (device_being_verified, outdated),
+            }
         };
 
         let own_private_identity = self.private_identity.lock().await.clone();
@@ -220,6 +228,7 @@ impl VerificationStore {
                     fingerprint,
                     &device_being_verified,
                     identity_being_verified.as_ref(),
+                    outdated,
                 )
             };
 

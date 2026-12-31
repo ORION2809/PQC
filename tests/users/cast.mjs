@@ -134,7 +134,13 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
   /** Short words for tests that follow steps. */
   const move = (g, name, args = {}) => MOVES[name].go(g, args, g.context)
   /** A person who isn't one of the twelve, or one of them with other devices. */
-  const add = async (id, devices) => { PEOPLE[id] = { name: id[0].toUpperCase() + id.slice(1), does: '', pace: [0, 0], words: 'plain', ...PEOPLE[id], ...(devices && { devices }) }; await register(id); return people[id] }
+  const add = async (like, devices) => {
+    // Another test may have had this person. The name stays, the address is a new one.
+    let id = like; for (let n = 2; people[id]; n++) id = `${like}${n}`
+    PEOPLE[id] = { name: like[0].toUpperCase() + like.slice(1), does: '', pace: [0, 0], words: 'plain', ...PEOPLE[like], ...(devices && { devices }) }
+    await register(id)
+    return people[id]
+  }
   /** Starts a chat for two, or a group, and waits until everyone is in it. */
   const together = async (first, others, name) => {
     const [g] = first.gadgets

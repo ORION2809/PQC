@@ -6,7 +6,7 @@ import { code, run, words as problem } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
 import { hush, prepare, type Ready, VoiceRecorder } from '../media'
 import { askedFor, byName, direction, fileName, folded, mentionedIn } from '../names'
-import { app, attempt, draftOf, halfChanged, handOver, keepAnswer, keepChange, keepDraft, keepVoice, leftBehind, say, sendVoice, unsentFiles, unsentVoices, usePart, useStore } from '../store'
+import { app, attempt, draftOf, dropVoice, halfChanged, handOver, keepAnswer, keepChange, keepDraft, keepVoice, leftBehind, say, sendVoice, unsentFiles, waitingVoice, usePart, useStore } from '../store'
 import { closedByApp, watchDrops } from '../system'
 import type { Item, Person, RoomInfo, RoomSummary } from '../types'
 import { Avatar, Button, composing, Confirm, Dialog, endOfWriting, IconButton, measured, onEnter, useQuiet } from './basics'
@@ -26,7 +26,7 @@ export function Composer({ room, info, editing, onEditing, nameOf, called }: { r
   waiting.current = files
   const [emoji, setEmoji] = useState(false)
   const [voice, setVoice] = useState<VoiceRecorder | null>(null)
-  const [unsent, setUnsent] = useState(() => unsentVoices.get(room.id) ?? null)
+  const [unsent, setUnsent] = useState(() => waitingVoice(room.id))
   const [asking, setAsking] = useState<{ word: string; start: number } | null>(null)
   const [choice, setChoice] = useState(0)
   /** People who came after the message that is being changed, and what happens once that's settled. */
@@ -85,7 +85,7 @@ export function Composer({ room, info, editing, onEditing, nameOf, called }: { r
     if (!voice) return
     recording.current = null
     setVoice(null)
-    void keepVoice(room.id, voice, answered.current).then(() => !gone.current && setUnsent(unsentVoices.get(room.id) ?? null))
+    void keepVoice(room.id, voice, answered.current).then(() => !gone.current && setUnsent(waitingVoice(room.id)))
   }
   useEffect(() => { if (speaks) waits() }, [speaks])
   // Android gives an app that isn't in front only silence. The rest of the message would be empty.
@@ -347,21 +347,23 @@ export function Composer({ room, info, editing, onEditing, nameOf, called }: { r
     // Someone can pick a message to change while they speak. That waits until the voice message is gone.
     const answered = editing?.kind === 'reply' ? editing : null
     if (answered) onEditing(null)
-    setUnsent(null)
-    const sent = await sendVoice(room.id, ready, { reply_to: answered?.item.event, disappearing })
-    if (sent || !latest.current.here) return
-    setUnsent(unsentVoices.get(room.id) ?? null)
-    if (answered && !latest.current.editing) onEditing(answered)
+    const going = sendVoice(room.id, ready, { reply_to: answered?.item.event, disappearing })
+    setUnsent(waitingVoice(room.id))
+    const sent = await going
+    if (!latest.current.here) return
+    setUnsent(waitingVoice(room.id))
+    if (!sent && answered && !latest.current.editing) onEditing(answered)
   }
   // Over everything in here: a photo can be dropped on the chat while someone speaks. A call covers it.
   const chosen = files.length > 0 && !covered && (
     <SendFiles files={files} onLeft={setFiles} room={room} disappearing={disappearing} replyTo={editing?.kind === 'reply' ? editing.item.event : null} onClose={(sent) => { unsentFiles.delete(room.id); setFiles([]); if (sent && editing?.kind === 'reply') onEditing(null) }} />
   )
   if (voice) {
-    return <><Recording voice={voice} onStop={() => (recording.current = null)} onEnd={(ready) => {
+    return <><Recording voice={voice} onStop={() => (recording.current = null)} onEnd={(ready, thrown) => {
       setVoice(null)
       if (ready) void sendSound(ready)
-      else if (editing?.kind === 'reply') onEditing(null)
+      // Too short, or no sound: they try again, and it still answers the same message.
+      else if (thrown && editing?.kind === 'reply') onEditing(null)
     }} />{chosen}</>
   }
   // Whoever spoke for three minutes doesn't want to say it all again.
@@ -369,7 +371,7 @@ export function Composer({ room, info, editing, onEditing, nameOf, called }: { r
     return <>
       <footer className="composer" ref={measured}>
         <div className="composer-line recording" role="status">
-          <IconButton icon={Trash2} label="Throw away" onClick={() => { unsentVoices.delete(room.id); setUnsent(null); onEditing(null) }} />
+          <IconButton icon={Trash2} label="Throw away" onClick={() => { dropVoice(room.id, unsent); setUnsent(waitingVoice(room.id)); onEditing(null) }} />
           <span className="recording-time">{length(unsent.duration ?? 0)}</span>
           <span className="recording-words">Not sent</span>
           <IconButton icon={ArrowUp} label="Send voice message" look="send" onClick={() => sendSound(unsent)} />
@@ -439,7 +441,7 @@ export function Composer({ room, info, editing, onEditing, nameOf, called }: { r
 }
 
 /** `onStop`: sent or thrown away. The sound may take a moment to be ready after that. */
-function Recording({ voice, onStop, onEnd }: { voice: VoiceRecorder; onStop: () => void; onEnd: (ready: Ready | null) => void }) {
+function Recording({ voice, onStop, onEnd }: { voice: VoiceRecorder; onStop: () => void; onEnd: (ready: Ready | null, thrown: boolean) => void }) {
   const [, tick] = useState(0)
   useEffect(() => {
     const timer = setInterval(() => tick((n) => n + 1), 200)
@@ -448,19 +450,21 @@ function Recording({ voice, onStop, onEnd }: { voice: VoiceRecorder; onStop: () 
   const elapsed = voice.elapsed()
   // Two quick taps are one.
   const ending = useRef(false)
-  const end = (work: () => Promise<Ready | null>) => async () => {
+  const end = (work: () => Promise<Ready | null>, thrown = false) => async () => {
     if (ending.current) return
     ending.current = true
     onStop()
-    onEnd((await attempt(work())) ?? null)
+    onEnd((await attempt(work())) ?? null, thrown)
   }
+  // Pulled out, or taken away. What was said until then can still go.
+  const gone = voice.stopped() && !ending.current
   return (
     <footer className="composer" ref={measured}>
       <div className="composer-line recording">
-        <IconButton icon={Trash2} label="Throw away" onClick={end(async () => { await voice.cancel(); return null })} />
-        <span className="recording-dot" aria-hidden />
+        <IconButton icon={Trash2} label="Throw away" onClick={end(async () => { await voice.cancel(); return null }, true)} />
+        {!gone && <span className="recording-dot" aria-hidden />}
         <span className="recording-time" role="timer">{length(elapsed)}</span>
-        <span className="recording-words" role="status">Recording</span>
+        <span className="recording-words" role="status">{gone ? 'The microphone stopped' : 'Recording'}</span>
         <IconButton icon={ArrowUp} label="Send voice message" look="send" onClick={end(async () => {
           if (voice.elapsed() >= 600) return voice.finish()
           await voice.cancel()

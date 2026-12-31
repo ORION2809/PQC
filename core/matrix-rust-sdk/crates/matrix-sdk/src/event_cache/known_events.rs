@@ -383,7 +383,7 @@ pub(super) mod waiting {
         reason: Option<String>,
         /// Inside the encryption. Then it only counts for messages of its sender.
         #[serde(default)]
-        told: bool,
+        pub(super) told: bool,
         /// When it was sent, as the server says.
         sent: MilliSecondsSinceUnixEpoch,
         /// In milliseconds since 1970.
@@ -434,8 +434,14 @@ pub(super) mod waiting {
             })
         }
 
+        /// The server can give one that it made up the name of another. So the name
+        /// alone says nothing.
         fn is_same(&self, other: &Self) -> bool {
-            self.redaction == other.redaction && self.room == other.room
+            self.redaction == other.redaction
+                && self.room == other.room
+                && self.target == other.target
+                && self.sender == other.sender
+                && self.told == other.told
         }
 
         pub(super) fn event(&self) -> serde_json::Result<Event> {
@@ -561,13 +567,18 @@ pub(super) mod waiting {
                 continue;
             }
             // Whoever has the most of them loses their oldest, so that nobody pushes
-            // out someone else's.
+            // out someone else's. Those that weren't encrypted go first, whoever they
+            // say that they're from: the server can make them up in anybody's name.
+            let is_any_made_up = all.iter().any(|one| !one.told);
+            let is_first = |one: &Waiting| !one.told || !is_any_made_up;
             let mut counts = BTreeMap::<_, usize>::new();
-            for one in &all {
+            for one in all.iter().filter(|one| is_first(one)) {
                 *counts.entry(&one.sender).or_default() += 1;
             }
             let most = counts.into_iter().max_by_key(|(_, count)| *count);
-            let oldest = most.and_then(|(who, _)| all.iter().position(|one| one.sender == *who));
+            let oldest = most.and_then(|(who, _)| {
+                all.iter().position(|one| one.sender == *who && is_first(one))
+            });
             if let Some(oldest) = oldest {
                 all.remove(oldest);
             }
@@ -657,6 +668,10 @@ pub(super) mod waiting {
 
         /// Look again at the redactions that couldn't be checked when they
         /// came. Something about somebody's identity changed since.
+        ///
+        /// Whoever puts one aside has the room's events locked, and waits for its
+        /// turn. So nobody looks at the events here while it's their turn, or
+        /// both would wait for ever, and every chat with them.
         pub async fn look_at_waiting_redactions(&self, client: &Client) {
             self.look_again(client, |_| true).await;
         }
@@ -1379,6 +1394,41 @@ pub(super) mod tests {
         cache.hear_of_deletion(&room, deletion(&signature)).await.unwrap();
         assert_eq!(waiting::load(&client).await.len(), 1);
     }
+
+    /// The server gives one that it made up the name of the one that is still to
+    /// come, or makes up as many as fit.
+    #[async_test]
+    async fn test_what_the_server_made_up_pushes_no_deletion_out() {
+        let server = MatrixMockServer::new().await;
+        let (client, room) = room(&server).await;
+        let signature = format!("io.github.orion2809.deletion.1:{}", "A".repeat(86));
+        let made_up = |id: String| {
+            let event = serde_json::json!({
+                "type": "m.room.redaction", "event_id": id, "origin_server_ts": 2_000,
+                "sender": OwnedUserId::from(User::Bob), "redacts": "$message",
+                "content": { "redacts": "$message", "reason": signature },
+            });
+            let event = Event::from_plaintext(Raw::from_json_string(event.to_string()).unwrap());
+            waiting::Waiting::new(&room, &event, owned_event_id!("$message"), true)
+        };
+        waiting::add(&client, made_up("$deletion".to_owned())).await;
+        let deletion = waiting::Deletion {
+            event: owned_event_id!("$message"),
+            redaction: owned_event_id!("$deletion"),
+            by: User::Bob.into(),
+            reason: signature.clone(),
+            at: MilliSecondsSinceUnixEpoch(2_000_u32.into()),
+        };
+        client.event_cache().unwrap().hear_of_deletion(&room, deletion).await.unwrap();
+        let told = async || waiting::load(&client).await.iter().filter(|one| one.told).count();
+        assert_eq!(told().await, 1);
+        for number in 0..waiting::MOST + 5 {
+            waiting::add(&client, made_up(format!("$other{number}"))).await;
+        }
+        assert_eq!(waiting::load(&client).await.len(), waiting::MOST);
+        assert_eq!(told().await, 1);
+    }
+
 
     /// The server gives what a redaction left of a message, and not always the
     /// redaction itself. Until its signature can be checked, it waits all the same.

@@ -20,7 +20,7 @@ use matrix_sdk::{
     encryption::identities::Device,
     event_cache::Deletion,
     ruma::{
-        MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedRoomId, OwnedUserId,
+        MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedRoomId, OwnedUserId, UserId,
         events::AnyToDeviceEventContent, serde::Raw,
     },
 };
@@ -432,6 +432,25 @@ async fn send_as(
         );
     }
     Ok(missed.into_iter().map(|(_, device)| device).collect())
+}
+
+/// The user went on with somebody's new identity here, so all their devices do.
+pub(crate) async fn tell_about(client: &Client, user: &UserId) -> Result<()> {
+    let identity = client.encryption().get_user_identity(user).await?;
+    let identity = identity.filter(|identity| !identity.needs_approval());
+    let Some(name) = identity.and_then(|identity| identity.fingerprint()) else {
+        return Ok(());
+    };
+    let devices = trust::devices_to_tell(client).await?;
+    if devices.is_empty() {
+        return Ok(());
+    }
+    let known = Known {
+        people: Who::from([(user.to_owned(), name)]),
+        ..Known::default()
+    };
+    send(client, devices.iter().collect(), &known).await?;
+    Ok(())
 }
 
 /// As whom another device of this user knows people.
