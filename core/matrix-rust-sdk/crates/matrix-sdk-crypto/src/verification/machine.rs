@@ -363,6 +363,21 @@ impl VerificationMachine {
                 continue;
             }
 
+            // Not part of the upstream SDK: both people asked at the same moment, and nobody has said
+            // yes yet. Each side has the same two questions, so both keep the one with the smaller name.
+            if old_verification.we_started() != request.we_started()
+                && old_verification.was_only_just_asked()
+                && request.was_only_just_asked()
+            {
+                let old_stays = old_verification.flow_id().as_str() < request.flow_id().as_str();
+                let goes = if old_stays { &request } else { &*old_verification };
+
+                if let Some(r) = goes.cancel() {
+                    self.verifications.add_request(r.into())
+                }
+                continue;
+            }
+
             if !old_verification.is_cancelled() {
                 warn!(
                     user_id = ?request.other_user(),
@@ -1123,11 +1138,20 @@ mod tests {
         assert!(alice_request.is_cancelled());
         assert!(!second_request.is_cancelled());
 
-        // Another one of ours that goes on at the same time still cancels both.
+        // And if both ask at the same moment, each side keeps the same one of the two.
         let (ours, _) =
             machine.request_to_device_verification(bob_request.own_user_id(), vec![], None);
-        assert!(ours.is_cancelled());
-        assert!(second_request.is_cancelled());
+        let ours_stays = ours.flow_id().as_str() < second_request.flow_id().as_str();
+        assert_eq!(ours.is_cancelled(), !ours_stays);
+        assert_eq!(second_request.is_cancelled(), ours_stays);
+
+        // One more of ours while the first one goes on still cancels both.
+        let (more, _) =
+            machine.request_to_device_verification(bob_request.own_user_id(), vec![], None);
+        if ours_stays {
+            assert!(ours.is_cancelled());
+            assert!(more.is_cancelled());
+        }
     }
 
     /// Ensure that if a duplicate request is added (i.e. matching user and

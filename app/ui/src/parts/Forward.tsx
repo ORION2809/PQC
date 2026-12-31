@@ -1,10 +1,10 @@
 import { Search } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { people } from '../format'
-import { run } from '../engine'
+import { code, run } from '../engine'
 import { mediaUrl, stillOf, toBase64 } from '../media'
 import { folded } from '../names'
-import { attempt, rooms, say, useStore } from '../store'
+import { app, attempt, forwardLeft, rooms, say, useStore } from '../store'
 import type { Item } from '../types'
 import { Avatar, Dialog, Empty } from './basics'
 
@@ -19,6 +19,7 @@ export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => vo
 
   async function send(room: string, name: string) {
     setBusy(room)
+    let locked = false
     const sent = await attempt((async () => {
       await run('timeline.need', { room })
       if (item.type === 'text' || !item.file) {
@@ -30,7 +31,9 @@ export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => vo
       }
       // The engine closes it by itself later on. The person can be in that chat by now.
       return true
-    })())
+    })().catch((error) => { locked = code(error) === 'locked'; throw error }))
+    // While it's locked nobody sees that, and afterwards nothing would say so.
+    if (locked || (!sent && app.get().phase === 'locked')) forwardLeft()
     setBusy(null)
     if (sent) {
       say(`Forwarded to ${name}`)

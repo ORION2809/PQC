@@ -1,6 +1,6 @@
 import { ArrowRight, Check, Copy, Download, Hourglass, KeyRound, LockKeyhole, Smartphone } from 'lucide-react'
-import { type FormEvent, type ReactNode, useEffect, useId, useState } from 'react'
-import { Button, Confirm, Dialog, Field, Mark } from '../parts/basics'
+import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
+import { Button, Cancel, Confirm, Dialog, Field, Mark, useHeld } from '../parts/basics'
 import { code, run, words } from '../engine'
 import { unlock } from '../lock'
 import { app, attempt, kept, newRecovery, recoveryInSettings, recoveryKept, refresh, say, signOut, useSecretOnScreen, useStore } from '../store'
@@ -291,26 +291,30 @@ export function Prove({ title, action, children, onDone }: { title: string; acti
   const [value, setValue] = useState('')
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
+  const held = useHeld(busy)
+  const here = useRef(true)
+  useEffect(() => { here.current = true; return () => void (here.current = false) }, [])
   async function prove(event: FormEvent) {
     event.preventDefault()
     setBusy(true)
     try {
       await run('account.prove', { password: value })
-      onDone(true)
+      // Whoever closed the window didn't want it any more.
+      if (here.current) onDone(true)
     } catch (error) {
       setProblem(code(error) === 'wrong_password' ? 'That isn’t your password.' : words(error))
       setBusy(false)
     }
   }
   return (
-    <Dialog title={title} onClose={() => onDone(false)}>
+    <Dialog title={title} onClose={held ? undefined : () => onDone(false)}>
       {children}
       <form className="stack" onSubmit={prove}>
         <Field label="Your password" error={problem}>
           {(id) => <input id={id} type="password" value={value} onChange={(event) => { setValue(event.target.value); setProblem(null) }} autoComplete="off" autoFocus required />}
         </Field>
         <div className="pair">
-          <Button onClick={() => onDone(false)}>Cancel</Button>
+          <Button disabled={held} onClick={() => onDone(false)}>Cancel</Button>
           <Button type="submit" look="main" busy={busy}>{action}</Button>
         </div>
       </form>
@@ -357,10 +361,10 @@ export function Approve() {
         setTimeout(() => setWaiting(false), 4000)
       }}><Smartphone size={18} aria-hidden /> Use another device</Button>
       <div className="pair links">
-        <button type="button" className="link" onClick={() => setLost(true)}>I have neither</button>
+        <button type="button" className="link" disabled={busy} onClick={() => setLost(true)}>I have neither</button>
         <SignOut />
       </div>
-      {lost && <StartOver onClose={() => setLost(false)} />}
+      {lost && <StartOver lost onClose={() => setLost(false)} />}
     </Frame>
   )
 }
@@ -455,20 +459,22 @@ function NoIdentity() {
 }
 
 /** With `seen`, this device keeps its messages: only the keys that someone may have copied go. */
-export function StartOver({ seen, onClose }: { seen?: boolean; onClose: () => void }) {
+/** With `lost`, this device isn't approved, and if it is by the time the server answers, nothing has to start over. */
+export function StartOver({ seen, lost, onClose }: { seen?: boolean; lost?: boolean; onClose: () => void }) {
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
+  const held = useHeld(busy)
   return (
-    <Dialog title={seen ? 'Get new keys?' : 'Start over?'} onClose={onClose} footer={
+    <Dialog title={seen ? 'Get new keys?' : 'Start over?'} onClose={held ? undefined : onClose} footer={
       <>
-        <Button look="plain" onClick={onClose}>Cancel</Button>
+        <Cancel busy={busy} onClose={onClose} />
         <Button look="danger" busy={busy} disabled={!password} onClick={async () => {
           setBusy(true)
           // The next screen shows the new recovery key. In the settings it would take this one away too early.
           if (!seen) recoveryKept.set(false)
           try {
-            await run('trust.start_over', { password })
+            await run('trust.start_over', { password, only_unapproved: lost })
             recoveryKept.set(false)
           } catch (error) {
             recoveryKept.set(true)

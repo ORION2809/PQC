@@ -993,6 +993,10 @@ mod tests {
             &long,
             "Ещё İstanbul’da çay, cafe\u{301} ve Αθήνα 🎉👍🏽",
             "نلتقي غدًا في المكتبة، إن شاء الله",
+            "明天用Zoom开会，我2027年去",
+            // As a Mac writes the names of files, and as everybody else does.
+            "\u{418}\u{306}од.pdf \u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}.docx カ\u{3099}イト\u{3099}.pdf",
+            "чай 회의 バス",
         ];
         let ids: Vec<_> = (0..texts.len())
             .map(|n| ruma::OwnedEventId::try_from(format!("$event_{n}:localhost")).unwrap())
@@ -1017,6 +1021,16 @@ mod tests {
         assert_eq!(found("gard"), [0]);
         assert_eq!(found("the key"), [2]);
         assert_eq!(found("STATION see"), [1]);
+        // Letters without spaces in front of a word, or in it, don't hide it.
+        assert_eq!(found("zoom"), [8]);
+        assert_eq!(found("2027"), [8]);
+        assert_eq!(found("oom"), [0usize; 0]);
+        for typed in ["йод", "\u{438}\u{306}од", "한글", "ガイド", "カ\u{3099}イト\u{3099}"] {
+            assert_eq!(found(typed), [9], "{typed}");
+        }
+        for typed in ["чай", "ча\u{438}\u{306}", "회의", "バス", "ハ\u{3099}ス"] {
+            assert_eq!(found(typed), [10], "{typed}");
+        }
         // Signs have no meaning.
         for typed in [
             "(north",

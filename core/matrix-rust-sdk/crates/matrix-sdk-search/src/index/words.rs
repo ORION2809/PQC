@@ -12,6 +12,7 @@ use tantivy::{
         AsciiFoldingFilter, LowerCaser, RemoveLongFilter, TextAnalyzer, Token, TokenStream, Tokenizer,
     },
 };
+use unicode_normalization::UnicodeNormalization;
 
 /// The name of the tokenizer in the schema of indexes that exist already.
 const NAME: &str = "default";
@@ -161,6 +162,38 @@ pub(super) fn query(
     fields: &[Field],
     typed: &str,
 ) -> Result<Option<Box<dyn Query>>, TantivyError> {
+    // A Mac can write a letter and its accent, or the parts of a Korean syllable, as characters of
+    // their own. Each text is in the index the way it was sent.
+    let mut ways = vec![typed.to_owned()];
+    for way in [typed.nfc().collect::<String>(), typed.nfd().collect()] {
+        if !ways.contains(&way) {
+            ways.push(way);
+        }
+    }
+    let mut any = Vec::new();
+    for way in &ways {
+        any.extend(all_words(index, fields, way)?);
+    }
+    Ok(match any.len() {
+        0 | 1 => any.pop(),
+        _ => Some(Box::new(BooleanQuery::union(any))),
+    })
+}
+
+/// What can stand in front of a word without a space, when letters of these scripts are written
+/// before it: “明天用Zoom”.
+const RIGHT_AFTER: &str = concat!(
+    "([0-9\u{0E00}-\u{0EFF}\u{1000}-\u{109F}\u{1780}-\u{17FF}\u{3040}-\u{30FF}",
+    "\u{3400}-\u{9FFF}\u{F900}-\u{FAFF}\u{20000}-\u{323AF}]*",
+    "[\u{0E00}-\u{0EFF}\u{1000}-\u{109F}\u{1780}-\u{17FF}\u{3040}-\u{30FF}",
+    "\u{3400}-\u{9FFF}\u{F900}-\u{FAFF}\u{20000}-\u{323AF}])?"
+);
+
+fn all_words(
+    index: &Index,
+    fields: &[Field],
+    typed: &str,
+) -> Result<Option<Box<dyn Query>>, TantivyError> {
     // Cut without changing letters, because older entries weren't folded.
     let mut words = TextAnalyzer::builder(Cutter { fold: false }).filter(LowerCaser).build();
     let mut stream = words.token_stream(typed);
@@ -180,7 +213,7 @@ pub(super) fn query(
         for form in forms {
     // Words hold letters, digits, accents or an emoji, so nothing in them
             // means something in a pattern.
-            let anywhere = if form.chars().any(without_spaces) { ".*" } else { "" };
+            let anywhere = if form.chars().any(without_spaces) { ".*" } else { RIGHT_AFTER };
             for field in fields {
                 any.push(Box::new(RegexQuery::from_pattern(&format!("{anywhere}{form}.*"), *field)?));
             }

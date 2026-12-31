@@ -340,6 +340,12 @@ impl VerificationRequest {
         matches!(*self.inner.read(), InnerRequest::Passive(_))
     }
 
+    /// Not part of the upstream SDK: a question from just now that's still open.
+    pub(super) fn was_only_just_asked(&self) -> bool {
+        matches!(*self.inner.read(), InnerRequest::Created(_) | InnerRequest::Requested(_))
+            && self.creation_time.elapsed() < Duration::from_secs(30)
+    }
+
     /// Is the verification request ready to start a verification flow.
     pub fn is_ready(&self) -> bool {
         matches!(*self.inner.read(), InnerRequest::Ready(_))

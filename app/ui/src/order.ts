@@ -20,11 +20,11 @@ export function inOrder() {
 const SAID = new Set(['timeline.send', 'timeline.send_file', 'timeline.edit'])
 /** What switches something on and off. The engine tries these again when an answer gets lost, and an old
  *  “on” that comes after the “off” would undo it. */
-const SET = new Set(['rooms.pin', 'rooms.mute', 'rooms.archive', 'rooms.mark_unread', 'rooms.change', 'rooms.set_role', 'people.block'])
+const SET = new Set(['rooms.pin', 'rooms.mute', 'rooms.archive', 'rooms.mark_unread', 'rooms.change', 'rooms.set_role', 'people.block', 'account.set_profile', 'trust.rename_device'])
 
 /** Commands with the same queue go one after the other, and all others at once. */
-export function queueOf(command: string, args: { room?: string; user?: string }): string | null {
-  if (SET.has(command)) return [command, args.room ?? '', args.user ?? ''].join(' ')
+export function queueOf(command: string, args: { room?: string; user?: string; device?: string }): string | null {
+  if (SET.has(command)) return [command, args.room ?? '', args.user ?? args.device ?? ''].join(' ')
   if (!args.room) return null
   if (SAID.has(command)) return args.room
   // Taking a reaction back waits for the server, and the engine gives one by itself. Messages don't wait for that.

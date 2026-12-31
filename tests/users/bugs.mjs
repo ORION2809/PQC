@@ -7905,6 +7905,82 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { ben.engine.fullDisk(false) }
     },
   },
+  B572: {
+    words: '“Cancel” in a question that is already under way only hides it: the device is removed, or the account deleted, all the same',
+    async run({ ann }, c) {
+      const seen = {}; await settings(ann, 'Devices'); await ann.button('Rename').first().click(); const box = ann.page.getByRole('dialog', { name: 'Rename device' })
+      await box.getByLabel('Name').fill('A desk'); const engine = await tamper(ann, { 'trust.rename_device': { hold: true } })
+      await box.getByRole('button', { name: 'Save' }).click(); await until(() => engine.held(), 5000)
+      await box.getByRole('button', { name: 'Cancel' }).click({ timeout: 1500 }).catch(() => {}); await ann.page.keyboard.press('Escape'); await wait(500)
+      seen.stays = await box.count(); await engine.honest(); seen.goes = Boolean(await until(async () => !await box.count(), 8000)); await ann.home()
+      return { there: !seen.stays || !seen.goes, seen }
+    },
+  },
+  B573: {
+    words: 'A new password doesn’t go through after its page was closed, and nobody hears of it',
+    async run({ ann }, c) {
+      await settings(ann, 'Account'); const box = ann.page.locator('.settings')
+      await box.getByLabel('Password now').fill('not this one at all'); await box.getByLabel('New password').fill('a longer phrase 1'); await box.getByLabel('Again').fill('a longer phrase 1')
+      ann.engine.line.far = 2500; await ann.button('Change password').click(); await wait(400); await ann.home()
+      const said = await until(async () => (await ann.look()).toasts.map((one) => one.text).find((one) => /password/.test(one)), 25_000); ann.engine.line.far = 0
+      return { there: !said, seen: said }
+    },
+  },
+  B574: {
+    words: 'Two people press “Verify” at the same moment, or one of them twice, and the check is stopped on both sides',
+    async run({ ann }, c) {
+      const gus = (await c.add('gus', ['phone'])).gadgets[0], room = await c.together(ann.owner, [gus.owner]), seen = {}; await ann.enter(room); await gus.enter(room); await wait(1500)
+      const all = [ann, gus]; for (const g of all) g.engine.line.far = 700
+      seen.asked = await Promise.all([ask(ann, 'trust.verify', { user: gus.owner.user }), ask(gus, 'trust.verify', { user: ann.owner.user })])
+      const looks = () => Promise.all(all.map(async (g) => (await g.page.getByRole('dialog').first().innerText({ timeout: 1000 }).catch(() => '')).replace(/\s+/g, ' ').slice(0, 160)))
+      await until(async () => (await looks()).some((one) => /Start|stopped/.test(one)), 15_000); await wait(3000); seen.looks = await looks(); for (const g of all) g.engine.line.far = 0
+      const start = await Promise.all(all.map((g) => pressing(g, 'Start', 1500)))
+      seen.pictures = Boolean(await until(async () => (await ann.page.getByTestId('emoji').count()) && (await gus.page.getByTestId('emoji').count()), 25_000)); seen.start = start.map(Boolean)
+      for (const g of all) { await g.page.keyboard.press('Escape'); await wait(300) } await wait(1500); for (const g of all) await pressing(g, 'Close', 1500)
+      const twice = await Promise.all([ask(ann, 'trust.verify', { user: gus.owner.user }), ask(ann, 'trust.verify', { user: gus.owner.user })]); seen.same = twice[0].flow === twice[1].flow
+      seen.after = await until(async () => { const now = await looks(); return /Start/.test(now[1]) && !/stopped/.test(now[0]) && now }, 10_000); for (const g of all) { await g.page.keyboard.press('Escape'); await wait(300) }
+      return { there: !seen.pictures || !seen.same || !seen.after, seen }
+    },
+  },
+  B575: {
+    words: 'The search finds no Latin word in a Chinese sentence, and no word whose accents a Mac wrote on their own; and a corrected message has the day of its correction there',
+    async run({ ann, ben, pair }, c) {
+      const seen = {}, id = Date.now() % 10000, find = async (query) => (await ask(ann, 'timeline.search', { query })).results ?? []
+      await ask(ben, 'timeline.open', { room: pair }); for (const text of [`明天用Zoom${id}开会`, `Ча\u{438}\u{306}ник${id}.pdf`, `lihgthouse${id}`]) await ask(ben, 'timeline.send', { room: pair, text, mentions: [] })
+      const mine = async (g, text) => (await ask(g, 'timeline.open', { room: pair })).items?.find((one) => one.text === text)
+      const first = await until(() => mine(ben, `lihgthouse${id}`).then((one) => one?.event && one), 10_000); await wait(4000); await ask(ben, 'timeline.edit', { room: pair, event: first.event, item: first.id, text: `lighthouse${id}`, mentions: [] })
+      if (!await until(() => mine(ann, `lighthouse${id}`), 15_000)) return { there: null, seen: 'the correction didn’t come' }
+      seen.zoom = Boolean(await until(async () => (await find(`zoom${id}`)).length, 8000)); seen.accent = Boolean(await until(async () => (await find('чайник')).length, 5000))
+      const hit = await until(async () => (await find(`lighthouse${id}`))[0], 8000); seen.late = hit && hit.at - first.at
+      return { there: !hit ? null : !seen.zoom || !seen.accent || Math.abs(seen.late) > 2500, seen }
+    },
+  },
+  B576: {
+    words: 'Somebody is named with an @ in a group and sees nothing of it in the list; and “typing” doesn’t show to whoever opens the chat after it began',
+    async run({ ann, ben, cleo, pair }, c) {
+      const seen = {}, room = await c.together(ben.owner, [ann.owner, cleo.owner], 'Who is meant'); await ann.enter(pair)
+      const badge = () => ann.page.locator('.chat-row', { hasText: 'Who is meant' }).locator('.badge').innerText({ timeout: 1000 }).catch(() => '')
+      await ask(ben, 'timeline.open', { room }); await ask(ben, 'timeline.send', { room, text: 'nobody in particular', mentions: [] }); await until(async () => /1/.test(await badge()), 15_000); seen.plain = await badge()
+      await ask(ben, 'timeline.send', { room, text: '@Ann can you come?', mentions: [ann.owner.user] }); await until(async () => /2/.test(await badge()), 15_000); seen.named = await badge()
+      await ask(ben, 'timeline.typing', { room, on: true }); await wait(1500); await ann.enter(room); seen.typing = Boolean(await until(async () => /typing/i.test(await ann.page.locator('.conversation').innerText()), 2500)); await ask(ben, 'timeline.typing', { room, on: false })
+      return { there: /@/.test(seen.plain) || !/@/.test(seen.named) || !seen.typing, seen }
+    },
+  },
+  B577: {
+    words: 'The picture of a group can’t be taken off again; and whoever left has only their address under a reaction',
+    async run({ ann, ben, cleo }, c) {
+      const seen = {}, room = await c.together(ann.owner, [ben.owner, cleo.owner], 'With a picture'); await ann.enter(room)
+      await ask(cleo, 'timeline.open', { room }); await ask(cleo, 'timeline.send', { room, text: 'I go soon', mentions: [] }); const event = await until(async () => (await ann.messages()).find((one) => one.text === 'I go soon')?.event, 15_000)
+      await ask(cleo, 'timeline.react', { room, event, key: '👍' }); const chip = ann.page.locator(`.message[data-event="${event}"] .reactions button`).first(); await until(() => chip.count(), 10_000)
+      await ann.page.locator('.conversation-title').click(); const details = ann.page.locator('.details'); await details.locator('input[type=file]').setInputFiles(file(c, 'photo', 'group577'))
+      const picture = async () => (await ann.rooms()).find((one) => one.id === room)?.avatar, off = details.getByRole('button', { name: 'Remove the picture' })
+      if (!await until(picture, 20_000)) return { there: null, seen: 'no picture' }
+      seen.button = Boolean(await until(() => off.count(), 3000)); if (seen.button) { await off.click(); seen.off = Boolean(await until(async () => !await picture(), 15_000)) }
+      await ann.page.keyboard.press('Escape'); await ask(cleo, 'rooms.leave', { room }); await until(async () => ((await ask(ann, 'rooms.info', { room })).people ?? []).length === 2, 20_000); await wait(1000)
+      await chip.click({ button: 'right' }); await wait(400); seen.who = await ann.page.locator('.menu [role=menuitem]').allInnerTexts(); seen.title = await chip.getAttribute('title').catch(() => null); seen.label = await chip.getAttribute('aria-label').catch(() => null); await ann.page.keyboard.press('Escape')
+      return { there: !seen.off || !/Cleo/.test(JSON.stringify([seen.who, seen.title, seen.label])), seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

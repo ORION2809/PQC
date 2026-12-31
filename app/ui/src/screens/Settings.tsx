@@ -1,13 +1,13 @@
 import { ArrowLeft, Bell, Camera, ChevronRight, Download, FileText, KeyRound, Laptop, LockKeyhole, LogOut, Palette, Shield, ShieldAlert, ShieldCheck, ShieldX, Trash2, UserRound, UserX } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Avatar, Button, Confirm, Dialog, Field, onEnter, IconButton, Row, Switch, useQuiet } from '../parts/basics'
+import { Avatar, Button, Cancel, Confirm, Dialog, Field, onEnter, IconButton, Row, Switch, useHeld, useQuiet } from '../parts/basics'
 import { code, run, words } from '../engine'
 import { exactly, shortName } from '../format'
 import { lockNow } from '../lock'
 import { portrait } from '../media'
 import { DOWNLOAD, newer, RELEASES, version } from '../newest'
 import { allowNotifications, askSystem, permitted, SYSTEM_KEEPS_THEM } from '../notifications'
-import { app, attempt, chooseReceipts, connection, identities, lockAfter, notify, readReceipts, say, shieldScreen, signOut, stayConnected, textSize, theme, type Theme, usePart, useStore } from '../store'
+import { app, attempt, chooseReceipts, connection, identities, lockAfter, notify, passwordStays, readReceipts, say, shieldScreen, signOut, stayConnected, textSize, theme, type Theme, usePart, useStore } from '../store'
 import { call } from '../call'
 import { openLink, PHONE, shieldScreenHere } from '../system'
 import type { Person } from '../types'
@@ -139,7 +139,7 @@ function ProfilePage() {
           }} />
         </span>
         <p className="mono selectable">{user}</p>
-        {profile?.avatar && <button type="button" className="link" onClick={() => save({ picture: '' })}>Remove the picture</button>}
+        {profile?.avatar && <button type="button" className="link" disabled={busy} onClick={() => save({ picture: '' })}>Remove the picture</button>}
       </div>
       <Field label="Name" hint="Your name and picture aren’t encrypted. The server and the people you write to can see them.">
         {(id) => <input id={id} value={name} onChange={(event) => { typed.current++; setName(event.target.value) }} maxLength={60} />}
@@ -272,7 +272,8 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
       ))}
       {renaming && <OneField title="Rename device" label="Name" now={renaming.name ?? ''} most={60} action="Save" onDone={async (name) => {
         if (name !== null && !(await attempt(run('trust.rename_device', { device: renaming.id, name }).then(() => true)))) return
-        setRenaming(null)
+        // Another one can be open by now.
+        setRenaming((now) => (now === renaming ? null : now))
         await load()
       }}>
         <p>Everyone on your server can look this name up.</p>
@@ -282,7 +283,7 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
           if (!(await attempt(run('trust.remove_device', { device: removing.id, password }).then(() => true)))) return
           say('Removed')
         }
-        setRemoving(null)
+        setRemoving((now) => (now === removing ? null : now))
         await load()
       }}>
         <p>It’s signed out and clears its chats when it’s next online.</p>
@@ -301,10 +302,11 @@ function OneField({ title, label, now = '', most, action, secret, danger, onDone
     await onDone(value)
     setBusy(false)
   }
+  const held = useHeld(busy)
   return (
-    <Dialog title={title} onClose={() => onDone(null)} footer={
+    <Dialog title={title} onClose={held ? undefined : () => void onDone(null)} footer={
       <>
-        <Button look="plain" onClick={() => onDone(null)}>Cancel</Button>
+        <Cancel busy={busy} onClose={() => void onDone(null)} />
         <Button look={danger ? 'danger' : 'main'} busy={busy} disabled={!value} onClick={save}>{action}</Button>
       </>
     }>
@@ -464,6 +466,8 @@ function AccountPage() {
   const [others, setOthers] = useState(false)
   const [problem, setProblem] = useState<{ code: string; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
+  const here = useRef(true)
+  useEffect(() => { here.current = true; return () => void (here.current = false) }, [])
   if (asking === 'recovery') return <div className="embedded"><Recovery onDone={(made) => { if (made) say('Your new recovery key is ready'); setAsking(null) }} /></div>
   return (
     <div className="stack">
@@ -484,6 +488,8 @@ function AccountPage() {
           setProblem(null)
         } catch (error) {
           setProblem({ code: code(error), text: words(error) })
+          // Whoever has left this page would take the new one for theirs.
+          if (!here.current) passwordStays(['offline', 'locked'].includes(code(error)) ? 'The server didn’t say whether your password is changed. Try both at the next sign-in, or change it once more.' : `Your password isn’t changed. ${words(error)}`, code(error) === 'locked')
         }
         setBusy(false)
       }}>

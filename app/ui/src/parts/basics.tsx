@@ -219,6 +219,24 @@ export const onEnter = (act: () => unknown) => (event: ReactKeyboardEvent) => {
 }
 
 /** `sudden`: it opens by itself, perhaps right under a finger that taps twice. A press counts a moment later. */
+/** Nothing can be called back once it's on its way to the server, so for a while the window stays and says no
+ *  “Cancel”. When it takes long, it can be closed, and goes on. */
+export function useHeld(busy: boolean) {
+  const [long, setLong] = useState(false)
+  useEffect(() => {
+    if (!busy) return
+    const timer = setTimeout(() => setLong(true), 8000)
+    return () => { clearTimeout(timer); setLong(false) }
+  }, [busy])
+  return busy && !long
+}
+
+/** The button that closes such a window. */
+export function Cancel({ busy, onClose }: { busy: boolean; onClose: () => void }) {
+  const held = useHeld(busy)
+  return <Button look="plain" disabled={held} onClick={onClose}>{busy && !held ? 'Close, it goes on' : 'Cancel'}</Button>
+}
+
 export function Confirm({ title, children, action, danger, sudden = false, onDone }: { title: string; children: ReactNode; action: string; danger?: boolean; sudden?: boolean; onDone: (yes: boolean) => void | Promise<unknown> }) {
   const [busy, setBusy] = useState(false)
   const [early, setEarly] = useState(sudden)
@@ -226,13 +244,14 @@ export function Confirm({ title, children, action, danger, sudden = false, onDon
     const timer = setTimeout(() => setEarly(false), 700)
     return () => clearTimeout(timer)
   }, [])
+  const held = useHeld(busy)
   return (
     <Dialog
       title={title}
-      onClose={() => onDone(false)}
+      onClose={held ? undefined : () => void onDone(false)}
       footer={
         <>
-          <Button look="plain" onClick={() => onDone(false)}>Cancel</Button>
+          <Cancel busy={busy} onClose={() => void onDone(false)} />
           <Button
             look={danger ? 'danger' : 'main'}
             busy={busy}
