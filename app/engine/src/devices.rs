@@ -433,6 +433,14 @@ async fn finish_what_was_begun(active: &Active) -> Result<()> {
     half.retain(|id| !noted.contains_key(id));
     if !half.is_empty() {
         let at = to_sign();
+        // An app from before didn't note that they know the key of the backup.
+        let backup = client.encryption().symmetric_backup();
+        if let Some(key) = backup.key().await? {
+            let ids = half.iter().map(ToString::to_string);
+            backup
+                .note_who_has(&SymmetricBackup::name(&key), ids)
+                .await?;
+        }
         shut_out(active, &half.into_iter().map(|id| (id, at)).collect()).await?;
     }
     Ok(())

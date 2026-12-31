@@ -322,6 +322,11 @@ pub(crate) async fn tell_new_ones(
     let mut names: BTreeSet<_> = devices.iter().map(|device| devices::mark(device)).collect();
     let told: Option<BTreeSet<String>> = match store.get_custom_value(TOLD).await? {
         Some(told) => Some(serde_json::from_slice(&told)?),
+        // This device isn't new, only its app is. None of them has heard anything from it, nor it from them.
+        None if store.get_custom_value(NEW).await?.is_none() => {
+            note_absence(client, now().saturating_sub(LONG_AGO)).await?;
+            Some(BTreeSet::new())
+        }
         None => None,
     };
     if told.is_none() {

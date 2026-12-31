@@ -701,7 +701,6 @@ async fn a_group_from_before_goes_on() {
             "type": "m.room.encryption", "state_key": "",
             "content": { "algorithm": "m.megolm.v1.aes-sha2" },
         }],
-        "power_level_content_override": { "events": { "io.github.orion2809.people": 0 } },
     });
     let made = forged.ask("POST", "createRoom", made).await;
     let room = made["room_id"].as_str().unwrap().to_owned();
@@ -745,9 +744,13 @@ async fn a_group_from_before_goes_on() {
     assert_eq!(says(&alice, &room, "As before").await, "fine");
     bob.sees(&room, "As before").await;
 
-    // Whoever comes now needs somebody who lets them in.
-    alice
-        .run("rooms.invite", json!({ "room": room, "user": carol_id }))
+    // Whoever comes now needs somebody who lets them in. That can be anyone, once an admin has the new app.
+    let roles = format!("rooms/{room}/state/m.room.power_levels/");
+    while forged.ask("GET", &roles, Value::Null).await["events"]["io.github.orion2809.people"] != 0
+    {
+        tokio::time::sleep(crate::Duration::from_millis(300)).await;
+    }
+    bob.run("rooms.invite", json!({ "room": room, "user": carol_id }))
         .await;
     comes(&carol, &room).await;
     are_there(&[&alice, &bob, &carol], &room, 3).await;

@@ -14,6 +14,7 @@ use matrix_sdk::{
         serde::Raw,
     },
 };
+use matrix_sdk_base::deserialized_responses::RawAnySyncOrStrippedState;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -79,6 +80,26 @@ pub(crate) async fn hear(client: &Client, room: &RoomId, said_now: Said) -> Resu
         .set_custom_value(&key(room), said_now)
         .await?;
     Ok(true)
+}
+
+/// The chat was here before anybody said it. What stood there then counts as said, or the server could switch
+/// it off.
+pub(crate) async fn start(room: &Room) -> Result<()> {
+    let setting = room
+        .get_state_event(StateEventType::from(DISAPPEARING), "")
+        .await?;
+    let Some(RawAnySyncOrStrippedState::Sync(setting)) = setting else {
+        return Ok(());
+    };
+    let at = setting.get_field::<u64>("origin_server_ts").ok().flatten();
+    let at = at.unwrap_or(1);
+    let content = setting.get_field::<Value>("content").ok().flatten();
+    let content = content.unwrap_or_default();
+    let seconds = content["seconds"].as_u64().unwrap_or(0);
+    if seconds > 0 && said(room).await?.is_none() {
+        note(room, Said { seconds, at }).await?;
+    }
+    Ok(())
 }
 
 /// This user sets it. The others hear it before the server writes down its setting.

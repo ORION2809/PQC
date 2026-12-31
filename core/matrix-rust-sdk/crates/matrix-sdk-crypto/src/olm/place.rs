@@ -20,7 +20,7 @@
 //! reaction or a change, belongs to another message for the others. The session
 //! and the index in it are the same for everyone who can open the message.
 
-use ruma::serde::Raw;
+use ruma::{MilliSecondsSinceUnixEpoch, serde::Raw};
 use serde::Deserialize;
 use vodozemac::megolm::MegolmMessage;
 
@@ -85,7 +85,9 @@ pub fn belongs_to<T>(event: &Raw<T>) -> Option<Vec<String>> {
 /// last word.
 ///
 /// Within a session the index says it. Between two sessions it's the time that
-/// was written inside the encryption. The order only decides if both say nothing.
+/// was written inside the encryption. An older app, or one that isn't sure of
+/// its clock, wrote none, and then it's the server's time. The order only decides
+/// if nothing else does.
 pub fn newest_of<'a, T: 'a>(changes: impl IntoIterator<Item = &'a Raw<T>>) -> Option<usize> {
     struct Change {
         at: usize,
@@ -100,7 +102,11 @@ pub fn newest_of<'a, T: 'a>(changes: impl IntoIterator<Item = &'a Raw<T>>) -> Op
             let (session, index) = place.rsplit_once(':')?;
             Some((session.to_owned(), index.parse().ok()?))
         });
-        let written = change.get_field(WRITTEN).ok().flatten().unwrap_or(0);
+        let written = change.get_field(WRITTEN).ok().flatten();
+        let written = written.unwrap_or_else(|| {
+            let there = change.get_field::<u64>("origin_server_ts").ok().flatten();
+            there.unwrap_or(0).min(MilliSecondsSinceUnixEpoch::now().get().into())
+        });
         let change = Change { at, place, written };
         let same = change.place.as_ref().and_then(|(session, _)| {
             last.iter_mut().find(|one| one.place.as_ref().is_some_and(|(id, _)| id == session))
@@ -151,6 +157,13 @@ mod tests {
         }
         // Two sessions, and the older one has the highest index.
         assert_eq!(newest_of([&change("b:0", 200), &change("a:9", 100)]), Some(0));
+        // Then an older app changed it once more, and the server says when.
+        let older = |there: u64| {
+            let event = json!({ PLACE: "c:0", "origin_server_ts": there });
+            Raw::new(&event).unwrap()
+        };
+        assert_eq!(newest_of([&older(300), &change("b:0", 200)]), Some(0));
+        assert_eq!(newest_of([&change("b:0", 200), &older(100)]), Some(0));
 
         // From an older version, or not encrypted.
         let old = || Raw::new(&json!({})).unwrap().cast_unchecked::<Value>();

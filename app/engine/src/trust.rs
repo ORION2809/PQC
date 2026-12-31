@@ -1250,8 +1250,12 @@ impl Engine {
         crate::devices::distrust_what_they_have(client).await?;
         // A removed device could get its own key here through one that only passes it on: it made that
         // before it was removed, and gave it to another one. So it takes no other's place.
+        // An app from before doesn't say that it made it.
         if !one.made && known.is_some() {
-            return Ok(false);
+            let nobody_is_out = crate::devices::who_is_out(client).await?.is_empty();
+            if !nobody_is_out || backup.is_enabled().await? {
+                return Ok(false);
+            }
         }
         if !one.made && is_any_made {
             return Ok(true);

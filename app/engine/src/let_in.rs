@@ -331,6 +331,32 @@ impl Book {
 }
 
 impl Book {
+    /// The chat was here before there were books, and these are in it.
+    fn were_there(&mut self, there: &[RoomMember], own: &UserId) {
+        for member in there {
+            if member.user_id() != own {
+                self.words.let_in(member.user_id());
+                self.old.insert(member.user_id().to_owned());
+            }
+        }
+        self.from_before = false;
+    }
+
+    /// What this device can say to the user's others. They may have looked at a chat from before earlier than
+    /// this one, and whoever they didn't find in it came later.
+    fn for_own_devices(&self, noted: Option<&Words>) -> Words {
+        let mut words = self.words.clone();
+        if let Some(noted) = noted {
+            words.inside.retain(|user, _| {
+                let only_there = self.old.contains(user)
+                    && !self.mine.contains(user)
+                    && !self.hosts.contains(user);
+                !only_there || noted.inside.contains_key(user)
+            });
+        }
+        words
+    }
+
     /// This user knows of them without anybody's word.
     fn by_themselves(&self, user: &UserId) -> bool {
         [&self.mine, &self.hosts, &self.old]
@@ -675,14 +701,23 @@ pub(crate) async fn start(client: &Client) -> Result<()> {
         return Ok(());
     }
     for room in client.joined_rooms() {
+        // What this device had before it asks the server again. If it doesn't know everyone, it has to ask.
+        let there = match room.are_members_synced() && own_note(&room).await?.is_none() {
+            true => Some(room.members_no_sync(RoomMemberships::ACTIVE).await?),
+            false => None,
+        };
         // This can have failed at the first start, for example because the disk was full. What is known of a
         // group since then isn't from before.
         change(&room, |book| {
             if *book == Book::default() {
                 book.from_before = true;
+                if let Some(there) = &there {
+                    book.were_there(there, room.own_user_id());
+                }
             }
         })
         .await?;
+        crate::timer::start(&room).await?;
     }
     save(client, STARTED, &true).await
 }
@@ -1398,18 +1433,18 @@ async fn learn_from(
 ) -> Result<Book> {
     let own = room.own_user_id();
     let mut book: Book = load(&room.client(), &key(room)).await?;
-    if book.from_before && room.are_members_synced() {
-        let there = room.members_no_sync(RoomMemberships::ACTIVE).await?;
-        book = change(room, |book| {
-            for member in &there {
-                if member.user_id() != own {
-                    book.words.let_in(member.user_id());
-                    book.old.insert(member.user_id().to_owned());
-                }
-            }
-            book.from_before = false;
-        })
-        .await?;
+    if book.from_before {
+        // Another device of this user knows it already, and the server can have changed the list since.
+        let noted = match own_note(room).await? {
+            Some(note) => note.read(room, own).await.is_some(),
+            None => false,
+        };
+        if noted {
+            book = change(room, |book| book.from_before = false).await?;
+        } else if room.are_members_synced() {
+            let there = room.members_no_sync(RoomMemberships::ACTIVE).await?;
+            book = change(room, |book| book.were_there(&there, own)).await?;
+        }
     }
     if book == Book::default() {
         book = adopt(room).await?;
@@ -2167,6 +2202,7 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
     {
         noted = None;
     }
+    let own_words = book.for_own_devices(noted.as_ref().map(|noted| &noted.words));
     let (said, noted) = (said.unwrap_or_default(), noted.unwrap_or_default());
     let who = known_as(room, &book).await?;
     // Someone who starts over is somebody else from then on.
@@ -2192,7 +2228,7 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
     let known_name = [&said.named, &noted.named].contains(&&book.named);
     let known_picture = [&said.pictured, &noted.pictured].contains(&&book.pictured);
     let known_look = known_name && known_picture;
-    let to_note = !to_say && (is_old(&noted.who) || !known.covers(&book.words) || !known_look);
+    let to_note = !to_say && (is_old(&noted.who) || !known.covers(&own_words) || !known_look);
     let mut heard = Who::new();
     for user in book.through.values().flatten().collect::<BTreeSet<_>>() {
         let identity = room.client().encryption().get_user_identity(user).await?;
@@ -2202,14 +2238,17 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
     }
     let to_own = Said {
         heard,
-        words: book.words,
+        words: own_words,
         who,
         named: book.named,
         pictured: book.pictured,
     };
     // Whom this device doesn't know by their keys, it knows only from the server. The others would take
     // its word for whomever the server shows them under that address.
-    let mut to_others = to_own.clone();
+    let mut to_others = Said {
+        words: book.words,
+        ..to_own.clone()
+    };
     to_others
         .words
         .inside
@@ -2366,12 +2405,26 @@ impl Engine {
         let looks = async || (name(room).await, picture(room, None).await);
         let looked = looks().await;
         let now = async {
+            let book: Book = load(&room.client(), &key(room)).await?;
+            if book.from_before {
+                // The longer this waits, the longer the server can add somebody who was never there.
+                crate::error::soon(room.sync_members()).await?;
+            }
             learn(room).await?;
+            if let Err(error) = rooms::let_everyone_say(room).await {
+                tracing::warn!("Not everyone can say yet whom they let in: {error}");
+            }
             if looks().await != looked {
                 self.emit("rooms.list", rooms::room_list(active).await?);
                 self.emit("trust.identities", json!({ "people": [] }));
             }
-            tell(room).await?;
+            match tell(room).await {
+                // An app from before made the group, and no admin has a new one yet.
+                Err(error) if error.code == "forbidden" => {
+                    tracing::warn!("This user can't say whom they let in: {error}");
+                }
+                told => told?,
+            }
             let mut now = strangers(room).await?;
             let there = room.members_no_sync(RoomMemberships::ACTIVE).await?;
             let there = there.iter().map(|member| member.user_id().to_owned());
@@ -2409,6 +2462,8 @@ impl Engine {
         change(room, |book| {
             for user in &people {
                 book.words.let_in(user);
+                // This is more than having been there.
+                book.old.remove(user);
             }
             book.settle();
         })

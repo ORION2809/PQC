@@ -28,7 +28,7 @@ use matrix_sdk::{
         api::error::ErrorKind,
         assign,
         events::{
-            AnySyncStateEvent, StateEventType,
+            AnySyncStateEvent, StateEventType, TimelineEventType,
             room::{avatar::ImageInfo, member::MembershipState, power_levels::UserPowerLevel},
             tag::{TagInfo, TagName},
         },
@@ -409,6 +409,14 @@ impl Engine {
                     let_in::let_in(&room, std::slice::from_ref(&user)).await?;
                     match let_in::tell(&room).await {
                         Err(error) if error.code == "offline" => return Err(error),
+                        // An app from before made the group. Everybody else would be asked about them.
+                        Err(error) if error.code == "forbidden" => {
+                            let_in::nobody_came(&room, &user).await;
+                            return Err(Error::new(
+                                "forbidden",
+                                "An older version of the app made this group, and in it only admins can add people. That changes once an admin opens it with the newest version.",
+                            ));
+                        }
                         Err(error) => {
                             tracing::warn!("The others can't hear who was let in: {error}")
                         }
@@ -2432,6 +2440,33 @@ async fn was_meant(room: &Room, user: &UserId, own: &EventId) -> Option<bool> {
         one = before;
     }
     Some(false)
+}
+
+/// An app from before there were words made the group, and in it only admins can say whom they let in. An
+/// admin's new app puts that right.
+pub(crate) async fn let_everyone_say(room: &Room) -> Result<()> {
+    let Ok(levels) = room.power_levels().await else {
+        return Ok(());
+    };
+    let people = TimelineEventType::from(let_in::PEOPLE);
+    let own = room.own_user_id();
+    if levels.events.contains_key(&people)
+        || !levels.user_can_send_state(own, StateEventType::RoomPowerLevels)
+    {
+        return Ok(());
+    }
+    let mut now = newest_roles(room).await?;
+    let events = now
+        .as_object_mut()
+        .map(|list| list.entry("events").or_insert(json!({})))
+        .and_then(Value::as_object_mut);
+    let Some(events) = events.filter(|events| !events.contains_key(let_in::PEOPLE)) else {
+        return Ok(());
+    };
+    events.insert(let_in::PEOPLE.to_owned(), 0.into());
+    room.send_state_event_raw("m.room.power_levels", "", now)
+        .await?;
+    Ok(())
 }
 
 async fn newest_roles(room: &Room) -> Result<Value> {

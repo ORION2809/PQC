@@ -1181,7 +1181,9 @@ impl DeviceData {
 
             #[cfg(feature = "post-quantum")]
             if self.device_keys.to_canonical_json()? != device_keys.to_canonical_json()? {
-                // The certificate was for what the device said before.
+                // The certificate was for what the device said before. What has had one needs one. It
+                // can have got it before `set_hybrid` noted that.
+                self.known_before &= self.hybrid.is_none();
                 self.hybrid = None;
             }
             self.device_keys = device_keys.clone().into();
