@@ -97,6 +97,7 @@ fits(ask("GET", profile, token=ann["access_token"])[0] == 200, "also in a chat w
 fits(ask("GET", f"{CLIENT}/register/available?username=ann")[0] == 404, "nobody is told which names are taken")
 fits(ask("POST", f"{CLIENT}/knock/{room['room_id'].replace('!', '%21')}", {}, ben["access_token"])[0] == 404, "nobody knocks at a chat")
 fits(ask("POST", f"{CLIENT}/pushers/set", {}, ann["access_token"])[0] == 404, "the server calls no other computer")
+fits(ask("GET", CLIENT.replace("/v3", "/api/v1") + "/joined_rooms", None, ann["access_token"])[0] == 404, "the addresses of old apps lead nowhere")
 
 device = f"{CLIENT}/sendToDevice/m.room.encrypted/"
 text = base64.b64encode(os.urandom(20_000)).decode()

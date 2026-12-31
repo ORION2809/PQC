@@ -2905,8 +2905,25 @@ impl OlmMachine {
                 event_id,
             )
             .await?;
+        let message = (content.session_id(), content.message_index(), self.user_id());
+        self.store().note_in_chat(room_id, [message]).await?;
 
         Ok(())
+    }
+
+    /// These messages are in the chat now, going by who sent them and their
+    /// [names](crate::olm::PLACE). See [`Self::was_opened`].
+    #[cfg(feature = "post-quantum")]
+    pub async fn note_in_chat(
+        &self,
+        room_id: &RoomId,
+        messages: &[(OwnedUserId, String)],
+    ) -> StoreResult<()> {
+        let messages = messages.iter().filter_map(|(sender, place)| {
+            let (session_id, index) = place.rsplit_once(':')?;
+            Some((session_id, index.parse().ok()?, &**sender))
+        });
+        self.store().note_in_chat(room_id, messages).await
     }
 
     /// A message is about to go to the server, for the first time or once more.
@@ -2924,16 +2941,16 @@ impl OlmMachine {
         self.store().note_try(room_id, transaction_id, place).await
     }
 
-    /// The server took this message of ours, and the next one says so. That can't
-    /// be said of one that was tried more than once: each time it's encrypted
-    /// anew, and nobody knows which of them the others get.
+    /// The server took this message of ours, and the next one says so. If it was
+    /// tried more than once, it was encrypted anew each time, and nobody knows
+    /// which of them the others get. So the next one says all the names.
     #[cfg(feature = "post-quantum")]
-    pub async fn set_last_sent(&self, room_id: &RoomId, place: &str) -> StoreResult<()> {
-        self.store().set_last_sent(room_id, place).await
+    pub async fn set_last_sent(&self, room_id: &RoomId, places: &[String]) -> StoreResult<()> {
+        self.store().set_last_sent(room_id, places).await
     }
 
-    /// Whether this device ever opened a message, or sent it, going by its
-    /// [name](crate::olm::PLACE).
+    /// Whether this device ever had a message in its chat, or sent it, going by
+    /// its [name](crate::olm::PLACE).
     ///
     /// Nothing if it never had the key for it, so that nobody can expect it.
     #[cfg(feature = "post-quantum")]

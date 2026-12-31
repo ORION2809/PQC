@@ -19,6 +19,7 @@ use matrix_sdk::{
     },
     send_queue::LocalEchoContent,
 };
+use matrix_sdk_base::crypto::olm::WRITTEN;
 use matrix_sdk_ui::sync_service::State as SyncState;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -133,11 +134,23 @@ pub(crate) fn sane(at: u64) -> u64 {
     }
 }
 
+/// When a message was sent. The server could give a time from long ago, and then it would go before
+/// anybody has read it. Its sender's own devices would even sign its deletion, for everyone. So it
+/// counts from the later one of what the server says and what stands inside the encryption.
+fn sent(event: &Value) -> Option<u64> {
+    let at = sane(event["origin_server_ts"].as_u64()?);
+    Some(
+        event[WRITTEN]
+            .as_u64()
+            .map_or(at, |written| at.max(sane(written))),
+    )
+}
+
 /// When this message disappears by the clock of this device, in milliseconds since 1970.
 pub(crate) fn expires_at<T>(event: &Raw<T>) -> Option<u64> {
     let json: Value = event.deserialize_as_unchecked().ok()?;
     let seconds = json["content"][EXPIRES_IN].as_u64()?.min(LONGEST);
-    let end = sane(json["origin_server_ts"].as_u64()?) + seconds * 1000;
+    let end = sent(&json)? + seconds * 1000;
     Some(crate::clock::here(end))
 }
 
@@ -158,7 +171,7 @@ pub(crate) async fn edits_what_is_over<T>(room: &Room, event: &Raw<T>) -> bool {
     if let Some(first) = on_this_device(room, &first).await {
         return is_over(first.raw()) || is_deleted(first.raw());
     }
-    let sent = sane(json["origin_server_ts"].as_u64().unwrap_or(0));
+    let sent = sent(&json).unwrap_or(0);
     let seconds = crate::rooms::disappearing(room).await;
     seconds.is_some_and(|seconds| sent + seconds * 1000 <= crate::clock::there())
 }
@@ -473,7 +486,7 @@ impl Active {
             .as_u64()
             .unwrap_or(0)
             .min(LONGEST);
-        let there = sane(json["origin_server_ts"].as_u64().unwrap_or(0));
+        let there = sent(&json).unwrap_or(0);
         let ending = Ending {
             room: room.room_id().to_owned(),
             // The server writes the time of sending. It can't put the end off.
@@ -680,6 +693,12 @@ mod tests {
         let huge = json!({ "origin_server_ts": 1_000, "content": { EXPIRES_IN: u64::MAX } });
         let huge = Raw::new(&huge).unwrap();
         assert_eq!(expires_at(&huge), Some(1_000 + LONGEST * 1000));
+        // The server gives an older time than the message itself, or a later one.
+        for (at, written) in [(1_000, now()), (now(), 1_000)] {
+            let content = json!({ EXPIRES_IN: 30 });
+            let event = json!({ "origin_server_ts": at, WRITTEN: written, "content": content });
+            assert!(!is_over(&Raw::new(&event).unwrap()), "{event}");
+        }
         let plain = Raw::new(&json!({ "origin_server_ts": 1, "content": {} })).unwrap();
         assert!(!is_over(&plain));
     }

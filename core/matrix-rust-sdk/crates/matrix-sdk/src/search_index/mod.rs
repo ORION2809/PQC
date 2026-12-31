@@ -26,9 +26,7 @@ use std::{
 };
 
 use futures_util::{StreamExt as _, future::join_all, stream};
-use matrix_sdk_base::{
-    check_validity_of_replacement_events, deserialized_responses::TimelineEvent,
-};
+use matrix_sdk_base::deserialized_responses::TimelineEvent;
 use matrix_sdk_search::{
     error::IndexError,
     index::{
@@ -59,7 +57,7 @@ use tokio::{
 };
 use tracing::{debug, warn};
 
-use crate::event_cache::{EventCacheError, RoomEventCache};
+use crate::event_cache::{EventCacheError, RoomEventCache, edits::latest_valid_edit};
 
 type Key = String;
 
@@ -310,8 +308,10 @@ impl SearchIndex {
             for operation in &mut operations {
                 // An older version can be there.
                 if let RoomIndexOperation::Add(event) = operation {
-                    *operation =
-                        RoomIndexOperation::Edit(event.original_event_id().to_owned(), event.clone());
+                    *operation = RoomIndexOperation::Edit(
+                        event.original_event_id().to_owned(),
+                        event.clone(),
+                    );
                 }
             }
             self.lock().await.bulk_execute(operations, room_id)?;
@@ -526,19 +526,7 @@ async fn get_most_recent_edit(
     // Only index valid replacements (matching sender, type, etc.); otherwise
     // anyone could rewrite another user's indexed message. Fall back to the
     // original event when there is no valid edit.
-    let latest = related
-        .iter()
-        .rev()
-        .find(|edit| {
-            check_validity_of_replacement_events(
-                original_ev.raw(),
-                original_ev.encryption_info().map(|info| &**info),
-                edit.raw(),
-                edit.encryption_info().map(|info| &**info),
-            )
-            .is_ok()
-        })
-        .unwrap_or(&original_ev);
+    let latest = latest_valid_edit(&original_ev, related).unwrap_or(original_ev);
 
     Ok(match latest.raw().deserialize() {
         Ok(AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(latest))) => {
@@ -911,7 +899,10 @@ mod tests {
         assert!(!index.lock().await.index_map.is_empty());
         index.close_now_and_then(std::time::Duration::ZERO).await;
         assert!(index.lock().await.index_map.is_empty());
-        assert_eq!(index.lock().await.search("sentence", 10, None, room_id).unwrap().total_count, 1);
+        assert_eq!(
+            index.lock().await.search("sentence", 10, None, room_id).unwrap().total_count,
+            1
+        );
 
         // The directory can be shared with other data.
         let other_file = dir.path().join("matrix-sdk-crypto.sqlite3");

@@ -18,10 +18,7 @@ use std::{
 };
 
 pub use matrix_sdk_base::latest_event::{LatestEventValue, LocalLatestEventValue};
-use matrix_sdk_base::{
-    check_validity_of_replacement_events, deserialized_responses::TimelineEvent,
-    store::SerializableEventContent,
-};
+use matrix_sdk_base::{deserialized_responses::TimelineEvent, store::SerializableEventContent};
 use ruma::{
     MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedTransactionId, TransactionId, UserId,
     events::{
@@ -35,12 +32,12 @@ use ruma::{
         },
     },
 };
-use tracing::{debug, error};
+use tracing::error;
 
 use super::NeedMoreEvents;
 use crate::{
     Room,
-    event_cache::{RFindMapOutcome, RoomEventCache},
+    event_cache::{RFindMapOutcome, RoomEventCache, edits::latest_valid_edit},
     room::Invite,
     send_queue::RoomSendQueueUpdate,
 };
@@ -76,8 +73,8 @@ impl Builder {
         let mut room_has_been_emptied = true;
         let mut current_value_must_be_erased = false;
 
-        // Track the most recent edit for each event.
-        let mut latest_edit_for_event: HashMap<OwnedEventId, TimelineEvent> = HashMap::new();
+        // Track the edits of each event, the most recent one first.
+        let mut edits_of_event: HashMap<OwnedEventId, Vec<TimelineEvent>> = HashMap::new();
 
         let outcome = room_event_cache
             .rfind_map_event_until_gap_by(max_stored_chunks, |event| {
@@ -98,9 +95,9 @@ impl Builder {
                         current_value_must_be_erased = erased;
 
                         if let Some(edited_event_id) = edited_event_id {
-                            // This is an edit. Store it if we haven't seen an
-                            // edit for the targeted event yet.
-                            latest_edit_for_event.entry(edited_event_id).or_insert(event.clone());
+                            // This is an edit. Whether it's valid can only be said
+                            // once we have the event.
+                            edits_of_event.entry(edited_event_id).or_default().push(event.clone());
                         }
 
                         None
@@ -108,37 +105,12 @@ impl Builder {
 
                     // Stop! We found a suitable event!
                     ControlFlow::Break(()) => {
-                        // Return the latest known edit of the event or the
-                        // event itself if it hasn't been replaced or the
-                        // replacement is invalid.
-                        if let Some(event_id) = event.event_id()
-                            && let Some(edit) = latest_edit_for_event.get(event_id)
-                        {
-                            let original = event.kind.raw();
-                            let original_encryption_info = event.kind.encryption_info();
-
-                            let replacement = edit.kind.raw();
-                            let replacement_encryption_info = edit.kind.encryption_info();
-
-                            Some(
-                                match check_validity_of_replacement_events(
-                                    original,
-                                    original_encryption_info.map(|e| &(**e)),
-                                    replacement,
-                                    replacement_encryption_info.map(|e| &(**e)),
-                                ) {
-                                    Ok(_) => edit.clone(),
-                                    Err(e) => {
-                                        debug!(
-                                        "Skipping an edit of a latest event due to the replacement event being invalid: {e}"
-                                    );
-                                        event.clone()
-                                    }
-                                },
-                            )
-                        } else {
-                            Some(event.clone())
-                        }
+                        // Return the latest valid edit of the event or the
+                        // event itself if there's none.
+                        let edits = event.event_id().and_then(|id| edits_of_event.remove(id));
+                        let edit = edits
+                            .and_then(|edits| latest_valid_edit(event, edits.into_iter().rev()));
+                        Some(edit.unwrap_or_else(|| event.clone()))
                     }
                 }
             })
@@ -290,9 +262,7 @@ impl Builder {
             // values. Finally, return the last `LatestEventValue` or calculate
             // a new one.
             RoomSendQueueUpdate::SentEvent { transaction_id, event_id } => {
-                if let Some(position) =
-                    buffer_of_values_for_local_events.position(transaction_id)
-                {
+                if let Some(position) = buffer_of_values_for_local_events.position(transaction_id) {
                     let (_, value) = buffer_of_values_for_local_events.remove(position);
 
                     // The sent event is the last of the buffer. Let's compute a

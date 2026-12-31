@@ -81,7 +81,8 @@ export function useNotifications(state: AppState) {
     }
   }, [me])
   useEffect(() => {
-    if (state.phase !== 'signed_out') return
+    // Whoever has the device could read there what the lock hides in the app.
+    if (state.phase !== 'signed_out' && !(state.phase === 'locked' && notify.get().show_content)) return
     for (const room of [...shown.keys()]) takeBack(room)
     // Without any names it means all of them, also those from before the app was started.
     if (PHONE && inApp) void remove([])
@@ -206,6 +207,8 @@ function post(room: RoomSummary, body: string, tag: string): (() => void) | unde
 
 /** Many desktops on Linux read the text of a notification as a little page, with links and pictures. */
 const LINUX = inApp && !PHONE && navigator.userAgent.includes('Linux')
+/** Nothing takes a notification back on Windows and a Mac. */
+export const SYSTEM_KEEPS_THEM = inApp && !PHONE && !LINUX
 
 /** The same number for the same words, so that a newer notification takes the place of an older one. */
 const number = (text: string) => [...text].reduce((sum, letter) => (Math.imul(sum, 31) + letter.codePointAt(0)!) | 0, 7)

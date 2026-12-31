@@ -66,10 +66,10 @@ export const shieldScreenHere: ((on: boolean) => void) | undefined =
   : inApp && !PHONE && (WINDOWS || (/Mac OS/.test(navigator.userAgent) && !navigator.maxTouchPoints)) ? (on) => void shieldWindow(on).catch(() => {})
   : undefined
 
-/** The recovery key. Android and Windows keep a list of what was copied, and Apple's devices hand it on to each other. */
+/** The recovery key. Android, Windows and many desktops on Linux keep a list of what was copied, and Apple's devices hand it on to each other. */
 export async function copySecret(text: string) {
   if (window.NacreScreen) return window.NacreScreen.copySecret(text)
-  if (inApp && /Windows|Mac OS/.test(navigator.userAgent) && await (await import('@tauri-apps/api/core')).invoke('copy_secret', { text })) return
+  if (inApp && /Windows|Mac OS|Linux/.test(navigator.userAgent) && await (await import('@tauri-apps/api/core')).invoke('copy_secret', { text })) return
   await navigator.clipboard.writeText(text)
 }
 

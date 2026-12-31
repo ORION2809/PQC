@@ -171,7 +171,9 @@ older history with it. The owner chose that, so that a break-in at the server ha
 ## 6b. Messages that disappear
 
 The time is inside each encrypted message. When it's over, every device takes the message, its edits
-and its files off itself, by the time that it wrote down when the message came. A server that keeps
+and its files off itself, by the time that it wrote down when the message came. It counts from when the message was sent: from the
+later one of what the server says and what stands inside the encryption. With an older time from the server
+it would go before anybody has read it, and its sender's own devices would sign its deletion. A server that keeps
 deletions back can't bring anything back. If the server's clock says that it isn't over yet, or the
 device hasn't heard from the server since its own clock was set, the message is only hidden, for a day
 at most. A clock that is wrong for a moment would empty it for good otherwise. The
@@ -538,7 +540,15 @@ still have the message. So the app asks whether the server has the message, and 
 as an encrypted event of the type `io.github.orion2809.deletion`, with the message's `event_id` and the same
 `reason`. It counts only from the message's own sender.
 
+A deletion can come before its message, or while the message can't be opened yet. The server gives out the numbers, so
+it could also make that up. Nobody knows then whether the message asks for a signature. So the deletion waits on the
+device until the message is here and open, and only then it counts or doesn't. A message that comes without its words,
+because the server says that it was deleted, shows as "The server says that this message was deleted" unless its sender's
+signature is there.
+
 What the server can still do: hold a deletion back, and drop a message that a device hasn't seen yet, which the chat then says (8c). It
+can also take a message and say that it refused it. The app then shows "Not sent", and whoever writes it anew can't know
+that the others may get the first one, too. It
 also numbers the events. If it shows someone two messages under each other's number, and their sender
 then deletes one of them, the other goes. A device that was removed keeps the key until its owner starts
 over with a new identity, so together with the server it can sign deletions. Like messages in a group,
@@ -549,16 +559,18 @@ still read nothing.
 
 Nobody can make a server pass a message on, but it shouldn't go unnoticed. Next to the content of each event, inside the
 encryption, stands `"io.github.orion2809.after"`: the session and the number of the last message that this device sent
-to the chat and that the server took. A message that was tried twice isn't named, because it's encrypted anew each time
-and its sender can't know which one the others got.
+to the chat and that the server took. A message that was tried more than once is encrypted anew each time, and its sender
+can't know which one the others got. So all of them are named then, up to 15, or a server could keep a message from ever
+being named by failing the first time.
 
 A device that has a message, and not the one named in it, says in the chat that something from this person is
 missing. It says so only if nothing else explains it. So it says nothing if
 
-- it opened that message before, and it's gone since,
+- it had that message in the chat before, and it's gone since. To have opened it isn't enough: a new message under the
+  number of an old one is opened, and dropped,
 - it never had its key, or has nothing older from the same device: it came to the chat later,
 - there's a gap in the chat that is still being filled,
-- something was deleted there, or can't be opened, which the chat shows by itself,
+- something encrypted was deleted there, or can't be opened, which the chat shows by itself,
 - this user had blocked the person then,
 - it's more than 25 days old, so that the server may have deleted it.
 
@@ -568,8 +580,17 @@ before someone stops writing has no next one that names it.
 The server also says when a message was sent, and it can pass one on hours later. "Yes" would then answer another
 question. So `"io.github.orion2809.written"` stands next to the content as well: when the device encrypted the message,
 in milliseconds, by the server's clock as the device knows it. If the server's own time is more than ten minutes away
-from that, the chat shows above the message when it was written. A device that isn't sure of its clock, because it was
+from that, the chat shows above the message when it was written. It does so too if the server tells the true time, but
+only after it had passed on something that was written more than ten minutes later. A device that isn't sure of its clock, because it was
 set or hasn't heard from the server since the start, leaves the time out, and then nothing is said.
+
+The order in the chat is the server's word as well. If a message stands behind one of the same device that names it, the
+chat says that the server changed the order. Between two devices it can still do so within ten minutes, and nobody
+is told. Of several changes of a message the one counts that was written last, wherever the server puts it: within a session
+that's the higher number, and otherwise the later time inside the encryption.
+
+In a chat where messages disappear, a server can say of one that it was deleted when its time was over. Then nothing shows
+in its place, and nothing is said about it.
 
 ## 8d. Whom somebody blocked
 
@@ -609,7 +630,9 @@ The app speaks v3 only. There is no negotiation to attack.
 | Server hides that somebody left a group or was taken out | It's said in the chat, encrypted, too. Nothing goes there until the user decides (6c) |
 | Server gives two people, or two groups, each other's names | Each message says what its sender is called, and whoever names a group signs that (6c) |
 | Server blocks or unblocks somebody in a person's name | The person signs the list, the device keeps its own (8d) |
-| Server keeps a message to itself, or passes it on hours later | The next message names it, and each says when it was written. The chat shows both (8c) |
+| Server keeps a message to itself, passes it on hours later, or changes the order of what one person wrote | The next message names it, and each says when it was written. The chat shows it (8c) |
+| Server passes on an older change of a message after a newer one | The one counts that was written last (8c) |
+| Server deletes a message in its sender's name before the others have it | The deletion waits for the message, and needs the signature if that asks for one (8b) |
 | Server says that someone isn't in a chat any more | The chat stays on the device, read only. It goes only when its owner deletes it there, or another approved device of theirs says, encrypted, that it was deleted |
 | Server answers with another message when the app asks for a quoted one | Refused if it has another ID. An encrypted reply also carries a fingerprint of the message it answers, and one that doesn't fit isn't shown. Every message has 16 random bytes inside that go into it, so nobody finds the words of a message that is gone, or from before their time, by trying them |
 | Server gives a message another event ID, or that of another message | A change or a reaction says inside the encryption which message it belongs to, by the session and the number in it. It isn't shown with any other. A message that went out more than once, because the answer was lost, has a name for each time, and the change gives all of them |

@@ -253,7 +253,11 @@ impl Device {
     async fn sees(&self, room: &str, text: &str) -> Value {
         let found = self.sees_whatever_is_missing(room, text).await;
         let said = self.run("timeline.missing", json!({ "room": room })).await;
-        assert_eq!(said, json!({ "missing": [], "late": [] }), "after {text}");
+        assert_eq!(
+            said,
+            json!({ "missing": [], "late": [], "moved": [] }),
+            "after {text}"
+        );
         found
     }
 
@@ -4069,6 +4073,8 @@ mod people;
 mod place;
 #[path = "live/timer.rs"]
 mod timer;
+#[path = "live/withheld.rs"]
+mod withheld;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chat_with_very_much_in_it_starts_again_with_the_newest() {

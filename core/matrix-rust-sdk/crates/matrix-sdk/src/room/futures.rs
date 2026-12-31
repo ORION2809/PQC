@@ -286,8 +286,7 @@ impl<'a> IntoFuture for SendRawMessageLikeEvent<'a> {
                 encryption_info,
                 #[cfg(feature = "post-quantum")]
                 as_sent,
-            } =
-                prepare_message_like_event(room, event_type, content, transaction_id).await?;
+            } = prepare_message_like_event(room, event_type, content, transaction_id).await?;
 
             let request = send_message_event::v3::Request::new_raw(
                 room.room_id().to_owned(),
@@ -327,9 +326,8 @@ impl<'a> IntoFuture for SendRawMessageLikeEvent<'a> {
 
             #[cfg(feature = "post-quantum")]
             if let Some((_, places)) = &as_sent
-                && let [place] = &places[..]
                 && let Some(machine) = room.client.olm_machine().await.as_ref()
-                && let Err(error) = machine.set_last_sent(room.room_id(), place).await
+                && let Err(error) = machine.set_last_sent(room.room_id(), places).await
             {
                 warn!("Couldn't remember which message was the last one: {error}");
             }
@@ -520,8 +518,12 @@ async fn prepare_message_like_event<'a>(
                 let written = crate::server_clock::there_for_sure();
                 #[cfg(not(feature = "post-quantum"))]
                 let written = None;
-                let encrypted =
-                    olm.encrypt_room_event_written_at(room.room_id(), event_type, &content, written);
+                let encrypted = olm.encrypt_room_event_written_at(
+                    room.room_id(),
+                    event_type,
+                    &content,
+                    written,
+                );
                 match encrypted.await {
                     // Its time was over just now.
                     Err(MegolmError::NoRoomKeyToEncrypt) if tries < 3 => tries += 1,

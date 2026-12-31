@@ -84,7 +84,7 @@ pub struct RoomEventCacheState {
     pub room_id: OwnedRoomId,
 
     /// A weak reference to the actual room.
-    weak_room: WeakRoom,
+    pub(in super::super::super) weak_room: WeakRoom,
 
     /// The user's own user id.
     pub own_user_id: OwnedUserId,

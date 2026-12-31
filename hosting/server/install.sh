@@ -14,6 +14,8 @@ set -Eeuo pipefail
 only=${1:-}
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
+# Python looks for its own parts in the folder where it's started, and that could be anyone's.
+cd /
 export DEBIAN_FRONTEND=noninteractive
 umask 022
 say() { echo "nacre: $*"; }
@@ -91,7 +93,7 @@ say "Users and secrets"
 for who in synapse livekit caddy nacre-ticket nacre-build; do
   id "$who" > /dev/null 2>&1 || useradd --system --user-group --create-home --home-dir "/var/lib/$who" --shell /usr/sbin/nologin "$who"
 done
-chmod 750 /var/lib/{synapse,livekit,caddy,nacre-ticket,nacre-build}
+chmod 750 /var/lib/{synapse,livekit,caddy,nacre-ticket}
 secret() { [ -s "/etc/nacre/$1" ] || (umask 077; openssl rand -hex 32 > "/etc/nacre/$1"); }
 for one in macaroon-secret form-secret livekit-secret; do secret "$one"; done
 [ -s /etc/nacre/signing-key ] ||
@@ -137,31 +139,64 @@ have caddy "v$caddy " version ||
   fetch "https://github.com/caddyserver/caddy/releases/download/v$caddy/caddy_${caddy}_linux_$arch.tar.gz" \
     caddy sha512sum "${caddy_sum[$arch]}"
 
-if [ ! -x "$programs/nacre-call-token" ]; then
-  say "The ticket service, built from this repository"
-  build=/var/lib/nacre-build/src
-  install -d -o nacre-build -g nacre-build "$build"
-  cp -r "$repo/app/call-token" "$repo/app/Cargo.toml" "$repo/app/Cargo.lock" "$build/"
-  # Only this one member, so that the build doesn't need the rest of the app.
-  # The library that the app uses in a version of its own isn't here either.
-  sed -i -E -e 's/^members = .*/members = ["call-token"]/' -e '/^\[patch\./,/^$/d' "$build/Cargo.toml"
-  chown -R nacre-build: "$build"
-  cargo=$(ls /usr/bin/cargo-1.[0-9]* 2> /dev/null | sort -V | tail -1 || true)
-  in_build() {
-    (cd "$build" && runuser -u nacre-build -- env HOME=/var/lib/nacre-build \
-      ${cargo:+RUSTC=${cargo/cargo/rustc}} ${CARGO_HTTP_CAINFO:+CARGO_HTTP_CAINFO=$CARGO_HTTP_CAINFO} ${HTTPS_PROXY:+HTTPS_PROXY=$HTTPS_PROXY} \
-      "${cargo:-cargo}" "$@")
-  }
-  # For one member cargo makes the list of libraries shorter. What stays on it has to be what the
-  # repository's list says, down to the check sums.
-  in_build fetch -q
-  python3 - "$repo/app/Cargo.lock" "$build/Cargo.lock" <<'PY'
+# Everything in LIST has to be what the repository's list says, down to the check sums.
+named() {
+  python3 - "$repo/app/Cargo.lock" "$1" <<'PY'
 import sys, tomllib
 named, used = ({(one["name"], one["version"], one.get("checksum")) for one in tomllib.load(open(file, "rb"))["package"]} for file in sys.argv[1:])
 sys.exit(f"Not in app/Cargo.lock: {sorted(map(str, used - named))}" if used - named else 0)
 PY
+}
+if [ ! -x "$programs/nacre-call-token" ]; then
+  cargo=$(ls /usr/bin/cargo-1.[0-9]* 2> /dev/null | sort -V | tail -1 || true)
+  made_of=$("${cargo:-cargo}" --version; cd "$repo/app"; find call-token Cargo.toml -type f | sort | xargs sha256sum)
+  # An earlier version has built the same one here, from the same libraries.
+  for one in /var/lib/nacre/releases/*/programs; do
+    if [ "$(cat "$one/nacre-call-token.made-of" 2> /dev/null)" = "$made_of" ] && named "$one/nacre-call-token.lock" 2> /dev/null; then
+      cp "$one/nacre-call-token.made-of" "$one/nacre-call-token.lock" "$programs/"
+      cp "$one/nacre-call-token" "$programs/nacre-call-token.part"
+      mv "$programs/nacre-call-token.part" "$programs/nacre-call-token"
+      break
+    fi
+  done
+fi
+if [ ! -x "$programs/nacre-call-token" ]; then
+  say "The ticket service, built from this repository"
+  # Each time in a new folder: what a library of an older version left there would run in this one too.
+  # Nothing of the user that builds goes on running before or after it.
+  end_builds() {
+    pkill -KILL -u nacre-build || true
+    crontab -r -u nacre-build 2> /dev/null || true
+    find /var/lib/nacre-build -mindepth 1 -delete
+  }
+  chown root: /var/lib/nacre-build
+  chmod 755 /var/lib/nacre-build
+  end_builds
+  build=/var/lib/nacre-build/src
+  mkdir "$build"
+  cp -r "$repo/app/call-token" "$repo/app/Cargo.toml" "$repo/app/Cargo.lock" "$build/"
+  # Only this one member, so that the build doesn't need the rest of the app.
+  # The library that the app uses in a version of its own isn't here either.
+  sed -i -E -e 's/^members = .*/members = ["call-token"]/' -e '/^\[patch\./,/^$/d' "$build/Cargo.toml"
+  install -d -o nacre-build -g nacre-build /var/lib/nacre-build/home
+  chown -R nacre-build: "$build"
+  as_builder() { runuser -u nacre-build -- "$@"; }
+  in_build() {
+    (cd "$build" && as_builder env HOME=/var/lib/nacre-build/home \
+      ${cargo:+RUSTC=${cargo/cargo/rustc}} ${CARGO_HTTP_CAINFO:+CARGO_HTTP_CAINFO=$CARGO_HTTP_CAINFO} ${HTTPS_PROXY:+HTTPS_PROXY=$HTTPS_PROXY} \
+      "${cargo:-cargo}" "$@")
+  }
+  # For one member cargo makes the list of libraries shorter. The builder could put a link there to a
+  # file that only root may read, so it's the one that reads for us.
+  in_build fetch -q
+  as_builder cat "$build/Cargo.lock" > "$programs/nacre-call-token.lock"
+  named "$programs/nacre-call-token.lock"
   in_build build -q --locked --release -p nacre-call-token
-  install -m 755 "$build/target/release/nacre-call-token" "$programs/"
+  as_builder cat "$build/target/release/nacre-call-token" > "$programs/nacre-call-token.part"
+  end_builds
+  echo "$made_of" > "$programs/nacre-call-token.made-of"
+  chmod 755 "$programs/nacre-call-token.part"
+  mv "$programs/nacre-call-token.part" "$programs/nacre-call-token"
 fi
 [ "$only" != get ] || exit 0
 
@@ -220,6 +255,9 @@ if ! cmp -s "$here/journald.conf" /etc/systemd/journald.conf.d/nacre.conf; then
   install -D -m 644 "$here/journald.conf" /etc/systemd/journald.conf.d/nacre.conf
   systemctl restart systemd-journald
 fi
+# From the start of the machine on, before anyone else can make this file. Only root may open it.
+echo 'f /run/nacre-update.lock 0600 root root -' > /etc/tmpfiles.d/nacre.conf
+systemd-tmpfiles --create nacre.conf
 systemctl daemon-reload
 systemctl restart nacre-network
 

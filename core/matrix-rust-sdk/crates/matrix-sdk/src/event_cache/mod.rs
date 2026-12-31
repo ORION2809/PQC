@@ -66,6 +66,7 @@ use crate::{
 pub(crate) mod back_pagination_queue;
 mod caches;
 mod deduplicator;
+pub(crate) mod edits;
 #[cfg(feature = "post-quantum")]
 mod known_events;
 #[cfg(feature = "post-quantum")]

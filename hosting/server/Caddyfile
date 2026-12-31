@@ -77,8 +77,9 @@ https://@NAME@:8443 {
 		file_server
 	}
 	# The app needs none of them. One tells anyone which names are taken, one makes the server call
-	# other computers, and one asks to be let into a chat whose address somebody happens to know.
-	@unused path_regexp ^/_matrix/client/.*/(register/available|pushers/set|knock/[^/]+)$
+	# other computers, and one asks to be let into a chat whose address somebody happens to know. And
+	# everything that the app does need has a newer address than those with api/v1.
+	@unused path_regexp ^/_matrix/client/(api/.*|.*/(register/available|pushers/set|knock/[^/]+))$
 	handle @unused {
 		header Content-Type application/json
 		respond `{"errcode":"M_UNRECOGNIZED","error":"Not on this server"}` 404

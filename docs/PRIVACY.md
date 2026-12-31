@@ -12,6 +12,10 @@ with their name, place and contact, and have it checked. The app stores ask for 
 All chats with their pictures and files, keys and settings. This is where the history lives. Everything but the theme and similar settings is
 encrypted with a secret from the system's own key storage. Signing out deletes it.
 
+Notifications only say that there's something new. Whoever lets them show names and messages gives these
+words to the system. Windows and macOS keep them until they're cleared there, also when the message is
+deleted or the person signs out. On Linux and on phones the app takes them back, also when it's locked.
+
 ## On the chat server
 
 Encrypted: messages, files, reactions, who answers what, the history backup and the keys of a call.

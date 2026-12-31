@@ -12,6 +12,9 @@ mod clipboard;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 #[path = "clipboard_apple.rs"]
 mod clipboard;
+#[cfg(target_os = "linux")]
+#[path = "clipboard_linux.rs"]
+mod clipboard;
 #[cfg(target_os = "ios")]
 mod cover;
 #[cfg(windows)]
@@ -125,7 +128,7 @@ fn copy_secret(window: tauri::WebviewWindow, text: String) -> bool {
         Ok(Ok(())) => return true,
         problem => tracing::warn!("The clipboard doesn't take the marks: {problem:?}"),
     }
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
     if clipboard::copy_secret(&text) {
         return true;
     }

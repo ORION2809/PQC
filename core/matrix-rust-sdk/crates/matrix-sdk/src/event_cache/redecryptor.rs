@@ -127,6 +127,8 @@ use futures_core::Stream;
 use futures_util::{StreamExt, future::try_join_all};
 #[cfg(feature = "e2e-encryption")]
 use matrix_sdk_base::deserialized_responses::UnableToDecryptReason;
+#[cfg(feature = "post-quantum")]
+use matrix_sdk_base::linked_chunk::LinkedChunkId;
 #[cfg(doc)]
 use matrix_sdk_base::{BaseClient, crypto::OlmMachine};
 use matrix_sdk_base::{
@@ -570,6 +572,27 @@ impl EventCacheInner {
                 }
             }
 
+            // The server can also wrap a message into another event. That one is
+            // stored, but nobody sees it.
+            #[cfg(feature = "post-quantum")]
+            if let Some(room) = state.weak_room.get() {
+                let resolved = maybe_resolved_events.iter().filter_map(|event| event.as_resolved());
+                let ids = resolved.clone().filter_map(|event| event.event_id());
+                let in_chat: BTreeSet<_> = state
+                    .store
+                    .filter_duplicated_events(
+                        LinkedChunkId::Room(room_id),
+                        ids.map(ToOwned::to_owned).collect(),
+                    )
+                    .await?
+                    .into_iter()
+                    .map(|(id, _)| id)
+                    .collect();
+                let in_chat = resolved
+                    .filter(|event| event.event_id().is_some_and(|id| in_chat.contains(id)));
+                super::known_events::note_in_chat(&room, in_chat).await;
+            }
+
             // Replace all resolved events in the store.
             //
             // Not part of the upstream SDK: one after the other, because the
@@ -773,13 +796,10 @@ impl EventCacheInner {
         session_id: SessionId<'_>,
     ) -> Result<(), EventCacheError> {
         // Get all the relevant UTDs.
-        let events = self
-            .all_encrypted_events(room_id, session_id)
-            .await
-            .inspect_err(|_| {
-                let again = [session_id.to_owned()];
-                self.try_again_later(room_id, again, false, PAUSE_AFTER_A_STORE_ERROR);
-            })?;
+        let events = self.all_encrypted_events(room_id, session_id).await.inspect_err(|_| {
+            let again = [session_id.to_owned()];
+            self.try_again_later(room_id, again, false, PAUSE_AFTER_A_STORE_ERROR);
+        })?;
         self.retry_decryption_for_events(room_id, events).await
     }
 
@@ -998,13 +1018,10 @@ impl EventCacheInner {
         };
 
         // Get all the relevant events.
-        let events = self
-            .all_decrypted_events(room_id, session_id)
-            .await
-            .inspect_err(|_| {
-                let again = [session_id.to_owned()];
-                self.try_again_later(room_id, again, true, PAUSE_AFTER_A_STORE_ERROR);
-            })?;
+        let events = self.all_decrypted_events(room_id, session_id).await.inspect_err(|_| {
+            let again = [session_id.to_owned()];
+            self.try_again_later(room_id, again, true, PAUSE_AFTER_A_STORE_ERROR);
+        })?;
 
         if events.is_empty() {
             trace!("No relevant events found.");
@@ -1012,12 +1029,10 @@ impl EventCacheInner {
         }
 
         // Let's attempt to update their encryption info.
-        self.update_encryption_info_for_events(&room, events)
-            .await
-            .inspect_err(|_| {
-                let again = [session_id.to_owned()];
-                self.try_again_later(room_id, again, true, PAUSE_AFTER_A_STORE_ERROR);
-            })
+        self.update_encryption_info_for_events(&room, events).await.inspect_err(|_| {
+            let again = [session_id.to_owned()];
+            self.try_again_later(room_id, again, true, PAUSE_AFTER_A_STORE_ERROR);
+        })
     }
 
     async fn retry_update_encryption_info_for_in_memory_events(&self) {

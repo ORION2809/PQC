@@ -36,7 +36,7 @@ use ruma::api::Direction;
 use tracing::{error, trace};
 
 #[cfg(feature = "post-quantum")]
-use super::super::super::known_events::keep_known_events;
+use super::super::super::known_events::{keep_known_events, note_in_chat};
 pub use super::super::pagination::PaginationStatus;
 use super::{
     super::{
@@ -355,7 +355,9 @@ impl PaginatedCache for Arc<RoomEventCacheInner> {
                 // The client is shutting down.
                 return Ok(None);
             };
-            keep_known_events(&room, &state.store, events).await?
+            let events = keep_known_events(&room, &state.store, events).await?;
+            note_in_chat(&room, &events).await;
+            events
         };
 
         // Check that the previous token still exists; otherwise it's a sign

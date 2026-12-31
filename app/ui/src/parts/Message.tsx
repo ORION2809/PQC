@@ -241,7 +241,7 @@ function Quoted({ quote, over, me, called, onJump }: { quote: Quote; over: boole
 function Body({ item, nameOf, early }: { item: Item; nameOf: (user: string) => string; early: boolean }) {
   switch (item.kind) {
     case 'deleted':
-      return <span className="body"><Ban size={14} aria-hidden /> Message deleted</span>
+      return <span className="body"><Ban size={14} aria-hidden /> {item.unproven ? 'The server says that this message was deleted' : 'Message deleted'}</span>
     case 'undecryptable':
       return <span className="body"><Clock3 size={14} aria-hidden /> {early ? 'Written around the time you were added, so this device may not have got its key. Ask for it again if you need it.' : 'This device doesn’t have the key for this message.'}</span>
     case 'unprotected':

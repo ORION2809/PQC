@@ -251,9 +251,9 @@ impl GroupSessionManager {
         #[cfg(feature = "post-quantum")]
         let after = self.store.last_sent(room_id).await?;
         #[cfg(not(feature = "post-quantum"))]
-        let (signed_deletions, after) = (false, None::<String>);
+        let (signed_deletions, after) = (false, Vec::<String>::new());
 
-        let marks = Marks { signed_deletions, after: after.as_deref(), written };
+        let marks = Marks { signed_deletions, after: &after, written };
         let result = session.encrypt_with_marks(event_type, content, marks).await;
 
         let mut changes = Changes::default();

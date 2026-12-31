@@ -2,7 +2,9 @@
 # Keeps the copies of two nights on the machine. No longer, or old messages would live on in them.
 # The night starts at a time that varies a little, so what is 35 hours old counts as the copy before last.
 set -euo pipefail
-# Never while an update or nacre-restore moves databases about. Others have to be able to open this file.
+# Never while an update or nacre-restore moves databases about.
+# Only root may open it: whoever holds it stops every update, the copies and what is cleared at night.
+(umask 077 && : >> /run/nacre-update.lock) && chmod 600 /run/nacre-update.lock
 exec 9> /run/nacre-update.lock
 umask 077
 to=/var/backups/nacre

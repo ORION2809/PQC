@@ -83,6 +83,8 @@ export type Item = Content & {
   editable: boolean
   warning: string | null
   expires_at: number | null
+  /** It’s deleted, going by the server alone. */
+  unproven?: boolean
   /** What a change to the chat's settings says. */
   detail?: { name?: string | null; seconds?: number; admins?: string[]; not_admins?: string[] } | null
 }

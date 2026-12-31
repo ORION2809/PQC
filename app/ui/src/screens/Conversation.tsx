@@ -250,12 +250,12 @@ function Day({ at, away }: { at: number; away?: Absence }) {
 }
 
 type Missing = { from: string; at: number }
-/** What the server left out, and what was written at another time than it says. */
-type Withheld = { missing: Missing[]; late: { event: string; written: number }[] }
+/** What the server left out, what was written at another time than it says or long before what stands above, and what stands behind something that was sent later. */
+type Withheld = { missing: Missing[]; late: { event: string; written: number; disagrees: boolean }[]; moved: string[] }
 
 /** Where the server kept something to itself, or for a while. Asked a little after the last news, when what belongs together is here. */
 function useWithheld(room: string, items: Item[]) {
-  const [withheld, setWithheld] = useState<Withheld>({ missing: [], late: [] })
+  const [withheld, setWithheld] = useState<Withheld>({ missing: [], late: [], moved: [] })
   const inOrder = useInOrder()
   const newest = items.at(-1)?.id
   const many = items.length
@@ -631,7 +631,7 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
   }
 
   const absent = useStore(absences)
-  const { missing, late } = useWithheld(room.id, items)
+  const { missing, late, moved } = useWithheld(room.id, items)
   // Once for all rows: each look goes through the messages from the beginning.
   const gaps = new Map<number | undefined, Missing[]>()
   for (const one of missing) {
@@ -663,10 +663,11 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
             const after = shown[index + 1]
             const together = (other?: Item) => Boolean(other && other.sender === item.sender && isBubble(other) && Math.abs(other.at - item.at) < 300_000)
             const begins = item.id === newFrom
-            const written = item.event && late.find(({ event }) => event === item.event)?.written
+            const itsTime = late.find(({ event }) => event === item.event)
+            const itsPlace = !itsTime && item.event && moved.includes(item.event)
             const leftOut = gaps.get(index) ?? []
             return (
-              <Boundary key={item.id} instead={() => <div className="note">A message that can’t be shown</div>}>{leftOut.length > 0 && <LeftOut all={leftOut} me={me} called={called} />}{written && isBubble(item) && <div className="note" data-testid="late">The next message was written on {exactly(written)}. The server gives another time.</div>}{begins && <div className="new-line"><span>New</span></div>}<MessageRow
+              <Boundary key={item.id} instead={() => <div className="note">A message that can’t be shown</div>}>{leftOut.length > 0 && <LeftOut all={leftOut} me={me} called={called} />}{itsTime && isBubble(item) && <div className="note" data-testid="late">The next message was written on {exactly(itsTime.written)}. The server {itsTime.disagrees ? 'gives another time' : 'passed it on late'}.</div>}{itsPlace && isBubble(item) && <div className="note" data-testid="moved">The next message was sent before another one that stands above it. The server changed the order.</div>}{begins && <div className="new-line"><span>New</span></div>}<MessageRow
                 item={item}
                 room={room.id}
                 direct={room.direct}

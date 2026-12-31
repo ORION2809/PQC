@@ -214,22 +214,7 @@ impl Aggregation {
     /// Take over whom the sender says it belongs to, from what they encrypted.
     #[cfg(feature = "post-quantum")]
     pub fn read_belongs_to(&mut self, event: Option<&Raw<AnySyncTimelineEvent>>) {
-        self.belongs_to = event.and_then(|event| {
-            #[derive(serde::Deserialize)]
-            #[serde(untagged)]
-            enum Names {
-                One(String),
-                Any(Vec<String>),
-            }
-            let mut content = event.get_field::<serde_json::Value>("content").ok()??;
-            let name = matrix_sdk_base::crypto::olm::BELONGS_TO;
-            match serde_json::from_value(content.get_mut(name)?.take()) {
-                Ok(Names::One(name)) => Some(vec![name]),
-                Ok(Names::Any(names)) => Some(names),
-                // Whoever says something else says that it belongs to nothing here.
-                Err(_) => Some(Vec::new()),
-            }
-        });
+        self.belongs_to = event.and_then(matrix_sdk_base::crypto::olm::belongs_to);
     }
 }
 
@@ -1083,19 +1068,20 @@ fn resolve_edits(
     items: &ObservableItemsTransaction<'_>,
     event: &mut Cow<'_, EventTimelineItem>,
 ) -> bool {
-    // A tuple of the best edit, if we have found one and a boolean indicating
-    // if the edit is coming from a local echo. If it's from a local echo, we
-    // can't validate it as we don't have a raw JSON, but this isn't that
-    // important as we're sure we won't send ourselves invalid edits.
-    let mut best_edit: Option<(PendingEdit, bool)> = None;
-    let mut best_edit_pos = None;
+    let mut best_edit = None;
+    // All the edits that may count, with the position of the timeline item owning
+    // each: either the bundled item owner if it's a bundled edit, or the edit
+    // event itself.
+    let mut all = Vec::new();
 
     for a in aggregations {
         if let AggregationKind::Edit(pending_edit) = &a.kind
             && a.is_meant_for(event)
         {
             // One of our own edits is always the most recent, even once sent
-            // but not echoed yet.
+            // but not echoed yet. If the edit is coming from a local echo, we
+            // can't validate it as we don't have a raw JSON, but this isn't that
+            // important as we're sure we won't send ourselves invalid edits.
             if a.send_state.is_some() {
                 best_edit = Some((pending_edit.clone(), true));
                 break;
@@ -1110,44 +1096,33 @@ fn resolve_edits(
                 }
 
                 TimelineEventItemId::EventId(event_id) => {
-                    if let Some(best_edit_pos) = &mut best_edit_pos {
-                        // Find the position of the timeline owning the edit:
-                        // either the bundled item owner if this was a bundled
-                        // edit, or the edit event itself.
-                        let pos = items.position_by_event_id(
-                            pending_edit.bundled_item_owner.as_ref().unwrap_or(event_id),
-                        );
-
-                        if let Some(pos) = pos {
-                            // If the edit is more recent (higher index) than
-                            // the previous best edit we knew about, use this
-                            // one.
-                            if pos > *best_edit_pos {
-                                best_edit = Some((pending_edit.clone(), false));
-                                *best_edit_pos = pos;
-                                trace!(?best_edit_pos, edit_id = ?a.own_id, "found better edit");
-                            }
-                        } else {
-                            trace!(edit_id = ?a.own_id, "couldn't find timeline meta for edit event");
-
-                            // The edit event isn't in the timeline, so it might
-                            // be a bundled edit. In this case, record it as the
-                            // best edit if and only if there wasn't any other.
-                            if best_edit.is_none() {
-                                best_edit = Some((pending_edit.clone(), false));
-                                trace!(?best_edit_pos, edit_id = ?a.own_id, "found bundled edit");
-                            }
-                        }
-                    } else {
-                        // There wasn't any best edit yet, so record this one as
-                        // being it, with its position.
-                        best_edit = Some((pending_edit.clone(), false));
-                        best_edit_pos = items.position_by_event_id(event_id);
-                        trace!(?best_edit_pos, edit_id = ?a.own_id, "first best edit");
+                    // One by somebody else, for example, mustn't take the place of
+                    // a valid one.
+                    if !is_valid_edit(event, pending_edit) {
+                        continue;
                     }
+                    // The edit event might not be in the timeline. Then any other
+                    // is more recent.
+                    let pos = items.position_by_event_id(
+                        pending_edit.bundled_item_owner.as_ref().unwrap_or(event_id),
+                    );
+                    all.push((pos, pending_edit));
                 }
             }
         }
+    }
+
+    if best_edit.is_none() {
+        all.sort_by_key(|(pos, _)| *pos);
+        #[cfg(feature = "post-quantum")]
+        let newest = {
+            let changes = all.iter().filter_map(|(_, edit)| edit.edit_json.as_ref());
+            matrix_sdk_base::crypto::olm::newest_of(changes)
+        };
+        #[cfg(not(feature = "post-quantum"))]
+        let newest = all.len().checked_sub(1);
+        best_edit = newest.map(|newest| (all[newest].1.clone(), false));
+        trace!(?newest, "found the best of {} edits", all.len());
     }
 
     if let Some((edit, is_local_echo)) = best_edit {
@@ -1168,6 +1143,34 @@ fn resolve_edits(
     }
 }
 
+/// Whether an edit that came from the homeserver may replace the given item.
+fn is_valid_edit(item: &EventTimelineItem, edit: &PendingEdit) -> bool {
+    let Some(original_json) = item.original_json() else {
+        error!("The original event does not have the JSON field set.");
+        return false;
+    };
+
+    let Some(edit_json) = &edit.edit_json else {
+        error!(
+            "The replacement event of a remotely received edit does not have the JSON field set."
+        );
+        return false;
+    };
+
+    match check_validity_of_replacement_events(
+        original_json,
+        item.encryption_info(),
+        edit_json,
+        edit.encryption_info.as_deref(),
+    ) {
+        Ok(()) => true,
+        Err(e) => {
+            warn!("Event wasn't replaced due to the replacement event being invalid: {e}");
+            false
+        }
+    }
+}
+
 /// Apply the selected edit to the given EventTimelineItem.
 ///
 /// Returns true if the edit was applied, false otherwise (because the edit and
@@ -1185,31 +1188,8 @@ fn edit_item(
     //
     // We don't have yet a full JSON of the event, so we can't do the validation
     // here.
-    if !is_local_echo {
-        let Some(original_json) = item.original_json() else {
-            error!("The original event does not have the JSON field set.");
-            return false;
-        };
-
-        let Some(edit_json) = &edit.edit_json else {
-            error!(
-                "The replacement event of a remotely received edit does not have the JSON field set."
-            );
-            return false;
-        };
-
-        match check_validity_of_replacement_events(
-            original_json,
-            item.encryption_info(),
-            edit_json,
-            edit.encryption_info.as_deref(),
-        ) {
-            Ok(content) => content,
-            Err(e) => {
-                warn!("Event wasn't replaced due to the replacement event being invalid: {e}");
-                return false;
-            }
-        }
+    if !is_local_echo && !is_valid_edit(item, &edit) {
+        return false;
     }
 
     let TimelineItemContent::MsgLike(content) = item.content() else {

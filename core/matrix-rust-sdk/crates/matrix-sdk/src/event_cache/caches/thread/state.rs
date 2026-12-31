@@ -17,7 +17,7 @@ use std::iter::empty;
 use eyeball::{AsyncLock, ObservableWriteGuard, SharedObservable};
 use eyeball_im::VectorDiff;
 use matrix_sdk_base::{
-    apply_redaction, check_validity_of_replacement_events,
+    apply_redaction,
     deserialized_responses::ThreadSummary,
     event_cache::{Event, Gap, store::EventCacheStoreLockGuard, thread::ThreadInfo},
     linked_chunk::{
@@ -46,6 +46,7 @@ use super::{
         super::{
             EventCacheError, Result,
             deduplicator::{DeduplicationOutcome, filter_duplicate_events},
+            edits::latest_valid_edit,
             persistence::{
                 find_event, find_event_with_relations, go_back_to_what_is_stored,
                 load_linked_chunk_metadata, send_updates_to_store,
@@ -625,20 +626,7 @@ impl<'a> StateLockWriteGuard<'a, ThreadEventCacheState> {
                     .find_event_with_relations(event_id, Some(vec![RelationType::Replacement]))
                     .await?
             {
-                let latest_valid_edit = edits.into_iter().rfind(|edit| {
-                    let original_json = original_event.raw();
-                    let original_encryption_info = original_event.encryption_info();
-                    let replacement_json = edit.raw();
-                    let replacement_encryption_info = edit.encryption_info();
-
-                    check_validity_of_replacement_events(
-                        original_json,
-                        original_encryption_info.map(|v| &**v),
-                        replacement_json,
-                        replacement_encryption_info.map(|v| &**v),
-                    )
-                    .is_ok()
-                });
+                let latest_valid_edit = latest_valid_edit(&original_event, edits);
 
                 if let Some(latest_valid_edit) = latest_valid_edit {
                     latest_event_id = latest_valid_edit.event_id().map(ToOwned::to_owned);

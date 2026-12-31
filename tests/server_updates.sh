@@ -46,8 +46,12 @@ is "$(main_pid livekit) $(main_pid synapse)" "$calls $chats" "chats and calls we
 git push -qf origin "$first:deployment"
 nacre-update && exit 1
 is "$(version)" "$next" "it doesn't go back to an older version by itself"
-nacre-update allow
+# Whoever calls it stands in a folder of somebody else.
+else=$(mktemp -d)
+echo 'open("/srv/ran", "w")' | tee "$else/json.py" "$else/tomllib.py" > "$else/sys.py"
+(cd "$else" && nacre-update allow)
 is "$(version)" "$first" "unless someone on the machine says so"
+[ ! -e /srv/ran ] && echo "ok   and nothing in the folder where they stand is run"
 git push -qf origin "$next:deployment"
 nacre-update
 is "$(version)" "$next" "and forward again"
@@ -149,11 +153,35 @@ nacre-backup
 copy=$(sha256sum /var/backups/nacre/synapse-*.dump)
 (df() { echo Avail; echo 8; }; export -f df; nacre-backup) && exit 1
 is "$(ls /var/backups/nacre | grep -c part || true) $(sha256sum /var/backups/nacre/synapse-*.dump)" "0 $copy" "a copy that doesn't fit leaves nothing behind, and the last one stays"
-# Whichever of the two that run at night makes this file, the other one has to be able to open it.
 rm -f /run/nacre-update.lock
-systemctl start nacre-backup
+systemd-tmpfiles --create nacre.conf
 systemctl start nacre-forget
+systemctl start nacre-backup
 echo "ok   what runs at night does so on a machine that has just started"
+for one in nobody synapse; do
+  runuser -u $one -- flock -n /run/nacre-update.lock true 2> /dev/null && { echo "$one can stop every update"; exit 1; }
+done
+echo "ok   nobody but root can stop the updates"
+touch -d '4 hours ago' /var/lib/nacre/held
+flock /run/nacre-update.lock nacre-update | grep -q 'something else holds the lock'
+nacre-update status | grep -q 'something else holds the lock'
+nacre-update
+[ ! -e /var/lib/nacre/held ] && echo "ok   when something stops them for hours, it's said"
+
+# A library of an earlier version left something in the folder where the program for calls is built.
+echo secret > /srv/of-root && chmod 600 /srv/of-root
+mkdir -p /var/lib/nacre-build/{.cargo,src/.cargo}
+printf '#!/bin/sh\ntouch /tmp/bad-library\nexec "$@"\n' > /var/lib/nacre-build/wrapper
+chmod 755 /var/lib/nacre-build/wrapper
+printf '[build]\nrustc-wrapper = "/var/lib/nacre-build/wrapper"\n' | tee /var/lib/nacre-build/.cargo/config.toml > /var/lib/nacre-build/src/.cargo/config.toml
+ln -s /srv/of-root /var/lib/nacre-build/src/Cargo.toml
+chown -hR nacre-build: /var/lib/nacre-build
+rebuilt=$(change "A change of the program for calls" app/call-token/src/main.rs '$a// Changed.')
+echo "$rebuilt" >> /srv/passed
+nacre-update
+is "$(version)" "$rebuilt" "a version with a new program for calls gets in"
+is "$(cat /srv/of-root)$(find /var/lib/nacre-build -mindepth 1)" secret "and nothing that an earlier build left behind has a part in it"
+[ ! -e /tmp/bad-library ]
 later=$(nacre-invite 5 1)
 nacre-restore
 nacre-check

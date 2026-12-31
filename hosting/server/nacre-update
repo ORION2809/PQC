@@ -184,7 +184,13 @@ newest_app() {
 # something here, and until when to wait.
 later() { echo "$want $broke $(($(date +%s) + $1 * 60))" > "$state/tries"; }
 
+# Something has kept the lock for hours. What runs at night takes minutes, and an update less than one hour.
+is_held() { [ -n "$(find "$state/held" -mmin +180 2> /dev/null)" ]; }
+held() { say "No update since $(date -r "$state/held" '+%F %H:%M'), because something else holds the lock. 'sudo fuser -v /run/nacre-update.lock' names it"; }
+
 main() {
+  # Python looks for its own parts in the folder where it's started, and that could be anyone's.
+  cd /
   mkdir -p "$state/releases"
   touch "$state/refused"
   local have want copy=$state/before-update.dump
@@ -194,15 +200,23 @@ main() {
     [ ! -e /run/reboot-required ] || echo "Ubuntu has a new kernel or other parts that need a restart of the machine: sudo reboot. It ends calls."
     [ ! -s "$state/tries" ] || awk '{ print "Tried: " $1 ", again after " strftime("%F %T", $3) }' "$state/tries"
     sed 's/^/Refused: /' "$state/refused"
+    ! is_held || held
     return
   fi
 
+  # Only root may open it: whoever holds it stops every update, the copies and what is cleared at night.
+  (umask 077 && : >> /run/nacre-update.lock) && chmod 600 /run/nacre-update.lock
   exec 9> /run/nacre-update.lock
   if [ -n "${1:-}" ]; then
     flock -n 9 || { say "Something else is at work: an update, or what runs at night. This begins after it"; flock 9; }
   else
-    flock -n 9 || return 0
+    if ! flock -n 9; then
+      [ -e "$state/held" ] || touch "$state/held"
+      ! is_held || held
+      return 0
+    fi
   fi
+  rm -f "$state/held"
   if [ -f /etc/nacre/answers ]; then
     set -a
     # shellcheck disable=SC1091

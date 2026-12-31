@@ -16,7 +16,7 @@
 //! sessions themselves: which message came as which event, and everyone who
 //! vouched for a session.
 
-use std::cmp::Ordering;
+use std::{cmp::Ordering, collections::BTreeMap};
 
 use ruma::{EventId, RoomId, TransactionId, UserId};
 use sha2::{Digest, Sha256};
@@ -29,6 +29,12 @@ use crate::olm::{InboundGroupSession, PickledInboundGroupSession};
 const MESSAGES_PER_ENTRY: u32 = 128;
 /// One byte for the message's place, and the start of the hash of its event ID.
 const RECORD_SIZE: usize = 1 + 16;
+/// Of a message that nobody took for days, only so many of the last tries are known.
+const TRIES: usize = 16;
+/// Set in the first byte until the message is in the chat. It was opened, but
+/// what became of it isn't known yet.
+const NOT_IN_CHAT: u8 = 1 << 7;
+const _: () = assert!(MESSAGES_PER_ENTRY <= NOT_IN_CHAT as u32);
 
 /// A key in the store that doesn't say what it is about.
 fn key(purpose: &str, parts: &[&[u8]]) -> String {
@@ -38,6 +44,11 @@ fn key(purpose: &str, parts: &[&[u8]]) -> String {
         hash.update(part);
     }
     format!("{purpose}:{}", base64_encode(hash.finalize()))
+}
+
+/// Whether a record is about the message at this place.
+fn is_of(record: &[u8], place: u8) -> bool {
+    record[0] & !NOT_IN_CHAT == place
 }
 
 fn owner_key(room_id: &RoomId, session_id: &str, owner: &UserId) -> String {
@@ -75,18 +86,56 @@ impl Store {
         let _guard = self.inner.remembered_messages_lock.lock().await;
         let mut records = self.get_custom_value(&key).await?.unwrap_or_default();
 
-        if let Some(record) = records.chunks_exact(RECORD_SIZE).find(|record| record[0] == place) {
+        if let Some(record) = records.chunks_exact(RECORD_SIZE).find(|record| is_of(record, place))
+        {
             return Ok(record[1..] == event[..RECORD_SIZE - 1]);
         }
 
-        records.push(place);
+        records.push(place | NOT_IN_CHAT);
         records.extend_from_slice(&event[..RECORD_SIZE - 1]);
         self.set_custom_value(&key, records).await?;
 
         Ok(true)
     }
 
-    /// Whether a message came before, as whatever event.
+    /// These messages are in the chat now.
+    ///
+    /// Opening one isn't enough for that. The server can pass on a new message
+    /// under the ID of an old one, or wrap it into another. Then nobody gets to
+    /// see it.
+    pub(crate) async fn note_in_chat(
+        &self,
+        room_id: &RoomId,
+        messages: impl IntoIterator<Item = (&str, u32, &UserId)>,
+    ) -> Result<()> {
+        let mut places = BTreeMap::<String, Vec<u8>>::new();
+        for (session_id, message_index, sender) in messages {
+            let entry = (message_index / MESSAGES_PER_ENTRY).to_be_bytes();
+            let key = key(
+                "megolm-messages",
+                &[room_id.as_bytes(), session_id.as_bytes(), sender.as_bytes(), &entry],
+            );
+            places.entry(key).or_default().push((message_index % MESSAGES_PER_ENTRY) as u8);
+        }
+
+        let _guard = self.inner.remembered_messages_lock.lock().await;
+        for (key, places) in places {
+            let Some(mut records) = self.get_custom_value(&key).await? else { continue };
+            let mut is_new = false;
+            for record in records.chunks_exact_mut(RECORD_SIZE) {
+                if record[0] & NOT_IN_CHAT != 0 && places.contains(&(record[0] & !NOT_IN_CHAT)) {
+                    record[0] &= !NOT_IN_CHAT;
+                    is_new = true;
+                }
+            }
+            if is_new {
+                self.set_custom_value(&key, records).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether a message was in the chat before, as whatever event.
     pub(crate) async fn came_before(
         &self,
         room_id: &RoomId,
@@ -106,10 +155,11 @@ impl Store {
     }
 
     /// The name of the last message that this device sent to a room and that the
-    /// server took.
-    pub(crate) async fn last_sent(&self, room_id: &RoomId) -> Result<Option<String>> {
+    /// server took. All its names if it went out more than once.
+    pub(crate) async fn last_sent(&self, room_id: &RoomId) -> Result<Vec<String>> {
         let saved = self.get_custom_value(&key("last-sent", &[room_id.as_bytes()])).await?;
-        Ok(saved.and_then(|saved| String::from_utf8(saved).ok()))
+        let saved = saved.and_then(|saved| String::from_utf8(saved).ok()).unwrap_or_default();
+        Ok(saved.split_whitespace().map(ToOwned::to_owned).collect())
     }
 
     /// Note that a message is about to go out under this name. Returns the names
@@ -122,8 +172,6 @@ impl Store {
     ) -> Result<Vec<String>> {
         /// Of so many messages it's known how often they went out.
         const MESSAGES: usize = 64;
-        /// Only the last ones of a message that nobody took for days.
-        const TRIES: usize = 16;
 
         let key = key("last-tried", &[room_id.as_bytes()]);
         let name = base64_encode(&Sha256::digest(transaction_id.as_bytes())[..12]);
@@ -141,9 +189,13 @@ impl Store {
         Ok(tried.pop().map(|(_, places)| places).unwrap_or_default())
     }
 
-    pub(crate) async fn set_last_sent(&self, room_id: &RoomId, place: &str) -> Result<()> {
+    pub(crate) async fn set_last_sent(&self, room_id: &RoomId, places: &[String]) -> Result<()> {
+        // Then some of them aren't known any more.
+        if places.is_empty() || places.len() >= TRIES {
+            return Ok(());
+        }
         let key = key("last-sent", &[room_id.as_bytes()]);
-        self.set_custom_value(&key, place.as_bytes().to_vec()).await
+        self.set_custom_value(&key, places.join(" ").into_bytes()).await
     }
 
     /// Remember that someone else also sent us the key of a session that we have.

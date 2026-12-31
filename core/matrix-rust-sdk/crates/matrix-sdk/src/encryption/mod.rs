@@ -1314,8 +1314,8 @@ impl Encryption {
         Ok(keys)
     }
 
-    /// Not part of the upstream SDK: whether this device ever opened a message
-    /// of this name. Nothing if it never had the key.
+    /// Not part of the upstream SDK: whether this device ever had a message of
+    /// this name in its chat. Nothing if it never had the key.
     #[cfg(feature = "post-quantum")]
     pub async fn was_opened(
         &self,
@@ -1326,6 +1326,21 @@ impl Encryption {
         let olm = self.client.olm_machine().await;
         let Some(olm) = olm.as_ref() else { return Ok(None) };
         Ok(olm.was_opened(room_id, sender, place).await?)
+    }
+
+    /// Not part of the upstream SDK: whether this user signed the deletion of an
+    /// event, going by the reason that came with it.
+    #[cfg(feature = "post-quantum")]
+    pub async fn is_deletion_signed(
+        &self,
+        room_id: &ruma::RoomId,
+        user_id: &UserId,
+        event_id: &ruma::EventId,
+        reason: &str,
+    ) -> bool {
+        let olm = self.client.olm_machine().await;
+        let Some(olm) = olm.as_ref() else { return false };
+        olm.is_deletion_signed(user_id, room_id, event_id, reason).await
     }
 
     /// Not part of the upstream SDK: forget one of them. The backup may have it

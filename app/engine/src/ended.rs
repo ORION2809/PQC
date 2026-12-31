@@ -9,7 +9,7 @@ use matrix_sdk::{
 };
 use serde_json::{Value, json};
 
-use crate::rooms;
+use crate::{disappearing::on_this_device, rooms};
 
 const PREFIX: &str = "nacre.ended/";
 
@@ -69,8 +69,34 @@ pub(crate) async fn mark(room: &Room, items: impl Iterator<Item = &mut Value>) {
         }
         if let Some(end) = end {
             item["expires_at"] = json!(end);
+        } else if !is_proven(room, &event).await {
+            item["unproven"] = json!(true);
         }
     }
+}
+
+/// Whether more than the server says that a message was deleted. The app only takes the words off one
+/// that it had if that's right. Of one that came without them, only the signature of whoever wrote it
+/// says so.
+async fn is_proven(room: &Room, id: &EventId) -> bool {
+    let Some(event) = on_this_device(room, id).await else {
+        return false;
+    };
+    if event.encryption_info().is_some() {
+        return true;
+    }
+    let unsigned = event.raw().get_field::<Value>("unsigned").ok().flatten();
+    let because = unsigned.map(|unsigned| unsigned["redacted_because"].clone());
+    let because = because.unwrap_or_default();
+    let (Some(reason), Some(sender)) = (because["content"]["reason"].as_str(), event.sender())
+    else {
+        return false;
+    };
+    let encryption = room.client().encryption();
+    because["sender"] == *sender.as_str()
+        && encryption
+            .is_deletion_signed(room.room_id(), &sender, id, reason)
+            .await
 }
 
 /// Deleted after just the time that messages last in this chat, or later: then it ended by itself.

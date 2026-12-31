@@ -87,6 +87,9 @@ try:
     said = answer.read().decode(errors="replace")
     if answer.status != 200:
         sys.exit(f"Synapse didn't do it: {answer.status} {said[:300]}")
+    # With such a proof somebody gets tickets for calls for up to an hour.
+    if what == "remove":
+        at.execute("DELETE FROM open_id_tokens WHERE user_id = %s", (user,))
 finally:
     nobody()
 

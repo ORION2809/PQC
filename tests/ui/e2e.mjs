@@ -1085,8 +1085,26 @@ await step(['A6'], 'App lock hides everything and opens with the passcode', asyn
   await M.getByLabel('Passcode', { exact: true }).fill('2718281')
   await M.getByLabel('Again').fill('2718281')
   await mira.button('Turn on').click()
+  // What a notification says goes with it, or whoever has the device could read it there.
+  if (!phone) {
+    await close(mira)
+    await settings(mira, 'Notifications')
+    await M.evaluate(() => {
+      window.notes = []
+      window.gone = []
+      window.Notification = class { constructor(title, { body }) { window.notes.push(body); this.body = body } close() { window.gone.push(this.body) } static permission = 'granted'; static requestPermission = async () => 'granted' }
+      document.hasFocus = () => false
+    })
+    await M.getByRole('switch', { name: /Show names/ }).click()
+    await tomas.chat('Mira').click()
+    await tomas.say('The key lies under the mat')
+    await until(() => M.evaluate(() => window.notes.some((note) => note.includes('under the mat'))), 'no notification came')
+    await close(mira)
+    await settings(mira, 'App lock')
+  }
   await mira.button('Lock now').click()
   await M.getByRole('heading', { name: 'Locked.' }).waitFor()
+  if (!phone) await until(() => M.evaluate(() => window.gone.some((note) => note.includes('under the mat'))), 'a notification shows words while the app is locked')
   check((await M.locator('.bubble, .chat-row').count()) === 0, 'chats show while locked')
   await picture('mira', '19-locked')
   await M.reload()

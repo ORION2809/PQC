@@ -321,6 +321,7 @@ impl Caches {
 
         timeline.events =
             super::known_events::keep_known_events(&room, store, timeline.events).await?;
+        super::known_events::note_in_chat(&room, &timeline.events).await;
 
         Ok(timeline)
     }
