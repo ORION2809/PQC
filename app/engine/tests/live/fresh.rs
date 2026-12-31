@@ -49,6 +49,17 @@ fn keeps_apart(line: &Between) {
 /// phone gets through to it, she's out on the laptop too.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_false_friend_brings_nobody_in() {
+    a_false_friend_lets_somebody_in(false).await;
+}
+
+/// Before the phone gets through, the server shows the laptop the right Carol. What the false one said doesn't
+/// become hers by that.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_false_friend_said_never_counts_as_the_right_ones() {
+    a_false_friend_lets_somebody_in(true).await;
+}
+
+async fn a_false_friend_lets_somebody_in(is_right_later: bool) {
     let Some(server) = server() else { return };
     let line = Between::new(&server).await;
     let to_phone = Liar::new(&line.address).await;
@@ -61,7 +72,8 @@ async fn a_false_friend_brings_nobody_in() {
     let admin = json!({ "room": room, "user": carol_id, "admin": true });
     phone.run("rooms.set_role", admin).await;
     let is_frozen = Arc::new(AtomicBool::new(false));
-    let (frozen, hers, before) = (is_frozen.clone(), carol_id.clone(), Mutex::new(Value::Null));
+    let right_keys = Arc::new(Mutex::new(Value::Null));
+    let (frozen, hers, before) = (is_frozen.clone(), carol_id.clone(), right_keys.clone());
     to_phone.tell(move |path, answer| {
         if !path.contains("/keys/query") || answer["master_keys"][&hers].is_null() {
             return;
@@ -102,7 +114,25 @@ async fn a_false_friend_brings_nobody_in() {
 
     // The laptop doesn't get the note either that the phone left about Carol.
     let to_laptop = Liar::new(&server).await;
-    to_laptop.tell(|_, answer| each_note(answer, &|_| None));
+    let is_right = Arc::new(AtomicBool::new(false));
+    let (right, hers, keys) = (is_right.clone(), carol_id.clone(), right_keys.clone());
+    let was_said = AtomicBool::new(false);
+    to_laptop.tell(move |path, answer| {
+        each_note(answer, &|_| None);
+        if !right.load(Ordering::Relaxed) {
+            return;
+        }
+        if path.contains("/keys/query") && !answer["master_keys"][&hers].is_null() {
+            let keys = keys.lock().unwrap();
+            for kind in ["master_keys", "self_signing_keys", "device_keys"] {
+                answer[kind][&hers] = keys[kind][&hers].clone();
+            }
+        }
+        let news = answer.pointer_mut("/extensions/e2ee");
+        if let Some(news) = news.filter(|_| !was_said.swap(true, Ordering::Relaxed)) {
+            news["device_lists"] = json!({ "changed": [hers], "left": [] });
+        }
+    });
     let laptop = signs_in(&to_laptop.address, &alice_id, &recovery).await;
     laptop
         .until("the group", "rooms.list", json!({}), |list| {
@@ -119,6 +149,14 @@ async fn a_false_friend_brings_nobody_in() {
     strangers(&laptop, &room, json!([])).await;
     // By now it has told what it knows.
     sleep(Duration::from_secs(4)).await;
+    if is_right_later {
+        is_right.store(true, Ordering::Relaxed);
+        sleep(Duration::from_secs(4)).await;
+        // It says all that it knows about the group once more.
+        let name = json!({ "room": room, "name": "The same as before" });
+        let _ = laptop.engine.dispatch("rooms.change", name).await;
+        sleep(Duration::from_secs(4)).await;
+    }
     strangers(&phone, &room, json!([eve_id])).await;
     let send = json!({ "room": room, "text": "Not for Eve" });
     let sent = phone.engine.dispatch("timeline.send", send.clone()).await;

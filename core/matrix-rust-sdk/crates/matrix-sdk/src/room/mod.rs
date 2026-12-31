@@ -2670,7 +2670,8 @@ impl Room {
                     // everybody from writing. So the last tries are among those who were there from
                     // the beginning.
                     let mut were_there = BTreeSet::new();
-                    for number in 0..5 {
+                    let mut went = 0;
+                    for number in 0..6 {
                         let there = self.client.state_store();
                         let there =
                             there.get_user_ids(self.room_id(), RoomMemberships::ACTIVE).await?;
@@ -2679,7 +2680,7 @@ impl Room {
                         } else {
                             were_there.retain(|user| there.contains(user));
                         }
-                        let only = (number > 1).then_some(&were_there);
+                        let only = (went > 1).then_some(&were_there);
                         if self.query_keys_for_untracked_or_dirty_users(&mut no_answer).await? {
                             self.ask_send_guard(None).await?;
                             let members = self.client.state_store();
@@ -2693,6 +2694,7 @@ impl Room {
                         self.ask_send_guard(None).await?;
                         has_it_right = self.nobody_else_has_the_key().await?;
                         if !has_it_right {
+                            went += 1;
                             continue;
                         }
                         let changed = self.members_to_ask_for().await?;
@@ -5508,6 +5510,7 @@ mod tests {
             .add_state_event(f.member(bob).membership(MembershipState::Join));
         let room = server.sync_room(&alice, room).await;
 
+        alice.claim_one_time_keys([bob].into_iter()).await.unwrap();
         room.share_room_key(None).await.unwrap();
         assert!(room.nobody_else_has_the_key().await.unwrap());
         let who_has_it = async || {

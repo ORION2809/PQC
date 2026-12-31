@@ -143,7 +143,7 @@ pub(crate) struct Active {
     pub aside: Arc<tokio::sync::Notify>,
     pub files: files::Files,
     pub gone: gone::GoneChats,
-    pub missing: keys::Missing,
+    pub missing: Arc<keys::Missing>,
     /// One reaction is given after the other. How often each was given.
     pub reacting: tokio::sync::Mutex<HashMap<String, u64>>,
     /// Whoever changes a draft that is kept takes turns.

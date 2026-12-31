@@ -302,6 +302,7 @@ async fn all(client: &Client) -> Result<Vec<Known>> {
             // This one waits. The rest doesn't.
             Err(error) => {
                 tracing::info!("A new device hears later who belongs in a group: {error}");
+                let_in::tell_all_again(&room).await?;
                 change_unheard(client, |all| {
                     all.groups.insert(id, now());
                     all.only = None;
@@ -407,8 +408,8 @@ struct New {
 /// hides them from a new one, that one asks the user a little more.
 pub(crate) async fn is_new(client: &Client) -> Result<bool> {
     let new = client.state_store().get_custom_value(NEW).await?;
-    let new = new.and_then(|new| serde_json::from_slice::<New>(&new).ok());
-    Ok(new.is_some_and(|new| new.has_others))
+    let Some(new) = new else { return Ok(false) };
+    Ok(serde_json::from_slice::<New>(&new)?.has_others)
 }
 
 /// One more part was read. Once a device has said everything, and all of it has come, this one isn't new
@@ -845,13 +846,17 @@ pub(crate) async fn tell_what_is_unheard(client: &Client) -> Result<()> {
             missed.extend(send(client, devices.iter().collect(), &known).await?);
         }
     }
-    if missed.is_empty() {
+    // If only some were asked this time, the others may not know the newest of it.
+    if missed.is_empty() && all.only.is_none() && !devices.is_empty() {
         for (room, told) in told {
             let_in::was_told(&room, told).await?;
         }
     }
     change_unheard(client, |now| {
-        if missed.is_empty() {
+        if missed.is_empty() && all.only.is_some() {
+            // The others may not know the newest of it.
+            now.only = None;
+        } else if missed.is_empty() {
             now.people
                 .retain(|user, at| all.people.get(user) != Some(at));
             now.groups

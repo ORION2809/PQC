@@ -1230,10 +1230,12 @@ impl Engine {
     async fn open(&self, client: Client) -> Result<()> {
         self.guard_sending(&client);
         crate::clock::start(&client).await;
-        if let Err(error) = crate::names::start(&client).await {
+        let names = crate::names::start(&client).await;
+        if let Err(error) = &names {
             tracing::warn!("Nobody's name is known yet: {error}");
         }
         if let Some(own) = client.user_id()
+            && names.is_ok()
             && crate::names::heard_by(own, own).is_none()
         {
             let client = client.clone();

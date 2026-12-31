@@ -1418,6 +1418,7 @@ mod tests {
             .unwrap()
             .cast_unchecked()
         };
+        let mut builder = SyncResponseBuilder::new();
         for round in 0..2 {
             let mut all = vec![
                 entry("@bob:b.c", "_@bob:b.c_ONE_m.call".to_owned(), 10),
@@ -1427,7 +1428,7 @@ mod tests {
             ];
             all.extend((0..80).map(|n| entry("@eve:b.c", format!("_@eve:b.c_{round}x{n}_m.call"), 10)));
             let room = JoinedRoomBuilder::new(room_id).add_state_bulk(all);
-            let response = SyncResponseBuilder::new().add_joined_room(room).build_sync_response();
+            let response = builder.add_joined_room(room).build_sync_response();
             client.receive_sync_response(response).await.unwrap();
         }
 

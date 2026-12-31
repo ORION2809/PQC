@@ -126,7 +126,11 @@ pub(crate) fn mark(device: &Device) -> String {
 
 async fn load<T: DeserializeOwned>(client: &Client, key: &[u8]) -> Result<Option<T>> {
     let saved = client.state_store().get_custom_value(key).await?;
-    Ok(saved.and_then(|saved| serde_json::from_slice(&saved).ok()))
+    // What can't be read isn't the same as nothing: a device that is one to ask about would be fine then.
+    Ok(match saved {
+        Some(saved) => Some(serde_json::from_slice(&saved)?),
+        None => None,
+    })
 }
 
 async fn put(client: &Client, key: &[u8], value: &impl Serialize) -> Result<()> {

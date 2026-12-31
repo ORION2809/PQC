@@ -300,7 +300,7 @@ impl SymmetricBackup {
 
     async fn heard_over(&self) -> Result<BTreeMap<String, Vec<String>>> {
         let value = self.client.state_store().get_custom_value(HEARD_OVER_KEY).await?;
-        Ok(value.and_then(|value| serde_json::from_slice(&value).ok()).unwrap_or_default())
+        Ok(value.map(|value| serde_json::from_slice(&value)).transpose()?.unwrap_or_default())
     }
 
     /// Whether this key was given up.
@@ -453,7 +453,7 @@ impl SymmetricBackup {
 
     async fn all_who_have(&self) -> Result<WhoHas> {
         let value = self.client.state_store().get_custom_value(WHO_HAS_KEY).await?;
-        Ok(value.and_then(|value| serde_json::from_slice(&value).ok()).unwrap_or_default())
+        Ok(value.map(|value| serde_json::from_slice(&value)).transpose()?.unwrap_or_default())
     }
 
     /// The devices that have the key with that name, as far as this one knows.

@@ -411,6 +411,9 @@ impl Engine {
         // Not here, or what ends meanwhile would wait for it.
         // One's own first: only this device sees to those.
         at_the_server.sort_by_key(|(_, _, ending)| !ending.own);
+        // Those of others in parts, so that one's own that are over meanwhile don't wait for all of them.
+        let own = at_the_server.partition_point(|(_, _, ending)| ending.own);
+        at_the_server.truncate(own + 50);
         if !at_the_server.is_empty()
             && let Ok(turn) = active.endings.server.clone().try_lock_owned()
         {

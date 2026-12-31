@@ -52,10 +52,9 @@ const BYTES_PER_USER: usize = 512 * 1024;
 const BYTES_IN_ALL: usize = 4 * 1024 * 1024;
 /// A room key takes about a quarter of this. Only our own devices have more to say.
 const LONGEST: usize = 32 * 1024;
-/// Somebody who shares no chat with us can have invited us just now, and has a key for that. Of
-/// those only the first ones wait, so that nobody keeps us writing.
-const STRANGERS_MESSAGES: usize = 20;
-const STRANGERS_BYTES: usize = 128 * 1024;
+/// Somebody who shares no chat with us can have invited us, weeks ago, and has a key for each day
+/// since then. Of those the first ones wait and later ones don't push them out, so that nobody
+/// keeps us writing.
 
 /// For as long as a server keeps messages.
 const DAYS: u64 = 30;
@@ -68,7 +67,7 @@ fn take_in(rest: &mut Vec<WaitingMessage>, mut message: WaitingMessage) -> bool 
     let mut bytes = message.len() + theirs.clone().map(WaitingMessage::len).sum::<usize>();
     // Asking for the first one's device made us look after them.
     let is_stranger = message.from_a_stranger || theirs.clone().any(|other| other.from_a_stranger);
-    if is_stranger && (count >= STRANGERS_MESSAGES || bytes > STRANGERS_BYTES) {
+    if is_stranger && (count >= MESSAGES_PER_USER || bytes > BYTES_PER_USER) {
         warn!(sender = ?message.sender, "A stranger sends too many messages");
         return false;
     }
@@ -371,8 +370,8 @@ mod tests {
         let mut rest = vec![];
         // Only the first one comes while nobody has asked for their devices yet.
         let taken = (0..200).filter(|&number| take_in(&mut rest, message(number, number == 0)));
-        assert_eq!(taken.count(), STRANGERS_MESSAGES);
-        assert_eq!(numbers(&rest), (0..STRANGERS_MESSAGES).collect::<Vec<_>>());
+        assert_eq!(taken.count(), MESSAGES_PER_USER);
+        assert_eq!(numbers(&rest), (0..MESSAGES_PER_USER).collect::<Vec<_>>());
 
         // Of others the newest ones.
         let mut rest = vec![];

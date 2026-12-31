@@ -116,9 +116,10 @@ async fn all(client: &Client) -> All {
 /// what was deleted could come back.
 async fn for_sure(client: &Client) -> Result<All> {
     let saved = client.state_store().get_custom_value(STORE_KEY).await?;
-    let mut gone: All = saved
-        .and_then(|saved| serde_json::from_slice(&saved).ok())
-        .unwrap_or_default();
+    let mut gone: All = match saved {
+        Some(saved) => serde_json::from_slice(&saved)?,
+        None => All::default(),
+    };
     let now = now();
     gone.retain(|_, one| one.counts(now));
     Ok(gone)

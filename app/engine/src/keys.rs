@@ -36,17 +36,17 @@ const AT_MOST: usize = 300;
 const FROM_ONE: usize = 100;
 
 pub(crate) struct Missing {
-    /// With who sent the message.
-    asked: Mutex<HashMap<(OwnedRoomId, String), (Instant, OwnedUserId)>>,
+    /// With who sent the message, until the key is there.
+    asked: Mutex<HashMap<(OwnedRoomId, String), (Instant, Option<OwnedUserId>)>>,
     /// Not all at once.
-    turns: Arc<Semaphore>,
+    turns: Semaphore,
 }
 
 impl Default for Missing {
     fn default() -> Self {
         Self {
             asked: Mutex::default(),
-            turns: Arc::new(Semaphore::new(2)),
+            turns: Semaphore::new(2),
         }
     }
 }
@@ -96,27 +96,37 @@ impl Active {
         {
             let mut asked = self.missing.asked.lock().expect("not poisoned");
             asked.retain(|_, (since, _)| since.elapsed() < FORGOTTEN);
-            let from_them = asked.values().filter(|(_, from)| from == sender).count();
-            if asked.len() >= AT_MOST || from_them >= FROM_ONE || asked.contains_key(&key) {
+            let from_them = asked
+                .values()
+                .filter(|(_, from)| from.as_deref() == Some(sender));
+            let from_them = from_them.count();
+            let is_much = from_them >= FROM_ONE && sender != room.own_user_id();
+            if asked.len() >= AT_MOST || is_much || asked.contains_key(&key) {
                 return;
             }
-            asked.insert(key.clone(), (Instant::now(), sender.to_owned()));
+            asked.insert(key.clone(), (Instant::now(), Some(sender.to_owned())));
         }
         let backup = self.client.encryption().symmetric_backup();
-        let turns = self.missing.turns.clone();
+        let missing = self.missing.clone();
         self.spawn(async move {
-            let (room, session) = key;
+            let (room, session) = &key;
             for wait in WAITS {
                 tokio::time::sleep(wait).await;
                 // Without a connection nobody knows whether the backup has it.
                 for later in std::iter::repeat_n(60, 60).chain(std::iter::repeat_n(900, 90)) {
-                    let Ok(turn) = turns.acquire().await else {
+                    let Ok(turn) = missing.turns.acquire().await else {
                         return;
                     };
-                    let found = backup.restore_one(&room, &session).await;
+                    let found = backup.restore_one(room, session).await;
                     drop(turn);
                     match found.map_err(Error::from) {
-                        Ok(true) => return,
+                        Ok(true) => {
+                            let mut asked = missing.asked.lock().expect("not poisoned");
+                            if let Some((_, from)) = asked.get_mut(&key) {
+                                *from = None;
+                            }
+                            return;
+                        }
                         Ok(false) => break,
                         Err(error) => {
                             tracing::info!("The backup didn't give a key: {error}");

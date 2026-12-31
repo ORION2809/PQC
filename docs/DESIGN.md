@@ -216,11 +216,16 @@ So whoever lets somebody in signs that:
 type:      "io.github.orion2809.people", state key: the user who says it
 words:     { "people": { user: [how often they were let in, how often they went,
                                 when they were let in last, in milliseconds since 1970,
-                                the fingerprint of their identity (8a), base64] } }     as text
+                                the fingerprint of their identity (8a), base64] },
+               "heard": { user: fingerprint }, "only_heard": "0110..." }                as text
 signature: base64(0x01 || master ML-DSA key || self-signing ML-DSA key || identity: both signatures
                   || words: both signatures)
 signed:    M("words about a room"; user, hash of the identity statement (8a), room, words)
 ```
+
+`only_heard` has one digit for each of `people`, in order: 1 if this user knows that person only by the word of
+those in `heard`, whose keys were the ones that stand there. The user's other devices need it, and take nothing from
+words without it. If one of those turns out to be somebody else, whom they let in is out again.
 
 The identity part is the one of a certificate (8a), so whoever knows the person's identity can check the words
 without having seen the device that signed them, also years later. An identity that changed and wasn't looked at doesn't count.
@@ -605,10 +610,10 @@ accepted. Such a deletion waits on the device, and then the message goes.
 Next to the content of each event, inside the encryption, stands `"io.github.orion2809.signed_deletions": true`.
 For such an event only a deletion with its sender's signature counts. That of a member who may delete what
 others wrote doesn't: who may is what the server says, and it could make such a member up. They can still
-clear away a disappearing message whose time is over, because no app shows it any more. The mark is left out
-while another approved device of the sender shows no certificate: that one has an older app, which couldn't
-delete the message for the others. Events without the mark are treated as before: a deletion counts if it
-comes in the name of the sender, or of a member who may delete messages.
+clear away a disappearing message whose time is over, because no app shows it any more. Every approved device
+sets the mark, also if another one of the sender has an older app that can't sign deletions yet. Events
+without the mark are from such an app: a deletion counts if it comes in the name of the sender, or of a member
+who may delete messages.
 
 A server that forgets messages after a while keeps a deletion of a forgotten one to itself, and all devices
 still have the message. So the app asks whether the server has the message, and if not, it sends the deletion

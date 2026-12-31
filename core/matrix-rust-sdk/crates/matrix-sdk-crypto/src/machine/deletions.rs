@@ -58,23 +58,12 @@ fn statement(user_id: &UserId, room_id: &RoomId, event_id: &EventId) -> String {
     format!("io.github.orion2809.nacre/deletion/1\n{user_id}\n{room_id}\n{event_id}")
 }
 
-/// Whether all devices of this user are going to sign deletions: this one has
-/// the key, and the approved others show a certificate, which older apps don't.
+/// Whether this device has the key to sign deletions. That another device of this
+/// user can't yet doesn't count: the server could hide what shows that it can,
+/// and then delete whatever is written from now on.
 #[cfg(feature = "post-quantum")]
 pub(crate) async fn are_signed(store: &Store) -> bool {
-    if !store.private_identity().lock().await.can_sign_devices().await {
-        return false;
-    }
-    let user_id = store.user_id();
-    let identity = store.get_user_identity(user_id).await.ok().flatten();
-    let Some(own) = identity.as_ref().and_then(|identity| identity.own()) else { return false };
-    let Ok(devices) = store.get_user_devices(user_id).await else { return false };
-
-    devices.devices().all(|device| {
-        device.device_id() == store.device_id()
-            || !own.is_device_signed(&device)
-            || device.hybrid().is_some()
-    })
+    store.private_identity().lock().await.can_sign_devices().await
 }
 
 impl OlmMachine {

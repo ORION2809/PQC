@@ -171,8 +171,15 @@ pub(crate) async fn start(client: &Client) -> Result<()> {
     let Some(own) = client.user_id() else {
         return Ok(());
     };
-    let saved = client.state_store().get_custom_value(KEY).await?;
-    let names: Names = saved
+    let mut saved = client.state_store().get_custom_value(KEY).await;
+    // It can fail for a moment. Then everybody's name would be the server's word again.
+    for _ in 0..20 {
+        let Err(error) = &saved else { break };
+        tracing::warn!("The names of people couldn't be read: {error}");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        saved = client.state_store().get_custom_value(KEY).await;
+    }
+    let names: Names = saved?
         .and_then(|saved| serde_json::from_slice(&saved).ok())
         .unwrap_or_default();
     if let Some(said) = names.get(own) {
@@ -187,6 +194,10 @@ async fn note(client: &Client, user: &UserId, said: Said) -> Result<bool> {
     let Some(own) = client.user_id() else {
         return Ok(false);
     };
+    // As long as the list couldn't be read, nothing is written over it.
+    if !HEARD.read().expect("not poisoned").contains_key(own) {
+        start(client).await?;
+    }
     let (_, news) = {
         let mut heard = HEARD.write().expect("not poisoned");
         let names = heard.entry(own.to_owned()).or_default();

@@ -68,7 +68,10 @@ pub(crate) async fn said(room: &Room) -> Result<Option<Said>> {
 
 async fn said_in(client: &Client, room: &RoomId) -> Result<Option<Said>> {
     let saved = client.state_store().get_custom_value(&key(room)).await?;
-    Ok(saved.and_then(|saved| serde_json::from_slice(&saved).ok()))
+    Ok(match saved {
+        Some(saved) => Some(serde_json::from_slice(&saved)?),
+        None => None,
+    })
 }
 
 async fn all_said(client: &Client, room: &RoomId) -> Vec<Said> {
