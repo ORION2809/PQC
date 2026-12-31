@@ -46,17 +46,10 @@ export function VerificationDialog() {
   const newHere = flow.own_device && flow.incoming && protection?.device_approved === false
   const title = newHere ? 'Approve this device' : flow.own_device ? (flow.incoming && me ? 'New device' : 'Approve with another device') : `Check it’s really ${other}`
 
-  /** The same for whoever hears it. The steps take each other's place, and nothing else would say so. */
-  const step = compared.current === flow.flow && flow.step === 'cancelled' ? 'Not confirmed. The check was stopped. If the pictures were different, someone may be in between.' : {
-    asked: '',
-    waiting: `Accept the request on ${flow.own_device ? 'your other device' : `${other}’s device`}.`,
-    starting: 'Getting the pictures ready.',
-    compare: `Look at both screens. Are these the same pictures, in the same order? ${(flow.emoji?.map(([, label]) => label) ?? flow.numbers ?? []).join(', ')}`,
-    confirmed: `Waiting for ${other} to confirm.`,
-    done: flow.own_device ? 'Device approved.' : `This is ${other}.`,
-    unsigned: 'Not saved. The pictures were the same, but it couldn’t be signed.',
-    cancelled: 'The check was stopped. Nothing has changed.',
-  }[flow.step as string]
+  /** The same for whoever hears it. The steps take each other's place, and nothing else would say so. How it ends is an alert of its own. */
+  const step = flow.step === 'waiting' ? `It has to be accepted on ${flow.own_device ? 'your other device' : `${other}’s device`} now.`
+    : flow.step === 'compare' ? `Compare these on both screens: ${(flow.emoji?.map(([, label]) => label) ?? flow.numbers ?? []).join(', ')}`
+      : flow.step === 'confirmed' ? `Now ${other} has to confirm it too.` : ''
   return (
     <Dialog title={title} onClose={close}>
       <span className="unseen" role="status">{step}</span>
@@ -90,7 +83,7 @@ export function VerificationDialog() {
         )}
         {flow.step === 'confirmed' && <p className="waiting"><span className="spinner" aria-hidden /> Waiting for {other} to confirm.</p>}
         {flow.step === 'done' && (
-          <div className="verdict good">
+          <div className="verdict good" role="alert">
             <ShieldCheck size={44} strokeWidth={1.6} aria-hidden />
             <h3>{flow.own_device ? 'Device approved' : `This is ${other}`}</h3>
             <p>{flow.own_device ? 'It can read and send messages now.' : 'If their security identity ever changes, sending stops and you’re told.'}</p>
@@ -98,7 +91,7 @@ export function VerificationDialog() {
           </div>
         )}
         {flow.step === 'unsigned' && (
-          <div className="verdict bad">
+          <div className="verdict bad" role="alert">
             <ShieldX size={44} strokeWidth={1.6} aria-hidden />
             <h3>Not saved</h3>
             <p>The pictures were the same, but {flow.own_device ? 'the new device isn’t approved' : `${other} isn’t marked as verified`}: this device or the server couldn’t sign it. Try again later, or from another device.</p>
@@ -106,14 +99,14 @@ export function VerificationDialog() {
           </div>
         )}
         {flow.step === 'cancelled' && compared.current !== flow.flow && (
-          <div className="verdict">
+          <div className="verdict" role="alert">
             <h3>{flow.update ? 'Update both apps first, then compare' : 'The check was stopped'}</h3>
             <p>No pictures were compared, so nothing has changed. {flow.update ? 'One of you has an older version, which compares fewer keys.' : 'You can start again at any time.'}</p>
             <Button look="main" onClick={close}>Close</Button>
           </div>
         )}
         {flow.step === 'cancelled' && compared.current === flow.flow && (
-          <div className="verdict bad">
+          <div className="verdict bad" role="alert">
             <ShieldX size={44} strokeWidth={1.6} aria-hidden />
             <h3>Not confirmed</h3>
             <p>The check was stopped. If the pictures were different, someone may be in between: don’t share anything private, and try again in person.</p>
