@@ -54,9 +54,6 @@ const MOST_KEYS: usize = 20;
 /// Of the devices that have one key.
 const MOST_DEVICES: usize = 1000;
 const BATCH: usize = 100;
-/// In milliseconds. One device says when it removed another one, and this one
-/// when it restored a key.
-const CLOCKS_DIFFER: u64 = 10 * 60 * 1000;
 
 /// Says nothing about the key itself.
 fn name_of(key: &str) -> String {
@@ -472,7 +469,8 @@ impl SymmetricBackup {
 
     /// What came from a backup whose key one of these devices has, and only after
     /// that one was removed, says nothing any more about who sent it. `out` is
-    /// when they were removed, in milliseconds since 1970.
+    /// when they were removed, in milliseconds since 1970 and by the clock of
+    /// this device.
     ///
     /// Another device of the user can know of it long before this one, which has
     /// taken everything from there by then.
@@ -482,7 +480,7 @@ impl SymmetricBackup {
         for (name, devices) in self.all_who_have().await? {
             let since = devices.iter().filter_map(|device| out.get(device)).min();
             let Some(since) = since.filter(|_| distrusted.contains(&name)) else { continue };
-            let since = since.saturating_sub(CLOCKS_DIFFER).try_into().unwrap_or(UInt::MAX);
+            let since = (*since).try_into().unwrap_or(UInt::MAX);
             let olm = self.client.olm_machine().await;
             let olm = olm.as_ref().ok_or(crate::Error::NoOlmMachine)?;
             let since = MilliSecondsSinceUnixEpoch(since);

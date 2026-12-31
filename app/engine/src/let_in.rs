@@ -1782,8 +1782,14 @@ async fn was_misled(client: &Client, said: &Said) -> Result<bool> {
         return Ok(false);
     }
     let told = crate::own::load(client).await?;
+    let is_new = crate::own::is_new(client).await?;
     for (user, name) in &said.heard {
         if told.get(user) == Some(name) {
+            continue;
+        }
+        // Somebody can have a new identity since that was written. This device has only just seen them, and
+        // knows nothing better than the one that wrote it.
+        if is_new && told.get(user).is_none() {
             continue;
         }
         let Some(identity) = client.encryption().get_user_identity(user).await? else {

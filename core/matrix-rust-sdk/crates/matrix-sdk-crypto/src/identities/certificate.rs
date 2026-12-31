@@ -220,6 +220,14 @@ pub(crate) enum Checked {
     Yes,
 }
 
+/// As whom another device of ours knows somebody.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Told {
+    pub(crate) fingerprint: Fingerprint,
+    pub(crate) by_user: bool,
+    pub(crate) since: MilliSecondsSinceUnixEpoch,
+}
+
 /// What one of our devices tells the others about the identity of someone. It's
 /// sealed, see [`OlmMachine::exchange_checked_note`].
 ///
@@ -394,20 +402,28 @@ impl HybridIdentity {
         })
     }
 
-    /// A device of ours says as whom it knows them, and nothing else. That
-    /// counts more than what this one just saw first, and less than what the
-    /// user decided here. Returns `true` if that changed anything.
-    pub(crate) fn told(&mut self, fingerprint: Fingerprint) -> bool {
-        if self.pinned == Some(fingerprint) || (self.by_user && self.pinned.is_some()) {
-            return false;
-        }
-        self.pinned = Some(fingerprint);
-        self.classical = false;
-        self.checked = Checked::No;
-        self.by_user = false;
-        // Earlier than whatever a device saw first.
-        self.since = MilliSecondsSinceUnixEpoch(uint!(0));
-        true
+    /// A device of ours says as whom it knows them, and nothing else. It counts
+    /// as in [`Self::take_in`]: a device that has just come, and to which the
+    /// server showed somebody else, doesn't change what an older one knows.
+    pub(crate) fn told(&mut self, user: &UserId, by: Told) -> bool {
+        self.take_in(&Note {
+            user: user.to_owned(),
+            fingerprint: by.fingerprint,
+            checked: Checked::No,
+            by_user: by.by_user,
+            since: by.since,
+        })
+    }
+
+    /// Who they are for us, whomever the server shows.
+    pub(crate) fn known_as(&self) -> Option<Fingerprint> {
+        self.pinned
+    }
+
+    /// Since when somebody is known by this fingerprint, and whether the user
+    /// decided it.
+    pub(crate) fn known_since(&self) -> Option<(bool, MilliSecondsSinceUnixEpoch)> {
+        self.pinned.map(|_| (self.by_user, self.since))
     }
 
     /// Take in what another device of ours knows. Returns `true` if that changed

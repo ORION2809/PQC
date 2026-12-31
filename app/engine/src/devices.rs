@@ -36,6 +36,10 @@ const LATER: u64 = 60 * 60 * 1000;
 const TELL_AGAIN: Duration = Duration::from_secs(20);
 /// Those that were removed, here or on another device of this user, and when.
 const REMOVED: &[u8] = b"nacre.own_devices.removed";
+/// Those of them that were removed here, and when that began by the clock of this device alone.
+const REMOVED_HERE: &[u8] = b"nacre.own_devices.removed_here";
+/// In milliseconds. Another device says when it removed one, by its own clock.
+const CLOCKS_DIFFER: u64 = 10 * 60 * 1000;
 /// Those that were there when this device began to look. Only the server said so.
 const FIRST: &[u8] = b"nacre.own_devices.first";
 /// Those of them that another device of the user doesn't know.
@@ -285,8 +289,10 @@ pub(crate) async fn tell_known(account: &Weak<Active>) -> Option<Arc<Active>> {
 pub(crate) async fn seen_here(client: &Client) -> Result<Marks> {
     let known = saved(client).await?.unwrap_or_default();
     let unclear = unclear(client).await?;
+    let out = kept_out(client).await?;
     let own = client.encryption().get_own_device().await?;
-    let seen = known.0.into_keys().filter(|mark| !unclear(mark));
+    let seen = known.0.into_keys();
+    let seen = seen.filter(|mark| !unclear(mark) && !out.contains(<&DeviceId>::from(id_in(mark))));
     Ok(seen.chain(own.as_ref().map(mark)).collect())
 }
 
@@ -330,13 +336,14 @@ pub(crate) async fn remove(
 ) -> Result<()> {
     let now = Now::begin(active);
     // The app can be closed before the answer comes, and the server decides when it does.
-    put(&active.client, REMOVING, &ids).await?;
+    let began = crate::disappearing::now();
+    change_removing(&active.client, |all| all.extend(ids.iter().cloned())).await?;
     crate::calls::look_again(active).await;
     let done = remove.await;
     if let Err(error) = &done
         && !error.may_have_worked()
     {
-        put(&active.client, REMOVING, &Vec::<OwnedDeviceId>::new()).await?;
+        not_removing(&active.client, ids).await?;
         crate::calls::look_again(active).await;
         return done;
     }
@@ -345,6 +352,11 @@ pub(crate) async fn remove(
     encryption.keep_out(ids).await.map_err(internal)?;
     drop(now);
     let turn = active.own_devices.lock().await;
+    let mut here: Removed = load(&active.client, REMOVED_HERE)
+        .await?
+        .unwrap_or_default();
+    here.extend(ids.iter().map(|id| (id.clone(), began)));
+    put(&active.client, REMOVED_HERE, &here).await?;
     finish_removing(active, ids).await?;
     drop(turn);
     let client = active.client.clone();
@@ -385,13 +397,33 @@ async fn finish_removing(active: &Active, ids: &[OwnedDeviceId]) -> Result<()> {
             .await?;
     }
     shut_out(active, &ids.iter().map(|id| (id.clone(), at)).collect()).await?;
-    put(&active.client, REMOVING, &Vec::<OwnedDeviceId>::new()).await
+    not_removing(&active.client, ids).await
+}
+
+/// More than one can be on its way out at a time.
+async fn change_removing(
+    client: &Client,
+    change: impl FnOnce(&mut BTreeSet<OwnedDeviceId>),
+) -> Result<()> {
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _turn = TURN.lock().await;
+    let mut all: BTreeSet<OwnedDeviceId> = load(client, REMOVING).await?.unwrap_or_default();
+    change(&mut all);
+    put(client, REMOVING, &all).await
+}
+
+async fn not_removing(client: &Client, ids: &[OwnedDeviceId]) -> Result<()> {
+    change_removing(client, |all| all.retain(|id| !ids.contains(id))).await
 }
 
 /// What was begun and not finished, because the app was closed or the disk was full.
 async fn finish_what_was_begun(active: &Active) -> Result<()> {
     let client = &active.client;
     let begun: Vec<OwnedDeviceId> = load(client, REMOVING).await?.unwrap_or_default();
+    // One that began just now can still end with a wrong password.
+    if active.removing.load(Ordering::SeqCst) > 0 {
+        return Ok(());
+    }
     if !begun.is_empty() {
         tracing::warn!("A device was about to be removed, and nobody knows whether it was");
         finish_removing(active, &begun).await?;
@@ -439,10 +471,20 @@ async fn shut_out(active: &Active, new: &Removed) -> Result<()> {
 /// takes everything from the backup. Both know the key of it, so what this one took by then can be theirs.
 async fn doubt_what_they_wrote(client: &Client) -> Result<()> {
     let out = kept_out(client).await?;
+    let here: Removed = load(client, REMOVED_HERE).await?.unwrap_or_default();
     let when = removed(client).await?.into_iter();
     // Those without a time are from before it was noted.
     let when = when.filter(|(id, at)| *at > 1 && out.contains(id));
-    let when = when.map(|(id, at)| (id.to_string(), at)).collect();
+    // Somebody who lost their phone signs in on a new one and removes the other from there, minutes later. What
+    // this one took from the backup until then is fine.
+    let when = when.map(|(id, at)| {
+        let here = here.get(&id).copied();
+        (
+            id.to_string(),
+            here.unwrap_or(at.saturating_sub(CLOCKS_DIFFER)),
+        )
+    });
+    let when = when.collect();
     let backup = client.encryption().symmetric_backup();
     let doubted = backup.doubt_what_they_wrote(&when).await?;
     if doubted > 0 {

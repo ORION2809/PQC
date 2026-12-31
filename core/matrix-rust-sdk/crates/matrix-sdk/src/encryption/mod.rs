@@ -1789,10 +1789,16 @@ impl Encryption {
     /// Returns whether this one knew somebody else until now, whom the user
     /// hasn't accepted here.
     #[cfg(feature = "post-quantum")]
-    pub async fn know_as(&self, user: &UserId, fingerprint: &str) -> Result<bool> {
+    pub async fn know_as(
+        &self,
+        user: &UserId,
+        fingerprint: &str,
+        by_user: bool,
+        since: u64,
+    ) -> Result<matrix_sdk_base::crypto::KnownAs> {
         match self.client.olm_machine().await.as_ref() {
-            Some(olm) => Ok(olm.know_as(user, fingerprint).await?),
-            None => Ok(false),
+            Some(olm) => Ok(olm.know_as(user, fingerprint, by_user, since).await?),
+            None => Ok(matrix_sdk_base::crypto::KnownAs::NobodyYet),
         }
     }
 
@@ -1838,9 +1844,18 @@ impl Encryption {
             self.client.keys_query(&request_id, request.device_keys).await?;
         }
         self.client.claim_one_time_keys(users()).await?;
+        self.who_has_no_session(users()).await
+    }
+
+    /// Those of these users who couldn't open a message that is sent now, as far
+    /// as this device knows.
+    pub(crate) async fn who_has_no_session<'a>(
+        &self,
+        users: impl Iterator<Item = &'a UserId>,
+    ) -> Result<Vec<OwnedUserId>> {
         let olm = self.client.olm_machine().await;
         let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
-        Ok(olm.users_without_session(users()).await?)
+        Ok(olm.users_without_session(users).await?)
     }
 
     /// Returns a stream of device updates, allowing users to listen for

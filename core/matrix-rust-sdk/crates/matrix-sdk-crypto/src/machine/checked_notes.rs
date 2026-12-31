@@ -38,7 +38,7 @@ use chacha20poly1305::{
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
 use rand::Rng;
-use ruma::{OwnedUserId, UserId, serde::Raw};
+use ruma::{MilliSecondsSinceUnixEpoch, OwnedUserId, UInt, UserId, serde::Raw};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::Sha256;
@@ -49,7 +49,7 @@ use zeroize::Zeroizing;
 use super::OlmMachine;
 use crate::{
     UserIdentityData,
-    identities::certificate::{Fingerprint, Note},
+    identities::certificate::{Fingerprint, Note, Told},
     store::{
         Result as StoreResult,
         types::{Changes, IdentityChanges},
@@ -138,6 +138,19 @@ impl NoteKeys {
 
         serde_json::from_slice(&plaintext).ok().filter(|note: &Note| note.user == user)
     }
+}
+
+/// What became of the word of another device on who somebody is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KnownAs {
+    /// This device knows nobody by that address yet.
+    NobodyYet,
+    /// This device goes by it, and the server shows the same one.
+    TheSame,
+    /// This device goes by it from now on, and the server shows somebody else.
+    SomebodyElseIsShown,
+    /// What this device knows counts more, and stays.
+    KnownBetterHere,
 }
 
 /// Whose notes have to be looked at. When the app starts that's everyone.
@@ -281,26 +294,46 @@ impl OlmMachine {
     }
 
     /// Another device of this user knows this person by that fingerprint, as
-    /// [`UserIdentity::fingerprint`] says it. If this device only saw
-    /// somebody else first, that one counts as changed from now on. Returns
-    /// whether it was so.
+    /// [`UserIdentity::fingerprint`] and [`UserIdentity::known_since`] say it.
+    /// What the user decided counts more than what a device just saw first. Of
+    /// two decisions the later one counts, and of two first looks the earlier
+    /// one. If somebody else is shown here than the one who counts, they count
+    /// as changed from now on.
     ///
     /// [`UserIdentity::fingerprint`]: crate::UserIdentity::fingerprint
-    pub async fn know_as(&self, user: &UserId, fingerprint: &str) -> StoreResult<bool> {
+    /// [`UserIdentity::known_since`]: crate::UserIdentity::known_since
+    pub async fn know_as(
+        &self,
+        user: &UserId,
+        fingerprint: &str,
+        by_user: bool,
+        since: u64,
+    ) -> StoreResult<KnownAs> {
         let fingerprint = base64_decode(fingerprint).ok();
         let Some(fingerprint) = fingerprint.and_then(|one| Fingerprint::try_from(one).ok()) else {
-            return Ok(false);
+            return Ok(KnownAs::NobodyYet);
         };
+        let since = MilliSecondsSinceUnixEpoch(since.try_into().unwrap_or(UInt::MAX));
         let store = self.store().crypto_store();
         let _guard = store.identities_lock.lock().await;
         let Some(UserIdentityData::Other(identity)) = store.get_user_identity(user).await? else {
-            return Ok(false);
+            return Ok(KnownAs::NobodyYet);
         };
         let was_changed = identity.has_pin_violation();
-        if !identity.told(fingerprint) {
-            return Ok(false);
+        let is_news = identity.told(Told { fingerprint, by_user, since });
+        let answer = if identity.known_as() != Some(fingerprint) {
+            match identity.known_as() {
+                Some(_) => KnownAs::KnownBetterHere,
+                None => KnownAs::NobodyYet,
+            }
+        } else if identity.has_pin_violation() && !was_changed {
+            KnownAs::SomebodyElseIsShown
+        } else {
+            KnownAs::TheSame
+        };
+        if !is_news {
+            return Ok(answer);
         }
-        let is_changed = identity.has_pin_violation();
         let changed = vec![identity.into()];
         store
             .save_changes(Changes {
@@ -308,7 +341,7 @@ impl OlmMachine {
                 ..Default::default()
             })
             .await?;
-        Ok(is_changed && !was_changed)
+        Ok(answer)
     }
 
     /// The note about this person couldn't be sent.

@@ -2636,18 +2636,23 @@ impl Room {
                         let mut others = members;
                         others.retain(|user| user != self.own_user_id());
                         let asked = self.client.encryption().reach_users(&others).await;
-                        match asked {
+                        let left_out = match asked {
+                            Ok(left_out) => left_out,
                             Err(error @ Error::Http(_))
                                 if error.as_client_api_error().is_none() =>
                             {
                                 return Err(error);
                             }
-                            Ok(left_out) if !left_out.is_empty() => {
-                                if let Some(say) = self.client.inner.left_out.get() {
-                                    say(self.clone(), left_out);
-                                }
+                            // The server refused to say more.
+                            Err(_) => {
+                                let others = others.iter().map(Deref::deref);
+                                self.client.encryption().who_has_no_session(others).await?
                             }
-                            _ => (),
+                        };
+                        if let Some(say) = self.client.inner.left_out.get()
+                            && !left_out.is_empty()
+                        {
+                            say(self.clone(), left_out);
                         }
                     }
                 };

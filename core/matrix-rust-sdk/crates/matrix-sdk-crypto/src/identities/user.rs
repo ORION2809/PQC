@@ -35,7 +35,7 @@ use serde_json::Value;
 use tracing::{error, info};
 
 #[cfg(feature = "post-quantum")]
-use super::certificate::{Fingerprint, HybridIdentity, Note};
+use super::certificate::{Fingerprint, HybridIdentity, Note, Told};
 #[cfg(feature = "experimental-x509-identity-verification")]
 use crate::x509::X509Verifier;
 use crate::{
@@ -196,6 +196,18 @@ impl UserIdentity {
             UserIdentity::Other(u) => u.inner.hybrid(),
         };
         hybrid.fingerprint().map(vodozemac::base64_encode)
+    }
+
+    /// Whether the user decided that this is them, and otherwise this device
+    /// just saw them first, and since when, in milliseconds since 1970. Nothing
+    /// if they're known as nobody yet.
+    #[cfg(feature = "post-quantum")]
+    pub fn known_since(&self) -> Option<(bool, u64)> {
+        let hybrid = match self {
+            UserIdentity::Own(u) => u.inner.hybrid(),
+            UserIdentity::Other(u) => u.inner.hybrid(),
+        };
+        hybrid.known_since().map(|(by_user, since)| (by_user, since.get().into()))
     }
 
     /// Accept the identity of another user if it's still the one that was shown.
@@ -1141,11 +1153,17 @@ impl OtherUserIdentityData {
         self.pin_with(|hybrid| hybrid.take_in(note))
     }
 
+    /// See [`HybridIdentity::known_as`].
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn known_as(&self) -> Option<Fingerprint> {
+        self.hybrid.read().known_as()
+    }
+
     /// Another device of ours knows them by this fingerprint. Returns `true` if
     /// that changed anything.
     #[cfg(feature = "post-quantum")]
-    pub(crate) fn told(&self, fingerprint: Fingerprint) -> bool {
-        self.pin_with(|hybrid| hybrid.told(fingerprint))
+    pub(crate) fn told(&self, by: Told) -> bool {
+        self.pin_with(|hybrid| hybrid.told(self.user_id(), by))
     }
 
     #[cfg(feature = "post-quantum")]

@@ -37,6 +37,7 @@ use crate::{
 
 const EVENT: &str = "io.github.orion2809.chat_deleted";
 const STORE_KEY: &[u8] = b"nacre.gone";
+const MOST_GONE: usize = 5000;
 const BEFORE_KEY: &[u8] = b"nacre.gone_before";
 /// An answer that left the server before the chat was deleted can bring it back for a moment.
 const LATE: u64 = 60 * 60 * 1000;
@@ -517,6 +518,10 @@ impl Active {
     ) -> Result<()> {
         self.change_gone(|gone| {
             for (room, at) in all {
+                // More than anybody deletes.
+                if gone.len() >= MOST_GONE {
+                    break;
+                }
                 gone.entry(room).or_insert(Gone {
                     // A clock that is ahead doesn't reach into the future.
                     at: at.min(there()),

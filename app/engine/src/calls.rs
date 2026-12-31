@@ -232,6 +232,14 @@ impl Keys {
         }
     }
 
+    /// These are given the newest one. Devices that it doesn't reach count as served: they ask when they
+    /// need it.
+    fn is_given_to(&mut self, visits: Visits) -> OwnKey {
+        self.is_unused = false;
+        self.shared_with = visits;
+        self.now.clone()
+    }
+
     /// Another key, that nobody has.
     fn renew(&mut self) {
         let asked = std::mem::take(&mut self.asked);
@@ -558,7 +566,8 @@ impl Engine {
         let others = others.into_iter().flatten().collect();
         let others = self.approved(active, &open, others).await;
         let visits = visits(&all, &call, &others);
-        self.share_key(active, &open, others, visits).await;
+        let own = open.state.lock().await.is_given_to(visits.clone());
+        self.share_key(active, &open, &own, others, visits).await;
         self.watch_call(active, &open);
 
         let ring = match starts {
@@ -849,12 +858,30 @@ impl Engine {
             .filter(|member| **member != open.me)
             .cloned()
             .collect();
+        // Whoever isn't there any more has the key that this device sends with. That changes before the
+        // server is asked for anything: it could keep the answer back.
+        {
+            let mut state = open.state.lock().await;
+            if state.shared_with.keys().any(|one| !others.contains(one)) {
+                state.renew();
+                self.switch_later(open, state.now.clone(), SWITCH_BY);
+            }
+        }
         let mut shown = Vec::new();
+        // What the server is asked for here can take as long as it likes. Nothing of somebody whose keys it
+        // doesn't show can be opened anyway.
+        let until = tokio::time::Instant::now() + LOOK_TAKES;
+        let mut changed = BTreeMap::new();
         for member in &members {
+            if !changed.contains_key(&member.user) {
+                let is_changed = self.is_changed(&open.room, &member.user);
+                let is_changed = tokio::time::timeout_at(until, is_changed).await;
+                changed.insert(member.user.clone(), is_changed.unwrap_or(false));
+            }
             shown.push(json!({
                 "user": member.user, "device": member.device, "identity": member.identity(),
                 // Otherwise nothing more is played with a key of theirs.
-                "fine": !self.is_changed(&open.room, &member.user).await,
+                "fine": !changed[&member.user],
             }));
         }
         self.emit(
@@ -864,15 +891,6 @@ impl Engine {
 
         if !others.is_empty() {
             open.rings.lock().await.take();
-        }
-        // Whoever isn't there any more has the key that this device sends with. That changes before the
-        // server is asked for anything: it could keep the answer back.
-        {
-            let mut state = open.state.lock().await;
-            if state.shared_with.keys().any(|one| !others.contains(one)) {
-                state.renew();
-                self.switch_later(open, state.now.clone(), SWITCH_BY);
-            }
         }
         // A device that was removed, or whose owner's identity changed, counts as gone.
         let others = self.approved(active, open, others).await;
@@ -897,11 +915,16 @@ impl Engine {
             if !state.is_unused {
                 state.renew();
             }
-            state.now.clone()
+            state.is_given_to(visits.clone())
         };
         self.switch_later(open, own.clone(), SWITCH_BY);
-        self.share_key(active, open, others, visits).await;
-        self.switch_later(open, own, SWITCH_AFTER);
+        // Beside this, because the next one can leave while the server still takes its time.
+        let (engine, active, call) = (self.clone(), active.clone(), open.clone());
+        let task = tokio::spawn(async move {
+            engine.share_key(&active, &call, &own, others, visits).await;
+            engine.switch_later(&call, own, SWITCH_AFTER);
+        });
+        keep(open, task.abort_handle());
     }
 
     /// Send with this key after a while, unless there's a newer one by then.
@@ -917,9 +940,7 @@ impl Engine {
                 engine.emit_key(&open.room, &open.call, &open.me, own.index, &key);
             }
         });
-        let mut tasks = open.tasks.lock().expect("not poisoned");
-        tasks.retain(|task| !task.is_finished());
-        tasks.push(task.abort_handle());
+        keep(open, task.abort_handle());
     }
 
     /// This device has removed someone from a chat. If they're in the call with it, everyone who stays
@@ -995,7 +1016,9 @@ impl Engine {
         let mut asked = BTreeSet::new();
         for member in members {
             // One changed identity must not keep the key from everyone else.
-            if self.is_changed(&open.room, &member.user).await {
+            let is_changed = self.is_changed(&open.room, &member.user);
+            let is_changed = tokio::time::timeout_at(until, is_changed).await;
+            if is_changed.unwrap_or(true) {
                 tracing::warn!("{} gets no key: their identity changed", member.identity());
                 continue;
             }
@@ -1067,23 +1090,17 @@ impl Engine {
         &self,
         active: &Active,
         open: &OpenCall,
+        own: &OwnKey,
         with: BTreeMap<Member, Device>,
         visits: Visits,
     ) {
         let for_visits = visits.values().flatten().cloned().collect();
-        let own = {
-            let mut state = open.state.lock().await;
-            state.is_unused = false;
-            // Devices that it doesn't reach count as served: they ask when they need it.
-            state.shared_with = visits;
-            state.now.clone()
-        };
         // Nothing else waits for the server meanwhile.
-        if let Err(error) = self.send_key(active, open, &own, &with, for_visits).await {
+        if let Err(error) = self.send_key(active, open, own, &with, for_visits).await {
             tracing::warn!("The call key wasn't sent: {error:?}");
             // Try again on the next look.
             let mut state = open.state.lock().await;
-            state.missed = state.now.made == own.made;
+            state.missed |= state.now.made == own.made;
         }
     }
 
@@ -1661,6 +1678,13 @@ async fn stands_there(open: &OpenCall) -> bool {
         Ok(_) => false,
         Err(_) => true,
     }
+}
+
+/// It ends with the call.
+fn keep(open: &OpenCall, task: AbortHandle) {
+    let mut tasks = open.tasks.lock().expect("not poisoned");
+    tasks.retain(|task| !task.is_finished());
+    tasks.push(task);
 }
 
 /// Whether the user hasn't said yet that this device of theirs is one, while another one was removed.

@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 
 use matrix_sdk_test::{async_test, ruma_response_from_json};
 use ruma::{
-    TransactionId, UserId, api::client::keys::get_keys::v3::Response, device_id, serde::Raw,
+    MilliSecondsSinceUnixEpoch, TransactionId, UserId, api::client::keys::get_keys::v3::Response, device_id, serde::Raw,
     user_id,
 };
 use serde_json::{Value, json};
@@ -28,7 +28,7 @@ use super::signed_sessions::{Person, alice, bob};
 use crate::{
     OtherUserIdentity, OtherUserIdentityData,
     identities::certificate::testing::require_certificates,
-    machine::checked_notes::{CHECKED_NOTE_PREFIX, NoteKeys},
+    machine::checked_notes::{CHECKED_NOTE_PREFIX, KnownAs, NoteKeys},
 };
 
 /// An account's data on the server.
@@ -417,26 +417,40 @@ async fn test_what_an_own_device_says_counts_more_than_the_first_look() {
     let seen = identity(&alice, bob()).await;
     let name = seen.name().unwrap();
     assert!(!seen.identity_needs_user_approval());
-    let knows = async |name: &str| alice.machine.know_as(bob(), name).await.unwrap();
+    let (mut at, long_ago) = (0, 1_000_000);
+    let mut knows = async |name: &str, by_user: bool| {
+        at += 1;
+        alice.machine.know_as(bob(), name, by_user, long_ago + at).await.unwrap()
+    };
     let is_changed = async || identity(&alice, bob()).await.identity_needs_user_approval();
 
     // The same one, somebody without keys here, and no name at all.
-    assert!(!knows(&name).await);
-    assert!(!alice.machine.know_as(user_id!("@eve:localhost"), &name).await.unwrap());
-    assert!(!knows("Bob").await);
+    let eve = user_id!("@eve:localhost");
+    assert_eq!(knows(&name, false).await, KnownAs::TheSame);
+    let hers = alice.machine.know_as(eve, &name, false, long_ago).await.unwrap();
+    assert_eq!(hers, KnownAs::NobodyYet);
+    assert_eq!(knows("Bob", false).await, KnownAs::NobodyYet);
     assert!(!is_changed().await);
 
+    // A device that has just come, and was shown somebody else.
     let real = base64_encode([7; 32]);
-    assert!(knows(&real).await);
+    let later = u64::from(MilliSecondsSinceUnixEpoch::now().get()) + 60_000;
+    let newer = alice.machine.know_as(bob(), &real, false, later).await.unwrap();
+    assert_eq!(newer, KnownAs::KnownBetterHere);
+    assert!(!is_changed().await);
+
+    assert_eq!(knows(&real, false).await, KnownAs::SomebodyElseIsShown);
     assert!(is_changed().await);
-    assert!(!knows(&real).await);
+    assert_eq!(knows(&real, false).await, KnownAs::TheSame);
     // The phone went on with a new identity of his, and this is it.
-    assert!(!knows(&name).await);
+    assert_eq!(knows(&name, true).await, KnownAs::TheSame);
     assert!(!is_changed().await);
 
     // What the user decides here stands.
-    assert!(knows(&real).await);
+    assert_eq!(knows(&real, true).await, KnownAs::SomebodyElseIsShown);
     assert!(identity(&alice, bob()).await.pin_if_shown(&name).await.unwrap());
-    assert!(!knows(&real).await);
+    for by_user in [true, false] {
+        assert_eq!(knows(&real, by_user).await, KnownAs::KnownBetterHere);
+    }
     assert!(!is_changed().await);
 }

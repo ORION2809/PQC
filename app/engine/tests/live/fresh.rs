@@ -283,3 +283,33 @@ async fn a_new_device_hears_what_was_deleted_before() {
         .messages(&room, "one message", |all| is_gone(all))
         .await;
 }
+
+/// Alice has lost her phone. She signs in on a new one and removes the other from there right away. Her old
+/// messages say who wrote them all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_removes_a_lost_phone_keeps_what_was_said() {
+    let Some(server) = server() else { return };
+    let ((phone, alice_id, recovery), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let room = chat(&phone, &bob, &bob_id).await;
+    let send = json!({ "room": room, "text": "Before that" });
+    bob.run("timeline.send", send).await;
+    phone.sees(&room, "Before that").await;
+    let id = phone.run("app.state", json!({})).await["device_id"].clone();
+    // The key goes into the backup.
+    sleep(Duration::from_secs(4)).await;
+    drop(phone);
+
+    let new = signs_in(&server, &alice_id, &recovery).await;
+    new.sees(&room, "Before that").await;
+    let remove = json!({ "device": id, "password": PASSWORD });
+    new.run("trust.remove_device", remove).await;
+    sleep(Duration::from_secs(3)).await;
+    let new = new.starts_again().await;
+    new.sees(&room, "Before that").await;
+    let items = new.run("timeline.open", json!({ "room": room })).await;
+    let item = find(items["items"].as_array().unwrap(), "Before that").unwrap();
+    assert_eq!(item["warning"], Value::Null, "{item:#}");
+    let state = new.run("app.state", json!({})).await;
+    assert_eq!(state["protection"]["backup_shared"], true);
+}

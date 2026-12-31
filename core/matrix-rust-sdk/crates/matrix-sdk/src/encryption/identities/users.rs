@@ -528,6 +528,13 @@ impl UserIdentity {
         self.inner.fingerprint()
     }
 
+    /// Whether the user decided that this is them, or this device just saw them
+    /// first, and since when, in milliseconds since 1970.
+    #[cfg(feature = "post-quantum")]
+    pub fn known_since(&self) -> Option<(bool, u64)> {
+        self.inner.known_since()
+    }
+
     /// Get the public part of the Master key of this user identity.
     ///
     /// The public part of the Master key is usually used to uniquely identify
