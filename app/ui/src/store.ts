@@ -770,6 +770,7 @@ function ofThisAccount(again = false) {
 /** Until the engine has heard that this page is new. It locks then, if there is a passcode. */
 let newPage = true
 
+let opensLater = 0
 export async function refresh() {
   // Now, and not when the answer comes: news can show the chats before that, and someone opens one.
   openedNow.clear()
@@ -780,7 +781,12 @@ export async function refresh() {
     // The system asks for a password now, and whoever presses “Cancel” there doesn't want to be asked every
     // five seconds. A phone answers once it's unlocked.
     else if (code(error) === 'device_storage' && !PHONE && ['starting', 'closed'].includes(phase)) app.set((now) => ({ ...now, phase: 'closed', problem: words(error) }))
-    else {
+    // As with a disk that is full or can't be written. The logo alone would say nothing about it.
+    else if (['storage', 'disk_full', 'internal'].includes(code(error)) && ['starting', 'closed'].includes(phase)) {
+      app.set((now) => ({ ...now, phase: 'closed', problem: words(error) }))
+      clearTimeout(opensLater)
+      opensLater = setTimeout(() => { if (app.get().phase === 'closed') void refresh() }, 10_000)
+    } else {
       say(words(error), 'error')
       // Nothing is lost: the account is still there. Perhaps the connection is back in a moment.
       if (phase === 'starting') setTimeout(() => void refresh(), 5000)

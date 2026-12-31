@@ -139,7 +139,11 @@ function ProfilePage() {
           <input ref={picker} type="file" accept="image/*" hidden onChange={async (event) => {
             const file = event.target.files?.[0]
             event.target.value = ''
-            const ready = file && (await attempt(portrait(file)))
+            if (!file) return
+            // A large photo takes seconds, and a second one mustn't be picked meanwhile.
+            setBusy(true)
+            const ready = await attempt(portrait(file))
+            setBusy(false)
             if (ready) await save(ready)
           }} />
         </span>

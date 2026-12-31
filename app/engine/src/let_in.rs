@@ -1453,30 +1453,33 @@ pub(crate) async fn tell_who_was_taken_out(room: &Room, user: &UserId, is_out: b
         at,
         often: None,
     });
-    let mut telling = pin!(tell_who_is_out(room, out, Vec::new(), &heard));
+    let is_over = tokio::sync::Notify::new();
+    let telling = async {
+        tell_who_is_out(room, out, Vec::new(), &heard).await;
+        is_over.notify_one();
+    };
     // One device that can't be reached is tried for minutes, and the app can be closed meanwhile. It's done
     // as soon as anybody has heard.
-    let somebody = async {
+    let noting = async {
         while !heard.load(Ordering::Relaxed) {
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            let pause = tokio::time::timeout(Duration::from_millis(500), is_over.notified());
+            if pause.await.is_ok() {
+                break;
+            }
+        }
+        let nobody_else = is_for_two(room).await;
+        if is_out && (heard.load(Ordering::Relaxed) || nobody_else) {
+            let done = change(room, |book| {
+                book.half_out.remove(user);
+            });
+            if let Err(error) = done.await {
+                tracing::warn!("The others hear once more that somebody is out: {error}");
+            }
         }
     };
-    let is_told = tokio::select! {
-        () = &mut telling => true,
-        () = somebody => false,
-    };
-    let nobody_else = is_for_two(room).await;
-    if is_out && (heard.load(Ordering::Relaxed) || nobody_else) {
-        let done = change(room, |book| {
-            book.half_out.remove(user);
-        });
-        if let Err(error) = done.await {
-            tracing::warn!("The others hear once more that somebody is out: {error}");
-        }
-    }
-    if !is_told {
-        telling.await;
-    }
+    // Both go on together. One that waits half done while the other works can hold what that one needs
+    // from the store, and then nothing in this account goes on ever again.
+    tokio::join!(telling, noting);
 }
 
 /// This user goes.

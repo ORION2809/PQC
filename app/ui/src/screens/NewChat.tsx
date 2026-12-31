@@ -27,9 +27,16 @@ export function usePeople(query: string, without: Person[] = []) {
     if (!wanted) setPeople(friends().slice(0, 12))
   }, [wanted, known, without.length])
   // The chats change with every message that arrives, and nobody is looked for again because of that.
+  const wasOnline = useRef(online)
+  const noAnswer = useRef(false)
   useEffect(() => {
-    if (lost && online === 'online') setAgain((times) => times + 1)
-  }, [online])
+    const isBack = wasOnline.current !== online
+    wasOnline.current = online
+    if (!lost || online !== 'online' || !(isBack || noAnswer.current)) return
+    // The connection can be back before the request on the broken one has given up.
+    const wait = setTimeout(() => setAgain((times) => times + 1), isBack ? 0 : 3000)
+    return () => clearTimeout(wait)
+  }, [online, lost])
   useEffect(() => {
     setLost(null)
     if (!wanted) return
@@ -47,6 +54,7 @@ export function usePeople(query: string, without: Person[] = []) {
         if (current) setPeople([...sought, ...people.filter(({ user_id }) => !sought.some((one) => one.user_id === user_id))])
       } catch (error) {
         // Without an answer nobody can say that nobody was found.
+        noAnswer.current = code(error) === 'offline'
         if (current) setLost(code(error) === 'offline' ? `${words(error)} The search starts again by itself once there’s a connection.` : words(error))
       }
     }, 250)
@@ -134,7 +142,7 @@ export function NewChat({ onClose }: { onClose: () => void }) {
         </>
       }>
         <Field label="Group name" hint="The server can see the name and who is in the group, but no message." error={problem}>
-          {(id) => <input id={id} value={name} onChange={(event) => setName(event.target.value)} onKeyDown={onEnter(create)} maxLength={80} autoFocus />}
+          {(id) => <input id={id} value={name} onChange={(event) => { setProblem(null); setName(event.target.value) }} onKeyDown={onEnter(create)} maxLength={80} autoFocus />}
         </Field>
       </Dialog>
     )
@@ -145,7 +153,7 @@ export function NewChat({ onClose }: { onClose: () => void }) {
     )}>
       <div className="search">
         <Search size={17} aria-hidden />
-        <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder={`Name or @name:${server ?? 'server'}`} aria-label="Find people" autoFocus autoCapitalize="none" spellCheck={false} />
+        <input type="search" value={query} onChange={(event) => { setProblem(null); setQuery(event.target.value) }} placeholder={`Name or @name:${server ?? 'server'}`} aria-label="Find people" autoFocus autoCapitalize="none" spellCheck={false} />
       </div>
       {group && group.length > 0 && (
         <div className="picked">

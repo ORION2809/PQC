@@ -231,16 +231,25 @@ impl Engine {
                 if name.is_empty() {
                     return Err(Error::bad_request("Give the group a name."));
                 }
+                let mut stand_in_the_way = Vec::new();
                 for person in &people {
-                    must_not_be_blocked(client, person).await?;
+                    stand_in_the_way.extend(must_not_be_blocked(client, person).await.err());
                 }
                 // Each is a question to the server. One after the other, forty take half a minute on a phone.
                 for some in people.chunks(8) {
                     let asked = some
                         .iter()
                         .map(|person| self.must_be_reachable(&active, person));
-                    join_all(asked).await.into_iter().collect::<Result<()>>()?;
+                    for answer in join_all(asked).await {
+                        match answer {
+                            Err(error) if ["offline", "slow_down"].contains(&error.code) => {
+                                return Err(error);
+                            }
+                            answer => stand_in_the_way.extend(answer.err()),
+                        }
+                    }
                 }
+                all_at_once(stand_in_the_way)?;
                 let_in::begin(client, &name, &people).await?;
                 self.not_twice(&active, &name, &people).await?;
                 let (room, _) = create(client, Some(name.clone()), topic, people.clone())
@@ -1001,7 +1010,13 @@ impl Engine {
 /// The address that someone typed or pasted. A phone begins a line with a capital letter, though
 /// addresses have none, other apps pass them on as a link, and the @ is easily left out.
 fn address(typed: &str) -> Option<OwnedUserId> {
-    let typed = typed.trim();
+    // Out of a sentence it can come with what stood around it.
+    let typed = typed
+        .trim()
+        .trim_start_matches(['<', '(', '[', '"', '“', '‘', '\''])
+        .trim_end_matches([
+            '.', ',', ';', ':', '!', '?', '>', ')', ']', '"', '”', '’', '\'',
+        ]);
     let typed = typed.strip_prefix("https://matrix.to/#/").unwrap_or(typed);
     let typed = typed
         .split('?')
@@ -1014,6 +1029,15 @@ fn address(typed: &str) -> Option<OwnedUserId> {
         return None;
     }
     UserId::parse(format!("@{name}:{server}").to_lowercase()).ok()
+}
+
+/// Whoever picks thirty people hears of all who can't be added, and not of one after the other.
+fn all_at_once(mut errors: Vec<Error>) -> Result<()> {
+    if errors.len() < 2 {
+        return errors.pop().map_or(Ok(()), Err);
+    }
+    let words: Vec<_> = errors.iter().map(|error| error.message.as_str()).collect();
+    Err(Error::new(errors[0].code, words.join(" ")))
 }
 
 pub(crate) fn archived() -> TagName {
@@ -3024,7 +3048,8 @@ mod tests {
         ));
     }
 
-    use super::{address, may_change_roles, with_level};
+    use super::{address, all_at_once, may_change_roles, with_level};
+    use crate::Error;
 
     #[test]
     fn a_role_changes_and_the_rest_of_the_list_stays() {
@@ -3060,6 +3085,17 @@ mod tests {
             address("zara:example.org:8448").unwrap(),
             "@zara:example.org:8448"
         );
+        for typed in [
+            "@zara:example.org.",
+            "<@zara:example.org>",
+            "(@zara:example.org),",
+            "“@zara:example.org”!",
+        ] {
+            assert_eq!(address(typed).unwrap(), "@zara:example.org", "{typed}");
+        }
+        assert!(all_at_once(Vec::new()).is_ok());
+        let two = ["a", "b"].map(|words| Error::new("contact_blocked", words));
+        assert_eq!(all_at_once(two.into()).unwrap_err().message, "a b");
         for typed in [
             "",
             "zara",

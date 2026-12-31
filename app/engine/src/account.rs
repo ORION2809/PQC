@@ -119,6 +119,9 @@ struct SavedSession {
     /// clock. It does so every few minutes.
     #[serde(default)]
     seen: u64,
+    /// The same by the server's clock, if that was known. This device's clock can be set in between.
+    #[serde(default)]
+    seen_there: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -1240,6 +1243,7 @@ impl Engine {
             session,
             ended: false,
             seen: now(),
+            seen_there: crate::clock::there_for_sure(),
         };
         Ok(self.0.vault.save(&self.key().await?, "session", &saved)?)
     }
@@ -1252,7 +1256,7 @@ impl Engine {
         let key = key.ok_or_else(|| Error::new("locked", "Unlock the app first."))?;
         self.change_saved(&key, |saved| {
             saved.session.tokens = tokens.clone();
-            saved.seen = now();
+            (saved.seen, saved.seen_there) = (now(), crate::clock::there_for_sure());
         })
     }
 
@@ -1911,7 +1915,10 @@ async fn device_is_gone(saved: &SavedSession) -> Option<bool> {
         return Some(false);
     }
     let (at, server_time) = put_back_at(server).await?;
-    Some(!was_put_back(at, server_time, saved.seen))
+    Some(!match saved.seen_there {
+        Some(seen) => at.is_some_and(|at| at > seen),
+        None => was_put_back(at, server_time, saved.seen),
+    })
 }
 
 /// When the server was last put back from a copy, if ever, and what time it is there. Nothing when
