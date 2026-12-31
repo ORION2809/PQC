@@ -1706,6 +1706,38 @@ mod timed_tests {
         assert_eq!(event_ids(&room_event_cache).await, ["$y", "$w", "$v", "$b", "$u"]);
     }
 
+    /// Not part of the upstream SDK: a homeserver leaves out what people wrote
+    /// whom the user has blocked. Between the user's own events it stays between
+    /// these.
+    #[async_test]
+    async fn test_what_was_left_out_stays_between_our_own_events() {
+        use ruma::{MilliSecondsSinceUnixEpoch, UInt};
+
+        let room_id = TestRoom::Default;
+        let client = MockClientBuilder::new(None).build().await;
+        let own_user_id = client.user_id().unwrap().to_owned();
+
+        let event_cache = client.event_cache().unwrap();
+        client.base_client().get_or_create_room(room_id.into(), RoomState::Joined);
+        let (room_event_cache, _drop_handles) = event_cache.room(room_id.into()).await.unwrap();
+
+        let f = EventFactory::new().room(room_id);
+        let me = |id: &EventId, at: u64| {
+            let event = f.text_msg("me").sender(&own_user_id).event_id(id);
+            event.server_ts(MilliSecondsSinceUnixEpoch(UInt::new_saturating(at))).into_event()
+        };
+        let other = f.text_msg("other").sender(User::Alice).event_id(event_id!("$2"));
+        let other =
+            other.server_ts(MilliSecondsSinceUnixEpoch(UInt::new_saturating(2_000))).into_event();
+        let (one, three) = (me(event_id!("$1"), 1_000), me(event_id!("$3"), 3_000));
+        let (four, five) = (me(event_id!("$4"), 4_000), me(event_id!("$5"), 5_000));
+
+        sync_events(&room_event_cache, vec![one.clone(), other, three.clone(), four.clone()]).await;
+        sync_events(&room_event_cache, vec![one, three, four, five]).await;
+
+        assert_eq!(event_ids(&room_event_cache).await, ["$1", "$2", "$3", "$4", "$5"]);
+    }
+
     /// Not part of the upstream SDK.
     #[async_test]
     async fn test_a_known_event_in_the_wrong_place_is_moved() {

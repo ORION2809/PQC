@@ -188,11 +188,17 @@ impl Builder {
 
                             // Not part of the upstream SDK: new words for what the
                             // list shows, which wait to be sent.
-                            if let Some(value) =
-                                new_words(&content, serialized_event_content, &current_event)
-                            {
+                            if let Some((edited, value)) = new_words(
+                                &content,
+                                serialized_event_content,
+                                &current_event,
+                                buffer_of_values_for_local_events,
+                            ) {
                                 buffer_of_values_for_local_events
                                     .push(transaction_id.to_owned(), value.clone());
+                                buffer_of_values_for_local_events
+                                    .edited
+                                    .insert(transaction_id.to_owned(), edited);
 
                                 return Some(value);
                             }
@@ -440,7 +446,27 @@ impl Builder {
         own_user_id: &UserId,
         power_levels: Option<&RoomPowerLevels>,
     ) -> Option<LatestEventValue> {
-        if let Some((_, value)) = buffer_of_values_for_local_events.last() {
+        let local = buffer_of_values_for_local_events.last().map(|(_, value)| value.clone());
+
+        // Not part of the upstream SDK: what couldn't be sent stays until somebody does
+        // something about it. What others wrote since then is newer.
+        if let Some(value) = local
+            && let LatestEventValue::LocalCannotBeSent(_) = value
+        {
+            let time = value.timestamp();
+            let remote = Self::new_remote(
+                room_event_cache,
+                current_event,
+                own_user_id,
+                power_levels,
+                MAX_STORED_CHUNKS_TO_SCAN,
+            )
+            .await
+            .0
+            .filter(|remote| remote.timestamp() > time);
+
+            Some(remote.unwrap_or(value))
+        } else if let Some((_, value)) = buffer_of_values_for_local_events.last() {
             Some(value.clone())
         } else {
             Self::new_remote(
@@ -457,12 +483,14 @@ impl Builder {
 }
 
 /// Not part of the upstream SDK: what the latest event says with this edit, if
-/// it's one of the latest event. It keeps its time.
+/// it's one of the latest event. It keeps its time. The latest event can be
+/// changed already, by an edit that still waits.
 fn new_words(
     edit: &AnyMessageLikeEventContent,
     serialized: &SerializableEventContent,
     current: &LatestEventValue,
-) -> Option<LatestEventValue> {
+    buffer: &BufferOfValuesForLocalEvents,
+) -> Option<(OwnedEventId, LatestEventValue)> {
     #[derive(serde::Deserialize)]
     struct RelatesTo {
         rel_type: Option<String>,
@@ -481,26 +509,32 @@ fn new_words(
     else {
         return None;
     };
-    let LatestEventValue::Remote(event) = current else {
-        return None;
-    };
 
-    if event.event_id() != Some(event_id) {
-        // What is shown can be an edit itself.
-        let content = event.raw().get_field::<Content>("content").ok()??;
-        let relates_to = content.relates_to?;
-        if relates_to.rel_type.as_deref() != Some("m.replace")
-            || relates_to.event_id.as_ref() != Some(event_id)
-        {
-            return None;
+    let is_shown = match current {
+        LatestEventValue::Remote(event) if event.event_id() == Some(event_id) => true,
+        LatestEventValue::Remote(event) => {
+            // What is shown can be an edit itself.
+            let content = event.raw().get_field::<Content>("content").ok()??;
+            let relates_to = content.relates_to?;
+            relates_to.rel_type.as_deref() == Some("m.replace")
+                && relates_to.event_id.as_ref() == Some(event_id)
         }
+        LatestEventValue::LocalHasBeenSent { event_id: sent, .. } => sent == event_id,
+        LatestEventValue::LocalIsSending(_) | LatestEventValue::LocalCannotBeSent(_) => buffer
+            .last()
+            .is_some_and(|(transaction_id, _)| buffer.edited.get(transaction_id) == Some(event_id)),
+        LatestEventValue::None | LatestEventValue::RemoteInvite { .. } => false,
+    };
+    if !is_shown {
+        return None;
     }
 
     let new_content = serialized.raw().0.get_field("m.new_content").ok()??;
-    Some(LatestEventValue::LocalIsSending(LocalLatestEventValue {
+    let value = LatestEventValue::LocalIsSending(LocalLatestEventValue {
         timestamp: current.timestamp()?,
         content: SerializableEventContent::from_raw(new_content, "m.room.message".to_owned()),
-    }))
+    });
+    Some((event_id.clone(), value))
 }
 
 /// A buffer of the current [`LatestEventValue`] computed for local events seen
@@ -541,12 +575,15 @@ fn new_words(
 #[derive(Debug)]
 pub(super) struct BufferOfValuesForLocalEvents {
     buffer: Vec<(OwnedTransactionId, LatestEventValue)>,
+    /// Not part of the upstream SDK: the values that are new words for something
+    /// that was sent before, and for what.
+    edited: HashMap<OwnedTransactionId, OwnedEventId>,
 }
 
 impl BufferOfValuesForLocalEvents {
     /// Create a new [`BufferOfValuesForLocalEvents`].
     pub fn new() -> Self {
-        Self { buffer: Vec::with_capacity(2) }
+        Self { buffer: Vec::with_capacity(2), edited: HashMap::new() }
     }
 
     /// Not part of the upstream SDK: what the send queue holds from before this
@@ -633,7 +670,9 @@ impl BufferOfValuesForLocalEvents {
     ///
     /// Panics if `position` is strictly greater than buffer's length.
     fn remove(&mut self, position: usize) -> (OwnedTransactionId, LatestEventValue) {
-        self.buffer.remove(position)
+        let removed = self.buffer.remove(position);
+        self.edited.remove(&removed.0);
+        removed
     }
 
     /// Mark the `LatestEventValue` matching `transaction_id` as “cannot be
@@ -1683,11 +1722,11 @@ mod builder_tests {
         events::{
             AnyMessageLikeEventContent, AnySyncMessageLikeEvent, AnySyncTimelineEvent,
             SyncMessageLikeEvent, reaction::ReactionEventContent, relation::Annotation,
-            room::message::RoomMessageEventContent,
+            room::message::{ReplacementMetadata, RoomMessageEventContent},
         },
         owned_event_id, owned_room_id, room_id,
         serde::Raw,
-        user_id,
+        uint, user_id,
     };
     use serde_json::json;
 
@@ -3601,6 +3640,92 @@ mod builder_tests {
 
             assert_eq!(buffer.buffer.len(), 1);
         }
+    }
+
+    /// Not part of the upstream SDK: of two changes that wait to be sent, the
+    /// later one is shown.
+    #[async_test]
+    async fn test_local_edits_of_what_was_sent() {
+        let (client, room_id, room_send_queue, room_event_cache) = local_prelude().await;
+        let user_id = client.user_id().unwrap();
+        let sent = event_id!("$sent");
+        let f = EventFactory::new().sender(user_id).room(&room_id);
+        let shown = LatestEventValue::Remote(f.text_msg("a").event_id(sent).into());
+        let time = shown.timestamp();
+        let mut buffer = BufferOfValuesForLocalEvents::new();
+
+        let edit = |transaction_id: &str, target: &EventId, body: &str| {
+            let transaction_id = OwnedTransactionId::from(transaction_id);
+            let content = RoomMessageEventContent::text_plain(body)
+                .make_replacement(ReplacementMetadata::new(target.to_owned(), None));
+            RoomSendQueueUpdate::NewLocalEvent(LocalEcho {
+                content: LocalEchoContent::Event {
+                    serialized_event: SerializableEventContent::new(
+                        &AnyMessageLikeEventContent::RoomMessage(content),
+                    )
+                    .unwrap(),
+                    send_handle: SendHandle::new(
+                        room_send_queue.clone(),
+                        transaction_id.clone(),
+                        MilliSecondsSinceUnixEpoch::now(),
+                    ),
+                    send_error: None,
+                },
+                transaction_id,
+            })
+        };
+
+        let mut value = shown;
+        for (transaction_id, body) in [("t1", "b"), ("t2", "c")] {
+            let update = edit(transaction_id, sent, body);
+            value =
+                Builder::new_local(&update, &mut buffer, &room_event_cache, value, user_id, None)
+                    .await
+                    .unwrap();
+            assert_matches!(&value, LatestEventValue::LocalIsSending(local) => {
+                let content = local.content.raw().0.get_field::<String>("body").unwrap();
+                assert_eq!(content.unwrap(), body);
+            });
+            assert_eq!(value.timestamp(), time);
+        }
+
+        // It isn't about another message.
+        let update = edit("t3", event_id!("$other"), "d");
+        let other =
+            Builder::new_local(&update, &mut buffer, &room_event_cache, value, user_id, None).await;
+        assert!(other.is_none());
+    }
+
+    /// Not part of the upstream SDK: a message that couldn't be sent isn't shown
+    /// instead of what others wrote after it.
+    #[async_test]
+    async fn test_local_that_cannot_be_sent_is_older_than_a_remote() {
+        let (client, room_id, room_send_queue, room_event_cache) = local_prelude().await;
+        let user_id = client.user_id().unwrap();
+        let f = EventFactory::new().sender(user_id).room(&room_id);
+        let mut buffer = BufferOfValuesForLocalEvents::new();
+
+        for (transaction_id, body) in [("t1", "failed"), ("t2", "cancelled")] {
+            let transaction_id = OwnedTransactionId::from(transaction_id);
+            let content = new_local_echo_content(&room_send_queue, &transaction_id, body);
+            let update = RoomSendQueueUpdate::NewLocalEvent(LocalEcho { transaction_id, content });
+            let none = LatestEventValue::None;
+            Builder::new_local(&update, &mut buffer, &room_event_cache, none, user_id, None).await;
+        }
+        buffer.mark_cannot_be_sent(&OwnedTransactionId::from("t1"));
+
+        let later = MilliSecondsSinceUnixEpoch::now().get() + uint!(5_000);
+        let news = f.text_msg("news").event_id(event_id!("$news"));
+        let news = news.server_ts(MilliSecondsSinceUnixEpoch(later)).into_event();
+        room_event_cache.insert_sent_event_from_send_queue(news).await.unwrap();
+
+        let update = RoomSendQueueUpdate::CancelledLocalEvent {
+            transaction_id: OwnedTransactionId::from("t2"),
+        };
+        assert_remote_value_matches_room_message_with_body!(
+            Builder::new_local(&update, &mut buffer, &room_event_cache, LatestEventValue::None, user_id, None).await
+            => with body = "news"
+        );
     }
 
     #[async_test]

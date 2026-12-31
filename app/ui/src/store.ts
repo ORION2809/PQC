@@ -92,6 +92,7 @@ export const recoveryKept = new Store(true)
 ofAccount.push(() => recoveryKept.set(true))
 /** Without a connection no key can be made, and the chats are here all the same. */
 export const recoveryLater = new Store(false)
+ofAccount.push(() => recoveryLater.set(false))
 /** The settings are showing a new recovery key right now, so the big screen for it isn't needed. */
 export const recoveryInSettings = new Store(false)
 /** Here, and not in the screen that asks for it, so that a new key outlives a closed dialog. */

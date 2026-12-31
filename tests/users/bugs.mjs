@@ -2621,7 +2621,8 @@ const BUGS = {
       await ann.button('Block').last().click(); await wait(4000)
       const there = (await ann.rooms()).some((one) => one.id === chat)
       await ann.reload()
-      return { there: kept !== 'New name' || renamed !== 'New name' || !free || typed !== 'Annabel' || !there, seen: { kept, renamed, free, typed, chatStays: there } }
+      // It goes through later by itself, or it still stands there to be saved again.
+      return { there: ![null, 'New name'].includes(kept) || renamed !== 'New name' || !free || typed !== 'Annabel' || !there, seen: { kept, renamed, free, typed, chatStays: there } }
     },
   },
   B120: {
@@ -9405,12 +9406,26 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       const seen = { was: [] }, mark = `${Date.now() % 100_000}`; await ann.enter(pair); await wait(800); const mine = () => ann.messages().then((all) => all.findLast((one) => one.text.includes(mark)))
       ann.engine.line.far = 2500
       try {
-        await ann.field.fill(`at fvie ${mark}`); await ann.page.keyboard.press('Enter'); await until(mine, 5000); const { transaction } = await mine(); seen.waits = Boolean(transaction)
+        await ann.field.fill(`at fvie ${mark}`); await ann.page.keyboard.press('Enter'); await until(mine, 5000); const { transaction } = (await ask(ann, 'timeline.open', { room: pair })).items?.findLast((one) => one.text?.includes(mark)) ?? {}; seen.waits = Boolean(transaction)
         await ask(ann, 'timeline.edit', { room: pair, transaction, text: `at five ${mark}`, mentions: [] }); await until(async () => (await mine())?.text.startsWith('at five'), 5000)
         for (const end = Date.now() + 22_000; Date.now() < end; await wait(150)) { const { text = 'nothing' } = (await mine()) ?? {}; if (seen.was.at(-1) !== text) seen.was.push(text) }
       } finally { ann.engine.line.far = 0 }
       await ben.enter(pair); seen.there = Boolean(await until(async () => (await ben.messages()).some((one) => one.text === `at five ${mark}`), 30_000)); await ben.home()
       return { there: !seen.there || !seen.waits ? null : seen.was.length !== 1, seen }
+    },
+  },
+  B703: {
+    words: 'Files go out in the background, and others are picked meanwhile: when the first ones are through, the new ones and their words are gone',
+    async run({ ann, ben }, c) {
+      const seen = {}, { page } = ann, room = await c.together(ann.owner, [ben.owner], `Two lots ${Date.now() % 1000}`), tag = `w${Date.now() % 10_000}`; await ann.enter(room)
+      const figures = () => page.locator('.file-previews figure').count()
+      const engine = await tamper(ann, { 'timeline.send_file': { hold: true } })
+      await page.getByTestId('files').setInputFiles([file(c, 'photo', `${tag}a`), file(c, 'photo', `${tag}b`)]); await page.getByRole('dialog').getByRole('button', { name: 'Send', exact: true }).click(); await until(async () => await engine.held() > 0, 8000)
+      await page.keyboard.press('Escape'); await until(async () => !await page.getByLabel('Caption').count(), 3000); seen.hidden = !await page.getByLabel('Caption').count()
+      await page.getByTestId('files').setInputFiles([file(c, 'photo', `${tag}c`)]); await page.getByLabel('Caption').fill('from the pier'); await engine.honest();
+      await until(async () => await ann.page.locator('.message img').count() >= 2, 30_000); await wait(2500)
+      seen.stays = await figures(); seen.caption = await page.getByLabel('Caption').inputValue({ timeout: 1000 }).catch(() => null)
+      await ann.reload(); return { there: !seen.hidden ? null : !seen.stays || seen.caption !== 'from the pier', seen }
     },
   },
 }

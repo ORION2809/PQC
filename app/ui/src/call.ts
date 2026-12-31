@@ -94,7 +94,7 @@ async function followTo(ring: Ringing, { call: before, direct, contact }: Call) 
     const { others } = direct ? { others: 0 } : await run<{ others: number }>('calls.members', { room: ring.room }).catch(() => ({ others: 1 }))
     const now = call.get()
     if (now?.call !== before || now.status !== 'reconnecting') return
-    if (!others) return void attempt(joinCall({ ...now, id: now.room }, wanted.camera, { mic: wanted.mic, rings: false, answers: ring }))
+    if (!others) return void attempt(joinCall({ ...now, id: now.room }, wanted.camera, { mic: wanted.mic, rings: false, answers: ring, moves: true }))
     await wait(1000)
   }
 }
@@ -210,7 +210,7 @@ let right: string | null = null
 /** Two people started at the same moment. Everyone goes to the older call. */
 function follow(now: Call) {
   if (!right || right === now.call || now.status === 'connecting') return
-  void joinCall({ ...now, id: now.room }, wanted.camera, { mic: wanted.mic, rings: false, into: right }).catch((error) => say(words(error), 'error'))
+  void joinCall({ ...now, id: now.room }, wanted.camera, { mic: wanted.mic, rings: false, into: right, moves: true }).catch((error) => say(words(error), 'error'))
 }
 listen('calls.declined', ({ room, event, by, me }: { room: string; event: string; by: string; me?: boolean }) => {
   // The other one called at the same moment, and gave that up to come into this call.
@@ -428,8 +428,8 @@ const RINGS = 45_000
 
 let presses = 0
 
-/** `rings`: whether it may ring for the others if nobody is there. Not for someone who answers: they say which ring, as `answers`. `into`: the call that everyone goes to. */
-export async function joinCall(chat: Chat, video: boolean, { mic = true, rings = true, answers = null, into = null }: { mic?: boolean; rings?: boolean; answers?: Ringing | null; into?: string | null } = {}) {
+/** `rings`: whether it may ring for the others if nobody is there. Not for someone who answers: they say which ring, as `answers`. `into`: the call that everyone goes to. `moves`: the app does it by itself, so a small call stays small, and whoever writes meanwhile isn't disturbed. */
+export async function joinCall(chat: Chat, video: boolean, { mic = true, rings = true, answers = null, into = null, moves = false }: { mic?: boolean; rings?: boolean; answers?: Ringing | null; into?: string | null; moves?: boolean } = {}) {
   if (!isE2EESupported()) {
     throw { code: 'no_media_encryption', message: 'This system can’t encrypt calls, so Nacre doesn’t start one. Update it and try again.' }
   }
@@ -437,6 +437,7 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
   if (call.get()?.room === chat.id && call.get()?.status === 'connecting') return
   // Only the last press counts.
   const press = ++presses
+  const small = moves && Boolean(call.get()?.small)
   if (call.get()) await goodbye()
   if (press !== presses) return
   // The last goodbye can take a while on a slow line. Meanwhile the window stands there, and can be closed.
@@ -450,7 +451,7 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
   started = false
   ring = answers?.event ?? null
   right = null
-  call.set({ room: chat.id, name: chat.name, avatar: chat.avatar, direct: chat.direct, contact: chat.contact, names: {}, calls: rings && !answers, call: '', status: 'connecting', since: null, mic, camera: video, screen: false, seats: [], small: false })
+  call.set({ room: chat.id, name: chat.name, avatar: chat.avatar, direct: chat.direct, contact: chat.contact, names: {}, calls: rings && !answers, call: '', status: 'connecting', since: null, mic, camera: video, screen: false, seats: [], small })
   try {
     await before
     if (over()) return
@@ -1008,7 +1009,7 @@ async function seeWhetherOver(room: Room, words = 'The call ended while you were
     if (room.state !== ConnectionState.Connected) continue
     const { others, running, there } = await run<{ others: number; running: string | null; there: string[] }>('calls.members', { room: now.room }).catch(() => ({ others: 1, running: null, there: [] }))
     if (live?.room !== room || others) continue
-    if (running && running !== now.call && there.some(wasIn)) return void attempt(joinCall({ ...now, id: now.room }, wanted.camera, { mic: wanted.mic, rings: false }))
+    if (running && running !== now.call && there.some(wasIn)) return void attempt(joinCall({ ...now, id: now.room }, wanted.camera, { mic: wanted.mic, rings: false, moves: true }))
     if (times < 3) continue
     say(words)
     const ring = refused

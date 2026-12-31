@@ -53,6 +53,8 @@ jobs:
     strategy: { matrix: { which: "${{ fromJSON(needs.ready.outputs.versions) }}" } }
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    # Not in the file next to it: whoever could change that one could change this as well.
+    outputs: { sum: "${{ steps.sum.outputs.sum }}" }
     env: { CARGO_TARGET_DIR: /mnt/target, VERSION: "${{ matrix.which == 'new' && needs.ready.outputs.version || needs.ready.outputs.old }}" }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -99,6 +101,9 @@ jobs:
           for one in arm64 x86_64; do cp gen/android/app/build/outputs/apk/$one/release/app-$one-release-unsigned.apk ../../out/$one.apk; done
           ../../tests/release_is_clean.sh ../../out/*.apk
       - run: ls -l out && (unzip -lv out/arm64.apk | sort -k3 -n -r | head -8 || true)
+      - id: sum
+        if: matrix.which == 'new'
+        run: echo "sum=$(sha256sum < out/arm64.apk | cut -d' ' -f1)" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: "built-${{ matrix.which }}", path: out, retention-days: 1 }
 
@@ -114,6 +119,8 @@ jobs:
         with: { ref: "${{ matrix.which == 'new' && needs.ready.outputs.commit || needs.ready.outputs.before }}" }
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         id: built
+        # As above: these run beside the file that gets signed.
+        if: inputs.trial
         with:
           path: out
           key: release-people-2-${{ matrix.which == 'new' && needs.ready.outputs.commit || needs.ready.outputs.before }}
@@ -140,6 +147,10 @@ jobs:
         with: { ref: "${{ needs.ready.outputs.commit }}" }
       - env: { GH_TOKEN: "${{ github.token }}" }
         run: gh run download "$BUILT_BY" --pattern "built-*" --dir in
+      # In a trial the files can come from an earlier run, which nothing here knows the sum of.
+      - if: needs.build.outputs.sum != ''
+        env: { SUM: "${{ needs.build.outputs.sum }}" }
+        run: echo "$SUM  in/built-new/arm64.apk" | sha256sum --check --strict
       - run: |
           export KEY_PASSWORD=$(openssl rand -hex 16)
           keytool -genkeypair -storetype PKCS12 -keystore key.p12 -storepass "$KEY_PASSWORD" -alias nacre -keyalg RSA -keysize 4096 -validity 30 -dname 'CN=Nacre trial key'
@@ -185,8 +196,10 @@ jobs:
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
           tests/ci/apt.sh xvfb > /dev/null
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
-          python3 -m venv ~/synapse && ~/synapse/bin/pip install -q matrix-synapse==1.167.1
-          curl -fsSL --retry 5 --retry-all-errors https://github.com/livekit/livekit/releases/download/v1.14.1/livekit_1.14.1_linux_amd64.tar.gz | sudo tar xz -C /usr/local/bin livekit-server
+          # Checked as on a real server: this runs before the file is signed.
+          python3 -m venv ~/synapse && ~/synapse/bin/pip install -q --require-hashes -r hosting/server/requirements.txt
+          curl -fsSL --retry 5 --retry-all-errors -o /tmp/livekit.tar.gz https://github.com/livekit/livekit/releases/download/v1.14.1/livekit_1.14.1_linux_amd64.tar.gz
+          echo "29343c0fec9fd0ef87e68fd339eb7aae4b8c9c22217db7b5695bb0290f91eb54  /tmp/livekit.tar.gz" | sha256sum --check --strict && sudo tar xzf /tmp/livekit.tar.gz -C /usr/local/bin livekit-server
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 > /dev/null || true
           (cd app/ui && npm ci && node node_modules/electron/install.js)
           tar xf new/page.tar -C app/ui && chmod +x new/nacre-*
@@ -239,8 +252,10 @@ jobs:
       - env: { GH_TOKEN: "${{ github.token }}" }
         run: gh run download "$BUILT_BY" --pattern "people-*" --dir in
       - run: |
-          python3 -m venv ~/synapse && ~/synapse/bin/pip install -q matrix-synapse==1.167.1
-          curl -fsSL --retry 5 --retry-all-errors https://github.com/livekit/livekit/releases/download/v1.14.1/livekit_1.14.1_linux_amd64.tar.gz | sudo tar xz -C /usr/local/bin livekit-server
+          # Checked as on a real server: this runs before the file is signed.
+          python3 -m venv ~/synapse && ~/synapse/bin/pip install -q --require-hashes -r hosting/server/requirements.txt
+          curl -fsSL --retry 5 --retry-all-errors -o /tmp/livekit.tar.gz https://github.com/livekit/livekit/releases/download/v1.14.1/livekit_1.14.1_linux_amd64.tar.gz
+          echo "29343c0fec9fd0ef87e68fd339eb7aae4b8c9c22217db7b5695bb0290f91eb54  /tmp/livekit.tar.gz" | sha256sum --check --strict && sudo tar xzf /tmp/livekit.tar.gz -C /usr/local/bin livekit-server
           cc -shared -fPIC -O2 -o /tmp/shim.so tests/users/shim.c -ldl
           tests/ci/apt.sh xvfb > /dev/null
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 > /dev/null || true
@@ -263,16 +278,22 @@ jobs:
   # only after the owner has pressed "Approve". It checks out no code and builds nothing, so that
   # nothing from the repository or from a package runs beside the key.
   sign:
-    needs: [ready, phones, versions]
+    needs: [ready, build, phones, versions]
     if: ${{ !inputs.trial && !cancelled() && needs.phones.result == 'success' && needs.versions.result != 'failure' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: release
     permissions: { actions: read }
+    outputs: { sum: "${{ steps.sum.outputs.sum }}" }
     env: { VERSION: "${{ needs.ready.outputs.version }}" }
     steps:
       - env: { GH_TOKEN: "${{ github.token }}" }
         run: gh run download "$GITHUB_RUN_ID" --name built-new --dir in
+      - name: The file that was built and used on the phones, and no other
+        env: { SUM: "${{ needs.build.outputs.sum }}" }
+        run: |
+          [ ${#SUM} = 64 ]
+          echo "$SUM  in/arm64.apk" | sha256sum --check --strict
       - name: Sign with the project's key
         env:
           ANDROID_KEY: ${{ secrets.ANDROID_KEY }}             # nacre-android.p12, as base64
@@ -290,6 +311,8 @@ jobs:
           # An app signed with another key can't take the place of the one that people have.
           seen=$("$tools/apksigner" verify --min-sdk-version 28 --print-certs "out/Nacre-android.apk" | sed -n 's/^.*certificate SHA-256 digest: //p' | sort -u)
           [ "$(tr -d ': ' <<< "$FINGERPRINT" | tr 'A-F' 'a-f')" = "$seen" ]
+      - id: sum
+        run: echo "sum=$(sha256sum < out/Nacre-android.apk | cut -d' ' -f1)" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: signed, path: out, retention-days: 7 }
 
@@ -305,6 +328,12 @@ jobs:
         with: { ref: "${{ needs.ready.outputs.commit }}" }
       - env: { GH_TOKEN: "${{ github.token }}" }
         run: gh run download "$GITHUB_RUN_ID" --name "${{ inputs.trial && 'throwaway' || 'signed' }}" --dir in
+      - name: The file that was signed, and no other
+        if: ${{ !inputs.trial }}
+        env: { SUM: "${{ needs.sign.outputs.sum }}" }
+        run: |
+          [ ${#SUM} = 64 ]
+          echo "$SUM  in/Nacre-android.apk" | sha256sum --check --strict
       - name: A draft that nobody else sees
         run: |
           mkdir files

@@ -661,6 +661,11 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         in_store_events: &mut Vec<(OwnedEventId, Position)>,
         gap: Option<ChunkIdentifier>,
     ) -> Result<(), EventCacheError> {
+        // Only between two that it told again can something be missing.
+        if in_memory_events.is_empty() && in_store_events.is_empty() {
+            return Ok(());
+        }
+
         let place_of = |all: &[(OwnedEventId, Position)], event: &Event| {
             all.iter().find(|(id, _)| event.event_id() == Some(id)).map(|(_, place)| *place)
         };
@@ -710,7 +715,7 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         // somebody can have written in between. So it says nothing about others.
         let is_own = |event: &Event| event.sender().is_some_and(|it| it == self.state.own_user_id);
         let mut last_heard = None;
-        for (place, event, in_memory) in known {
+        for (index, (place, event, in_memory)) in known.iter().cloned().enumerate() {
             let Some(event_id) = event.event_id().map(ToOwned::to_owned) else { continue };
             let told = if in_memory { &*in_memory_events } else { &*in_store_events };
             if place_of(told, &event) == Some(place) {
@@ -742,7 +747,17 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
             let newer = events[after..]
                 .iter()
                 .position(|one| !is_own(one) && one.timestamp() > event.timestamp());
-            events.insert(newer.map_or(events.len(), |at| after + at), event.clone());
+            // Behind it can be ours alone. It doesn't pass the next one that stands
+            // behind it here.
+            let next = known[index + 1..].iter().find_map(|(place, one, in_memory)| {
+                let told = if *in_memory { &*in_memory_events } else { &*in_store_events };
+                (place_of(told, one) == Some(*place))
+                    .then(|| events.iter().position(|other| other.event_id() == one.event_id()))
+                    .flatten()
+                    .filter(|at| *at >= after)
+            });
+            let end = next.unwrap_or(events.len());
+            events.insert(newer.map_or(end, |at| (after + at).min(end)), event.clone());
             let told = if in_memory { &mut *in_memory_events } else { &mut *in_store_events };
             told.push((event_id, place));
             last_heard = event.timestamp();

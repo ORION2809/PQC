@@ -370,6 +370,9 @@ impl Engine {
                 for event in &events {
                     let info = event.encryption_info().map(|info| &**info);
                     has_news |= names::read(&active.client, event.raw(), info).await?;
+                }
+                for event in crate::missing::who_is_out_once(&events) {
+                    let info = event.encryption_info().map(|info| &**info);
                     crate::let_in::read_who_is_out(&room, event.raw(), info).await?;
                 }
                 let words = events.iter().map(|event| {
