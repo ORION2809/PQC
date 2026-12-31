@@ -228,11 +228,13 @@ impl Engine {
                         .map(|person| self.must_be_reachable(&active, person));
                     join_all(asked).await.into_iter().collect::<Result<()>>()?;
                 }
-                let_in::begin(client, &people).await?;
+                let_in::begin(client, &name, &people).await?;
                 let room = create(client, Some(name.clone()), topic, people.clone())
                     .await
                     .map_err(|error| too_many_at_once(error, people.len()))?;
+                is_a_group(&room).await?;
                 let_in::let_in(&room, &people).await?;
+                let_in::is_made(client, &name, &people).await?;
                 let_in::call_it(&room, &name).await?;
                 // The others wait for it before they write. If it fails, it's told again later.
                 if let Err(error) = let_in::tell(&room).await {
@@ -917,7 +919,7 @@ async fn begun_with(client: &Client, person: &UserId) -> Option<Room> {
             .creators()
             .is_some_and(|all| all.iter().any(|one| one == room.own_user_id()));
         if is_ours
-            && contact(&room).is_none()
+            && other_person(&room).await.is_none()
             && room.name().is_none_or(|name| name.is_empty())
             && room.active_members_count() <= 2
             // The server names the members of a new room only when it's asked.
@@ -1011,8 +1013,9 @@ async fn accept(client: &Client, room: &Room) -> Result<Option<OwnedUserId>> {
             }
         })?;
     }
-    if let Some(inviter) = &inviter {
-        is_with(room, inviter).await?;
+    match &inviter {
+        Some(inviter) => is_with(room, inviter).await?,
+        None => is_a_group(room).await?,
     }
     if let Some(host) = into_group
         && let Err(error) = let_in::came_in(room, &host).await
@@ -1702,20 +1705,30 @@ const FOR_TWO: &str = "nacre.for_two.";
 /// Remember whom this chat is with, now that something is sent to it. Later
 /// the server can't make a group of it, or put someone else in their place.
 pub(crate) async fn remember_contact(room: &Room) -> Result<()> {
-    match contact(room) {
+    match other_person(room).await {
         Some(contact) => is_with(room, &contact).await,
-        None => Ok(()),
+        None => is_a_group(room).await,
     }
+}
+
+/// Remember that this isn't a chat for two. The server could say later that it's one, with somebody of
+/// its own, and then nobody would ask any more who let them in.
+async fn is_a_group(room: &Room) -> Result<()> {
+    remember(room, "").await
 }
 
 /// The same when this device knows it by itself, because the chat was started or accepted here. The
 /// server could keep the list of such chats back, and then nobody would look who else is in it.
 async fn is_with(room: &Room, contact: &UserId) -> Result<()> {
+    remember(room, contact.as_str()).await
+}
+
+async fn remember(room: &Room, with: &str) -> Result<()> {
     if remembered(room).await?.is_none() {
         let key = format!("{FOR_TWO}{}", room.room_id());
         room.client()
             .state_store()
-            .set_custom_value(key.as_bytes(), contact.as_bytes().to_vec())
+            .set_custom_value(key.as_bytes(), with.as_bytes().to_vec())
             .await?;
     }
     Ok(())
@@ -1731,7 +1744,13 @@ pub(crate) async fn forget_contact(client: &Client, room: &RoomId) -> Result<()>
     Ok(())
 }
 
-async fn remembered(room: &Room) -> Result<Option<OwnedUserId>> {
+enum Known {
+    ForTwo(OwnedUserId),
+    Group,
+}
+
+/// What this device wrote down about whom the chat is with.
+async fn remembered(room: &Room) -> Result<Option<Known>> {
     let key = format!("{FOR_TWO}{}", room.room_id());
     let client = room.client();
     let saved = client
@@ -1740,13 +1759,31 @@ async fn remembered(room: &Room) -> Result<Option<OwnedUserId>> {
         .await?;
     Ok(saved
         .and_then(|saved| String::from_utf8(saved).ok())
-        .and_then(|saved| UserId::parse(saved).ok()))
+        .and_then(|saved| match &*saved {
+            "" => Some(Known::Group),
+            contact => UserId::parse(contact).ok().map(Known::ForTwo),
+        }))
+}
+
+/// The other person of a chat for two. The server's word on it counts only for a chat of which this
+/// device knows nothing yet.
+async fn with_whom(room: &Room) -> Result<Option<OwnedUserId>> {
+    Ok(match remembered(room).await? {
+        Some(Known::ForTwo(contact)) => Some(contact),
+        Some(Known::Group) => None,
+        None => match contact(room) {
+            Some(_) if let_in::knows_people(room).await? => None,
+            contact => contact,
+        },
+    })
 }
 
 /// The other person of a chat for two.
 pub(crate) async fn other_person(room: &Room) -> Option<OwnedUserId> {
-    let known = remembered(room).await.ok().flatten();
-    known.or_else(|| contact(room))
+    with_whom(room).await.unwrap_or_else(|error| {
+        tracing::warn!("Nobody can say whom a chat is with: {error}");
+        contact(room)
+    })
 }
 
 pub(crate) async fn has_left(room: &Room, user: &UserId) -> bool {
@@ -1768,7 +1805,7 @@ pub(crate) async fn has_left(room: &Room, user: &UserId) -> bool {
 ///
 /// If the device can't look that up right now, it's an error, or they would seem to be alone.
 pub(crate) async fn intruders(room: &Room) -> Result<Vec<OwnedUserId>> {
-    let Some(contact) = remembered(room).await?.or_else(|| contact(room)) else {
+    let Some(contact) = with_whom(room).await? else {
         return Ok(Vec::new());
     };
     let members = room.members_no_sync(RoomMemberships::ACTIVE).await?;
@@ -1901,6 +1938,9 @@ fn who_came(
 /// Whether this is a chat for two, and only two are in it. The server's word on it counts until
 /// something was sent there, see `remember_contact`.
 pub(crate) async fn is_direct(room: &Room) -> bool {
+    if matches!(remembered(room).await, Ok(Some(Known::Group))) {
+        return false;
+    }
     let known = other_person(room).await.is_some() || room.is_direct().await.unwrap_or(false);
     known && is_for_two(room).await
 }

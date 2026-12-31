@@ -541,6 +541,97 @@ async fn whoever_is_out_lets_nobody_in_who_comes_later() {
     never_reads(&eve, &room, "Not for Eve").await;
 }
 
+/// The list of chats for two is the server's, and so is the word on who left. With both, a group would
+/// look like a chat with somebody of its own, and nobody would ask who let them in.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_makes_no_chat_for_two_of_a_group() {
+    let Some(server) = server() else { return };
+    let ((alice, alice_id, _), (bob, bob_id, _), (carol, carol_id, _), (eve, eve_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol"),
+        register(&server, "eve")
+    );
+    let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
+    let forged = ByHand::new(&server, &alice_id).await;
+    let invite = json!({ "user_id": eve_id });
+    forged
+        .ask("POST", &format!("rooms/{room}/invite"), invite)
+        .await;
+    comes(&eve, &room).await;
+    for one in [&bob_id, &carol_id] {
+        let who = json!({ "user_id": one });
+        forged.ask("POST", &format!("rooms/{room}/kick"), who).await;
+    }
+    let list = format!("user/{alice_id}/account_data/m.direct");
+    forged.ask("PUT", &list, json!({ &eve_id: [room] })).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let all = alice.run("rooms.list", json!({})).await;
+    let all = all["rooms"].as_array().unwrap();
+    let one = all.iter().find(|one| one["id"] == *room).unwrap();
+    assert!(one["contact"].is_null(), "{one}");
+    are_there(&[&alice], &room, 2).await;
+    assert_eq!(strangers(&alice, &room).await, json!([eve_id]));
+    assert_eq!(says(&alice, &room, "Not for Eve").await, "not_let_in");
+    never_reads(&eve, &room, "Not for Eve").await;
+}
+
+/// Bob's device never got Carol's keys. So all that it knows of her is an address, and that says nothing
+/// to whoever comes next: the server could show them somebody else under it.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_vouches_for_an_address_alone() {
+    let Some(server) = server() else { return };
+    let to_bob = Liar::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _), (carol, carol_id, _), (dan, dan_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&to_bob.address, "bob"),
+        register(&server, "carol"),
+        register(&server, "dan")
+    );
+    let room = group(&alice, &[(&bob, &bob_id)]).await;
+    let admin = json!({ "room": room, "user": bob_id, "admin": true });
+    alice.run("rooms.set_role", admin).await;
+    let hidden = carol_id.clone();
+    to_bob.tell(move |path, answer| {
+        if path.contains("/keys/query") {
+            for kind in answer.as_object_mut().unwrap().values_mut() {
+                if let Some(users) = kind.as_object_mut() {
+                    users.remove(&hidden);
+                }
+            }
+        }
+    });
+    let who = json!({ "room": room, "user": carol_id });
+    alice.run("rooms.invite", who).await;
+    comes(&carol, &room).await;
+    are_there(&[&alice, &bob], &room, 3).await;
+    all_belong(&bob, &room).await;
+
+    let there = json!({ "room": room });
+    bob.until("his role", "rooms.info", there, |info| {
+        let all = info["people"].as_array().unwrap();
+        all.iter()
+            .any(|one| one["user_id"] == *bob_id && one["admin"] == true)
+    })
+    .await;
+    let who = json!({ "room": room, "user": dan_id });
+    bob.run("rooms.invite", who).await;
+    let by_hand = ByHand::new(&server, &bob_id).await;
+    let place = format!("rooms/{room}/state/io.github.orion2809.people/{bob_id}");
+    let said = by_hand.ask("GET", &place, Value::Null).await;
+    let words: Value = serde_json::from_str(said["words"].as_str().unwrap()).unwrap();
+    // The first number says how often somebody let them in.
+    let is_in = |user: &String| words["people"][user][0].as_u64().unwrap_or(0) > 0;
+    assert!(is_in(&dan_id), "{words}");
+    assert!(!is_in(&carol_id), "{words}");
+    // Alice knows her, and says so.
+    comes(&dan, &room).await;
+    are_there(&[&dan], &room, 4).await;
+    all_belong(&dan, &room).await;
+    assert_eq!(says(&dan, &room, "Hello Carol").await, "fine");
+    carol.sees(&room, "Hello Carol").await;
+}
+
 /// The other devices of someone who accepted an invitation didn't see it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_device_knows_who_belongs_in_a_group() {

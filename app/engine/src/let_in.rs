@@ -79,7 +79,7 @@ const BOOK: &str = "nacre.let_in.";
 /// The groups that this device had before it kept books are noted once.
 const STARTED: &[u8] = b"nacre.let_in";
 /// The people of groups that are being made, in case the app ends before the server's answer.
-const BEGUN: &[u8] = b"nacre.let_in.begun";
+const BEGUN: &[u8] = b"nacre.let_in.being_made";
 /// Nobody is let in so often. Someone who says so wants that nobody can be let in any more.
 const STEPS: u64 = 1_000;
 /// So much more often than this device knows somebody can have been let in.
@@ -273,9 +273,20 @@ struct Book {
     /// for this device, but not for saying it to the others.
     #[serde(default)]
     late: BTreeSet<OwnedUserId>,
-    /// Who went, and when, while nobody has looked yet at whom they let in before that.
+    /// Who went, while nobody has looked yet at whom they let in before that.
     #[serde(default)]
-    goodbyes: BTreeMap<OwnedUserId, u64>,
+    goodbyes: BTreeMap<OwnedUserId, Goodbye>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Goodbye {
+    /// When they went, as they or the server say.
+    at: u64,
+    /// When this device heard of it, by the server's clock. Whoever comes after that isn't let in by
+    /// somebody who's out.
+    heard: u64,
+    /// Those who were there then, or invited, and whom nobody else had let in.
+    with: BTreeSet<OwnedUserId>,
 }
 
 /// Somebody is out of a group.
@@ -971,6 +982,7 @@ async fn note_who_is_out(
     // words count: they could have said them a moment earlier. When somebody else puts them out, it's
     // not so, or they and the server could bring in whomever they like after that.
     // They're read in `learn`, because the news of all chats wait for this here.
+    let with = unknown_there(room, sender).await?;
     let after = change(room, |book| {
         for Out { user, at, often } in &count {
             if user == sender {
@@ -978,7 +990,8 @@ async fn note_who_is_out(
                     continue;
                 }
                 if book.words.has(user) {
-                    book.goodbyes.insert(user.clone(), (*at).min(until));
+                    book.goodbyes
+                        .insert(user.clone(), goodbye((*at).min(until), &with));
                 }
                 book.said_so.insert(user.clone());
             } else {
@@ -997,11 +1010,12 @@ async fn note_who_is_out(
 
 async fn left(room: &Room, user: &UserId, time: u64) -> Result<()> {
     let own = room.own_user_id();
+    let with = unknown_there(room, user).await?;
     change(room, |book| {
         // Whom they let in before they went is still in the chat. After a break, both can come
         // together. All other chats wait for this here, so nobody is asked anything yet.
         if user != own && book.words.has(user) {
-            book.goodbyes.insert(user.to_owned(), time);
+            book.goodbyes.insert(user.to_owned(), goodbye(time, &with));
         }
         book.said_so.remove(user);
         book.stay.remove(user);
@@ -1011,6 +1025,29 @@ async fn left(room: &Room, user: &UserId, time: u64) -> Result<()> {
     Ok(())
 }
 
+fn goodbye(at: u64, with: &BTreeSet<OwnedUserId>) -> Goodbye {
+    Goodbye {
+        at,
+        heard: there(),
+        with: with.clone(),
+    }
+}
+
+/// Those in the chat, or invited, of whom this device doesn't know who let them in, when somebody goes
+/// who could have.
+async fn unknown_there(room: &Room, gone: &UserId) -> Result<BTreeSet<OwnedUserId>> {
+    let book: Book = load(&room.client(), &key(room)).await?;
+    if !book.words.has(gone) {
+        return Ok(BTreeSet::new());
+    }
+    let there = room.members_no_sync(RoomMemberships::ACTIVE).await?;
+    let users = there.iter().map(|member| member.user_id());
+    Ok(users
+        .filter(|user| !book.words.has(user))
+        .map(ToOwned::to_owned)
+        .collect())
+}
+
 /// Read what those said who went, until they went. A server that keeps to itself that they went, and lets
 /// them say more, gets nobody in by that.
 async fn learn_late(room: &Room, before: Book) -> Result<Book> {
@@ -1018,16 +1055,16 @@ async fn learn_late(room: &Room, before: Book) -> Result<Book> {
     if !room.are_members_synced() {
         let _ = crate::error::soon(room.sync_members()).await;
     }
-    for (user, time) in &before.goodbyes {
+    for (user, goodbye) in &before.goodbyes {
         let (signed, is_newest) = last_words_of(room, user).await?;
         if let Some(signed) = signed {
             let words = BTreeMap::from([(user.clone(), signed)]);
-            learn_from(room, words, Some((user, *time))).await?;
+            learn_from(room, words, Some((user, goodbye))).await?;
         }
         if is_newest && room.are_members_synced() {
             change(room, |book| {
                 // Unless they went once more meanwhile.
-                if book.goodbyes.get(user) == Some(time) {
+                if book.goodbyes.get(user) == Some(goodbye) {
                     book.goodbyes.remove(user);
                 }
             })
@@ -1089,13 +1126,34 @@ pub(crate) async fn came_in(room: &Room, host: &UserId) -> Result<()> {
 }
 
 /// A group with these people is being made.
-pub(crate) async fn begin(client: &Client, people: &[OwnedUserId]) -> Result<()> {
-    let mut begun: Vec<Vec<OwnedUserId>> = load(client, BEGUN).await?;
-    begun.push(people.to_vec());
+pub(crate) async fn begin(client: &Client, name: &str, people: &[OwnedUserId]) -> Result<()> {
+    let mut begun: Vec<(String, Vec<OwnedUserId>)> = load(client, BEGUN).await?;
+    begun.push((name.to_owned(), people.to_vec()));
     // Those that never came to anything.
     let old = begun.len().saturating_sub(20);
     begun.drain(..old);
     save(client, BEGUN, &begun).await
+}
+
+/// It's made, and this device has noted who is in it. The server can't show another one as that one
+/// later.
+pub(crate) async fn is_made(client: &Client, name: &str, people: &[OwnedUserId]) -> Result<()> {
+    let mut begun: Vec<(String, Vec<OwnedUserId>)> = load(client, BEGUN).await?;
+    if let Some(at) = begun
+        .iter()
+        .position(|(its, with)| its == name && with == people)
+    {
+        begun.remove(at);
+        save(client, BEGUN, &begun).await?;
+    }
+    Ok(())
+}
+
+/// Whether this device has noted who belongs in this chat. It does that only for groups.
+pub(crate) async fn knows_people(room: &Room) -> Result<bool> {
+    let book: Book = load(&room.client(), &key(room)).await?;
+    let own = room.own_user_id();
+    Ok(book.words.inside.keys().any(|user| user != own))
 }
 
 /// What the members of a chat say about each other, as far as it's here.
@@ -1188,7 +1246,7 @@ async fn learn(room: &Room) -> Result<Book> {
 async fn learn_from(
     room: &Room,
     words: BTreeMap<OwnedUserId, Signed>,
-    left: Option<(&UserId, u64)>,
+    left: Option<(&UserId, &Goodbye)>,
 ) -> Result<Book> {
     let own = room.own_user_id();
     let mut book: Book = load(&room.client(), &key(room)).await?;
@@ -1250,9 +1308,27 @@ async fn learn_from(
         // Somebody can be let in a moment before they're seen. Then these words are read once more.
         let again = user != own && said.only_about(&seen);
         let too_late = match left {
-            Some((gone, time)) if gone == user => said.words.only_until(time),
+            Some((gone, goodbye)) if gone == user => {
+                let there = room.members_no_sync(RoomMemberships::ACTIVE).await?;
+                let came = |user: &OwnedUserId| {
+                    let member = there.iter().find(|member| member.user_id() == *user);
+                    member.and_then(since)
+                };
+                said.words.inside.retain(|user, _| {
+                    goodbye.with.contains(user)
+                        || came(user).is_some_and(|since| since <= goodbye.heard)
+                });
+                said.words.only_until(goodbye.at)
+            }
             _ => false,
         };
+        // Of somebody without a name for their keys the words say only that the server showed them.
+        // The next one could be shown somebody else under that address.
+        if user != own {
+            said.words
+                .inside
+                .retain(|one, _| *one == user || one == own || said.who.contains_key(one));
+        }
         let again = again || too_late;
         said.words = said.words.said_by(&user, right_now());
         for out in said.words.outside.keys().cloned().collect::<Vec<_>>() {
@@ -1354,20 +1430,21 @@ async fn adopt(room: &Room) -> Result<Book> {
     if !made_here {
         return Ok(Book::default());
     }
-    let begun: Vec<Vec<OwnedUserId>> = load(&room.client(), BEGUN).await?;
+    let begun: Vec<(String, Vec<OwnedUserId>)> = load(&room.client(), BEGUN).await?;
     let there = room.members_no_sync(RoomMemberships::ACTIVE).await?;
     let others: Vec<OwnedUserId> = there
         .iter()
         .map(|member| member.user_id().to_owned())
         .filter(|user| user != own)
         .collect();
-    let ours = begun
-        .into_iter()
-        .find(|people| others.iter().all(|user| people.contains(user)));
-    let Some(people) = ours.filter(|_| !others.is_empty()) else {
+    let ours = begun.into_iter().find(|(name, people)| {
+        room.name().as_ref() == Some(name) && others.iter().all(|user| people.contains(user))
+    });
+    let Some((name, people)) = ours.filter(|_| !others.is_empty()) else {
         return Ok(Book::default());
     };
     note_let_in(room, &people, &BTreeMap::new()).await?;
+    is_made(&room.client(), &name, &people).await?;
     load(&room.client(), &key(room)).await
 }
 
@@ -1814,9 +1891,9 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
     };
     let to_say = is_old(&said.who)
         || book.mine.iter().any(|user| {
-            let nameless = who.contains_key(user) && !said.who.contains_key(user);
+            let nameless = !said.who.contains_key(user);
             let unheard = said.words.most(user) < book.words.most(user);
-            book.words.has(user) && (unheard || nameless)
+            book.words.has(user) && who.contains_key(user) && (unheard || nameless)
         })
         || says_it_for_them
         || book.named_here && said.named != book.named
@@ -1827,24 +1904,32 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
     let known_picture = [&said.pictured, &noted.pictured].contains(&&book.pictured);
     let known_look = known_name && known_picture;
     let to_note = !to_say && (is_old(&noted.who) || !known.covers(&book.words) || !known_look);
-    let now = Said {
+    let to_own = Said {
         words: book.words,
         who,
         named: book.named,
         pictured: book.pictured,
     };
+    // Whom this device doesn't know by their keys, it knows only from the server. The others would take
+    // its word for whomever the server shows them under that address.
+    let mut to_others = to_own.clone();
+    to_others
+        .words
+        .inside
+        .retain(|user, _| user == own || to_own.who.contains_key(user));
 
     for (due, to_all) in [(to_say, true), (to_note, false)] {
+        let now = if to_all { &to_others } else { &to_own };
         let place = (own.to_owned(), room.room_id().to_owned(), to_all);
         let just_told = TOLD
             .lock()
             .expect("not poisoned")
             .get(&place)
-            .is_some_and(|(told, at)| *told == now && at.elapsed() < SEND_AGAIN);
+            .is_some_and(|(told, at)| told == now && at.elapsed() < SEND_AGAIN);
         if !due || just_told {
             continue;
         }
-        let words = serde_json::to_string(&now)?;
+        let words = serde_json::to_string(now)?;
         let encryption = room.client().encryption();
         // Until this device is approved, nobody would believe it.
         let Some(signature) = encryption.sign_words(room.room_id(), &words).await else {

@@ -49,9 +49,16 @@ pub const WRITTEN: &str = "io.github.orion2809.written";
 /// the encryption. It does if one of the two says nothing: it's from an older
 /// version then, or wasn't encrypted.
 pub fn is_meant_for<T, U>(change: &Raw<T>, message: &Raw<U>) -> bool {
+    belongs_to(change).is_none_or(|names| is_one_of(message, &names))
+}
+
+/// Whether this message has one of these names. An own message that went out more
+/// than once has several. One without any was stored by an older version.
+pub fn is_one_of<T>(message: &Raw<T>, names: &[String]) -> bool {
     let place = message.get_field::<String>(PLACE).ok().flatten();
-    let names = belongs_to(change);
-    names.zip(place).is_none_or(|(names, place)| names.contains(&place))
+    let places = message.get_field::<Vec<String>>(PLACES).ok().flatten();
+    let mut all = place.into_iter().chain(places.into_iter().flatten()).peekable();
+    all.peek().is_none() || all.any(|place| names.contains(&place))
 }
 
 /// The message that an event belongs to, as its sender says. If that one went
@@ -123,7 +130,7 @@ pub fn place_of<T>(content: &Raw<T>) -> Option<String> {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{BELONGS_TO, PLACE, Raw, WRITTEN, is_meant_for, newest_of};
+    use super::{BELONGS_TO, PLACE, PLACES, Raw, WRITTEN, is_meant_for, newest_of};
 
     fn change(place: &str, written: u64) -> Raw<Value> {
         Raw::new(&json!({ PLACE: place, WRITTEN: written })).unwrap().cast_unchecked()
@@ -168,5 +175,9 @@ mod tests {
         let nothing = Raw::new(&json!({ "content": {} })).unwrap();
         assert!(is_meant_for(&nothing, &message(Some("a:1"))));
         assert!(is_meant_for(&change(json!("a:1")), &message(None)));
+        // An own message that went out twice.
+        let twice = Raw::new(&json!({ PLACES: ["a:1", "a:2"] })).unwrap();
+        assert!(is_meant_for(&change(json!("a:2")), &twice));
+        assert!(!is_meant_for(&change(json!("a:3")), &twice));
     }
 }

@@ -200,11 +200,10 @@ impl Aggregation {
     #[cfg(feature = "post-quantum")]
     fn is_meant_for(&self, event: &EventTimelineItem) -> bool {
         let Some(belongs_to) = &self.belongs_to else { return true };
-        let place = event.encryption_info().and(event.original_json()).and_then(|json| {
-            json.get_field::<String>(matrix_sdk_base::crypto::olm::PLACE).ok().flatten()
-        });
-        // It's not there in what was stored by an older version.
-        place.is_none_or(|place| belongs_to.contains(&place))
+        let message = event.encryption_info().and(event.original_json());
+        message.is_none_or(|message| {
+            matrix_sdk_base::crypto::olm::is_one_of(message, belongs_to)
+        })
     }
 
     #[cfg(not(feature = "post-quantum"))]
@@ -224,11 +223,8 @@ impl Aggregation {
 #[cfg(feature = "post-quantum")]
 pub(super) fn was_meant_for(edit: &TimelineEvent, original: &TimelineEvent) -> bool {
     let Some(belongs_to) = matrix_sdk_base::crypto::olm::belongs_to(edit.raw()) else { return true };
-    let place = original.encryption_info().and_then(|_| {
-        let place = matrix_sdk_base::crypto::olm::PLACE;
-        original.raw().get_field::<String>(place).ok().flatten()
-    });
-    place.is_none_or(|place| belongs_to.contains(&place))
+    original.encryption_info().is_none()
+        || matrix_sdk_base::crypto::olm::is_one_of(original.raw(), &belongs_to)
 }
 
 #[cfg(not(feature = "post-quantum"))]

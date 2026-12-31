@@ -237,6 +237,13 @@ Each device keeps a book of who belongs in each group:
   accepted, from admins, and from one's own devices. Otherwise any member could shut out all others.
 - Nobody lets themselves in, and a time in `at` that lies ahead counts as now. A member could otherwise make
   sure in advance that they, or somebody they help, stay in the book after they were taken out.
+- Whoever is named without a fingerprint isn't believed to be in, and nobody says it of others: an address alone is
+  only what the server showed. Such a person counts as nobody's until somebody who knows them says so.
+- Whoever went can have said a moment before whom they let in, and that counts, for those who were in the group or invited
+  when this device heard that they went. It brings in nobody who comes later.
+- Which chats are for two is a list on the server. A device writes down that a chat is a group when it makes one, accepts
+  an invitation to one or writes there, and a chat with a book is one. After that the list can't turn it into a chat for two,
+  where nobody looks who let somebody in.
 - The book stands in the account too, signed in the same way, for one's other devices.
 - The groups that a device had before this began with everyone who was in them.
 
