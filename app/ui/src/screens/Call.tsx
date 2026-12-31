@@ -304,7 +304,7 @@ function FullCall({ now }: { now: Call }) {
             <p className="call-words" aria-hidden>{statusWords(now) || clock}</p>
             {/* Without a picture nothing else says why it's quiet. */}
             <p className="call-quiet" role="status">
-              {main?.away ? `${nameIn(now, main)} is in the call, but not connected` : main?.muted ? <><MicOff size={15} aria-hidden /> {nameIn(now, main)} is muted</> : main && !main.open && now.status === 'on' ? 'Waiting for the key…' : main?.weak ? <><WifiOff size={15} aria-hidden /> {nameIn(now, main)} has a weak connection</> : main && !now.direct ? `With ${nameIn(now, main)}` : null}
+              {main?.other ? `The security identity of ${nameIn(now, main)} changed` : main?.away ? `${nameIn(now, main)} is in the call, but not connected` : main?.muted ? <><MicOff size={15} aria-hidden /> {nameIn(now, main)} is muted</> : main && !main.open && now.status === 'on' ? 'Waiting for the key…' : main?.weak ? <><WifiOff size={15} aria-hidden /> {nameIn(now, main)} has a weak connection</> : main && !now.direct ? `With ${nameIn(now, main)}` : null}
             </p>
           </div>
         ) : focus ? (
@@ -345,7 +345,7 @@ function Tile({ seat, track, large, contain }: { seat: Seat; track: Track | null
   return (
     <div className={`tile ${large ? 'large' : ''}`} data-speaking={seat.speaking} data-user={seat.user} data-identity={seat.identity}>
       {track && (seat.open || seat.me) ? <Picture track={track} mirror={seat.me && !contain} contain={contain} /> : <Avatar name={name} seed={seat.user} size={large ? 120 : 64} />}
-      {seat.away ? <span className="tile-wait">Not connected</span> : !seat.open && !seat.me && <span className="tile-wait">{offline ? 'You’re offline, trying again…' : 'Waiting for the key…'}</span>}
+      {seat.other ? <span className="tile-wait">Security identity changed</span> : seat.away ? <span className="tile-wait">Not connected</span> : !seat.open && !seat.me && <span className="tile-wait">{offline ? 'You’re offline, trying again…' : 'Waiting for the key…'}</span>}
       <span className="tile-name">{seat.muted && <MicOff size={13} aria-label="Muted" />}{seat.weak && <WifiOff size={13} aria-label="Weak connection" />}{name}</span>
     </div>
   )

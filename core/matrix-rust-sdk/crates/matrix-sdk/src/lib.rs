@@ -81,7 +81,7 @@ pub mod message_search;
 pub use account::Account;
 pub use authentication::{AuthApi, AuthSession, SessionTokens};
 #[cfg(feature = "post-quantum")]
-pub use client::SendGuard;
+pub use client::{LeftOut, SendGuard};
 pub use client::homeserver_capabilities::HomeserverCapabilities;
 #[cfg(feature = "experimental-search")]
 pub mod search_index;

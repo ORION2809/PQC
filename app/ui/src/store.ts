@@ -235,8 +235,8 @@ app.subscribe(() => {
 })
 /** Signing out. Without a connection the server doesn't hear of it, and the person has to know. */
 export async function signOut() {
-  const answer = await attempt(run<{ still_listed?: boolean } | null>('account.logout'))
-  if (answer?.still_listed) say('The server can’t be reached, so this device is still in your list. Remove it under Devices on another one.', 'error')
+  const answer = await attempt(run<{ still_listed?: boolean; asked?: boolean } | null>('account.logout'))
+  if (answer?.still_listed) say(answer.asked === false ? 'This device can still be in your list. Look under Devices on another one, and remove it there.' : 'The server can’t be reached, so this device is still in your list. Remove it under Devices on another one.', 'error')
 }
 /** Someone went to another chat, or answered a call, while they spoke. What they said waits in its chat. */
 export async function keepVoice(room: string, voice: VoiceRecorder, reply_to?: string | null) {

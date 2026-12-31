@@ -900,6 +900,17 @@ impl Engine {
     /// A message can wait for a connection, and the chat can change meanwhile.
     /// So the same questions are asked again at the moment it goes out.
     pub(crate) fn guard_sending(&self, client: &matrix_sdk::Client) {
+        // By then the server can have less to give than when the person pressed “Send”, or it didn't answer
+        // that question in time.
+        let engine = self.clone();
+        client.say_who_was_left_out(Box::new(move |room, people| {
+            let engine = engine.clone();
+            tokio::spawn(async move {
+                if let Err(error) = engine.say_who_cant_read(&room, people).await {
+                    tracing::warn!("Somebody can't read a message, and why isn't known: {error}");
+                }
+            });
+        }));
         let engine = self.clone();
         client.set_send_guard(Box::new(move |room, belongs_to| {
             let engine = engine.clone();
@@ -1109,6 +1120,10 @@ impl Engine {
                 "Not sent: they have no device right now that could open it. They may have signed out everywhere. Try again later.",
             ));
         }
+        self.say_who_cant_read(room, unreachable).await
+    }
+
+    async fn say_who_cant_read(&self, room: &Room, unreachable: Vec<OwnedUserId>) -> Result<()> {
         // The chat says it already if someone's app is too old or their keys are incomplete.
         let mut news = Vec::new();
         for user in unreachable {

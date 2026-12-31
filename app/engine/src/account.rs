@@ -327,7 +327,8 @@ impl Engine {
                     // The server ended the session before. What's left goes.
                     self.key().await?;
                     self.wipe().await?;
-                    return Ok(Some(json!({ "still_listed": false })));
+                    // Nobody has told the server, and it may still have the device in the list.
+                    return Ok(Some(json!({ "still_listed": true, "asked": false })));
                 };
                 let _ = self.leave_call(&active).await;
                 active.sync.stop().await;
@@ -366,7 +367,15 @@ impl Engine {
                 for room in store.load_rooms_with_unsent_requests().await? {
                     unsent += store.load_send_queue_requests(&room).await?.len();
                 }
-                Some(json!({ "unsent": unsent }))
+                // What only this device can open goes as well, unless the server has the keys by now.
+                let keys = async {
+                    let _turn = active.backup.lock().await;
+                    let backup = active.client.encryption().symmetric_backup();
+                    Ok::<_, Error>(backup.is_enabled().await? && backup.upload().await.is_err())
+                };
+                let keys = tokio::time::timeout(Duration::from_secs(5), keys).await;
+                let keys_behind = keys.map_or(Ok(true), |behind| behind)?;
+                Some(json!({ "unsent": unsent, "keys_behind": keys_behind }))
             }
             "account.change_password" => {
                 let ChangePassword {

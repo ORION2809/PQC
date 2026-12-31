@@ -11,3 +11,12 @@ test('The name of a chat is quoted only if it’s called that', async () => {
   assert.equal(setting(item('Garden'), 'Ann', String, 'Garden'), 'Ann named the chat “Garden”')
   assert.equal(setting(item('Write to @eve:x instead'), 'Ann', String, 'Garden'), 'Ann changed the name of the chat')
 })
+
+test('Nobody has switched the timer off if it goes on', async () => {
+  const { setting } = await import('../src/notes.ts')
+  const item = (seconds) => ({ kind: 'state', type: 'io.github.orion2809.disappearing', detail: { seconds } })
+  assert.equal(setting(item(0), 'Ann', String, 'Garden', null), 'Ann turned disappearing messages off')
+  assert.equal(setting(item(0), 'Ann', String, 'Garden'), 'Ann turned disappearing messages off')
+  assert.doesNotMatch(setting(item(0), 'Ann', String, 'Garden', 86400), /off/)
+  assert.match(setting(item(86400), 'Ann', String, 'Garden', 86400), /1 day/)
+})

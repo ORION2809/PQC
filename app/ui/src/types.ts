@@ -4,6 +4,10 @@ export type Protection = {
   device_approved: boolean
   recovery: boolean
   backup: boolean
+  /** A device that was removed knows its key. */
+  backup_shared?: boolean
+  /** The server hasn't taken the newest keys for some minutes. */
+  backup_late?: boolean
   /** False once the server has refused to show this device's certificate to others. */
   certificate_shown: boolean
   key_exchange: string

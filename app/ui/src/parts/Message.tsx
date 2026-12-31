@@ -45,11 +45,11 @@ const PROBLEMS: Record<string, string> = {
 /** The name of a person, or another one for them, with the address if someone could take them for somebody else. */
 export type Called = (user: string, name?: string | null) => string
 
-export function Note({ item, me, nameOf, called, title }: { item: Item; me: string; nameOf: (user: string) => string; called: Called; title: string }) {
+export function Note({ item, me, nameOf, called, title, timer }: { item: Item; me: string; nameOf: (user: string) => string; called: Called; title: string; timer?: number | null }) {
   if (item.kind === 'profile') return <div className="note">{item.change === 'picture' ? `${nameOf(item.sender)} changed their picture` : profileChange(item)}</div>
   const by = item.sender === me ? 'You' : called(item.sender, item.name)
   const who = item.person === me ? 'You' : called(item.person ?? '', item.person_name)
-  return <div className="note">{item.kind === 'state' ? setting(item, by, (user) => (user === me ? 'you' : called(user)), title) : membership(item.change, who, by)}</div>
+  return <div className="note">{item.kind === 'state' ? setting(item, by, (user) => (user === me ? 'you' : called(user)), title, timer) : membership(item.change, who, by)}</div>
 }
 
 type Props = {

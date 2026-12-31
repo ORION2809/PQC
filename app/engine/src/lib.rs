@@ -48,7 +48,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -96,6 +96,8 @@ struct Inner {
     proven: std::sync::Mutex<Option<Instant>>,
     /// The server has no identity of this account and doesn't take the one that this device holds.
     identity_refused: AtomicBool,
+    /// How often in a row the newest keys couldn't be put into the backup.
+    backup_failed: AtomicUsize,
     /// The server is being asked whether an ended session is over for good.
     asking: AtomicBool,
     /// An account that may have been made, though no answer said so.
@@ -195,6 +197,7 @@ impl Engine {
             short_passcode: AtomicBool::new(false),
             proven: std::sync::Mutex::new(None),
             identity_refused: AtomicBool::new(false),
+            backup_failed: AtomicUsize::new(0),
             asking: AtomicBool::new(false),
             unfinished: Default::default(),
             code_kept: Default::default(),

@@ -33,11 +33,10 @@ export function Settings({ onClose }: { onClose: () => void }) {
   const profile = useProfile(page === 'main')
   const [mine, next] = [useStore(version), useStore(newer)]
   const [leaving, setLeaving] = useState(false)
-  const [unsent, setUnsent] = useState(false)
+  const [lost, setLost] = useState<{ unsent: number; keys_behind: boolean } | null>(null)
   /** What waits for a connection goes with the account, and nobody would know. */
   const leave = async () => {
-    const waiting = await run<{ unsent: number }>('account.unsent').catch(() => ({ unsent: 0 }))
-    setUnsent(waiting.unsent > 0)
+    setLost(await run<{ unsent: number; keys_behind: boolean }>('account.unsent').catch(() => null))
     setLeaving(true)
   }
   const pages: Record<Page, () => ReactNode> = {
@@ -85,7 +84,9 @@ export function Settings({ onClose }: { onClose: () => void }) {
           setLeaving(false)
         }}>
           <p>Your chats go from this device. When you sign in again, your recovery key or another device opens the messages that the server still has. Older ones don’t come back.</p>
-          {unsent && <p className="warning">Something you wrote hasn’t been sent yet. It would be lost.</p>}
+          {!lost && <p className="warning">Nacre couldn’t look whether something you wrote still waits here. It would be lost.</p>}
+          {Boolean(lost?.unsent) && <p className="warning">Something you wrote hasn’t been sent yet. It would be lost.</p>}
+          {lost?.keys_behind && <p className="warning">The server hasn’t taken the keys of your newest messages yet. If this is your only device, nobody could open those again.</p>}
           {state.has_passcode && <p>App lock goes off as well. Turn it on again after you sign in.</p>}
         </Confirm>
       )}
@@ -156,7 +157,9 @@ function ProtectionPage() {
   const checks: [boolean, string, string][] = [
     [protection.device_approved, 'This device is approved', 'Only approved devices get keys.'],
     [protection.recovery, 'You have a recovery key', 'It brings your messages to a new device.'],
-    [protection.backup, 'Your message keys are backed up', 'The backup is locked with a key that only your devices and your recovery key hold.'],
+    [protection.backup && !protection.backup_shared && !protection.backup_late, 'Your message keys are backed up', protection.backup && protection.backup_shared
+      ? 'A device that you removed knows the key of your backup. Make a new recovery key under Account, and it’s locked with another one.'
+      : protection.backup && protection.backup_late ? 'The server doesn’t take the newest ones right now. Nacre tries again every minute.' : 'The backup is locked with a key that only your devices and your recovery key hold.'],
     [state.has_passcode, 'App lock is on', 'Nacre asks for your passcode, and makes whoever guesses wait. Against someone who copies the device, only a long one helps.'],
     // Only when it goes wrong. There's nothing to turn on.
     ...(protection.certificate_shown === false ? [[false, 'Others can see your security keys', 'Your server doesn’t show your security keys to others. New contacts can’t write to you until it does.'] as [boolean, string, string]] : []),

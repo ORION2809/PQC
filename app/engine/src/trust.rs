@@ -58,6 +58,10 @@ pub(crate) struct Protection {
     pub recovery_known: bool,
     /// Room keys are backed up, encrypted with a symmetric key.
     pub backup: bool,
+    /// A device that was removed knows the key of it.
+    pub backup_shared: bool,
+    /// The server hasn't taken the newest keys for a while.
+    pub backup_late: bool,
     /// The server hasn't refused to show this device's certificate to others.
     pub certificate_shown: bool,
     /// The keys that new conversations start with.
@@ -139,6 +143,8 @@ const STRANGER_AGAIN: [Duration; 6] = [
     Duration::from_secs(30),
 ];
 
+/// So many tries, one a minute, until the app says that the newest keys aren't in the backup.
+const LATE: usize = 5;
 const BACKUP_KEY_EVENT: &str = "io.github.orion2809.backup_key";
 /// Such keys from other devices, until the server let this one use one of them.
 const NEW_BACKUP_KEY: &[u8] = b"nacre.new_backup_keys";
@@ -669,6 +675,7 @@ impl Engine {
                 let backup = encryption.symmetric_backup();
                 // First of all, since nobody asks for the recovery key again once the device is
                 // approved. Without the backup's key the older messages would stay closed.
+                let was_there = !matches!(in_time(backup.server_backup()).await, Ok(Ok(None)));
                 let enabled = in_time(backup.enable_from(&store)).await?;
                 let has_backup = match enabled.map_err(Error::from) {
                     Ok(has_backup) => has_backup,
@@ -693,22 +700,25 @@ impl Engine {
                     }
                     backup.restore().await
                 };
+                let mut came = has_backup && was_there;
                 let restored = match timeout(Duration::from_secs(120), restoring).await {
                     Ok(Ok(count)) => count,
                     // Single keys are fetched when a chat needs them.
                     Ok(Err(error)) => {
                         tracing::warn!("The backup didn't come: {error}");
+                        came = false;
                         0
                     }
                     Err(_) => {
                         tracing::warn!("The backup didn't arrive in time");
+                        came = false;
                         0
                     }
                 };
                 // This one works, whatever became of a new one.
                 let _ = client.state_store().remove_custom_value(NEW_RECOVERY).await;
                 self.emit("app.state", self.state().await?);
-                Some(json!({ "restored": restored, "locked": locked }))
+                Some(json!({ "restored": restored, "locked": locked, "came": came }))
             }
             // Someone lost their recovery key and every approved device. They get
             // a new identity, and can't read what was written before. Everyone
@@ -1021,6 +1031,13 @@ impl Engine {
         false
     }
 
+    async fn tell_state(&self) {
+        match self.state().await {
+            Ok(state) => self.emit("app.state", state),
+            Err(error) => tracing::warn!("The interface shows an older state: {error}"),
+        }
+    }
+
     pub(crate) async fn protection(&self, client: &Client) -> Result<Protection> {
         let encryption = client.encryption();
         let device = encryption.get_own_device().await?;
@@ -1047,6 +1064,12 @@ impl Engine {
             recovery: recovery.unwrap_or(false),
             recovery_known: recovery.is_some(),
             backup,
+            backup_shared: encryption
+                .symmetric_backup()
+                .distrusted_key()
+                .await?
+                .is_some(),
+            backup_late: self.0.backup_failed.load(Ordering::Relaxed) >= LATE,
             certificate_shown: !encryption
                 .own_certificate_refused()
                 .await
@@ -1693,10 +1716,19 @@ impl Engine {
                     };
                     let _turn = active.backup.lock().await;
                     match backup.upload().await {
-                        Ok(0) => (),
-                        Ok(count) => engine.emit("trust.backed_up", json!({ "count": count })),
+                        Ok(count) => {
+                            if count > 0 {
+                                engine.emit("trust.backed_up", json!({ "count": count }));
+                            }
+                            if engine.0.backup_failed.swap(0, Ordering::Relaxed) >= LATE {
+                                engine.tell_state().await;
+                            }
+                        }
                         Err(error) => {
                             tracing::warn!("The backup is behind: {error}");
+                            if engine.0.backup_failed.fetch_add(1, Ordering::Relaxed) + 1 == LATE {
+                                engine.tell_state().await;
+                            }
                             wait = Duration::from_secs(60);
                         }
                     }

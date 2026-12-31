@@ -2636,10 +2636,18 @@ impl Room {
                         let mut others = members;
                         others.retain(|user| user != self.own_user_id());
                         let asked = self.client.encryption().reach_users(&others).await;
-                        if let Err(error @ Error::Http(_)) = asked
-                            && error.as_client_api_error().is_none()
-                        {
-                            return Err(error);
+                        match asked {
+                            Err(error @ Error::Http(_))
+                                if error.as_client_api_error().is_none() =>
+                            {
+                                return Err(error);
+                            }
+                            Ok(left_out) if !left_out.is_empty() => {
+                                if let Some(say) = self.client.inner.left_out.get() {
+                                    say(self.clone(), left_out);
+                                }
+                            }
+                            _ => (),
                         }
                     }
                 };

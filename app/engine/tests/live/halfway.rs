@@ -65,6 +65,13 @@ async fn a_removed_device_is_out_whatever_the_server_answers() {
     let items = tablet.run("timeline.open", json!({ "room": room })).await;
     let read = find(items["items"].as_array().unwrap(), "Not for the tablet");
     assert!(read.is_none(), "{read:?}");
+    // The tablet knows the key of the backup, and the page on protection says so.
+    let state = phone.run("app.state", json!({})).await;
+    assert_eq!(state["protection"]["backup"], true);
+    assert_eq!(state["protection"]["backup_shared"], true);
+    phone.run("trust.create_recovery", json!({})).await;
+    let state = phone.run("app.state", json!({})).await;
+    assert_eq!(state["protection"]["backup_shared"], false);
 }
 
 /// Alice takes Mallory out. The server does it, but says that something went wrong, and hides from Bob that

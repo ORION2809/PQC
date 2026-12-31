@@ -10,7 +10,7 @@ use std::{
 use serde_json::{Value, json};
 use tokio::time::sleep;
 
-use super::{Between, Device, chat, find, forger::Liar, register, server};
+use super::{Between, Device, chat, find, forger::Liar, group, register, server};
 
 /// What the server does with one event.
 #[derive(Clone, Debug, PartialEq)]
@@ -277,4 +277,48 @@ async fn nobody_else_deletes_what_isnt_here_yet() {
     bob.sees_whatever_is_missing(&room, "Don’t come").await;
     sleep(Duration::from_secs(1)).await;
     bob.sees_whatever_is_missing(&room, "Don’t come").await;
+}
+
+/// The server is in trouble when Alice presses "Send". When the message goes out, it has no key for Carol, and
+/// she can't read it. Alice hears of it then.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_got_no_key_is_named_when_the_message_goes_out() {
+    let Some(server) = server() else { return };
+    let line = Between::new(&server).await;
+    let ((mut alice, _, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&line.address, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol")
+    );
+    let claims = |request: &str| request.contains("/keys/claim");
+    line.set(move |request| {
+        let nothing = json!({ "one_time_keys": {}, "failures": {} });
+        claims(request).then_some((200, nothing))
+    });
+    let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
+    bob.run("timeline.send", json!({ "room": room, "text": "From Bob" }))
+        .await;
+    alice.sees(&room, "From Bob").await;
+
+    line.set(move |request| claims(request).then(|| (503, json!({}))));
+    let sends = json!({ "room": room, "text": "For both" });
+    alice.run("timeline.send", sends).await;
+    while alice.events.try_recv().is_ok() {}
+    line.set(move |request| {
+        let nothing = json!({ "one_time_keys": {}, "failures": {} });
+        claims(request).then_some((200, nothing))
+    });
+    let named = async {
+        loop {
+            let event = alice.events.recv().await.unwrap();
+            if event.event == "trust.unreachable" {
+                return event.data;
+            }
+        }
+    };
+    let named = tokio::time::timeout(Duration::from_secs(60), named).await;
+    let named = named.expect("nobody says who can't read it");
+    assert_eq!(named["room"], *room);
+    assert_eq!(named["people"], json!([carol_id]));
+    bob.sees(&room, "For both").await;
 }

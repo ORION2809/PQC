@@ -42,6 +42,8 @@ export type Seat = {
   /** The chat says that this device is in the call, and gets everybody's key. But it isn't connected, or the media
    *  server doesn't say so. */
   away?: boolean
+  /** Whoever is there isn't the person whom this user knows by that name, as far as anyone can tell. Nothing of theirs plays. */
+  other?: boolean
 }
 export type Call = {
   room: string
@@ -112,6 +114,8 @@ class Keys extends BaseKeyProvider {
 let members = new Set<string>()
 /** Those of them that aren't connected, for longer than it takes to come in. */
 let away = new Set<string>()
+/** And those whose security identity isn't the one that this person knows. */
+let changed = new Set<string>()
 const belongs = (participant: RemoteParticipant) => members.has(participant.identity)
 
 let live: { room: Room; keys: Keys; worker: Worker; voices: Voices; undecodable: Set<string>; rebuilt: boolean } | null = null
@@ -162,7 +166,8 @@ listen('calls.members', ({ room, call: running, members: all }: Members) => {
   const now = call.get()
   if (now?.room === room) {
     members = new Set(all.map((one) => one.identity))
-    for (const one of all) if (one.fine === false) silence(one.identity)
+    changed = new Set(all.filter((one) => one.fine === false).map((one) => one.identity))
+    changed.forEach(silence)
     if (all.some(({ identity }) => !now.names[userOf(identity)])) void nameThem(room)
     look()
   }
@@ -223,11 +228,12 @@ function seat(participant: Participant): Seat {
     camera: track(Track.Source.Camera),
     screen: track(Track.Source.ScreenShare),
     weak: participant.connectionQuality === ConnectionQuality.Poor || participant.connectionQuality === ConnectionQuality.Lost,
+    other: changed.has(participant.identity),
     open: participant.isLocal || (keyed(participant.identity) && [...participant.trackPublications.values()].every((one) => one.isEncrypted) && !live?.undecodable.has(participant.identity) && !missing.has(participant.identity)),
   }
 }
 
-const missingSeat = (identity: string): Seat => ({ identity, user: userOf(identity), me: false, speaking: false, muted: true, camera: null, screen: null, weak: false, open: false, away: true })
+const missingSeat = (identity: string): Seat => ({ identity, user: userOf(identity), me: false, speaking: false, muted: true, camera: null, screen: null, weak: false, open: false, away: true, other: changed.has(identity) })
 
 /** Play the sound of those who are in the call and encrypt it, and of nobody else. */
 function sound(room: Room) {

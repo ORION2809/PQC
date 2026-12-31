@@ -176,7 +176,7 @@ export function Conversation({ room }: { room: RoomSummary }) {
         ) : chat.problem ? (
           <div className="timeline"><Empty title="This chat didn’t open">{chat.problem}</Empty></div>
         ) : (
-          <Timeline room={room} items={chat.items} atStart={chat.atStart} writable={writable} me={me} nameOf={nameOf} called={called} same={same} onEdit={setEditing} />
+          <Timeline room={room} items={chat.items} atStart={chat.atStart} writable={writable} me={me} nameOf={nameOf} called={called} same={same} timer={info?.disappearing} onEdit={setEditing} />
         )}
         {room.over ? (
           <p ref={measured} className="blocked">{OVER} You can read it until you delete it.</p>
@@ -326,6 +326,7 @@ function Changed({ people, nameOf }: { people: ChangedPerson[]; nameOf: (user: s
         <b>{otherwise ? `${people.every((one) => one.own_device) ? 'Your other device knows' : 'Others in this group know'} ${names} with another security identity.` : `The security identity of ${names} changed${again ? ' again' : ''}.`}</b>
         <p>{again
           ? 'It isn’t the one that you were told about before. Ask them once more, or better, compare pictures.'
+          : people.some((one) => one.otherwise && !one.own_device) ? 'It would look like this if someone got in between you, or if one of the others is wrong. Nothing is sent until you decide. What is written in their name still shows here, and may not be from them.'
           : 'That happens when someone starts over with a new account identity. It would also happen if someone got in between you. Nothing is sent until you decide, and what they write now stays closed.'}</p>
         <div className="pair">
           {again
@@ -402,7 +403,7 @@ function withoutSetup(items: Item[], direct: boolean) {
   })
 }
 
-function Timeline({ room, items, atStart, writable, me, nameOf, called, same, onEdit }: { room: RoomSummary; items: Item[]; atStart: boolean; writable: boolean; me: string; nameOf: (user: string) => string; called: Called; same: Set<string>; onEdit: (editing: Editing) => void }) {
+function Timeline({ room, items, atStart, writable, me, nameOf, called, same, timer, onEdit }: { room: RoomSummary; items: Item[]; atStart: boolean; writable: boolean; me: string; nameOf: (user: string) => string; called: Called; same: Set<string>; timer?: number | null; onEdit: (editing: Editing) => void }) {
   const box = useRef<HTMLDivElement>(null)
   const covered = usePart(call, (now) => now?.small === false)
   const [missed, setMissed] = useState(0)
@@ -747,6 +748,8 @@ function Timeline({ room, items, atStart, writable, me, nameOf, called, same, on
   if (arrived && countsAsUnread(arrived) && arrived.at > heard.old && arrived.id !== heard.id) setHeard({ old: arrived.at, id: arrived.id })
   const says = heard.id ? shown.find((item) => item.id === heard.id) : undefined
 
+  /** The server could say that somebody switched the timer off, while it goes on by what people signed. */
+  const lastTimer = shown.findLast((item) => item.kind === 'state' && item.detail?.seconds !== undefined)
   /** When this person was invited and came in. */
   const came = shown.filter((item) => item.kind === 'membership' && item.person === me && ['Invited', 'Joined', 'InvitationAccepted'].includes(item.change ?? '')).map((item) => item.at)
   return (
@@ -759,7 +762,7 @@ function Timeline({ room, items, atStart, writable, me, nameOf, called, same, on
           {drawn.map((item, place) => {
             const index = start + place
             if (item.kind === 'day') return <Day key={item.id} at={item.at} away={between(absent, shown[index - 1], shown[index + 1])} />
-            if (NOTES.includes(item.kind)) return <Note key={item.id} item={item} me={me} nameOf={nameOf} called={called} title={room.name} />
+            if (NOTES.includes(item.kind)) return <Note key={item.id} item={item} me={me} nameOf={nameOf} called={called} title={room.name} timer={item === lastTimer ? timer : undefined} />
             const before = shown[index - 1]
             const after = shown[index + 1]
             const together = (other?: Item) => Boolean(other && other.sender === item.sender && isBubble(other) && Math.abs(other.at - item.at) < 300_000)
@@ -864,7 +867,7 @@ function Beginning({ room }: { room: RoomSummary }) {
     <div className="beginning">
       <Avatar name={room.name} seed={room.contact ?? room.id} url={room.avatar} size={76} />
       <h2>{room.name}</h2>
-      <p>Only the people in this chat can open its messages and calls. The server can’t. Keeping them now to break them with a quantum computer later isn’t expected to work either.</p>
+      {room.encrypted && <p>Only the people in this chat can open its messages and calls. The server can’t. Keeping them now to break them with a quantum computer later isn’t expected to work either.</p>}
       {room.encrypted && <span className="seal"><Mark size={16} /> {keys ? `Keys from ${keys}` : 'Post-quantum encrypted'}</span>}
     </div>
   )
