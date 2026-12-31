@@ -36,7 +36,7 @@ use crate::{
     devices,
     disappearing::{internal, now},
     let_in,
-    lists::{Hearsay, List},
+    lists::{Doubts, Hearsay, List},
     rooms, timer, trust,
 };
 
@@ -51,6 +51,8 @@ const NEW: &[u8] = b"nacre.own.new";
 const RECEIPTS_UNHEARD: &[u8] = b"nacre.own.receipts_unheard";
 const UNHEARD: &[u8] = b"nacre.own.unheard";
 const RECEIPTS: &[u8] = b"nacre.own.receipts";
+/// Which other device said so.
+const RECEIPTS_BY: &[u8] = b"nacre.own.receipts_by";
 /// What was deleted in chats that this device doesn't have.
 const EARLY: &[u8] = b"nacre.own.early_deletions";
 static EARLY_TURN: Mutex<()> = Mutex::const_new(());
@@ -63,6 +65,8 @@ const KEY: &[u8] = b"nacre.own.known";
 const TOLD: &[u8] = b"nacre.own.told";
 /// The server takes 64 KB for one message, and encrypted it's a third longer.
 const AT_ONCE: usize = 200;
+/// Each of these says through which devices it came.
+const HEARSAY_AT_ONCE: usize = 10;
 /// Each has a signature with it.
 const DELETIONS_AT_ONCE: usize = 80;
 
@@ -145,6 +149,10 @@ struct Receipts {
     at: u64,
 }
 
+/// Which device said it, by its mark, and when this one heard it.
+#[derive(Clone, Serialize, Deserialize)]
+struct SaidBy(String, u64);
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Known {
@@ -205,10 +213,14 @@ fn as_one_round(mut parts: Vec<Known>) -> Vec<Known> {
 }
 
 fn in_parts<K: Ord, V>(all: BTreeMap<K, V>) -> Vec<BTreeMap<K, V>> {
+    in_parts_of(AT_ONCE, all)
+}
+
+fn in_parts_of<K: Ord, V>(most: usize, all: BTreeMap<K, V>) -> Vec<BTreeMap<K, V>> {
     let mut parts = Vec::new();
     let mut all = all.into_iter().peekable();
     while all.peek().is_some() {
-        parts.push(all.by_ref().take(AT_ONCE).collect());
+        parts.push(all.by_ref().take(most).collect());
     }
     parts
 }
@@ -615,7 +627,10 @@ async fn gone_since(client: &Client, since: u64) -> Result<Vec<Known>> {
 
 /// Whom the user blocked, and what they muted or archived.
 async fn lists(client: &Client) -> Result<Vec<Known>> {
-    let mut parts = Vec::new();
+    let mut parts = vec![Known {
+        receipts: said_about_receipts(client).await?,
+        ..Known::default()
+    }];
     let (people, heard) = blocked::all(client).await?;
     for blocked in in_parts(people) {
         parts.push(Known {
@@ -623,7 +638,7 @@ async fn lists(client: &Client) -> Result<Vec<Known>> {
             ..Known::default()
         });
     }
-    for blocked_heard in in_parts(heard) {
+    for blocked_heard in in_parts_of(HEARSAY_AT_ONCE, heard) {
         parts.push(Known {
             blocked_heard,
             ..Known::default()
@@ -636,7 +651,7 @@ async fn lists(client: &Client) -> Result<Vec<Known>> {
             ..Known::default()
         });
     }
-    for aside_heard in in_parts(heard) {
+    for aside_heard in in_parts_of(HEARSAY_AT_ONCE, heard) {
         parts.push(Known {
             aside_heard,
             ..Known::default()
@@ -654,6 +669,36 @@ async fn said_about_receipts(client: &Client) -> Result<Option<Receipts>> {
 pub(crate) async fn receipts(client: &Client) -> Result<Option<(bool, u64)>> {
     let said = said_about_receipts(client).await?;
     Ok(said.map(|said| (said.on, said.at)))
+}
+
+async fn hear_receipts_from(client: &Client, said: Receipts, by: &str) -> Result<bool> {
+    let before = said_about_receipts(client).await?;
+    let is_news = hear_receipts(client, said.on, said.at).await?;
+    let now = said_about_receipts(client).await?;
+    if now.map(|now| now.at) != before.map(|before| before.at) {
+        let by = serde_json::to_vec(&SaidBy(by.to_owned(), there()))?;
+        client
+            .state_store()
+            .set_custom_value(RECEIPTS_BY, by)
+            .await?;
+    }
+    Ok(is_news)
+}
+
+/// A device was removed. If somebody who has it could have said that others see what the user has read, they don't.
+/// Returns whether that's news.
+pub(crate) async fn doubt_receipts(client: &Client, doubts: &Doubts) -> Result<bool> {
+    let by = client.state_store().get_custom_value(RECEIPTS_BY).await?;
+    let by = by.and_then(|by| serde_json::from_slice::<SaidBy>(&by).ok());
+    let said = said_about_receipts(client).await?;
+    let (Some(SaidBy(by, heard)), Some(Receipts { on: true, .. })) = (by, said) else {
+        return Ok(false);
+    };
+    if !doubts.is_about(&by, heard) {
+        return Ok(false);
+    }
+    set_receipts(client, false).await?;
+    Ok(true)
 }
 
 /// Another device said so. Returns whether that's news.
@@ -676,14 +721,18 @@ pub(crate) async fn hear_receipts(client: &Client, on: bool, at: u64) -> Result<
 }
 
 pub(crate) async fn set_receipts(client: &Client, on: bool) -> Result<()> {
-    let receipts = Receipts { on, at: there() };
-    let known = serde_json::to_vec(&receipts)?;
-    client
-        .state_store()
-        .set_custom_value(RECEIPTS, known)
-        .await?;
     let store = client.state_store();
+    // First, should the app be closed in between.
     store.set_custom_value(RECEIPTS_UNHEARD, vec![1]).await?;
+    let before = said_about_receipts(client).await?;
+    let before = before.map_or(0, |before| before.at.saturating_add(1));
+    let receipts = Receipts {
+        on,
+        at: there().max(before),
+    };
+    let known = serde_json::to_vec(&receipts)?;
+    store.set_custom_value(RECEIPTS, known).await?;
+    store.remove_custom_value(RECEIPTS_BY).await?;
     tell_about_receipts(client).await
 }
 
@@ -821,9 +870,9 @@ pub(crate) async fn tell_about_all_groups(client: &Client) -> Result<()> {
 
 /// Whatever else is new in the next two seconds goes with it.
 fn tell_soon(client: &Client) {
-    static WAITING: LazyLock<std::sync::Mutex<BTreeSet<OwnedUserId>>> =
+    static WAITING: LazyLock<std::sync::Mutex<BTreeSet<Option<aside::Account>>>> =
         LazyLock::new(Default::default);
-    let own = client.user_id().expect("signed in").to_owned();
+    let own = aside::account(client);
     if !WAITING.lock().expect("not poisoned").insert(own.clone()) {
         return;
     }
@@ -1059,8 +1108,11 @@ async fn hear(active: &Active, message: ToDeviceMessage) -> Result<News> {
         change_told(client, |all| take_in_people(all, known.people)).await?;
         compare(client, &people).await?;
     }
-    if !known.out.is_empty() {
-        devices::are_out(active, known.out).await?;
+    let mut out = known.out;
+    // Whoever has it could say that it's out only since now. No device says that about itself.
+    out.remove(by.device_id());
+    if !out.is_empty() {
+        devices::are_out(active, out).await?;
     }
     if let Some(name) = &known.distrusted {
         devices::distrust_key(client, name).await?;
@@ -1089,7 +1141,7 @@ async fn hear(active: &Active, message: ToDeviceMessage) -> Result<News> {
         timer::hear(client, &room, said).await?;
     }
     if let Some(said) = known.receipts
-        && hear_receipts(client, said.on, said.at).await?
+        && hear_receipts_from(client, said, &by_whom).await?
     {
         news.receipts = Some(said.on);
         active.aside.notify_one();

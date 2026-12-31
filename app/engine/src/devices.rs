@@ -25,6 +25,7 @@ use crate::{
     Active, Engine, Result,
     clock::to_sign,
     disappearing::{internal, now},
+    lists::Doubts,
     trust::own_other_devices,
 };
 
@@ -38,6 +39,8 @@ const TELL_AGAIN: Duration = Duration::from_secs(20);
 const REMOVED: &[u8] = b"nacre.own_devices.removed";
 /// Those of them that were removed here, and when that began by the clock of this device alone.
 const REMOVED_HERE: &[u8] = b"nacre.own_devices.removed_here";
+/// Since when, by the first word about it after the user last said that it's theirs.
+const SINCE: &[u8] = b"nacre.own_devices.out_since";
 /// In milliseconds. Another device says when it removed one, by its own clock.
 const CLOCKS_DIFFER: u64 = 10 * 60 * 1000;
 /// Those that were there when this device began to look. Only the server said so.
@@ -306,6 +309,9 @@ pub(crate) async fn are_known(active: &Active, marks: &Marks) -> Result<()> {
         .filter(|(id, _)| ids.contains(id))
         .for_each(|(_, was)| *was = at.max(*was));
     put(client, REMOVED, &out).await?;
+    let mut since: Removed = load(client, SINCE).await?.unwrap_or_default();
+    since.retain(|id, _| !ids.contains(id));
+    put(client, SINCE, &since).await?;
     look_at_backup(client).await?;
     drop(turn);
     Ok(())
@@ -608,14 +614,26 @@ async fn shut_out(active: &Active, new: &Removed) -> Result<()> {
         known.ask_about(&ids, now());
         save(client, known).await?;
     }
-    let mut all = removed(client).await?;
+    let known_before = removed(client).await?;
+    let mut all = known_before.clone();
     all.extend(new.clone());
     put(client, REMOVED, &all).await?;
+    note_since(client, new).await?;
     if let Some(known) = &known {
         say_who_gets_keys(client, known).await?;
     }
-    crate::blocked::doubt(active).await?;
-    crate::aside::doubt(active).await?;
+    let mut doubts = doubts(client).await?;
+    let here: Removed = load(client, REMOVED_HERE).await?.unwrap_or_default();
+    let mut is_here = false;
+    for id in new.keys().filter(|id| !known_before.contains_key(*id)) {
+        // What this device heard until the user removed it is fine, see `out_here`.
+        if let Some(began) = here.get(id) {
+            is_here = true;
+            let began = crate::clock::at_the_server(*began);
+            doubts.out.insert(id.to_string(), began);
+        }
+    }
+    doubt_lists(active, &doubts, is_here).await?;
     // What the user's devices said to each other signed until now doesn't count any more, and one of them may
     // not have read it yet.
     crate::own::tell_about_all_groups(client).await?;
@@ -645,12 +663,54 @@ async fn out_here(client: &Client) -> Result<BTreeMap<String, u64>> {
         .collect())
 }
 
-/// The same by the server's clock.
-pub(crate) async fn since_when_out(client: &Client) -> Result<BTreeMap<String, u64>> {
-    let all = out_here(client).await?.into_iter();
-    Ok(all
-        .map(|(id, at)| (id, crate::clock::at_the_server(at)))
-        .collect())
+/// What one of these said since then doesn't count, by the server's clock.
+pub(crate) async fn doubts(client: &Client) -> Result<Doubts> {
+    let out = kept_out(client).await?;
+    let since: Removed = load(client, SINCE).await?.unwrap_or_default();
+    let when = removed(client).await?.into_iter();
+    let when = when.filter(|(id, _)| out.contains(id)).map(|(id, at)| {
+        let at = since.get(&id).copied().unwrap_or(at);
+        (id, at)
+    });
+    let known = saved(client).await?.unwrap_or_default();
+    let asked_about = known.0.into_iter().filter(|(_, since)| since.is_some());
+    Ok(Doubts {
+        // Those without a time are from before it was noted.
+        out: when
+            .filter(|(_, at)| *at > 1)
+            .map(|(id, at)| (id.to_string(), at.saturating_sub(CLOCKS_DIFFER)))
+            .collect(),
+        unclear: asked_about.map(|(mark, _)| mark).collect(),
+    })
+}
+
+/// The first time counts here. Whoever has a removed device, or doesn't know better, can name a later one. Returns
+/// whether that's news.
+async fn note_since(client: &Client, all: &Removed) -> Result<bool> {
+    let before: Removed = load(client, SINCE).await?.unwrap_or_default();
+    let known = removed(client).await?;
+    let mut since = before.clone();
+    for (id, at) in all
+        .iter()
+        .filter(|(id, at)| **at > 1 && known.contains_key(*id))
+    {
+        let first = since.entry(id.clone()).or_insert(*at);
+        *first = (*first).min(*at);
+    }
+    if since != before {
+        put(client, SINCE, &since).await?;
+    }
+    Ok(since != before)
+}
+
+async fn doubt_lists(active: &Active, doubts: &Doubts, is_here: bool) -> Result<()> {
+    crate::blocked::doubt(active, doubts, is_here).await?;
+    crate::aside::doubt(active, doubts, is_here).await?;
+    if crate::own::doubt_receipts(&active.client, doubts).await? {
+        active.aside_is_new.store(true, Ordering::Relaxed);
+        active.aside.notify_one();
+    }
+    Ok(())
 }
 
 /// The server can hold the news of a removed device back from another one that has just come, while that one
@@ -756,10 +816,14 @@ pub(crate) async fn are_out(active: &Active, all: Removed) -> Result<()> {
         seen.extend(there.iter().map(|device| device.device_id().to_owned()));
     }
     let seen = is_full.then_some(&*seen);
+    let is_first = note_since(client, &all).await?;
     let mut all = believed(all, &known, seen, to_sign());
     all.retain(|id, _| Some(&**id) != client.device_id());
     if all.is_empty() {
-        return Ok(());
+        return match is_first {
+            true => doubt_lists(active, &doubts(client).await?, false).await,
+            false => Ok(()),
+        };
     }
     shut_out(active, &all).await
 }

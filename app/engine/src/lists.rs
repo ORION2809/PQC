@@ -17,6 +17,8 @@ pub(crate) const LONG_AGO: u64 = 1;
 const MOST_HOPS: usize = 8;
 /// More devices than anybody has. Whoever has a removed one could approve more and more of them.
 const MOST_SOURCES: usize = 20;
+/// A chat or a person with what it's about, or a device with its key.
+const LONGEST: usize = 512;
 /// The user said it on this device. No device is called that.
 const HERE: &str = "";
 /// It was in the account, with the user's signature.
@@ -41,16 +43,38 @@ pub(crate) struct Heard {
 }
 
 impl Heard {
-    /// Whether somebody who has one of these devices could have said it.
-    fn is_doubtful(&self, out: &BTreeMap<String, u64>) -> bool {
-        self.by.iter().any(|(who, heard)| match who.as_str() {
-            ACCOUNT => out.values().min().is_some_and(|out| heard >= out),
-            // With its key, see `devices::mark`.
-            who => {
-                let id = who.split(' ').next().unwrap_or_default();
-                out.get(id).is_some_and(|out| heard >= out)
-            }
-        })
+    /// Whether somebody who has a removed device could have said it.
+    fn is_doubtful(&self, doubts: &Doubts) -> bool {
+        self.by
+            .iter()
+            .any(|(who, heard)| doubts.is_about(who, *heard))
+    }
+
+    /// Nobody has names that are so long. Many of them wouldn't fit into a message to the other devices.
+    fn fits(&self) -> bool {
+        self.by.len() < MOST_HOPS && self.by.iter().all(|(who, _)| who.len() <= LONGEST)
+    }
+}
+
+/// Whose words count no more.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Doubts {
+    /// The devices that were removed, and since when, by the server's clock.
+    pub(crate) out: BTreeMap<String, u64>,
+    /// Those that the user hasn't said yes to, by their marks. Whoever has a removed one can approve more.
+    pub(crate) unclear: BTreeSet<String>,
+}
+
+impl Doubts {
+    pub(crate) fn is_about(&self, who: &str, heard: u64) -> bool {
+        // With its key, see `devices::mark`.
+        let id = who.split(' ').next().unwrap_or_default();
+        let since = match (self.out.get(id), self.out.values().min()) {
+            (Some(since), _) => Some(since),
+            (None, first) if who == ACCOUNT || self.unclear.contains(who) => first,
+            _ => None,
+        };
+        since.is_some_and(|since| heard >= *since)
     }
 }
 
@@ -148,7 +172,7 @@ impl Book {
             return;
         }
         // The device that says it can be the one that is about to be removed.
-        if self.all.len() >= self.most && !self.all.contains_key(what) {
+        if what.len() > LONGEST || self.all.len() >= self.most && !self.all.contains_key(what) {
             return;
         }
         let rather = self.rather;
@@ -156,8 +180,17 @@ impl Book {
         let known = all.get(source);
         let is_new =
             known.is_none_or(|known| order(rather, source, known) < order(rather, source, &one));
-        if is_new && (known.is_some() || all.len() < MOST_SOURCES) {
-            all.insert(source.to_owned(), one);
+        if !is_new {
+            return;
+        }
+        all.insert(source.to_owned(), one);
+        while all.len() > MOST_SOURCES {
+            let others = all.iter().filter(|(by, _)| *by != HERE);
+            let oldest = others.min_by_key(|(by, one)| order(rather, by, one));
+            let Some(oldest) = oldest.map(|(by, _)| by.clone()) else {
+                return;
+            };
+            all.remove(&oldest);
         }
     }
 
@@ -170,31 +203,52 @@ impl Book {
         }
     }
 
-    /// Another device of this user says this.
-    pub(crate) fn hear(&mut self, by: &str, said: &List, hearsay: &Hearsay, now: u64) {
-        for (what, since) in said {
-            let by_whom = vec![(by.to_owned(), now)];
+    /// Another device of this user says this. It may not have heard of a removal yet, and pass on what it shouldn't.
+    pub(crate) fn hear(
+        &mut self,
+        by: &str,
+        said: &List,
+        hearsay: &Hearsay,
+        doubts: &Doubts,
+        now: u64,
+    ) {
+        let first_hand = said.iter().map(|(what, since)| {
             let one = Heard {
                 since: *since,
-                by: by_whom,
+                by: Vec::new(),
             };
-            self.take(what, by, one, now);
-        }
-        for (what, one) in hearsay {
-            let mut one = one.clone();
-            if one.by.len() < MOST_HOPS {
-                one.by.push((by.to_owned(), now));
+            (what, one)
+        });
+        let hearsay = hearsay.iter().map(|(what, one)| (what, one.clone()));
+        for (what, mut one) in first_hand.chain(hearsay.filter(|(_, one)| one.fits())) {
+            one.by.push((by.to_owned(), now));
+            if !one.is_doubtful(doubts) {
                 self.take(what, by, one, now);
             }
         }
     }
 
-    /// These devices are out since then. What they could have said after that goes, on whatever way it came.
-    pub(crate) fn doubt(&mut self, out: &BTreeMap<String, u64>) {
+    /// What somebody who has a removed device could have said goes, on whatever way it came. Returns what was on and
+    /// has nobody left who says so.
+    pub(crate) fn doubt(&mut self, doubts: &Doubts, now: u64) -> Vec<String> {
+        let before = self.list(now);
         for all in self.all.values_mut() {
-            all.retain(|_, one| !one.is_doubtful(out));
+            all.retain(|_, one| !one.is_doubtful(doubts));
         }
         self.all.retain(|_, all| !all.is_empty());
+        let was_on = before.into_iter().filter(|(_, since)| since.on);
+        was_on
+            .map(|(what, _)| what)
+            .filter(|what| !self.all.contains_key(what))
+            .collect()
+    }
+
+    /// The user has just removed a device from here, and goes by what is here now. The others hear it from this one,
+    /// whoever said it first.
+    pub(crate) fn confirm(&mut self, now: u64) {
+        for (what, since) in self.list(now) {
+            self.set(&what, since);
+        }
     }
 
     pub(crate) fn knows(&self) -> BTreeSet<&str> {
@@ -208,13 +262,16 @@ mod tests {
 
     const NOW: u64 = 1_000_000_000;
 
-    fn out(who: &str, at: u64) -> BTreeMap<String, u64> {
-        BTreeMap::from([(who.to_owned(), at)])
+    fn out(who: &str, at: u64) -> Doubts {
+        Doubts {
+            out: BTreeMap::from([(who.to_owned(), at)]),
+            unclear: BTreeSet::new(),
+        }
     }
 
     fn tells(from: &Book, name: &str, to: &mut Book, now: u64) {
         let (list, hearsay) = from.to_tell(now);
-        to.hear(name, &list, &hearsay, now);
+        to.hear(name, &list, &hearsay, &Doubts::default(), now);
     }
 
     #[test]
@@ -243,7 +300,13 @@ mod tests {
         let for_ever = |on| List::from([("ann".to_owned(), Since { on, at: u64::MAX })]);
         let mut book = Book::new(true, 100);
         book.see(&for_ever(true), NOW);
-        book.hear("tablet", &for_ever(true), &Hearsay::new(), NOW);
+        book.hear(
+            "tablet",
+            &for_ever(true),
+            &Hearsay::new(),
+            &Doubts::default(),
+            NOW,
+        );
         assert_eq!(book, Book::new(true, 100));
         // The clock here was ahead by days when the user said it.
         book.say("ann", true, 50 * NOW);
@@ -281,25 +344,67 @@ mod tests {
             if in_the_account {
                 laptop.see(&said, NOW + 3000);
             } else {
-                laptop.hear("tablet itskey", &said, &Hearsay::new(), NOW + 3000);
+                laptop.hear(
+                    "tablet itskey",
+                    &said,
+                    &Hearsay::new(),
+                    &Doubts::default(),
+                    NOW + 3000,
+                );
                 // It can also say that it heard it from the phone long ago.
                 let since = said["ben"];
                 let by = vec![("phone".to_owned(), NOW)];
                 let hearsay = Hearsay::from([("carol".to_owned(), Heard { since, by })]);
-                laptop.hear("tablet itskey", &List::new(), &hearsay, NOW + 3000);
+                laptop.hear(
+                    "tablet itskey",
+                    &List::new(),
+                    &hearsay,
+                    &Doubts::default(),
+                    NOW + 3000,
+                );
             }
             assert!(!laptop.is("ann", NOW + 3000) && laptop.is("ben", NOW + 3000));
 
             // The phone hears it from the laptop, and knows of the removal.
-            tells(&laptop, "laptop", &mut phone, NOW + 4000);
-            phone.doubt(&out("tablet", gone_at));
-            assert!(phone.is("ann", NOW + 5000) && !phone.is("ben", NOW + 5000));
-            laptop.doubt(&out("tablet", gone_at));
+            let doubts = out("tablet", gone_at);
+            let before = phone.clone();
+            let (list, hearsay) = laptop.to_tell(NOW + 4000);
+            phone.hear("laptop", &list, &hearsay, &doubts, NOW + 4000);
+            assert_eq!(phone, before);
+            // Ben was blocked by nobody else, so the user is asked.
+            assert_eq!(laptop.doubt(&doubts, NOW + 5000), ["ben"]);
             assert_eq!(laptop.list(NOW + 5000), phone.list(NOW + 5000));
         }
     }
 
-    /// The phone is lost. The new one has the list from the account, or from the laptop that has it from there.
+    /// Whoever has the tablet approves another device with it, and that one says it.
+    #[test]
+    fn a_device_that_nobody_knows_has_no_say_either() {
+        let mut laptop = Book::new(true, 100);
+        laptop.say("ann", true, NOW);
+        let off = Since {
+            on: false,
+            at: NOW + 50,
+        };
+        let said = List::from([("ann".to_owned(), off)]);
+        laptop.hear(
+            "new itskey",
+            &said,
+            &Hearsay::new(),
+            &Doubts::default(),
+            NOW + 60,
+        );
+        assert!(!laptop.is("ann", NOW + 70));
+        let mut doubts = out("tablet", NOW + 40);
+        laptop.doubt(&doubts, NOW + 70);
+        assert!(!laptop.is("ann", NOW + 70));
+        doubts.unclear.insert("new itskey".to_owned());
+        laptop.doubt(&doubts, NOW + 70);
+        assert!(laptop.is("ann", NOW + 70));
+    }
+
+    /// The phone is lost. The new one has the list from the account, or from the laptop that has it from there. A
+    /// tablet that hears of it only later doesn't know the exact time.
     #[test]
     fn what_was_said_before_the_removal_stays() {
         let mut lost = Book::new(true, 100);
@@ -308,9 +413,16 @@ mod tests {
         laptop.see(&lost.list(NOW), NOW + 10);
         let mut new = Book::new(true, 100);
         tells(&laptop, "laptop", &mut new, NOW + 20);
-        for one in [&mut laptop, &mut new] {
-            one.doubt(&out("lost", NOW + 30));
-            assert!(one.is("ann", NOW + 40));
+        assert!(new.doubt(&out("lost", NOW + 30), NOW + 30).is_empty());
+        new.confirm(NOW + 30);
+        let doubts = out("lost", NOW - 1000);
+        assert_eq!(laptop.doubt(&doubts, NOW + 40), ["ann"]);
+        let mut tablet = Book::new(true, 100);
+        let (list, hearsay) = new.to_tell(NOW + 40);
+        for one in [&mut laptop, &mut tablet] {
+            one.hear("new itskey", &list, &hearsay, &doubts, NOW + 50);
+            assert!(one.is("ann", NOW + 60));
+            assert_eq!(one.list(NOW + 60), new.list(NOW + 60));
         }
     }
 }

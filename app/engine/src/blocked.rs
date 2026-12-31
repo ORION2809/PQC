@@ -33,7 +33,7 @@ use tokio::sync::{Mutex, Notify};
 use crate::{
     Active, Engine, Result, clock,
     let_in::right_now,
-    lists::{self, Hearsay, LONG_AGO, List, Since},
+    lists::{self, Doubts, Hearsay, LONG_AGO, List, Since},
 };
 
 /// The user's words and their signature, next to the list that the server goes by.
@@ -111,6 +111,13 @@ impl Book {
         unclear.retain(|user| !known.contains(user.as_str()));
         self.said_by_server = unclear;
         self.asked = true;
+    }
+
+    /// Whoever was blocked, and nobody is left who says so, is asked about, too.
+    fn doubt(&mut self, doubts: &Doubts) {
+        let unclear = self.heard.doubt(doubts, right_now()).into_iter();
+        let unclear = unclear.filter_map(|user| UserId::parse(user).ok());
+        self.said_by_server.extend(unclear);
     }
 
     /// Of those whom the user was shown. Whoever is left comes next.
@@ -275,7 +282,8 @@ async fn settle(client: &Client) -> Result<Done> {
         return Ok(Done::Later);
     }
     // Whoever has a device that was removed can go on signing such lists. The others say it encrypted then.
-    let is_any_out = crate::devices::is_any_out(client).await?;
+    let is_any_out = crate::devices::is_any_out(client).await?
+        || !crate::devices::on_their_way_out(client).await?.is_empty();
     // The others say by themselves what they know.
     let is_new = crate::own::is_new(client).await?;
     let is_unclear = there.signed.is_none() || is_any_out;
@@ -336,12 +344,11 @@ pub(crate) async fn all(client: &Client) -> Result<(List, Hearsay)> {
 /// Another device of this user says this.
 pub(crate) async fn hear(active: &Active, by: &str, said: &List, hearsay: &Hearsay) -> Result<()> {
     let client = &active.client;
-    let out = crate::devices::since_when_out(client).await?;
+    let doubts = crate::devices::doubts(client).await?;
     let before = load(client).await?.unwrap_or_default().list();
     let now = clock::there();
     let book = change(client, |book| {
-        book.heard.hear(by, said, hearsay, now);
-        book.heard.doubt(&out);
+        book.heard.hear(by, said, hearsay, &doubts, now)
     })
     .await?;
     if book.list() != before {
@@ -350,10 +357,15 @@ pub(crate) async fn hear(active: &Active, by: &str, said: &List, hearsay: &Hears
     Ok(())
 }
 
-/// A device was removed.
-pub(crate) async fn doubt(active: &Active) -> Result<()> {
-    let out = crate::devices::since_when_out(&active.client).await?;
-    change(&active.client, |book| book.heard.doubt(&out)).await?;
+/// A device was removed, by the user on this one (`is_here`) or on another one.
+pub(crate) async fn doubt(active: &Active, doubts: &Doubts, is_here: bool) -> Result<()> {
+    change(&active.client, |book| {
+        book.doubt(doubts);
+        if is_here {
+            book.heard.confirm(right_now());
+        }
+    })
+    .await?;
     active.blocked.notify_one();
     Ok(())
 }

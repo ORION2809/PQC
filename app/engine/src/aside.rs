@@ -30,7 +30,7 @@ use tokio::sync::{Mutex, Notify};
 use crate::{
     Active, Engine, Result, clock,
     let_in::right_now,
-    lists::{Book, Hearsay, LONG_AGO, List, Since},
+    lists::{Book, Doubts, Hearsay, LONG_AGO, List, Since},
     own, rooms,
 };
 
@@ -215,28 +215,32 @@ pub(crate) async fn all(client: &Client) -> Result<(List, Hearsay)> {
 
 /// Another device of this user says this.
 pub(crate) async fn hear(active: &Active, by: &str, said: &List, hearsay: &Hearsay) -> Result<()> {
+    let doubts = crate::devices::doubts(&active.client).await?;
     let now = clock::there();
-    change_and_doubt(active, |book| book.hear(by, said, hearsay, now)).await
+    change_and_say(active, |book| book.hear(by, said, hearsay, &doubts, now)).await
 }
 
-/// A device was removed.
-pub(crate) async fn doubt(active: &Active) -> Result<()> {
-    change_and_doubt(active, |_| ()).await
+/// A device was removed, by the user on this one (`is_here`) or on another one.
+pub(crate) async fn doubt(active: &Active, doubts: &Doubts, is_here: bool) -> Result<()> {
+    change_and_say(active, |book| {
+        // Rather heard than muted, if nobody is left who says so.
+        book.doubt(doubts, right_now());
+        if is_here {
+            book.confirm(right_now());
+        }
+    })
+    .await?;
+    active.aside.notify_one();
+    Ok(())
 }
 
-async fn change_and_doubt(active: &Active, hear: impl FnOnce(&mut Book)) -> Result<()> {
+async fn change_and_say(active: &Active, how: impl FnOnce(&mut Book)) -> Result<()> {
     let client = &active.client;
-    let out = crate::devices::since_when_out(client).await?;
     let before = load(client)
         .await?
         .unwrap_or_else(nothing)
         .list(right_now());
-    let marks = change(client, |book| {
-        hear(book);
-        book.doubt(&out);
-    })
-    .await?;
-    if marks != before {
+    if change(client, how).await? != before {
         active.aside_is_new.store(true, Ordering::Relaxed);
         active.aside.notify_one();
     }
@@ -262,7 +266,8 @@ async fn settle(client: &Client) -> Result<(Done, News)> {
     let before = load(client).await?.unwrap_or_else(nothing);
     let before = before.list(right_now());
     // Whoever has a device that was removed can go on signing this. The others say it encrypted then.
-    let is_any_out = crate::devices::is_any_out(client).await?;
+    let is_any_out = crate::devices::is_any_out(client).await?
+        || !crate::devices::on_their_way_out(client).await?.is_empty();
     let device = client.encryption().get_own_device().await?;
     let is_approved = device.is_some_and(|device| device.is_cross_signed_by_owner());
     let heard_at = clock::there();
@@ -350,6 +355,9 @@ impl Engine {
                     engine.emit("account.receipts", json!({ "on": on }));
                 }
                 let is_heard = active.aside_is_new.swap(false, Ordering::Relaxed);
+                if is_heard && let Ok(Some((on, _))) = own::receipts(&active.client).await {
+                    engine.emit("account.receipts", json!({ "on": on }));
+                }
                 if (is_heard || settled.as_ref().is_ok_and(|(_, news)| news.chats))
                     && let Ok(list) = rooms::room_list(&active).await
                 {
