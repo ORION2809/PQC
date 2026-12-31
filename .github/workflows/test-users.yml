@@ -12,5 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - run: gh workflow run round.yml --repo ${{ github.repository }} --ref test-users
+      - run: |
+          # GitHub answers with an error of its own now and then.
+          for try in 1 2 3 4 5; do gh workflow run round.yml --repo ${{ github.repository }} --ref test-users && exit 0; sleep 15; done
+          exit 1
         env: { GH_TOKEN: "${{ github.token }}" }

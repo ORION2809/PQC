@@ -11,5 +11,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - run: for one in checks server bugs android; do gh workflow run $one.yml --repo ${{ github.repository }} --ref "$GITHUB_REF_NAME"; done
+      - run: |
+          # GitHub answers with an error of its own now and then.
+          for one in checks server bugs android; do
+            for try in 1 2 3 4 5; do
+              gh workflow run $one.yml --repo ${{ github.repository }} --ref "$GITHUB_REF_NAME" && break
+              if [ $try = 5 ]; then exit 1; fi
+              sleep 15
+            done
+          done
         env: { GH_TOKEN: "${{ github.token }}" }
