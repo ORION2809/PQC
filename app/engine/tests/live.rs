@@ -4060,6 +4060,8 @@ mod names;
 mod people;
 #[path = "live/place.rs"]
 mod place;
+#[path = "live/timer.rs"]
+mod timer;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chat_with_very_much_in_it_starts_again_with_the_newest() {

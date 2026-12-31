@@ -1,0 +1,166 @@
+//! How long messages stay in a chat, as the people in it said.
+//!
+//! The setting stands on the server, which can write anything there. If it said “off” in a chat where
+//! messages go after a day, everyone would go on writing, and nothing would go any more. So whoever
+//! sets it also says it inside the encryption, and each message in the chat says it again. The server
+//! alone can only make messages go earlier, and everyone sees that above the text box.
+
+use matrix_sdk::{
+    Room,
+    deserialized_responses::EncryptionInfo,
+    ruma::{
+        UserId,
+        events::{AnySyncTimelineEvent, StateEventType},
+        serde::Raw,
+    },
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::{Result, clock::there, disappearing::LONGEST, rooms::DISAPPEARING};
+
+/// In the content of each message in a chat where somebody has set it.
+pub(crate) const TIMER: &str = "io.github.orion2809.timer";
+/// An event with nothing else in it, for when it was set anew.
+const NEW_TIMER: &str = "io.github.orion2809.new_timer";
+/// Followed by the chat.
+const SAID: &str = "nacre.timer.";
+/// More than this isn't believed, in milliseconds. A word from the future could never be changed.
+const CLOCKS_DIFFER: u64 = 10 * 60 * 1000;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Said {
+    /// After so long a message goes. Zero if they stay.
+    seconds: u64,
+    /// Since when, in milliseconds since 1970. Each message says it again.
+    at: u64,
+}
+
+impl Said {
+    fn is_news(&self, before: Option<&Self>, now: u64) -> bool {
+        self.at <= now.saturating_add(CLOCKS_DIFFER)
+            && before.is_none_or(|before| before.at < self.at)
+    }
+}
+
+fn key(room: &Room) -> Vec<u8> {
+    format!("{SAID}{}", room.room_id()).into_bytes()
+}
+
+/// What the people in this chat said last.
+pub(crate) async fn said(room: &Room) -> Result<Option<Said>> {
+    let client = room.client();
+    let saved = client.state_store().get_custom_value(&key(room)).await?;
+    Ok(saved.and_then(|saved| serde_json::from_slice(&saved).ok()))
+}
+
+async fn note(room: &Room, said_now: Said) -> Result<bool> {
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _turn = TURN.lock().await;
+    if !said_now.is_news(said(room).await?.as_ref(), there()) {
+        return Ok(false);
+    }
+    let said_now = serde_json::to_vec(&said_now)?;
+    let client = room.client();
+    client
+        .state_store()
+        .set_custom_value(&key(room), said_now)
+        .await?;
+    Ok(true)
+}
+
+/// This user sets it. The others hear it before the server writes down its setting.
+pub(crate) async fn set(room: &Room, seconds: u64) -> Result<()> {
+    let last = said(room).await?.map_or(0, |last| last.at);
+    let said = Said {
+        seconds,
+        at: there().max(last + 1),
+    };
+    let told = room.send_raw(NEW_TIMER, json!({ TIMER: &said }));
+    match crate::error::soon(told).await {
+        Err(error) if error.code == "offline" => return Err(error),
+        Err(error) => tracing::warn!("The others hear how long messages stay later: {error}"),
+        Ok(_) => (),
+    }
+    note(room, said).await?;
+    Ok(())
+}
+
+/// Look at what messages say about it. Only who may set it is believed.
+pub(crate) async fn read<'a>(
+    room: &Room,
+    events: impl IntoIterator<Item = (&'a Raw<AnySyncTimelineEvent>, Option<&'a EncryptionInfo>)>,
+) -> Result<bool> {
+    let all = events.into_iter().filter_map(|(event, info)| {
+        let info = info.filter(|info| crate::names::is_from_them(info))?;
+        let content: Value = event.get_field("content").ok()??;
+        let said = Said::deserialize(&content[TIMER]).ok()?;
+        Some((info.sender.clone(), said))
+    });
+    let all: Vec<_> = all.collect();
+    if all.is_empty() {
+        return Ok(false);
+    }
+    let mut newest = said(room).await?;
+    let mut is_news = false;
+    for (sender, said) in all {
+        if said.is_news(newest.as_ref(), there()) && may_set(room, &sender).await {
+            newest = Some(said);
+            is_news = true;
+        }
+    }
+    match newest.filter(|_| is_news) {
+        Some(said) => note(room, said).await,
+        None => Ok(false),
+    }
+}
+
+/// Who that is, only the server says.
+async fn may_set(room: &Room, user: &UserId) -> bool {
+    if user == room.own_user_id() {
+        return true;
+    }
+    let levels = room.power_levels().await.ok();
+    levels.is_some_and(|all| all.user_can_send_state(user, StateEventType::from(DISAPPEARING)))
+}
+
+/// What counts: what the people said, or what the server says if that's shorter.
+pub(crate) fn shorter(server: Option<u64>, said: Option<Said>) -> Option<u64> {
+    let said = said.map(|said| said.seconds.min(LONGEST));
+    let said = said.filter(|seconds| *seconds > 0);
+    [server, said].into_iter().flatten().min()
+}
+
+/// Nothing is left of a chat that was deleted.
+pub(crate) async fn forget(room: &Room) {
+    let client = room.client();
+    let _ = client.state_store().remove_custom_value(&key(room)).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Said, shorter};
+
+    #[test]
+    fn the_server_alone_can_only_make_it_shorter() {
+        let said = |seconds| Some(Said { seconds, at: 1 });
+        assert_eq!(shorter(None, None), None);
+        assert_eq!(shorter(Some(60), None), Some(60));
+        assert_eq!(shorter(None, said(60)), Some(60));
+        assert_eq!(shorter(Some(3600), said(60)), Some(60));
+        assert_eq!(shorter(Some(30), said(60)), Some(30));
+        assert_eq!(shorter(None, said(0)), None);
+        assert_eq!(shorter(Some(60), said(0)), Some(60));
+    }
+
+    #[test]
+    fn the_newest_word_counts_and_none_from_tomorrow() {
+        let said = |at| Said { seconds: 60, at };
+        let now = 100_000_000;
+        assert!(said(5).is_news(None, now));
+        assert!(said(6).is_news(Some(&said(5)), now));
+        assert!(!said(5).is_news(Some(&said(5)), now));
+        assert!(!said(4).is_news(Some(&said(5)), now));
+        assert!(!said(now + 3_600_000).is_news(None, now));
+    }
+}

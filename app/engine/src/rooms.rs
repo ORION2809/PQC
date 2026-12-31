@@ -40,6 +40,7 @@ use serde_json::{Value, json};
 use crate::{
     Active, Engine, Error, Result, done, ended, let_in, names, parse,
     timeline::{self, Reader},
+    timer,
     trust::Keys,
 };
 
@@ -294,6 +295,7 @@ impl Engine {
                     }
                 }
                 if let Some(seconds) = disappearing {
+                    timer::set(&room, seconds).await?;
                     room.send_state_event_raw(DISAPPEARING, "", json!({ "seconds": seconds }))
                         .await?;
                 }
@@ -1656,6 +1658,14 @@ async fn info(room: &Room) -> Result<Value> {
 
 /// The time after which messages in this chat disappear, in seconds.
 pub(crate) async fn disappearing(room: &Room) -> Option<u64> {
+    let said = timer::said(room).await.unwrap_or_else(|error| {
+        tracing::warn!("How long messages stay is only the server's word now: {error}");
+        None
+    });
+    timer::shorter(disappearing_at_the_server(room).await, said)
+}
+
+async fn disappearing_at_the_server(room: &Room) -> Option<u64> {
     let event = room
         .get_state_event(StateEventType::from(DISAPPEARING), "")
         .await

@@ -30,6 +30,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use futures_util::future::join_all;
 use matrix_sdk::{
     Client, Room, RoomMemberships, RoomState,
     room::RoomMember,
@@ -77,6 +78,8 @@ const ON_ITS_WAY: Duration = Duration::from_secs(5);
 const ABOUT_TO_COME: u64 = 60_000;
 /// More than this isn't believed, in milliseconds.
 const CLOCKS_DIFFER: u64 = 10_000;
+/// So many people are asked for their words at once.
+const MOST_ASKED: usize = 20;
 /// Before the same words are sent once more, because they haven't come back from the server.
 const SEND_AGAIN: Duration = Duration::from_secs(30);
 
@@ -530,8 +533,36 @@ async fn own_note(room: &Room) -> Result<Option<Signed>> {
     Ok(note.and_then(|note| serde_json::from_value(note["content"].clone()).ok()))
 }
 
+/// The same as [`all_words`], from the server. News can take long on a bad connection, and a message goes
+/// through before them. Only those who may let somebody in are asked for.
+async fn ask_for_words(room: &Room) -> Result<BTreeMap<OwnedUserId, Signed>> {
+    let book: Book = load(&room.client(), &key(room)).await?;
+    let levels = room.power_levels().await.ok();
+    let there = room.members_no_sync(RoomMemberships::ACTIVE).await?;
+    let who = there.iter().map(|member| member.user_id()).filter(|user| {
+        let may = levels.as_ref().is_none_or(|all| all.user_can_invite(user));
+        may && (**user == *room.own_user_id() || book.words.has(user))
+    });
+    let asked = who.take(MOST_ASKED).map(async |user| {
+        let ask = get_state_event_for_key::v3::Request::new(
+            room.room_id().to_owned(),
+            StateEventType::from(PEOPLE),
+            user.to_string(),
+        );
+        let answer = room.client().send(ask).await.ok()?;
+        let signed = serde_json::from_str(answer.event_or_content.get()).ok()?;
+        Some((user.to_owned(), signed))
+    });
+    let all = tokio::time::timeout(ON_ITS_WAY, join_all(asked)).await;
+    Ok(all.unwrap_or_default().into_iter().flatten().collect())
+}
+
 /// Read whatever is new from the people who belong in the chat.
 async fn learn(room: &Room) -> Result<Book> {
+    learn_from(room, all_words(room).await?).await
+}
+
+async fn learn_from(room: &Room, words: BTreeMap<OwnedUserId, Signed>) -> Result<Book> {
     let own = room.own_user_id();
     let mut book: Book = load(&room.client(), &key(room)).await?;
     if book.from_before && room.are_members_synced() {
@@ -551,8 +582,7 @@ async fn learn(room: &Room) -> Result<Book> {
         book = adopt(room).await?;
     }
 
-    let mut all: Vec<(String, OwnedUserId, Signed)> = all_words(room)
-        .await?
+    let mut all: Vec<(String, OwnedUserId, Signed)> = words
         .into_iter()
         .map(|(user, signed)| (user.to_string(), user, signed))
         .collect();
@@ -675,6 +705,7 @@ pub(crate) async fn strangers_by_now(room: &Room) -> Result<Vec<OwnedUserId>> {
     static KNOWN: LazyLock<std::sync::Mutex<Known>> = LazyLock::new(Default::default);
     let known = || KNOWN.lock().expect("not poisoned");
     let place = (room.own_user_id().to_owned(), room.room_id().to_owned());
+    let mut asked = false;
     loop {
         let strangers = strangers(room).await?;
         if strangers.is_empty() {
@@ -686,6 +717,11 @@ pub(crate) async fn strangers_by_now(room: &Room) -> Result<Vec<OwnedUserId>> {
             _ => Instant::now(),
         };
         known().insert(place.clone(), (strangers.clone(), since));
+        if !asked && since.elapsed() >= ON_ITS_WAY / 5 {
+            asked = true;
+            learn_from(room, ask_for_words(room).await?).await?;
+            continue;
+        }
         if since.elapsed() >= ON_ITS_WAY {
             return Ok(strangers);
         }

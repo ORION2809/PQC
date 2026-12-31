@@ -246,6 +246,11 @@ A group's name could be swapped with another one's as well, and what was meant f
 gives a group its name signs that too, as `named` in the words above, if they may name it.
 The pictures of people and groups are its word always, and the address stands on the page about each person.
 
+How long messages stay is a setting on the server, which could write “off” there, and nothing would go any more. So
+whoever sets it says it encrypted first, and each message in the chat says it again: `"io.github.orion2809.timer":
+{"seconds", "at"}` in its content. The newest from somebody who may set it counts. If the server says something shorter, that
+counts: it can make messages go earlier, and everyone sees that above the text box, but not later.
+
 Whoever takes somebody out says so in the chat as well, encrypted, and so does whoever leaves
 (`io.github.orion2809.out`). It counts from the person whose invitation was accepted, from admins, from one's own devices, and from
 the one who is out. If the server hides that they are gone, nothing is sent any more until the user decides, as with
