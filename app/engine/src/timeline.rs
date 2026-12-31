@@ -72,6 +72,9 @@ const KEYS_AGAIN: Duration = Duration::from_secs(30);
 const NEWS_WAIT: Duration = Duration::from_secs(6);
 const NEWS_AGAIN: Duration = Duration::from_secs(30);
 
+/// An open chat shows new names at once, and then not again for so long.
+const NAMES_PAUSE: Duration = Duration::from_secs(2);
+
 /// Whether this device has heard from the server since the connection last broke. A connection that
 /// breaks while it waits for news says so itself, see `Client::heard_after`. Here is what only the app
 /// knows: that the device slept, or that a message didn't get through.
@@ -737,6 +740,9 @@ impl Engine {
         let endings = Arc::downgrade(active);
         let task = tokio::spawn(async move {
             let mut stream = std::pin::pin!(stream);
+            // Who has a new name, and when the chat may show such names the next time.
+            let mut called = BTreeSet::new();
+            let mut again = std::pin::pin!(tokio::time::sleep(Duration::ZERO));
             loop {
                 let diffs = tokio::select! {
                     diffs = stream.next() => diffs,
@@ -748,14 +754,23 @@ impl Engine {
                         reader.deleted_until = deleted_until;
                         Some(vec![VectorDiff::Reset { values: shown.clone() }])
                     }
-                    news = renamed.recv() => match news {
-                        Ok((own, who)) if own == reader.own => {
-                            Some(shown_with(&shown, &who))
+                    news = renamed.recv() => {
+                        match news {
+                            Ok((own, who)) if own == reader.own => drop(called.insert(who)),
+                            Err(RecvError::Lagged(_)) => {
+                                called.extend(shown.iter().filter_map(|item| {
+                                    Some(item.as_event()?.sender().to_owned())
+                                }));
+                            }
+                            _ => (),
                         }
-                        Err(RecvError::Lagged(_)) => {
-                            Some(vec![VectorDiff::Reset { values: shown.clone() }])
-                        }
-                        _ => continue,
+                        continue;
+                    }
+                    // Somebody can call themselves something else with each message.
+                    () = &mut again, if !called.is_empty() => {
+                        again.as_mut().reset(tokio::time::Instant::now() + NAMES_PAUSE);
+                        let called = std::mem::take(&mut called);
+                        Some(shown_with(&shown, &called))
                     }
                 };
                 let Some(diffs) = diffs else { return };
@@ -1982,10 +1997,10 @@ pub(crate) fn content(content: &TimelineItemContent, reader: &Reader) -> Value {
     }
 }
 
-/// Everything in the chat that shows this person's name, to show it again.
+/// Everything in the chat that shows the name of one of these, to show it again.
 fn shown_with(
     shown: &eyeball_im::Vector<Arc<TimelineItem>>,
-    who: &UserId,
+    people: &BTreeSet<OwnedUserId>,
 ) -> Vec<VectorDiff<Arc<TimelineItem>>> {
     let is_with = |item: &TimelineItem| {
         let Some(event) = item.as_event() else {
@@ -2004,7 +2019,10 @@ fn shown_with(
             TimelineDetails::Ready(quoted) => Some(&*quoted.sender),
             _ => None,
         });
-        event.sender() == who || about == Some(who) || quoted == Some(who)
+        [Some(event.sender()), about, quoted]
+            .into_iter()
+            .flatten()
+            .any(|user| people.contains(user))
     };
     let with = shown.iter().enumerate().filter(|(_, item)| is_with(item));
     with.map(|(index, item)| VectorDiff::Set {
