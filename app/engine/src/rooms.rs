@@ -267,7 +267,17 @@ impl Engine {
                     let told = let_in::tell_that_we_go(&room);
                     let _ = tokio::time::timeout(Duration::from_secs(3), told).await;
                 }
-                active.delete_chat(&room).await?;
+                // The others have heard it, and write no more until somebody who has said this is
+                // out. So a break in the middle must not leave this person in.
+                let mut left = active.delete_chat(&room).await;
+                for _ in 0..8 {
+                    if !left.as_ref().is_err_and(Error::is_for_now) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_secs(4)).await;
+                    left = active.delete_chat(&room).await;
+                }
+                left?;
                 self.emit("rooms.list", room_list(&active).await?);
                 let (engine, account) = (self.clone(), Arc::downgrade(&active));
                 active.spawn(async move {
@@ -466,7 +476,7 @@ impl Engine {
                                 });
                             }
                             // Without an answer nobody can say that there's no such person.
-                            error if error.code == "offline" => return Err(error),
+                            error if error.is_for_now() => return Err(error),
                             _ => (),
                         },
                     }
@@ -1054,6 +1064,18 @@ async fn create(
     topic: Option<String>,
     people: Vec<OwnedUserId>,
 ) -> Result<Room> {
+    let user = client.user_id().map(ToOwned::to_owned);
+    let same = |lost: &Lost| lost.user == user && lost.name == name && lost.people == people;
+    let lost = LOST
+        .lock()
+        .expect("not poisoned")
+        .take_if(|lost| same(lost));
+    if let Some(lost) = lost {
+        let found = lost_group(client, &lost).await;
+        if let Some(room) = found.inspect_err(|_| keep_lost(lost.clone()))? {
+            return Ok(room);
+        }
+    }
     let before: BTreeSet<_> = client
         .rooms()
         .iter()
@@ -1074,24 +1096,72 @@ async fn create(
     if error.code != "offline" {
         return Err(error);
     }
-    let ours = |room: &Room| {
-        !before.contains(room.room_id())
-            && room
-                .creators()
-                .is_some_and(|all| all.iter().any(|one| one == room.own_user_id()))
-            && room.name().filter(|name| !name.is_empty()) == name
+    let lost = Lost {
+        user,
+        name,
+        people,
+        before,
     };
     for _ in 0..40 {
         tokio::time::sleep(Duration::from_millis(250)).await;
-        let Some(room) = client.joined_rooms().into_iter().find(ours) else {
+        let Some(room) = lost.is_here(client) else {
             continue;
         };
-        if name.is_none() {
-            client.account().mark_as_dm(room.room_id(), &people).await?;
+        if lost.name.is_none() {
+            let people = &lost.people;
+            client.account().mark_as_dm(room.room_id(), people).await?;
         }
         return Ok(room);
     }
+    // Chats for two have a memory of their own, which also lasts when the app is closed.
+    if lost.name.is_some() {
+        keep_lost(lost);
+    }
     Err(error)
+}
+
+/// A group whose making got no answer. Whoever presses the button again means the same one.
+#[derive(Clone)]
+struct Lost {
+    user: Option<OwnedUserId>,
+    name: Option<String>,
+    people: Vec<OwnedUserId>,
+    /// The chats that were there before.
+    before: BTreeSet<OwnedRoomId>,
+}
+
+static LOST: std::sync::Mutex<Option<Lost>> = std::sync::Mutex::new(None);
+
+fn keep_lost(lost: Lost) {
+    *LOST.lock().expect("not poisoned") = Some(lost);
+}
+
+impl Lost {
+    fn is_here(&self, client: &Client) -> Option<Room> {
+        client.joined_rooms().into_iter().find(|room| {
+            !self.before.contains(room.room_id())
+                && room
+                    .creators()
+                    .is_some_and(|all| all.iter().any(|one| one == room.own_user_id()))
+                && room.name().filter(|name| !name.is_empty()) == self.name
+        })
+    }
+}
+
+/// The group that was made after all. It may still be on its way here.
+async fn lost_group(client: &Client, lost: &Lost) -> Result<Option<Room>> {
+    let there = client.send(joined_rooms::v3::Request::new()).await?;
+    let known = |id: &OwnedRoomId| client.get_room(id).is_some();
+    for _ in 0..40 {
+        if let Some(room) = lost.is_here(client) {
+            return Ok(Some(room));
+        }
+        if there.joined_rooms.iter().all(known) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    Ok(None)
 }
 
 fn new_room(

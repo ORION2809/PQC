@@ -23,7 +23,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   const openMenu = useCallback((room: RoomSummary, x: number, y: number) => setMenu({ room, x, y }), [])
   const open = useStore(openRoom)
   const wanted = useDeferredValue(query.trim().toLowerCase())
-  const { found, more } = useSearch(wanted)
+  const { found, more, failed } = useSearch(wanted)
 
   const allInvites = list?.filter((room) => room.invited) ?? []
   // Nobody can fill the whole list. The next ones come up as these are answered.
@@ -146,7 +146,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
           </>
         )}
         {list && !shown.length && !(invites.length && !wanted) && found?.length === 0 && (
-          <Nothing filter={filter} searching={Boolean(wanted)} onNew={() => onSheet('new')} />
+          <Nothing filter={filter} searching={Boolean(wanted)} failed={failed} onNew={() => onSheet('new')} />
         )}
       </div>
       {menu && <RoomMenu {...menu} onClose={() => setMenu(null)} />}
@@ -158,8 +158,8 @@ const MONTH = 30 * 86_400_000
 const isUnread = (room: RoomSummary) => room.unread > 0 || room.marked_unread || missedCall(room) !== null
 
 /** `null` as long as nobody knows. Then nobody can say that nothing was found. */
-function useSearch(query: string): { found: Found[] | null; more: boolean } {
-  const [answer, setAnswer] = useState<{ query: string; results: Found[]; more?: boolean }>({ query: '', results: [] })
+function useSearch(query: string): { found: Found[] | null; more: boolean; failed: boolean } {
+  const [answer, setAnswer] = useState<{ query: string; results: Found[]; more?: boolean; failed?: boolean }>({ query: '', results: [] })
   const [tick, again] = useState(0)
   const list = useStore(rooms)
   /** The newest words, when the engine may be asked for them next, and whether it's still looking. */
@@ -177,12 +177,13 @@ function useSearch(query: string): { found: Found[] | null; more: boolean } {
     // Messages come, are changed and deleted while the words still stand in the field.
     const wait = setTimeout(async () => {
       mine.busy = true
-      const found = await attempt(run<{ results: Found[]; more?: boolean }>('timeline.search', { query }))
+      const found = await run<{ results: Found[]; more?: boolean }>('timeline.search', { query }).catch(() => null)
       mine.busy = false
       mine.due = Date.now() + 1500
       if (words.current !== mine) return
-      setAnswer({ query, results: found?.results ?? [], more: found?.more })
-      if (mine.again) nextRound((n) => n + 1)
+      setAnswer((before) => (found ? { query, ...found } : { ...(before.query === query ? before : { query, results: [] }), failed: true }))
+      if (!found) mine.due = Date.now() + 5000
+      if (mine.again || !found) nextRound((n) => n + 1)
       mine.again = false
     }, Math.max(0, mine.due - Date.now()))
     return () => clearTimeout(wait)
@@ -196,7 +197,7 @@ function useSearch(query: string): { found: Found[] | null; more: boolean } {
     const wait = setTimeout(() => again((n) => n + 1), Math.min(next - Date.now() + 50, 2 ** 31 - 1))
     return () => clearTimeout(wait)
   }, [next, tick])
-  return useMemo(() => ({ found: short ? [] : answer.query === query ? results : null, more: Boolean(!short && answer.more) }), [query, answer, results])
+  return useMemo(() => ({ found: short ? [] : answer.query === query ? results : null, more: Boolean(!short && answer.more), failed: Boolean(!short && answer.query === query && answer.failed) }), [query, answer, results])
 }
 
 function moveInList(event: KeyboardEvent<HTMLUListElement>) {
@@ -330,7 +331,8 @@ function Skeleton() {
   )
 }
 
-function Nothing({ filter, searching, onNew }: { filter: Filter; searching: boolean; onNew: () => void }) {
+function Nothing({ filter, searching, failed, onNew }: { filter: Filter; searching: boolean; failed: boolean; onNew: () => void }) {
+  if (searching && failed) return <Empty icon={Search} title="The search doesn’t work right now">It’s tried again in a moment.</Empty>
   if (searching) return <Empty icon={Search} title="Nothing found">Search looks through the messages on this device.</Empty>
   if (filter === 'unread') return <Empty title="You’ve read everything" />
   if (filter === 'archived') return <Empty icon={Archive} title="The archive is empty">Right-click a chat, or hold it, to put it here.</Empty>

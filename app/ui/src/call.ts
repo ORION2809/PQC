@@ -362,7 +362,7 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
         // On the move a connection can break at the moment someone answers.
         await drop()
         if (call.get()?.call !== ticket.call) return
-        if (tries === 3) throw error
+        if (tries === 3) throw noWay(error)
         await wait(1500)
         if (over()) return
       }
@@ -387,6 +387,13 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
     await leaveCall()
     if (code(error) !== 'left') throw error
   }
+}
+
+/** What the media library says is for whoever wrote it. The engine's words have a code. */
+function noWay(error: unknown) {
+  if (code(error) !== 'unknown') return error
+  console.warn('The call couldn’t connect', error)
+  return { code: 'no_way', message: 'The call couldn’t connect. This network may block calls. Try another one.' }
 }
 
 /**
@@ -866,13 +873,17 @@ export async function flipCamera() {
   const camera = live?.room.localParticipant.getTrackPublication(Track.Source.Camera)?.videoTrack
   if (!camera) return
   const next = camera.mediaStreamTrack.getSettings().facingMode === 'user' ? 'environment' : 'user'
-  if (await attempt(camera.restartTrack({ facingMode: next }).then(() => true))) facing = next
+  await camera.restartTrack({ facingMode: next }).then(() => { facing = next }, (error) => say(whyNot('camera', error), 'error'))
 }
 
 export const devices = (kind: MediaDeviceKind) => Room.getLocalDevices(kind, false).catch(() => [] as MediaDeviceInfo[])
 export const chosen = (kind: MediaDeviceKind) => live?.room.getActiveDevice(kind)
 export async function choose(kind: MediaDeviceKind, id: string) {
-  if (!live || !(await attempt(live.room.switchActiveDevice(kind, id)))) return
+  const refused = (error: unknown) => {
+    say(kind === 'audiooutput' ? 'This speaker can’t be used right now.' : whyNot(kind === 'audioinput' ? 'microphone' : 'camera', error), 'error')
+    return false
+  }
+  if (!live || !(await live.room.switchActiveDevice(kind, id).catch(refused))) return
   picked.set({ ...picked.get(), [kind]: id })
   if (kind === 'videoinput') facing = undefined
 }

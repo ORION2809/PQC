@@ -131,16 +131,31 @@ fn from_http(error: &matrix_sdk::HttpError) -> Error {
             Error::new("no_room", "The server has no room for this right now.")
         }
         Some(ErrorKind::NotFound) => Error::new("not_found", "The server doesn’t know that."),
+        Some(_) if is_in_trouble(error) => trouble(),
         Some(kind) => answered(kind.errcode().as_str()),
         // The server is started again, or down, and what stands before it says so.
         None if error.is_from_the_gate() => Error::new("offline", "The server can’t be reached."),
         // An answer that isn't Matrix isn't a lost connection: something in
         // between, or the server itself, refuses to help.
+        None if is_in_trouble(error) => trouble(),
         None if matches!(error, matrix_sdk::HttpError::Api(_)) => {
             Error::new("server", "The server gave an answer that makes no sense.")
         }
         None => Error::new("offline", "The server can’t be reached."),
     }
+}
+
+/// Synapse says "M_UNKNOWN" then, which tells nobody anything.
+fn is_in_trouble(error: &matrix_sdk::HttpError) -> bool {
+    let answer = error.as_client_api_error();
+    answer.is_some_and(|answer| answer.status_code.is_server_error())
+}
+
+fn trouble() -> Error {
+    Error::new(
+        "server",
+        "The server has a problem right now. Try again later.",
+    )
 }
 
 fn says_full(words: &str) -> bool {

@@ -457,7 +457,7 @@ impl Engine {
             false => Err(Error::new("left", "You hung up.")),
         };
         let _turn = active.joining.turn.lock().await;
-        self.may_send(&room).await?;
+        self.may_send(&room).await.map_err(as_of_a_call)?;
         self.leave_open_call(active).await?;
 
         let me = Member {
@@ -1682,6 +1682,17 @@ fn unknown_to_the_server(error: &matrix_sdk::Error) -> bool {
 
 fn state_key(member: &Member) -> String {
     format!("_{}_{}_m.call", member.user, member.device)
+}
+
+/// Whether somebody may be called is the same question as whether they may be written to, but
+/// nothing was sent.
+fn as_of_a_call(mut error: Error) -> Error {
+    if error.code == "no_keys" {
+        error.message = "They have no device right now that could take a call. They may have signed out everywhere. Try again later.".into();
+    } else if let Some(why) = error.message.strip_prefix("Not sent: ") {
+        error.message = format!("No call: {why}");
+    }
+    error
 }
 
 /// The LiveKit room. It can't be guessed from outside of the chat, and
