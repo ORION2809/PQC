@@ -77,6 +77,20 @@ pub enum SearchIndexStoreKind {
     InMemory,
 }
 
+impl SearchIndexStoreKind {
+    /// Where the index of a room can be: under its name, or under the one that
+    /// encrypted ones had before.
+    fn directories_of(&self, room_id: &RoomId) -> Vec<PathBuf> {
+        match self {
+            Self::UnencryptedDirectory(path) => vec![path.join(directory_name(room_id, None))],
+            Self::EncryptedDirectory(path, key) => {
+                [Some(key.as_str()), None].map(|key| path.join(directory_name(room_id, key))).into()
+            }
+            Self::InMemory => vec![],
+        }
+    }
+}
+
 /// Object that handles inteeraction with [`RoomIndex`]'s for search
 #[derive(Clone, Debug)]
 pub struct SearchIndex {
@@ -181,11 +195,13 @@ impl SearchIndex {
         // Its files are closed before deletion.
         room_indexes.remove(room_id);
 
-        let Some(directory) = self.directory() else { return Ok(()) };
-        match std::fs::remove_dir_all(directory.join(directory_name(room_id))) {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            result => result,
+        for directory in self.search_index_store_kind.directories_of(room_id) {
+            match std::fs::remove_dir_all(directory) {
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                result => result?,
+            }
         }
+        Ok(())
     }
 
     /// Acquire [`SearchIndexGuard`] for this [`SearchIndex`].
@@ -384,13 +400,7 @@ impl SearchIndexGuard<'_> {
     /// Whether a [`RoomIndex`] exists for this room, in memory or on disk.
     fn has_index(&self, room_id: &RoomId) -> bool {
         self.index_map.contains_key(room_id)
-            || match self.search_index_store_kind {
-                SearchIndexStoreKind::UnencryptedDirectory(path)
-                | SearchIndexStoreKind::EncryptedDirectory(path, _) => {
-                    path.join(directory_name(room_id)).exists()
-                }
-                SearchIndexStoreKind::InMemory => false,
-            }
+            || self.search_index_store_kind.directories_of(room_id).iter().any(|dir| dir.exists())
     }
 
     /// Handle a [`RoomIndexOperation`] in the [`RoomIndex`] of a given

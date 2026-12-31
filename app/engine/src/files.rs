@@ -106,6 +106,12 @@ const LARGEST: u64 = if PHONE { 200 * MB } else { 500 * MB };
 const LARGEST_PICTURE: u64 = 5 * MB;
 /// The small picture that stands for a photo or a video, whatever its message says.
 const LARGEST_SMALL: u64 = 2 * MB;
+/// A description of an encrypted file has about 400 letters. Whoever sends a longer one gets no space for it in
+/// the list of those that are still to come.
+const LONGEST_SOURCE: usize = 2000;
+/// So many files from one person wait at most. The older ones only come when somebody opens them, and the app
+/// doesn't say so beforehand.
+const MOST_WAIT: usize = 300;
 /// After so many tries a file waits for someone who opens it.
 const TRIES: u8 = 3;
 
@@ -248,6 +254,21 @@ impl Default for Files {
     }
 }
 
+/// Whoever sends more and more files loses their own first ones from the list, and nobody else's.
+fn drop_oldest(all: &mut Vec<Waiting>, from: Option<&UserId>) {
+    let is_theirs = |one: &Waiting| one.from.as_deref() == from;
+    let mut too_many = all
+        .iter()
+        .filter(|one| is_theirs(one))
+        .count()
+        .saturating_sub(MOST_WAIT);
+    all.retain(|one| {
+        let goes = too_many > 0 && is_theirs(one);
+        too_many -= usize::from(goes);
+        !goes
+    });
+}
+
 /// A file that a message names.
 struct Named {
     source: MediaSource,
@@ -265,6 +286,7 @@ fn everything_in(message: &MessageType) -> Vec<Named> {
         (&file["source"], &info["size"], false),
     ]
     .into_iter()
+    .filter(|(source, ..)| source.to_string().len() <= LONGEST_SOURCE)
     .filter_map(|(source, size, small)| {
         Some(Named {
             source: serde_json::from_value(source.clone()).ok()?,
@@ -630,6 +652,7 @@ impl Active {
                     });
                 }
             }
+            drop_oldest(all, from.as_deref());
         })
         .await;
     }
@@ -774,6 +797,27 @@ mod tests {
                      "k": "A".repeat(43) },
         } });
         serde_json::from_value(file).unwrap()
+    }
+
+    #[test]
+    fn nobody_fills_the_list_of_files_that_wait() {
+        let (ann, ben) = (owned_user_id!("@ann:x"), owned_user_id!("@ben:x"));
+        let waiting = |from: &OwnedUserId, size: usize| Waiting {
+            source: encrypted(),
+            size: Some(size as u64),
+            later: true,
+            tries: 0,
+            no_space: false,
+            small: false,
+            from: Some(from.clone()),
+        };
+        let mut all = vec![waiting(&ben, 0)];
+        all.extend((0..MOST_WAIT + 5).map(|size| waiting(&ann, size)));
+        drop_oldest(&mut all, Some(&ann));
+        assert_eq!(all.len(), MOST_WAIT + 1);
+        assert_eq!(all[0].from.as_ref(), Some(&ben));
+        assert_eq!(all[1].size, Some(5));
+        assert!(serde_json::to_string(&encrypted()).unwrap().len() < LONGEST_SOURCE / 2);
     }
 
     #[test]

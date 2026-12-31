@@ -19,10 +19,11 @@ use ruma::{
         },
         error::ErrorKind,
     },
-    serde::Raw,
+    serde::{Base64, Raw, base64::Standard},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 use tracing::{info, warn};
 use zeroize::{Zeroize, Zeroizing};
@@ -32,7 +33,17 @@ use crate::Client;
 
 const STATE_KEY: &[u8] = b"io.github.orion2809.symmetric_backup";
 const LEFT_KEY: &[u8] = b"io.github.orion2809.symmetric_backup_left";
+/// Names of the keys that count no more.
+const OVER_KEY: &[u8] = b"io.github.orion2809.symmetric_backup_over";
+/// More than anybody makes.
+const MOST_OVER: usize = 200;
 const BATCH: usize = 100;
+
+/// Says nothing about the key itself.
+fn name_of(key: &str) -> String {
+    let hash = Sha256::new().chain_update(OVER_KEY).chain_update(b"/").chain_update(key).finalize();
+    Base64::<Standard, _>::new(hash.to_vec()).encode()
+}
 
 /// Something went wrong with the backup.
 #[derive(Debug, Error)]
@@ -43,6 +54,9 @@ pub enum BackupError {
     /// The backup on the server was made with another key.
     #[error("the backup on the server was made with another key")]
     OtherKey,
+    /// This key was given up for a newer one, and somebody else may know it.
+    #[error("that key of the backup counts no more")]
+    GivenUp,
     /// The server changed the backup while it was in use.
     #[error("the backup on the server was replaced")]
     Replaced,
@@ -88,6 +102,10 @@ struct State {
     /// Another device made a newer version, and this one lacks its key.
     #[serde(default)]
     replaced: bool,
+    /// Somebody else knows the key, and can have put room keys there that say
+    /// whatever they like about who sent them.
+    #[serde(default)]
+    distrusted: bool,
     /// Whether each key in this version says who sent it, if this device knew.
     #[serde(default)]
     with_senders: bool,
@@ -166,6 +184,9 @@ impl SymmetricBackup {
     /// same key. If it holds one with another key, that is an error, and
     /// nothing changes.
     pub async fn enable_with_key(&self, key: &SymmetricBackupKey) -> Result<()> {
+        if self.is_over(key).await? {
+            return Err(BackupError::GivenUp);
+        }
         match self.server_backup().await? {
             Some(backup) if backup.fits(key) => self.use_version(key, backup.version).await,
             Some(_) => Err(BackupError::OtherKey),
@@ -176,11 +197,81 @@ impl SymmetricBackup {
     /// Go over to the backup that another device made with this key, if that is
     /// the one that the server holds. Nothing is made anew here.
     pub async fn go_over_to(&self, key: &SymmetricBackupKey) -> Result<()> {
+        if self.is_over(key).await? {
+            return Err(BackupError::GivenUp);
+        }
         match self.server_backup().await? {
             Some(backup) if backup.fits(key) => self.use_version(key, backup.version).await,
             Some(_) => Err(BackupError::OtherKey),
             None => Err(BackupError::NotEnabled),
         }
+    }
+
+    /// The names of the keys that this user gave up, as far as this device
+    /// knows. A server can hand out an old description of the backup, and an old
+    /// message with its key, at any time. So the order counts, and not the
+    /// server's word.
+    pub async fn given_up(&self) -> Result<Vec<String>> {
+        let value = self.client.state_store().get_custom_value(OVER_KEY).await?;
+        Ok(value.map(|value| serde_json::from_slice(&value)).transpose()?.unwrap_or_default())
+    }
+
+    /// Whether this key was given up.
+    pub async fn is_over(&self, key: &SymmetricBackupKey) -> Result<bool> {
+        Ok(self.given_up().await?.contains(&name_of(&key.to_base64())))
+    }
+
+    /// Another device of this user says that these keys were given up. If the
+    /// one in use here is among them, nothing more is closed with it.
+    pub async fn note_given_up(&self, names: Vec<String>) -> Result<()> {
+        let mut all = self.given_up().await?;
+        let new: Vec<_> = names.into_iter().filter(|name| !all.contains(name)).collect();
+        if new.is_empty() {
+            return Ok(());
+        }
+        all.extend(new);
+        all.drain(..all.len().saturating_sub(MOST_OVER));
+        let store = self.client.state_store();
+        store.set_custom_value(OVER_KEY, serde_json::to_vec(&all)?).await?;
+        if let Some(mut state) = self.state().await?
+            && !state.replaced
+            && all.contains(&name_of(&state.key))
+        {
+            state.replaced = true;
+            self.save(&state).await?;
+        }
+        Ok(())
+    }
+
+    /// Whether nothing that is in this backup counts any more, until there's a
+    /// new key. A device that was removed knows this one. What this device has
+    /// itself still goes there.
+    ///
+    /// Another device doesn't know whether the user has made a new key since, so
+    /// it hears the name of the one that is meant, see
+    /// [`Self::distrusted_key`].
+    pub async fn distrust(&self, on: bool) -> Result<()> {
+        if let Some(mut state) = self.state().await?
+            && state.distrusted != on
+        {
+            state.distrusted = on;
+            self.save(&state).await?;
+        }
+        Ok(())
+    }
+
+    /// The name of the key in use here, if [`Self::distrust`] was said of it.
+    pub async fn distrusted_key(&self) -> Result<Option<String>> {
+        let state = self.state().await?.filter(|state| state.distrusted);
+        Ok(state.map(|state| name_of(&state.key)))
+    }
+
+    /// Another device says this of the key with that name.
+    pub async fn distrust_key(&self, name: &str) -> Result<()> {
+        if self.state().await?.is_some_and(|state| name_of(&state.key) == name) {
+            self.distrust(true).await?;
+        }
+        Ok(())
     }
 
     /// Get ready for [`SymmetricBackup::renew`]: fetch what only the server
@@ -246,6 +337,9 @@ impl SymmetricBackup {
     pub async fn upload(&self) -> Result<usize> {
         let mut state = self.state().await?.ok_or(BackupError::NotEnabled)?;
         let key = SymmetricBackupKey::from_base64(&state.key)?;
+        if self.is_over(&key).await? {
+            return Err(BackupError::Replaced);
+        }
         let version = state.version.clone();
         let mut uploaded = 0;
 
@@ -312,6 +406,9 @@ impl SymmetricBackup {
     /// the user's devices.
     pub async fn restore(&self) -> Result<usize> {
         let state = self.state().await?.ok_or(BackupError::NotEnabled)?;
+        if state.distrusted {
+            return Ok(0);
+        }
         let key = SymmetricBackupKey::from_base64(&state.key)?;
         let version = state.version.clone();
         let backup = self.client.send(get_backup_keys::v3::Request::new(version.clone())).await?;
@@ -342,6 +439,9 @@ impl SymmetricBackup {
     /// Returns whether there was something new.
     pub async fn restore_one(&self, room_id: &RoomId, session_id: &str) -> Result<bool> {
         let state = self.state().await?.ok_or(BackupError::NotEnabled)?;
+        if state.distrusted {
+            return Ok(false);
+        }
         let key = SymmetricBackupKey::from_base64(&state.key)?;
         let request = get_backup_keys_for_session::v3::Request::new(
             state.version.clone(),
@@ -376,6 +476,7 @@ impl SymmetricBackup {
             left.push(state.version.clone());
             left.extend(state.old.iter().cloned());
             self.save_left_versions(&left).await?;
+            self.note_given_up(vec![name_of(&state.key)]).await?;
             self.client.state_store().remove_custom_value(STATE_KEY).await?;
         }
         for version in self.versions().await? {
@@ -495,8 +596,15 @@ impl SymmetricBackup {
 
     async fn use_version(&self, key: &SymmetricBackupKey, version: String) -> Result<()> {
         match self.state().await? {
-            // Already in use, maybe with older versions still to delete.
-            Some(state) if state.version == version && !state.replaced => Ok(()),
+            // Already in use, maybe with older versions still to delete. The
+            // server can call a version what it likes, so the key counts, too.
+            Some(state)
+                if state.version == version
+                    && !state.replaced
+                    && state.key == *key.to_base64() =>
+            {
+                Ok(())
+            }
             _ => self.start_version(key, version, Vec::new()).await,
         }
     }
@@ -511,9 +619,24 @@ impl SymmetricBackup {
         let olm = self.client.olm_machine().await;
         let olm = olm.as_ref().ok_or(crate::Error::NoOlmMachine)?;
         olm.store().reset_backup_state().await?;
-        let key = key.to_base64().to_string();
-        self.save(&State { key, version, next: None, old, replaced: false, with_senders: true })
+        let given = Zeroizing::new(key.to_base64().to_string());
+        let before = self.state().await?.map(|state| state.key.clone());
+        self.save(&State {
+            key: given.to_string(),
+            version,
+            next: None,
+            old,
+            replaced: false,
+            distrusted: false,
+            with_senders: true,
+        })
             .await?;
+        // After that, or a device that is closed in between would have no key.
+        if let Some(before) = before.map(Zeroizing::new)
+            && before != given
+        {
+            self.note_given_up(vec![name_of(&before)]).await?;
+        }
         self.save_left_versions(&[]).await
     }
 

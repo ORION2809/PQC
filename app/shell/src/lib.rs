@@ -49,6 +49,21 @@ impl Shell {
     }
 }
 
+/// Time Machine and iCloud would keep what was deleted or has disappeared here, for months. On a Mac the
+/// key of the folder lies in the same backup. See docs/DECISIONS.md #314.
+#[cfg(target_vendor = "apple")]
+fn leave_out_of_backups(folder: &std::path::Path) -> Result<(), String> {
+    use objc2_foundation::{NSNumber, NSString, NSURL, NSURLIsExcludedFromBackupKey};
+    std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+    let path = folder.to_str().ok_or("its name isn't text")?;
+    let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(path), true);
+    let yes = NSNumber::new_bool(true);
+    // SAFETY: this key takes a number that says yes or no.
+    let done =
+        unsafe { url.setResourceValue_forKey_error(Some(&yes), NSURLIsExcludedFromBackupKey) };
+    done.map_err(|error| error.to_string())
+}
+
 async fn start(app: &AppHandle, anew: bool) -> nacre_engine::Result<Engine> {
     let problem = |text: String| nacre_engine::Error::new("device_storage", text);
     let dir = app
@@ -67,7 +82,12 @@ async fn start(app: &AppHandle, anew: bool) -> nacre_engine::Result<Engine> {
         }
         problem("This device’s key storage doesn’t answer. Unlock the device and try again.".into())
     })?;
-    let engine = Engine::new(&dir.join("engine"), secret)?;
+    let folder = dir.join("engine");
+    #[cfg(target_vendor = "apple")]
+    if let Err(error) = leave_out_of_backups(&folder) {
+        tracing::warn!("Backups of this device have a copy of the app's folder: {error}");
+    }
+    let engine = Engine::new(&folder, secret)?;
     let (app, mut events) = (app.clone(), engine.events());
     tauri::async_runtime::spawn(async move {
         loop {

@@ -250,6 +250,13 @@ struct Book {
     /// Those who were in it then.
     #[serde(default)]
     old: BTreeSet<OwnedUserId>,
+    /// Those who said themselves that they had left, while the server still showed them.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    said_so: BTreeSet<OwnedUserId>,
+    /// This user knew better then. Until the server shows them leave, they can't say it once more: it stops
+    /// everyone from writing.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    stay: BTreeSet<OwnedUserId>,
     /// Whom this user took out, and what the others hear about it with each message.
     #[serde(default)]
     out_here: BTreeMap<OwnedUserId, Out>,
@@ -819,6 +826,12 @@ async fn note_who_is_out(
     }
     let after = change(room, |book| {
         for Out { user, at, often } in &count {
+            if user == sender {
+                if book.stay.contains(user) {
+                    continue;
+                }
+                book.said_so.insert(user.clone());
+            }
             // Whoever goes doesn't know how often others say that they came.
             if let Some(often) = often.filter(|_| user != sender) {
                 book.words.out_after(user, often);
@@ -831,7 +844,12 @@ async fn note_who_is_out(
 }
 
 async fn left(room: &Room, user: &UserId, time: u64) -> Result<()> {
-    change(room, |book| book.words.left_at(user, time)).await?;
+    change(room, |book| {
+        book.said_so.remove(user);
+        book.stay.remove(user);
+        book.words.left_at(user, time);
+    })
+    .await?;
     Ok(())
 }
 
@@ -1615,6 +1633,9 @@ impl Engine {
         change(room, |book| {
             for user in &people {
                 book.words.let_in(user);
+                if book.said_so.remove(user) {
+                    book.stay.insert(user.clone());
+                }
             }
         })
         .await?;

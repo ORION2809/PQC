@@ -37,6 +37,10 @@ const NEWEST: usize = 500;
 /// The server deletes messages after some time, and this device could have been away until then.
 const LONGEST: u64 = 25 * 24 * 60 * 60 * 1000;
 
+/// More names than an app writes for one message. Whoever sends thousands would keep everybody's device busy
+/// with looking for them.
+const MOST_NAMES: usize = 16;
+
 /// A message takes seconds, and clocks differ a little.
 const LATE: u64 = 10 * 60 * 1000;
 
@@ -93,22 +97,28 @@ struct One {
     written: Option<u64>,
 }
 
+fn read<T: DeserializeOwned>(event: &TimelineEvent, name: &str) -> Option<T> {
+    event.raw().get_field(name).ok().flatten()
+}
+
+/// One name, or several.
+fn names(event: &TimelineEvent, name: &str) -> Vec<String> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Names {
+        One(String),
+        Any(Vec<String>),
+    }
+    match read(event, name) {
+        Some(Names::One(name)) => vec![name],
+        Some(Names::Any(names)) if names.len() <= MOST_NAMES => names,
+        _ => vec![],
+    }
+}
+
 impl One {
     fn new(event: &TimelineEvent) -> Self {
-        fn read<T: DeserializeOwned>(event: &TimelineEvent, name: &str) -> Option<T> {
-            event.raw().get_field(name).ok().flatten()
-        }
-        #[derive(serde::Deserialize)]
-        #[serde(untagged)]
-        enum Names {
-            One(String),
-            Any(Vec<String>),
-        }
-        let names = |name| match read(event, name) {
-            Some(Names::One(name)) => vec![name],
-            Some(Names::Any(names)) => names,
-            None => vec![],
-        };
+        let names = |name| names(event, name);
         let info = event.encryption_info();
         // Inside the encryption, or the server could write it.
         let after = info.map(|_| names(AFTER)).unwrap_or_default();
@@ -148,7 +158,8 @@ fn late(all: &[One]) -> Vec<Late> {
                 disagrees,
             }));
         } else {
-            newest = newest.max(written);
+            // By the time that the sender gives alone, one message could make those after it look late.
+            newest = newest.max(written.min(one.at));
         }
     }
     found
@@ -274,7 +285,10 @@ pub(crate) async fn in_chat(
         let mut never = true;
         for name in &all[at].after {
             let was_here = encryption.was_opened(room.room_id(), sender, name).await?;
-            never &= was_here == Some(false);
+            never = was_here == Some(false);
+            if !never {
+                break;
+            }
         }
         if never {
             missing.push(Missing {
@@ -441,6 +455,33 @@ mod tests {
             .map(|late| (late.event.as_str(), late.disagrees))
             .collect();
         assert_eq!(found, [("$wrong", true), ("$yes", false)]);
+    }
+
+    /// Somebody writes that their message is from the future, as far as nobody doubts it.
+    #[test]
+    fn nobody_makes_the_messages_of_others_late() {
+        let one = |at: u64, written: u64| One {
+            at,
+            written: Some(written),
+            ..one("a:0", "")
+        };
+        let at = 100_000_000;
+        let all = [one(at, at + 599_900), one(at + 50, at - 1000)];
+        assert_eq!(super::late(&all), []);
+    }
+
+    #[test]
+    fn a_message_with_thousands_of_names_gives_nobody_work() {
+        let after = |many: usize| {
+            let names: Vec<_> = (0..many).map(|at| format!("a:{at}")).collect();
+            let event = serde_json::json!({
+                "type": "m.room.message", "sender": "@ann:x", "event_id": "$x",
+                "origin_server_ts": 1, "content": {}, super::AFTER: names,
+            });
+            let event = Raw::new(&event).unwrap().cast_unchecked();
+            super::names(&TimelineEvent::from_plaintext(event), super::AFTER).len()
+        };
+        assert_eq!((after(16), after(17), after(8000)), (16, 0, 0));
     }
 
     #[test]

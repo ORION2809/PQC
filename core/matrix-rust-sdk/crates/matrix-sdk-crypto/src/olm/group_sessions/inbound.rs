@@ -226,6 +226,18 @@ pub struct InboundGroupSession {
     shared_history: bool,
 }
 
+/// Not part of the upstream SDK. No message that an app writes comes near this.
+const DEEPEST: usize = 40;
+
+fn is_deeper_than(value: &serde_json::Value, levels: usize) -> bool {
+    let mut inside: Box<dyn Iterator<Item = &serde_json::Value>> = match value {
+        serde_json::Value::Array(all) => Box::new(all.iter()),
+        serde_json::Value::Object(all) => Box::new(all.values()),
+        _ => return false,
+    };
+    levels == 0 || inside.any(|one| is_deeper_than(one, levels - 1))
+}
+
 impl InboundGroupSession {
     /// Create a new inbound group session for the given room.
     ///
@@ -622,6 +634,11 @@ impl InboundGroupSession {
         let plaintext = String::from_utf8_lossy(&decrypted.plaintext);
 
         let mut decrypted_object = serde_json::from_str::<JsonObject>(&plaintext)?;
+        // Not part of the upstream SDK: this is stored inside of other things, and
+        // from some depth on nothing of all that could be read again.
+        if decrypted_object.values().any(|value| is_deeper_than(value, DEEPEST)) {
+            return Err(<serde_json::Error as serde::de::Error>::custom("nested too deeply").into());
+        }
 
         // Nothing else belongs in there. With a state key it would count as a
         // change of the room, like someone's removal, that the server never saw
@@ -988,6 +1005,37 @@ mod tests {
 
     fn alice_device_id() -> &'static DeviceId {
         device_id!("ALICEDEVICE")
+    }
+
+    /// It would be stored inside of other things, and nothing of all that could
+    /// be read again.
+    #[async_test]
+    async fn test_nothing_that_is_nested_without_end_comes_out() {
+        let account = Account::new(alice_id());
+        let room_id = room_id!("!test:localhost");
+        let (outbound, inbound) = account.create_group_session_pair_with_defaults(room_id).await;
+        for (levels, opens) in [(20, true), (60, false), (121, false)] {
+            let mut deep = json!("x");
+            for _ in 0..levels {
+                deep = json!([deep]);
+            }
+            let plaintext = json!({
+                "type": "m.room.message", "content": { "x": deep }, "room_id": room_id,
+            });
+            let event = json!({
+                "type": "m.room.encrypted",
+                "sender": alice_id(),
+                "event_id": "$event",
+                "origin_server_ts": 1,
+                "content": {
+                    "algorithm": "m.megolm.v1.aes-sha2",
+                    "ciphertext": outbound.encrypt_helper(plaintext.to_string()).await,
+                    "session_id": outbound.session_id(),
+                },
+            });
+            let opened = inbound.decrypt(&serde_json::from_value(event).unwrap()).await;
+            assert_eq!(opened.is_ok(), opens, "{levels}");
+        }
     }
 
     /// What doesn't belong into an encrypted event could make it look like

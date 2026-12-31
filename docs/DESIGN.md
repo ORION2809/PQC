@@ -172,7 +172,7 @@ older history with it. The owner chose that, so that a break-in at the server ha
 
 What was said to a device while it was away for longer is gone from the server as well, also that somebody
 deleted a message or that its owner deleted a chat on another device. So a device that was away for longer than the
-server keeps messages asks the user's other devices, encrypted (`io.github.orion2809.known_ask`, with the
+server keeps messages, or for more than seven days, asks the user's other devices, encrypted (`io.github.orion2809.known_ask`, with the
 time since when), and only those that it tells things itself. They answer only an approved device of the
 same user that isn't still being asked about (8), with what a new device gets (`io.github.orion2809.known`) and, since then: the
 chats that the user deleted, and the deletions of messages with the signature of whoever deleted them (8b). Without that
@@ -371,6 +371,11 @@ while and is gone again is still asked about, and one that comes after it doesn'
 ones that it finds for known, but only until an older one tells it which ones that has seen.
 The removed device also has the key of the backup. Whatever comes after its removal goes there under the same key, until the user
 makes a new recovery key. So with the server's help it reads on until then, and the window that removes a device says so.
+It could also put room keys there that say they come from a contact. So until then the other devices still write to that backup, but
+take nothing from it. When a new key takes over, each device remembers the name of the old one (a hash) and hands these names on with the
+new key. An old key never comes into use again, whatever backup the server shows and whatever message it held back,
+and a device that has heard that its key is over closes nothing more with it, also while the server hides the new backup.
+A new device that opens the backup before it has heard who was removed can't know better.
 Only a new identity ends all of this for good. A backup key that another device sent is thrown away then, too, if it still waits.
 
 ## 8a. Certificates

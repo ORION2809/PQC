@@ -67,7 +67,7 @@ impl Liar {
         *self.lie.lock().unwrap() = Box::new(lie);
     }
 
-    fn be_honest(&self) {
+    pub(crate) fn be_honest(&self) {
         self.tell(|_, _| ());
     }
 

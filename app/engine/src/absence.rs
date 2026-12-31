@@ -17,6 +17,8 @@ use crate::{
 const LAST_ONLINE: &[u8] = b"nacre.last_online";
 const ABSENCES: &[u8] = b"nacre.absences";
 const DAY: u64 = 24 * 60 * 60 * 1000;
+/// After so long the user's other devices are asked, whatever the server says about how long it keeps messages.
+const LONG: u64 = 7 * DAY;
 /// More of them help nobody.
 const MOST: usize = 20;
 
@@ -45,15 +47,26 @@ impl Engine {
         let address = address.join("/.well-known/nacre/keep").map_err(internal)?;
         let answer = crate::http::client().get(address).send().await;
         let answer = answer.map_err(|error| Error::new("offline", error.to_string()))?;
-        if !answer.status().is_success() {
+        if answer.status().as_u16() == 404 {
             return Ok(None);
         }
-        let text = answer.text().await.unwrap_or_default();
+        // Something is wrong with the server right now. That's no answer.
+        let answer = answer.error_for_status();
+        let answer = answer.map_err(|error| Error::new("offline", error.to_string()))?;
+        let text = answer.text().await;
+        let text = text.map_err(|error| Error::new("offline", error.to_string()))?;
         Ok(text.trim().parse::<u32>().ok().filter(|days| *days > 0))
     }
 
     /// This device is online. To be called when it gets there, and now and then while it is.
     pub(crate) async fn note_online(&self, active: &Arc<Active>) {
+        self.look_how_long(active).await;
+        if let Err(error) = crate::own::ask_what_happened(&active.client).await {
+            tracing::warn!("Couldn't ask what happened meanwhile, it's tried again: {error}");
+        }
+    }
+
+    async fn look_how_long(&self, active: &Arc<Active>) {
         let store = active.client.state_store();
         let last = store.get_custom_value(LAST_ONLINE).await.ok().flatten();
         let last = last.and_then(|last| serde_json::from_slice::<u64>(&last).ok());
@@ -66,6 +79,11 @@ impl Engine {
         if let Some(last) = last
             && now.saturating_sub(last) > DAY
         {
+            if now - last > LONG
+                && let Err(error) = crate::own::note_absence(&active.client, last).await
+            {
+                return tracing::warn!("Nobody is asked what happened meanwhile: {error}");
+            }
             // Without an answer it's asked again next time.
             let Ok(days) = self.server_keeps(active).await else {
                 return;
@@ -86,9 +104,6 @@ impl Engine {
                     tracing::warn!("Nobody is asked what happened meanwhile: {error}");
                 }
             }
-        }
-        if let Err(error) = crate::own::ask_what_happened(&active.client).await {
-            tracing::warn!("Couldn't ask what happened meanwhile, it's tried again: {error}");
         }
         if last.is_none_or(|last| now.saturating_sub(last) > DAY / 24) {
             let now = serde_json::to_vec(&now).expect("a number");

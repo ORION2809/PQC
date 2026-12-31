@@ -608,19 +608,23 @@ impl Engine {
                     size: Option<u64>,
                     #[serde(default)]
                     unasked: bool,
+                    /// Whose picture it is: a person or a chat.
+                    of: Option<String>,
                 }
                 let Get {
                     source,
                     size,
                     unasked,
+                    of,
                 } = parse(args)?;
+                let person = of.and_then(|of| UserId::parse(of).ok());
                 let address = match &source {
                     MediaSource::Plain(url) => Some(url.to_string()),
                     MediaSource::Encrypted(_) => None,
                 };
                 let bytes = self.file(&active, source, size, unasked).await?;
                 if let (Some(url), Some(own)) = (address, active.client.user_id())
-                    && !names::is_that_picture(own, &url, &bytes)
+                    && !names::is_that_picture(own, person.as_deref(), &url, &bytes)
                 {
                     return Err(Error::new("another_picture", "That’s another picture."));
                 }

@@ -146,6 +146,10 @@ const NEW_BACKUP_KEY: &[u8] = b"nacre.new_backup_key";
 #[derive(Serialize, Deserialize)]
 struct BackupKey {
     key: String,
+    /// Names of the ones before it. The server can keep an old message like this one, and pass it on when a
+    /// removed device knows that key.
+    #[serde(default)]
+    over: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -295,6 +299,8 @@ pub(crate) async fn is_from_own_device(client: &Client, message: &ToDeviceMessag
 #[derive(Serialize, Deserialize)]
 struct WaitingKey {
     key: String,
+    #[serde(default)]
+    over: Vec<String>,
     /// The device that sent it, and the fingerprint of the identity that this user had then.
     from: String,
     identity: Option<String>,
@@ -326,6 +332,7 @@ async fn send_backup_key(
 ) -> Result<Vec<OwnedDeviceId>> {
     let message = BackupKey {
         key: key.to_base64().to_string(),
+        over: client.encryption().symmetric_backup().given_up().await?,
     };
     let content: Raw<AnyToDeviceEventContent> = Raw::new(&message)?.cast_unchecked();
     let strategy = CollectStrategy::IdentityBasedStrategy;
@@ -467,7 +474,8 @@ impl Engine {
                 let _turn = active.backup.lock().await;
                 self.must_be_approved(client).await?;
                 // Someone who finds the app open can't take the account's key with them.
-                if encryption.symmetric_backup().is_enabled().await?
+                // Whether there is one, only this device can say for sure.
+                if encryption.symmetric_backup().key().await?.is_some()
                     || encryption.secret_storage().is_enabled().await?
                 {
                     self.must_be_proven()?;
@@ -1001,13 +1009,24 @@ impl Engine {
         let from = own_sender(client, &message)
             .await
             .ok_or_else(|| Error::bad_request("It isn’t from an approved device."))?;
-        let BackupKey { key } = message
+        let BackupKey { key, over } = message
             .raw
             .get_field("content")?
             .ok_or_else(|| Error::bad_request("It’s empty."))?;
-        SymmetricBackupKey::from_base64(&key).map_err(|_| Error::bad_request("It isn’t a key."))?;
+        let given = SymmetricBackupKey::from_base64(&key)
+            .map_err(|_| Error::bad_request("It isn’t a key."))?;
+        // From before a newer one, and passed on late. It doesn't take the place of one that waits.
+        if client
+            .encryption()
+            .symmetric_backup()
+            .is_over(&given)
+            .await?
+        {
+            return Err(Error::bad_request("That key counts no more."));
+        }
         let waiting = WaitingKey {
             key,
+            over,
             from: crate::devices::mark(&from),
             identity: own_fingerprint(client).await?,
         };
@@ -1052,20 +1071,40 @@ impl Engine {
             return Ok(());
         }
         let backup = client.encryption().symmetric_backup();
+        backup.note_given_up(waiting.over.clone()).await?;
         let known = backup.key().await?;
         if backup.is_enabled().await? && known.as_ref() == Some(&key) {
             return forget_waiting_key(client).await;
         }
+        // Nothing was taken from the one before for a while.
+        let skipped = backup.distrusted_key().await?.is_some();
         // Only if the server's backup was made with this key.
         match backup.go_over_to(&key).await {
-            Err(BackupError::OtherKey) => {
-                forget_waiting_key(client).await?;
-                return Err(BackupError::OtherKey.into());
+            Err(error @ (BackupError::OtherKey | BackupError::GivenUp)) => {
+                // The server may show an old backup on purpose. If the key in use here is over, or there
+                // is none, the new one goes on waiting, and nothing is closed with the old one.
+                let is_needed = !backup.is_enabled().await? && !backup.is_over(&key).await?;
+                if !is_needed {
+                    forget_waiting_key(client).await?;
+                }
+                return Err(error.into());
             }
             used => used?,
         }
-        if known.is_none() {
-            // This device was approved with pictures. What was written before opens now.
+        if skipped {
+            // The other device may still be filling it.
+            let backup = backup.clone();
+            active.spawn(async move {
+                for wait in [10, 60, 600] {
+                    tokio::time::sleep(Duration::from_secs(wait)).await;
+                    if let Err(error) = backup.restore().await {
+                        tracing::warn!("The new backup isn't read yet: {error}");
+                    }
+                }
+            });
+        }
+        if known.is_none() || skipped {
+            // This device was approved with pictures, say. What was written before opens now.
             backup.restore().await?;
         }
         forget_waiting_key(client).await?;

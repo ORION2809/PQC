@@ -1,13 +1,13 @@
 /** What a phone does around the page: its bars, its keyboard and its back button. */
 import { stayAwake } from './awake'
 import { call } from './call'
-import { app, notify, openRoom, shieldScreen, stayConnected } from './store'
+import { app, notify, openRoom, secretsShown, shieldScreen, stayConnected } from './store'
 import { APPLE_TOUCH, shieldScreenHere, OPEN_WINDOWS } from './system'
 
 declare global {
   interface Window {
     /** Made by MainActivity.kt. */
-    NacreScreen?: { ready(): void; pressed(): string; dark(on: boolean): void; keep(call: boolean, connected: boolean): void; expects(on: boolean): void; ring(on: boolean): void; awake?(on: boolean): void; headset?(): boolean; shield(on: boolean): void; copySecret(text: string): void }
+    NacreScreen?: { ready(): void; pressed(): string; dark(on: boolean): void; keep(call: boolean, connected: boolean): void; expects(on: boolean): void; ring(on: boolean): void; awake?(on: boolean): void; fills?(on: boolean): void; headset?(): boolean; shield(on: boolean): void; copySecret(text: string): void }
     nacreBars?: (top: number, bottom: number) => void
     nacreBack?: () => boolean
     nacreHeadset?: () => void
@@ -95,6 +95,15 @@ if (window.NacreScreen) {
     screen.keep(now !== null, connected)
   }
   for (const store of [call, app, notify, stayConnected]) store.subscribe(keep)
+  // A password manager can help with signing in and with the recovery key. It gets all that stands in a page for that,
+  // so it isn't asked where people write messages or their passcode.
+  let fills: boolean | undefined
+  const fill = () => {
+    const on = app.get().phase === 'signed_out' || secretsShown.get() > 0
+    if (on !== fills) screen.fills?.((fills = on))
+  }
+  for (const store of [app, secretsShown]) store.subscribe(fill)
+  fill()
   // Locked or not: whoever is signed in expects to hear of messages, and has to know when the app is closed.
   const expect = () => {
     const { phase } = app.get()
@@ -115,10 +124,12 @@ if (window.NacreScreen) {
 if (shieldScreenHere) {
   let shielded = false
   const shield = () => {
-    const on = shieldScreen.get() ?? app.get().has_passcode
+    // The recovery key opens everything, and the app itself sends people to another one with it. A picture of it
+    // would stay in the list of open apps.
+    const on = secretsShown.get() > 0 || (shieldScreen.get() ?? app.get().has_passcode)
     if (on !== shielded) shieldScreenHere!((shielded = on))
   }
-  for (const store of [app, shieldScreen]) store.subscribe(shield)
+  for (const store of [app, shieldScreen, secretsShown]) store.subscribe(shield)
   shield()
 }
 

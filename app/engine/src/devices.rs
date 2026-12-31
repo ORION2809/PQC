@@ -143,10 +143,10 @@ pub(crate) async fn is_out(client: &Client, user: &UserId, device: &DeviceId) ->
 /// removed. Whoever has that one can approve more of them. So it's told nothing and isn't believed.
 pub(crate) async fn unclear(client: &Client) -> Result<impl Fn(&str) -> bool + use<>> {
     let removed = removed(client).await?;
+    let out = kept_out(client).await?;
     let known = saved(client).await?;
     Ok(move |mark: &str| {
-        let is_any_out =
-            !removed.is_empty() && !removed.contains_key(<&DeviceId>::from(id_in(mark)));
+        let is_any_out = !removed.is_empty() && !out.contains(<&DeviceId>::from(id_in(mark)));
         is_any_out && known.as_ref().is_some_and(|known| !known.is_clear(mark))
     })
 }
@@ -162,8 +162,9 @@ pub(crate) async fn added(client: &Client) -> Result<impl Fn(&Device) -> Option<
 /// removed one itself can still be on the server's list for a moment.
 async fn later(client: &Client) -> Result<impl Fn(&DeviceId) -> u64 + use<>> {
     let removed = removed(client).await?;
+    let out = kept_out(client).await?;
     Ok(move |device: &DeviceId| {
-        if removed.is_empty() || removed.contains_key(device) {
+        if removed.is_empty() || out.contains(device) {
             LATER
         } else {
             0
@@ -186,11 +187,11 @@ pub(crate) async fn to_ask_about(client: &Client) -> Result<Vec<Value>> {
     }
     // One that isn't there any more could read everything while it was.
     let there: Marks = there.iter().map(mark).collect();
-    let removed = removed(client).await?;
+    let out = kept_out(client).await?;
     for (mark, at) in saved(client).await?.unwrap_or_default().0 {
         let id = <&DeviceId>::from(id_in(&mark));
         let is_due = at.is_some_and(|at| at + later(id) <= now());
-        if is_due && !there.contains(&mark) && !removed.contains_key(id) {
+        if is_due && !there.contains(&mark) && !out.contains(id) {
             all.push(json!({ "id": id, "mark": mark, "name": null, "at": at, "gone": true }));
         }
     }
@@ -217,6 +218,7 @@ pub(crate) async fn are_known(active: &Active, marks: &Marks) -> Result<()> {
         .collect();
     let let_in = client.encryption().let_back_in(&ids).await;
     let_in.map_err(internal)?;
+    distrust_backup(client).await?;
     drop(turn);
     // They hear now what this device knows.
     look(active).await?;
@@ -267,6 +269,7 @@ pub(crate) async fn remove(
     let turn = active.own_devices.lock().await;
     let at = now();
     shut_out(active, &ids.iter().map(|id| (id.clone(), at)).collect()).await?;
+    distrust_backup(&active.client).await?;
     drop(turn);
     let client = active.client.clone();
     active.spawn(async move {
@@ -278,6 +281,12 @@ pub(crate) async fn remove(
 }
 
 type Removed = BTreeMap<OwnedDeviceId, u64>;
+
+/// Those that were removed, without any that the user took back since. Another one can come under that name.
+async fn kept_out(client: &Client) -> Result<BTreeSet<OwnedDeviceId>> {
+    let out = client.encryption().who_is_kept_out().await;
+    Ok(out.map_err(internal)?.into_iter().collect())
+}
 
 async fn removed(client: &Client) -> Result<Removed> {
     let saved = client.state_store().get_custom_value(REMOVED).await?;
@@ -297,6 +306,15 @@ async fn shut_out(active: &Active, new: &Removed) -> Result<()> {
     let all = serde_json::to_vec(&all)?;
     client.state_store().set_custom_value(REMOVED, all).await?;
     Ok(())
+}
+
+/// Whoever has a device that was removed knows the key of the backup. With the server's help they can put
+/// keys there that say they're from a contact, and then write in that person's name. So nothing is taken
+/// from there until the user makes a new recovery key.
+async fn distrust_backup(client: &Client) -> Result<()> {
+    let is_any_out = !kept_out(client).await?.is_empty();
+    let backup = client.encryption().symmetric_backup();
+    Ok(backup.distrust(is_any_out).await?)
 }
 
 /// The devices that get nothing from here, and since when.

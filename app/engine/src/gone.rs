@@ -56,6 +56,9 @@ const REPEAT: [u64; 2] = [25 * 1000, 10 * 60 * 1000];
 struct Gone {
     /// When they did, in milliseconds since 1970.
     at: u64,
+    /// When this device heard of it from another one. That can be long after.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    heard: Option<u64>,
     /// The other devices don't know yet. Counts down with each try.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tell: Option<u8>,
@@ -111,11 +114,18 @@ async fn for_sure(client: &Client) -> Result<All> {
         .and_then(|saved| serde_json::from_slice(&saved).ok())
         .unwrap_or_default();
     let now = now();
-    gone.retain(|_, one| {
-        let done = one.done.is_some_and(|done| now > done + LATE);
-        now < one.at + LONGEST && (one.tell.is_some() || !done || !one.unlocked)
-    });
+    gone.retain(|_, one| one.counts(now));
     Ok(gone)
+}
+
+impl Gone {
+    /// Whether it's still needed, or could come back.
+    fn counts(&self, now: u64) -> bool {
+        let one = self;
+        let done = one.done.is_some_and(|done| now > done + LATE);
+        now < one.heard.unwrap_or(0).max(one.at) + LONGEST
+            && (one.tell.is_some() || !done || !one.unlocked)
+    }
 }
 
 /// Until when what was said in a chat was deleted here, for those that this person was asked back to.
@@ -221,6 +231,7 @@ impl Active {
         let word = Gone {
             // By the server's clock, like the times of the messages. What this device has read counts in any case.
             at: to_sign().max(self.newest(room).await),
+            heard: None,
             tell: Some(TRIES),
             told: 0,
             // Nobody is told before it has worked here.
@@ -474,6 +485,7 @@ impl Active {
                 gone.entry(room).or_insert(Gone {
                     // A clock that is ahead doesn't reach into the future.
                     at: at.min(there()),
+                    heard: Some(now()),
                     tell: None,
                     told: 0,
                     next: 0,
@@ -665,5 +677,30 @@ impl Engine {
         if let Ok(Err(error)) = told {
             tracing::info!("The other devices don't know yet what was deleted: {error}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A device from the drawer hears it from the others long after.
+    #[test]
+    fn what_was_deleted_long_ago_counts_from_when_this_device_hears_of_it() {
+        let day = 24 * 60 * 60 * 1000;
+        let now = 1_000 * day;
+        let word = |at: u64, heard: Option<u64>| Gone {
+            at,
+            heard,
+            tell: None,
+            told: 0,
+            next: 0,
+            done: None,
+            unlocked: false,
+            emptied: false,
+        };
+        assert!(word(now - 200 * day, Some(now)).counts(now));
+        assert!(!word(now - 200 * day, None).counts(now));
+        assert!(!word(now - 200 * day, Some(now - 100 * day)).counts(now));
     }
 }

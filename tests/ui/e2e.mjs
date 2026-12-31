@@ -1196,7 +1196,8 @@ await step(['A2', 'P6'], 'A second device is approved with the recovery key and 
     return (await second.page.locator('.message:not(:has(.quoted)) .bubble', { hasText: 'Did you find the boat?' }).count()) > 0
   }, 'the beginning of the chat didn’t come', 40_000)
   await second.say('Sent from my new phone')
-  await tomas.chat('Mira').click()
+  // On a phone, the open chat covers the list.
+  if (await tomas.chat('Mira').isVisible()) await tomas.chat('Mira').click()
   await tomas.sees('Sent from my new phone')
   await until(async () => (await second.page.getByText(/doesn’t have the key|around the time you were added/).count()) === 0, 'some history is missing')
 })

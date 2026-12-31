@@ -104,6 +104,24 @@ impl fmt::Debug for SqliteStateStore {
 }
 
 impl SqliteStateStore {
+    /// Not part of the upstream SDK: a room whose latest message can't be read
+    /// loses only that. One message that was nested deeply enough would keep
+    /// all rooms from being loaded otherwise, for good.
+    fn read_room_info(&self, data: &[u8]) -> Result<RoomInfo> {
+        let error = match self.deserialize_json(data) {
+            Ok(info) => return Ok(info),
+            Err(error) => error,
+        };
+        let decoded = self.decode_value(data)?;
+        let Ok(mut parts) = serde_json::from_slice::<BTreeMap<String, Raw<serde_json::Value>>>(&decoded) else {
+            return Err(error);
+        };
+        if parts.remove("latest_event_value").is_none() {
+            return Err(error);
+        }
+        Ok(serde_json::from_slice(&serde_json::to_vec(&parts)?)?)
+    }
+
     /// Open the SQLite-based state store at the given path using the given
     /// given passphrase to encrypt private data.
     pub async fn open(
@@ -1992,7 +2010,7 @@ impl StateStore for SqliteStateStore {
             })
             .await?
             .into_iter()
-            .map(|data| self.deserialize_json(&data))
+            .map(|data| self.read_room_info(&data))
             .collect()
     }
 
@@ -2756,6 +2774,28 @@ mod tests {
         tracing::info!("using store @ {}", tmpdir_path.to_str().unwrap());
 
         Ok(SqliteStateStore::open(tmpdir_path.to_str().unwrap(), None).await.unwrap())
+    }
+
+    #[matrix_sdk_test::async_test]
+    async fn test_a_latest_message_that_cannot_be_read_does_not_take_the_room_with_it() {
+        use matrix_sdk_base::{RoomInfo, RoomState};
+        use ruma::room_id;
+
+        let path = TMP_DIR.path().join(NUM.fetch_add(1, SeqCst).to_string());
+        let store = SqliteStateStore::open(path, None).await.unwrap();
+        let room_id = room_id!("!deep:localhost");
+        let info = serde_json::to_string(&RoomInfo::new(room_id, RoomState::Joined)).unwrap();
+        let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
+        let deep = format!(r#"{{"Remote":{deep}}}"#);
+        assert!(info.contains(r#""latest_event_value":"None""#), "{info}");
+        let info = info.replace(
+            r#""latest_event_value":"None""#,
+            &format!(r#""latest_event_value":{deep}"#),
+        );
+        let read = store.read_room_info(info.as_bytes()).unwrap();
+        assert_eq!(read.room_id(), room_id);
+        // What else can't be read is still said.
+        assert!(store.read_room_info(br#"{"latest_event_value":"None"}"#).is_err());
     }
 
     #[matrix_sdk_test::async_test]

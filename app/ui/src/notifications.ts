@@ -84,6 +84,11 @@ export function useNotifications(state: AppState) {
     // Whoever has the device could read there what the lock hides in the app.
     if (state.phase !== 'signed_out' && !(state.phase === 'locked' && notify.get().show_content)) return
     for (const room of [...shown.keys()]) takeBack(room)
+    for (const [id, { room, body }] of [...calls]) {
+      endCall(id)
+      // It still rings, and this is all that says so. But not who it is.
+      if (state.phase === 'locked' && ringing.get().some((ring) => ring.room === id)) setTimeout(() => showCall({ ...room, name: 'Nacre' }, body), 300)
+    }
     // Without any names it means all of them, also those from before the app was started.
     if (PHONE && inApp) void remove([])
   }, [state.phase])
@@ -157,10 +162,10 @@ export function showCall(room: RoomSummary, body: string): boolean {
   if (inView()) return true
   if (room.muted) return false
   const close = post(room, body, `call ${room.id}`)
-  if (close) calls.set(room.id, { close, counted: false })
+  if (close) calls.set(room.id, { close, counted: false, room, body })
   return Boolean(close)
 }
-const calls = new Map<string, { close: () => void; counted: boolean }>()
+const calls = new Map<string, { close: () => void; counted: boolean; room: RoomSummary; body: string }>()
 
 /** Someone answered or declined, here or on another device. Then nothing rings any more. */
 export function endCall(room: string) {

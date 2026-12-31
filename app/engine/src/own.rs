@@ -74,6 +74,9 @@ struct Known {
     /// The devices of this user that were removed, and when.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     out: BTreeMap<OwnedDeviceId, u64>,
+    /// The name of the key of the backup, if one of these knows it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    distrusted: Option<String>,
     /// The devices that this user has. The server may have shown a new one somebody else's.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     devices: BTreeSet<String>,
@@ -126,8 +129,10 @@ pub(crate) async fn tell_who_is_out(client: &Client) -> Result<()> {
     if out.is_empty() || devices.is_empty() {
         return Ok(());
     }
+    let backup = client.encryption().symmetric_backup();
     let known = Known {
         out,
+        distrusted: backup.distrusted_key().await?,
         ..Known::default()
     };
     send(client, devices.iter().collect(), &known).await?;
@@ -145,6 +150,11 @@ async fn all(client: &Client) -> Result<Vec<Known>> {
     }
     parts.push(Known {
         devices: devices::seen_here(client).await?,
+        distrusted: client
+            .encryption()
+            .symmetric_backup()
+            .distrusted_key()
+            .await?,
         receipts: said_about_receipts(client).await?,
         ..Known::default()
     });
@@ -233,10 +243,18 @@ pub(crate) async fn tell_new_ones(
 pub(crate) async fn note_absence(client: &Client, since: u64) -> Result<()> {
     let store = client.state_store();
     let before = store.get_custom_value(ASK_SINCE).await?;
-    let before = before.and_then(|before| serde_json::from_slice::<u64>(&before).ok());
-    let since = before.map_or(since, |before| before.min(since));
+    let before = before.and_then(|before| serde_json::from_slice::<ToAsk>(&before).ok());
+    if before.as_ref().is_some_and(|before| before.since <= since) {
+        // It isn't through with that yet, and this is asked with it.
+        return Ok(());
+    }
+    let to_ask = ToAsk {
+        since,
+        asked: BTreeSet::new(),
+        tries: 0,
+    };
     store
-        .set_custom_value(ASK_SINCE, serde_json::to_vec(&since)?)
+        .set_custom_value(ASK_SINCE, serde_json::to_vec(&to_ask)?)
         .await?;
     Ok(())
 }
@@ -247,17 +265,45 @@ pub(crate) async fn ask_what_happened(client: &Client) -> Result<()> {
     let Some(since) = store.get_custom_value(ASK_SINCE).await? else {
         return Ok(());
     };
-    let since: u64 = serde_json::from_slice(&since)?;
+    let mut to_ask: ToAsk = serde_json::from_slice(&since)?;
     let devices = trust::devices_to_tell(client).await?;
-    if !devices.is_empty() {
-        // Whoever isn't reached now is asked together with the others again.
-        let missed = send_as(client, devices.iter().collect(), ASK, &Ask { since }).await?;
+    let left = devices
+        .iter()
+        .filter(|device| !to_ask.asked.contains(&devices::mark(device)));
+    let left: Vec<_> = left.collect();
+    if !left.is_empty() && to_ask.tries < ASKS {
+        let ask = Ask {
+            since: to_ask.since,
+        };
+        let missed = send_as(client, left.clone(), ASK, &ask).await?;
+        let reached = left
+            .iter()
+            .filter(|device| !missed.iter().any(|id| id == device.device_id()));
+        to_ask
+            .asked
+            .extend(reached.map(|device| devices::mark(device)));
+        to_ask.tries += 1;
         if !missed.is_empty() {
+            // Those again next time, but not the others, who would answer with everything once more.
+            store
+                .set_custom_value(ASK_SINCE, serde_json::to_vec(&to_ask)?)
+                .await?;
             return Ok(());
         }
     }
     store.remove_custom_value(ASK_SINCE).await?;
     Ok(())
+}
+
+/// How often one that isn't reached is asked.
+const ASKS: u8 = 20;
+
+#[derive(Serialize, Deserialize)]
+struct ToAsk {
+    since: u64,
+    /// The marks of those that were.
+    asked: BTreeSet<String>,
+    tries: u8,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -397,6 +443,10 @@ async fn hear(active: &Active, message: ToDeviceMessage) -> Result<News> {
         all.extend(known.people);
         let all = serde_json::to_vec(&all)?;
         client.state_store().set_custom_value(KEY, all).await?;
+    }
+    if let Some(name) = &known.distrusted {
+        let backup = client.encryption().symmetric_backup();
+        backup.distrust_key(name).await?;
     }
     if !known.out.is_empty() {
         devices::are_out(active, known.out).await?;

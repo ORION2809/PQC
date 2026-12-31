@@ -142,6 +142,8 @@ class MainActivity : TauriActivity() {
         web = webView
         sizeText(resources.configuration)
         webView.addJavascriptInterface(Screen(), "NacreScreen")
+        // Until the page says that it's one to be filled.
+        webView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
     }
 
     /** What the page may call. */
@@ -194,6 +196,12 @@ class MainActivity : TauriActivity() {
         fun shield(on: Boolean) = runOnUiThread {
             if (on) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE) else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
             web?.filterTouchesWhenObscured = on
+        }
+
+        /** Whether the phone's password manager may read and fill what stands in the page. It gets all fields of it. */
+        @JavascriptInterface
+        fun fills(on: Boolean) = runOnUiThread {
+            web?.importantForAutofill = if (on) View.IMPORTANT_FOR_AUTOFILL_AUTO else View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         }
 
         /** Says that it's a secret: the system then doesn't show it, and keyboards that keep what was copied leave it out. */

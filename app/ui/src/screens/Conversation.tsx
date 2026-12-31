@@ -341,7 +341,7 @@ function Strangers({ room, people, nameOf, mayRemove }: { room: string; people: 
       <ShieldAlert size={22} aria-hidden />
       <div>
         <b>Nobody you know let {names} into this group.</b>
-        <p>The server says that {one ? 'they’re' : 'they are all'} in it, but no member’s app confirms it. It would also look like this if the server had put someone in. Nothing is sent until you decide. Ask someone from the group in person or on the phone.</p>
+        <p>The server says that {one ? 'they’re' : 'they are all'} in it, but no member’s app confirms it, or their own app said that they left. It would also look like this if the server had put someone in. Nothing is sent until you decide. Ask someone from the group in person or on the phone.</p>
         <div className="pair">
           <Button onClick={() => attempt(run('rooms.they_belong', { room, people }))}>I asked, {one ? 'they belong' : 'they all belong'} here</Button>
           {mayRemove && <Button look="main" onClick={() => people.forEach((user) => void attempt(run('rooms.remove', { room, user })))}>Remove {one ? 'them' : 'them all'}</Button>}

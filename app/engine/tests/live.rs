@@ -3044,12 +3044,19 @@ async fn a_deleted_chat_goes_from_all_own_devices_with_its_files() {
         let got = who.engine.dispatch("media.get", json!({ "source": file }));
         got.await.is_ok()
     };
-    let words = |who: &Device, room: &str| who._dir.path().join("search").join(room).exists();
+    // How many chats have an index. Its folder doesn't say which one.
+    let words = |who: &Device| {
+        let all = std::fs::read_dir(who._dir.path().join("search")).unwrap();
+        let all = all.map(|one| one.unwrap().file_name().into_string().unwrap());
+        let all: Vec<_> = all.filter(|name| name.starts_with('!')).collect();
+        assert!(!all.contains(&gone) && !all.contains(&stays), "{all:?}");
+        all.len()
+    };
     for one in [&phone, &laptop] {
         assert!(is_here(one, &files[0]).await && is_here(one, &files[2]).await);
         let found = one.run("timeline.search", json!({ "query": "pier" })).await;
         assert_eq!(found["results"].as_array().unwrap().len(), 2);
-        assert!(words(one, &gone) && words(one, &stays));
+        assert_eq!(words(one), 2);
     }
 
     let mute = json!({ "room": gone, "on": true });
@@ -3063,14 +3070,14 @@ async fn a_deleted_chat_goes_from_all_own_devices_with_its_files() {
         .await;
         // On a busy computer the list is faster than the disk.
         for _ in 0..20 {
-            if !is_here(one, &files[0]).await && !words(one, &gone) {
+            if !is_here(one, &files[0]).await && words(one) == 1 {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
         assert!(!is_here(one, &files[0]).await, "the picture is still here");
-        assert!(!words(one, &gone), "its words are still here");
-        assert!(is_here(one, &files[2]).await && words(one, &stays));
+        assert_eq!(words(one), 1, "its words are still here");
+        assert!(is_here(one, &files[2]).await);
     }
 
     // Answers that were still on their way don't bring it back.

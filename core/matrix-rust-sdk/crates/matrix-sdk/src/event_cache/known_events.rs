@@ -277,6 +277,7 @@ async fn is_signed(
 fn is_over(event: &Event) -> bool {
     let content = event.raw().get_field::<Value>("content").ok().flatten();
     let seconds = content.and_then(|content| content.get(EXPIRES_IN)?.as_u64());
+    let seconds = seconds.filter(|seconds| *seconds > 0);
     let Some((seconds, sent)) = seconds.zip(event.timestamp()) else { return false };
     // The homeserver says when it was sent, and what time it is now. The sender
     // wrote the first inside the encryption, and this device has a clock too.
@@ -412,6 +413,26 @@ pub(super) mod waiting {
     }
 
     impl Deletion {
+        /// If this is our user's own message, and this device emptied it by
+        /// itself before the server said anything. That copy has no signature,
+        /// but can get one anew.
+        #[cfg(feature = "experimental-search")]
+        fn unsigned_of(event: &Event, own: &ruma::UserId) -> Option<Self> {
+            let redaction = redaction_of(event)?;
+            let is_own = event.sender().as_deref() == Some(own)
+                && redacted_by(event).flatten().as_deref() == Some(own);
+            let target = event.event_id().filter(|_| is_own)?.to_owned();
+            // A name of its own, because the event exists on no server.
+            let name = target.as_str().trim_start_matches('$').replace(':', "-");
+            Some(Self {
+                redaction: OwnedEventId::try_from(format!("$emptied-{name}")).ok()?,
+                event: target,
+                by: own.to_owned(),
+                reason: String::new(),
+                at: serde_json::from_value(redaction.get("origin_server_ts")?.clone()).ok()?,
+            })
+        }
+
         fn of(event: &Event) -> Option<Self> {
             let redaction = redaction_of(event)?;
             let field = |name: &str| redaction.get(name).cloned();
@@ -508,16 +529,15 @@ pub(super) mod waiting {
 
         /// Another device of this user knows of a deletion that this one can't
         /// have heard of. It only counts with the signature of whoever deleted
-        /// the message, and only if the message is here.
+        /// the message.
         pub async fn hear_of_deletion(&self, room: &Room, deletion: Deletion) -> super::Result<()> {
             let Deletion { event, redaction, by, reason, at } = deletion;
             if !has_signature(&reason) {
                 return Ok(());
             }
             let (cache, _drop_handles) = self.room(room.room_id()).await?;
-            if cache.find_event(&event).await?.is_none() {
-                return Ok(());
-            }
+            // The server can still pass the message on later.
+            let is_here = cache.find_event(&event).await?.is_some();
             let told = Waiting {
                 room: room.room_id().to_owned(),
                 redaction,
@@ -529,7 +549,7 @@ pub(super) mod waiting {
                 since: now(),
             };
             let client = room.client();
-            if self.redact_now(&client, &told).await? {
+            if !is_here || self.redact_now(&client, &told).await? {
                 add(&client, [told]).await;
             }
             Ok(())
@@ -543,7 +563,21 @@ pub(super) mod waiting {
             since: MilliSecondsSinceUnixEpoch,
         ) -> super::Result<Vec<Deletion>> {
             let events = self.stored_events(room.room_id()).await?;
-            Ok(events.iter().filter_map(Deletion::of).filter(|one| one.at >= since).collect())
+            let client = room.client();
+            let machine = client.olm_machine().await;
+            let mut all = Vec::new();
+            for event in &events {
+                let mut deletion = Deletion::of(event);
+                if deletion.is_none()
+                    && let Some(own) = Deletion::unsigned_of(event, room.own_user_id())
+                    && let Some(machine) = machine.as_ref()
+                    && let Some(reason) = machine.sign_deletion(room.room_id(), &own.event).await
+                {
+                    deletion = Some(Deletion { reason, ..own });
+                }
+                all.extend(deletion.filter(|one| one.at >= since));
+            }
+            Ok(all)
         }
 
         /// Look again at the redactions that couldn't be checked when they
@@ -1130,6 +1164,27 @@ pub(super) mod tests {
         assert_eq!(all.iter().filter(|one| one.sender == User::Alice).count(), 1);
         assert_eq!(all.last().unwrap().redaction.as_str(), format!("$bob{}", waiting::MOST + 4));
         assert!(serde_json::to_vec(&all).unwrap().len() < 1_000 * waiting::MOST);
+    }
+
+    /// Another device of this user says that a message was deleted that the
+    /// server hasn't passed on yet.
+    #[async_test]
+    async fn test_a_deletion_that_was_heard_of_waits_for_its_message() {
+        let server = MatrixMockServer::new().await;
+        let (client, room) = room(&server).await;
+        let deletion = |reason: &str| waiting::Deletion {
+            event: owned_event_id!("$later"),
+            redaction: owned_event_id!("$redaction"),
+            by: User::Bob.into(),
+            reason: reason.to_owned(),
+            at: MilliSecondsSinceUnixEpoch(2_000_u32.into()),
+        };
+        let cache = client.event_cache().unwrap();
+        cache.hear_of_deletion(&room, deletion("Because")).await.unwrap();
+        assert!(waiting::load(&client).await.is_empty());
+        let signature = format!("io.github.orion2809.deletion.1:{}", "A".repeat(86));
+        cache.hear_of_deletion(&room, deletion(&signature)).await.unwrap();
+        assert_eq!(waiting::load(&client).await.len(), 1);
     }
 
     /// Nobody checks the numbers inside the encryption. A message with one that

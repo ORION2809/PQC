@@ -1,6 +1,6 @@
 /** What the interface knows, kept current by the engine's events. */
 import { countsAsUnread, shortName } from './format'
-import { useSyncExternalStore } from 'react'
+import { useEffect, useSyncExternalStore } from 'react'
 import { type Change, changed } from './changes'
 import { code, listen, run, words } from './engine'
 import { forgetMedia, type Ready, type VoiceRecorder } from './media'
@@ -92,9 +92,21 @@ export const recoveryKept = kept<boolean>('recovery-kept', true, true)
 /** The settings are showing a new recovery key right now, so the big screen for it isn't needed. */
 export const recoveryInSettings = new Store(false)
 /** Here, and not in the screen that asks for it, so that a new key outlives a closed dialog. */
+/** How many places on the screen show the recovery key, or wait for it to be written there. */
+export const secretsShown = new Store(0)
+export function useSecretOnScreen(on = true) {
+  useEffect(() => {
+    if (!on) return
+    secretsShown.set((many) => many + 1)
+    return () => secretsShown.set((many) => many - 1)
+  }, [on])
+}
 export const newRecovery = new Store<{ busy: boolean; key: string | null }>({ busy: false, key: null })
 /** Files that only come when someone opens them: very large ones, and more than enough in one day. */
-export const notHere = new Store<MediaSource[]>([])
+export const notHere = new Store<ReadonlySet<string>>(new Set())
+// Not the address alone: a profile picture is fetched unencrypted, and may have the address of an encrypted file.
+export const fileKey = (source: MediaSource) => JSON.stringify(source)
+export const filesAway = (all: MediaSource[]) => notHere.set(new Set(all.map(fileKey)))
 
 let nextToast = 1
 export function say(text: string, tone: 'info' | 'error' = 'info') {
@@ -536,7 +548,7 @@ listen('timeline.changes', (changes: Changes) => {
   if (waiting) waiting.push(changes)
   else applyChanges(changes)
 })
-listen('media.waiting', notHere.set)
+listen('media.waiting', filesAway)
 listen('timeline.typing', ({ room, people }) => typing.set((all) => ({ ...all, [room]: people })))
 /** Nothing tells of the end while the line is broken, or when the engine has closed a chat. */
 function nobodyTypes(room?: string) {

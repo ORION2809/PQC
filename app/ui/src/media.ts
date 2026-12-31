@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react'
 import { run } from './engine'
 import { cleaned, cleanVideo, kindOf, moves, plainName, sizeOf, scaleFor } from './pictures'
-import { notHere, useStore } from './store'
+import { fileKey as keyOf, filesAway, notHere, useStore } from './store'
 import { stayAwake } from './awake'
 import { PHONE } from './system'
 import type { MediaSource } from './types'
@@ -19,19 +19,15 @@ const ROOM = PHONE ? 32e6 : 256e6
 const DRAWN = 64e6
 const FACE = 16e6
 
-// Not the address alone: a profile picture is fetched unencrypted, and may have the address of an encrypted file.
-const keyOf = (source: MediaSource) => JSON.stringify(source)
-
 let asked = false
 export function useNotHere(source: MediaSource): boolean {
   useEffect(() => {
     if (asked) return
     asked = true
     const mine = life
-    run<MediaSource[]>('media.waiting').then((all) => { if (mine === life) notHere.set(all) }, () => {})
+    run<MediaSource[]>('media.waiting').then((all) => { if (mine === life) filesAway(all) }, () => {})
   }, [])
-  const key = keyOf(source)
-  return useStore(notHere).some((one) => keyOf(one) === key)
+  return useStore(notHere).has(keyOf(source))
 }
 
 function keep(key: string, get: () => Promise<Opened>): Kept {
@@ -74,12 +70,12 @@ export function forgetMedia() {
   life++
   open.forEach((kept, key) => drop(key, kept))
   asked = false
-  notHere.set([])
+  notHere.set(new Set())
 }
 
 /** `unasked` is what nobody opened. It has to be small, and there's only so much of it in a day. */
-async function fetched(source: MediaSource, mime?: string, size?: number, unasked = false): Promise<Opened> {
-  const { data } = await run<{ data: string }>('media.get', { source, size, unasked })
+async function fetched(source: MediaSource, mime?: string, size?: number, unasked = false, of?: string): Promise<Opened> {
+  const { data } = await run<{ data: string }>('media.get', { source, size, unasked, of })
   // Letter by letter: made from the text at once, a list of all its letters would be there for a moment, and a
   // video fills the memory of a small phone with that.
   const letters = atob(data)
@@ -152,9 +148,9 @@ export const useMedia = (source: MediaSource | null | undefined, mime: string | 
 
 /** Profile pictures come from anyone, at any size. They are drawn small, one after the other. */
 let turn: Promise<unknown> = Promise.resolve()
-export const useFace = (url: string | null | undefined) =>
-  useKept(url ? `face ${url}` : null, () => keep(`face ${url}`, async () => {
-    const { blob, size } = await fetched({ url: url! }, undefined, undefined, true)
+export const useFace = (url: string | null | undefined, of: string) =>
+  useKept(url ? `face ${url} ${of}` : null, () => keep(`face ${url} ${of}`, async () => {
+    const { blob, size } = await fetched({ url: url! }, undefined, undefined, true, of)
     if (!size || size.width * size.height > FACE) throw { message: 'That picture is too large.' }
     const mine = turn.then(async () => {
       const picture = await createImageBitmap(blob)
@@ -272,7 +268,11 @@ export async function prepare(file: File, original = false): Promise<{ ready: Re
  *  because the one that came with it can show something else. None for a picture that moves. */
 export async function stillOf(file: Blob): Promise<Partial<Ready>> {
   if (file.type.startsWith('video/')) return firstFrame(file).catch(() => ({}))
-  if (!file.type.startsWith('image/') || moves(new Uint8Array(await file.arrayBuffer()))) return {}
+  if (!file.type.startsWith('image/')) return {}
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  if (moves(bytes)) return {}
+  const size = sizeOf(bytes)
+  if (!size || size.width * size.height > DRAWN) return {}
   const picture = await createImageBitmap(file).catch(() => null)
   if (!picture) return {}
   try {

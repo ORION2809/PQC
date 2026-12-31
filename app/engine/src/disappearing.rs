@@ -149,7 +149,9 @@ fn sent(event: &Value) -> Option<u64> {
 /// When this message disappears by the clock of this device, in milliseconds since 1970.
 pub(crate) fn expires_at<T>(event: &Raw<T>) -> Option<u64> {
     let json: Value = event.deserialize_as_unchecked().ok()?;
+    // Zero means none, as in the setting of a chat. It would only make a noise otherwise, and never show.
     let seconds = json["content"][EXPIRES_IN].as_u64()?.min(LONGEST);
+    let seconds = Some(seconds).filter(|seconds| *seconds > 0)?;
     let end = sent(&json)? + seconds * 1000;
     Some(crate::clock::here(end))
 }
@@ -693,6 +695,9 @@ mod tests {
         let huge = json!({ "origin_server_ts": 1_000, "content": { EXPIRES_IN: u64::MAX } });
         let huge = Raw::new(&huge).unwrap();
         assert_eq!(expires_at(&huge), Some(1_000 + LONGEST * 1000));
+        // Zero means none.
+        let none = json!({ "origin_server_ts": 1_000, "content": { EXPIRES_IN: 0 } });
+        assert_eq!(expires_at(&Raw::new(&none).unwrap()), None);
         // The server gives an older time than the message itself, or a later one.
         for (at, written) in [(1_000, now()), (now(), 1_000)] {
             let content = json!({ EXPIRES_IN: 30 });

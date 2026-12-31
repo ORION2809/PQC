@@ -31,6 +31,14 @@ test('A picture that claims to be huge says so before it’s drawn', () => {
   assert.deepEqual(sizeOf(png), { width: 23_000, height: 23_000 })
 })
 
+test('A GIF whose pictures are larger than it says counts as large', () => {
+  const gif = bytes('gif')
+  const first = gif.indexOf(0x2c, 60)
+  new DataView(gif.buffer).setUint16(first + 5, 23_000, true)
+  new DataView(gif.buffer).setUint16(first + 7, 20_000, true)
+  assert.deepEqual(sizeOf(gif), { width: 23_000, height: 20_000 })
+})
+
 test('A broken picture has no size, and nothing hangs', () => {
   for (const kind of Object.keys(PICTURES)) {
     const whole = bytes(kind)

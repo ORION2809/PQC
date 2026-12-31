@@ -83,9 +83,14 @@ async fn a_device_that_was_away_for_long_hears_what_was_deleted_meanwhile() {
     // The laptop's server keeps messages for thirty days.
     let to_laptop = Liar::new(&server).await;
     let between = Between::new(&to_laptop.address).await;
-    between.set(|request| {
+    let trouble = AtomicBool::new(true);
+    between.set(move |request| {
         let asks = request.ends_with("/.well-known/nacre/keep");
-        asks.then(|| (200, json!(30)))
+        // The first time, something is wrong with it.
+        asks.then(|| match trouble.swap(false, Ordering::Relaxed) {
+            true => (502, json!({})),
+            false => (200, json!(30)),
+        })
     });
     let to_phone = Liar::new(&server).await;
     let ((alice, _, _), (phone, bob_id, recovery), laptop, mallory) = tokio::join!(
@@ -181,7 +186,11 @@ async fn a_device_that_was_away_for_long_hears_what_was_deleted_meanwhile() {
     let off = |answer: &Value| answer["on"] == false;
     let receipts = "account.receipts";
     laptop.until("the choice", receipts, json!({}), off).await;
-    let away = laptop.run("account.absences", json!({})).await;
+    // It asks the server how long it keeps messages until it says so.
+    let laptop = laptop.comes_back_after(0).await;
+    let any = |away: &Value| !away.as_array().unwrap().is_empty();
+    let away = laptop.until("that it was away", "account.absences", json!({}), any);
+    let away = away.await;
     assert_eq!(away.as_array().unwrap().len(), 1, "{away}");
     // The search doesn't find it either.
     let found = laptop
