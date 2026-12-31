@@ -29,7 +29,7 @@ use serde_json::Value;
 use crate::{
     Active, Engine, Error, Result,
     clock::there,
-    disappearing::{internal, now, sane},
+    disappearing::{internal, is_deleted, now, sane},
     rooms, trust,
 };
 
@@ -293,24 +293,33 @@ impl Active {
                 keys.push(key);
             }
         }
-        let mut old = cache.stored_events(id).await.map_err(internal)?;
-        old.retain(|event| is_message(event) && is_old(event));
-        for event in &old {
-            self.forget_all_of(event).await;
-        }
-        let old: Vec<OwnedEventId> = old
-            .iter()
-            .filter_map(|event| event.event_id().map(ToOwned::to_owned))
-            .collect();
         // First, because an open chat hides what goes by that.
         self.remember_until(room, at).await?;
-        self.empty_copies(room, &old).await?;
+        // Before the messages, because the server may just be handing them out once more.
+        for key in &keys {
+            encryption.forget_room_key(id, key).await?;
+        }
+        for wait in [0, 1_000] {
+            // One of them can have been opened just before, and it's stored a moment later.
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            let mut old = cache.stored_events(id).await.map_err(internal)?;
+            old.retain(|event| is_message(event) && is_old(event) && !is_deleted(event.raw()));
+            for event in &old {
+                self.forget_all_of(event).await;
+            }
+            let old: Vec<OwnedEventId> = old
+                .iter()
+                .filter_map(|event| event.event_id().map(ToOwned::to_owned))
+                .collect();
+            self.empty_copies(room, &old).await?;
+        }
         for key in keys {
             // The other device took them out of the backup, unless it was from before that.
             let backup = encryption.symmetric_backup();
             if let Err(error) = backup.forget_session(id, &key).await {
                 tracing::info!("A key stays in the backup for now: {error}");
             }
+            // It can have come back from there meanwhile.
             encryption.forget_room_key(id, &key).await?;
         }
         Ok(())
