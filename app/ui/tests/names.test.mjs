@@ -222,6 +222,7 @@ test('A name can be picked behind a bracket, and where nobody writes spaces', ()
   assert.deepEqual(mentionedIn('mail@Anna', [], people), [])
   // An account on another site.
   assert.deepEqual(mentionedIn('https://video.example/@Anna and https://video.example/@anna/post', [], people), [])
+  assert.deepEqual(mentionedIn('@Jo/@Anna can you look', [], [...people, { user: '@jo:x', names: ['Jo'] }]).toSorted(), ['@anna:x', '@jo:x'])
   const east = [{ user: '@kim:x', names: ['김민수'] }, { user: '@tanaka:x', names: ['田中'] }, ...people]
   for (const [text, wanted, picked = []] of [
     ['@김민수님 회의 있어요', ['@kim:x']], ['@田中さん、明日', ['@tanaka:x']], ['@Annaさん', ['@anna:x']], ['@김민수철 회의', []],

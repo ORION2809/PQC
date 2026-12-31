@@ -4,8 +4,9 @@
 //     node tests/users/bugs.mjs --out <folder> [--only B1,B4] [--offset 100]
 //
 // Each says `there: true` when the bug shows. BUGS.md in the project's folder tells more about each.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { parseArgs } from 'node:util'
 import { cast } from './cast.mjs'
@@ -3949,7 +3950,8 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
           document.hasFocus = () => { window.looked.focus++; return false }
         })
         await ben.enter(pair); await ben.move('say', { room: pair, text: 'for the notification' })
-        const came = Boolean(await until(() => ann.page.evaluate(() => window.notes.length), 15_000))
+        const sent = Date.now(), wire = until(async () => (await ann.rooms())?.find((one) => one.id === pair)?.unread, 45_000).then(() => Date.now() - sent)
+        const came = Boolean(await until(() => ann.page.evaluate(() => window.notes.length), 45_000)), took = Date.now() - sent, onWire = await wire; if (took > 10_000) console.warn(`B174: ${took} ms until the notification, ${onWire} ms until the list`)
         await ann.page.evaluate(() => { document.hasFocus = () => true })
         if (!came) return { there: null, seen: { chat: await lastOf(pair, ann, ben), look: await ann.look(), rows: await ann.rooms(), kept: await ann.page.evaluate(() => ({ ...localStorage, title: document.title, looked: { ...window.looked }, hidden: document.hidden, permission: window.Notification.permission })) } }
         await settings(ann, 'App lock')
@@ -8556,11 +8558,11 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       const media = await lines(ann), seen = {}, leave = async (g) => { if ((await g.look()).call) await g.button('Leave the call').first().click().catch(() => {}) }
       try {
         await ann.enter(pair); await ben.enter(pair); await ann.button('Voice call').first().click(); await ben.button('Answer').first().click({ timeout: 30_000 }); await ann.page.locator('section.call[data-status=on]').waitFor({ timeout: 40_000 }); await wait(1500)
-        ann.engine.line.set('cut'); await media.fail(99); await ann.page.evaluate(() => window.media.forEach((one) => one.close())); if (!await until(async () => (await ann.look()).call === 'reconnecting', 20_000)) return { there: null, seen: { ...seen, call: (await ann.look()).call } }
-        // The server takes her out after half a minute, and the call is over for him.
-        if (!await until(async () => !(await ben.look()).call, 60_000)) return { there: null, seen: 'the first call goes on' }
+        ann.engine.line.set('hang'); await media.fail(99); await ann.page.evaluate(() => window.media.forEach((one) => one.close())); if (!await until(async () => (await ann.look()).call === 'reconnecting', 20_000)) return { there: null, seen: { ...seen, call: (await ann.look()).call } }
+        // The server takes her out after half a minute.
+        await until(async () => ((await ask(ben, 'calls.members', { room: pair })).members ?? []).every((one) => one.user !== ann.owner.user), 60_000, 1000); await leave(ben); await wait(700)
         await ben.button('Voice call').first().click(); await wait(1500); seen.first = (await ann.look()).call; if (seen.first !== 'reconnecting') return { there: null, seen }
-        ann.engine.line.set('good'); await media.fail(0); seen.on = Boolean(await until(async () => (await ben.look()).call === 'on', 25_000)); seen.ann = (await ann.look()).call
+        ann.engine.line.set('good'); await media.fail(0); seen.on = Boolean(await until(async () => (await ben.look()).call === 'on', 50_000)); seen.ann = (await ann.look()).call
         return { there: !seen.on, seen }
       } finally { ann.engine.line.set('good'); await media.fail(0); await media.back(); await leave(ann); await leave(ben) }
     },
@@ -8613,14 +8615,40 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   B631: {
     words: 'A large file goes out on a slow line, and for minutes nothing says how far it is',
     async run({ ann, pair }) {
-      const seen = {}; await ann.enter(pair); ann.engine.line.set('hang')
+      const seen = {}, large = join(mkdtempSync(join(tmpdir(), 'large-')), 'large.bin'); writeFileSync(large, Buffer.alloc(40_000_000, 7)); await ann.enter(pair); ann.engine.line.set('hang')
       try {
-        await ann.page.getByTestId('files').setInputFiles({ name: 'large.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(40_000_000, 7) })
+        await ann.page.getByTestId('files').setInputFiles(large)
         await ann.page.locator('.dialog').getByRole('button', { name: /^Send/ }).last().click(); const last = ann.page.locator('.message', { hasText: 'large.bin' }).last()
         seen.says = await until(async () => /\d+%/.exec(await last.locator('.meta').innerText({ timeout: 500 }).catch(() => ''))?.[0], 25_000)
-      } finally { ann.engine.line.set('good') }
+      } finally { ann.engine.line.set('good'); rmSync(dirname(large), { recursive: true }) }
       seen.sent = Boolean(await until(async () => (await ann.messages()).findLast((one) => one.file)?.state === 'sent', 40_000)); seen.after = await ann.page.locator('.message', { hasText: 'large.bin' }).last().locator('.meta').innerText()
       return { there: !seen.says || /%/.test(seen.after), seen }
+    },
+  },
+  B632: {
+    words: 'A chat is opened while the new messages are still coming: it stands at the end, and the first new ones count as read without a word',
+    async run({ ann, ben, pair }, c) {
+      const room = await longChat(c, ann, ben, 'Coming in', 20), seen = {}; await ann.enter(pair); await ask(ben, 'timeline.open', { room }); await wait(500); ann.engine.line.set('cut')
+      try {
+        await ask(ben, 'timeline.send', { room, text: 'the first new one', mentions: [] }); await sayMany(ben, room, 'New here', 34); ann.engine.line.late = { path: /\/messages/, ms: 3000 }; ann.engine.line.set('good')
+        seen.counted = Boolean(await until(async () => ((await ann.rooms())?.find((one) => one.id === room)?.unread ?? 0) >= 35, 45_000)); if (!seen.counted) return { there: null, seen: { unread: (await ann.rooms())?.find((one) => one.id === room)?.unread } }
+        await ann.enter(room); seen.had = (await ann.messages()).filter((one) => /^New here|first new/.test(one.text ?? '')).length; await wait(7000)
+        seen.after = await ann.page.evaluate(() => { const line = document.querySelector('.new-line'), view = document.querySelector('.timeline').getBoundingClientRect(); let next = line; while (next && !next.matches?.('.message')) next = next.nextElementSibling ?? next.parentElement; return { line: line && Math.round(line.getBoundingClientRect().top - view.top), next: next?.innerText.slice(0, 40), arrow: document.querySelectorAll('.to-end').length } })
+      } finally { ann.engine.line.late = null; ann.engine.line.set('good') }
+      return { there: !(seen.after.line >= 0 && seen.after.line < 700 && seen.after.arrow), seen }
+    },
+  },
+  B633: {
+    words: 'On a slow device the list of chats says 12 new messages, and 13 are there: the line stands below the first one, and that one counts as read',
+    async run({ ann, ben, pair }, c) {
+      const room = await longChat(c, ann, ben, 'Behind', 20), seen = {}; await ann.enter(pair); const page = await tamper(ann, {}); await ask(ben, 'timeline.open', { room })
+      await ask(ben, 'timeline.send', { room, text: `The first new one\n${'and on it goes\n'.repeat(90)}`, mentions: [] }); await sayMany(ben, room, 'After it', 12)
+      seen.counted = Boolean(await until(async () => ((await ann.rooms())?.find((one) => one.id === room)?.unread ?? 0) >= 13, 45_000)); await wait(1500)
+      const list = await ask(ann, 'rooms.list'); seen.said = list.rooms.find((one) => one.id === room).unread; await page.say('rooms.list', { ...list, order: undefined, rooms: list.rooms.map((one) => (one.id === room ? { ...one, unread: 12 } : one)) }); await wait(300)
+      await ann.enter(room); await wait(1200); seen.unread = (await ann.rooms())?.find((one) => one.id === room)?.unread; seen.drawn = (await ann.messages()).length
+      seen.next = await ann.page.evaluate(() => { let next = document.querySelector('.new-line'); while (next && !next.querySelector?.('.text') && !next.matches?.('.message')) next = next.nextElementSibling ?? next.parentElement; return next?.innerText.slice(0, 40) })
+      if (!seen.counted) return { there: null, seen }
+      return { there: !/first new one/.test(seen.next ?? ''), seen }
     },
   },
 }

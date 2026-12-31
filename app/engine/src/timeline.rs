@@ -707,7 +707,10 @@ impl Engine {
             _ => None,
         });
         let draft = draft.map(|draft| draft.plain_text);
-        Ok(json!({ "items": items, "draft": draft, "answers": answers, "session": session }))
+        Ok(json!({
+            "items": items, "draft": draft, "answers": answers, "session": session,
+            "unread": room.num_unread_messages(),
+        }))
     }
 
     /// Starts to tell the interface what changes in a chat, and gives what is in it now.

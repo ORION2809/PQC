@@ -71,6 +71,8 @@ function Closing() {
   const [asked, setAsked] = useState(false)
   useEffect(() => void inShell('in_call', { on: on && !asked }), [on, asked])
   useEffect(() => whenClosed(() => setAsked(true)), [])
+  // The question was about the call that is over.
+  useEffect(() => { if (!on) setAsked(false) }, [on])
   if (!asked || !on) return null
   return (
     <Confirm title="Leave the call and close Nacre?" action="Close" danger onDone={async (yes) => {

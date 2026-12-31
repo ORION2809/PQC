@@ -95,7 +95,7 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
   useRing(below || !seen ? null : busy ? 'knock' : 'in')
   useEffect(() => {
     const chat = () => rooms.get()?.find((one) => one.id === ring.room)
-    const tell = () => { const about = chat(); return Boolean(about && showCall(about, ring.video ? 'Video call' : 'Voice call')) }
+    const tell = () => { const about = chat(); return Boolean(about && showCall(about, ring.video ? 'Video call' : 'Voice call', true)) }
     if (tell()) setSeen(true)
     // It began on the screen, and goes on ringing behind another app or in the dark.
     const away = () => void (inView() || wasMissed || tell())

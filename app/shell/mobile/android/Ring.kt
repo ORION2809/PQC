@@ -51,6 +51,8 @@ object Ring {
                 audio.abandonAudioFocusRequest(focus)
                 return
             }
+            // Somebody has the phone at their ear, in a call of the phone's own or of another app. The notice says who calls.
+            if (audio.mode == AudioManager.MODE_IN_CALL || audio.mode == AudioManager.MODE_IN_COMMUNICATION) return
             audio.requestAudioFocus(focus)
             // The phone itself leaves this out when it's set to silent, or never to shake for calls.
             shaker.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 400, 250, 400, 1150), 0), how)

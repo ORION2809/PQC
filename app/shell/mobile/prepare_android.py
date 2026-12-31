@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Adds what this app needs to the Android project that `tauri android init` made."""
 import html
+import os
 import pathlib
 import re
 import shutil
@@ -31,6 +32,12 @@ if "android:taskAffinity" not in text:
 changes = re.search(r'android:configChanges="([^"]*)"', text)
 kept = changes[1].split("|") if changes else []
 kept += [one for one in ("orientation", "screenSize", "smallestScreenSize", "screenLayout", "keyboard", "keyboardHidden", "navigation", "touchscreen", "uiMode", "locale", "layoutDirection", "density", "fontScale", "fontWeightAdjustment", "colorMode", "mcc", "mnc") if one not in kept]
+# A new wallpaper gives the whole phone new colors, and that comes as a change too. Only a newer SDK knows the word.
+sdk = re.search(r"compileSdk\s*=\s*(\d+)", (main.parent.parent / "build.gradle.kts").read_text())
+words = pathlib.Path(os.environ.get("ANDROID_HOME", "/none")) / f"platforms/android-{sdk[1] if sdk else 0}/data/res/values/attrs_manifest.xml"
+if words.is_file():
+    kept += [one for one in ("grammaticalGender", "assetsPaths") if one not in kept and f'<flag name="{one}"' in words.read_text()]
+print("Goes on through", "|".join(kept))
 line = f'android:configChanges="{"|".join(kept)}"'
 text = text.replace(changes[0], line, 1) if changes else text.replace("<activity", f"<activity\n            {line}", 1)
 if ".CallService" not in text:

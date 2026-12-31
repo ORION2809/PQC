@@ -12,7 +12,7 @@ type Problem = Box<dyn std::error::Error + Send + Sync>;
 
 /// The app has files here, and the key storage has no key for them. A new one would open nothing, and
 /// with the storage that the person used before, everything is there.
-#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+#[cfg_attr(target_os = "ios", allow(dead_code))]
 #[derive(Debug)]
 pub struct Gone;
 
@@ -178,11 +178,20 @@ mod platform {
         Ok(())
     }
 
-    pub fn load(app: &AppHandle, _anew: bool) -> Result<Secret, Problem> {
+    pub fn load(app: &AppHandle, anew: bool) -> Result<Secret, Problem> {
         let keystore = &app.state::<Keystore<tauri::Wry>>().0;
-        let stored: Stored = keystore.run_mobile_plugin("load", ())?;
-        if let Some(secret) = stored.secret {
-            return into_secret(&STANDARD.decode(secret)?);
+        match keystore.run_mobile_plugin::<Stored>("load", ()) {
+            Ok(Stored {
+                secret: Some(secret),
+            }) => return into_secret(&STANDARD.decode(secret)?),
+            Ok(Stored { secret: None }) => (),
+            // The Keystore has lost its key, and nothing opens what was here.
+            Err(error) if error.to_string().contains("KeyGone") => {
+                if !anew {
+                    return Err(Box::new(Gone));
+                }
+            }
+            Err(error) => return Err(error.into()),
         }
         let secret = random_secret();
         let args = serde_json::json!({ "secret": STANDARD.encode(&secret[..]) });

@@ -204,7 +204,8 @@ export function mentionedIn(text: string, picked: Called[], people: Called[]): s
     // In Chinese and Japanese there's no space before it.
     const before = lower.slice(Math.max(0, at - 2), at)
     // Many addresses name an account that way: youtube.com/@sam
-    if (/[\p{L}\p{M}\p{N}/]$/u.test(before) && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]$/u.test(before)) continue
+    if (before.endsWith('/') && /\S*[.:]\S*$/.test(lower.slice(Math.max(0, at - 200), at))) continue
+    if (/[\p{L}\p{M}\p{N}]$/u.test(before) && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]$/u.test(before)) continue
     const name = names.find((one) => lower.startsWith(one, at + 1) && ends(one, lower.slice(at + 1 + one.length, at + 7 + one.length)))
     whose.get(name ?? '')?.forEach((user) => found.add(user))
   }

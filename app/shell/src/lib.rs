@@ -240,7 +240,7 @@ fn allow_test_servers<R: tauri::Runtime>(mut context: tauri::Context<R>) -> taur
     context
 }
 
-#[cfg(all(desktop, not(target_os = "macos")))]
+#[cfg(desktop)]
 fn to_front(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();

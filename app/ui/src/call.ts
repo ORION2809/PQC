@@ -309,6 +309,9 @@ async function hear(room: Room, voices: Voices) {
   while (live?.room === room) {
     watchStrangers()
     watchAbsent()
+    // Not in `look`: when a connection ends, the others go from it one after the other before it says so.
+    // One that LiveKit has mended by itself is made anew in a moment, and that asks what was before.
+    if (room.state === 'connected' && !live.rebuilt) alone = ![...room.remoteParticipants.values()].some(belongs)
     const off = shownAsOff(room)
     times = off ? times + 1 : 0
     if (off && times > 3) {
@@ -333,7 +336,6 @@ function look() {
     if (!now) return now
     const others = [...room.remoteParticipants.values()].filter(belongs)
     for (const { identity } of others) if (!keyed(identity)) void askFor(identity)
-    if (room.state === 'connected') alone = others.length === 0
     const connected = [room.localParticipant, ...others].map(seat)
     // As long as nobody is there, or in a chat for two the other one, the window says that it waits for them.
     const missed = others.length > 0 ? [...away].filter((one) => members.has(one) && !connected.some((seat) => seat.identity === one)) : []
@@ -389,6 +391,7 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
   const over = () => turn !== mine
   starting = true
   alone = true
+  unsure = false
   started = false
   ring = answers?.event ?? null
   right = null
@@ -649,11 +652,16 @@ async function connect(ticket: Ticket) {
   let before: string[] = []
   room.on(RoomEvent.SignalReconnecting, () => {
     repairs = 0
+    if (live?.room === room && !alone) unsure = true
     void pictures(room).then((shown) => { before = [...shown.keys()] })
   })
   room.on(RoomEvent.Reconnected, () => {
+    lineIsBack()
     if (live?.room === room && live.rebuilt) void wait(1500).then(() => { if (live?.room === room) void recover() })
-    else void checkPictures(room, before)
+    else {
+      void checkPictures(room, before)
+      if (live?.room === room && unsure) void leaveWhenOver(room)
+    }
   })
   room.on(RoomEvent.TrackUnsubscribed, (track) => track.detach().forEach((element) => element.remove()))
   room.on(RoomEvent.EncryptionError, (error, participant) => {
@@ -701,6 +709,10 @@ const whileSwitching = <T>(work: Promise<T>) => {
 /** Repairs since the last break. A picture that stands still can also be the other side's fault. */
 let repairs = 0
 
+/** The line was gone, and the engine's own connection can hang for a minute more. A call or a message that came meanwhile
+ *  would wait for that. */
+const lineIsBack = () => void run('app.wake').catch(() => {})
+
 async function recover() {
   const now = call.get()
   if (recovering || !now || !live || now.status === 'connecting') return
@@ -721,7 +733,8 @@ async function joinAgain() {
   // Someone can hang up at any moment here, and begin another call.
   const mine = turn
   const over = () => turn !== mine
-  const wasAlone = alone
+  const wasAlone = alone && !unsure
+  unsure = !wasAlone
   for (const pause of [0, 1000, 3000, 6000, 10_000]) {
     call.set((value) => value && { ...value, status: 'reconnecting', seats: [] })
     await wait(pause)
@@ -733,6 +746,7 @@ async function joinAgain() {
       // It ends by itself when someone hangs up from here on.
       await connect(ticket)
       if (over()) return
+      lineIsBack()
       // The devices were allowed before, so a problem here isn't one of the connection.
       const without = await switchOn(live!.room)
       if (without.mic) wanted.mic = true
@@ -834,11 +848,21 @@ async function endWhenAlone(room: Room) {
 
 /** A laptop that slept comes back into a group's call that everybody has left, or left for another one. */
 async function leaveWhenOver(room: Room) {
+  await seeWhetherOver(room)
+  // One that broke once more in the meantime asks again.
+  if (live?.room === room) unsure = false
+}
+
+/** Nobody has looked yet whether the others are still there, after a break. */
+let unsure = false
+
+async function seeWhetherOver(room: Room) {
   // Right after a break the news of who is in it are still on their way.
   for (let times = 0; times < 4; times++) {
     await wait(2000)
     const now = call.get()
-    if (!now || now.direct || live?.room !== room || room.state !== ConnectionState.Connected || [...room.remoteParticipants.values()].some(belongs)) return
+    if (!now || now.direct || live?.room !== room || [...room.remoteParticipants.values()].some(belongs)) return
+    if (room.state !== ConnectionState.Connected) continue
     const { others, running } = await run<{ others: number; running: string | null }>('calls.members', { room: now.room }).catch(() => ({ others: 1, running: null }))
     if (live?.room !== room || others) continue
     if (running && running !== now.call) return void attempt(joinCall({ ...now, id: now.room }, wanted.camera, { mic: wanted.mic, rings: false }))

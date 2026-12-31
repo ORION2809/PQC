@@ -309,7 +309,7 @@ function KeptBefore({ onClose, onKept }: { onClose: () => void; onKept: (state: 
         try {
           onKept(await run<AppState>('trust.recovery_kept', { recovery_key: typed, from_copy: true }))
         } catch (error) {
-          setProblem(code(error) === 'offline' ? words(error) : 'That key doesn’t open your account. Look at your copy again, or make a new one.')
+          setProblem(!['wrong_recovery_key', 'recovery'].includes(code(error)) ? words(error) : 'That key doesn’t open your account. Look at your copy again, or make a new one.')
           setBusy(false)
         }
       }}>

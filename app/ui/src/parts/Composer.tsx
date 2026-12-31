@@ -608,7 +608,7 @@ function SendFiles({ files, onPaste, mentionsOf, onLeft, stands, room, disappear
     const rest = now.current.filter((file) => !these.includes(file) || left.includes(file) || unclear.includes(file))
     if (!open.current) {
       // Only covered, by a call: what is left stands there again after it.
-      if (stands()) {
+      if (stands() && !closed.current) {
         if (rest.length) unsentFiles.set(room.id, { files: rest, caption: words, original: anyway, reply_to: answers.current })
         return rest.length ? onLeft(rest) : onClose(went.current)
       }

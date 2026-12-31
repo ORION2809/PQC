@@ -126,8 +126,9 @@ export async function attempt<T>(work: Promise<T>): Promise<T | undefined> {
 
 // ------------------------------------------------------------- open chats
 
-export type OpenChat = { items: Item[]; loading: boolean; atStart: boolean; draft: string; answers?: string | null; problem: string | null }
-const EMPTY: OpenChat = { items: [], loading: true, atStart: false, draft: '', problem: null }
+/** `sure`: the engine has said how many are new, for this visit. */
+export type OpenChat = { items: Item[]; loading: boolean; sure: boolean; atStart: boolean; draft: string; answers?: string | null; problem: string | null }
+const EMPTY: OpenChat = { items: [], loading: true, sure: false, atStart: false, draft: '', problem: null }
 export const chats = new Store<Record<string, OpenChat>>({})
 
 const patch = (room: string, change: Partial<OpenChat>) =>
@@ -341,6 +342,7 @@ export async function openChat(room: string, event: string | null = null) {
   if (!canOpen()) return void (tapped = room)
   // It's open already, and nothing else would take the mark off.
   if (openRoom.get() === room && rooms.get()?.find((one) => one.id === room)?.marked_unread) void markRead(room)
+  if (chats.get()[room]) patch(room, { sure: false })
   openRoom.set(room)
   wantedEvent.set(event)
   return load(room, false)
@@ -392,18 +394,20 @@ async function load(room: string, afresh: boolean) {
   try {
     // Changes to the new snapshot can arrive before the snapshot itself.
     if (!early.has(room)) early.set(room, [])
-    const { items, draft, answers, session } = await run<{ items: Item[]; draft: string | null; answers?: string | null; session: number }>('timeline.open', { room, afresh })
+    const { items, draft, answers, session, unread } = await run<{ items: Item[]; draft: string | null; answers?: string | null; session: number; unread: number }>('timeline.open', { room, afresh })
     // Opened twice in a row: the engine goes on with the newer one, whichever answer comes first.
     if (mine !== life || session < (sessions.get(room) ?? 0)) return
     sessions.set(room, session)
+    // The list of chats can be behind the messages, on a slow device by seconds. The first new one would count as read then.
+    rooms.set((all) => all && all.map((one) => (one.id === room && !one.over && one.unread < unread ? { ...one, unread } : one)))
     // Someone can be writing while a long chat starts again.
     const written = afresh ? {} : { draft: draft ?? '', answers }
-    patch(room, { items, loading: cold, ...written, problem: null, atStart: items.some((item) => item.kind === 'start') })
+    patch(room, { items, loading: cold, sure: true, ...written, problem: null, atStart: items.some((item) => item.kind === 'start') })
     if (items.filter((item) => item.event).length < 25) void loadOlder(room)
   } catch (error) {
     openedNow.delete(room)
     // What was read before stays readable.
-    if (mine === life) patch(room, chats.get()[room]?.items.length ? { loading: false } : { loading: false, problem: words(error) })
+    if (mine === life) patch(room, chats.get()[room]?.items.length ? { loading: false, sure: true } : { loading: false, sure: true, problem: words(error) })
   } finally {
     const others = opening.get(room)! - 1
     opening.set(room, others)

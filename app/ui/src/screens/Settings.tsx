@@ -169,7 +169,7 @@ function ProtectionPage() {
         {on < checks.length ? <ShieldAlert size={36} strokeWidth={1.6} aria-hidden /> : <ShieldCheck size={36} strokeWidth={1.6} aria-hidden />}
         <span>
           <b>{on === checks.length ? 'Everything is in place' : `${on} of ${checks.length} in place`}</b>
-          <small>{on === checks.length ? 'Your messages are protected against the computers of today and of tomorrow.' : 'Turn on what’s missing below for the full protection.'}</small>
+          <small>{on === checks.length ? 'Your messages are protected against the computers of today and of tomorrow.' : checks.every(([yes]) => yes !== false) ? 'The rest shows once the server has answered.' : 'Turn on what’s missing below for the full protection.'}</small>
         </span>
       </div>
       <section className="card">

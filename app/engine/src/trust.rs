@@ -54,7 +54,6 @@ pub(crate) struct Protection {
     /// The user has a recovery key.
     pub recovery: bool,
     /// Without a connection it can stay open whether there is a recovery key.
-    #[serde(skip)]
     pub recovery_known: bool,
     /// Room keys are backed up, encrypted with a symmetric key.
     pub backup: bool,
