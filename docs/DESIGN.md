@@ -554,6 +554,9 @@ person, so an older one that the server shows again changes nothing, and two dev
 server's list isn't what the device has, the device writes the right one, at most every 20 seconds. That nobody is
 blocked is signed too, right after the account is made.
 
+The server never sends what somebody did while it took them for blocked. When they're let through again, the app looks
+for what they changed or deleted meanwhile, once the server's list doesn't name them any more.
+
 What stays: a new device has only what the server shows it at first. That can be an older signed list, or one without a
 signature, which it takes once, because lists from before this version have none. The settings show whom it blocks.
 
