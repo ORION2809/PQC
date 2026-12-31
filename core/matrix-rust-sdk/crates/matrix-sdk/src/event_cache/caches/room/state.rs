@@ -136,7 +136,7 @@ pub struct RoomEventCacheState {
 /// Not part of the upstream SDK: what the homeserver told about a room, and in
 /// which order. If an event is missing later, or stands in the wrong place, this
 /// says how that came. Only the test users switch it on.
-pub(super) fn note_news(room_id: &RoomId, from: &str, limited: bool, events: &[Event]) {
+pub(super) fn note_news(room_id: &ruma::RoomId, from: &str, limited: bool, events: &[Event]) {
     tracing::debug!(
         target: "matrix_sdk::news",
         %room_id,

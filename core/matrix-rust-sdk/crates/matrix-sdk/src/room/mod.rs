@@ -2587,6 +2587,9 @@ impl Room {
                 // has joined, because someone it doesn't know about would never get the key.
                 #[cfg(feature = "post-quantum")]
                 self.ask_send_guard(None).await?;
+                // These news can also say that somebody has a new device or identity.
+                #[cfg(feature = "post-quantum")]
+                self.query_keys_for_untracked_or_dirty_users().await?;
                 #[cfg(feature = "post-quantum")]
                 self.client.encryption().go_on_if_store_went_back().await?;
                 #[cfg(feature = "post-quantum")]
@@ -2623,6 +2626,16 @@ impl Room {
                 #[cfg(feature = "post-quantum")]
                 let response = async {
                     self.ask_send_guard(None).await?;
+                    // The connection can have broken in between, and then this was the wait for
+                    // the news.
+                    if self.query_keys_for_untracked_or_dirty_users().await? {
+                        self.ask_send_guard(None).await?;
+                        let members = self.client.state_store();
+                        let members =
+                            members.get_user_ids(self.room_id(), RoomMemberships::ACTIVE).await?;
+                        let members = members.iter().map(Deref::deref);
+                        self.client.claim_one_time_keys(members).await?;
+                    }
                     self.share_room_key().await?;
                     self.ask_send_guard(None).await.map(drop)
                 }
@@ -2789,10 +2802,23 @@ impl Room {
         SendMessageLikeEvent::new(self, content)
     }
 
+    /// Not part of the upstream SDK: before the next message the server is
+    /// asked which devices and identities the members have. For when its news
+    /// about that don't come.
+    #[cfg(feature = "post-quantum")]
+    pub async fn mark_devices_unknown(&self) -> Result<()> {
+        let members =
+            self.client.state_store().get_user_ids(self.room_id(), RoomMemberships::ACTIVE).await?;
+        let olm = self.client.olm_machine().await;
+        let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
+        let members = members.iter().map(Deref::deref);
+        Ok(olm.mark_tracked_users_as_dirty(members).await?)
+    }
+
     /// Run /keys/query requests for all the non-tracked users, and for users
-    /// with an out-of-date device list.
+    /// with an out-of-date device list. Says whether there were any.
     #[cfg(feature = "e2e-encryption")]
-    async fn query_keys_for_untracked_or_dirty_users(&self) -> Result<()> {
+    async fn query_keys_for_untracked_or_dirty_users(&self) -> Result<bool> {
         let olm = self.client.olm_machine().await;
         let olm = olm.as_ref().expect("Olm machine wasn't started");
 
@@ -2815,11 +2841,12 @@ impl Room {
         let (req_id, request) =
             olm.query_keys_for_users(members_with_unknown_devices.map(|owned| owned.borrow()));
 
-        if !request.device_keys.is_empty() {
+        let ask = !request.device_keys.is_empty();
+        if ask {
             self.client.keys_query(&req_id, request.device_keys).await?;
         }
 
-        Ok(())
+        Ok(ask)
     }
 
     /// Send a message-like event with custom JSON content to this room.

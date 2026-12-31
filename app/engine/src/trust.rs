@@ -1403,8 +1403,12 @@ impl Engine {
                         let Some(active) = weak.upgrade() else {
                             return;
                         };
-                        let waits = sending.identity_changed(&active.client, &user).await;
-                        if matches!(waits, Ok(false)) {
+                        if active.client.user_id() == Some(&*user) {
+                            continue;
+                        }
+                        let encryption = active.client.encryption();
+                        let identity = encryption.get_user_identity(&user).await;
+                        if matches!(identity, Ok(Some(one)) if one.is_verified()) {
                             sending.send_refused(&active, Some(&user)).await;
                         }
                     }

@@ -107,6 +107,21 @@ pub mod sync {
             match (&raw_event.event_type, raw_event.state_key.as_str()) {
                 (StateEventType::RoomMember, _) => {
                     room_info.handle_state_event(&mut raw_event);
+                    // Not part of the upstream SDK: whoever left can be back before we write
+                    // again, and doesn't have the room key any more. The member list is asked for
+                    // once more then, and with that comes a new key.
+                    #[cfg(feature = "post-quantum")]
+                    if raw_event
+                        .deserialize_as(|any| as_variant!(any, AnySyncStateEvent::RoomMember))
+                        .is_some_and(|event| {
+                            matches!(
+                                event.membership(),
+                                MembershipState::Leave | MembershipState::Ban
+                            )
+                        })
+                    {
+                        room_info.mark_members_missing();
+                    }
                     if let Ok(member) = <&UserId>::try_from(raw_event.state_key.as_str()) {
                         room_info.heard_of_member(member);
                     }

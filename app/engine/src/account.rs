@@ -1399,6 +1399,10 @@ impl Engine {
                 }
                 engine.emit("app.connection", connection_name(&now));
                 if matches!(now, SyncState::Error(_) | SyncState::Terminated) {
+                    // A message can be on its way already, and go out as soon as the line is back.
+                    if let Some(active) = weak.upgrade() {
+                        active.news.missed();
+                    }
                     tokio::time::sleep(Duration::from_secs(3)).await;
                     let Some(active) = weak.upgrade() else { return };
                     active.news.missed();

@@ -450,9 +450,9 @@ pub(crate) struct ClientInner {
     /// store.
     pub(crate) sync_beat: event_listener::Event,
 
-    /// When the server last told this client about its rooms, see
-    /// [`Client::heard_after()`].
-    pub(crate) heard: std::sync::Mutex<Option<Instant>>,
+    /// When the server last told this client about its rooms, and whose devices
+    /// have changed, see [`Client::heard_after()`].
+    pub(crate) heard: std::sync::Mutex<(Option<Instant>, Option<Instant>)>,
 
     /// A central cache for events.
     pub(crate) event_cache: OnceCell<EventCache>,
@@ -4747,15 +4747,20 @@ impl Client {
         *self.inner.http_client.newer.write().unwrap() = Some(client);
     }
 
-    /// Wait until the server has told this client about its rooms at some point
-    /// after the given one.
+    /// Wait until the server has told this client about its rooms, and whose
+    /// devices have changed, at some point after the given one. These come over
+    /// two connections.
     ///
-    /// After a break the client doesn't know who has joined a room meanwhile.
-    /// A message that goes out before that can never be opened by them.
+    /// After a break the client doesn't know who has joined a room meanwhile,
+    /// or who has a new device or identity. A message that goes out before that
+    /// can never be opened there.
     pub async fn heard_after(&self, moment: Instant) {
         loop {
             let beat = self.inner.sync_beat.listen();
-            if self.inner.heard.lock().unwrap().is_some_and(|heard| heard > moment) {
+            let (rooms, devices) = *self.inner.heard.lock().unwrap();
+            if rooms.is_some_and(|heard| heard > moment)
+                && devices.is_some_and(|heard| heard > moment)
+            {
                 return;
             }
             beat.await;

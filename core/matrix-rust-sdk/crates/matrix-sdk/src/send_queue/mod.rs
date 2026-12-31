@@ -1895,7 +1895,11 @@ impl QueueStorage {
         match wait {
             Some(until) => {
                 let left = until.saturating_duration_since(Instant::now());
-                let _ = timeout(notifier.notified(), left).await;
+                if timeout(notifier.notified(), left).await.is_err() {
+                    // The next try says it again, if there's still one to come. Otherwise
+                    // this would go round and round without a pause.
+                    *self.changes_wait.lock() = None;
+                }
             }
             None => notifier.notified().await,
         }

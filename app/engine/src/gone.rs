@@ -41,6 +41,8 @@ const LATE: u64 = 60 * 60 * 1000;
 /// No word waits longer than this, whether it could be passed on or not.
 const LONGEST: u64 = 90 * 24 * 60 * 60 * 1000;
 
+/// The server hasn't taken this person out yet.
+const NOT_YET: u64 = u64::MAX;
 /// How often another device that can't be told is tried.
 const TRIES: u8 = 20;
 /// The word is repeated after these times, in milliseconds. An app that is closed right when it
@@ -196,14 +198,18 @@ impl Active {
             at: there().max(self.newest(room).await),
             tell: Some(TRIES),
             told: 0,
-            next: 0,
+            // Nobody is told before it has worked here.
+            next: NOT_YET,
             done: None,
             unlocked: false,
         };
         // Before and after, because the app can be closed in between, and until it's left the server
         // still lists it.
         for left in [false, true] {
-            let (id, word) = (room.room_id().to_owned(), word.clone());
+            let (id, mut word) = (room.room_id().to_owned(), word.clone());
+            if left {
+                word.next = 0;
+            }
             self.change_gone(|gone| drop(gone.insert(id, word))).await?;
             if !left && room.state() != RoomState::Left {
                 room.leave().await?;
@@ -248,6 +254,9 @@ impl Active {
         self.change_gone(|gone| {
             if let Some(one) = gone.get_mut(id) {
                 one.done = Some(now());
+                if one.next == NOT_YET {
+                    one.next = 0;
+                }
                 until = Some(one.at);
             }
         })
@@ -288,8 +297,9 @@ impl Active {
             .iter()
             .filter_map(|event| event.event_id().map(ToOwned::to_owned))
             .collect();
-        self.empty_copies(room, &old).await?;
+        // First, because an open chat hides what goes by that.
         self.remember_until(room, at).await?;
+        self.empty_copies(room, &old).await?;
         for key in keys {
             // The other device took them out of the backup, unless it was from before that.
             let backup = encryption.symmetric_backup();

@@ -3551,6 +3551,16 @@ impl OlmMachine {
             .await
     }
 
+    /// Not part of the upstream SDK: the same for these users only.
+    #[cfg(feature = "post-quantum")]
+    pub async fn mark_tracked_users_as_dirty(
+        &self,
+        users: impl Iterator<Item = &UserId>,
+    ) -> StoreResult<()> {
+        let cache = self.inner.store.cache().await?;
+        self.inner.identity_manager.receive_device_changes(&cache, users).await
+    }
+
     async fn wait_if_user_pending(
         &self,
         user_id: &UserId,

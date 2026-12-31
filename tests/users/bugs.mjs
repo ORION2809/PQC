@@ -5401,9 +5401,9 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   },
   B325: {
     words: 'Someone leaves a group on one device and is let back in, while their other device is away: there, everything from before can still be read',
-    async run({ ann }, c) {
-      const { lena, first, away } = await twoDevices(c), room = await c.together(ann.owner, [lena], 'Left and back')
-      await c.move(ann, 'say', { room, text: 'said long before' })
+    async run({ ann, cleo }, c) {
+      const { lena, first, away } = await twoDevices(c), room = await c.together(ann.owner, [lena, cleo.owner], 'Left and back')
+      await c.move(cleo, 'say', { room, text: 'hello from cleo' }); await c.move(ann, 'say', { room, text: 'said long before' })
       const has = async (g, text) => (await ask(g, 'timeline.open', { room })).items?.some((one) => one.text === text) === true
       if (!(await until(async () => (await has(first, 'said long before')) && (await has(away, 'said long before')), 30_000))) return { there: null, seen: 'the message didn’t come' }
       try {
@@ -5411,10 +5411,12 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         await ask(first, 'rooms.leave', { room }); await wait(1000); await ask(ann, 'rooms.invite', { room, user: lena.user })
         if (!(await until(async () => (await first.rooms())?.find((one) => one.id === room)?.invited, 20_000))) return { there: null, seen: 'nobody asked them back' }
         await ask(first, 'rooms.accept', { room }); await wait(1000); await c.move(ann, 'say', { room, text: 'welcome back' })
+        // She heard of all that, but didn't write anything meanwhile.
+        await c.move(cleo, 'say', { room, text: 'yes, welcome' })
       } finally { away.engine.line.set('good') }
       const came = await until(async () => (await has(away, 'welcome back')) && (await has(first, 'welcome back')), 40_000)
-      const gone = await until(async () => !(await has(away, 'said long before')), 15_000)
-      return { there: came ? !gone || !(await has(away, 'welcome back')) : null, seen: { came: Boolean(came), gone: Boolean(gone) } }
+      const gone = await until(async () => !(await has(away, 'said long before')), 15_000), opens = await until(async () => (await has(away, 'yes, welcome')) && (await has(first, 'yes, welcome')), 15_000)
+      return { there: came ? !gone || !opens || !(await has(away, 'welcome back')) : null, seen: { came: Boolean(came), gone: Boolean(gone), opens: Boolean(opens) } }
     },
   },
   B328: {
@@ -5475,8 +5477,8 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       try {
         away.engine.line.set('cut'); await wait(400); await away.field.fill('are you there?'); await away.button('Send').click(); await wait(500)
         await ask(other, 'trust.start_over', { password: PASSWORD }); nils.key = (await ask(other, 'trust.create_recovery')).recovery_key; await ask(other, 'trust.recovery_kept', { recovery_key: nils.key })
-      } finally { away.engine.line.set('good') }
-      if (!(await until(waits, 40_000))) return { there: null, seen: 'the message went' }
+      } finally { away.engine.line.late = { path: /\/sync\?/, body: /"conn_id":"encryption"/, ms: 1500 }; away.engine.line.set('good'); setTimeout(() => { away.engine.line.late = undefined }, 5000) }
+      if (!(await until(waits, 40_000))) return { there: null, seen: { went: (await ask(other, 'timeline.open', { room })).items?.some((one) => one.text === 'are you there?'), shows: (await away.messages()).slice(-2).map((one) => [one.text, one.state]), contact: await ask(away, 'trust.contact', { user: nils.user }), look: (await away.look()).changed } }
       await first.enter(room); await other.enter(room); await wait(1500)
       await first.page.evaluate((user) => window.ear.run('trust.verify', { user }), nils.user); await press(other, 'Start', 20_000)
       await until(async () => (await first.page.getByTestId('emoji').count()) && other.page.getByTestId('emoji').count(), 30_000)
@@ -5485,6 +5487,27 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       const came = await until(async () => (await ask(other, 'timeline.open', { room })).items?.some((one) => one.text === 'are you there?'), 25_000)
       for (const g of [first, other]) await g.button('Done').click({ timeout: 2000 }).catch(() => {})
       return { there: !came, seen: { came: Boolean(came), waits: await waits() } }
+    },
+  },
+  B336: {
+    words: 'Someone writes without a connection. Meanwhile the contact signs in on a new device: it can’t open that message, because it goes out before the app has heard of that device',
+    async run({ ann }, c) {
+      const pia = c.people.pia ?? await c.add('pia', ['phone']), room = await c.together(ann.owner, [pia]), seen = []
+      try {
+        await ann.enter(room); await many(ann, room, 1, 'before')
+        for (const turn of [1, 2]) {
+          for (const one of pia.gadgets) one.engine.line.set('good')
+          ann.engine.line.set('cut'); await wait(400); await ann.field.fill(`for the new one ${turn}`); await ann.button('Send').click(); await wait(500)
+          const other = await c.another(pia, 'small', `pia-new-${turn}-${Date.now() % 1000}`)
+          // The other devices would hand the key over later.
+          for (const one of pia.gadgets) if (one !== other) one.engine.line.set('cut')
+          ann.engine.line.late = { path: /\/sync\?/, body: /"conn_id":"encryption"/, ms: 1500 }; ann.engine.line.set('good')
+          const last = async () => (await ask(other, 'timeline.open', { room })).items?.at(-1)
+          await until(async () => { const mine = (await ann.messages()).at(-1); return mine?.text === `for the new one ${turn}` && ['sent', 'delivered', 'read'].includes(mine.state) }, 40_000)
+          await wait(3000); const got = await last(); seen.push(got?.text ?? got?.kind ?? null)
+        }
+        return { there: seen.includes(null) ? null : seen.some((one, at) => one !== `for the new one ${at + 1}`), seen }
+      } finally { ann.engine.line.late = undefined; for (const one of [ann, ...pia.gadgets]) one.engine.line.set('good') }
     },
   },
   B332: {
@@ -5832,7 +5855,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       const ask = (who, command, args) => who.page.evaluate(([command, args]) => window.ear.run(command, args).then((said) => said ?? 'done', (error) => ({ error: error.message })), [command, args])
       const { gadgets: [other, second] } = await c.add('kofi', ['phone', 'desktop'])
       const room = await c.together(ann.owner, [other.owner], 'Asked back')
-      const has = (g) => async () => (await g.rooms())?.some((one) => one.id === room)
+      const has = (g) => async () => (await g.rooms())?.some((one) => one.id === room), asked = []
       if (!(await until(has(second), 20_000))) return { there: null, seen: 'the second device doesn’t have the group' }
       try {
         for (const g of [other, second]) g.engine.line.heard = (request) => { if (/\/forget(\?|$)/.test(request.url)) asked.push(g.name) }

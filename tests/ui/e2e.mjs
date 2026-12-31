@@ -500,15 +500,18 @@ if (phone === 'android') {
     await there.waitFor({ timeout: 90_000 })
     await there.click()
     // Android asks where to, in a window of its own.
+    // A tap while that window is still sliding in goes beside its button, so it's looked at once more.
+    let [pressed, shown] = [0, '']
     await until(async () => {
       const screen = adb('rm -f /sdcard/nacre.xml; uiautomator dump /sdcard/nacre.xml > /dev/null; cat /sdcard/nacre.xml 2> /dev/null; true')
       const [, x, y, right, bottom] = screen.match(/text="save"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/i)?.map(Number) ?? []
-      if (right) adb('input', 'tap', String((x + right) >> 1), String((y + bottom) >> 1))
-      return right
-    }, 'Android doesn’t ask where to save it', 120_000)
+      if (right) { pressed++; adb('input', 'tap', String((x + right) >> 1), String((y + bottom) >> 1)) }
+      if (screen) shown = [...screen.matchAll(/ text="([^"]+)"/g)].map(([, text]) => text).join(' | ')
+      return pressed && screen && !right
+    }, 'Android doesn’t ask where to save it', 120_000).catch((error) => { throw new Error(`${error.message}: pressed ${pressed} times, and the screen says ${shown}`) })
     const place = () => adb('find /sdcard -name "long-film.bin" 2> /dev/null; true').trim().split('\n')[0]
     const sum = createHash('sha256').update(film).digest('hex')
-    await until(async () => place() && adb('sha256sum', `'${place()}'`).startsWith(sum), 'the film isn’t whole', 120_000).catch((error) => { throw new Error(`${error.message}: ${adb('ls', '-l', `'${place()}'`)}`) })
+    await until(async () => place() && adb('sha256sum', `'${place()}'`).startsWith(sum), 'the film isn’t whole', 120_000).catch((error) => { throw new Error(`${error.message}: pressed ${pressed} times, ${place() ? adb('ls', '-l', `'${place()}'`) : `no such file, and the screen said ${shown}`}`) })
     adb('rm', `'${place()}'`)
     await tomas.sees('long-film.bin')
   })
