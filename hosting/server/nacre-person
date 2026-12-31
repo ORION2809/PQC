@@ -1,0 +1,97 @@
+#!/opt/synapse/bin/python
+"""For whoever runs the server, about the people on it:
+
+    sudo nacre-person                  who has an account here
+    sudo nacre-person password NAME    gives them a new password and shows it, for someone who forgot theirs
+    sudo nacre-person remove NAME      closes their account, for someone who has left
+
+None of it opens a message. A new password signs someone in, but older messages only open with their
+recovery key or with another device of theirs. Whoever is removed is taken out of all chats, their devices
+clear themselves, and their name can't be used again. What they wrote stays with the people they wrote to.
+"""
+
+import http.client
+import json
+import os
+import pwd
+import secrets
+import sys
+import time
+from urllib.parse import quote
+
+import psycopg2
+
+if os.geteuid() != 0:
+    sys.exit("Only for root: sudo nacre-person")
+name = open("/etc/nacre/name").read().strip()
+synapse = pwd.getpwnam("synapse")
+os.setgroups([])
+os.setgid(synapse.pw_gid)
+os.setuid(synapse.pw_uid)
+os.chdir("/")
+
+what, who, sure = (sys.argv[1:] + ["", "", ""])[:3]
+if (what and what not in ("password", "remove")) or bool(what) != bool(who):
+    sys.exit(__doc__)
+
+link = psycopg2.connect(dbname="synapse", host="/var/run/postgresql")
+link.autocommit = True
+at = link.cursor()
+at.execute("SELECT name FROM users WHERE deactivated = 0 AND admin = 0 ORDER BY creation_ts")
+people = [one for (one,) in at.fetchall()]
+if not what:
+    print("\n".join(people) or "Nobody has an account yet. sudo nacre-invite makes an invite code.")
+    sys.exit()
+
+user = who if who.startswith("@") else f"@{who}:{name}"
+if user not in people:
+    sys.exit(f"{user} has no account here. sudo nacre-person shows who has.")
+if what == "remove" and sure != "--yes":
+    print(f"{user} is taken out of all chats, and their devices delete what they hold. This can't be taken back.")
+    try:
+        said = input("Type the name once more to go on: ").strip()
+    except (EOFError, KeyboardInterrupt):
+        said = ""
+    if said not in (who, user):
+        sys.exit("Nothing was changed.")
+
+# Synapse does this only for an administrator, and nobody on this server is one. So there is one for a
+# moment. No app can make an account with such a name, and Caddy lets nobody ask for these things.
+operator, token = "@.nacre-operator:" + name, "nacre_" + secrets.token_urlsafe(32)
+
+
+def nobody():
+    at.execute("DELETE FROM access_tokens WHERE user_id = %s", (operator,))
+    at.execute("DELETE FROM user_ips WHERE user_id = %s", (operator,))
+    at.execute("DELETE FROM users WHERE name = %s", (operator,))
+
+
+nobody()
+try:
+    now = int(time.time() * 1000)
+    at.execute("INSERT INTO users (name, creation_ts, admin) VALUES (%s, %s, 1)", (operator, now // 1000))
+    # Synapse counts up from the highest number, so this one is below all of them.
+    at.execute(
+        "INSERT INTO access_tokens (id, user_id, token, valid_until_ms) SELECT least(min(id), 0) - 1, %s, %s, %s FROM access_tokens",
+        (operator, token, now + 300_000),
+    )
+    password = "-".join("".join(secrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(5)) for _ in range(4))
+    way, body = {
+        "password": ("reset_password", {"new_password": password, "logout_devices": False}),
+        "remove": ("deactivate", {"erase": True}),
+    }[what]
+    ask = http.client.HTTPConnection("127.0.0.1", 8008, timeout=240)
+    head = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    ask.request("POST", f"/_synapse/admin/v1/{way}/{quote(user, safe='')}", json.dumps(body), head)
+    answer = ask.getresponse()
+    said = answer.read().decode(errors="replace")
+    if answer.status != 200:
+        sys.exit(f"Synapse didn't do it: {answer.status} {said[:300]}")
+finally:
+    nobody()
+
+if what == "password":
+    print(f"The new password of {user}: {password}")
+    print("Their devices stay signed in. They can change it in the app, under Settings.")
+else:
+    print(f"{user} has no account any more.")

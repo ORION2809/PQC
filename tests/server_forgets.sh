@@ -74,4 +74,20 @@ runuser -u postgres -- psql -qX -c checkpoint
 is "$(grep -raFlf "$samples" /var/lib/postgresql/*/main/base | wc -l)" 0 "PostgreSQL's files on the disk don't hold them either"
 echo "     in its log of changes, which it writes over by and by: $(grep -raFlf "$samples" /var/lib/postgresql/*/main/pg_wal | wc -l) files"
 echo "Still there: $(sql -c 'select count(*) from users') accounts, $(sql -c 'select count(*) from rooms') chats with $(sql -c "select count(*) from current_state_events where type = 'm.room.member'") memberships, $(sql -c 'select count(*) from e2e_room_keys') sealed keys, $(sql -c 'select count(*) from receipts_linearized') read marks"
+
+# What whoever runs the server can do for its people.
+sign_in() { curl -sS -XPOST -d "{\"type\":\"m.login.password\",\"identifier\":{\"type\":\"m.id.user\",\"user\":\"leaver\"},\"password\":\"$1\"}" http://127.0.0.1:8008/_matrix/client/v3/login; }
+who() { curl -s -o /dev/null -w '%{http_code}' -H "authorization: Bearer $1" http://127.0.0.1:8008/_matrix/client/v3/account/whoami; }
+form() { echo "{\"username\":\"leaver\",\"password\":\"a long pass phrase\",\"auth\":{\"type\":\"$1\",\"session\":\"$2\"${3:+,\"token\":\"$3\"}}}"; }
+session=$(curl -sS -XPOST -d '{}' http://127.0.0.1:8008/_matrix/client/v3/register | python3 -c 'import json,sys;print(json.load(sys.stdin)["session"])')
+curl -sS -o /dev/null -XPOST -d "$(form m.login.registration_token "$session" "$(nacre-invite)")" http://127.0.0.1:8008/_matrix/client/v3/register
+token=$(ask _matrix/client/v3/register -XPOST -d "$(form m.login.dummy "$session")" | python3 -c 'import json,sys;print(json.load(sys.stdin)["access_token"])')
+is "$(nacre-person | grep -cxF "@leaver:$name")" 1 "nacre-person says who has an account"
+new=$(nacre-person password leaver | head -1 | grep -oE '[a-z0-9-]{23}$')
+is "$(sign_in 'a long pass phrase' | grep -c access_token || true) $(sign_in "$new" | grep -c access_token) $(who "$token")" "0 1 200" "someone who forgot their password gets a new one, and stays signed in"
+echo nobody | nacre-person remove leaver && exit 1
+is "$(who "$token")" 200 "nobody is removed by a slip"
+nacre-person remove leaver --yes
+is "$(sign_in "$new" | grep -c access_token || true) $(who "$token") $(nacre-person | grep -c leaver || true)" "0 401 0" "whoever has left is out"
+is "$(sql -c "select (select count(*) from users where name like '%nacre-operator%') + (select count(*) from access_tokens where user_id like '%nacre-operator%')")" 0 "and no administrator stays behind"
 nacre-check
