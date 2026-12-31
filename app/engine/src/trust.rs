@@ -1274,22 +1274,26 @@ impl Engine {
                 }
             }
         });
-        // What people call themselves stands in what they write.
+        // What people call themselves stands in what they write, and how long it stays.
         let (engine, account) = (self.clone(), weak.clone());
         client.add_event_handler(
             move |event: Raw<AnySyncTimelineEvent>,
                   info: Option<EncryptionInfo>,
-                  client: Client| {
+                  client: Client,
+                  room: Room| {
                 let (engine, account) = (engine.clone(), account.clone());
                 async move {
-                    match crate::names::read(&client, &event, info.as_ref()).await {
-                        Ok(false) => (),
-                        Ok(true) => {
-                            if let Some(active) = account.upgrade() {
-                                engine.somebody_has_a_name(&active).await;
-                            }
+                    let name = crate::names::read(&client, &event, info.as_ref()).await;
+                    let timer = crate::timer::read(&room, [(&event, info.as_ref())]).await;
+                    let mut is_news = false;
+                    for one in [name, timer] {
+                        match one {
+                            Ok(news) => is_news |= news,
+                            Err(error) => tracing::warn!("A word couldn't be kept: {error}"),
                         }
-                        Err(error) => tracing::warn!("A name couldn't be kept: {error}"),
+                    }
+                    if is_news && let Some(active) = account.upgrade() {
+                        engine.somebody_has_a_name(&active).await;
                     }
                 }
             },

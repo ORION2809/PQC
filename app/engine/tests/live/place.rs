@@ -131,7 +131,8 @@ async fn a_change_says_what_it_belongs_to_and_when_it_ends() {
         let event = alice.sees(room, text).await["event"].clone();
         sleep(Duration::from_secs(2)).await;
         let edit = json!({ "room": room, "event": event, "text": format!("{text}, later") });
-        alice.run("timeline.edit", edit).await;
+        let said = alice.run("timeline.edit", edit).await;
+        assert!(said["newcomers"].is_null(), "{said}");
     }
 
     let id = RoomId::parse(room).unwrap();

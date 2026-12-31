@@ -124,3 +124,93 @@ async fn two_groups_cant_get_each_others_names() {
         .await;
     }
 }
+
+/// Wherever the server says where somebody's picture lies, or a group's.
+fn show(answer: &mut Value, picture: &str) {
+    match answer {
+        Value::Array(all) => all.iter_mut().for_each(|one| show(one, picture)),
+        Value::Object(all) => {
+            for key in ["avatar_url", "avatar"] {
+                if all.get(key).is_some_and(Value::is_string) {
+                    all.insert(key.to_owned(), picture.into());
+                }
+            }
+            if all.get("type") == Some(&json!("m.room.avatar")) {
+                all.insert("content".to_owned(), json!({ "url": picture }));
+            }
+            all.values_mut().for_each(|one| show(one, picture));
+        }
+        _ => (),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_gets_another_face_from_the_server() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    const FALSE: &str = "mxc://pqc.localhost/anotherface";
+    let Some(server) = server() else { return };
+    let to_alice = Liar::new(&server).await;
+    to_alice.tell(|_, answer| show(answer, FALSE));
+    let ((alice, alice_id, _), (bob, bob_id, _)) = tokio::join!(
+        register(&to_alice.address, "alice"),
+        register(&server, "bob")
+    );
+    let room = group(&bob, &[(&alice, &*alice_id)]).await;
+    let picture = |words: &[u8]| json!({ "picture": STANDARD.encode(words), "mime": "image/png" });
+    bob.run("account.set_profile", picture(b"Bob's face")).await;
+    let mut change = picture(b"The crew");
+    change["room"] = json!(room);
+    bob.run("rooms.change", change).await;
+
+    let face = |info: &Value| {
+        let people = info["people"].as_array().unwrap();
+        let one = people.iter().find(|one| one["user_id"] == *bob_id);
+        one.unwrap()["avatar"].clone()
+    };
+    let there = json!({ "room": room });
+    let theirs = bob
+        .until("the own face", "rooms.info", there.clone(), |info| {
+            face(info).is_string()
+        })
+        .await;
+    let theirs = face(&theirs);
+    alice
+        .until("Bob's face", "rooms.info", there, |info| {
+            face(info) == theirs
+        })
+        .await;
+    let of_group = |list: &Value| {
+        let rooms = list["rooms"].as_array().unwrap();
+        let one = rooms.iter().find(|one| one["id"] == *room).unwrap();
+        one["avatar"].clone()
+    };
+    let list = bob
+        .until("the picture", "rooms.list", json!({}), |list| {
+            of_group(list).is_string()
+        })
+        .await;
+    let crew = of_group(&list);
+    alice
+        .until("the group's picture", "rooms.list", json!({}), |list| {
+            of_group(list) == crew
+        })
+        .await;
+    for (url, words) in [(&theirs, "Bob's face"), (&crew, "The crew")] {
+        let got = alice
+            .run("media.get", json!({ "source": { "url": url } }))
+            .await;
+        assert_eq!(got["data"], STANDARD.encode(words));
+    }
+    says(&bob, &room, "It's me").await;
+    let seen = alice.sees(&room, "It's me").await;
+    assert_eq!(seen["avatar"], theirs);
+
+    // Without a picture there's none, whatever the server says.
+    bob.run("account.set_profile", json!({ "picture": "" }))
+        .await;
+    alice
+        .until("no face", "rooms.info", json!({ "room": room }), |info| {
+            face(info).is_null()
+        })
+        .await;
+}

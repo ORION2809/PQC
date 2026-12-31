@@ -215,7 +215,9 @@ Each device keeps a book of who belongs in each group:
 - Whoever leaves or is taken out is out. Letting them in again counts one higher, so the words from
   before don't bring them back. The news that they left counts if it's from after the time in `at`, as both
   can reach a device in any order. Who is out is taken only from the person whose invitation was
-  accepted, and from one's own devices. Otherwise any member could shut out all others.
+  accepted, from admins, and from one's own devices. Otherwise any member could shut out all others.
+- Nobody lets themselves in, and a time in `at` that lies ahead counts as now. A member could otherwise make
+  sure in advance that they, or somebody they help, stay in the book after they were taken out.
 - The book stands in the account too, signed in the same way, for one's other devices.
 - The groups that a device had before this began with everyone who was in them.
 
@@ -242,15 +244,23 @@ the app shows a name, whatever the server says. Whoever gives themselves a new n
 nothing else in it, so that the others know it before the next message. Until somebody has written something, their name is the server's word.
 A group's name could be swapped with another one's as well, and what was meant for one would go to the other. So whoever
 gives a group its name signs that too, as `named` in the words above, if they may name it.
-The pictures of people and groups are its word always, and the address stands on the page about each person.
+Pictures of people and groups lie on the server for everyone to see. So the name comes with
+`"picture": {"url", "hash"}`, the SHA-256 of the file, and `pictured` in the signed words is the same for a group.
+The app shows no other file, or the first letters of the name if the server gives one. Until somebody has said what they look
+like, it's the server's word. The address stands on the page about each person.
+
+How long messages stay is a setting on the server, which could write “off” there, and nothing would go any more. So
+whoever sets it says it encrypted first, and each message in the chat says it again: `"io.github.orion2809.timer":
+{"seconds", "at"}` in its content. The newest from somebody who may set it counts. If the server says something shorter, that
+counts: it can make messages go earlier, and everyone sees that above the text box, but not later.
 
 Whoever takes somebody out says so in the chat as well, encrypted, and so does whoever leaves
-(`io.github.orion2809.out`). It counts from the person whose invitation was accepted, from one's own devices, and from
+(`io.github.orion2809.out`). It counts from the person whose invitation was accepted, from admins, from one's own devices, and from
 the one who is out. If the server hides that they are gone, nothing is sent any more until the user decides, as with
 someone whom nobody let in. If it hides this message, too, the next one says that something is missing (8c).
 
-What stays: when an admin takes somebody out who didn't invite this user, the server can hide it from them. A member who
-works together with it can let in whomever they like, as they could pass everything on themselves.
+What stays: who is an admin is the server's word. It can hide from this user that somebody became one, and then also
+whom they took out. A member who works together with it can let in whomever they like, as they could pass everything on themselves.
 
 ## 7. Calls
 

@@ -3248,13 +3248,23 @@ async fn a_key_that_opens_nothing_any_more_goes() {
         token_of(&server, &alice_id).await,
         token_of(&server, &bob_id).await,
     );
+    // What the app itself says in the chat, like who is out of it, can have keys of its own.
+    let mut theirs = std::collections::BTreeSet::new();
+    for event in &said {
+        let path = format!("/rooms/{room}/event/{}", event.as_str().unwrap());
+        let (_, event) = ask(&server, &tokens.0, &path).await;
+        theirs.insert(event["content"]["session_id"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(theirs.len(), 3);
     let keys_of = async |token: &str| {
         let (_, backup) = ask(&server, token, "/room_keys/version").await;
         let version = backup["version"].as_str().unwrap();
         let path = format!("/room_keys/keys?version={version}");
         let (_, all) = ask(&server, token, &path).await;
         let keys = all["rooms"][&room]["sessions"].as_object();
-        keys.map_or(0, |keys| keys.len())
+        keys.map_or(0, |keys| {
+            theirs.iter().filter(|key| keys.contains_key(*key)).count()
+        })
     };
     let keys = async || (keys_of(&tokens.0).await, keys_of(&tokens.1).await);
     let reach = async |wanted: usize| {
@@ -4050,6 +4060,8 @@ mod names;
 mod people;
 #[path = "live/place.rs"]
 mod place;
+#[path = "live/timer.rs"]
+mod timer;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chat_with_very_much_in_it_starts_again_with_the_newest() {

@@ -36,6 +36,7 @@ mod sent;
 mod spent;
 mod stored;
 mod timeline;
+mod timer;
 mod trust;
 pub mod vault;
 

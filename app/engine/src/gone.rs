@@ -92,8 +92,13 @@ struct Word {
 type All = BTreeMap<OwnedRoomId, Gone>;
 
 async fn all(client: &Client) -> All {
-    let saved = client.state_store().get_custom_value(STORE_KEY).await;
-    let saved = saved.ok().flatten();
+    for_sure(client).await.unwrap_or_default()
+}
+
+/// If it can't be read right now, it isn't empty: whoever changes it would forget all the others, and
+/// what was deleted could come back.
+async fn for_sure(client: &Client) -> Result<All> {
+    let saved = client.state_store().get_custom_value(STORE_KEY).await?;
     let mut gone: All = saved
         .and_then(|saved| serde_json::from_slice(&saved).ok())
         .unwrap_or_default();
@@ -102,29 +107,25 @@ async fn all(client: &Client) -> All {
         let done = one.done.is_some_and(|done| now > done + LATE);
         now < one.at + LONGEST && (one.tell.is_some() || !done || !one.unlocked)
     });
-    gone
+    Ok(gone)
 }
 
 /// Until when what was said in a chat was deleted here, for those that this person was asked back to.
-async fn all_before(client: &Client) -> BTreeMap<OwnedRoomId, u64> {
-    let saved = client.state_store().get_custom_value(BEFORE_KEY).await;
+async fn all_before(client: &Client) -> Result<BTreeMap<OwnedRoomId, u64>> {
+    let saved = client.state_store().get_custom_value(BEFORE_KEY).await?;
     let mut before: BTreeMap<_, _> = saved
-        .ok()
-        .flatten()
         .and_then(|saved| serde_json::from_slice(&saved).ok())
         .unwrap_or_default();
     let now = now();
     before.retain(|_, at: &mut u64| now < at.saturating_add(LONGEST));
-    before
+    Ok(before)
 }
 
 /// The keys of what was said until then are gone. The server hands those messages out again when
 /// the person is asked back, and nobody has to look at a row of messages that they threw away.
 pub(crate) async fn deleted_until(room: &Room) -> Option<u64> {
-    all_before(&room.client())
-        .await
-        .get(room.room_id())
-        .copied()
+    let before = all_before(&room.client()).await.ok()?;
+    before.get(room.room_id()).copied()
 }
 
 /// Whether something was said in a chat. An invitation has nothing.
@@ -152,7 +153,7 @@ impl Active {
 
     async fn change_gone(&self, change: impl FnOnce(&mut All)) -> Result<()> {
         let _turn = self.gone.0.lock().await;
-        let mut gone = all(&self.client).await;
+        let mut gone = for_sure(&self.client).await?;
         change(&mut gone);
         let saved = serde_json::to_vec(&gone)?;
         let store = self.client.state_store();
@@ -216,6 +217,7 @@ impl Active {
             }
         }
         crate::let_in::forget(room).await;
+        crate::timer::forget(room).await;
         // If it was muted, the account would go on saying that there was such a chat.
         let settings = self.client.notification_settings().await;
         let unmuted = settings
@@ -315,10 +317,12 @@ impl Active {
     async fn remember_until(&self, room: &Room, until: u64) -> Result<()> {
         let id = room.room_id();
         let _turn = self.gone.0.lock().await;
-        let mut before = all_before(&self.client).await;
+        // Without it the chat is gone all the same.
+        let Ok(mut before) = all_before(&self.client).await else {
+            return Ok(());
+        };
         let at = before.entry(id.to_owned()).or_default();
         *at = until.max(*at);
-        // Without it the chat is gone all the same.
         let saved = serde_json::to_vec(&before)?;
         let store = self.client.state_store();
         if let Err(error) = store.set_custom_value(BEFORE_KEY, saved).await {

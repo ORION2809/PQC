@@ -56,7 +56,7 @@ use tokio::{sync::broadcast::error::RecvError, task::AbortHandle};
 use crate::{
     Active, Engine, Error, Result,
     disappearing::{self, EXPIRES_IN},
-    done, ended, names, parse, rooms, sent,
+    done, ended, names, parse, rooms, sent, timer,
     trust::Keys,
 };
 
@@ -341,13 +341,18 @@ impl Engine {
                 let room = self.room(&active, &room)?;
                 let events = crate::missing::newest(&room).await?;
                 // A message can have been opened later than it came, when its key was there.
-                let mut has_names = false;
+                let mut has_news = false;
                 for event in &events {
                     let info = event.encryption_info().map(|info| &**info);
-                    has_names |= names::read(&active.client, event.raw(), info).await?;
+                    has_news |= names::read(&active.client, event.raw(), info).await?;
                     crate::let_in::read_who_is_out(&room, event.raw(), info).await?;
                 }
-                if has_names {
+                let words = events.iter().map(|event| {
+                    let info = event.encryption_info().map(|info| &**info);
+                    (event.raw(), info)
+                });
+                has_news |= timer::read(&room, words).await?;
+                if has_news {
                     self.somebody_has_a_name(&active).await;
                 }
                 Some(serde_json::to_value(
@@ -609,7 +614,16 @@ impl Engine {
                     size,
                     unasked,
                 } = parse(args)?;
+                let address = match &source {
+                    MediaSource::Plain(url) => Some(url.to_string()),
+                    MediaSource::Encrypted(_) => None,
+                };
                 let bytes = self.file(&active, source, size, unasked).await?;
+                if let (Some(url), Some(own)) = (address, active.client.user_id())
+                    && !names::is_that_picture(own, &url, &bytes)
+                {
+                    return Err(Error::new("another_picture", "That’s another picture."));
+                }
                 Some(json!({ "data": STANDARD.encode(bytes) }))
             }
             // Which files aren't on this device and only come when someone asks.
@@ -1247,8 +1261,8 @@ impl Engine {
 
 /// What goes into a message besides its words. All of it is encrypted with them.
 ///
-/// How long a message is kept is a setting of the chat that the server can write
-/// and others can change. What counts is what its sender saw when they sent it.
+/// How long a message is kept is a setting of the chat that others can change.
+/// What counts is what its sender saw when they sent it.
 async fn extra_content(
     room: &Room,
     shown: Option<u64>,
@@ -1262,6 +1276,9 @@ async fn extra_content(
     };
     if let Some(seconds) = seconds {
         extra.insert(EXPIRES_IN.to_owned(), seconds.into());
+    }
+    if let Ok(Some(said)) = timer::said(room).await {
+        extra.insert(timer::TIMER.to_owned(), json!(said));
     }
     if forwarded {
         extra.insert(FORWARDED.to_owned(), true.into());
@@ -1518,6 +1535,8 @@ fn event_json(event: &EventTimelineItem, reader: &Reader) -> Value {
         _ => (None, None),
     };
     let name = names::heard_by(&reader.own, event.sender()).or(name);
+    let avatar = avatar.map(|avatar| avatar.to_string());
+    let avatar = names::picture_of(&reader.own, event.sender(), avatar);
     let (state, problem) = match event.send_state() {
         Some(EventSendState::NotSentYet { .. }) => ("sending", None),
         Some(EventSendState::SendingFailed {

@@ -41,7 +41,9 @@ use zeroize::Zeroizing;
 use crate::{
     Active, Engine, Error, Result,
     disappearing::{millis, now},
-    done, parse,
+    done,
+    names::Picture,
+    parse,
     vault::{Secret, VaultError},
 };
 
@@ -443,24 +445,36 @@ impl Engine {
                 } = parse(args)?;
                 let client = self.active().await?.client.clone();
                 let account = client.account();
+                let mut is_news = false;
                 // From here on it's the server that knows.
                 let _ = client.state_store().remove_custom_value(OWN_PROFILE).await;
                 if let Some(name) = name {
                     account.set_display_name(Some(name.trim())).await?;
                     crate::names::call_oneself(&client, &name, true).await?;
-                    crate::names::tell(&client);
+                    is_news = true;
                 }
                 match picture.as_deref() {
-                    Some("") => account.set_avatar_url(None).await?,
+                    Some("") => {
+                        account.set_avatar_url(None).await?;
+                        crate::names::show_oneself(&client, Picture::none()).await?;
+                        is_news = true;
+                    }
                     Some(picture) => {
                         let mime = mime.as_deref().unwrap_or("image/jpeg").parse();
                         let mime = mime.map_err(|_| Error::bad_request("Unknown picture type"))?;
                         let bytes = STANDARD
                             .decode(picture)
                             .map_err(|_| Error::bad_request("The picture is damaged"))?;
-                        crate::error::soon(account.upload_avatar(&mime, bytes)).await?;
+                        let said = Picture::of("", &bytes);
+                        let url = crate::error::soon(account.upload_avatar(&mime, bytes)).await?;
+                        let url = url.to_string();
+                        crate::names::show_oneself(&client, Picture { url, ..said }).await?;
+                        is_news = true;
                     }
                     None => (),
+                }
+                if is_news {
+                    crate::names::tell(&client);
                 }
                 done()
             }

@@ -777,10 +777,18 @@ impl Engine {
     /// gets a new key right away, and not when the server tells of the removal.
     pub(crate) async fn call_goes_on_without(&self, active: &Active, room: &Room) {
         let open = active.call.lock().await.clone();
-        if let Some(open) = open.filter(|open| open.room.room_id() == room.room_id()) {
+        if open.is_some_and(|open| open.room.room_id() == room.room_id()) {
             if let Err(error) = room.sync_members().await {
                 tracing::warn!("Couldn't ask who is left in the chat: {error}");
             }
+            self.look_at_call(active, room).await;
+        }
+    }
+
+    /// Somebody may have to go from a call in this chat, or can stay in it now.
+    pub(crate) async fn look_at_call(&self, active: &Active, room: &Room) {
+        let open = active.call.lock().await.clone();
+        if let Some(open) = open.filter(|open| open.room.room_id() == room.room_id()) {
             open.look.notify_one();
         }
     }

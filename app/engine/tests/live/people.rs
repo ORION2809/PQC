@@ -16,7 +16,7 @@ async fn code(device: &Device, command: &str, args: Value) -> &'static str {
     }
 }
 
-async fn comes(person: &Device, room: &str) {
+pub(super) async fn comes(person: &Device, room: &str) {
     person
         .until("the invitation", "rooms.list", json!({}), |list| {
             let all = list["rooms"].as_array().unwrap();
@@ -41,6 +41,17 @@ async fn are_there(who: &[&Device], room: &str, people: usize) {
 
 async fn strangers(who: &Device, room: &str) -> Value {
     who.run("rooms.strangers", json!({ "room": room })).await["people"].clone()
+}
+
+/// The list of people can be newer than the words on who let them in.
+async fn all_belong(who: &Device, room: &str) {
+    who.until(
+        "that all belong here",
+        "rooms.strangers",
+        json!({ "room": room }),
+        |said| said["people"] == json!([]),
+    )
+    .await;
 }
 
 async fn says(who: &Device, room: &str, text: &str) -> &'static str {
@@ -100,7 +111,7 @@ async fn nobody_gets_into_a_group_on_the_servers_word_alone() {
     comes(&carol, &room).await;
     are_there(&[&alice, &bob, &carol], &room, 3).await;
     for one in [&alice, &bob, &carol] {
-        assert_eq!(strangers(one, &room).await, json!([]));
+        all_belong(one, &room).await;
     }
     assert_eq!(says(&bob, &room, "Welcome Carol").await, "fine");
     carol.sees(&room, "Welcome Carol").await;
@@ -133,7 +144,7 @@ async fn nobody_gets_into_a_group_on_the_servers_word_alone() {
     comes(&carol, &room).await;
     are_there(&[&alice, &bob], &room, 3).await;
     for one in [&alice, &bob, &carol] {
-        assert_eq!(strangers(one, &room).await, json!([]));
+        all_belong(one, &room).await;
     }
     assert_eq!(says(&bob, &room, "Welcome back").await, "fine");
     carol.sees(&room, "Welcome back").await;
@@ -149,7 +160,7 @@ async fn nobody_gets_into_a_group_on_the_servers_word_alone() {
     // Alice knows better, and says so. That counts for her alone.
     let belongs = json!({ "room": room, "people": [carol_id] });
     alice.run("rooms.they_belong", belongs).await;
-    assert_eq!(strangers(&alice, &room).await, json!([]));
+    all_belong(&alice, &room).await;
     assert_eq!(says(&alice, &room, "It was me").await, "fine");
     carol.sees(&room, "It was me").await;
 }
@@ -206,12 +217,30 @@ async fn the_server_cant_hide_that_somebody_is_out() {
         register(&server, "carol"),
         register(&server, "dan")
     );
-    let people = [(&bob, &*bob_id), (&carol, &*carol_id), (&dan, &*dan_id)];
+    let (erin, erin_id, _) = register(&server, "erin").await;
+    let people = [
+        (&bob, &*bob_id),
+        (&carol, &*carol_id),
+        (&dan, &*dan_id),
+        (&erin, &*erin_id),
+    ];
     let room = group(&alice, &people).await;
+    // Bob has his invitation from Alice, and Dan may take people out, too.
+    let admin = json!({ "room": room, "user": dan_id, "admin": true });
+    alice.run("rooms.set_role", admin).await;
+    for one in [&bob, &dan] {
+        let there = json!({ "room": room });
+        one.until("the new admin", "rooms.info", there, |info| {
+            let all = info["people"].as_array().unwrap();
+            all.iter()
+                .any(|one| one["user_id"] == *dan_id && one["admin"] == true)
+        })
+        .await;
+    }
     assert_eq!(says(&bob, &room, "Hello").await, "fine");
     carol.sees(&room, "Hello").await;
 
-    let hidden = [carol_id.clone(), dan_id.clone()];
+    let hidden = [carol_id.clone(), dan_id.clone(), erin_id.clone()];
     to_bob.tell(move |_, answer| {
         fn hide(answer: &mut Value, who: &[String]) {
             let is_news = |one: &Value| {
@@ -230,16 +259,18 @@ async fn the_server_cant_hide_that_somebody_is_out() {
         }
         hide(answer, &hidden);
     });
-    // One is taken out, and the other one goes.
+    // One is taken out by whoever invited Bob, one by the other admin, and that one goes.
     alice
         .run("rooms.remove", json!({ "room": room, "user": carol_id }))
         .await;
+    dan.run("rooms.remove", json!({ "room": room, "user": erin_id }))
+        .await;
     dan.run("rooms.leave", json!({ "room": room })).await;
     let there = json!({ "room": room });
-    bob.until("that both are out", "rooms.strangers", there, |said| {
+    bob.until("that all three are out", "rooms.strangers", there, |said| {
         let mut out: Vec<_> = said["people"].as_array().unwrap().iter().collect();
         out.sort_by_key(|one| one.to_string());
-        out == [&json!(carol_id), &json!(dan_id)]
+        out == [&json!(carol_id), &json!(dan_id), &json!(erin_id)]
     })
     .await;
     assert_eq!(says(&bob, &room, "Not for them").await, "not_let_in");
@@ -273,7 +304,7 @@ async fn a_new_device_knows_who_belongs_in_a_group() {
         .await;
     laptop.run("timeline.open", json!({ "room": room })).await;
     are_there(&[&laptop], &room, 3).await;
-    assert_eq!(strangers(&laptop, &room).await, json!([]));
+    all_belong(&laptop, &room).await;
     assert_eq!(says(&laptop, &room, "From the laptop").await, "fine");
     carol.sees(&room, "From the laptop").await;
 
@@ -354,7 +385,7 @@ async fn a_group_from_before_goes_on() {
         .await;
     alice.run("timeline.open", json!({ "room": room })).await;
     are_there(&[&alice], &room, 2).await;
-    assert_eq!(strangers(&alice, &room).await, json!([]));
+    all_belong(&alice, &room).await;
     assert_eq!(says(&alice, &room, "As before").await, "fine");
     bob.sees(&room, "As before").await;
 
@@ -365,7 +396,7 @@ async fn a_group_from_before_goes_on() {
     comes(&carol, &room).await;
     are_there(&[&alice, &bob, &carol], &room, 3).await;
     for one in [&alice, &bob, &carol] {
-        assert_eq!(strangers(one, &room).await, json!([]));
+        all_belong(one, &room).await;
     }
     let invite = json!({ "user_id": eve_id });
     forged
@@ -411,7 +442,7 @@ async fn whoever_joins_hears_from_the_others_who_somebody_is() {
     assert_eq!(shown["people"][0]["otherwise"], true, "{shown:#}");
     assert_eq!(shown["people"][0]["again"], false, "{shown:#}");
     assert_eq!(shown["people"].as_array().unwrap().len(), 1);
-    assert_eq!(strangers(&bob, &room).await, json!([]));
+    all_belong(&bob, &room).await;
     // What Bob's own app notes about her doesn't settle it.
     tokio::time::sleep(Duration::from_secs(4)).await;
     let later = bob.run("trust.changed", json!({ "room": room })).await;
