@@ -65,7 +65,7 @@ ${data}`, `<h1>Nacre Chat</h1>
 <div class="more">
 <p>${maker.sentence} It’s early work: the code is public, there are no ready-made downloads, and no outside expert has reviewed it yet.</p>
 <p>Not connected to <a href="/PQC/about/#other-things-called-nacre">other things called Nacre</a>, such as the learning app for ChatGPT and Claude, or Nacre Systems.</p>
-<ul><li><a href="/PQC/about/">What is Nacre Chat?</a></li><li><a href="/PQC/post-quantum-messaging-apps/">Which apps are post-quantum?</a></li><li><a href="${REPO}">Code on GitHub</a></li><li><a href="https://www.instagram.com/building_nacre/">Instagram</a></li><li><a href="https://www.youtube.com/@building_nacre">YouTube</a></li></ul>
+<ul><li><a href="/PQC/about/">What is Nacre Chat?</a></li><li><a href="/PQC/post-quantum-messaging-apps/">Best post-quantum messaging apps</a></li><li><a href="/PQC/quantum-safe-video-calls/">Post-quantum call apps</a></li><li><a href="/PQC/self-hosted-signal-alternative/">Can you self-host Signal?</a></li><li><a href="/PQC/self-host-encrypted-chat/">Run your own server</a></li><li><a href="${REPO}">Code on GitHub</a></li><li><a href="https://www.instagram.com/building_nacre/">Instagram</a></li><li><a href="https://www.youtube.com/@building_nacre">YouTube</a></li></ul>
 </div>`))
 put('404.html', page('<title>Nothing here | Nacre Chat</title>\n<meta name="robots" content="noindex">', `<h1>There’s no page at this address.</h1>\n<p class="what">The website of Nacre Chat is one step further.</p>\n<a class="go" href="/PQC/">Open the Nacre Chat website</a>`))
 put('robots.txt', `User-agent: *\nAllow: /\n\nSitemap: ${ROOT}sitemap.xml\nSitemap: ${SITE}sitemap.xml\n`)

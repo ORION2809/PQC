@@ -8,14 +8,14 @@ export const SITE = (process.env.SITE_URL || 'https://orion2809.github.io/PQC/')
 export const ROOT = new URL('/', SITE).href
 export const FLAT = !!process.env.FLAT // one folder without subfolders, for a preview that can't open folders
 export const INDEXNOW = '0155590a3994142e7c3910c79fe4c154'
-export const COMMIT = '235b98e', REPO = 'https://github.com/ORION2809/PQC', PUBLISHED = '2026-12-29', CHANGED = '2026-12-29', LATEST = '2026-12-30' // the day of the newest page
+export const COMMIT = '235b98e', REPO = 'https://github.com/ORION2809/PQC', PUBLISHED = '2026-12-29', CHANGED = '2026-12-29', LATEST = '2026-12-31' // the day of the newest page
 const day = (d) => new Date(d + 'T12:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })
 const esc = (s) => s.replace(/&(?!\w+;)/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
 const plain = (s) => s.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\s+/g, ' ').trim()
 const id = (s) => plain(s).toLowerCase().replace(/[’']/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
 
 export function load() {
-  const order = ['post-quantum-messaging-apps', 'did-ai-break-rsa', 'quantum-encrypted-chat-app', 'is-matrix-quantum-safe', 'post-quantum-group-chats', 'quantum-safe-video-calls', 'self-hosted-post-quantum-messenger', 'post-quantum-team-chat', 'check-what-your-matrix-server-can-read', 'harvest-now-decrypt-later', 'post-quantum-encryption-cost',
+  const order = ['post-quantum-messaging-apps', 'did-ai-break-rsa', 'quantum-encrypted-chat-app', 'is-matrix-quantum-safe', 'post-quantum-group-chats', 'quantum-safe-video-calls', 'self-hosted-post-quantum-messenger', 'self-hosted-signal-alternative', 'post-quantum-team-chat', 'check-what-your-matrix-server-can-read', 'harvest-now-decrypt-later', 'post-quantum-encryption-cost',
     'post-quantum-matrix', 'post-quantum-double-ratchet', 'build-a-post-quantum-messenger', 'what-a-chat-server-sees', 'self-host-encrypted-chat', 'post-quantum-calls', 'about']
   const found = readdirSync(at('src/pages')).map((f) => f.replace('.html', ''))
   if (found.sort().join() !== [...order].sort().join()) throw new Error('src/pages and the list in pages.mjs differ')
@@ -40,7 +40,7 @@ const makerLinks = maker.links.map(([name, to]) => `<a href="${to}">${name}</a>`
 const making = {
   page: maker.name ? `<section><h2>Who builds Nacre Chat?</h2>\n<p><b>${maker.sentence}</b> ${maker.about}</p>\n<p>All of it is public: ${makerLinks}.</p>\n</section>` : '',
   question: maker.name ? `<details><summary>Who builds Nacre Chat?</summary><p>${maker.sentence} ${maker.about}</p></details>\n    ` : '',
-  foot: maker.name ? `<p>${maker.sentence}</p>` : '',
+  foot: maker.name ? `<p>${maker.sentence.replace('Nacre Chat', `<a href="${ROOT}">Nacre Chat</a>`)}</p>` : '', // the link to the front page, so that search engines find their way there from every page
   line: maker.name ? `- ${maker.sentence} ${maker.about.replace(/’/g, "'")}\n` : '',
 }
 /** true as soon as the page at the top of the address is online: from then on the data names that page as the site. */
@@ -98,7 +98,7 @@ function page(p, pages) {
   const graph = [org, site, ...person, ...(p.slug === 'about' ? [software, code] : []), { '@type': p.slug === 'about' ? 'AboutPage' : 'TechArticle', '@id': url(p.slug) + '#article', headline: p.h1, description: p.description, url: url(p.slug), mainEntityOfPage: url(p.slug), image: [`${SITE}share/${p.slug}.jpg`, `${SITE}stills/${p.hero}.webp`], datePublished: p.published || PUBLISHED, dateModified: p.changed || CHANGED, inLanguage: 'en', isAccessibleForFree: true, wordCount: n, author: { '@id': SITE + '#project' }, publisher: { '@id': SITE + '#project' }, isPartOf: { '@id': WEBSITE + '#site' }, about, ...(p.slug === 'about' ? { mainEntity: { '@id': SITE + '#project' } } : {}) },
     ...filmsIn(p).map((n) => video(n, p.slug)),
     ...(asked.length > 2 ? [{ '@type': 'FAQPage', '@id': url(p.slug) + '#questions', isPartOf: { '@id': url(p.slug) + '#article' }, mainEntity: asked }] : []),
-    { '@type': 'BreadcrumbList', itemListElement: [{ '@type': 'ListItem', position: 1, name: 'Nacre Chat', item: SITE }, { '@type': 'ListItem', position: 2, name: p.h1, item: url(p.slug) }] }]
+    { '@type': 'BreadcrumbList', itemListElement: [{ '@type': 'ListItem', position: 1, name: 'Nacre Chat', item: ROOT }, { '@type': 'ListItem', position: 2, name: p.h1, item: url(p.slug) }] }]
   return fill(`<!doctype html>
 <html lang="en">
 <head>
@@ -149,6 +149,9 @@ export function writePages(out) {
   const pic = (n, c) => `<image:image><image:loc>${SITE}stills/${n}.webp</image:loc></image:image>`
   const inside = (p) => [...new Set([p.hero, ...[...p.body.matchAll(/\{\{still:([^|]+)\|/g)].map((m) => m[1])])].map(pic).join('') + filmsIn(p).map((n) => `<video:video><video:thumbnail_loc>${SITE}films/${n}.jpg</video:thumbnail_loc><video:title>${esc(films[n].title)}</video:title><video:description>${esc(films[n].about)}</video:description><video:content_loc>${SITE}films/${n}.mp4</video:content_loc><video:duration>${films[n].seconds}</video:duration><video:publication_date>${films[n].date}</video:publication_date></video:video>`).join('')
   put('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1" xmlns:video="http://www.google.com/schemas/sitemap-video/1.1">\n<url><loc>${SITE}</loc><lastmod>${LATEST}</lastmod>${pic('open')}</url>\n${pages.map((p) => `<url><loc>${url(p.slug)}</loc><lastmod>${p.changed || CHANGED}</lastmod>${inside(p)}</url>`).join('\n')}\n</urlset>\n`)
+  // Search Console often can't fetch a file that is called sitemap.xml on GitHub Pages, and takes the same one under another name
+  // (github.com/orgs/community/discussions/199426). This copy has the front page in it too.
+  put('sitemap-nacre.xml', readFileSync(at(`${out}/sitemap.xml`), 'utf8').replace(`<url><loc>${SITE}</loc>`, `<url><loc>${ROOT}</loc><lastmod>${LATEST}</lastmod></url>\n<url><loc>${SITE}</loc>`))
   // IndexNow (Bing, Yandex, Seznam, Naver and others): this public file shows that whoever reports a changed page runs the site.
   put(INDEXNOW + '.txt', INDEXNOW)
   // for feed readers, and for the services that watch feeds

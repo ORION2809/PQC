@@ -1,17 +1,17 @@
 <!--{
-"title": "Best post-quantum encrypted messaging apps of 2026, compared",
-"h1": "The post-quantum encrypted messaging apps of 2026, compared",
+"title": "Best post-quantum messaging apps of 2026: 18 compared",
+"h1": "The best post-quantum messaging apps of 2026, compared",
 "card": "Signal, iMessage, WhatsApp and fifteen more: which protect chats, groups and calls, and which run on a server of your own.",
 "deck": "Eighteen well-known apps and eight that promise both chats and calls. Four questions: are chats protected, are groups, are calls, and can you run the server yourself? With a source for each answer, and what nobody has published yet.",
 "description": "Which messaging apps have post-quantum encryption in 2026? Signal, iMessage, WhatsApp, RCS, SimpleX, Matrix and others: chats, groups, calls, own server.",
 "group": "ask",
-"related": ["post-quantum-group-chats", "quantum-safe-video-calls", "self-hosted-post-quantum-messenger", "quantum-encrypted-chat-app", "harvest-now-decrypt-later"],
+"related": ["quantum-safe-video-calls", "self-hosted-signal-alternative", "self-hosted-post-quantum-messenger", "post-quantum-group-chats", "quantum-encrypted-chat-app"],
 "hero": "scale",
 "heroAlt": "Two discs of mother-of-pearl plates over dark water at sunset: the small one is an X25519 key, the large one an ML-KEM key",
-"date": "2026-12-29", "changed": "2026-12-30",
+"date": "2026-12-29", "changed": "2026-12-31",
 "about": [["Post-quantum cryptography", "https://en.wikipedia.org/wiki/Post-quantum_cryptography"], ["End-to-end encryption", "https://en.wikipedia.org/wiki/End-to-end_encryption"], ["ML-KEM", "https://en.wikipedia.org/wiki/ML-KEM"], ["Instant messaging", "https://en.wikipedia.org/wiki/Instant_messaging"]]
 }-->
-<p class="answer">For most people, Signal is the best messaging app with post-quantum encryption in 2026: it’s on by default for chats and groups, works on every common phone and is studied in public. iMessage protects chats as well, but only between Apple devices. WhatsApp began on 21 December 2026 and isn’t finished. On a server of your own, SimpleX has it for chats between two people. For calls, Google Meet has it in the browser, and Zoom and Linphone offer it as a setting.</p>
+<p class="answer">For most people, Signal is the best post-quantum messaging app of 2026: it’s on by default for chats and groups, works on every common phone and is studied in public. iMessage protects chats as well, but only between Apple devices. WhatsApp began on 21 December 2026 and isn’t finished. On a server of your own, SimpleX has it for chats between two people. For calls, Google Meet has it in the browser, and Zoom and Linphone offer it as a setting.</p>
 <p><b>Both chats and calls?</b> None of the well-known apps says yet that both have post-quantum keys. Smaller ones do, and companies can buy some of them for a server of their own, such as Bittium Secure Call, Cellcrypt or KvantPhone. A finished open-source one that covers chats, groups and calls we didn’t find. Nacre Chat, the open-source project behind this page, has all three in code, on a server that you host yourself, but it’s early work without an outside review and isn’t ready for real use.</p>
 <p>That last sentence is why you should read this page with care: we compare others with something we make. So every state below links to where we read it, and where we found nothing, it says so. If you need a private messenger today, use Signal.</p>
 <p><b>Why people ask this month:</b> most chat apps lock their keys with elliptic curves, and since December there are strong signs that AI found a weakness in some of those. An app that adds a post-quantum method doesn’t depend on them alone. <a href="{{p:did-ai-break-rsa}}">What’s known about that, and what isn’t, has a page of its own.</a></p>
@@ -23,6 +23,7 @@
 <li><b>For meetings:</b> Zoom, with end-to-end encryption switched on by an admin. The shield in the meeting says “post-quantum” when it works.</li>
 <li><b>On a server of your own, for calls:</b> Linphone, with the setting on “mandatory”, so that a call without it doesn’t connect.</li>
 <li><b>On a server of your own, for chats:</b> SimpleX for two people. Element is the widely used choice for teams, still without post-quantum keys.</li>
+<li><b>Away from Signal, to a server of your own:</b> <a href="{{p:self-hosted-signal-alternative}}">you mostly give up the post-quantum part</a>. That page says when it’s worth it.</li>
 <li><b>To test, read and break something new:</b> <a href="{{home}}">Nacre</a>. Not for anything sensitive.</li>
 </ul>
 </section>

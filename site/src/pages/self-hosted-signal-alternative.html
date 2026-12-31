@@ -1,0 +1,92 @@
+<!--{
+"title": "Can you self-host Signal? The best alternatives, compared",
+"h1": "Can you self-host Signal, and what comes closest?",
+"card": "Why your own Signal server isn’t practical, which messengers you can run yourself instead, and which of them keep the post-quantum encryption that Signal has.",
+"deck": "Signal’s server code is public, yet hardly anybody runs it. Here is what stands in the way, what you can host instead, and what you’d give up by leaving Signal.",
+"description": "Self-hosted Signal alternatives compared: SimpleX, Element, Snikket, Delta Chat and others. Which have post-quantum encryption, and can you host Signal?",
+"group": "ask", "published": "2026-12-31", "changed": "2026-12-31", "checked": "2026-12-31",
+"related": ["self-hosted-post-quantum-messenger", "what-a-chat-server-sees", "self-host-encrypted-chat", "post-quantum-messaging-apps", "quantum-safe-video-calls"],
+"hero": "send",
+"heroAlt": "Small bundles of coloured plates float through a bronze ring over a calm sea: messages on their way through a chat server",
+"about": [["Signal (software)", "https://en.wikipedia.org/wiki/Signal_(software)"], ["Self-hosting (web services)", "https://en.wikipedia.org/wiki/Self-hosting_(web_services)"], ["Post-quantum cryptography", "https://en.wikipedia.org/wiki/Post-quantum_cryptography"]]
+}-->
+<p class="answer">Not in a way that’s worth it. Signal’s server code is public, but the ordinary app only talks to Signal’s own servers. You’d have to change and build the apps as well, and couldn’t write to anyone on the normal Signal. What comes closest on a server of your own: SimpleX for chats between two people, Element for groups and teams, Snikket for a family, Delta Chat if you like e-mail. Of these four, only SimpleX has post-quantum encryption today, and Signal has it too.</p>
+<p>That last point is easy to miss. <b>Whoever leaves Signal for a server of their own mostly gives up post-quantum keys.</b> Whether that’s a good trade depends on what you want to get away from, so this page starts there. We make one of the projects in the list ourselves, Nacre Chat. It’s early work that no outside expert has reviewed, and not a replacement for Signal today.</p>
+
+<section><h2>What stands in the way of your own Signal server</h2>
+<ul>
+<li><b>The apps are built for one service.</b> In April 2025 a developer <a href="https://softwaremill.com/can-you-self-host-the-signal-server/">tried it and wrote down each step</a>: change the addresses in the Android app, add a certificate, get around the check at sign-up, rebuild Signal’s encryption library. The search for contacts never worked, and the verdict was “almost impossible”.</li>
+<li><b>It isn’t made for small machines.</b> <a href="https://github.com/signalapp/Signal-Server">The server</a> is what a service for millions runs on, with several other services around it. Its makers say that they can’t help with it, and point to a forum that isn’t theirs.</li>
+<li><b>It stays an island.</b> <a href="https://isitreallyfoss.com/projects/signal/">Signal isn’t designed</a> so that servers of different owners talk to each other.</li>
+<li><b>You’d keep up alone.</b> With each update of Signal you’d have to change and build your versions again, for every phone that your people have.</li>
+</ul>
+<p>If you find a guide that promises your own Signal in an hour, look at its date, and at whether it says which app you’re supposed to use with it.</p>
+</section>
+
+<section><h2>Seven messengers for your own server</h2>
+<div class="table"><table>
+<caption>What you can host yourself instead of Signal, from the projects’ own pages, read in late December 2026</caption>
+<thead><tr><th scope="col">Messenger</th><th scope="col">What it’s like for people</th><th scope="col">What it takes to host</th><th scope="col">Post-quantum keys</th></tr></thead>
+<tbody>
+<tr><th scope="row">SimpleX</th><td>No accounts and no numbers: people add each other with a link or a code. Chats, groups and calls. <a href="https://simplex.chat/">Its site lists three security audits</a></td><td><a href="https://simplex.chat/docs/server.html">An Ubuntu machine and a domain.</a> Your people can still write to others on any server</td><td><b>Yes, for two people,</b> <a href="https://simplex.chat/blog/20240426-simplex-legally-binding-transparency-v5-7-better-user-experience.html">by default since 2024</a>. For groups we found nothing</td></tr>
+<tr><th scope="row">Element, with Synapse</th><td>User names, groups, rooms, several devices, and <a href="https://element.io/blog/end-to-end-encrypted-voice-and-video-for-self-hosted-community-users/">end-to-end encrypted calls</a>. The usual choice for teams</td><td>A Synapse server, and one more service, LiveKit, for calls</td><td><b>Not yet,</b> <a href="{{p:is-matrix-quantum-safe}}">but a priority</a> since December</td></tr>
+<tr><th scope="row">Snikket</th><td><a href="https://snikket.org/">Made for small groups</a> such as a family or a club: people join by invitation, with group chats and calls, and no phone numbers</td><td><a href="https://snikket.org/faq/">About 1 GB of memory, Docker, a domain.</a> A Raspberry Pi will do</td><td><b>No.</b> Its encryption between people, OMEMO, <a href="https://isitpq.com/omemo/">uses elliptic curves</a></td></tr>
+<tr><th scope="row">Delta Chat</th><td>Looks like a chat app and works over e-mail servers. Groups, and <a href="https://delta.chat/en/help">calls between two people</a></td><td>A small mail relay of its own kind, called chatmail</td><td><b>Not yet.</b> <a href="https://delta.chat/en/help">“Not yet, but it’s coming”</a></td></tr>
+<tr><th scope="row">Linphone</th><td>A telephone first and a chat second</td><td>Its own SIP server, Flexisip</td><td><b>Yes, for calls,</b> <a href="https://www.linphone.org/en/?p=13474">as a setting</a></td></tr>
+<tr><th scope="row">SANKET</th><td>For organisations, <a href="https://www.sanket.chat/solutions/self-hosted-signal-protocol-messaging">built on Signal’s own encryption library</a>. We found no word on whether the code is open</td><td>In your data centre or cloud. The price isn’t on that page</td><td><b>Yes, it says,</b> with the two methods that Signal uses</td></tr>
+<tr><th scope="row">Nacre Chat, our project</th><td>Chats, groups, files, voice and video calls. No phone number</td><td><a href="{{p:self-host-encrypted-chat}}">One script on an Ubuntu machine.</a> You build the apps yourself</td><td><b>In code, not ready for use.</b> For chats, groups and calls. No outside review, no downloads</td></tr>
+</tbody></table></div>
+<p>There are more young projects that want post-quantum encryption on a server of your own. <a href="{{p:self-hosted-post-quantum-messenger}}">Seven of them are compared here</a>, with what each says is missing.</p>
+</section>
+
+<section><h2>What are you trying to get away from?</h2>
+<h3>From giving out a phone number</h3>
+<p>You may not need another server for that. In Signal, <a href="https://signal.org/blog/phone-number-privacy-usernames/">a user name hides your number</a> from the people you write to. And since September 2026 <a href="https://support.signal.org/hc/en-us/articles/11197884108826-Phone-Numberless-Registration-for-Android-beta">a test version for Android</a> lets people sign up without any number.</p>
+<h3>From a company that knows who you talk to</h3>
+<p>Signal keeps very little. <a href="https://signal.org/bigbrother/">In a case from 2016</a> it could name two things about an account: when it was made, and when it was last connected. In December 2026 a researcher <a href="https://www.privacyguides.org/news/2026/12/17/researcher-outlines-what-metadata-signal-can-potentially-access/">read the public code and found</a> that it could learn more than its statements suggest. The messages stay closed either way.</p>
+<p>On a server of your own, that knowledge doesn’t vanish. It moves to whoever runs the machine. On a Matrix server, the admin sees who is in which chat and when somebody writes. <a href="{{p:what-a-chat-server-sees}}">Here is the whole list.</a> For a family that may be better than any company. In an office it means that the IT department knows it.</p>
+<h3>From depending on one service</h3>
+<p>This is the strongest reason. If a service is blocked, changes its rules or goes down, your own server isn’t affected. You take on its duties in return: updates, backups, and somebody who can fix it on a Sunday.</p>
+<h3>From servers in another country</h3>
+<p>Then hosting it yourself does what you want, and so may a provider near you who runs Element or Snikket for you. Ask them what they can see, too.</p>
+</section>
+
+{{still:server|A long corridor of grey server racks built from thousands of plates, with a few coloured messages passing through that stay sealed|Whoever runs the server can’t read sealed messages. But they do see them go by, and on a server of your own that’s you.}}
+
+<section><h2>What you’d give up by leaving Signal</h2>
+<ul>
+<li><b>Post-quantum keys,</b> in most cases. <a href="https://signal.org/blog/pqxdh/">Signal has mixed them in since 2023</a> and <a href="https://signal.org/blog/spqr/">renews them that way since 2025</a>. If somebody records your messages today, that’s what should keep them shut later. <a href="{{p:harvest-now-decrypt-later}}">Whether that matters for yours</a> is worth a minute of thought.</li>
+<li><b>Years of study.</b> Few protocols have been looked at by so many experts. For anything smaller, look for a published audit and read what it covered.</li>
+<li><b>The people.</b> Nobody on Signal can write to you there. Everybody has to install one more app.</li>
+<li><b>A server that somebody else looks after.</b> One that hasn’t been updated for a year protects its people worse than Signal does.</li>
+</ul>
+</section>
+
+<section><h2>Which one for whom</h2>
+<ul>
+<li><b>You just want private chats:</b> stay with Signal. It’s free, and good at exactly this.</li>
+<li><b>Two people who want their own relay and post-quantum keys:</b> SimpleX.</li>
+<li><b>A family or a club:</b> Snikket is the smallest to run.</li>
+<li><b>A team, a school or an association:</b> Element with Synapse. Post-quantum keys are being worked on, and the change will come with an update.</li>
+<li><b>An office that has to have both today:</b> look at products that are sold for it. <a href="{{p:post-quantum-messaging-apps}}#which-post-quantum-app-covers-both-chats-and-calls">Some say they cover chats and calls</a> on a customer’s own server. Ask for the review.</li>
+<li><b>You like to test and read code:</b> Nacre Chat and the other young projects need that. Use made-up messages.</li>
+</ul>
+</section>
+
+<section><h2>Where Nacre Chat fits in</h2>
+<p>Nacre Chat is our try at the empty spot in that table: chats, groups and calls with post-quantum keys, on your own server, with code that’s open from the app to the setup script. It uses the servers that many people know already, Synapse and LiveKit, and changes the encryption in the app.</p>
+<p>It isn’t a Signal replacement today. No outside expert has reviewed it, there are no finished apps to download, it hasn’t been tried on real phones, and it can’t talk to Signal or to other Matrix apps. <a href="{{p:about}}">All the facts are on one page.</a></p>
+</section>
+
+<section><h2>Questions and short answers</h2>
+<h3>Can I run Signal’s server in Docker?</h3>
+<p>You can get parts of it to start, but that isn’t the hard part. The apps have to be changed and built for your server too, and the service that finds contacts needs special parts of its own.</p>
+<h3>Can people on my own server write to Signal users?</h3>
+<p>No. Signal doesn’t connect to other servers, and each of the messengers above only reaches its own network. For Matrix there are bridges that use your own Signal account. But then the bridge opens the messages on its way, and with it whoever runs that machine.</p>
+<h3>Is a self-hosted messenger safer than Signal?</h3>
+<p>Not by itself. The encryption decides who can read your messages, and Signal’s is among the best studied. Your own server decides who knows that you write to each other, and whether the service can be taken away from you.</p>
+<h3>Is there a self-hosted Signal alternative with post-quantum encryption?</h3>
+<p>SimpleX, for chats between two people. Linphone, for calls. An open-source one that covers chats, groups and calls and is ready for everyday use we didn’t find. Nacre Chat has all three in code, without an outside review so far.</p>
+<h3>Which alternative works without a phone number?</h3>
+<p>SimpleX, Element, Snikket, Delta Chat and Nacre Chat. SimpleX goes furthest, since it has no accounts at all.</p>
+</section>

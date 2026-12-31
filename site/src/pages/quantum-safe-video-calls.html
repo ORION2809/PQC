@@ -1,17 +1,17 @@
 <!--{
-"title": "Quantum-safe calling apps: voice and video calls compared",
-"h1": "Which voice and video calls are quantum-safe?",
+"title": "Post-quantum call apps: voice and video calls compared",
+"h1": "Which call apps have post-quantum encryption?",
 "card": "Google Meet, Zoom, Webex, FaceTime, WhatsApp, Signal, Teams, Proton Meet: which calls have post-quantum keys, and for which you have to switch something on.",
 "deck": "A recorded call can wait on a disk for years, like a recorded message. Thirteen well-known calling apps and seven small ones, what each says about it, and where you have to switch something on.",
-"description": "Which calling apps have post-quantum encryption: Google Meet on the web, Zoom with a setting, Linphone. What FaceTime, WhatsApp, Signal and Teams do.",
-"group": "ask", "published": "2026-12-29", "changed": "2026-12-30", "checked": "2026-12-30",
+"description": "Post-quantum call apps compared: Google Meet on the web, Zoom with a setting, Linphone. Which voice and video calls are quantum-safe, and which aren’t yet.",
+"group": "ask", "published": "2026-12-29", "changed": "2026-12-31", "checked": "2026-12-31",
 "related": ["post-quantum-calls", "post-quantum-messaging-apps", "post-quantum-group-chats", "harvest-now-decrypt-later", "self-hosted-post-quantum-messenger"],
 "hero": "call",
 "heroAlt": "Two ribbons of violet plates twist around each other in front of a pale sun: sound and picture of a call, frame by frame",
 "about": [["Videotelephony", "https://en.wikipedia.org/wiki/Videotelephony"], ["End-to-end encryption", "https://en.wikipedia.org/wiki/End-to-end_encryption"], ["Post-quantum cryptography", "https://en.wikipedia.org/wiki/Post-quantum_cryptography"]]
 }-->
 <p class="answer">Of the well-known calling apps, three have post-quantum calls today: Google Meet in the browser and on meeting room devices, by default since October 2026. Zoom, if end-to-end encryption is switched on. And Linphone, as a setting. FaceTime group calls, WhatsApp calls, Teams and Discord don’t have it yet, and Webex has announced it. For Signal, the call itself isn’t documented as post-quantum, though its keys travel inside chats that are.</p>
-<p>“Quantum-safe” here means that a recording of the call made today should stay closed even if someone gets a large quantum computer later. No such computer is known to exist.</p>
+<p>“Post-quantum” or “quantum-safe” here means that a recording of the call made today should stay closed even if someone gets a large quantum computer later. No such computer is known to exist.</p>
 
 <section><h2>The table</h2>
 <div class="table"><table>
@@ -50,6 +50,16 @@
 <tr><th scope="row">Vyxo</th><td><a href="https://play.google.com/store/apps/details?id=com.mazool.vyxo&amp;hl=en_NZ">“Brand-new post-quantum keys”</a> for each voice and video call</td><td>Android. Its page says that groups don’t have the quantum-safe layer</td></tr>
 </tbody></table></div>
 <p>A small app isn’t a bad one, and ours is so young that there’s nothing to download. But a claim like that is easy to write and hard to check from outside. <a href="{{p:quantum-encrypted-chat-app}}">Six questions</a> help to tell them apart. Start with who has looked at it.</p>
+</section>
+
+<section><h2>Which post-quantum call app should you take?</h2>
+<ul>
+<li><b>One call, now, with people who have different phones:</b> Google Meet in the browser. It’s post-quantum by itself on a computer, but Google could open the call. On phones it isn’t there yet.</li>
+<li><b>A meeting that nobody else should hear, not even the company:</b> Zoom with end-to-end encryption on. Look for “post-quantum” in the shield before you start talking.</li>
+<li><b>Calls over your own server:</b> Linphone, with the setting on “mandatory”.</li>
+<li><b>Everyday calls with family and friends:</b> Signal. The call’s own keys aren’t documented as post-quantum, but they travel inside messages that are, and nobody in the middle can listen.</li>
+<li><b>A small app that promises everything:</b> ask who has reviewed it, and see the table above. That goes for ours, too.</li>
+</ul>
 </section>
 
 <section><h2>Two questions, not one</h2>
