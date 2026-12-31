@@ -7988,6 +7988,21 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !seen.off || !/Cleo/.test(JSON.stringify([seen.who, seen.title, seen.label])), seen }
     },
   },
+  B578: {
+    words: 'A question stands over a message, or a voice message plays, when the connection comes back after a while: the window closes by itself, and the sound stops',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ben.owner, [ann.owner], `Held ${Date.now() % 1000}`), seen = {}; await ann.enter(room); await ann.field.fill('take this away'); await ann.button('Send').click()
+      const event = await until(async () => (await ann.messages()).find((one) => one.text === 'take this away' && one.event)?.event, 10_000); await wait(1000)
+      await ann.page.locator('.bubble', { hasText: 'take this away' }).last().click({ button: 'right' }); await ann.page.locator('.menu').getByText('Delete for everyone').click()
+      const question = ann.page.getByRole('dialog', { name: 'Delete for everyone?' }); await question.waitFor()
+      ann.engine.line.set('cut'); await sayMany(ben, room, 'Meanwhile', 70); await until(async () => /sent/.test((await lastOf(room, ben))[0].at(-1)), 30_000); await wait(1500); ann.engine.line.set('good')
+      let gone = 0; const rows = () => ann.page.locator(`.message[data-event="${event}"]`).count()
+      await until(async () => { if (!await question.count()) gone++; seen.away ||= !await rows(); return (await ann.rooms())?.find((one) => one.id === room)?.preview?.content.text?.startsWith('Meanwhile') && (await lastOf(room, ann))[0].at(-1).includes('Meanwhile') }, 40_000, 100); await wait(1500)
+      seen.gone = gone; seen.stands = await question.count(); if (seen.stands) await question.getByRole('button', { name: 'Delete' }).click()
+      seen.deleted = Boolean(await until(async () => (await ask(ben, 'timeline.open', { room })).items?.find((one) => one.event === event)?.kind === 'deleted', 15_000))
+      return { there: !seen.stands || Boolean(gone) || !seen.deleted, seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })
