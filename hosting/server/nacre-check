@@ -19,6 +19,11 @@ before=$(systemctl show -p NRestarts synapse livekit nacre-ticket caddy)
 answer=$(ask -X POST -H 'content-type: application/json' -d '{}' "https://$name/_nacre/call/ticket")
 [[ $answer =~ ^4 ]] || wrong "no call tickets ($answer)"
 runuser -u synapse -- psql -qAtX -d synapse -c 'select count(*) from users' > /dev/null || wrong "no database"
+# Whoever moved a server: calls look for it at the address it had before. Only said, since other
+# machines can hear of the new one later.
+at=$(getent ahostsv4 "$(< /etc/nacre/turn-name)" | awk 'NR == 1 { print $1 }')
+[ -z "$at" ] || [ "$at" = "$(< /etc/nacre/ip)" ] || [[ $at == 127.* ]] ||
+  echo "nacre-check: calls won't connect. $(< /etc/nacre/turn-name) leads to $at, and this server takes itself for $(< /etc/nacre/ip). See \"Moving to another machine\" in docs/HOSTING.md"
 sleep 5
 for one in postgresql synapse livekit nacre-ticket caddy nginx nacre-network; do
   systemctl is-active -q "$one" || wrong "$one doesn't run"

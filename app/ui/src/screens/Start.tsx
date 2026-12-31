@@ -3,7 +3,7 @@ import { type FormEvent, type ReactNode, useEffect, useId, useState } from 'reac
 import { Button, Confirm, Dialog, Field, Mark } from '../parts/basics'
 import { code, run, words } from '../engine'
 import { unlock } from '../lock'
-import { app, attempt, kept, newRecovery, recoveryInSettings, recoveryKept, say, signOut, useStore } from '../store'
+import { app, attempt, kept, newRecovery, recoveryInSettings, recoveryKept, refresh, say, signOut, useStore } from '../store'
 import { shortName } from '../format'
 import type { AppState } from '../types'
 import { copySecret, inView, saveFile } from '../system'
@@ -101,7 +101,7 @@ export function Welcome() {
         server: address,
         username,
         password,
-        ...(creating && { name: name || username, invite_code: invite || undefined }),
+        ...(creating && { name: name.trim() || undefined, invite_code: invite || undefined }),
       })
       setPassword('')
       setAgain('')
@@ -120,7 +120,7 @@ export function Welcome() {
     >
       <form onSubmit={submit} className="stack">
         <Field label="Server" hint="Where your account lives. Ask whoever runs it for the address." error={wrong(['bad_server'])}>
-          {(id) => <input id={id} value={address} onChange={(e) => { setAddress(e.target.value); setNeedsInvite(false) }} placeholder="chat.example.org" autoCapitalize="none" spellCheck={false} required />}
+          {(id) => <input id={id} value={address} onChange={(e) => { setAddress(e.target.value); setNeedsInvite(false) }} placeholder="chat.example.org" autoCapitalize="none" autoCorrect="off" spellCheck={false} required />}
         </Field>
         {creating && (
           <Field label="Your name" hint="People you write to see it, and so does the server.">
@@ -128,7 +128,7 @@ export function Welcome() {
           </Field>
         )}
         <Field label="Username" error={wrong(['name_taken', 'bad_name'])}>
-          {(id) => <input id={id} value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" autoCapitalize="none" spellCheck={false} required />}
+          {(id) => <input id={id} value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} required />}
         </Field>
         <Field label="Password" hint={creating ? 'At least 10 characters. It never opens your messages by itself.' : undefined} error={wrong(['weak_password', 'wrong_password'])}>
           {(id) => <input id={id} type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={creating ? 'new-password' : 'current-password'} minLength={creating ? 10 : 1} required />}
@@ -140,7 +140,7 @@ export function Welcome() {
         )}
         {creating && needsInvite && (
           <Field label="Invite code" error={wrong(['needs_invite_code'])}>
-            {(id) => <input id={id} value={invite} onChange={(e) => setInvite(e.target.value)} autoCapitalize="none" spellCheck={false} required />}
+            {(id) => <input id={id} value={invite} onChange={(e) => setInvite(e.target.value)} autoCapitalize="none" autoCorrect="off" spellCheck={false} required />}
           </Field>
         )}
         {problem && !known.includes(problem.code) && <p className="field-error" role="alert">{problem.text}</p>}
@@ -259,7 +259,7 @@ export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
       <form className="stack" onSubmit={async (event) => {
         event.preventDefault()
         // Whoever brings the whole key along from their copy has shown even more.
-        if (![last, key].includes(typed.trim().replace(/\s+/g, ' '))) return setWrong(true)
+        if (![last, key].includes(typed.replace(/^\s*Nacre recovery key\s/i, '').trim().replace(/\s+/g, ' '))) return setWrong(true)
         // First what the engine says of it: without that, the start screen would take the settings' place for a moment.
         let state: AppState
         try {
@@ -283,7 +283,7 @@ export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
         onDone?.(true)
       }}>
         <Field label="Last group" hint={`It has ${last.length} characters.`} error={wrong ? 'That’s not the last group. Look at your copy again.' : null}>
-          {(id) => <input id={id} value={typed} onChange={(e) => { setTyped(e.target.value); setWrong(false) }} className="mono" autoCapitalize="none" autoComplete="off" spellCheck={false} autoFocus />}
+          {(id) => <input id={id} value={typed} onChange={(e) => { setTyped(e.target.value); setWrong(false) }} className="mono" autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false} autoFocus />}
         </Field>
         <div className="pair">
           <Button onClick={() => setChecking(false)}>Show the key again</Button>
@@ -353,7 +353,7 @@ export function Approve() {
         setBusy(false)
       }}>
         <Field label="Recovery key" error={problem}>
-          {(id) => <textarea id={id} value={key} onChange={(e) => setKey(e.target.value)} rows={2} className="mono" autoCapitalize="none" autoComplete="off" spellCheck={false} required />}
+          {(id) => <textarea id={id} value={key} onChange={(e) => setKey(e.target.value)} rows={2} className="mono" autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false} required />}
         </Field>
         <Button type="submit" look="main" wide busy={busy}>Approve with the key</Button>
       </form>
@@ -427,7 +427,7 @@ function OldBackup({ onClose, onOpened, onLost }: { onClose: () => void; onOpene
       <p>The server has a backup that this device can’t open yet. Your present recovery key opens it, and goes on working.</p>
       <p>Without that key you can still make a new one. Messages that only the backup has are lost then.</p>
       <Field label="Recovery key" error={problem}>
-        {(id) => <textarea id={id} value={key} onChange={(event) => { setKey(event.target.value); setProblem(null) }} rows={2} className="mono" autoCapitalize="none" autoComplete="off" spellCheck={false} autoFocus />}
+        {(id) => <textarea id={id} value={key} onChange={(event) => { setKey(event.target.value); setProblem(null) }} rows={2} className="mono" autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false} autoFocus />}
       </Field>
     </Dialog>
   )
@@ -501,6 +501,7 @@ export function Damaged() {
   return (
     <Frame title="This device lost its key." lead="Nacre can’t open what it keeps here. That happens when files of the app were damaged or moved to another device.">
       <p>If you have a copy of the app’s folder, put it back and start Nacre again. Otherwise clear this device and sign in with your recovery key.</p>
+      <Button look="main" wide onClick={() => void refresh()}>Try again</Button>
       <Button look="danger" wide onClick={() => setSure(true)}>Clear this device</Button>
       {sure && (
         <Confirm title="Clear this device?" action="Clear" danger onDone={async (yes) => {

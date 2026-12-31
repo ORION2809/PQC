@@ -10,7 +10,7 @@ import { countsAsUnread, gist, isBubble, people, day, keysOf, withDays, OVER, sh
 import { twins } from '../names'
 import { goesInOrOut, howCallsEnded } from '../ended'
 import { inView } from '../system'
-import { type Absence, absences, app, attempt, chats, connection, draftOf, identities, keepDraft, loadOlder, markRead, NEW_AT_MOST, openChat, openRoom, say, shorten, stillWaits, today, typing, useOne, useStore, wantedEvent } from '../store'
+import { type Absence, absences, answerOf, app, attempt, chats, connection, draftOf, identities, keepAnswer, keepDraft, loadOlder, markRead, NEW_AT_MOST, openChat, openRoom, say, shorten, stillWaits, today, typing, useOne, useStore, wantedEvent } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
 
@@ -96,6 +96,20 @@ export function Conversation({ room }: { room: RoomSummary }) {
   const [details, setDetails] = useState(false)
   const [editing, setEditing] = useState<Editing>(null)
   useWhenGone(editing?.item, chat?.items, () => setEditing(null))
+  // A half-written answer is still one when its writer comes back.
+  const answers = editing?.kind === 'reply' ? editing.item.event : null
+  const cameBack = useRef(false)
+  const loaded = Boolean(chat && !chat.loading)
+  useEffect(() => {
+    if (!loaded) return
+    if (!cameBack.current) {
+      cameBack.current = true
+      const was = draftOf(room.id).trim() ? answerOf(room.id) : null
+      const item = was && chat!.items.find((one) => one.event === was)
+      if (item) return setEditing((now) => now ?? { kind: 'reply', item })
+    }
+    keepAnswer(room.id, answers)
+  }, [loaded, answers])
   // The same map for as long as the names are the same, or every message would be drawn again.
   const said = JSON.stringify(info?.people.map((person) => [person.user_id, person.name ?? shortName(person.user_id)]) ?? [])
   const names = useMemo(() => new Map<string, string>(JSON.parse(said)), [said])

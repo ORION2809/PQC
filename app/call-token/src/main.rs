@@ -147,8 +147,20 @@ async fn ticket(
     .await
     .map_err(|error: reqwest::Error| {
         // Without the address: it holds the proof.
-        tracing::warn!("The proof wasn't accepted: {}", error.without_url());
-        (StatusCode::UNAUTHORIZED, "proof not accepted")
+        let error = error.without_url();
+        // It said no, or it said nothing: that is over in a moment, and nothing is wrong with the proof.
+        if error
+            .status()
+            .is_some_and(|status| status.is_client_error())
+        {
+            tracing::warn!("The proof wasn't accepted: {error}");
+            return (StatusCode::UNAUTHORIZED, "proof not accepted");
+        }
+        tracing::warn!("The chat server didn't say who asks: {error}");
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the chat server doesn't answer",
+        )
     })?;
     // The server may only speak for its own people.
     if person.sub.split_once(':').map(|(_, server)| server) != Some(&settings.server_name) {
@@ -204,7 +216,8 @@ async fn main() -> anyhow::Result<()> {
         key: setting("LIVEKIT_KEY")?,
         secret: setting("LIVEKIT_SECRET")?,
         http: reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
+            // Less than the app waits for the ticket.
+            .timeout(Duration::from_secs(6))
             .redirect(reqwest::redirect::Policy::none())
             .build()?,
         by_address: Limit::new(120, Duration::from_millis(500)),

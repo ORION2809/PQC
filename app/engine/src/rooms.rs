@@ -441,6 +441,9 @@ impl Engine {
                         // directory can still know who it is.
                         Err(error) => match Error::from(error) {
                             error if error.code == "forbidden" => {
+                                if !is_here(client, &user) {
+                                    return Err(elsewhere(&user));
+                                }
                                 let found = client.search_users(user.as_str(), 20).await;
                                 let found = found.ok().and_then(|found| {
                                     found.results.into_iter().find(|one| one.user_id == user)
@@ -523,6 +526,9 @@ impl Engine {
     async fn must_be_reachable(&self, active: &Active, user: &UserId) -> Result<()> {
         let encryption = active.client.encryption();
         if encryption.request_user_identity(user).await?.is_none() {
+            if !is_here(&active.client, user) {
+                return Err(elsewhere(user));
+            }
             return Err(Error::new(
                 "not_protected",
                 format!("{user} doesn’t have an account that can receive protected messages."),
@@ -959,6 +965,20 @@ async fn accept_from(active: &Active, user: &UserId) -> Option<Room> {
         }
     }
     None
+}
+
+fn is_here(client: &Client, user: &UserId) -> bool {
+    client
+        .user_id()
+        .is_none_or(|own| own.server_name() == user.server_name())
+}
+
+/// Most servers for Nacre keep to themselves, so nobody there can be asked whether this person exists.
+fn elsewhere(user: &UserId) -> Error {
+    Error::new(
+        "elsewhere",
+        format!("{user} is on another server. You can only write to people on yours."),
+    )
 }
 
 /// Two people can start a chat with each other at the same moment. Whoever gets into the other one's

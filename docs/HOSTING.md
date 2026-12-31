@@ -84,6 +84,8 @@ starts `nacre-update`, which does the first setup the same way as every later up
 - **Messages and files go after 30 days**, see [PRIVACY.md](PRIVACY.md). Synapse deletes them, and
   `nacre-forget` looks every night after what it leaves behind. `NACRE_KEEP_DAYS` in
   `/etc/nacre/answers` changes the time.
+- **Answers:** what `/etc/nacre/answers` says counts two minutes after it was changed. If it doesn't work,
+  `journalctl -u nacre-update` says why; `sudo nacre-update again` tries once more.
 - **The disk:** each person can send files up to a fiftieth of the disk in a day, and a tenth of it in
   30 days. Everything else that someone keeps on
   the server, like messages and settings, may take a fiftieth of it, or 1 GB if that's more; whoever is
@@ -124,6 +126,8 @@ So GitHub holds no key to the server, and no port is open for updates. Whoever m
 repository decides what runs on the server. `https://…/.well-known/nacre/version` says which version
 that is, and `sudo nacre-update status` which ones were refused or wait for another try.
 `sudo nacre-update allow` takes what the branch holds now, also if it was refused before.
+`status` also says when Ubuntu has put in a new kernel, which only counts after `sudo reboot`. That ends calls, so
+the server doesn't do it by itself.
 
 ### Oracle's always-free services
 
@@ -216,6 +220,21 @@ copy, make the folder and write the line before the first setup, since that star
 What people sent after the copy was made stays on the devices that got it. New accounts and new chats
 since then are gone, and those people have to start again. A password that was changed since then is the
 old one again. A device that was removed since then is back, perhaps with its sign-in: remove it again.
+
+### Moving to another machine
+
+The name stays, since everyone's address ends with it. So this only works with a name of your own; one from
+sslip.io belongs to the old address.
+
+1. On the new machine, before the first setup: put `/etc/nacre` of the old one in place, with
+   `NACRE_IP=` and the new public address in `/etc/nacre/answers`. Write the line with `restored`, see
+   [above](#going-back-to-a-copy).
+2. Let both names (`/etc/nacre/name` and `/etc/nacre/turn-name`) lead to the new address, and do the first setup.
+3. Stop the old one, bring over a last copy of its database, and run `sudo nacre-restore` with it. Files that people
+   sent lie in `/var/lib/synapse`; bring them over as well.
+
+When only the address of a machine changed, `NACRE_IP` is enough. `nacre-check` says when calls look for the server at
+another address than the one it has.
 
 ### After a break-in
 

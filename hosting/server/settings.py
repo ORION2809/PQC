@@ -10,7 +10,11 @@ from pathlib import Path
 import yaml
 
 name, turn, ip, memory = sys.argv[1:]
-keep = os.environ.get("NACRE_KEEP_DAYS", "30") + "d"
+keep = os.environ.get("NACRE_KEEP_DAYS") or "30"
+# Before anything is written: with something else Synapse wouldn't start any more.
+if not (keep.isascii() and keep.isdigit() and 1 <= int(keep) <= 3650):
+    sys.exit(f"NACRE_KEEP_DAYS in /etc/nacre/answers has to be a number of days, and not {keep}")
+keep = f"{int(keep)}d"
 disk = shutil.disk_usage("/var/lib").total
 here = Path(__file__).parent
 kept = Path("/etc/nacre")

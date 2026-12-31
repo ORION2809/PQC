@@ -58,20 +58,24 @@ export function Home() {
   }, [Boolean(room)])
 
   const here = list?.find((one) => one.id === room)
-  // Whoever is asked back into a chat finds the question in the list, and can't write until then.
-  const open = here?.invited ? undefined : here
   // Someone else took us out of the chat that is open.
   const had = useRef<{ id: string; name: string } | null>(null)
+  // Whoever is asked back into a chat finds the question in the list, and can't write until then. Right
+  // after they accepted, the list can still say that they're invited.
+  const again = Boolean(here?.invited && had.current?.id === room)
+  const open = again ? undefined : here
   useEffect(() => {
-    if (here?.invited) {
+    if (!room) had.current = null
+    if (again) {
       openRoom.set(null)
-      if (had.current?.id === room) say(`You’re invited to ${here.name} again.`)
-    } else if (open) had.current = open
-    else if (list && room && had.current?.id === room) {
+      say(`You’re invited to ${here!.name} again.`)
+    } else if (open) {
+      if (!open.invited) had.current = open
+    } else if (list && room && had.current?.id === room) {
       openRoom.set(null)
       if (!leaving.has(room)) say(`You’re no longer in ${had.current.name}.`)
     }
-  }, [open, here?.invited, list, room])
+  }, [open, again, list, room])
   return (
     <div className="home" data-open={Boolean(open)}>
       <Boundary instead={(again) => <section className="chat-list"><Failed what="The list of chats" again={again} /></section>}>

@@ -91,7 +91,7 @@ https://@NAME@:8443 {
 	}
 	handle @files {
 		request_body {
-			max_size 101MB
+			max_size 101MiB
 		}
 		@full file {
 			root /run/nacre

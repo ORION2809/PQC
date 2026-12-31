@@ -5391,7 +5391,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       try {
         await ann.enter(pair); await ann.button('Video call').first().click()
         if (!(await until(() => page.evaluate(() => window.asked), 30_000, 50))) return { there: null, seen: 'the camera wasn’t opened' }
-        await ann.button('Turn the camera off').click(); await wait(300); await ann.button('Turn the camera on').click()
+        await ann.button('Turn the camera off').click(); await wait(500); await ann.button('Turn the camera on').click() // within 350 ms it would count as a double click, see taps.ts
         const said = new Set(), heard = async () => (await ann.look()).toasts.forEach((one) => said.add(one.text))
         const shows = await until(async () => { await heard(); return page.evaluate(() => [...document.querySelectorAll('.call video')].some((one) => one.videoWidth > 0)) }, 25_000)
         await wait(1500); const { toasts } = await ann.look(), on = await ann.button('Turn the camera off').count()
@@ -5483,7 +5483,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   B331: {
     words: 'A message wasn’t sent because the contact’s identity had changed. The person compares the pictures on another device, and the message stays “Not sent” all the same',
     async run(_, c) {
-      const { lena, first, away } = await twoDevices(c), nils = c.people.noel ?? await c.add('noel', ['phone']), other = nils.gadgets[0], room = await c.together(lena, [nils])
+      const { lena, first, away } = await twoDevices(c), nils = await c.add(c.people.noel ? 'noor' : 'noel', ['phone']), other = nils.gadgets[0], room = await c.together(lena, [nils])
       await until(async () => (await away.rooms())?.some((one) => one.id === room), 20_000); await away.enter(room); await wait(1000)
       const waits = () => away.page.locator('.warning.failed').count(), verified = async () => (await ask(first, 'trust.contact', { user: nils.user })).verified
       const press = (one, name, ms) => until(async () => (await one.button(name).count()) && one.button(name).first().click({ timeout: 2000 }).then(() => true, () => false), ms)
@@ -5493,10 +5493,10 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { away.engine.line.late = { path: /\/sync\?/, body: /"conn_id":"encryption"/, ms: 1500 }; away.engine.line.set('good'); setTimeout(() => { away.engine.line.late = undefined }, 5000) }
       if (!(await until(waits, 40_000))) return { there: null, seen: { went: (await ask(other, 'timeline.open', { room })).items?.some((one) => one.text === 'are you there?'), shows: (await away.messages()).slice(-2).map((one) => [one.text, one.state]), contact: await ask(away, 'trust.contact', { user: nils.user }), look: (await away.look()).changed } }
       await first.enter(room); await other.enter(room); await wait(1500)
-      await first.page.evaluate((user) => window.ear.run('trust.verify', { user }), nils.user); await press(other, 'Start', 20_000)
-      await until(async () => (await first.page.getByTestId('emoji').count()) && other.page.getByTestId('emoji').count(), 30_000)
-      await Promise.all([press(first, 'They match', 5000), press(other, 'They match', 5000)])
-      if (!(await until(verified, 30_000))) return { there: null, seen: { says: (await first.look()).dialog } }
+      await first.page.evaluate((user) => window.ear.run('trust.verify', { user }), nils.user); const began = await press(other, 'Start', 30_000)
+      const both = await until(async () => (await first.page.getByTestId('emoji').count()) && other.page.getByTestId('emoji').count(), 45_000)
+      const pressed = await Promise.all([press(first, 'They match', 20_000), press(other, 'They match', 20_000)])
+      if (!(await until(verified, 40_000))) return { there: null, seen: { began: Boolean(began), both: Boolean(both), pressed: pressed.map(Boolean), first: (await first.look()).dialogs, other: (await other.look()).dialogs } }
       const came = await until(async () => (await ask(other, 'timeline.open', { room })).items?.some((one) => one.text === 'are you there?'), 25_000)
       for (const g of [first, other]) await g.button('Done').click({ timeout: 2000 }).catch(() => {})
       return { there: !came, seen: { came: Boolean(came), waits: await waits() } }
@@ -5608,7 +5608,8 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
     async run({ ann, ben, pair }) {
       const drop = (name) => ann.page.evaluate((name) => { const all = new DataTransfer(); all.items.add(new File(['words of a file'], name, { type: 'text/plain' })); document.querySelector('.conversation').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: all })) }, name)
       const files = ann.page.locator('dialog.dialog[open]'), incoming = ann.page.getByTestId('incoming')
-      await ann.enter(pair); await ben.enter(pair)
+      // What another test left in the box would stand in the place of the microphone.
+      await ann.enter(pair); await ben.enter(pair); await ann.field.fill('')
       await ann.button('Record a voice message').click(); await ann.page.getByText('Recording', { exact: true }).waitFor(); await wait(1500)
       await drop('while-speaking.txt'); const dropped = Boolean(await until(() => files.count(), 3000))
       if (dropped) { await files.getByRole('textbox', { name: 'Caption' }).fill('for later') }
@@ -5866,6 +5867,64 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { await ben.reload() }
     },
   },
+  B424: {
+    words: 'Someone pastes the whole file with their recovery key on a new device, and it says that the key doesn’t fit',
+    async run({ ben }, c) {
+      const { gadgets: [first], key } = c.people.uli ?? await c.add('uli', ['desktop'])
+      const other = await c.another(first.owner, 'phone', 'uli-pasting', false)
+      const field = other.page.getByLabel('Recovery key', { exact: true })
+      if (!key || !(await until(() => field.count(), 20_000))) return { there: null, seen: { key: Boolean(key), look: (await other.look()).heading } }
+      await field.fill(`Nacre recovery key\n\n${key}\n`); await other.button('Approve with the key').click()
+      const home = await until(async () => (await other.look()).heading === 'home', 30_000)
+      return { there: !home, seen: { home: Boolean(home), problems: (await other.look()).problems, ben: ben.name } }
+    },
+  },
+  B426: {
+    words: 'Someone writes an answer and looks into another chat: the words are still there afterwards, but they go out as if they answered nothing',
+    async run({ ann, ben, pair, second }) {
+      const text = `asked ${Date.now()}`; await ask(ben, 'timeline.send', { room: pair, text, mentions: [] })
+      await ann.enter(pair); const row = ann.page.locator('.message', { hasText: text }).last(); await row.waitFor({ timeout: 20_000 })
+      await row.locator('.bubble').click({ button: 'right' }); await ann.page.getByRole('menuitem', { name: 'Reply' }).click(); await ann.page.locator('.editing').waitFor({ timeout: 5000 })
+      await type(ann, 'Yes, do'); await wait(1200)
+      const answers = async () => (await until(async () => (await ann.page.locator('.editing').innerText().catch(() => '')).includes(text), 5000)) && (await box(ann)) === 'Yes, do'
+      await ann.enter(second); await wait(800); await ann.enter(pair); const back = await answers()
+      await ann.reload(); await until(async () => (await ann.look()).heading === 'home'); await ann.enter(pair); const later = await answers()
+      // And whoever takes the answer back has no answer the next time either.
+      await ann.button('Stop').click().catch(() => {}); await wait(1000); await ann.enter(second); await wait(500); await ann.enter(pair); await wait(1000)
+      const stays = await ann.page.locator('.editing').count(); await ann.field.fill('')
+      return { there: !back || !later || stays > 0, seen: { back: Boolean(back), later: Boolean(later), stays } }
+    },
+  },
+  B427: {
+    words: 'Someone types the address of their server, the password is wrong, and the app is closed meanwhile: it has forgotten the address',
+    async run(_, c) {
+      const g = (await c.blank('lena')).gadgets[0], field = (label) => g.page.getByLabel(label, { exact: true }), { url } = g.engine.line
+      await g.button('I already have an account').click(); await field('Server').fill(url); await field('Username').fill('nobody-here'); await field('Password').fill('wrong password')
+      await g.button('Sign in').click()
+      if (!(await until(async () => g.page.locator('.field-error').count(), 20_000))) return { there: null, seen: { look: await g.look() } }
+      await g.reload(); await g.button('Create account').waitFor({ timeout: 20_000 }); await wait(500)
+      const now = await field('Server').inputValue()
+      return { there: now !== url, seen: { now, url } }
+    },
+  },
+  B428: {
+    words: 'Someone looks for a person on another server: they stand in the list like anyone, and then it says that their account can’t receive protected messages',
+    async run({ ann }) {
+      const said = await ask(ann, 'rooms.start_chat', { user: '@mia:elsewhere.example' })
+      return { there: !/on another server/.test(said.error ?? ''), seen: said }
+    },
+  },
+  B429: {
+    words: 'Whoever types their whole address as the username, and no name, is called by that address',
+    async run(_, c) {
+      const g = (await c.blank('mei')).gadgets[0], name = `whole${Date.now() % 100000}`
+      const field = (label) => g.page.getByLabel(label, { exact: true })
+      await field('Server').fill(g.engine.line.url); await field('Username').fill(`@${name}:pqc.localhost`); await field('Password').fill(PASSWORD); await field('Again').fill(PASSWORD)
+      await g.button('Create account').click(); await g.button('Create recovery key').waitFor({ timeout: 60_000 })
+      const called = await until(async () => (await ask(g, 'account.profile'))?.name, 10_000)
+      return { there: called !== name, seen: { called, profile: await ask(g, 'account.profile') } }
+    },
+  },
   B332: {
     words: 'Someone starts over without their recovery key and presses “Create recovery key” while the server is still slow: they’re asked for the password again, or read that the device isn’t approved',
     async run(_, c) {
@@ -5927,7 +5986,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         const lost = await make('withcode', 'firstcode'); g.engine.line.set('good')
         const again = lost === 'done' ? lost : await make('withcode', ' firstcode ')
         // The same for the last answer, when the account is made already.
-        const h = (await c.blank('joost')).gadgets[0]
+        const h = (await c.blank('kofi')).gadgets[0]
         const last = (invite_code) => h.page.evaluate((args) => window.ear.run('account.register', args).then(() => 'done', (error) => error.message), { server: h.engine.line.url, username: 'codelast', password: 'a good long one 2', invite_code })
         h.engine.line.set('unheard'); const unheard = await last('nextcode'); h.engine.line.set('good')
         const afterwards = unheard === 'done' ? unheard : await last('nextcode')

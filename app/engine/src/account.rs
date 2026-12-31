@@ -44,7 +44,7 @@ use crate::{
     done,
     names::Picture,
     parse,
-    vault::{Secret, VaultError},
+    vault::Secret,
 };
 
 /// How long the lock waits until the other side knows that a check with pictures is over.
@@ -714,7 +714,11 @@ impl Engine {
             tracing::warn!("Couldn't reach the server: {error}");
             // The databases are opened here as well.
             crate::error::of_a_full_disk(&error).unwrap_or_else(|| match error {
-                ClientBuildError::SqliteStore(_) => VaultError::Damaged.into(),
+                ClientBuildError::SqliteStore(error) => crate::error::of_a_store(&error),
+                ClientBuildError::Http(_) => Error::new(
+                    "bad_server",
+                    "Nothing answers there. Check the address, your connection and the clock of this device.",
+                ),
                 _ => Error::new("bad_server", "No chat server answers at that address."),
             })
         })?;
@@ -807,8 +811,11 @@ impl Engine {
             // It was their own account from before, so this is a sign-in like any other.
             return Box::pin(self.open(client)).await;
         }
+        // Whoever leaves it open is called like their account, whatever they typed to get there.
+        let account = new_name(&args.username);
         let name = args.name.as_deref().map(str::trim);
-        if let Some(name) = name.filter(|name| !name.is_empty()) {
+        let name = name.filter(|name| !name.is_empty()).unwrap_or(&account);
+        if !name.is_empty() {
             let account = client.account();
             // It can be set again in the settings. The account is worth more.
             if let Err(error) = patiently!(account.set_display_name(Some(name))) {
@@ -979,8 +986,12 @@ impl Engine {
         let Some(mut saved) = self.saved_session().await else {
             return Err(Error::new("signed_out", "Sign in first."));
         };
-        // It may have moved since.
-        let client = self.client(&saved.server, None).await?;
+        // It may have moved since. The address was right, and nobody could change it here.
+        let client = self.client(&saved.server, None).await;
+        let client = client.map_err(|error| match error.code {
+            "bad_server" => Error::new("offline", "The server can’t be reached."),
+            _ => error,
+        })?;
         let meta = &saved.session.meta;
         let who = UserIdentifier::Matrix(meta.user_id.clone().into());
         let password = login::v3::Password::new(who, password.to_owned());

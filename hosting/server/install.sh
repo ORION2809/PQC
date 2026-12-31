@@ -50,11 +50,18 @@ say "Memory"
 memory=$(awk '/^MemTotal/ {print int($2 / 1024)}' /proc/meminfo)
 # Oracle's small machine has 1 GB. Building the ticket program, and Synapse next to PostgreSQL, need
 # more now and then, so a machine under 4 GB gets a swap file. The big one doesn't need it.
+# On a small disk it takes what can be spared, and never so much that nothing else fits.
 if [ "$memory" -lt 4096 ] && [ ! -s /swapfile ]; then
-  fallocate -l 4G /swapfile
-  chmod 600 /swapfile
-  mkswap -q /swapfile
-  echo '/swapfile none swap sw 0 0' >> /etc/fstab
+  swap=$(($(df --output=avail -m / | tail -1) - ${NACRE_ROOM:-1500}))
+  [ "$swap" -le 4096 ] || swap=4096
+  if [ "$swap" -ge 512 ]; then
+    rm -f /swapfile.part
+    fallocate -l "${swap}M" /swapfile.part
+    chmod 600 /swapfile.part
+    mkswap -q /swapfile.part
+    mv /swapfile.part /swapfile
+    grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+  fi
 fi
 if [ -s /swapfile ] && ! grep -q '^/swapfile ' /proc/swaps; then
   swapon /swapfile
@@ -71,6 +78,11 @@ if [ ! -s /etc/nacre/name ]; then
   # People's addresses end with it, so it can never change.
   echo "${NACRE_NAME:-${ip//./-}.sslip.io}" > /etc/nacre/name
   echo "${NACRE_TURN_NAME:-turn-${ip//./-}.sslip.io}" > /etc/nacre/turn-name
+fi
+# The machine can move, its name can't. Calls look for it at this address.
+if [ -n "${NACRE_IP:-}" ] && [ "$only" != get ]; then
+  [[ $NACRE_IP =~ ^[0-9]+(\.[0-9]+){3}$ ]]
+  echo "$NACRE_IP" > /etc/nacre/ip
 fi
 name=$(< /etc/nacre/name) turn=$(< /etc/nacre/turn-name) ip=$(< /etc/nacre/ip)
 say "$name"
@@ -188,8 +200,14 @@ sql() { runuser -u postgres -- psql -qAt -v ON_ERROR_STOP=1 "$@"; }
 for _ in $(seq 30); do sql -c 'select 1' > /dev/null 2>&1 && break; sleep 1; done
 # No password: PostgreSQL knows the system user at the other end of its socket.
 [ "$(sql -c "select 1 from pg_roles where rolname = 'synapse'")" ] || sql -c 'create role synapse login'
-[ "$(sql -c "select 1 from pg_database where datname = 'synapse'")" ] ||
+if [ ! "$(sql -c "select 1 from pg_database where datname = 'synapse'")" ]; then
+  # An empty one would look like a server that lost everyone, and the nightly copies would become empty too.
+  if [ -s /var/lib/nacre/version ]; then
+    say "The database is gone. sudo nacre-restore brings back the newest copy"
+    false
+  fi
   sql -c "create database synapse owner synapse encoding 'UTF8' locale 'C' template template0"
+fi
 
 say "Settings"
 python3 "$here/settings.py" "$name" "$turn" "$ip" "$memory"
@@ -216,6 +234,9 @@ if [ ! -s /etc/letsencrypt/live/nacre/fullchain.pem ]; then
   certbot certonly -n --standalone --agree-tos --register-unsafely-without-email --key-type ecdsa \
     ${NACRE_ACME_SERVER:+--server "$NACRE_ACME_SERVER"} \
     --cert-name nacre -d "$name" -d "$turn"
+fi
+# Also when the machine went off before it got here the first time, or no renewal would ever work.
+if ! grep -q '^authenticator = webroot' /etc/letsencrypt/renewal/nacre.conf; then
   # Later ones go through Caddy, so that nothing has to stop.
   sed -i 's/^authenticator = .*/authenticator = webroot/' /etc/letsencrypt/renewal/nacre.conf
   printf 'webroot_path = /var/www/nacre,\n[[webroot_map]]\n%s = /var/www/nacre\n%s = /var/www/nacre\n' "$name" "$turn" >> /etc/letsencrypt/renewal/nacre.conf
