@@ -614,14 +614,8 @@ async fn shut_out(active: &Active, new: &Removed) -> Result<()> {
     if let Some(known) = &known {
         say_who_gets_keys(client, known).await?;
     }
-    let here: Removed = load(client, REMOVED_HERE).await?.unwrap_or_default();
-    if new.keys().any(|id| here.contains_key(id)) {
-        crate::blocked::confirm(active).await?;
-        crate::aside::confirm(active).await?;
-    } else {
-        active.blocked.notify_one();
-        active.aside.notify_one();
-    }
+    crate::blocked::doubt(active).await?;
+    crate::aside::doubt(active).await?;
     // What the user's devices said to each other signed until now doesn't count any more, and one of them may
     // not have read it yet.
     crate::own::tell_about_all_groups(client).await?;
@@ -631,24 +625,38 @@ async fn shut_out(active: &Active, new: &Removed) -> Result<()> {
     put(client, HALF, &half).await
 }
 
-/// The server can hold the news of a removed device back from another one that has just come, while that one
-/// takes everything from the backup. Both know the key of it, so what this one took by then can be theirs.
-async fn doubt_what_they_wrote(client: &Client) -> Result<()> {
+/// Since when each of those that were removed is out, by the clock here.
+async fn out_here(client: &Client) -> Result<BTreeMap<String, u64>> {
     let out = kept_out(client).await?;
     let here: Removed = load(client, REMOVED_HERE).await?.unwrap_or_default();
     let when = removed(client).await?.into_iter();
     // Those without a time are from before it was noted.
     let when = when.filter(|(id, at)| *at > 1 && out.contains(id));
     // Somebody who lost their phone signs in on a new one and removes the other from there, minutes later. What
-    // this one took from the backup until then is fine.
-    let when = when.map(|(id, at)| {
-        let here = here.get(&id).copied();
-        (
-            id.to_string(),
-            here.unwrap_or(crate::clock::here(at).saturating_sub(CLOCKS_DIFFER)),
-        )
-    });
-    let when: BTreeMap<_, _> = when.collect();
+    // this one took from the backup or the account until then is fine.
+    Ok(when
+        .map(|(id, at)| {
+            let here = here.get(&id).copied();
+            (
+                id.to_string(),
+                here.unwrap_or(crate::clock::here(at).saturating_sub(CLOCKS_DIFFER)),
+            )
+        })
+        .collect())
+}
+
+/// The same by the server's clock.
+pub(crate) async fn since_when_out(client: &Client) -> Result<BTreeMap<String, u64>> {
+    let all = out_here(client).await?.into_iter();
+    Ok(all
+        .map(|(id, at)| (id, crate::clock::at_the_server(at)))
+        .collect())
+}
+
+/// The server can hold the news of a removed device back from another one that has just come, while that one
+/// takes everything from the backup. Both know the key of it, so what this one took by then can be theirs.
+async fn doubt_what_they_wrote(client: &Client) -> Result<()> {
+    let when = out_here(client).await?;
     if let Some(since) = when.values().min() {
         let who = client.encryption().doubt_notes(*since).await;
         let who = who.map_err(internal)?;

@@ -151,7 +151,8 @@ pub(crate) async fn start(room: &Room) -> Result<()> {
     let content = setting.get_field::<Value>("content").ok().flatten();
     let content = content.unwrap_or_default();
     let seconds = content["seconds"].as_u64().unwrap_or(0);
-    if seconds > 0 && said(room).await?.is_none() {
+    // Also that they stay: somebody else's app can still have an older word.
+    if said(room).await?.is_none() {
         note(room, Said { seconds, at }).await?;
     }
     Ok(())

@@ -35,7 +35,9 @@ use crate::{
     clock::there,
     devices,
     disappearing::{internal, now},
-    let_in, rooms, timer, trust,
+    let_in,
+    lists::{Hearsay, List},
+    rooms, timer, trust,
 };
 
 const KIND: &str = "io.github.orion2809.known";
@@ -149,15 +151,15 @@ struct Known {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     people: People,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    blocked: blocked::People,
+    blocked: List,
     /// What is muted or archived.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    aside: aside::Said,
-    /// The same, as only the signed lists in the account say it. Whoever knows of a removed device doesn't take it.
+    aside: List,
+    /// The same, as this device only heard it, with who told it.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    blocked_seen: blocked::People,
+    blocked_heard: Hearsay,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    aside_seen: aside::Said,
+    aside_heard: Hearsay,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     groups: BTreeMap<OwnedRoomId, let_in::Known>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -614,29 +616,29 @@ async fn gone_since(client: &Client, since: u64) -> Result<Vec<Known>> {
 /// Whom the user blocked, and what they muted or archived.
 async fn lists(client: &Client) -> Result<Vec<Known>> {
     let mut parts = Vec::new();
-    let (people, seen) = blocked::all(client).await?;
+    let (people, heard) = blocked::all(client).await?;
     for blocked in in_parts(people) {
         parts.push(Known {
             blocked,
             ..Known::default()
         });
     }
-    for blocked_seen in in_parts(seen) {
+    for blocked_heard in in_parts(heard) {
         parts.push(Known {
-            blocked_seen,
+            blocked_heard,
             ..Known::default()
         });
     }
-    let (marks, seen) = aside::all(client).await?;
+    let (marks, heard) = aside::all(client).await?;
     for aside in in_parts(marks) {
         parts.push(Known {
             aside,
             ..Known::default()
         });
     }
-    for aside_seen in in_parts(seen) {
+    for aside_heard in in_parts(heard) {
         parts.push(Known {
-            aside_seen,
+            aside_heard,
             ..Known::default()
         });
     }
@@ -1066,11 +1068,12 @@ async fn hear(active: &Active, message: ToDeviceMessage) -> Result<News> {
     if !known.devices.is_empty() {
         devices::heard(active, devices::mark(&by), known.devices).await?;
     }
-    if !known.blocked.is_empty() || !known.blocked_seen.is_empty() {
-        blocked::hear(active, &known.blocked, &known.blocked_seen).await?;
+    let by_whom = devices::mark(&by);
+    if !known.blocked.is_empty() || !known.blocked_heard.is_empty() {
+        blocked::hear(active, &by_whom, &known.blocked, &known.blocked_heard).await?;
     }
-    if !known.aside.is_empty() || !known.aside_seen.is_empty() {
-        aside::hear(active, known.aside, known.aside_seen).await?;
+    if !known.aside.is_empty() || !known.aside_heard.is_empty() {
+        aside::hear(active, &by_whom, &known.aside, &known.aside_heard).await?;
     }
     for (room, with) in known.with {
         rooms::hear_with(client, &room, &with).await?;

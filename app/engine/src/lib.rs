@@ -27,6 +27,7 @@ mod gone;
 mod http;
 mod keys;
 mod let_in;
+mod lists;
 mod memory;
 mod missing;
 mod names;

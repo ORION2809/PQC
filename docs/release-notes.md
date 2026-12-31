@@ -27,6 +27,7 @@ Nacre Chat is an app for chats and calls on a server that you or someone you kno
 - Nothing arrives after you swipe the app away, until you open it again.
 - The app can't talk to Element, Signal or anything else.
 - This version was installed, used for chats and video calls, and updated on emulators with Android 10 to 16 before it came here, also with someone who still had the version before it.
+- Calls work once both people have this version. With an older one on the other side it doesn't ring, or nothing is heard.
 - The server can see who talks to whom and when. [The full list](https://orion2809.github.io/PQC/what-a-chat-server-sees/)
 
 A bug: [open an issue](https://github.com/ORION2809/PQC/issues). A weakness: please use *Security → Report a vulnerability* and not a public issue.

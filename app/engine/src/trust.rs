@@ -1408,9 +1408,13 @@ impl Engine {
         // before it was removed, and gave it to another one. So it takes no other's place.
         // An app from before doesn't say that it made it.
         if !one.made && known.is_some() {
-            let nobody_is_out = crate::devices::who_is_out(client).await?.is_empty();
-            if !nobody_is_out || backup.is_enabled().await? {
+            if !crate::devices::who_is_out(client).await?.is_empty() || known.as_ref() == Some(&key)
+            {
                 return Ok(false);
+            }
+            // The backup here can be over a moment later, because that one is made anew.
+            if backup.is_enabled().await? {
+                return Ok(true);
             }
         }
         if !one.made && is_any_made {

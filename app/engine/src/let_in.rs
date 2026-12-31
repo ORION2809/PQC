@@ -1003,6 +1003,12 @@ pub(crate) async fn start(client: &Client) -> Result<()> {
         return Ok(());
     }
     for room in client.joined_rooms() {
+        // Nobody noted yet whom a chat for two is with if nothing was written there from here. With a book it
+        // would be a group from now on.
+        if crate::rooms::note_if_for_two(&room).await? {
+            start_timer(&room).await;
+            continue;
+        }
         // What this device had before it asks the server again. If it doesn't know everyone, it has to ask.
         let there = match room.are_members_synced() && own_note(&room).await?.is_none() {
             true => Some(room.members_no_sync(RoomMemberships::ACTIVE).await?),
@@ -1019,11 +1025,15 @@ pub(crate) async fn start(client: &Client) -> Result<()> {
             }
         })
         .await?;
-        if let Err(error) = crate::timer::start(&room).await {
-            tracing::warn!("How long messages stayed in a chat isn't known: {error}");
-        }
+        start_timer(&room).await;
     }
     save(client, STARTED, &true).await
+}
+
+async fn start_timer(room: &Room) {
+    if let Err(error) = crate::timer::start(room).await {
+        tracing::warn!("How long messages stayed in a chat isn't known: {error}");
+    }
 }
 
 /// When the server says that they came, or left.

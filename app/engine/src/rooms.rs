@@ -1936,6 +1936,21 @@ pub(crate) async fn remember_contact(room: &Room) -> Result<()> {
     }
 }
 
+/// Returns whether it's a chat for two, as far as this device knows.
+pub(crate) async fn note_if_for_two(room: &Room) -> Result<bool> {
+    Ok(match remembered(room).await? {
+        Some(Known::Group) => false,
+        Some(_) => true,
+        None => match contact(room) {
+            Some(contact) if !let_in::knows_people(room).await? => {
+                remember(room, &format!("{SHOWN}{contact}")).await?;
+                true
+            }
+            _ => false,
+        },
+    })
+}
+
 /// Remember that this isn't a chat for two. The server could say later that it's one, with somebody of
 /// its own, and then nobody would ask any more who let them in.
 async fn is_a_group(room: &Room) -> Result<()> {
