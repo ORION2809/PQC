@@ -147,7 +147,8 @@ const invite = async (one, who, name) => {
   await one.button('New chat').first().click()
   await one.page.getByLabel('Find people').fill(address(who))
   await one.page.locator('.person', { hasText: address(who) }).click()
-  await one.page.locator('.conversation-title', { hasText: name }).waitFor()
+  // Until they accept, their address stands there.
+  await one.page.locator('.conversation-title', { hasText: new RegExp(`${name}|${who}${id}`) }).waitFor()
 }
 let key
 

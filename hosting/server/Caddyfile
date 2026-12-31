@@ -81,7 +81,7 @@ https://@NAME@:8443 {
 	# chat for everybody and begins another one. And everything that the app does need has a newer address than
 	# those with api/v1. One signs out all devices without the password. The last ones are from before there was the way
 	# in which the app gets its news. Somebody who hasn't accepted an invitation could read along with them.
-	@unused path_regexp ^/_matrix/client/(api/.*|.*/(register/available|pushers/set|knock/[^/]+|upgrade|logout/all|notifications|initialSync|events|events/[^/]+|(v3|r0)/sync))$
+	@unused path_regexp ^/_matrix/client/(api/.*|(v3|r0|v1|unstable)/sync|.*/(register/available|pushers/set|knock/[^/]+|upgrade|logout/all|notifications|initialSync|events|events/[^/]+))$
 	handle @unused {
 		header Content-Type application/json
 		respond `{"errcode":"M_UNRECOGNIZED","error":"Not on this server"}` 404

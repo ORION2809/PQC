@@ -1659,7 +1659,7 @@ impl Encryption {
     /// `matrix_sdk_base::crypto::store::Store::share_only_with`.
     pub async fn share_only_with(
         &self,
-        devices: Option<&BTreeSet<String>>,
+        devices: Option<&std::collections::BTreeSet<String>>,
     ) -> Result<(), Error> {
         let olm = self.client.olm_machine().await;
         let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;

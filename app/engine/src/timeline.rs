@@ -2433,7 +2433,7 @@ mod tests {
         let mut salted = text.clone();
         salted["content"][SALT] = json!("one");
         let (name, print) = fingerprint(&raw(&salted)).unwrap();
-        assert_eq!(name, "io.github.orion2809.answers.salted");
+        assert_eq!(name, "io.github.orion2809.answers.whole");
         let answer = reply(json!({ "body": "Yes", name: print }));
         assert!(is_answered_by(&raw(&salted), &answer));
         assert!(!is_answered_by(&raw(&text), &answer));

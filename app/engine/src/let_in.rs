@@ -447,6 +447,10 @@ pub(crate) struct Out {
     /// How often they had been let in by then, if whoever says it knows. That doesn't hang on any clock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     often: Option<u64>,
+    /// Until when whoever says it had heard nothing else, by the server's clock. A message can have been written long
+    /// before it's encrypted, and only its words say when that was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    still: Option<u64>,
 }
 
 /// How often each of them was let in and out, and whether this device only heard so. And the name of the rest.
@@ -635,11 +639,16 @@ impl Book {
     /// Somebody who may take people out goes on saying that this one is out, long after somebody else let them in
     /// again. Whoever says so would have heard of that. Two who were taken out one after the other could do it with
     /// the server: the second one lets the first one in just before they go, and only some of the group hear of it.
-    fn is_still_out(&mut self, user: &UserId, said: u64) {
-        let at = self.words.at.get(user).copied().unwrap_or(0);
-        if !self.by_themselves(user) && at.saturating_add(HEARD_BY_THEN) <= said {
+    fn is_still_out(&mut self, user: &UserId, still: u64) {
+        if self.by_themselves(user) {
+            return;
+        }
+        let heard = still.saturating_sub(HEARD_BY_THEN);
+        if self.words.at.get(user).copied().unwrap_or(0) <= heard {
             self.words.put_out(user);
         }
+        // That word can come later than this one.
+        self.words.went(user, heard);
     }
 
     /// Somebody who may says it too, unless that was about an earlier time.
@@ -1359,7 +1368,13 @@ pub(crate) async fn put_out(room: &Room, user: &UserId) -> Result<Before> {
         book.words.went(user, at);
         let user = user.to_owned();
         book.half_out.insert(user.clone(), came);
-        book.out_here.insert(user.clone(), Out { user, at, often });
+        let out = Out {
+            user: user.clone(),
+            at,
+            often,
+            still: None,
+        };
+        book.out_here.insert(user, out);
         // The newest ones are enough, and a message shouldn't get long.
         while book.out_here.len() > MOST_OUT {
             let oldest = book.out_here.values().min_by_key(|out| out.at);
@@ -1452,10 +1467,16 @@ pub(crate) async fn who_is_out(room: &Room) -> Vec<Out> {
     let Ok(book) = load::<Book>(&room.client(), &key(room)).await else {
         return Vec::new();
     };
-    let since = right_now().saturating_sub(SAID_FOR);
+    let now = right_now();
+    let since = now.saturating_sub(SAID_FOR);
     let out = book.out_here.values();
+    // Not to the second: whoever reads many messages looks at each word once.
+    let still = Some(now - now % HEARD_BY_THEN);
     out.filter(|out| out.at >= since && !book.words.has(&out.user))
-        .cloned()
+        .map(|out| Out {
+            still,
+            ..out.clone()
+        })
         .collect()
 }
 
@@ -1571,6 +1592,7 @@ pub(crate) async fn tell_who_was_taken_out(room: &Room, user: &UserId, is_out: b
         user: user.to_owned(),
         at,
         often: None,
+        still: None,
     });
     let is_over = tokio::sync::Notify::new();
     let telling = async {
@@ -1610,7 +1632,13 @@ pub(crate) async fn tell_that_we_go(room: &Room, heard: &AtomicBool) {
     let often = None;
     // Nobody listens any more to somebody who is gone, and the news about these can come after that.
     let others = who_is_out(room).await;
-    tell_who_is_out(room, Out { user, at, often }, others, heard).await;
+    let out = Out {
+        user,
+        at,
+        often,
+        still: None,
+    };
+    tell_who_is_out(room, out, others, heard).await;
 }
 
 /// If that can't be read right now it's no: only the server would say so.
@@ -1770,7 +1798,13 @@ async fn note_who_is_out(
     // They're read in `learn`, because the news of all chats wait for this here.
     let (with, is_whole) = who_is_there(room, sender).await?;
     let after = change(room, |book| {
-        for (Out { user, at, often }, may) in &count {
+        for (out, may) in &count {
+            let Out {
+                user,
+                at,
+                often,
+                still,
+            } = out;
             let before = book.words.outside.get(user).copied().unwrap_or(0);
             if user == sender {
                 if book.stay.contains(user) {
@@ -1797,8 +1831,8 @@ async fn note_who_is_out(
                 book.words.went(user, (*at).min(until));
                 book.is_out_anyway(user, says_so);
                 book.is_sure_if(user, says_so);
-                if user != sender {
-                    book.is_still_out(user, until);
+                if let Some(still) = still.filter(|_| user != sender) {
+                    book.is_still_out(user, still.min(until));
                 }
             } else {
                 book.is_unsure(user, before);
@@ -2770,6 +2804,12 @@ pub(crate) async fn known_otherwise(
     known_otherwise_in(room, &book, people).await
 }
 
+/// Whether those who say who somebody is agree that it's `now`, or say what they were called `earlier`.
+fn is_said_by_all(names: &[&String], now: &String, earlier: &[String]) -> bool {
+    let mut others = names.iter().filter(|name| **name != now);
+    names.contains(&now) && others.all(|name| earlier.contains(name))
+}
+
 async fn known_otherwise_in(
     room: &Room,
     book: &Book,
@@ -2804,12 +2844,8 @@ async fn known_otherwise_in(
         };
         // All of them have to agree. One who helps the server could say that it's right, against those who know
         // better. Somebody may not have heard yet that they have a new one: this device saw the earlier ones.
-        if names.contains(&&now) {
-            let earlier = identity.earlier();
-            let mut others = names.iter().filter(|name| **name != &now);
-            if others.all(|name| earlier.contains(*name)) {
-                continue;
-            }
+        if is_said_by_all(&names, &now, &identity.earlier()) {
+            continue;
         }
         if accepted_as(&client, &user).await? != Some(now) {
             otherwise.push(user);
@@ -4214,6 +4250,19 @@ mod tests {
         assert!(parts[0].said.words.inside.keys().eq([eve]));
     }
 
+    /// One who helps the server says that somebody false is right, and Ann knows better.
+    #[test]
+    fn one_word_doesnt_outweigh_the_others() {
+        let [right, wrong] = ["right", "wrong"].map(str::to_owned);
+        let agree = super::is_said_by_all;
+        assert!(agree(&[&right, &right], &right, &[]));
+        assert!(!agree(&[&wrong, &right], &wrong, &[]));
+        assert!(!agree(&[&right], &wrong, &[]));
+        // Somebody hasn't heard yet that they have a new one, and this device saw the one from before.
+        assert!(agree(&[&wrong, &right], &right, &[wrong.clone()]));
+        assert!(!agree(&[&wrong], &right, &[wrong.clone()]));
+    }
+
     /// Mia and Max were taken out. Max let Mia in again just before that, and only some have heard of it.
     #[test]
     fn whoever_is_said_to_be_out_long_after_they_came_back_is_out() {
@@ -4238,12 +4287,20 @@ mod tests {
 
         book.is_still_out(&mia, soon + 1);
         assert!(!book.words.has(&mia));
-        // Said once more, the same word of Max doesn't bring them back.
-        let mut again = Words::default();
-        again.inside.insert(mia.clone(), 2);
-        again.at.insert(mia.clone(), now);
-        book.words.take_in(&again);
-        assert!(!book.words.has(&mia));
+        // Neither the same word of Max brings them back, nor one that he kept for later.
+        let word = |often: u64, at: u64| {
+            let mut words = Words::default();
+            words.inside.insert(mia.clone(), often);
+            words.at.insert(mia.clone(), at);
+            words
+        };
+        for often in [2, 3] {
+            book.words.take_in(&word(often, now));
+            assert!(!book.words.has(&mia));
+        }
+        // Somebody who belongs there lets them in after that.
+        book.words.take_in(&word(4, now + 1));
+        assert!(book.words.has(&mia));
     }
 
     /// The laptop believed somebody whom this device has never seen, and can't pass on who that was.
