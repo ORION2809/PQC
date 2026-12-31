@@ -2019,10 +2019,18 @@ async fn what_it_belongs_to(
         more.insert(BELONGS_TO.to_owned(), name);
     }
     if how == "m.replace"
-        && let Some(end) = disappearing::expires_at(message.raw())
+        && let Some((end, end_there)) = disappearing::ends(message.raw())
     {
+        // By the server's clock if that is known: with a date set by hand every change would go at once.
+        let left = match crate::clock::there_for_sure() {
+            Some(there) => end_there.saturating_sub(there),
+            None => end.saturating_sub(disappearing::now()),
+        };
         // One second more, or it could be gone while the message still shows.
-        let left = end.saturating_sub(disappearing::now()) / 1000 + 1;
+        // No clock makes it stay longer than the message was meant to.
+        let whole = name("content").and_then(|content| content[EXPIRES_IN].as_u64());
+        let whole = whole.unwrap_or(0).min(disappearing::LONGEST);
+        let left = (left / 1000 + 1).min(whole.saturating_add(1));
         more.insert(EXPIRES_IN.to_owned(), left.into());
     }
     // The list of chats, the notices and the search only see the change.

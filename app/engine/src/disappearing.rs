@@ -59,6 +59,9 @@ pub(crate) struct Ending {
     /// Since when this device's clock says that it's over and the server's doesn't.
     #[serde(default)]
     doubt: Option<u64>,
+    /// This device's clock was wrong by days when this was worked out, so both ends are.
+    #[serde(default)]
+    unclear: bool,
 }
 
 impl Ending {
@@ -88,6 +91,8 @@ pub(crate) struct Endings {
     changed: tokio::sync::Notify,
     /// What someone is taking back right now.
     at_work: std::sync::Mutex<HashSet<OwnedEventId>>,
+    /// Held while the server is asked what it did while this device was away.
+    online: Arc<tokio::sync::Mutex<()>>,
     /// Held while the server is asked to delete what has gone from here.
     server: Arc<tokio::sync::Mutex<()>>,
     /// When to ask it again.
@@ -173,6 +178,13 @@ pub(crate) fn expires_at<T>(event: &Raw<T>) -> Option<u64> {
     let seconds = Some(seconds).filter(|seconds| *seconds > 0)?;
     let end = sent(&json)? + seconds * 1000;
     Some(crate::clock::here(end))
+}
+
+/// The same, and by the server's clock.
+pub(crate) fn ends<T>(event: &Raw<T>) -> Option<(u64, u64)> {
+    let json: Value = event.deserialize_as_unchecked().ok()?;
+    let seconds = json["content"][EXPIRES_IN].as_u64()?.min(LONGEST);
+    Some((expires_at(event)?, sent(&json)? + seconds * 1000))
 }
 
 pub(crate) fn is_over<T>(event: &Raw<T>) -> bool {
@@ -337,8 +349,17 @@ impl Engine {
             loop {
                 let Some(active) = weak.upgrade() else { return };
                 let wait = engine.end_what_is_over(&active).await;
-                if matches!(active.sync.state().get(), SyncState::Running) {
-                    engine.note_online(&active).await;
+                // Not here: the server can take long for it, and what ends meanwhile would stay.
+                if matches!(active.sync.state().get(), SyncState::Running)
+                    && let Ok(turn) = active.endings.online.clone().try_lock_owned()
+                {
+                    let (engine, weak) = (engine.clone(), Arc::downgrade(&active));
+                    active.spawn(async move {
+                        let _turn = turn;
+                        if let Some(active) = weak.upgrade() {
+                            engine.note_online(&active).await;
+                        }
+                    });
                 }
                 let endings = active.endings.clone();
                 drop(active);
@@ -381,6 +402,13 @@ impl Engine {
         for (id, mut ending) in due {
             if active.endings.is_at_work(&id) {
                 continue;
+            }
+            if ending.unclear && !crate::clock::is_far_off() {
+                active.reckon_anew(&id, &mut ending).await;
+                if ending.at > now() {
+                    wait = wait.min(Duration::from_millis(ending.at - now()));
+                    continue;
+                }
             }
             // What is emptied here can't be brought back. A clock that is wrong for a moment, with
             // a battery that was empty or a date set by hand, is no reason for that.
@@ -476,8 +504,10 @@ impl Engine {
             if due > now() {
                 return Some(Duration::from_millis(due - now()));
             }
-            if !self.may_step_in(room, id).await {
-                return None;
+            match self.may_step_in(room, id).await {
+                Ok(true) => (),
+                Ok(false) => return None,
+                Err(error) => return (!is_final(&error)).then_some(TRY_AGAIN),
             }
         }
         // Somebody can change a message thousands of times and leave it to others to delete all of that. The
@@ -498,16 +528,16 @@ impl Engine {
     }
 
     /// Someone else's message that its own device hasn't deleted.
-    async fn may_step_in(&self, room: &Room, id: &EventId) -> bool {
+    async fn may_step_in(&self, room: &Room, id: &EventId) -> Result<bool> {
         let Ok(Some(me)) = room.get_member_no_sync(room.own_user_id()).await else {
-            return false;
+            return Ok(false);
         };
+        if !me.can_redact_other() {
+            return Ok(false);
+        }
         // The copy here is empty either way.
-        me.can_redact_other()
-            && room
-                .event(id, None)
-                .await
-                .is_ok_and(|event| !is_deleted(event.raw()))
+        let event = room.event(id, None).await.map_err(Error::from)?;
+        Ok(!is_deleted(event.raw()))
     }
 }
 
@@ -570,6 +600,47 @@ impl Active {
         cache.empty_our_copies(events).await.map_err(internal)
     }
 
+    /// The clock is right again, so the message itself says when it ends.
+    async fn reckon_anew(&self, id: &EventId, ending: &mut Ending) {
+        let Some(room) = self.client.get_room(&ending.room) else {
+            return;
+        };
+        let Some(event) = on_this_device(&room, id).await else {
+            return;
+        };
+        let Some((at, there)) = ends(event.raw()) else {
+            return;
+        };
+        (ending.at, ending.there) = (at, Some(there));
+        (ending.unclear, ending.doubt) = (false, None);
+        self.put_ending(id, Some(ending.clone())).await;
+    }
+
+    /// A change that got here when this device's clock said that its message is over. It ends the way the
+    /// message does: not before the server's clock says so too.
+    pub(crate) async fn end_with<T>(&self, room: &Room, edit: &EventId, first: &Raw<T>, own: bool) {
+        let Some((at, there)) = ends(first) else {
+            return;
+        };
+        if self.ending_of(edit).await.is_some() {
+            return;
+        }
+        let ending = Ending {
+            room: room.room_id().to_owned(),
+            at,
+            own,
+            taken_back: false,
+            if_begun: false,
+            emptied: false,
+            edits: vec![],
+            there: Some(there),
+            doubt: None,
+            unclear: crate::clock::is_far_off(),
+        };
+        self.put_ending(edit, Some(ending)).await;
+        self.endings.changed.notify_one();
+    }
+
     /// Call `save_endings` after the last one.
     pub(crate) async fn remember_ending<T>(&self, room: &Room, id: &EventId, event: &Raw<T>) {
         let Some(at) = expires_at(event) else { return };
@@ -593,6 +664,7 @@ impl Active {
             edits: vec![],
             there: Some(there + seconds * 1000),
             doubt: None,
+            unclear: crate::clock::is_far_off(),
         };
         crate::ended::remember(&self.client, id, ending.at).await;
         crate::ended::remember_newest(&self.client, &ending.room, there, ending.at).await;
@@ -614,6 +686,7 @@ impl Active {
             edits: vec![],
             there: None,
             doubt: None,
+            unclear: false,
         };
         let at_work = AtWork::on(&self.endings, id);
         rest.edits = edits_of(room, id).await?;
@@ -666,6 +739,7 @@ impl Active {
             edits: vec![],
             there: None,
             doubt: None,
+            unclear: false,
         };
         self.put_ending(id, Some(late)).await;
         self.endings.changed.notify_one();
@@ -755,6 +829,7 @@ mod tests {
             edits: vec![],
             there: Some(end),
             doubt: None,
+            unclear: false,
         };
         // Both clocks agree.
         assert!(!ending.clone().is_doubtful(end, Some(end)));

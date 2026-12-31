@@ -10,7 +10,7 @@ import { Confirm, Mark, Toasts } from './parts/basics'
 import { Boundary, Failed } from './parts/Boundary'
 import { useAutoLock } from './lock'
 import { useNotifications } from './notifications'
-import { app, recoveryInSettings, recoveryKept, refresh, say, textSize, theme, today, usePart, useStore } from './store'
+import { app, connection, recoveryInSettings, recoveryKept, recoveryLater, refresh, say, textSize, theme, today, usePart, useStore } from './store'
 import { inShell, whenClosed } from './system'
 
 /** Goes up when the device comes to another time zone. All times on the page are written anew then. */
@@ -102,6 +102,8 @@ function Screen({ phase, trips }: { phase: string; trips: number }) {
   // Closing the app before the key was written down starts over with a new key.
   const keptKey = useStore(recoveryKept)
   const inSettings = useStore(recoveryInSettings)
+  const later = useStore(recoveryLater)
+  const offline = useStore(connection) === 'offline'
   if (phase === 'ready' && !keptKey && !inSettings) return <Recovery key="recovery" />
   switch (phase) {
     case 'starting':
@@ -123,7 +125,7 @@ function Screen({ phase, trips }: { phase: string; trips: number }) {
     case 'needs_approval':
       return <Approve />
     case 'needs_recovery':
-      return inSettings ? <Home key={trips} /> : <Recovery key="recovery" />
+      return inSettings || (later && offline) ? <Home key={trips} /> : <Recovery key="recovery" />
     default:
       return <Home key={trips} />
   }

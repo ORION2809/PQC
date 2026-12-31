@@ -222,7 +222,7 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
 
 function Round({ icon, label, look = '', on, onClick }: { icon: ReactNode; label: string; look?: string; on?: boolean; onClick: () => void }) {
   return (
-    <button type="button" className={`round ${look}`} aria-pressed={on} onClick={onClick} aria-label={label} title={label}>{icon}</button>
+    <button type="button" className={`round ${look}`} data-on={on} onClick={onClick} aria-label={label} title={label}>{icon}</button>
   )
 }
 
@@ -415,7 +415,7 @@ function SmallCall({ now }: { now: Call }) {
         <Maximize2 size={16} aria-hidden />
       </button>
       <Round icon={now.mic ? <Mic size={18} /> : <MicOff size={18} />} label={now.mic ? 'Mute' : 'Unmute'} on={!now.mic} onClick={() => setMic(!now.mic)} />
-      <Round icon={<PhoneOff size={18} />} label="Leave the call" look="end" onClick={leaveCall} />
+      <Round icon={<PhoneOff size={18} />} label="Leave the call" look="end" onClick={() => { giveBack(null); void leaveCall() }} />
     </div>
   )
 }

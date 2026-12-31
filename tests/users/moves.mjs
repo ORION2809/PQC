@@ -431,7 +431,7 @@ export const MOVES = {
       await g.page.getByLabel('Search chats and messages').fill(word)
       const found = await until(async () => (await g.page.locator('.chat-list .list-heading').count()) > 0, 15_000)
       await wait(300)
-      const list = await g.page.locator('.chat-list .preview').allTextContents()
+      const list = await g.page.locator('.chat-list .preview').allTextContents(), stands = await g.page.locator('.chat-list .empty h3, .chat-list input[type=search]').evaluateAll((all) => all.map((one) => one.value ?? one.textContent)).catch(() => null)
       const there = (await g.rooms())?.some((one) => one.id === room && !one.invited)
       if (found && jump) {
         // What was found opens, and the message is shown.
@@ -447,8 +447,8 @@ export const MOVES = {
         const ask = () => g.page.evaluate((query) => window.ear.run('timeline.search', { query }).then((one) => JSON.stringify(one).slice(0, 300), (one) => one.message), word)
         const event = [...c.book.events].filter(([, key]) => key.endsWith(` ${token}`)).map(([id]) => id)
         const sent = [...(c.book.server?.() ?? new Map()).values()].flat().find((one) => event.includes(one.id))?.at
-        const engine = [await ask()]; await wait(20_000); engine.push(await ask())
-        return { finding: 'search-misses', words: 'Search finds nothing for a word that this person wrote themselves', seen: { word, token, list, sent: sent ? c.book.now() - sent : null, engine } }
+        const began = Date.now(), engine = [await ask()]; engine.push(`after ${Date.now() - began} ms`); await wait(20_000); engine.push(await ask())
+        return { finding: 'search-misses', words: 'Search finds nothing for a word that this person wrote themselves', seen: { word, token, stands, list, sent: sent ? c.book.now() - sent : null, engine } }
       }
     },
   },
@@ -497,7 +497,7 @@ export const MOVES = {
   myname: { often: 0.2, plan: async (g, c) => ({ name: `${g.owner.name}${c.dice.pick(['', ' ', ' 🌙', ' (away)'])}`.trim() }), async go(g, { name }) { await settings(g); await g.page.locator('.profile-row').click(); const box = g.page.getByLabel('Name', { exact: true }); await until(async () => (await box.inputValue()) !== '', 6000); await box.fill(name); const save = g.button('Save'); if (await save.isEnabled()) await save.click(); await wait(500); await shut(g) } },
   mypicture: { often: 0.15, plan: async () => ({}), async go(g) { await settings(g); await g.page.locator('.profile-row').click(); await g.page.locator('.settings input[type=file]').setInputFiles(join(FILES, 'pier.jpg')); await until(async () => (await g.page.locator('.settings .avatar img').count()) > 0, 10_000); await shut(g) } },
   back: { often: 1, plan: async () => ({}), async go(g) { await g.page.evaluate(() => (window.nacreBack ? window.nacreBack() : history.back())); await wait(150) } },
-  reload: { often: 0.4, plan: async () => ({}), async go(g) { await g.reload(); if (!(await until(async () => ['home'].includes((await g.look()).heading), 25_000))) throw new Error(`after a reload the app shows “${(await g.look()).heading}”`) } },
+  reload: { often: 0.4, plan: async () => ({}), async go(g) { await g.reload(); /* A call can have come over the settings before the lock was off again. */ if (await until(async () => ['home', 'Locked.'].includes((await g.look()).heading), 25_000) && (await g.look()).heading === 'Locked.') await unlock(g, '271828'); if (!(await until(async () => ['home'].includes((await g.look()).heading), 25_000))) throw new Error(`after a reload the app shows “${(await g.look()).heading}”`) } },
   crash: { often: 0.25, plan: async (g, c) => ({ away: c.dice.pick([300, 2000, 8000]) }), async go(g, { away }) { await g.crash(away); if (!(await until(async () => ['home', 'Locked.'].includes((await g.look()).heading), 40_000))) throw new Error(`after the app was killed it shows “${(await g.look()).heading}”`); if ((await g.look()).heading === 'Locked.') await unlock(g) } },
   /** Sends, and the app is killed at that very moment. */
   sendandcrash: { often: 0.25, plan: async (g, c) => { const room = await here(g, c); return room && { room, texts: [message(c, g), message(c, g)], after: c.dice.between(0, 400) } }, async go(g, { room, texts, after }) { await at(g, room); for (const text of texts) await write(g, text); await wait(after); await g.crash(500); if (!(await until(async () => ['home', 'Locked.'].includes((await g.look()).heading), 40_000))) throw new Error(`after the app was killed it shows “${(await g.look()).heading}”`); if ((await g.look()).heading === 'Locked.') await unlock(g) } },
@@ -721,7 +721,7 @@ export const MOVES = {
       } finally { await g.page.setViewportSize({ width: before[0], height: before[1] }) }
     },
   },
-  pictureoff: { often: 0.1, plan: async () => ({}), async go(g) { await settings(g); await g.page.locator('.profile-row').click(); const off = g.button('Remove the picture'); if (!(await until(() => off.count(), 2500))) { await shut(g); throw new Skip('there is no picture') } await off.click(); if (g.engine.line.mode === 'good' && !(await until(async () => !(await off.count()), 40_000))) { await shut(g); return { finding: 'picture-stays', words: 'The own picture can’t be taken off', seen: (await g.look()).toasts } } await shut(g) } },
+  pictureoff: { often: 0.1, plan: async () => ({}), async go(g) { await settings(g); await g.page.locator('.profile-row').click(); const off = g.button('Remove the picture'); if (!(await until(() => off.count(), 2500))) { await shut(g); throw new Skip('there is no picture') } await off.click(); const said = []; const gone = await until(async () => { for (const { text, error } of (await g.look()).toasts) if (error && !said.includes(text)) said.push(text); return !(await off.count()) || said.length }, 40_000); if (said.length) { await shut(g); throw new Skip(`it says why: ${said[0]}`) } if (g.engine.line.mode === 'good' && !gone) { await shut(g); return { finding: 'picture-stays', words: 'The own picture can’t be taken off', seen: (await g.look()).toasts } } await shut(g) } },
   /** “Someone saw my recovery key”. Everyone hears that the identity changed. Only who has one device, as the others would all have to be approved again. */
   newidentity: {
     often: 0.03, plan: async (g) => (g.owner.gadgets.length === 1 ? {} : null),

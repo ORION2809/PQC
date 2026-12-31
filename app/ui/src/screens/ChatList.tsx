@@ -68,6 +68,16 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
     if (upToDate && what) pane.current?.querySelector<HTMLElement>('.chat-row')?.[what]()
   }
   useEffect(() => toFirst(), [upToDate])
+  // A row that was archived or deleted, or an invitation that was declined, goes with the keyboard's place in it.
+  const had = useRef<{ one: HTMLElement; at: number } | null>(null)
+  useEffect(() => {
+    if (!had.current || had.current.one.isConnected) return
+    const { at } = had.current
+    had.current = null
+    if (document.activeElement && document.activeElement !== document.body) return
+    const rows = rowsOf(pane.current)
+    ;(rows[Math.min(Math.max(0, at), rows.length - 1)] ?? pane.current?.querySelector('input'))?.focus({ preventScroll: true })
+  })
 
   const same = useMemo(() => sameNames(list ?? []), [list])
   const names = useMemo(() => new Map((list ?? []).map((room) => [room.id, room])), [list])
@@ -97,7 +107,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
           if (event.key === 'Enter' && matchMedia('(pointer: coarse)').matches) return event.currentTarget.blur()
           toFirst(event.key === 'Enter' ? 'click' : 'focus')
         }} />
-        {query && <IconButton icon={X} label="Clear search" size={16} onClick={() => { goal.current = null; setQuery('') }} />}
+        {query && <IconButton icon={X} label="Clear search" size={16} onClick={(event) => { goal.current = null; setQuery(''); event.currentTarget.parentElement?.querySelector('input')?.focus() }} />}
       </div>
       {!wanted && (
         <div className="chips" role="tablist" aria-label="Which chats">
@@ -112,7 +122,8 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
       {online === 'offline' && (
         <p className="offline"><WifiOff size={15} aria-hidden /> Offline. Messages are sent when you’re back.</p>
       )}
-      <div className="list-scroll">
+      <span className="unseen" role="status">{wanted && upToDate && found ? (shown.length + found.length ? `${shown.length} ${shown.length === 1 ? 'chat' : 'chats'}, ${found.length} ${found.length === 1 ? 'message' : 'messages'}` : 'No hits') : ''}</span>
+      <div className="list-scroll" onFocus={(event) => { had.current = { one: event.target, at: rowsOf(pane.current).indexOf(event.target) } }}>
         {(wanted ? allInvites.filter(isWanted) : invites).map((room) => <Invite key={room.id} room={room} onDecline={() => {
           const { user_id, name } = room.inviter ?? {}
           if (!user_id) return
@@ -216,7 +227,15 @@ function useSearch(query: string): { found: Found[] | null; more: boolean; faile
   return useMemo(() => ({ short, found: short ? [] : answer.query === query ? results : null, more: Boolean(!short && answer.more), failed: Boolean(!short && answer.query === query && answer.failed) }), [query, answer, results])
 }
 
+const rowsOf = (pane: HTMLElement | null) => [...(pane?.querySelectorAll<HTMLElement>('.list-scroll .chat-row') ?? [])]
+
 function moveInList(event: KeyboardEvent<HTMLUListElement>) {
+  // Not every keyboard has a key for the menu, and pinning, muting and archiving stand only there.
+  if (event.key === 'F10' && event.shiftKey) {
+    event.preventDefault()
+    const { left, bottom } = (document.activeElement ?? event.currentTarget).getBoundingClientRect()
+    return void document.activeElement?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: left + 40, clientY: bottom - 10 }))
+  }
   if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
   if (event.altKey) return
   const all = [...event.currentTarget.querySelectorAll<HTMLElement>('.chat-row')]

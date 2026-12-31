@@ -82,7 +82,12 @@ export const shieldScreen = kept<boolean | null>('shield-screen', null, true)
 export const readReceipts = kept<boolean>('read-receipts', true, true)
 export const lockAfter = kept<number>('lock-after', 5, true)
 /** False from the moment a recovery key is made until the person showed that they kept it. */
-export const recoveryKept = kept<boolean>('recovery-kept', true, true)
+export const recoveryKept = new Store(true)
+// Not on the disk: the engine writes down when it begins, and says so after every start. Someone who closed the app
+// before that would otherwise have to make a new one, although the old one still works.
+ofAccount.push(() => recoveryKept.set(true))
+/** Without a connection no key can be made, and the chats are here all the same. */
+export const recoveryLater = new Store(false)
 /** The settings are showing a new recovery key right now, so the big screen for it isn't needed. */
 export const recoveryInSettings = new Store(false)
 /** Here, and not in the screen that asks for it, so that a new key outlives a closed dialog. */
@@ -126,8 +131,8 @@ export async function attempt<T>(work: Promise<T>): Promise<T | undefined> {
 
 // ------------------------------------------------------------- open chats
 
-/** `sure`: the engine has said how many are new, for this visit. */
-export type OpenChat = { items: Item[]; loading: boolean; sure: boolean; atStart: boolean; draft: string; answers?: string | null; problem: string | null }
+/** `sure`: the engine has said how many are new, for this visit, and `told` is that number for these items. */
+export type OpenChat = { items: Item[]; loading: boolean; sure: boolean; told?: number; atStart: boolean; draft: string; answers?: string | null; problem: string | null }
 const EMPTY: OpenChat = { items: [], loading: true, sure: false, atStart: false, draft: '', problem: null }
 export const chats = new Store<Record<string, OpenChat>>({})
 
@@ -263,6 +268,16 @@ export async function signOut() {
   const answer = await attempt(run<{ still_listed?: boolean; asked?: boolean } | null>('account.logout'))
   if (answer?.still_listed) say(answer.asked === false ? 'This device can still be in your list. Look under Devices on another one, and remove it there.' : 'The server can’t be reached, so this device is still in your list. Remove it under Devices on another one.', 'error')
 }
+/** What still waits in a chat that someone left goes along to the new one with them. An answer has nothing to answer there. */
+export function waitsThere(from: string, to: string) {
+  for (const voice of unsentVoices.get()[from] ?? []) letWait(to, { ...voice, reply_to: null })
+  voicesOf(from, [])
+  const files = unsentFiles.get(from)
+  if (files && !unsentFiles.has(to)) {
+    unsentFiles.set(to, { ...files, reply_to: null })
+    unsentFiles.delete(from)
+  }
+}
 /** Someone went to another chat, or answered a call, while they spoke. What they said waits in its chat. */
 export async function keepVoice(room: string, voice: VoiceRecorder, reply_to?: string | null) {
   const now = life
@@ -272,6 +287,7 @@ export async function keepVoice(room: string, voice: VoiceRecorder, reply_to?: s
   }
   const ready = await voice.finish().catch(() => null)
   if (!ready || life !== now || gone.has(room)) return
+  if (rooms.get()?.find((one) => one.id === room)?.over) return say('Your voice message isn’t sent, because nothing can be sent to this chat any more.', 'error')
   letWait(room, { ...ready, reply_to })
   say('Your voice message isn’t sent. It waits in its chat.')
 }
@@ -404,7 +420,7 @@ async function load(room: string, afresh: boolean) {
     rooms.set((all) => all && all.map((one) => (one.id === room && !one.over && one.unread < unread ? { ...one, unread } : one)))
     // Someone can be writing while a long chat starts again.
     const written = afresh ? {} : { draft: draft ?? '', answers }
-    patch(room, { items, loading: cold, sure: true, ...written, problem: null, atStart: items.some((item) => item.kind === 'start') })
+    patch(room, { items, loading: cold, sure: true, told: unread, ...written, problem: null, atStart: items.some((item) => item.kind === 'start') })
     if (items.filter((item) => item.event).length < 25) void loadOlder(room)
   } catch (error) {
     openedNow.delete(room)

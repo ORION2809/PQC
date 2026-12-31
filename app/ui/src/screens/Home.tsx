@@ -57,6 +57,15 @@ export function Home() {
     return () => removeEventListener('popstate', back)
   }, [Boolean(room)])
 
+  // On a phone, or enlarged, the list takes the place of the chat. Whoever goes by the keyboard goes on where they were.
+  const last = useRef<string | null>(null)
+  useEffect(() => {
+    if (room) return void (last.current = room)
+    const at = last.current
+    last.current = null
+    if (at && (document.activeElement === document.body || !document.activeElement)) document.querySelector<HTMLElement>(`.chat-list [data-room="${CSS.escape(at)}"]`)?.focus({ preventScroll: true })
+  }, [room])
+
   const here = list?.find((one) => one.id === room)
   // Someone else took us out of the chat that is open.
   const had = useRef<{ id: string; name: string; direct: boolean } | null>(null)

@@ -242,7 +242,14 @@ async function rest(label) {
     await wait(1500)
     await resume(g).then((note) => note && write({ kind: 'note', gadget: g.name, note }), async (error) => finding({ check: 'no-way-on', words: 'On a good line someone can’t go on with signing in or with a new recovery key', device: g.name, seen: { error: error.message.split('\n')[0], ...(await g.look().catch(() => ({}))) } }))
   }
+  // A page or an engine that never answers would hold everyone up until the machine is taken away, and nobody would know which one it was.
+  const still = setTimeout(async () => {
+    const soon = (work, ms = 8000) => Promise.race([Promise.resolve().then(work).then((said) => JSON.stringify(said ?? null).slice(0, 200), (error) => `error: ${error.message.slice(0, 120)}`), wait(ms).then(() => 'no answer')])
+    for (const g of all) finding({ check: 'stands-still', words: 'The comparison never ended', device: g.name, label, seen: { page: await soon(() => g.page.evaluate(() => [document.visibilityState, location.hash])), look: await soon(async () => { const { heading, state, title, dialogs, spinners, waiting } = await g.look(); return { heading, state, title, dialogs, spinners, waiting } }), engine: await soon(() => g.page.evaluate(() => window.ear.run('app.state').then((said) => said.phase))), chats: await soon(async () => (await g.rooms())?.length) } })
+    await Promise.race([save(), wait(20_000)]); process.exit(1)
+  }, 25 * 60_000)
   const list = await check({ world, book, people, shots: join(out, 'shots'), note: (one) => write({ kind: 'checked', ...one }) })
+  clearTimeout(still)
   // The same thing on ten messages is one finding with ten examples.
   const grouped = new Map()
   for (const one of list) { const key = `${one.check} ${one.device ?? ''} ${one.room ?? ''} ${one.check.startsWith('error') ? one.words : ''}`; grouped.set(key, grouped.has(key) ? { ...grouped.get(key), times: grouped.get(key).times + 1 } : { ...one, times: 1 }) }

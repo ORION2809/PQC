@@ -109,6 +109,7 @@ export function Composer({ room, info, editing, asItIs, onEditing, nameOf, calle
 
   // To see whether the box can be lower, it has to start again from one line. That moves the whole
   // chat above twice, which a slow phone feels at every letter. So only when it can be.
+  const [wide, setWide] = useState(0)
   const sized = useRef<{ field: HTMLTextAreaElement | null; text: string; width: number }>({ field: null, text: '', width: 0 })
   useLayoutEffect(() => {
     const field = box.current
@@ -121,7 +122,15 @@ export function Composer({ room, info, editing, asItIs, onEditing, nameOf, calle
     if (canBeLower) field.style.height = 'auto'
     const height = `${Math.min(field.scrollHeight, 180)}px`
     if (field.style.height !== height) field.style.height = height
-  }, [text, voice])
+  }, [text, voice, wide])
+  // Turned by hand, or with the details beside it, the same words need more lines or fewer.
+  useEffect(() => {
+    const field = box.current
+    if (!field) return
+    const looks = new ResizeObserver(() => setWide(field.clientWidth))
+    looks.observe(field)
+    return () => looks.disconnect()
+  }, [voice])
 
   // While a message is being changed its text is in the box. What was there before comes back
   // afterwards, whichever way that ends: saved, stopped, or by picking “Reply”.
@@ -330,11 +339,21 @@ export function Composer({ room, info, editing, asItIs, onEditing, nameOf, calle
     return document.execCommand('insertText', false, piece) && field.value === wanted
   }
 
+  /** Where the last emoji went, while the box has no cursor. */
+  const spot = useRef({ text: '', at: 0 })
   /** Puts something where the cursor is. */
   function insert(piece: string) {
     setAsking(null)
     const field = box.current
     if (!field) return setText((now) => now + piece)
+    // On glass the box would bring up the keyboard, and the next tap would land on that.
+    if (document.activeElement !== field && matchMedia('(pointer: coarse)').matches) {
+      const at = spot.current.text === text ? spot.current.at : field.selectionEnd
+      const now = text.slice(0, at) + piece + text.slice(at)
+      spot.current = { text: now, at: at + piece.length }
+      write(now, at)
+      return setAsking(null)
+    }
     if (field.value === text && typeIn(field, piece, field.selectionStart, field.selectionEnd)) return
     put(text.slice(0, field.selectionStart) + piece, text.slice(field.selectionEnd))
   }
@@ -431,6 +450,7 @@ export function Composer({ room, info, editing, asItIs, onEditing, nameOf, calle
         // The voice message that waits below it isn't an answer any more either.
         if (unsent && editing.kind === 'reply') unsent.reply_to = null
         onEditing(null)
+        if (!matchMedia('(pointer: coarse)').matches) box.current?.focus()
       }} />
     </div>
   )
@@ -490,7 +510,7 @@ export function Composer({ room, info, editing, asItIs, onEditing, nameOf, calle
           <IconButton icon={Smile} label="Emoji" onClick={() => setEmoji(!emoji)} aria-expanded={emoji} />
         </div>
         {text.trim() || editing?.kind === 'edit' ? (
-          <IconButton key="send" icon={editing?.kind === 'edit' ? Check : ArrowUp} label={editing?.kind === 'edit' ? 'Save' : 'Send'} look="send" onClick={send} />
+          <IconButton key="send" icon={editing?.kind === 'edit' ? Check : ArrowUp} label={editing?.kind === 'edit' ? 'Save' : 'Send'} look="send" onClick={send} onMouseDown={(event) => event.preventDefault()} />
         ) : (
           <IconButton key="speak" icon={Mic} label="Record a voice message" look="send soft" onClick={record} />
         )}
@@ -513,6 +533,9 @@ function Recording({ voice, onStop, onEnd }: { voice: VoiceRecorder; onStop: () 
     return () => clearInterval(timer)
   }, [])
   const elapsed = voice.elapsed()
+  // The button that was pressed went with the text box. Not on one of these, or the next space would send it.
+  const line = useRef<HTMLDivElement>(null)
+  useEffect(() => { if (document.activeElement === document.body || !document.activeElement) line.current?.focus({ preventScroll: true }) }, [])
   // Two quick taps are one.
   const ending = useRef(false)
   const end = (work: () => Promise<Ready | null>, thrown = false) => async () => {
@@ -525,7 +548,7 @@ function Recording({ voice, onStop, onEnd }: { voice: VoiceRecorder; onStop: () 
   const gone = voice.stopped() && !ending.current
   return (
     <footer className="composer" ref={measured}>
-      <div className="composer-line recording">
+      <div className="composer-line recording" ref={line} tabIndex={-1} aria-label="Recording">
         <IconButton icon={Trash2} label="Throw away" onClick={end(async () => { await voice.cancel(); return null }, true)} />
         {!gone && <span className="recording-dot" aria-hidden />}
         <span className="recording-time" role="timer">{length(elapsed)}</span>
@@ -577,8 +600,18 @@ function SendFiles({ files, onPaste, mentionsOf, onLeft, stands, room, disappear
     closed.current ||= !closedByApp()
     onClose(went.current || !closed.current)
   }
+  const [throwing, setThrowing] = useState(false)
+  /** “Back”, Escape and a press beside the window. While they go out they go on without it, and what somebody has put together doesn't go by a slip. */
+  const aside = () => {
+    if (sending.current) return onClose(true)
+    if (files.length > 1 || caption.trim()) return setThrowing(true)
+    close()
+  }
   const stopped = () => closed.current || app.get().phase !== 'ready'
-  const byLock = (count: number) => { if (app.get().phase === 'locked') leftBehind(count) }
+  const byLock = (count: number) => {
+    if (app.get().phase === 'locked') leftBehind(count)
+    else if (closed.current && app.get().phase === 'ready') say(count === 1 ? 'One file wasn’t sent.' : `${count} files weren’t sent.`)
+  }
   async function send(these = files, anyway = original) {
     if (sending.current) return
     sending.current = true
@@ -638,10 +671,22 @@ function SendFiles({ files, onPaste, mentionsOf, onLeft, stands, room, disappear
     onLeft(rest)
     setDoubtful(null)
   }
+  if (throwing) {
+    return (
+      <Dialog title={files.length === 1 ? 'Don’t send it?' : `Don’t send these ${files.length} files?`} onClose={() => setThrowing(false)} footer={
+        <>
+          <Button look="plain" onClick={close}>Don’t send</Button>
+          <Button look="main" onClick={() => setThrowing(false)}>Go back</Button>
+        </>
+      }>
+        <p>{caption.trim() ? 'What you picked and wrote here goes away.' : 'What you picked goes away. It stays where you picked it from.'}</p>
+      </Dialog>
+    )
+  }
   if (doubtful) {
     const one = doubtful.length === 1
     return (
-      <Dialog title="Send as it is?" onClose={close} footer={
+      <Dialog title="Send as it is?" onClose={close} onAside={aside} footer={
         <>
           <Button look="plain" busy={busy} onClick={() => send(doubtful, true)}>Send anyway</Button>
           <Button look="main" onClick={() => without(doubtful)}>Don’t send</Button>
@@ -652,7 +697,7 @@ function SendFiles({ files, onPaste, mentionsOf, onLeft, stands, room, disappear
     )
   }
   return (
-    <Dialog title={files.length === 1 ? `Send ${FILE_WORDS[files[0].type.split('/')[0]]?.toLowerCase() ?? 'file'}` : `Send ${files.length} files`} onClose={close} footer={
+    <Dialog title={files.length === 1 ? `Send ${FILE_WORDS[files[0].type.split('/')[0]]?.toLowerCase() ?? 'file'}` : `Send ${files.length} files`} onClose={close} onAside={aside} footer={
       <>
         <Button look="plain" onClick={close}>Cancel</Button>
         <Button look="main" busy={busy} onClick={() => send()}>Send</Button>
@@ -666,9 +711,9 @@ function SendFiles({ files, onPaste, mentionsOf, onLeft, stands, room, disappear
           </figure>
         ))}
       </div>
-      <textarea dir="auto" rows={Math.min(4, caption.split('\n').length)} value={caption} onChange={(event) => setCaption(event.target.value)} onPaste={onPaste} placeholder="Add a caption" aria-label="Caption" enterKeyHint="send" onKeyDown={(event) => event.shiftKey || onEnter(send)(event)} autoFocus />
+      <textarea dir="auto" rows={Math.min(4, caption.split('\n').length)} value={caption} readOnly={busy} onChange={(event) => setCaption(event.target.value)} onPaste={onPaste} placeholder="Add a caption" aria-label="Caption" enterKeyHint="send" onKeyDown={(event) => event.shiftKey || onEnter(send)(event)} autoFocus />
       {pictures && (
-        <label className="check"><input type="checkbox" checked={original} onChange={(event) => setOriginal(event.target.checked)} />
+        <label className="check"><input type="checkbox" checked={original} disabled={busy} onChange={(event) => setOriginal(event.target.checked)} />
           <span>Send the original<small>It keeps what the camera wrote into it, like the place and the device.</small></span></label>
       )}
     </Dialog>

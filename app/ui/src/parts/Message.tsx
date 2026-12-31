@@ -386,6 +386,9 @@ export async function save(file: FileInfo, shown = false) {
   beingSaved.delete(key)
 }
 
+/** What plays aloud would be in the recording. */
+const RECORDING = 'You’re recording. Finish that first.'
+
 function Picture({ kind, file, away }: { kind: string; file: FileInfo; away: boolean }) {
   const [open, setOpen] = useState(false)
   useStays(open)
@@ -402,7 +405,7 @@ function Picture({ kind, file, away }: { kind: string; file: FileInfo; away: boo
   const instead = url && url !== broken ? '' : url || failed ? 'Not shown' : waits ? `${FILE_WORDS[kind]}${file.info?.size ? `, ${size(file.info.size)}` : ''}` : ''
   return (
     <>
-      <button type="button" className="picture-button" style={{ width, aspectRatio: `${w} / ${h}` }} onClick={() => setOpen(true)} aria-label={`Open ${FILE_WORDS[kind].toLowerCase()} ${file.name}${kind === 'video' && file.info?.duration ? `, ${length(file.info.duration)}` : ''}${instead && `, ${instead}`}`}>
+      <button type="button" className="picture-button" style={{ width, aspectRatio: `${w} / ${h}` }} onClick={() => (kind === 'video' && VoiceRecorder.running ? say(RECORDING) : setOpen(true))} aria-label={`Open ${FILE_WORDS[kind].toLowerCase()} ${file.name}${kind === 'video' && file.info?.duration ? `, ${length(file.info.duration)}` : ''}${instead && `, ${instead}`}`}>
         {url && !instead ? <img src={url} alt="" onError={() => setBroken(url)} /> : instead ? <span className="picture-gone" data-why={why ?? (url ? 'damaged' : undefined)}>{instead}</span> : !away && <span className="picture-wait" />}
         {kind === 'video' && <span className="play"><Play size={24} fill="currentColor" aria-hidden /></span>}
         {kind === 'video' && file.info?.duration && <span className="duration">{length(file.info.duration)}</span>}
@@ -482,7 +485,7 @@ function Sound({ file, voice, sent }: { file: FileInfo; voice: boolean; sent: bo
   async function toggle() {
     // Whoever taps again because it takes a while would hear it twice.
     if (loading.current) return
-    if (!playing && VoiceRecorder.running) return say('You’re recording. Finish that first.')
+    if (!playing && VoiceRecorder.running) return say(RECORDING)
     if (!audio.current) {
       loading.current = true
       setWaits(true)
@@ -511,9 +514,11 @@ function Sound({ file, voice, sent }: { file: FileInfo; voice: boolean; sent: bo
   /** Whoever taps into the middle of one that doesn't play yet wants to hear it from there. */
   async function seek(part: number) {
     if (!audio.current) await toggle()
-    if (!audio.current || !total) return
+    if (!audio.current) return
+    const long = total / 1000 || audio.current.duration
+    if (!Number.isFinite(long) || !long) return
     const { ended } = audio.current
-    audio.current.currentTime = part * (total / 1000)
+    audio.current.currentTime = part * long
     if (ended) await toggle()
   }
   const sound = (
@@ -527,7 +532,7 @@ function Sound({ file, voice, sent }: { file: FileInfo; voice: boolean; sent: bo
       }}>
         {bars.map((level, index) => <i key={index} data-past={total > 0 && index / bars.length < at / total} style={{ height: `${Math.max(12, (level / loudest) * 100)}%` }} />)}
       </span>
-      <small aria-live="off">{length(playing || at ? at : total)}</small>
+      <small aria-live="off">{playing || at || total ? length(playing || at ? at : total) : ''}</small>
     </span>
   )
   // A voice message has no name. A song does, and someone may want to keep it.

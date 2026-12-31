@@ -10,7 +10,7 @@ import { countsAsUnread, gist, isBubble, people, day, keysOf, withDays, OVER, sh
 import { twins } from '../names'
 import { goesInOrOut, howCallsEnded } from '../ended'
 import { inView, isCovered, OPEN_WINDOWS } from '../system'
-import { type Absence, absences, answerOf, app, attempt, cameAsleep, chats, connection, draftOf, followed, identities, keepAnswer, keyNews, keepDraft, lastSleep, loadOlder, markRead, NEW_AT_MOST, openChat, openRoom, say, shorten, stillWaits, today, typing, useOne, usePart, useStore, waitingVoice, wantedEvent } from '../store'
+import { type Absence, absences, answerOf, app, attempt, cameAsleep, chats, connection, draftOf, followed, identities, keepAnswer, keyNews, keepDraft, lastSleep, loadOlder, markRead, NEW_AT_MOST, openChat, openRoom, say, shorten, stillWaits, today, typing, useOne, usePart, useStore, waitingVoice, waitsThere, wantedEvent } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
 
@@ -199,7 +199,7 @@ export function Conversation({ room }: { room: RoomSummary }) {
         ) : chat.problem ? (
           <div className="timeline"><Empty title="This chat didn’t open">{chat.problem}</Empty></div>
         ) : (
-          <Timeline room={room} details={details} items={chat.items} sure={chat.sure} atStart={chat.atStart} writable={writable} me={me} nameOf={nameOf} called={called} same={same} timer={info?.disappearing} onEdit={setEditing} />
+          <Timeline room={room} details={details} items={chat.items} sure={chat.sure} told={chat.told ?? 0} atStart={chat.atStart} writable={writable} me={me} nameOf={nameOf} called={called} same={same} timer={info?.disappearing} onEdit={setEditing} />
         )}
         {room.over ? (
           <p ref={measured} className="blocked">{OVER} You can read it until you delete it.</p>
@@ -262,6 +262,7 @@ function Left({ room, contact }: { room: RoomSummary; contact: string }) {
           keepDraft(made.room, words, 0)
           keepDraft(room.id, '', 0)
         }
+        waitsThere(room.id, made.room)
         void openChat(made.room)
       }}>Start a new one</Button>
     </div>
@@ -441,7 +442,7 @@ function withoutSetup(items: Item[], direct: boolean) {
   })
 }
 
-function Timeline({ room, details, items, sure, atStart, writable, me, nameOf, called, same, timer, onEdit }: { room: RoomSummary; details: boolean; items: Item[]; sure: boolean; atStart: boolean; writable: boolean; me: string; nameOf: (user: string) => string; called: Called; same: Set<string>; timer?: number | null; onEdit: (editing: Editing) => void }) {
+function Timeline({ room, details, items, sure, told, atStart, writable, me, nameOf, called, same, timer, onEdit }: { room: RoomSummary; details: boolean; items: Item[]; sure: boolean; told: number; atStart: boolean; writable: boolean; me: string; nameOf: (user: string) => string; called: Called; same: Set<string>; timer?: number | null; onEdit: (editing: Editing) => void }) {
   const box = useRef<HTMLDivElement>(null)
   const inCall = usePart(call, (now) => now?.small === false)
   // Looked at right after everything is drawn, and again when a window opens or closes.
@@ -518,7 +519,7 @@ function Timeline({ room, details, items, sure, atStart, writable, me, nameOf, c
   // The list of chats can be behind the messages, so the engine says once more how many are new.
   // On a slow line the first new ones aren't here yet, or a hole is still being filled between them and what was here
   // before. Whoever does nothing meanwhile is taken to the first one as soon as it's there. Until then nothing counts as read.
-  const opened = useRef({ unread: room.unread, last: last && keyOf(last), had: shown.filter(countsAsUnread).length }).current
+  const opened = useRef({ unread: room.unread, last: last && keyOf(last), had: shown.filter(countsAsUnread).length, asked: false, got: -1, tries: 0 }).current
   const [unsure, setUnsure] = useState(() => !sought && opened.unread <= NEW_AT_MOST && (opened.unread > 0 || !sure))
   const [lacks, setLacks] = useState(() => unsure && (!sure || (!atStart && opened.had < opened.unread)))
   const [comes, setComes] = useState(0)
@@ -540,11 +541,18 @@ function Timeline({ room, details, items, sure, atStart, writable, me, nameOf, c
     const at = shown.findIndex((item) => keyOf(item) === opened.last)
     if (at < 0) return setUnsure(false)
     const then = shown.slice(0, at + 1)
-    const more = lacks ? Math.max(0, room.unread - shown.slice(at + 1).filter(countsAsUnread).length - opened.unread) : 0
+    // Once: what is written from here on counts in the list of chats too, and it can be there before it is here.
+    const more = opened.asked ? 0 : Math.max(0, told - shown.slice(at + 1).filter(countsAsUnread).length - opened.unread)
+    opened.asked = true
     opened.unread += more
     if (!opened.unread) return setUnsure(false)
     const has = then.filter(countsAsUnread).length
-    if (has < opened.unread && !atStart) return void loadOlder(room.id)
+    if (has < opened.unread && !atStart) {
+      // Something can count that doesn't show. Whoever reads the last ones meanwhile has read them.
+      if (has > opened.got) Object.assign(opened, { got: has, tries: 0 })
+      else if (++opened.tries > 3) setLacks(false)
+      return void loadOlder(room.id)
+    }
     setLacks(false)
     if (has <= opened.had && !more) return
     opened.had = has
@@ -765,7 +773,7 @@ function Timeline({ room, details, items, sure, atStart, writable, me, nameOf, c
   const jump = useCallback((event: string) => {
     // Only the last one that was pressed counts.
     wantedEvent.set(null)
-    if (!show(event, 'smooth')) return wantedEvent.set(event)
+    if (!show(event, matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth')) return wantedEvent.set(event)
     // What comes on the way, a message or a picture, ends the scrolling, and the place at the end would be kept.
     const view = box.current!
     const own = new AbortController()
@@ -906,7 +914,7 @@ function Timeline({ room, details, items, sure, atStart, writable, me, nameOf, c
   const came = shown.filter((item) => item.kind === 'membership' && item.person === me && ['Invited', 'Joined', 'InvitationAccepted'].includes(item.change ?? '')).map((item) => item.at)
   return (
     <>
-      <span className="unseen" role="status">{says && `${called(says.sender, says.name)}: ${gist(says, me)}`}</span>
+      <span className="unseen" role="status">{says && <span key={heard.id}>{`${called(says.sender, says.name)}: ${gist(says, me)}`}</span>}</span>
       <Busy.Provider value={busy}><div className="timeline" ref={box} onScroll={onScroll} tabIndex={0} role="log" aria-live="off" aria-label="Messages">
         <div className="timeline-inner">
           {/* It turns only while someone can see it: an animation costs battery, also out of sight. */}
@@ -961,6 +969,8 @@ function Timeline({ room, details, items, sure, atStart, writable, me, nameOf, c
           const further = !row || row.getBoundingClientRect().top > box.current!.getBoundingClientRect().bottom
           if (further && line > placeOf(shown, gotTo.current) && shown[line].event && waiting(line - 1) > 1) return jump(shown[line].event)
           setAtEnd(true)
+          // The button goes, and the keyboard would start again at the top.
+          box.current?.focus({ preventScroll: true })
         }} aria-label={missed ? `${missed === 1 ? '1 new message' : `${missed} new messages`}, go to the end` : 'Go to the end'}>
           <ArrowDown size={18} aria-hidden />{missed > 0 && <span className="badge">{missed}</span>}
         </button>
