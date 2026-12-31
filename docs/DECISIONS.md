@@ -379,3 +379,5 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 401 | A chat behind a photo, the settings or, on a phone, its details isn't being read | The others saw “Read” for what nobody had seen. The same holds under a call already |
 | 402 | Files that go out stop only when the person closes their window | “Back”, or a warning in place of the text box, stopped them without a word. Decision 258 says the same of a call |
 | 403 | A chat with somebody who was blocked without a connection goes once there is one | Blocking works without a connection, and the window promises that the chat goes |
+| 404 | On a Mac, closing the window leaves the app open; on Windows and Linux it ends the app, and the page asks first during a call (closing.rs) | On a Mac everyone expects that. Elsewhere nothing would show that it still runs, because it has no place beside the clock. The settings and the known limits say so |
+| 405 | After a minute without a connection, Android's notice says “No connection” | It promised that messages and calls can come |

@@ -10,7 +10,7 @@ import { countsAsUnread, gist, isBubble, people, day, keysOf, withDays, OVER, sh
 import { twins } from '../names'
 import { goesInOrOut, howCallsEnded } from '../ended'
 import { inView, isCovered, OPEN_WINDOWS } from '../system'
-import { type Absence, absences, answerOf, app, attempt, cameAsleep, chats, connection, draftOf, identities, keepAnswer, keepDraft, lastSleep, loadOlder, markRead, NEW_AT_MOST, openChat, openRoom, say, shorten, stillWaits, today, typing, useOne, usePart, useStore, waitingVoice, wantedEvent } from '../store'
+import { type Absence, absences, answerOf, app, attempt, cameAsleep, chats, connection, draftOf, followed, identities, keepAnswer, keepDraft, lastSleep, loadOlder, markRead, NEW_AT_MOST, openChat, openRoom, say, shorten, stillWaits, today, typing, useOne, usePart, useStore, waitingVoice, wantedEvent } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
 
@@ -94,6 +94,8 @@ export function Conversation({ room }: { room: RoomSummary }) {
   const online = useStore(connection)
   const changed = useChanged(room.id)
   const [details, setDetails] = useState(false)
+  // Someone pressed the notification of this chat, and on a phone its details cover it.
+  useEffect(() => followed.subscribe(() => { if (isCovered()) setDetails(false) }), [])
   const [editing, setEditing] = useState<Editing>(null)
   const asItIs = itemNow(editing?.item, chat?.items)
   useWhenGone(editing?.item, asItIs, () => setEditing(null))
@@ -485,7 +487,7 @@ function Timeline({ room, details, items, atStart, writable, me, nameOf, called,
     const view = box.current!
     stays.current = atEnd
     const { rows, top, height, first: before } = anchor.current
-    const row = rows.find(({ row }) => row.isConnected)
+    const row = rows.find(isIn)
     const moved = row ? row.row.offsetTop - row.at : before && before !== first ? view.scrollHeight - height : 0
     // After a longer break the engine begins again with the newest messages. Whoever was reading further up goes on there.
     const lost = !atEnd && !row && rows.some(({ event }) => event) && !wantedEvent.get() && !items.some((item) => item.event && rows.some(({ event }) => event === item.event))
@@ -507,7 +509,7 @@ function Timeline({ room, details, items, atStart, writable, me, nameOf, called,
     const observer = new ResizeObserver(() => {
       if (stays.current) return void (view.scrollTop = view.scrollHeight)
       // The phone was turned, or the window is narrower now: everything above has another height.
-      const row = anchor.current.rows.find(({ row }) => row.isConnected)
+      const row = anchor.current.rows.find(isIn)
       const moved = row ? row.row.offsetTop - row.at : 0
       if (!moved) return
       view.scrollTop += moved
@@ -622,7 +624,7 @@ function Timeline({ room, details, items, atStart, writable, me, nameOf, called,
   }, [arrived?.event, atEnd, room.id, covered, Boolean(wanted)])
 
   // Messages that disappear go when their time comes, also without news.
-  const nextEnd = Math.min(...shown.flatMap((item) => [item.expires_at, item.reply?.expires_at]).filter((at): at is number => !!at && at > now))
+  const nextEnd = Math.min(...[...shown, ...[...inUse.current.values()].map(({ item }) => item)].flatMap((item) => [item.expires_at, item.reply?.expires_at]).filter((at): at is number => !!at && at > now))
   useEffect(() => {
     if (nextEnd === Infinity) return
     const wait = setTimeout(() => tick((n) => n + 1), Math.min(Math.max(nextEnd - Date.now(), 250), 60_000))
@@ -686,7 +688,8 @@ function Timeline({ room, details, items, atStart, writable, me, nameOf, called,
   // Loading can take long, and whoever does something else meanwhile doesn't want to be taken away from it.
   useEffect(() => {
     const view = box.current!
-    const stop = () => { if (wantedEvent.get()) wantedEvent.set(null) }
+    // A window that is open on a message stands in its row.
+    const stop = (event: Event) => { if (wantedEvent.get() && !(event.target as Element).closest('dialog')) wantedEvent.set(null) }
     for (const kind of ['wheel', 'touchmove', 'keydown']) view.addEventListener(kind, stop, { passive: true })
     return () => { for (const kind of ['wheel', 'touchmove', 'keydown']) view.removeEventListener(kind, stop) }
   }, [])
@@ -778,11 +781,13 @@ function Timeline({ room, details, items, atStart, writable, me, nameOf, called,
    *  sound, and its window no longer lies over the others. It's one list, or the row would be made anew when its
    *  message comes back. */
   const withThoseAside = (list: ReactNode[]) => {
-    for (const { item } of [...inUse.current.values()].sort((a, b) => b.item.at - a.item.at)) {
+    for (const { item: before } of [...inUse.current.values()].sort((a, b) => b.item.at - a.item.at)) {
+      // It can have been deleted meanwhile.
+      const item = shown.find((one) => one.event === before.event) ?? before
       if ((item.expires_at && item.expires_at <= now) || drawn.some((one) => one.event === item.event)) continue
       const day = new Date(item.at).toDateString()
-      const before = drawn.findIndex((one) => one.at > item.at && (one.kind !== 'day' || new Date(one.at).toDateString() !== day))
-      list.splice(before < 0 ? list.length : before, 0, (
+      const next = drawn.findIndex((one) => one.at > item.at && (one.kind !== 'day' || new Date(one.at).toDateString() !== day))
+      list.splice(next < 0 ? drawn.length : next, 0, (
         <Boundary key={rowOf(item)} instead={() => null}>{false}{false}{false}{false}<MessageRow item={item} aside room={room.id} direct={room.direct} over={Boolean(room.over)} writable={writable} me={me} nameOf={nameOf} called={called} firstOfGroup={false} lastOfGroup={false} twin={false} early={false} readBy={NOBODY} read quoteOver={false} onReply={reply} onEdit={edit} onJump={jump} /></Boundary>
       ))
     }
@@ -879,8 +884,10 @@ function placeOf(shown: Item[], mark?: Mark) {
 type Row = { row: HTMLElement; at: number; event?: string }
 type Place = { height: number; top: number; rows: Row[]; first?: string | null }
 /** Where someone reads: the messages at the top of what they see. The first can go, when its time is over. */
+/** One that is only kept for the window on it stands nowhere. */
+const isIn = ({ row }: { row: HTMLElement }) => row.isConnected && !row.classList.contains('aside')
 function placeIn(view: HTMLElement): Place {
-  const all = view.querySelectorAll<HTMLElement>('.message')
+  const all = view.querySelectorAll<HTMLElement>('.message:not(.aside)')
   const top = view.scrollTop
   // Where a row stands is counted from whatever is placed around both.
   const sees = top + (all[0]?.offsetParent === view ? 0 : view.offsetTop)

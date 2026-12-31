@@ -6,6 +6,19 @@ import { fileName } from './names'
 export const APPLE_TOUCH = /iPhone|iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
 export const PHONE = /Android/.test(navigator.userAgent) || APPLE_TOUCH
 const WINDOWS = /Windows/.test(navigator.userAgent)
+/** Closing the window ends the app. On a Mac only the window goes. */
+export const ENDS_WITH_WINDOW = inApp && !PHONE && !/Macintosh/.test(navigator.userAgent)
+
+/** Asks the shell of a computer to do something. */
+export const inShell = async (what: 'in_call' | 'close_app', args?: Record<string, unknown>) => {
+  if (inApp && !PHONE) await import('@tauri-apps/api/core').then(({ invoke }) => invoke(what, args)).catch(() => {})
+}
+/** Someone closes the window in the middle of a call. */
+export const whenClosed = (ask: () => void) => {
+  if (!ENDS_WITH_WINDOW) return () => {}
+  const stop = import('@tauri-apps/api/event').then(({ listen }) => listen('close_asked', ask))
+  return () => void stop.then((over) => over(), () => {})
+}
 
 /** Android lets a call use a Bluetooth headset only if the person allows it. It asks when one is connected. */
 export const headsetAllowed = () => new Promise<void>((done) => {

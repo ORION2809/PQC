@@ -455,6 +455,13 @@ impl Engine {
             "rooms.set_role" => {
                 let Role { room, user, admin } = parse(args)?;
                 let room = self.room(&active, &room)?;
+                // The others can have given it up meanwhile.
+                if !admin && user == room.own_user_id() && heir_now(&room, &[]).await.is_some() {
+                    return Err(Error::new(
+                        "only_admin",
+                        "You’re the only admin now. Make somebody else one first.",
+                    ));
+                }
                 set_level(&room, &user, if admin { 100 } else { 0 }).await?;
                 done()
             }
@@ -2455,19 +2462,23 @@ async fn which_admins_go(room: &Room) -> Result<Vec<OwnedUserId>> {
     let now = crate::clock::there();
     room.send_state_event_raw(GOES, own.as_str(), json!({ "at": now }))
         .await?;
-    let ask = async |user: OwnedUserId| {
-        let ask = get_state_event_for_key::v3::Request::new(
+    // By the server's clock for both. Two devices don't have to agree on what time it is.
+    let when = async |user: OwnedUserId| {
+        let mut ask = get_state_event_for_key::v3::Request::new(
             room.room_id().to_owned(),
             GOES.into(),
             user.to_string(),
         );
+        ask.format = get_state_event_for_key::v3::StateEventFormat::Event;
         let word = room.client().send(ask).await.ok()?;
         let word: Value = serde_json::from_str(word.event_or_content.get()).ok()?;
-        // One from long ago is from somebody who has come back, or who couldn't leave.
-        (word["at"].as_u64()?.abs_diff(now) < GOES_FOR).then_some(user)
+        Some((user, word["origin_server_ts"].as_u64()?))
     };
-    let all = join_all(admins.into_iter().map(ask)).await;
-    Ok(all.into_iter().flatten().collect())
+    let (mine, all) = tokio::join!(when(own.to_owned()), join_all(admins.into_iter().map(when)));
+    let mine = mine.map_or(now, |(_, at)| at);
+    // One from long ago is from somebody who has come back, or who couldn't leave.
+    let goes = |(user, at): (OwnedUserId, u64)| (at.abs_diff(mine) < GOES_FOR).then_some(user);
+    Ok(all.into_iter().flatten().filter_map(goes).collect())
 }
 
 /// Leaves a group with an admin, before the only one goes. It's no reason to stay if that fails.
