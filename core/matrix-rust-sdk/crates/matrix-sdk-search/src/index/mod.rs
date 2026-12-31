@@ -841,7 +841,10 @@ mod tests {
         for at in 0..100 {
             index.execute(add(format!("new{at}"))).unwrap();
         }
-        assert_eq!(long(&index), before);
+        // How the threads shared the old ones is chance. A part that was just short
+        // of being a long one may have grown by the new ones.
+        let after = long(&index);
+        assert!(before.iter().all(|one| after.contains(one)), "{before:?} {after:?}");
         assert_eq!(index.search("wordnew99", 5, None).unwrap().events.len(), 1);
     }
 

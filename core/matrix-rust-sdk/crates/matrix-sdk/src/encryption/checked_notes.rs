@@ -16,7 +16,10 @@
 //! their other devices, by way of the account's data. What's in them, and what
 //! they are for, is in the crypto crate.
 
+use std::time::Duration;
+
 use matrix_sdk_base::crypto::CHECKED_NOTE_PREFIX;
+use matrix_sdk_common::{executor::spawn, timeout::timeout};
 use ruma::{
     UserId,
     events::{AnyGlobalAccountDataEvent, GlobalAccountDataEventType},
@@ -26,6 +29,10 @@ use serde_json::Value;
 use tracing::warn;
 
 use crate::{Client, Error, Result};
+
+/// The sync waits this long for what follows from the user's other devices'
+/// notes.
+const HOLDS_UP_THE_SYNC: Duration = Duration::from_secs(2);
 
 impl Client {
     /// Some of the account's data came.
@@ -41,7 +48,12 @@ impl Client {
         if let Some(olm) = self.olm_machine().await.as_ref() {
             olm.look_at_checked_notes_again().await;
         }
-        self.exchange_checked_notes().await;
+
+        // The sync takes nothing new in until this is through, and the server may
+        // not answer for a long time. Then it goes on beside it.
+        let client = self.clone();
+        let exchange = spawn(async move { client.exchange_checked_notes().await });
+        let _ = timeout(exchange, HOLDS_UP_THE_SYNC).await;
     }
 
     /// Take in the notes of the user's other devices, and send them what this

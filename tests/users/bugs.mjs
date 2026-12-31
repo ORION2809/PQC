@@ -6848,6 +6848,27 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: seen.count < 15, seen }
     },
   },
+  B475: {
+    words: 'A call doesn’t ring when the news of the chat are far behind, though the ring itself has arrived',
+    async run({ ann, ben, pair }) {
+      const line = ben.engine.line, seen = {}
+      line.late = { path: /\/sync\?/, body: /"conn_id":"room-list"/, ms: 45_000 }
+      try {
+        // What was asked before is still answered in time.
+        await ask(ben, 'rooms.set_favourite', { room: pair, on: true }).catch(() => {}); await wait(1500)
+        seen.warm = await ask(ann, 'calls.join', { room: pair, video: false }).then(() => true); await ask(ann, 'calls.leave'); await wait(3000)
+        await ask(ann, 'calls.join', { room: pair, video: false }); const from = Date.now()
+        const rings = await until(async () => (await ben.look()).incoming, 25_000, 200); seen.after = rings ? Date.now() - from : null
+        await wait(5000); seen.goesOn = Boolean((await ben.look()).incoming)
+        if (seen.goesOn) {
+          await ben.button('Answer').first().click({ timeout: 5000 })
+          seen.both = await until(async () => (await ask(ann, 'calls.members', { room: pair })).members?.length === 2, 20_000)
+          await wait(8000); seen.stays = await ben.button('Leave the call').first().isVisible()
+        }
+        return { there: !seen.goesOn || !seen.both || !seen.stays, seen }
+      } finally { line.late = null; for (const g of [ann, ben]) await ask(g, 'calls.leave').catch(() => {}); await until(async () => !(await ben.look()).incoming, 20_000) }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

@@ -26,6 +26,7 @@ use std::{
     collections::{BTreeMap, btree_map::Entry},
     fmt::Debug,
     future::Future,
+    pin::{Pin, pin},
     sync::{
         Arc, RwLock as StdRwLock,
         atomic::{AtomicBool, Ordering},
@@ -39,7 +40,7 @@ use futures_core::stream::Stream;
 use matrix_sdk_base::RequestedRequiredStates;
 #[cfg(feature = "e2e-encryption")]
 use matrix_sdk_common::executor::JoinHandleExt as _;
-use matrix_sdk_common::{executor::spawn, timer};
+use matrix_sdk_common::{executor::spawn, timeout::timeout, timer};
 #[cfg(feature = "e2e-encryption")]
 use ruma::api::error::{ErrorBody, StandardErrorBody};
 use ruma::{
@@ -126,6 +127,22 @@ pub(super) struct SlidingSyncInner {
     /// Internal channel used to pass messages between Sliding Sync and other
     /// types.
     internal_channel: Sender<SlidingSyncInternalMessage>,
+}
+
+/// Not part of the upstream SDK: nothing new comes until a response is taken in,
+/// and nobody could tell why.
+async fn say_if_it_takes_long<F: Future>(connection: &str, mut handling: Pin<&mut F>) -> F::Output {
+    let long = Duration::from_secs(10);
+    let mut takes = Duration::ZERO;
+    loop {
+        match timeout(handling.as_mut(), long).await {
+            Ok(done) => return done,
+            Err(_) => {
+                takes += long;
+                warn!(connection, ?takes, "A response of the server isn't taken in yet");
+            }
+        }
+    }
 }
 
 impl SlidingSync {
@@ -715,9 +732,14 @@ impl SlidingSync {
             // `position_guard`, so we're fine.
 
             // Handle the response.
-            let updates = this
-                .handle_response(response, &mut position_guard, requested_required_states)
-                .await?;
+            let updates = {
+                let handling = pin!(this.handle_response(
+                    response,
+                    &mut position_guard,
+                    requested_required_states,
+                ));
+                say_if_it_takes_long(&this.inner.id, handling).await?
+            };
 
             this.cache_to_storage(&position_guard).await?;
 
