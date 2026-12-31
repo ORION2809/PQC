@@ -7484,6 +7484,21 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !seen.came || seen.after > 15 || seen.strangers !== 0, seen }
     },
   },
+  B546: {
+    words: 'Someone changes a message just when the other one leaves the chat: it says “Waiting for a connection” for ever, with words that nobody got',
+    async run({ ann, ben }, c) {
+      const pam = (await c.add('pam', ['phone'])).gadgets[0], room = await c.together(ann.owner, [pam.owner]), seen = {}
+      await ann.enter(room); await ask(ann, 'timeline.send', { room, text: 'as it was', mentions: [] })
+      const mine = async () => (await ask(ann, 'timeline.open', { room })).items?.findLast((one) => one.own && one.text?.startsWith('as it'))
+      const event = (await until(async () => { const one = await mine(); return one?.event && one }, 15_000))?.event; if (!event) return { there: null, seen: 'not sent' }
+      ann.engine.line.set('cut'); await wait(500); await ask(ann, 'timeline.edit', { room, event, text: 'as it is', mentions: [] })
+      seen.left = (await ask(pam, 'rooms.leave', { room })).error ?? true; await wait(1000); ann.engine.line.set('good')
+      const said = async () => (await ann.page.locator('.toast').allInnerTexts()).join()
+      seen.says = await until(async () => (await said()).includes('left this chat') && await said(), 30_000)
+      seen.state = await until(async () => { const one = await mine(); return one?.state === 'sent' && [one.state, one.text] }, 15_000) || [(await mine())?.state, (await mine())?.text]
+      return { there: !seen.says || seen.state.join() !== 'sent,as it was', seen }
+    },
+  },
   B528: {
     words: 'Someone is blocked without a connection, and their invitation stands there for good',
     async run(_, c) {

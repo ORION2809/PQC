@@ -176,17 +176,25 @@ impl Engine {
                         not_changed.push((send_handle, (msg == NEWCOMERS).then_some("newcomers")));
                         None
                     }
-                    // The server doesn't take it, and won't the next time.
+                    // The server doesn't take it, and won't the next time. Or the contact has left
+                    // the chat for two, and nobody hears of it any more.
                     LocalEchoContent::Event {
                         serialized_event,
                         send_handle,
                         send_error: Some(QueueWedgeError::GenericApiError { msg }),
-                    } if !crate::timeline::REFUSED.contains(&msg.as_str()) => {
+                    } if msg == "contact_left"
+                        || !crate::timeline::REFUSED.contains(&msg.as_str()) =>
+                    {
                         let (content, kind) = serialized_event.raw();
                         let content = content.deserialize_as_unchecked::<Value>().ok()?;
                         if belongs_to_another(kind, &content) {
                             let is_change = kind != "m.reaction";
-                            not_changed.push((send_handle, is_change.then_some("refused")));
+                            let why = if msg == "contact_left" {
+                                "left"
+                            } else {
+                                "refused"
+                            };
+                            not_changed.push((send_handle, is_change.then_some(why)));
                         }
                         None
                     }

@@ -120,7 +120,13 @@ async function live(g, end) {
     // The app isn't where it should be, for example because it was opened without a connection.
     // The app lock was on, because its move was interrupted, and nobody pressed anything for minutes.
     if (now.heading === 'Locked.' && g.owner.code) await unlock(g).catch(() => {})
-    else if (now.heading && !['home', 'splash'].includes(now.heading)) {
+    // A new recovery key was on the screen when its move was interrupted. The person goes on there.
+    else if (now.heading === 'Keep this somewhere safe.' && (g.keyWaits = (g.keyWaits ?? 0) + 1) % 5 === 0) {
+      const key = (await g.page.getByTestId('recovery-key').locator('span').allTextContents().catch(() => [])).join(' ')
+      await g.page.getByRole('button', { name: 'I kept it' }).click({ timeout: 2000 }).catch(() => {})
+      await g.page.getByLabel('Last group').fill(key.split(' ').at(-1), { timeout: 2000 }).then(() => { g.owner.key = key }).catch(() => {})
+      await g.button('Done').click({ timeout: 4000 }).catch(() => {})
+    } else if (now.heading && !['home', 'splash'].includes(now.heading)) {
       if ((g.lostFor = (g.lostFor ?? 0) + 1) > 20) {
         g.lostFor = 0
         finding({ check: 'not-at-home', words: `The app shows “${now.heading}” instead of the chats`, device: g.name, seen: { line: g.engine.line.mode, online: now.online } })

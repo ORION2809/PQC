@@ -153,6 +153,9 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
       }
     }
     dialog.show()
+    // On a phone the keyboard goes. It needs half of the screen, and on an iPhone it moves the page, with
+    // this window at its top, out of sight.
+    if (matchMedia('(pointer: coarse)').matches && before?.matches('input, textarea')) return before.blur()
     before?.focus()
     if (document.activeElement !== before) (document.activeElement as HTMLElement | null)?.blur()
     return () => { if (dialog.contains(document.activeElement)) giveBack(wrote.current ?? before) }
