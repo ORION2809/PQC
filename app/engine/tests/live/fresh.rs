@@ -173,16 +173,20 @@ async fn a_new_backup_isnt_for_a_device_that_nobody_speaks_of() {
     let kept = json!({ "recovery_key": made["recovery_key"] });
     laptop.run("trust.recovery_kept", kept).await;
     sleep(Duration::from_secs(4)).await;
-    // Once the phone gets through, it has the new key and the tablet still doesn't.
+    // Once the phone gets through and knows the laptop, it says so itself.
     line.set(|request| {
         let removes = request.contains("/delete_devices");
         removes.then(|| (200, json!({})))
     });
-    phone
-        .until("the backup", "trust.protection", json!({}), |now| {
-            now["backup"] == true
+    let state = phone
+        .until("the question", "app.state", json!({}), |state| {
+            let asked = state["new_devices"].as_array();
+            asked.is_some_and(|all| !all.is_empty())
         })
         .await;
+    let known = json!({ "devices": [state["new_devices"][0]["mark"]] });
+    phone.run("trust.know_devices", known).await;
+    sleep(Duration::from_secs(4)).await;
     tablet.run("app.unlock", passcode).await;
     // With a new key to keep it sees that the backup from before isn't there any more.
     let own = group(&tablet, &[]).await;

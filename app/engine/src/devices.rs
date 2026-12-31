@@ -38,6 +38,8 @@ const TELL_AGAIN: Duration = Duration::from_secs(20);
 const REMOVED: &[u8] = b"nacre.own_devices.removed";
 /// Those that were there when this device began to look. Only the server said so.
 const FIRST: &[u8] = b"nacre.own_devices.first";
+/// Those of them that another device of the user doesn't know.
+const DOUBTED: &[u8] = b"nacre.own_devices.doubted";
 /// Nobody has had that many. Another device can say anything.
 const MOST_OUT: usize = 1000;
 /// Those that the user wants to remove, until it's known whether the server did it.
@@ -160,11 +162,19 @@ pub(crate) async fn unclear(client: &Client) -> Result<impl Fn(&str) -> bool + u
 }
 
 /// Whether a device of this user, by its mark, was there before this one, while none that has said anything
-/// here knows it. Only the server says then that it wasn't removed, so it doesn't get the key of a backup.
+/// here knows it, or another one doesn't. Only the server says then that it wasn't removed, so it doesn't get
+/// the key of a backup.
 pub(crate) async fn unheard(client: &Client) -> Result<impl Fn(&str) -> bool + use<>> {
     let first: Marks = load(client, FIRST).await?.unwrap_or_default();
     let heard: BTreeMap<String, Marks> = load(client, HEARD).await?.unwrap_or_default();
-    Ok(move |mark: &str| first.contains(mark) && !heard.values().any(|these| these.contains(mark)))
+    let doubted: Marks = load(client, DOUBTED).await?.unwrap_or_default();
+    let known = saved(client).await?.unwrap_or_default();
+    Ok(move |mark: &str| {
+        let is_named = heard.values().any(|these| these.contains(mark));
+        // Until the user says that it's theirs.
+        let is_doubted = doubted.contains(mark) && !known.is_clear(mark);
+        first.contains(mark) && !is_named || is_doubted
+    })
 }
 
 /// When an approved device was first seen here, if the user hasn't said that they know it.
@@ -557,11 +567,14 @@ async fn look(active: &Active) -> Result<Option<Duration>> {
     }
     if let Some(heard) = load::<BTreeMap<String, Marks>>(client, HEARD).await? {
         let mut first: Marks = load(client, FIRST).await?.unwrap_or_default();
-        let before = first.len();
+        let before = first.clone();
         for (by, these) in &heard {
             known.compare(&mut first, by, these, now());
         }
-        if first.len() != before {
+        if first != before {
+            let mut doubted: Marks = load(client, DOUBTED).await?.unwrap_or_default();
+            doubted.extend(before.difference(&first).cloned());
+            put(client, DOUBTED, &doubted).await?;
             save(client, &known).await?;
             put(client, FIRST, &first).await?;
         }

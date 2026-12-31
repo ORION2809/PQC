@@ -556,7 +556,7 @@ impl Active {
                 self.forget_files_of(id).await;
             }
             // An answer that didn't get here says nothing about what the server did.
-            Err(error) if error.code == "offline" && before.is_none() => {
+            Err(error) if error.may_have_worked() && before.is_none() => {
                 rest.if_begun = true;
                 self.put_ending(id, Some(rest)).await;
             }
