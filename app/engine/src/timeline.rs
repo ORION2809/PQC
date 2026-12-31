@@ -1982,9 +1982,20 @@ fn setting(event: &Value) -> Value {
         Some(rooms::DISAPPEARING) => json!({ "seconds": now["seconds"].as_u64().unwrap_or(0) }),
         Some("m.room.power_levels") if before.is_object() => {
             let admins = |content: &Value| -> BTreeSet<String> {
+                // An admin can lower what it takes to be one, and say of nobody that they're admins.
+                let least = |place: &Value, usual| place.as_i64().unwrap_or(usual);
+                let state = least(&content["state_default"], 50);
+                let enough = [
+                    least(&content["ban"], 50),
+                    least(&content["kick"], 50),
+                    least(&content["redact"], 50),
+                    least(&content["events"]["m.room.name"], state),
+                    least(&content["events"]["m.room.power_levels"], state),
+                ];
+                let enough = enough.into_iter().min().unwrap_or(50);
                 let users = content["users"].as_object().into_iter().flatten();
                 users
-                    .filter(|(_, level)| level.as_i64().is_some_and(|level| level >= 100))
+                    .filter(|(_, level)| level.as_i64().is_some_and(|level| level >= enough))
                     .map(|(user, _)| user.clone())
                     .collect()
             };
@@ -2409,6 +2420,14 @@ mod tests {
         // Without the setting from before, nobody can say what is new.
         roles["unsigned"] = json!({});
         assert_eq!(setting(&roles), Value::Null);
+        // Whoever lowers what it takes, and themselves with it, is an admin all the same.
+        let roles = json!({ "type": "m.room.power_levels",
+            "content": { "users": { "@eve:x": 49, "@friend:x": 49 }, "kick": 49 },
+            "unsigned": { "prev_content": { "users": { "@eve:x": 100 } } } });
+        assert_eq!(
+            setting(&roles),
+            json!({ "admins": ["@friend:x"], "not_admins": [] })
+        );
     }
 
     #[test]

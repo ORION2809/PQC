@@ -373,7 +373,7 @@ function FileBox({ kind, file, sent, away }: { kind: string; file: FileInfo; sen
 
 function SavedAs({ file, sent, shown }: { file: FileInfo; sent: boolean; shown?: boolean }) {
   // The end stays on the screen, because it says what kind of file it is.
-  const end = Math.max(0, file.name.length - 12, file.name.search(/\.[^.]{1,20}$/))
+  const signs = [...file.name], end = signs.slice(0, Math.max(0, signs.length - 12)).join('').length
   return (
     <button type="button" className="file" disabled={!sent} onClick={() => save(file, shown)}>
       <span className="file-icon"><FileText size={20} aria-hidden /></span>
@@ -416,7 +416,7 @@ function Picture({ kind, file, away }: { kind: string; file: FileInfo; away: boo
   /** Damaged, or of a kind that this system doesn't know. */
   const [broken, setBroken] = useState<string | null>(null)
   const width = Math.min(320, Math.max(150, (w / h) * 340))
-  const instead = url && url !== broken ? '' : url || failed ? 'Not shown' : waits ? `${FILE_WORDS[kind]}${file.info?.size ? `, ${size(file.info.size)}` : ''}` : ''
+  const instead = url && url !== broken ? '' : (url || failed) && why !== 'large' ? 'Not shown' : waits || failed ? `${FILE_WORDS[kind]}${file.info?.size ? `, ${size(file.info.size)}` : ''}` : ''
   return (
     <>
       <button type="button" className="picture-button" style={{ width, aspectRatio: `${w} / ${h}` }} onClick={() => (kind === 'video' && VoiceRecorder.running ? say(RECORDING) : setOpen(true))} aria-label={`Open ${FILE_WORDS[kind].toLowerCase()} ${file.name}${kind === 'video' && file.info?.duration ? `, ${length(file.info.duration)}` : ''}${instead && `, ${instead}`}`}>

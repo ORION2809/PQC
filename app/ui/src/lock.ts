@@ -2,8 +2,8 @@ import { useEffect } from 'react'
 import { run } from './engine'
 import { inCall, leaveCall } from './call'
 import { inUse } from './media'
-import { canLock } from './phase'
-import { app, lockAfter, refresh, ringing, unsaved } from './store'
+import { canLock, locksAfter } from './phase'
+import { lockAfter, refresh, ringing, shutUntil, unsaved } from './store'
 import { whenHidden } from './system'
 import type { AppState } from './types'
 
@@ -18,11 +18,12 @@ export const unlock = async (passcode: string) => {
 
 export async function lockNow() {
   const draft = unsaved()
-  // What is on the screen goes at once. The engine forgets its keys a moment later.
-  app.set((now) => ({ ...now, phase: 'locked' }))
   // Its goodbye can take a while on a slow line, and nobody should be heard until it's through.
   if (inCall()) void leaveCall()
   const lock = run('app.lock', { draft })
+  // What is on the screen goes at once. The engine forgets its keys a moment later, and what it still says until
+  // then opens nothing here again.
+  shutUntil(lock)
   locking = lock.catch(() => {})
   try {
     await lock
@@ -50,7 +51,7 @@ export function useAutoLock(state: AppState) {
       const gap = Date.now() - looked
       const slept = gap > 10_000
       looked = Date.now()
-      const after = lockAfter.get() * 60_000
+      const after = locksAfter(lockAfter.get()) * 60_000
       const late = Date.now() - last > after || performance.now() - ran > after || Date.now() < last - 60_000
       // Whoever calls would hear it ring on, and nothing here would. It's over after 45 seconds. But one
       // call after the other keeps nothing open.

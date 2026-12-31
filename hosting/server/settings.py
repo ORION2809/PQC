@@ -87,6 +87,8 @@ write(
             # look up any address.
             "require_auth_for_profile_requests": True,
             "limit_profile_requests_to_users_who_share_rooms": True,
+            # And an invitation would do the same: it would say in the inviter's chat what the invited person is called.
+            "include_profile_data_on_invite": False,
             # For new passwords. The app asks for as many. Older ones go on working.
             "password_config": {"policy": {"enabled": True, "minimum_length": 10}},
             "encryption_enabled_by_default_for_room_type": "all",

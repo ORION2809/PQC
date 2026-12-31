@@ -756,6 +756,11 @@ impl Words {
         often(&self.inside) > often(&self.outside)
     }
 
+    /// They were here, and aren't any more.
+    fn was_taken_out(&self, user: &UserId) -> bool {
+        self.inside.contains_key(user) && !self.has(user)
+    }
+
     fn most(&self, user: &UserId) -> u64 {
         let often = |all: &BTreeMap<_, u64>| all.get(user).copied().unwrap_or(0);
         often(&self.inside).max(often(&self.outside))
@@ -1487,9 +1492,19 @@ async fn finish_taking_out(active: &Arc<Active>, room: &Room) -> Result<()> {
         let is_there = !["leave", "ban"].contains(&what.as_str());
         let book: Book = load(&client, &key(room)).await?;
         let went = book.out_here.get(&user).map_or(0, |out| out.at);
-        // They went and came again. Without the time from then, only somebody who came later did so for sure.
+        // They went and came again, or only have a new name since. Without the time from then, only somebody who
+        // came later did so for sure.
         let is_new = came.map_or(since > went, |came| since != came);
-        if book.words.has(&user) || is_there && is_new {
+        let book = if is_there && is_new && !book.words.has(&user) {
+            // Whoever let them in again says so.
+            let Some(said) = ask_for_words(room, std::slice::from_ref(&user)).await? else {
+                return Err(Error::new("offline", "The server can’t be reached."));
+            };
+            learn_from(room, said, None).await?
+        } else {
+            book
+        };
+        if book.words.has(&user) {
             change(room, |book| {
                 book.half_out.remove(&user);
             })
@@ -2450,6 +2465,24 @@ pub(crate) async fn strangers(room: &Room) -> Result<Vec<OwnedUserId>> {
         others.retain(|user| !book.words.has(user));
     }
     Ok(others)
+}
+
+/// The same as [`belongs`], but only as far as this device knows already. Anybody can make it look.
+pub(crate) async fn is_known(room: &Room, user: &UserId) -> bool {
+    let book = load::<Book>(&room.client(), &key(room)).await;
+    book.is_ok_and(|book| book.words.has(user))
+}
+
+/// Those of them who were let in once, and of whom it's known that they were taken out or left. The server can go on
+/// showing them there, because it hasn't heard of it yet, or because it wants to.
+pub(crate) async fn were_taken_out(
+    room: &Room,
+    strangers: &[OwnedUserId],
+) -> Result<Vec<OwnedUserId>> {
+    let book: Book = load(&room.client(), &key(room)).await?;
+    let mut out = strangers.to_vec();
+    out.retain(|user| book.words.was_taken_out(user));
+    Ok(out)
 }
 
 /// The same for a call, which can't wait for the server: it could keep the list of who is there back for as
@@ -3417,8 +3450,8 @@ impl Engine {
                 crate::error::soon(room.sync_members()).await?;
             }
             learn(room).await?;
-            if let Err(error) = rooms::let_everyone_say(room).await {
-                tracing::warn!("Not everyone can say yet whom they let in: {error}");
+            if let Err(error) = rooms::put_right(room).await {
+                tracing::warn!("A group isn't set up as it should be: {error}");
             }
             if looks().await != looked {
                 self.emit("rooms.list", rooms::room_list(active).await?);

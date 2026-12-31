@@ -519,8 +519,19 @@ async fn recovery_before(client: &Client) -> Result<Vec<String>> {
         .collect())
 }
 
+/// After so many minutes the app looks whether the server still has the backup, also if nothing new goes there.
+const LOOK_FOR_BACKUP: u64 = 6 * 60;
+
 /// The version of the backup that this device has fetched as a whole.
 const FETCHED_BACKUP: &[u8] = b"nacre.backup.fetched";
+
+/// Whether this device may make a backup again that the server has no more. Not one that isn't approved, because the
+/// user may have started over elsewhere. And not while a newer key waits here.
+async fn can_come_back(client: &Client) -> bool {
+    let own = client.encryption().get_own_device().await;
+    let is_approved = matches!(own, Ok(Some(own)) if own.is_cross_signed_by_owner());
+    is_approved && matches!(waiting_keys(client).await, Ok(waiting) if waiting.is_empty())
+}
 
 /// Nothing is missing either if there's no backup, or if it was made here.
 async fn is_history_here(client: &Client) -> Result<bool> {
@@ -549,6 +560,37 @@ async fn whole_backup(client: &Client) -> Result<usize, BackupError> {
         noted.await.map_err(matrix_sdk::Error::from)?;
     }
     Ok(count)
+}
+
+/// Whoever starts over deletes the backup, and a new recovery key makes a new one. What only the server has comes
+/// first. If there can be such keys, it fails once. After that it goes on without: the server could keep somebody from
+/// a new key for ever otherwise, and whoever has the old one would read on.
+async fn bring_what_is_left(client: &Client) -> Result<()> {
+    static FAILED: std::sync::Mutex<Option<matrix_sdk::ruma::OwnedUserId>> =
+        std::sync::Mutex::new(None);
+    let own = client.user_id().map(ToOwned::to_owned);
+    let backup = client.encryption().symmetric_backup();
+    let came = tokio::time::timeout(Duration::from_secs(90), backup.restore_before_it_goes()).await;
+    let Err(why) = came
+        .map_err(|_| "it took too long".to_owned())
+        .and_then(|came| came.map_err(|error| error.to_string()))
+    else {
+        *FAILED.lock().expect("not poisoned") = None;
+        return Ok(());
+    };
+    tracing::warn!("The backup doesn't come before it goes: {why}");
+    if is_history_here(client).await.unwrap_or(true) {
+        return Ok(());
+    }
+    let mut failed = FAILED.lock().expect("not poisoned");
+    if *failed == own {
+        return Ok(());
+    }
+    *failed = own;
+    Err(Error::new(
+        "older_messages",
+        "Your older messages aren’t on this device yet, and they’re lost if you go on now. Try again in a moment. The second time it goes on without them.",
+    ))
 }
 
 /// The name of the recovery key that the account has, as far as this device knows.
@@ -643,6 +685,7 @@ impl Engine {
                     return Err(missing());
                 }
                 // The old recovery key still works if this fails.
+                bring_what_is_left(client).await?;
                 backup.prepare_renewal().await?;
                 if !is_whole().await {
                     return Err(missing());
@@ -853,7 +896,9 @@ impl Engine {
                     if let Err(error) = self.start_over(client, &password).await {
                         // The server may have the new identity all the same.
                         if error.code != "wrong_password" {
-                            self.go_on_starting_over(&active, true);
+                            // What failed says nothing about the password.
+                            let proven = account::check_password(client, &password).await;
+                            self.go_on_starting_over(&active, proven.is_ok());
                         }
                         return Err(error);
                     }
@@ -1076,6 +1121,13 @@ impl Engine {
                 let user = user.unwrap_or_else(|| own.clone());
                 let identity = newest_identity(client, &user).await?;
                 let identity = identity.ok_or_else(|| Error::not_found("person"))?;
+                // Their app shows no question from somebody with whom they have no chat yet.
+                if user != own && !crate::rooms::is_in_a_chat_with(client, &user).await {
+                    return Err(Error::new(
+                        "not_there_yet",
+                        "They have to accept your invitation first.",
+                    ));
+                }
                 if user != own && Keys::of(client, &user).await?.is_some() {
                     return Err(Error::new(
                         "update_first",
@@ -1518,6 +1570,10 @@ impl Engine {
     /// The signature that approves this device goes through the server. Wait
     /// until it's back, so that the interface doesn't show the old state.
     async fn start_over(&self, client: &Client, password: &str) -> Result<()> {
+        if let Err(error) = bring_what_is_left(client).await {
+            account::check_password(client, password).await?;
+            return Err(error);
+        }
         // An earlier try may have got through without an answer. One more identity would alarm
         // everyone once more.
         if client.encryption().resume_cross_signing_reset().await? {
@@ -2005,8 +2061,57 @@ impl Engine {
             let Some(behind) = account.upgrade().map(|active| active.backup_behind.clone()) else {
                 return;
             };
+            // Since when the server has had no backup of this account's key, and when it got one again last.
+            let (mut lost, mut made) = (None::<Instant>, None::<Instant>);
+            let mut looked = None::<Instant>;
+            let is_time =
+                |at: Instant, minutes: u64| at.elapsed() >= Duration::from_secs(60 * minutes);
             loop {
                 let mut wait = Duration::from_secs(2);
+                if looked.is_none_or(|looked| is_time(looked, LOOK_FOR_BACKUP)) {
+                    let Some(active) = account.upgrade() else {
+                        return;
+                    };
+                    let _turn = active.backup.lock().await;
+                    if backup.is_enabled().await.unwrap_or(false) {
+                        match backup.is_still_there().await {
+                            Ok(true) => looked = Some(Instant::now()),
+                            Ok(false) => engine.tell_state().await,
+                            Err(error) => tracing::info!("Couldn't look for the backup: {error}"),
+                        }
+                    }
+                }
+                // Whoever has only the password can delete it. Another device of the user can have made a new key as
+                // well, and says so soon.
+                if matches!(backup.is_enabled().await, Ok(false))
+                    && matches!(backup.key().await, Ok(Some(_)))
+                {
+                    wait = Duration::from_secs(60);
+                    let since = lost.get_or_insert_with(Instant::now);
+                    if is_time(*since, 10) && made.is_none_or(|made| is_time(made, 60)) {
+                        let Some(active) = account.upgrade() else {
+                            return;
+                        };
+                        // The user can make a new key at any moment, or start over.
+                        let _turn = active.backup.lock().await;
+                        if can_come_back(&active.client).await {
+                            match backup.make_again().await {
+                                Ok(true) => {
+                                    made = Some(Instant::now());
+                                    tracing::warn!("The backup was gone, and is made once more");
+                                    engine.tell_state().await;
+                                    continue;
+                                }
+                                Ok(false) => (),
+                                Err(error) => {
+                                    tracing::warn!("The backup can't be made again: {error}");
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    lost = None;
+                }
                 if backup.is_enabled().await.unwrap_or(false) {
                     let Some(active) = account.upgrade() else {
                         return;
@@ -2042,6 +2147,7 @@ impl Engine {
                         }
                     }
                     () = behind.notified() => (),
+                    () = tokio::time::sleep(Duration::from_secs(60 * LOOK_FOR_BACKUP)) => (),
                 }
                 tokio::time::sleep(wait).await;
             }
@@ -2244,7 +2350,10 @@ impl Engine {
         // The question covers the whole app.
         if client.user_id() != Some(sender) {
             let (now, most) = (Instant::now(), COMPARISONS_AN_HOUR);
+            // Whoever has an account here could put the question on the screen of anybody whose address they
+            // know, and see from the answer that they're there.
             if client.is_user_ignored(sender).await
+                || !crate::rooms::shares_a_chat(client, sender).await
                 || !active.comparisons.may(sender, now, most, HOUR)
             {
                 tracing::info!("Ignored a request to compare pictures");

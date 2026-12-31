@@ -403,7 +403,7 @@ async fn a_member_cant_say_that_somebody_is_out() {
     let id = matrix_sdk::ruma::RoomId::parse(&room).unwrap();
     let encryption = mallory.client.encryption();
     let signature = encryption.sign_words(&id, &words).await.unwrap();
-    let content = json!({ "words": words, "signature": signature.expect("an identity") });
+    let content = json!({ "words": words, "signature": signature });
     let hers = mallory.client.get_room(&id).unwrap();
     hers.send_state_event_raw("io.github.orion2809.people", &mallory.user, content)
         .await

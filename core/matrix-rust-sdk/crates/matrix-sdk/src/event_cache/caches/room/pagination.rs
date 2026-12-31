@@ -32,7 +32,7 @@ use matrix_sdk_base::{
     linked_chunk::{ChunkContent, LinkedChunkId},
 };
 use pin_project_lite::pin_project;
-use ruma::api::Direction;
+use ruma::{api::Direction, time::Instant};
 use tracing::{error, trace};
 
 #[cfg(feature = "post-quantum")]
@@ -392,7 +392,7 @@ impl PaginatedCache for Arc<RoomEventCacheInner> {
 
             if !has_events {
                 state.state.began_with_an_answer_up_to =
-                    events.first().and_then(|event| Some(event.event_id()?.to_owned()));
+                    events.first().and_then(|event| Some((event.event_id()?.to_owned(), Instant::now())));
             }
 
             None
@@ -962,6 +962,48 @@ mod every_way_to_hear_of_events {
 
         let event = server.takes(user_id!("@other:localhost"));
         hears(&cache, Timeline { limited: false, prev_batch: None, events: vec![event] }).await;
+        assert_eq!(ids(&cache).await, ["2", "3", "4", "5"]);
+    }
+
+    /// Somebody has read on for a while since. The server says then that sync begins only now, and
+    /// has nothing to tell of what was before that.
+    #[async_test]
+    async fn test_a_way_back_that_comes_late_takes_nothing_away() {
+        let client = MockClientBuilder::new(None).build().await;
+        let room_id = ruma::room_id!("!room:localhost");
+        client.base_client().get_or_create_room(room_id, RoomState::Joined);
+        let (cache, _drop_handles) = client.event_cache().unwrap().room(room_id).await.unwrap();
+
+        let mut server = Server { room_id, seed: 1, events: Vec::new(), blocks: false };
+        for _ in 0..4 {
+            server.takes(user_id!("@other:localhost"));
+        }
+        let (events, next) = server.tells_before(4, 3);
+        cache.inner.conclude_backwards_pagination_from_network(events, None, next).await.unwrap();
+        {
+            let mut state = cache.inner.state.write().await.unwrap();
+            let (_, since) = state.state.began_with_an_answer_up_to.as_mut().unwrap();
+            *since = ruma::time::Instant::now().checked_sub(super::super::state::BEGINS).unwrap();
+        }
+
+        let event = server.takes(user_id!("@other:localhost"));
+        let late = Timeline { limited: false, prev_batch: Some("4".to_owned()), events: vec![event] };
+        hears(&cache, late).await;
+        // Behind the gap, until somebody goes back that far.
+        let LoadMoreEventsBackwardsOutcome::Gap { prev_token, .. } =
+            cache.inner.load_more_events_backwards().await.unwrap()
+        else {
+            panic!("there's no gap")
+        };
+        cache
+            .inner
+            .conclude_backwards_pagination_from_network(Vec::new(), prev_token, None)
+            .await
+            .unwrap();
+        while ids(&cache).await.len() < 4 {
+            let outcome = cache.inner.load_more_events_backwards().await.unwrap();
+            assert!(!matches!(outcome, LoadMoreEventsBackwardsOutcome::StartOfTimeline), "it's gone");
+        }
         assert_eq!(ids(&cache).await, ["2", "3", "4", "5"]);
     }
 }

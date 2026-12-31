@@ -60,14 +60,16 @@ const ALGORITHM: &str = "io.github.orion2809.certificate";
 /// The version of a device that signs its one-time keys twice, and its Olm
 /// sessions with ML-DSA.
 const VERSION: u8 = 2;
-/// The version before, which only ties the device to its identity.
+/// The version before, which only ties the device to its identity. It doesn't
+/// count for anyone: only apps from the first hours made such certificates, and
+/// a server that kept one could show the device without its later promises.
 const FIRST_VERSION: u8 = 1;
 
 /// Why a device isn't hybrid.
 #[derive(Debug, Error)]
 pub(crate) enum NotHybrid {
     /// The certificate doesn't say yet that the device signs its one-time keys
-    /// twice. Only the device itself minds.
+    /// twice. The device itself makes a new one.
     #[error("the certificate is of the first version")]
     FirstVersion,
 
@@ -170,10 +172,14 @@ pub(crate) fn check(
         return Err(NotHybrid::WrongDevice);
     }
 
+    if certificate.version != VERSION {
+        return Err(NotHybrid::FirstVersion);
+    }
+
     Ok(HybridDevice {
         fingerprint: fingerprint(user, (&master_ed25519, &certificate.master)),
         ml_dsa_key: certificate.device_key,
-        signs_keys: certificate.version == VERSION,
+        signs_keys: true,
     })
 }
 
@@ -1459,26 +1465,34 @@ mod tests {
 
     #[test]
     fn stored_certificates_stay_valid() {
-        for (version, stored) in [
-            (FIRST_VERSION, include_str!("testdata/certificate_1.json")),
-            (VERSION, include_str!("testdata/certificate.json")),
-        ] {
-            let stored: Stored = serde_json::from_str(stored).unwrap();
-            let hybrid =
-                check(&stored.device_keys, &stored.master_key, &stored.self_signing_key).unwrap();
-            assert_eq!(base64_encode(hybrid.fingerprint), stored.fingerprint);
-            assert_eq!(hybrid.ml_dsa_key.to_base64(), stored.device_ml_dsa_key);
-            assert_eq!(hybrid.signs_keys, version == VERSION);
+        let stored: Stored =
+            serde_json::from_str(include_str!("testdata/certificate.json")).unwrap();
+        let hybrid =
+            check(&stored.device_keys, &stored.master_key, &stored.self_signing_key).unwrap();
+        assert_eq!(base64_encode(hybrid.fingerprint), stored.fingerprint);
+        assert_eq!(hybrid.ml_dsa_key.to_base64(), stored.device_ml_dsa_key);
+        assert!(hybrid.signs_keys);
 
-            assert_eq!(stored.one_time_keys.len(), if version == VERSION { 2 } else { 0 });
-            for key in stored.one_time_keys {
-                let key = Raw::new(&key).unwrap().cast_unchecked();
-                let OneTimeKey::SignedKey(key) =
-                    OneTimeKey::deserialize(one_time_key_algorithm(), &key).unwrap();
-                key.verify_with_ml_dsa(&stored.device_keys, &hybrid.ml_dsa_key).unwrap();
-                stored.device_keys.has_signed(&key).unwrap();
-            }
+        assert_eq!(stored.one_time_keys.len(), 2);
+        for key in stored.one_time_keys {
+            let key = Raw::new(&key).unwrap().cast_unchecked();
+            let OneTimeKey::SignedKey(key) =
+                OneTimeKey::deserialize(one_time_key_algorithm(), &key).unwrap();
+            key.verify_with_ml_dsa(&stored.device_keys, &hybrid.ml_dsa_key).unwrap();
+            stored.device_keys.has_signed(&key).unwrap();
         }
+    }
+
+    /// Both of its signatures are right, and it still doesn't count: whoever
+    /// kept it could show the device without what its newer one promises.
+    #[test]
+    fn a_certificate_of_the_first_version_doesnt_count() {
+        let stored: Stored =
+            serde_json::from_str(include_str!("testdata/certificate_1.json")).unwrap();
+        assert_matches!(
+            check(&stored.device_keys, &stored.master_key, &stored.self_signing_key),
+            Err(NotHybrid::FirstVersion)
+        );
     }
 
     /// Run by hand to make the file anew. That is only right together with a

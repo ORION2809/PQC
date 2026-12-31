@@ -6,6 +6,7 @@ import { exactly, shortName } from '../format'
 import { lockNow } from '../lock'
 import { portrait } from '../media'
 import { DOWNLOAD, newer, RELEASES, version } from '../newest'
+import { LOCKS_AFTER, locksAfter } from '../phase'
 import { callsShown, allowNotifications, askSystem, permitted, SYSTEM_KEEPS_THEM } from '../notifications'
 import { app, attempt, chooseReceipts, draftOf, goingOut, leftOver, openRoom, unsentFiles, unsentVoices, connection, identities, lockAfter, notify, passwordStays, readReceipts, say, shieldScreen, signOut, stayConnected, textSize, theme, type Theme, usePart, useStore } from '../store'
 import { call } from '../call'
@@ -31,6 +32,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
   useLayoutEffect(() => void shown.current?.parentElement?.scrollTo(0, page === 'main' ? place.current : 0), [page])
   const state = useStore(app)
   const profile = useProfile(page === 'main')
+  const minutes = useStore(lockAfter)
   const [mine, next] = [useStore(version), useStore(newer)]
   const [leaving, setLeaving] = useState(false)
   const [lost, setLost] = useState<{ unsent: number; keys_behind: boolean } | null>(null)
@@ -55,7 +57,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
         {([
           ['protection', ShieldCheck, 'Protection', 'What is encrypted, and what isn’t'],
           ['devices', Laptop, 'Devices', 'Where you’re signed in'],
-          ['lock', LockKeyhole, 'App lock', state.has_passcode ? (state.short_passcode ? 'On, with a short passcode' : 'On') : 'Off'],
+          ['lock', LockKeyhole, 'App lock', state.has_passcode ? (state.short_passcode ? 'On, with a short passcode' : minutes === 60 ? 'On, but only after an hour' : 'On') : 'Off'],
           ['notifications', Bell, 'Notifications', null],
           ['look', Palette, 'Appearance', null],
           ['blocked', UserX, 'Blocked people', null],
@@ -381,14 +383,32 @@ function OneField({ title, label, now = '', most, action, secret, danger, onDone
   )
 }
 
+/** Whoever holds the open app for a moment could make the lock weaker, and find it open later. So with app lock on it asks
+ * for the passcode first. */
+function useAskFirst() {
+  const on = useStore(app).has_passcode
+  const [asking, setAsking] = useState<null | { title: string; then: () => void }>(null)
+  const ask = (title: string, then: () => void) => (on ? setAsking({ title, then }) : then())
+  const field = asking && <OneField title={asking.title} label="Your passcode" action="Change" secret onDone={async (passcode) => {
+    if (passcode !== null) {
+      if (!(await attempt(run('app.check_passcode', { passcode }).then(() => true)))) return
+      asking.then()
+    }
+    setAsking(null)
+  }} />
+  return [field, ask] as const
+}
+
 /** Without a choice it goes with the app lock. */
 function ShieldSwitch() {
   const locked = useStore(app).has_passcode
+  const [field, askFirst] = useAskFirst()
   const on = useStore(shieldScreen) ?? locked
   if (!shieldScreenHere) return null
   return (
     <section className="card">
-      <Switch label="Shield the screen" hint={PHONE ? 'No screenshots, nothing to see in the list of open apps, and no presses through what another app lays over it.' : 'Asks the system to keep this window out of screenshots, recordings and screen sharing. Newer versions of macOS don’t always do that, so look before you share your screen.'} on={on} onChange={shieldScreen.set} />
+      <Switch label="Shield the screen" hint={PHONE ? 'No screenshots, nothing to see in the list of open apps, and no presses through what another app lays over it.' : 'Asks the system to keep this window out of screenshots, recordings and screen sharing. Newer versions of macOS don’t always do that, so look before you share your screen.'} on={on} onChange={(on) => (on ? shieldScreen.set(true) : askFirst('Turn the shield off?', () => shieldScreen.set(false)))} />
+      {field}
     </section>
   )
 }
@@ -397,8 +417,9 @@ const UNHEARD = 'While it’s locked, no messages or calls reach this device. Wh
 
 function LockPage() {
   const { has_passcode: on, short_passcode: short } = useStore(app)
-  const after = useStore(lockAfter)
+  const after = locksAfter(useStore(lockAfter))
   const [asking, setAsking] = useState<null | 'change' | 'off'>(null)
+  const [field, askFirst] = useAskFirst()
   if (!on) {
     return (
       <div className="stack">
@@ -413,10 +434,15 @@ function LockPage() {
       <p>Everything on this device is encrypted with your passcode. If you forget it, nobody can open these chats. You can sign in again with your recovery key then, but only the messages that the server still has come back.</p>
       {short && <p className="notice"><ShieldAlert size={18} aria-hidden /> Your passcode is short, so it’s quickly guessed. Change it to one with at least 6 characters.</p>}
       <Field label="Lock after" hint={UNHEARD}>{(id) => (
-        <select id={id} value={after} onChange={(event) => lockAfter.set(Number(event.target.value))}>
-          {[[1, '1 minute'], [5, '5 minutes'], [15, '15 minutes'], [60, '1 hour']].map(([minutes, label]) => <option key={minutes} value={minutes}>{label}</option>)}
+        <select id={id} value={after} onChange={(event) => {
+          const minutes = Number(event.target.value)
+          if (minutes <= after) lockAfter.set(minutes)
+          else askFirst(`Lock only after ${LOCKS_AFTER[minutes]}?`, () => lockAfter.set(minutes))
+        }}>
+          {Object.entries(LOCKS_AFTER).map(([minutes, label]) => <option key={minutes} value={minutes}>{label}</option>)}
         </select>
       )}</Field>
+      {field}
       <ShieldSwitch />
       <Button onClick={() => attempt(lockNow())}><LockKeyhole size={17} aria-hidden /> Lock now</Button>
       {asking === 'change'
@@ -473,6 +499,7 @@ function NotificationsPage() {
   const now = useStore(notify)
   const receipts = useStore(readReceipts)
   const connected = useStore(stayConnected)
+  const [field, askFirst] = useAskFirst()
   // What the system doesn't allow isn't on, whatever was chosen here.
   const on = useStore(permitted) && now.on
   const rings = useStore(callsShown)
@@ -484,7 +511,8 @@ function NotificationsPage() {
           if (on && !(await allowNotifications())) return say('Allow notifications for Nacre in your system’s settings.', 'error')
           notify.set({ ...now, on })
         }} />
-        <Switch label="Show names and messages in them" hint={SYSTEM_KEEPS_THEM ? 'Otherwise they only say that there’s something new. Your system keeps them until you clear them there, also when a message is deleted, when Nacre is locked, or after you sign out.' : 'Otherwise they only say that there’s something new.'} on={now.show_content} disabled={!on} onChange={(show_content) => notify.set({ ...now, show_content })} />
+        <Switch label="Show names and messages in them" hint={SYSTEM_KEEPS_THEM ? 'Otherwise they only say that there’s something new. Your system keeps them until you clear them there, also when a message is deleted, when Nacre is locked, or after you sign out.' : 'Otherwise they only say that there’s something new.'} on={now.show_content} disabled={!on} onChange={(show_content) => (show_content ? askFirst('Show names and messages?', () => notify.set({ ...notify.get(), show_content })) : notify.set({ ...now, show_content }))} />
+        {field}
         {window.NacreScreen && <Switch label="Stay connected" hint="Messages and calls reach you while another app is open. Android shows a small notice for it." on={now.on && connected} disabled={!now.on} onChange={stayConnected.set} />}
       </section>
       <section className="card">

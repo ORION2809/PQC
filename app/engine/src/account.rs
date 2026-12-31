@@ -221,6 +221,7 @@ impl Engine {
             "app.unlock" => {
                 let Passcode { passcode } = parse(args)?;
                 Box::pin(self.unlock(passcode.as_deref())).await?;
+                self.tell_who_tried();
                 Some(self.state().await?)
             }
             // What's on the device can't be opened any more. The user gives it up.
@@ -274,6 +275,7 @@ impl Engine {
                 let key = self.key().await?;
                 if self.0.vault.has_passcode()? {
                     self.check_passcode(current).await?;
+                    self.tell_who_tried();
                 }
                 let vault_engine = self.clone();
                 tokio::task::spawn_blocking(move || {
@@ -283,6 +285,17 @@ impl Engine {
                 .expect("no panic")?;
                 self.0.short_passcode.store(false, Ordering::SeqCst);
                 self.emit("app.state", self.state().await?);
+                done()
+            }
+            // Before something that makes the app lock weaker. Whoever holds the open app for a moment could
+            // keep it open for later.
+            "app.check_passcode" => {
+                let Passcode { passcode } = parse(args)?;
+                if self.0.vault.has_passcode()? {
+                    self.key().await?;
+                    self.check_passcode(passcode).await?;
+                    self.tell_who_tried();
+                }
                 done()
             }
             // Someone forgot their passcode. Everything on this device goes, unread.
@@ -592,6 +605,12 @@ impl Engine {
             .await
             .expect("no panic")?;
         Ok(())
+    }
+
+    fn tell_who_tried(&self) {
+        if let Some(tried) = self.0.vault.take_tried() {
+            self.emit("app.passcodes_tried", tried);
+        }
     }
 
     /// For something that only the owner may do, and only a while after they showed who they are.
@@ -2227,6 +2246,36 @@ mod tests {
         let open = json!({ "passcode": "2718281" });
         engine.dispatch("app.unlock", open).await.unwrap();
         assert_eq!(start(false).await, "signed_out");
+    }
+
+    #[tokio::test]
+    async fn only_the_right_passcode_makes_the_lock_weaker() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::new(dir.path(), crate::vault::random_secret()).unwrap();
+        engine.dispatch("app.start", json!({})).await.unwrap();
+        let check = async |passcode: &str| {
+            let args = json!({ "passcode": passcode });
+            let checked = engine.dispatch("app.check_passcode", args).await;
+            checked.map(drop).map_err(|error| error.code)
+        };
+        // Without app lock there's nothing to ask for.
+        assert_eq!(check("").await, Ok(()));
+        let lock = json!({ "passcode": "2718281" });
+        engine.dispatch("app.set_passcode", lock).await.unwrap();
+        assert_eq!(check("2718282").await, Err("wrong_passcode"));
+        assert_eq!(check("2718281").await, Ok(()));
+        // A locked app says nothing, and it doesn't open this way either.
+        engine.dispatch("app.lock", json!({})).await.unwrap();
+        assert_eq!(check("2718281").await, Err("locked"));
+        let state = engine.dispatch("app.state", json!({})).await.unwrap();
+        assert_eq!(state["phase"], "locked");
+        // It counts as a try like any other.
+        let open = json!({ "passcode": "2718281" });
+        engine.dispatch("app.unlock", open).await.unwrap();
+        for _ in 0..5 {
+            assert_eq!(check("1234567").await, Err("wrong_passcode"));
+        }
+        assert_eq!(check("2718281").await, Err("wait"));
     }
 
     #[tokio::test]

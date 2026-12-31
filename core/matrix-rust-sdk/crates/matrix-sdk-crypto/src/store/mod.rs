@@ -1739,6 +1739,26 @@ impl Store {
         self.import_sessions_impl(sessions.into_iter(), Some(backup_version), |_, _| {}).await
     }
 
+    /// The same from a backup that somebody else could write to. Only room keys
+    /// come that aren't here at all, and none of them says who sent it.
+    #[cfg(feature = "post-quantum")]
+    pub async fn import_from_doubted_backup(
+        &self,
+        sessions: Vec<InboundGroupSession>,
+        backup_version: &str,
+        key: &str,
+    ) -> Result<RoomKeyImportResult> {
+        let mut missing = Vec::new();
+        for mut session in sessions {
+            let (room, id) = (session.room_id(), session.session_id());
+            if self.get_inbound_group_session(room, id).await?.is_none() {
+                session.doubt_sender();
+                missing.push(session);
+            }
+        }
+        self.import_from_symmetric_backup(missing, backup_version, key).await
+    }
+
     /// Somebody else had the key with that name since then, and could write into that backup whatever
     /// they like about who sent a room key. So what the ones say that were restored from there later
     /// doesn't count any more, and doesn't go into another backup either. Returns how many there are.

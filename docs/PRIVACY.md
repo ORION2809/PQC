@@ -50,7 +50,8 @@ could say that a message was read on another device, and then this one shows no 
 say that somebody has read what it never gave them: “Read” is the server's word, and only an answer proves more. And for each device its kind of system, when it was used last, and with which other
 devices it exchanged keys.
 
-The names of someone's devices can be read by everyone with an account on the same server. Who has an invite code, or tries
+The names of someone's devices can be read by everyone with an account on the same server. From the keys that such a device gives out, they can
+also find out about when it was last connected. Who has an invite code, or tries
 one name after the other for long enough, can find out which names are taken.
 
 ### How long it stays there

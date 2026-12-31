@@ -160,7 +160,8 @@ the key's sender is inside, so an imported key doesn't look better checked than 
 
 Whoever approves a device of their own with somebody's password and recovery key, or with their open
 phone, reads what comes from then on, and what the server still has from before. So every device writes down which approved devices it has seen, by
-name and key, and an hour after a new one it asks its owner about it. The server has no say in that.
+name and key, and an hour after a new one it asks its owner about it. The server has no say in that, nor has
+the clock of the device, which whoever holds it can set.
 
 The server deletes messages after 30 days ([PRIVACY.md](PRIVACY.md)), and the app is built for that. The
 device keeps every message in its own encrypted store. When it was away for longer, it shows what it
@@ -457,8 +458,9 @@ The certificate is one more entry in the `signatures` of a device's keys, named
 `io.github.orion2809.certificate:<device ID>`. It is unpadded base64 of 12,603 bytes: version `0x02`,
 the ML-DSA keys of the master and the self-signing key, Ed25519 and ML-DSA signature of `identity`,
 the device's ML-DSA key, Ed25519 and ML-DSA signature of `device that signs its keys`. An ordinary Synapse keeps it and shows it to everyone.
-Version `0x01` has a `device` statement in its place. The first apps with certificates made it, before their
-one-time keys had two signatures.
+Version `0x01` had a `device` statement in its place. Only apps from the first hours made it, before their
+one-time keys had two signatures. It counts for nobody any more: a server that kept one could hide a device
+for a moment and show it again without what its newer certificate promises.
 
 A device makes its own certificate as soon as it has the private master and self-signing keys. At
 every start and after every upload it looks at what the server shows of it, and uploads the certificate
@@ -484,8 +486,7 @@ What the app does with the certificates of others, always on top of the Ed25519 
 - **One-time keys:** from a device with version `0x02` the app asks only for keys under the name
   `io.github.orion2809.signed_curve25519_mlkem1024_mldsa65`, and takes one only with both signatures.
   Once it has seen that version, it never goes back to the older name for that device. So a server can
-  refuse to give a key, and nothing else. A server that shows a device for the first time can still
-  show its older certificate, for as long as version `0x01` counts.
+  refuse to give a key, and nothing else.
 
 - **Sessions:** a device with version `0x02` also signs its Olm sessions. Without its signature nothing
   that comes over a session counts, and nothing is sent over it. The app keeps with each session which device
@@ -500,9 +501,8 @@ it opened the session itself with a one-time key that had both signatures. The o
 lasting proof that the two had a session, though of nothing that was said. The server never sees it.
 
 Sessions from before a device had its certificate aren't used to send it anything; the app opens a new one.
-They may still deliver room keys, which nobody sends a second time, until the first message arrives
-over a signed session, and for one day at most after the app learned that the device signs. Nothing else
-is taken from them, neither call keys nor secrets.
+Nothing is taken from them either once the app knows that the device signs, also not what was still on its
+way: a server could hide the device and show it again, and a time without signatures would start anew.
 
 Such messages come only once, and often before the server has shown the sender's device. The app then
 keeps them closed and asks for the device. It opens them in their order as soon as the sender's identity

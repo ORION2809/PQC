@@ -293,6 +293,13 @@ impl Session {
         ciphertext: OlmMessage,
         message_id: Option<String>,
     ) -> OlmResult<ToDeviceEncryptedEventContent> {
+        // This app makes no session without ML-KEM. Should there ever be one here, nothing goes
+        // over it.
+        #[cfg(feature = "post-quantum")]
+        if !self.inner.lock().await.is_post_quantum() {
+            return Err(crate::EventError::UnsupportedAlgorithm.into());
+        }
+
         let content = match self.algorithm().await {
             EventEncryptionAlgorithm::OlmV1Curve25519AesSha2 => OlmV1Curve25519AesSha2Content {
                 ciphertext,

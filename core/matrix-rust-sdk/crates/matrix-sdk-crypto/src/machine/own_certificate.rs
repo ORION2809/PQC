@@ -142,7 +142,6 @@ impl OlmMachine {
                 {
                     Err(NotHybrid::WrongIdentity)
                 }
-                Ok(device) if !device.signs_keys => Err(NotHybrid::FirstVersion),
                 Ok(_) => Ok(()),
                 Err(reason) => Err(reason),
             }

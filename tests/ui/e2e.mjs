@@ -1158,6 +1158,7 @@ await step(['C9'], 'Disappearing messages go for everyone', async () => {
   check((await deleted()) === before, 'it says that somebody deleted it')
 })
 await step(['A6'], 'App lock hides everything and opens with the passcode', async () => {
+  const first = async (passcode) => { await M.getByLabel('Your passcode').fill(passcode); await mira.button('Change').click() }
   await settings(mira, 'App lock')
   await M.getByLabel('Passcode', { exact: true }).fill('2718281')
   await M.getByLabel('Again').fill('2718281')
@@ -1172,12 +1173,29 @@ await step(['A6'], 'App lock hides everything and opens with the passcode', asyn
       window.Notification = class { constructor(title, { body }) { window.notes.push(body); this.body = body } close() { window.gone.push(this.body) } static permission = 'granted'; static requestPermission = async () => 'granted' }
       document.hasFocus = () => false
     })
-    await M.getByRole('switch', { name: /Show names/ }).click()
+    // Whoever holds the open app for a moment can't do that without the passcode.
+    const names = M.getByRole('switch', { name: /Show names/ })
+    await names.click()
+    await first('1111111')
+    await M.locator('.toast', { hasText: 'That passcode isn’t right.' }).waitFor()
+    check((await names.getAttribute('aria-checked')) === 'false', 'a wrong passcode shows words in notifications')
+    await first('2718281')
+    await until(async () => (await names.getAttribute('aria-checked')) === 'true', 'the right passcode changes nothing')
     await tomas.chat('Mira').click()
     await tomas.say('The key lies under the mat')
     await until(() => M.evaluate(() => window.notes.some((note) => note.includes('under the mat'))), 'no notification came')
     await close(mira)
     await settings(mira, 'App lock')
+    const after = M.getByLabel('Lock after')
+    await after.selectOption('1')
+    await M.waitForTimeout(300)
+    check((await M.getByLabel('Your passcode').count()) === 0 && (await after.inputValue()) === '1', 'locking sooner asks for the passcode')
+    await after.selectOption('60')
+    await M.getByLabel('Your passcode').waitFor()
+    check((await after.inputValue()) === '1', 'it locks later without the passcode')
+    await first('2718281')
+    await until(async () => (await after.inputValue()) === '60', 'the right passcode changes nothing')
+    await after.selectOption('5')
   }
   await mira.button('Lock now').click()
   await M.getByRole('heading', { name: 'Locked.' }).waitFor()

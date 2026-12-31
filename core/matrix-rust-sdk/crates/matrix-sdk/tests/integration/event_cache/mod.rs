@@ -441,7 +441,8 @@ async fn look_for_changes_by_someone_who_was_ignored(fails_first: bool) {
     server
         .mock_room_messages()
         .ok(answer.events(missed.into_iter().chain(old.into_iter().rev()).collect::<Vec<_>>()))
-        .expect(1)
+        // More, because it looks for the keys of the closed ones.
+        .expect(1..)
         .mount()
         .await;
 

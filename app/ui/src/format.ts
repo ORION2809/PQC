@@ -200,7 +200,10 @@ export const state = (type: string | undefined, by: string) => `${by} ${shownSta
 export const thumbnail = (file: FileInfo) =>
   file.info?.thumbnail_file
     ? { file: file.info.thumbnail_file as { url: string } }
-    : null
+    // What was sent from here and isn't on the server yet. From anybody else it would be a picture in the clear.
+    : file.info?.thumbnail_url?.startsWith('mxc://send-queue.localhost/')
+      ? { url: file.info.thumbnail_url }
+      : null
 
 /** A message, also one that can't be shown. The others are notes. */
 export const isBubble = (item: { kind: string }) => ['message', 'deleted', 'undecryptable', 'unprotected', 'unsupported'].includes(item.kind)

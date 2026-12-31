@@ -111,6 +111,7 @@ def check(stored, expected):
 
 
 folder = pathlib.Path(__file__).parent.parent / "src/identities/testdata"
+# Its signatures are right, but the app doesn't take that version any more.
 check(json.loads((folder / "certificate_1.json").read_text()), b"\1")
 new = json.loads((folder / "certificate.json").read_text())
 assert [key.get("fallback") for key in new["one_time_keys"]] == [None, True]

@@ -60,6 +60,11 @@ pub(crate) fn there_at_least() -> u64 {
     at_least(*LATEST.lock().expect("not poisoned")).max(there())
 }
 
+/// The latest time that the server has shown, and how long that has been. The clock here has no say in it.
+pub(crate) fn latest() -> u64 {
+    at_least(*LATEST.lock().expect("not poisoned"))
+}
+
 /// The time by the server's clock for when something came here, and up to when what others said isn't from days to
 /// come. Not the clock here alone, if that is wrong by days.
 pub(crate) fn heard_at() -> u64 {

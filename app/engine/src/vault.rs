@@ -26,6 +26,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
+use crate::disappearing::now;
+
 pub type Secret = Zeroizing<[u8; 32]>;
 
 const LABEL: &[u8] = b"nacre vault v1";
@@ -59,6 +61,24 @@ struct KeyFile {
     /// Wrong passcodes since the last right one.
     #[serde(default)]
     wrong_tries: u32,
+    /// When the first of them came, by the clock of this device.
+    #[serde(default)]
+    wrong_since: Option<u64>,
+}
+
+/// Somebody tried passcodes, some time before the right one came.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Tried {
+    pub times: u32,
+    pub since: u64,
+}
+
+/// Whoever mistypes their own passcode has it right soon after, and knows it.
+const OWN_SLIP: u64 = 2 * 60 * 1000;
+
+fn tried(times: u32, since: Option<u64>, now: u64) -> Option<Tried> {
+    let since = since.filter(|since| times > 0 && now.abs_diff(*since) > OWN_SLIP)?;
+    Some(Tried { times, since })
 }
 
 pub struct Vault {
@@ -69,6 +89,8 @@ pub struct Vault {
     /// When the wait after a wrong passcode began. Starting the app begins it
     /// anew, because a clock that keeps running until then can be changed.
     waiting_since: Mutex<Instant>,
+    /// What the user hasn't heard yet.
+    tried: Mutex<Option<Tried>>,
 }
 
 /// How long to wait after this many wrong passcodes in a row.
@@ -107,6 +129,7 @@ impl Vault {
             _only_one: only_one,
             device_secret,
             waiting_since: Mutex::new(Instant::now()),
+            tried: Mutex::default(),
         })
     }
 
@@ -156,16 +179,28 @@ impl Vault {
         }
         // Counted before it's checked, so that stopping the app in between
         // doesn't save a try.
-        file.wrong_tries = file.wrong_tries.saturating_add(1);
+        let (before, since) = (file.wrong_tries, file.wrong_since);
+        file.wrong_tries = before.saturating_add(1);
+        file.wrong_since = since.or_else(|| Some(now()));
         self.store(&file)?;
         let wrapping = self.wrapping_key(Some((passcode, &salt)))?;
         let Some(key) = unwrap_key(&wrapping, &file.key)? else {
             *waiting_since = Instant::now();
             return Err(VaultError::WrongPasscode);
         };
-        file.wrong_tries = 0;
+        // Whoever tries a few each day never has to wait, because the right one ends the count. So the
+        // user hears of it.
+        if let Some(tried) = tried(before, since, now()) {
+            *self.tried.lock().expect("not poisoned") = Some(tried);
+        }
+        (file.wrong_tries, file.wrong_since) = (0, None);
         self.store(&file)?;
         Ok(key)
+    }
+
+    /// The wrong passcodes that came before the right one, once.
+    pub fn take_tried(&self) -> Option<Tried> {
+        self.tried.lock().expect("not poisoned").take()
     }
 
     /// Is there anything in the folder that was encrypted with the key?
@@ -206,6 +241,7 @@ impl Vault {
             passcode_salt: salt.map(|salt| B64.encode(salt)),
             key: seal(&wrapping, b"store key", &**key),
             wrong_tries: 0,
+            wrong_since: None,
         };
         self.store(&file)
     }
@@ -512,6 +548,34 @@ mod tests {
         assert!(matches!(vault.open(None), Err(VaultError::Damaged)));
         fs::remove_dir(dir.path().join("store")).unwrap();
         vault.open(None).unwrap();
+    }
+
+    #[test]
+    fn whoever_tried_passcodes_before_is_told() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::new(dir.path(), random_secret()).unwrap();
+        let key = vault.open(None).unwrap();
+        vault.set_passcode(&key, Some("271828")).unwrap();
+        for wrong in ["111111", "123456"] {
+            assert!(vault.open(Some(wrong)).is_err());
+        }
+        let count = |vault: &Vault| vault.read().unwrap().unwrap().wrong_since;
+        let first = count(&vault).unwrap();
+        // The owner's own slip a moment ago is no news.
+        vault.open(Some("271828")).unwrap();
+        assert_eq!((vault.take_tried(), count(&vault)), (None, None));
+
+        assert!(vault.open(Some("111111")).is_err());
+        let mut file = vault.read().unwrap().unwrap();
+        file.wrong_since = Some(first - 60 * 60 * 1000);
+        vault.store(&file).unwrap();
+        assert!(vault.open(Some("123456")).is_err());
+        vault.open(Some("271828")).unwrap();
+        let since = first - 60 * 60 * 1000;
+        assert_eq!(vault.take_tried(), Some(Tried { times: 2, since }));
+        assert_eq!(vault.take_tried(), None);
+        vault.open(Some("271828")).unwrap();
+        assert_eq!(vault.take_tried(), None);
     }
 
     #[test]

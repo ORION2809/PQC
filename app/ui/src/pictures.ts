@@ -124,7 +124,7 @@ export function shownName(name: string, bytes: Uint8Array): string {
   const kind = kindOf(bytes)
   const endings = kind && ENDINGS[kind]
   // It isn't any of them, so it may be a program behind a small picture of something else.
-  if (!endings) return /\.(mp3|mp2|ogg|oga|ogv|opus|wav|flac|aac|amr|caf|aiff?|wma|wmv|avi|mpe?g|jxl|ico)$/i.test(name) || !/\.[^.\s]+$/.test(name) ? name : `${name}.bin`
+  if (!endings) return /\.(mp3|mp2|ogg|oga|ogv|opus|wav|flac|aac|amr|caf|aiff?|wma|wmv|avi|mpe?g|mpga|m?ts|m2ts|flv|midi?|wv|ape|dts|aifc|jxl|ico)$/i.test(name) || !/\.[^.\s]+$/.test(name) ? name : `${name}.bin`
   return new RegExp(`\\.(${endings})$`, 'i').test(name) ? name : `${name}.${endings.split('|')[0]}`
 }
 
@@ -350,7 +350,7 @@ function namesAnother(bytes: Uint8Array): boolean {
   const data = view(bytes)
   for (let at = 0; at + 16 <= bytes.length; ) {
     const size = data.getUint32(at) === 1 ? Number(data.getBigUint64(at + 8)) : data.getUint32(at) || bytes.length
-    if (letters(bytes, at + 4) === 'moov' && lettersIn(bytes.subarray(at, at + Math.min(size, 1 << 20)), 'rmra')) return true
+    if (letters(bytes, at + 4) === 'moov' && ['rmra', 'rdrf'].every((name) => lettersIn(bytes.subarray(at, at + size), name))) return true
     if (size < 8) return false
     at += size
   }
@@ -362,12 +362,12 @@ function namesAnother(bytes: Uint8Array): boolean {
 export function isPlaylist(bytes: Uint8Array): boolean {
   // Words about a song can stand before it, and a player goes on behind them.
   let from = 0
-  for (let tags = 0; tags < 8 && letters(bytes, from, 3) === 'ID3' && from + 10 <= bytes.length && bytes[from + 3] < 0xff; tags++) {
-    if (/#EXTM3U/i.test(letters(bytes, from, 512))) return true
+  for (let tags = 0; letters(bytes, from, 3) === 'ID3' && from + 10 <= bytes.length; tags++) {
+    if (tags > 8 || /#EXTM3U/i.test(letters(bytes, from, 512))) return true
     from += 10 + ((bytes[from + 6] & 127) << 21 | (bytes[from + 7] & 127) << 14 | (bytes[from + 8] & 127) << 7 | bytes[from + 9] & 127) + (bytes[from + 5] & 0x10 ? 10 : 0)
   }
   // A film can be nothing but the address of another one.
-  if (kindOf(bytes) === 'mp4' && namesAnother(bytes)) return true
+  if (namesAnother(bytes)) return true
   const start = bytes.slice(from, from + 512)
   return ['utf-8', 'utf-16le', 'utf-16be'].some((letters) => {
     const text = new TextDecoder(letters).decode(start)

@@ -181,7 +181,8 @@ function useClearedCopy(copied: boolean, checking: boolean, done: () => void) {
   useEffect(() => () => { if (copied) void clearCopy().catch(() => clearOnReturn()) }, [copied])
 }
 
-/** A key that was pasted from somewhere else still lies on the clipboard, and the next app could read it. */
+/** A key that was pasted from somewhere else still lies on the clipboard, and the next app could read it. What was
+ *  copied since goes as well then: nobody can look what it is without asking the person. */
 function usePasted() {
   const pasted = useRef(false)
   const clear = () => { if (pasted.current) void clearCopy().catch(() => clearOnReturn()); pasted.current = false }
@@ -319,6 +320,7 @@ function KeptBefore({ onClose, onKept }: { onClose: () => void; onKept: (state: 
   const [problem, setProblem] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const held = useHeld(busy)
+  const onPaste = usePasted()
   return (
     <Dialog title="The key from before" onClose={held ? undefined : onClose}>
       <form className="stack" onSubmit={async (event) => {
@@ -333,7 +335,7 @@ function KeptBefore({ onClose, onKept }: { onClose: () => void; onKept: (state: 
         }
       }}>
         <Field label="Recovery key" hint="The whole key, from where you kept it." error={problem}>
-          {(id) => <input id={id} value={typed} onChange={(e) => { setTyped(e.target.value); setProblem(null) }} className="mono" autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false} required />}
+          {(id) => <input id={id} value={typed} onChange={(e) => { setTyped(e.target.value); setProblem(null) }} onPaste={onPaste} className="mono" autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false} required />}
         </Field>
         <Button type="submit" look="main" busy={busy}>Go on</Button>
       </form>

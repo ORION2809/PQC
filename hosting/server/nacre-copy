@@ -17,7 +17,7 @@ do $$
 declare
   one record;
 begin
-  for one in select nspname from pg_catalog.pg_namespace where nspacl is not null and nspname !~ '^pg_' loop
+  for one in select nspname from pg_catalog.pg_namespace where nspacl is not null and nspname !~ '^(pg_|information_schema$)' loop
     begin
       execute format('grant all on schema %I to synapse', one.nspname);
     exception when others then null;
@@ -25,7 +25,7 @@ begin
   end loop;
   for one in
     select oid::regclass as name, relkind, relforcerowsecurity from pg_catalog.pg_class
-    where relpersistence <> 't' and relkind in ('r', 'p', 'S', 'v', 'm', 'f') and relnamespace <> 'pg_catalog'::regnamespace
+    where relpersistence <> 't' and relkind in ('r', 'p', 'S', 'v', 'm', 'f') and relnamespace::regnamespace::text not in ('pg_catalog', 'information_schema')
       and (relforcerowsecurity or relacl is not null)
   loop
     begin

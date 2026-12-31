@@ -869,8 +869,9 @@ async fn test_an_older_app_goes_on_as_before() {
     assert!(alice.proofs_of(&bob).await.iter().all(|proof| *proof == SessionProof::Classical));
 }
 
-/// Both update. What was on its way still arrives, and nothing new goes over
-/// the older sessions.
+/// Both update. From then on nothing counts that comes over the older sessions,
+/// also before the first signed message. Else whoever hides Bob's device and
+/// shows it again would start a time without signatures anew.
 #[async_test]
 async fn test_sessions_from_before_are_replaced() {
     let (alice, bob) = from_before().await;
@@ -887,7 +888,7 @@ async fn test_sessions_from_before_are_replaced() {
     bob.show_to(&alice, true).await;
 
     // Bob sent this before he updated.
-    assert!(alice.read(on_its_way("m.room_key", &room_key).await).await.is_some());
+    assert_eq!(alice.read(on_its_way("m.room_key", &room_key).await).await, None);
     assert_eq!(alice.read(on_its_way(CALL_KEY, &json!({})).await).await, None);
     assert_eq!(alice.read(on_its_way("m.secret.send", &json!({})).await).await, None);
     assert_eq!(alice.proofs_of(&bob).await, [SessionProof::Classical]);
@@ -899,34 +900,6 @@ async fn test_sessions_from_before_are_replaced() {
     assert_eq!(alice.read(on_its_way("m.room_key", &room_key).await).await, None);
     assert!(!alice.open_session_with(&bob).await);
     assert!(bob.read(alice.write(&bob, CALL_KEY, json!({})).await).await.is_some());
-}
-
-/// If nothing signed ever comes, the older sessions end by themselves.
-#[async_test]
-async fn test_sessions_from_before_end_after_a_day() {
-    let (alice, bob) = from_before().await;
-    let mut old = bob.sessions_with(&alice).await.remove(0);
-    let to_alice = bob.device_of(&alice).await;
-    require_certificates();
-    alice.show_to(&bob, true).await;
-    bob.show_to(&alice, true).await;
-
-    // Or this device's clock was a year ahead when it learned about the signatures.
-    for (hours, arrives) in [(23, true), (25, false), (-365 * 24, false)] {
-        let mut device = alice.device_of(&bob).await;
-        let time = std::time::Duration::from_secs(i64::unsigned_abs(hours) * 60 * 60);
-        let now = std::time::SystemTime::now();
-        let since = if hours > 0 { now - time } else { now + time };
-        device.set_signs_since(ruma::MilliSecondsSinceUnixEpoch::from_system_time(since).unwrap());
-        alice.machine.store().save_device_data(&[device]).await.unwrap();
-
-        let room = room_id!("!room:localhost");
-        let group = bob.account().await.create_group_session_pair_with_defaults(room).await;
-        let room_key = serde_json::to_value(group.0.as_content().await).unwrap();
-        let content = old.encrypt(&to_alice, "m.room_key", &room_key, None).await.unwrap();
-        assert_eq!(alice.read(event(bob.user(), &content)).await.is_some(), arrives);
-        assert_eq!(alice.has_room_key(group.0.session_id()).await, arrives);
-    }
 }
 
 /// Bob's app is new, and he doesn't know yet that Alice's is too. He goes on
@@ -1006,24 +979,6 @@ async fn test_a_request_holds_at_most_100_messages() {
     assert_eq!(counts, [1, 100]);
     let size = requests.iter().map(|r| json!(r.messages).to_string().len()).max().unwrap();
     assert!((1_000_000..2_000_000).contains(&size), "{size}");
-}
-
-#[async_test]
-async fn test_a_signed_session_goes_on_after_a_day() {
-    let (alice, bob) = from_before().await;
-    require_certificates();
-    alice.show_to(&bob, true).await;
-    bob.show_to(&alice, true).await;
-
-    for (hours, kind) in [(23, CALL_KEY), (25, CALL_KEY), (25, "m.dummy"), (24 * 90, CALL_KEY)] {
-        let mut device = alice.device_of(&bob).await;
-        let since = std::time::SystemTime::now() - std::time::Duration::from_secs(hours * 60 * 60);
-        device.set_signs_since(ruma::MilliSecondsSinceUnixEpoch::from_system_time(since).unwrap());
-        alice.machine.store().save_device_data(&[device]).await.unwrap();
-
-        let read = alice.read(bob.write(&alice, kind, json!({})).await).await;
-        assert!(read.is_some(), "{kind} after {hours} hours");
-    }
 }
 
 /// Alice's app was put back from a copy. What Bob sends still arrives, and Alice

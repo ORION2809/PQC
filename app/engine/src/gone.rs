@@ -334,7 +334,16 @@ impl Active {
         const A_LITTLE: u64 = 10 * 60 * 1000;
         // The server can give an old message a new time, and whoever wrote one can say that it's from tomorrow.
         // Then the chat would stay on this device.
-        let sure = |event: &TimelineEvent| Some(came_at(event)?.min(written_at(event)?));
+        // This person's own words count by themselves: the server could give all that came since an old time as well,
+        // and the chat would go with everything that they have written in it.
+        let own = room.own_user_id();
+        let sure = |event: &TimelineEvent| {
+            let written = written_at(event)?;
+            if event.sender().as_deref() == Some(own) {
+                return Some(written);
+            }
+            Some(came_at(event)?.min(written))
+        };
         self.newest(room, sure).await > at.saturating_add(A_LITTLE)
     }
 

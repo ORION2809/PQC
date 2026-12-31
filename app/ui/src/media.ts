@@ -125,7 +125,7 @@ function useKept(key: string | null, get: () => Kept, picture: boolean, drawn = 
         (url) => {
           const size = mine.file?.size
           const fits = picture ? size && size.width * size.height <= drawn : mine.file?.list === false
-          if (current) setState(fits ? { url, failed: false } : { url: null, failed: true })
+          if (current) setState(fits ? { url, failed: false } : { url: null, failed: true, why: picture && size ? 'large' : undefined })
         },
         (problem) => {
           if (!current) return
@@ -327,6 +327,7 @@ export async function stillOf(file: Blob): Promise<Partial<Ready>> {
 
 /** How long a sound is, in milliseconds. Whoever gets it sees that before they play it. */
 async function lengthOf(file: Blob): Promise<number | undefined> {
+  if (isPlaylist(new Uint8Array(await file.arrayBuffer()))) return undefined
   const audio = document.createElement('audio')
   const url = URL.createObjectURL(file)
   try {
@@ -343,7 +344,7 @@ async function lengthOf(file: Blob): Promise<number | undefined> {
 }
 
 async function firstFrame(file: Blob): Promise<Partial<Ready>> {
-  if (isPlaylist(new Uint8Array(await file.slice(0, 512).arrayBuffer()))) throw NO_SOUND
+  if (isPlaylist(new Uint8Array(await file.arrayBuffer()))) throw NO_SOUND
   const video = document.createElement('video')
   const url = URL.createObjectURL(file)
   try {

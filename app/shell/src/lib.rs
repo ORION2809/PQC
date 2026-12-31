@@ -254,6 +254,8 @@ pub fn run() {
         if written.starts_with("TAURI_")
             || written.starts_with("WEBKIT_INSPECTOR")
             || written == "WEBKIT_INJECTED_BUNDLE_PATH"
+            || written == "WEBKIT_GST_ALLOWED_URI_PROTOCOLS"
+            || written == "GTK_DEBUG"
             || written == "WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS"
         {
             // SAFETY: nothing else runs yet.

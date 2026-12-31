@@ -164,10 +164,15 @@ test('no sound is a list of other files', () => {
   const tag = (inside) => new Uint8Array([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 2000 >> 7, 2000 & 127, ...new Uint8Array(2000), ...inside])
   assert.ok(isPlaylist(tag(new TextEncoder().encode(list))) && isPlaylist(tag(tag(new TextEncoder().encode(list)))))
   assert.ok(!isPlaylist(tag([0xff, 0xfb, 0x90, 0, 0, 0])))
+  const often = (times) => Array.from({ length: times }).reduce((inside) => tag(inside), new TextEncoder().encode(list))
+  assert.ok(isPlaylist(often(30)))
   // A film that is only the address of another one.
   const box = (name, inside) => { const all = new Uint8Array(8 + inside.length); new DataView(all.buffer).setUint32(0, all.length); all.set(new TextEncoder().encode(name), 4); all.set(inside, 8); return all }
-  const reference = [...box('ftyp', new TextEncoder().encode('qt  ')), ...box('moov', box('rmra', box('rmda', new Uint8Array(20))))]
+  const reference = [...box('ftyp', new TextEncoder().encode('qt  ')), ...box('moov', box('rmra', box('rmda', box('rdrf', new Uint8Array(20)))))]
   assert.ok(isPlaylist(new Uint8Array(reference)) && isPlaylist(new Uint8Array([...reference, 1, 2, 3])))
+  const far = new Uint8Array(3 << 19)
+  assert.ok(isPlaylist(new Uint8Array([...box('uuid', new Uint8Array(20)), ...box('moov', [...box('free', far), ...box('rmra', box('rmda', box('rdrf', new Uint8Array(20))))])])))
+  assert.ok(!isPlaylist(new Uint8Array([...box('ftyp', new TextEncoder().encode('isom')), ...box('moov', box('free', far))])))
   assert.ok(isPlaylist(new TextEncoder().encode('[playlist]\nFile1=https://example.org')))
   assert.ok(isPlaylist(new TextEncoder().encode('<asx version="3">')))
   const clip = readFileSync(new URL('../../../tests/ui/media/clip.webm', import.meta.url))

@@ -4167,6 +4167,8 @@ impl UncommittedCrossSigningReset {
         // between would find the old ones wrong, and save that there are none.
         let store = olm_machine.store().crypto_store();
         let _guard = store.identities_lock.lock().await;
+        // Whoever else changes it in memory and saves that waits as well.
+        let mut current = olm_machine.inner.user_identity.lock().await;
         olm_machine
             .store()
             .save_changes(Changes {
@@ -4178,7 +4180,7 @@ impl UncommittedCrossSigningReset {
                 ..Default::default()
             })
             .await?;
-        *olm_machine.inner.user_identity.lock().await = identity.clone();
+        *current = identity.clone();
 
         Ok(upload_signatures_req.clone())
     }

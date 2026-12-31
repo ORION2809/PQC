@@ -22,12 +22,14 @@ find /var/lib/nacre -maxdepth 1 -name 'before-update.dump*' -mtime +1 -delete
 for one in synapse_failed synapse_before synapse_copy; do
   runuser -u postgres -- psql -qX -c "drop database if exists $one with (force)" 2> /dev/null 9>&- || true
 done
-# Who closed their account themselves, in case this copy or an earlier one is put back.
+# Who closed their account themselves, in case a copy is put back. Also when there's no room for a new one, and once
+# more after it, for those who did it meanwhile.
 nacre-person note synapse 9>&- || true
 if ! nacre-copy "$to/part" 9>&-; then
   rm -f "$to/part"
   echo "nacre-backup: there's no copy. Either it said why above, or there's no room. The last one is ${newest:-missing}"
   exit 1
 fi
+nacre-person note synapse 9>&- || true
 mv "$to/part" "$to/synapse-$(date -u +%F).dump"
 find "$to" -name 'synapse-*.dump' -mmin +2100 -delete

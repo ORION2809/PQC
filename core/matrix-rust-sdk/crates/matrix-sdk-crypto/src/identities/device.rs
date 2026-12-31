@@ -117,11 +117,6 @@ pub struct DeviceData {
     #[cfg(feature = "post-quantum")]
     #[serde(default)]
     hybrid: Option<HybridDevice>,
-    /// Since when we know that this device signs its keys and sessions, by our
-    /// own clock.
-    #[cfg(feature = "post-quantum")]
-    #[serde(default)]
-    signs_since: Option<MilliSecondsSinceUnixEpoch>,
     /// We knew this device before its owner had a certificate, so it counts
     /// without one, until it shows its first one. Devices that were stored
     /// without this field are older.
@@ -841,8 +836,6 @@ impl DeviceData {
             #[cfg(feature = "post-quantum")]
             hybrid: None,
             #[cfg(feature = "post-quantum")]
-            signs_since: None,
-            #[cfg(feature = "post-quantum")]
             known_before: !certificate::required(),
         }
     }
@@ -1273,14 +1266,14 @@ impl DeviceData {
     /// What the device's certificate says, if it had a valid one.
     #[cfg(feature = "post-quantum")]
     pub fn hybrid(&self) -> Option<&HybridDevice> {
-        self.hybrid.as_ref()
+        self.hybrid.as_ref().filter(|hybrid| hybrid.signs_keys)
     }
 
     /// The key that the device signs its one-time keys and its sessions with, if
     /// its certificate says that it does.
     #[cfg(feature = "post-quantum")]
     pub(crate) fn ml_dsa_signing_key(&self) -> Option<&MlDsa65PublicKey> {
-        self.hybrid.as_ref().filter(|hybrid| hybrid.signs_keys).map(|hybrid| &hybrid.ml_dsa_key)
+        self.hybrid().map(|hybrid| &hybrid.ml_dsa_key)
     }
 
     /// Can we send something to the device over this session?
@@ -1332,33 +1325,16 @@ impl DeviceData {
     /// an older one that promised less.
     #[cfg(feature = "post-quantum")]
     pub(crate) fn set_hybrid(&mut self, hybrid: Option<HybridDevice>) -> bool {
-        let promises = |hybrid: &Option<HybridDevice>| hybrid.as_ref().map(|h| h.signs_keys);
-        let new = hybrid != self.hybrid && promises(&hybrid) >= promises(&self.hybrid);
+        // One of the first version that was stored doesn't count either.
+        let counts = |hybrid: &Option<HybridDevice>| hybrid.as_ref().is_some_and(|h| h.signs_keys);
+        let new = hybrid != self.hybrid && counts(&hybrid) >= counts(&self.hybrid);
         if new {
             // From here on nothing less will do, also after its Ed25519 key signed something else
             // about it.
             self.known_before = false;
             self.hybrid = hybrid;
-            if self.ml_dsa_signing_key().is_some() && self.signs_since.is_none() {
-                self.signs_since = Some(MilliSecondsSinceUnixEpoch::now());
-            }
         }
         new
-    }
-
-    /// Did we learn only in the last day that this device signs its sessions?
-    /// What it sent before that arrives within that time. If this device's clock
-    /// was far ahead then, that day is over as well.
-    #[cfg(feature = "post-quantum")]
-    pub(crate) fn signs_since_today(&self) -> bool {
-        const DAY: u64 = 24 * 60 * 60 * 1000;
-        let now = u64::from(MilliSecondsSinceUnixEpoch::now().get());
-        self.signs_since.is_some_and(|since| now.abs_diff(since.get().into()) < DAY)
-    }
-
-    #[cfg(all(test, feature = "post-quantum"))]
-    pub(crate) fn set_signs_since(&mut self, since: MilliSecondsSinceUnixEpoch) {
-        self.signs_since = Some(since);
     }
 
     /// Get the local timestamp of when this device was first persisted, in
@@ -1387,8 +1363,6 @@ impl TryFrom<&DeviceKeys> for DeviceData {
             olm_wedging_index: Default::default(),
             #[cfg(feature = "post-quantum")]
             hybrid: None,
-            #[cfg(feature = "post-quantum")]
-            signs_since: None,
             #[cfg(feature = "post-quantum")]
             known_before: !certificate::required(),
         })

@@ -17,6 +17,7 @@
 use std::{collections::BTreeMap, iter};
 
 use matrix_sdk_test::async_test;
+use assert_matches::assert_matches;
 use ruma::{
     OneTimeKeyAlgorithm, OwnedOneTimeKeyId, OwnedTransactionId, api::client::keys::claim_keys, device_id,
     serde::Raw, user_id,
@@ -27,7 +28,9 @@ use vodozemac::{Ed25519SecretKey, MlDsaRole, olm::OlmMessage};
 use crate::{
     Account, DeviceData, OlmMachine,
     error::SessionCreationError,
-    identities::certificate::{HybridDevice, HybridSigner, certify_first_version, check},
+    identities::certificate::{
+        HybridDevice, HybridSigner, NotHybrid, certify_first_version, check,
+    },
     olm::PrivateCrossSigningIdentity,
     types::{
         DeviceKeys, HYBRID_ONE_TIME_KEY_ALGORITHM, OneTimeKey,
@@ -77,16 +80,16 @@ impl Bob {
         keys
     }
 
-    async fn certificate(&self, first_version: bool) -> HybridDevice {
+    async fn certificate(&self, first_version: bool) -> Result<HybridDevice, NotHybrid> {
         let identity = self.identity.to_public_identity().await.unwrap();
         let keys = self.keys(first_version).await;
-        check(&keys, identity.master_key(), identity.self_signing_key()).unwrap()
+        check(&keys, identity.master_key(), identity.self_signing_key())
     }
 
     /// Bob's device as Alice's app stores it.
-    async fn device(&self, first_version: bool) -> DeviceData {
+    async fn device(&self) -> DeviceData {
         let mut device = DeviceData::try_from(&self.account.device_keys()).unwrap();
-        assert!(device.set_hybrid(Some(self.certificate(first_version).await)));
+        assert!(device.set_hybrid(Some(self.certificate(false).await.unwrap())));
         device
     }
 
@@ -124,7 +127,7 @@ fn is_refused(device: &DeviceData, keys: &Keys) -> bool {
 #[async_test]
 async fn test_a_key_needs_both_signatures() {
     let bob = Bob::new();
-    let device = bob.device(false).await;
+    let device = bob.device().await;
     let algorithm = device.one_time_key_algorithm();
     assert_eq!(algorithm.as_str(), SIGNED_HYBRID_ONE_TIME_KEY_ALGORITHM);
 
@@ -156,7 +159,7 @@ async fn test_a_key_needs_both_signatures() {
 #[async_test]
 async fn test_a_key_signed_by_another_ml_dsa_key_is_refused() {
     let bob = Bob::new();
-    let device = bob.device(false).await;
+    let device = bob.device().await;
     let algorithm = device.one_time_key_algorithm();
     let mut forged = bob.claim(&algorithm, false);
 
@@ -185,19 +188,21 @@ async fn test_a_key_signed_by_another_ml_dsa_key_is_refused() {
     assert!(is_refused(&device, &swapped));
 }
 
-/// A device that has no certificate, or one from before, has old keys only.
+/// A device that has no certificate has old keys only. One of the first version
+/// is none: a server that kept it could show the device without its later
+/// promises, once it had hidden it for a moment.
 #[async_test]
 async fn test_older_devices_get_sessions_as_before() {
     let bob = Bob::new();
     let old = HYBRID_ONE_TIME_KEY_ALGORITHM.into();
-    let mut device = bob.device(true).await;
+    let mut device = DeviceData::try_from(&bob.account.device_keys()).unwrap();
     assert_eq!(device.one_time_key_algorithm(), old);
     assert_eq!(DeviceData::from_account(&bob.account).one_time_key_algorithm(), old);
+    assert_matches!(bob.certificate(true).await, Err(NotHybrid::FirstVersion));
     assert!(!is_refused(&device, &bob.claim(&old, true)));
 
     // Once it says that it signs them twice, the server can't go back.
-    assert!(device.set_hybrid(Some(bob.certificate(false).await)));
-    assert!(!device.set_hybrid(Some(bob.certificate(true).await)));
+    assert!(device.set_hybrid(Some(bob.certificate(false).await.unwrap())));
     assert!(!device.set_hybrid(None));
     assert_eq!(device.one_time_key_algorithm(), one_time_key_algorithm());
     assert!(is_refused(&device, &bob.claim(&old, true)));
@@ -276,7 +281,7 @@ async fn test_a_device_that_is_approved_during_the_claim_is_asked_again() {
     let (id, algorithm) = asked().await.unwrap();
     assert_eq!(algorithm.as_str(), HYBRID_ONE_TIME_KEY_ALGORITHM);
 
-    alice.store().save_device_data(&[bob.device(false).await]).await.unwrap();
+    alice.store().save_device_data(&[bob.device().await]).await.unwrap();
     answer(id, algorithm).await;
 
     // At once, and not only after the pause for a device that gave a bad key.

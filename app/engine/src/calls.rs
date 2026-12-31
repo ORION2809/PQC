@@ -1945,6 +1945,11 @@ fn last_word(room: &RoomId, event: &Value) -> Option<InCall> {
     let place = (room.to_owned(), key.to_owned());
     let mut words = LAST_WORDS.lock().expect("not poisoned");
     let sender = event["sender"].as_str()?;
+    // An admin can delete an entry as they can delete a message. It still has the name of whoever wrote it then.
+    let deleted_by = event["unsigned"]["redacted_because"]["sender"].as_str();
+    if deleted_by.is_some_and(|who| who != sender) {
+        return words.get(&place).cloned();
+    }
     if key.starts_with(&format!("_{sender}_")) {
         let now = in_call(event);
         match &now {

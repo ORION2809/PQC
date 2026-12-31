@@ -1,5 +1,5 @@
 /** What the interface knows, kept current by the engine's events. */
-import { countsAsUnread, shortName } from './format'
+import { countsAsUnread, exactly, shortName } from './format'
 import { useEffect, useSyncExternalStore } from 'react'
 import { type Change, changed } from './changes'
 import { code, listen, run, words } from './engine'
@@ -258,6 +258,16 @@ export function passwordStays(words: string, locks: boolean) {
   if (app.get().phase === 'ready' && !locks) return say(words, 'error')
   passwordWords = words
 }
+/** Somebody tried passcodes, some time before the right one. It's said once the app is open. */
+let triedWords = ''
+listen('app.passcodes_tried', ({ times, since }: { times: number; since: number }) => {
+  triedWords = `${times === 1 ? 'Somebody entered a wrong passcode' : `Somebody entered ${times} wrong passcodes`} here. The first was on ${exactly(since)}.`
+  if (app.get().phase === 'ready') sayTried()
+})
+function sayTried() {
+  if (triedWords) say(triedWords, 'error')
+  triedWords = ''
+}
 let forwardsLeft = 0
 export const forwardLeft = () => void forwardsLeft++
 export const leftBehind = (count: number) => void (leftByLock += count)
@@ -273,6 +283,7 @@ app.subscribe(() => {
   if (phase === 'ready' && changesLeft) say(`A message still says what it said before: ${shutBy} before your change was saved.`, 'error')
   if (phase === 'ready' && forwardsLeft) say(`${forwardsLeft === 1 ? 'A message wasn’t' : `${forwardsLeft} messages weren’t`} forwarded, because ${shutBy}.`, 'error')
   if (phase === 'ready' && passwordWords) say(passwordWords, 'error')
+  if (phase === 'ready') sayTried()
   if (phase === 'ready' || phase === 'signed_out') {
     leftByLock = voicesLeft = changesLeft = forwardsLeft = 0
     passwordWords = ''
@@ -531,8 +542,22 @@ function isSignedOut(state: AppState, before: AppState['phase']) {
   if (state.phase === 'signed_out' && before !== 'signed_out') ofAccount.forEach((clear) => clear(before === 'starting'))
 }
 
+let shutting = 0
+/** The lock screen is there from now on, and what the engine still says until it has locked opens nothing again. It can
+ * take some seconds. What isn't sent yet goes only then: if it can't lock, the app stays open. */
+export function shutUntil(lock: Promise<unknown>) {
+  shutting++
+  app.set((now) => ({ ...now, phase: 'locked' }))
+  const { order } = app.get()
+  void lock.then(() => {
+    shutting--
+    // Somebody turned app lock off at that very moment. The lock screen would open for nobody.
+    if (!shutting && app.get().order === order) void refresh()
+  }, () => void shutting--)
+}
+
 listen('app.state', (state: AppState) => {
-  if (!states.isNews(state.order)) return
+  if (!states.isNews(state.order) || (shutting && !CLOSED.includes(state.phase))) return
   if (state.protection?.certificate_shown === false && app.get().protection?.certificate_shown !== false) say('Your server doesn’t show your security keys to others. New contacts can’t write to you.', 'error')
   const before = app.get().phase
   app.set(state)
