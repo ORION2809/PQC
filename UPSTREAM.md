@@ -95,6 +95,7 @@ Changed:
 - `crates/matrix-sdk-crypto/src/machine/tests/mod.rs`
 - `crates/matrix-sdk-crypto/src/olm/account.rs`
 - `crates/matrix-sdk-crypto/src/olm/group_sessions/inbound.rs`
+- `crates/matrix-sdk-crypto/src/olm/group_sessions/mod.rs`
 - `crates/matrix-sdk-crypto/src/olm/group_sessions/outbound.rs`
 - `crates/matrix-sdk-crypto/src/olm/group_sessions/sender_data.rs`
 - `crates/matrix-sdk-crypto/src/olm/group_sessions/sender_data_finder.rs`
@@ -228,7 +229,9 @@ Added:
 - `crates/matrix-sdk-crypto/src/machine/tests/remembered.rs`
 - `crates/matrix-sdk-crypto/src/machine/tests/signed_keys.rs`
 - `crates/matrix-sdk-crypto/src/machine/tests/signed_sessions.rs`
+- `crates/matrix-sdk-crypto/src/machine/tests/words.rs`
 - `crates/matrix-sdk-crypto/src/machine/waiting_messages.rs`
+- `crates/matrix-sdk-crypto/src/machine/words.rs`
 - `crates/matrix-sdk-crypto/src/olm/place.rs`
 - `crates/matrix-sdk-crypto/src/olm/session_signature.rs`
 - `crates/matrix-sdk-crypto/src/store/remembered.rs`

@@ -447,6 +447,8 @@ impl Engine {
                 let _ = client.state_store().remove_custom_value(OWN_PROFILE).await;
                 if let Some(name) = name {
                     account.set_display_name(Some(name.trim())).await?;
+                    crate::names::call_oneself(&client, &name, true).await?;
+                    crate::names::tell(&client);
                 }
                 match picture.as_deref() {
                     Some("") => account.set_avatar_url(None).await?,
@@ -776,6 +778,8 @@ impl Engine {
             // It can be set again in the settings. The account is worth more.
             if let Err(error) = patiently!(account.set_display_name(Some(name))) {
                 tracing::warn!("The name wasn't set: {}", error.message);
+            } else if let Err(error) = crate::names::call_oneself(&client, name, true).await {
+                tracing::warn!("The own name wasn't noted: {error}");
             }
         }
         Box::pin(self.open(client)).await
@@ -1105,6 +1109,18 @@ impl Engine {
     async fn open(&self, client: Client) -> Result<()> {
         self.guard_sending(&client);
         crate::clock::start(&client).await;
+        if let Err(error) = crate::names::start(&client).await {
+            tracing::warn!("Nobody's name is known yet: {error}");
+        }
+        if let Some(own) = client.user_id()
+            && crate::names::heard_by(own, own).is_none()
+        {
+            let client = client.clone();
+            tokio::spawn(async move { drop(own_profile(&client).await) });
+        }
+        if let Err(error) = crate::let_in::start(&client).await {
+            tracing::warn!("Couldn't note which groups were here before: {error}");
+        }
         let sync = SyncService::builder(client.clone())
             .with_offline_mode()
             .build()
@@ -1149,6 +1165,7 @@ impl Engine {
         self.watch_gone(&active);
         self.watch_spent_keys(&active);
         self.watch_trust(&active);
+        self.watch_people(&active);
         self.watch_own_devices(&active);
         self.watch_calls(&active);
         self.watch_disappearing(&active);
@@ -1421,6 +1438,11 @@ async fn own_profile(client: &Client) -> Result<Value> {
         "name": profile.get("displayname"),
         "avatar": profile.get("avatar_url"),
     });
+    if let Some(name) = profile["name"].as_str()
+        && let Err(error) = crate::names::call_oneself(client, name, false).await
+    {
+        tracing::warn!("The own name couldn't be noted: {error}");
+    }
     if let Err(error) = store
         .set_custom_value(OWN_PROFILE, profile.to_string().into_bytes())
         .await

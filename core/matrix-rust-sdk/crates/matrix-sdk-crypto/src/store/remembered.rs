@@ -18,7 +18,7 @@
 
 use std::cmp::Ordering;
 
-use ruma::{EventId, RoomId, UserId};
+use ruma::{EventId, RoomId, TransactionId, UserId};
 use sha2::{Digest, Sha256};
 use vodozemac::base64_encode;
 
@@ -84,6 +84,66 @@ impl Store {
         self.set_custom_value(&key, records).await?;
 
         Ok(true)
+    }
+
+    /// Whether a message came before, as whatever event.
+    pub(crate) async fn came_before(
+        &self,
+        room_id: &RoomId,
+        session_id: &str,
+        message_index: u32,
+        sender: &UserId,
+    ) -> Result<bool> {
+        let entry = (message_index / MESSAGES_PER_ENTRY).to_be_bytes();
+        let key = key(
+            "megolm-messages",
+            &[room_id.as_bytes(), session_id.as_bytes(), sender.as_bytes(), &entry],
+        );
+        let place = (message_index % MESSAGES_PER_ENTRY) as u8;
+        let records = self.get_custom_value(&key).await?.unwrap_or_default();
+
+        Ok(records.chunks_exact(RECORD_SIZE).any(|record| record[0] == place))
+    }
+
+    /// The name of the last message that this device sent to a room and that the
+    /// server took.
+    pub(crate) async fn last_sent(&self, room_id: &RoomId) -> Result<Option<String>> {
+        let saved = self.get_custom_value(&key("last-sent", &[room_id.as_bytes()])).await?;
+        Ok(saved.and_then(|saved| String::from_utf8(saved).ok()))
+    }
+
+    /// Note that a message is about to go out under this name. Returns the names
+    /// of all tries so far, this one included.
+    pub(crate) async fn note_try(
+        &self,
+        room_id: &RoomId,
+        transaction_id: &TransactionId,
+        place: &str,
+    ) -> Result<Vec<String>> {
+        /// Of so many messages it's known how often they went out.
+        const MESSAGES: usize = 64;
+        /// Only the last ones of a message that nobody took for days.
+        const TRIES: usize = 16;
+
+        let key = key("last-tried", &[room_id.as_bytes()]);
+        let name = base64_encode(&Sha256::digest(transaction_id.as_bytes())[..12]);
+        let saved = self.get_custom_value(&key).await?;
+        let mut tried: Vec<(String, Vec<String>)> =
+            saved.and_then(|saved| serde_json::from_slice(&saved).ok()).unwrap_or_default();
+        let mut places = match tried.iter().position(|(one, _)| *one == name) {
+            Some(known) => tried.remove(known).1,
+            None => Vec::new(),
+        };
+        places.push(place.to_owned());
+        tried.push((name, places[places.len().saturating_sub(TRIES)..].to_vec()));
+        let old = tried.len().saturating_sub(MESSAGES);
+        self.set_custom_value(&key, serde_json::to_vec(&tried[old..])?).await?;
+        Ok(tried.pop().map(|(_, places)| places).unwrap_or_default())
+    }
+
+    pub(crate) async fn set_last_sent(&self, room_id: &RoomId, place: &str) -> Result<()> {
+        let key = key("last-sent", &[room_id.as_bytes()]);
+        self.set_custom_value(&key, place.as_bytes().to_vec()).await
     }
 
     /// Remember that someone else also sent us the key of a session that we have.

@@ -53,6 +53,14 @@ pub(crate) fn there() -> ruma::MilliSecondsSinceUnixEpoch {
     UInt::new(there).map_or(now, MilliSecondsSinceUnixEpoch)
 }
 
+/// The same if the server told the time since this device started, and its
+/// clock just went on since.
+#[cfg(feature = "post-quantum")]
+pub(crate) fn there_for_sure() -> Option<ruma::MilliSecondsSinceUnixEpoch> {
+    const TOO_FAR: u64 = 26 * 60 * 60 * 1000;
+    ahead().filter(|ahead| ahead.unsigned_abs() <= TOO_FAR && ran_on_since()).map(|_| there())
+}
+
 /// Start with what was known the last time, until the server answers.
 pub fn start_with(ahead: i64) {
     if AHEAD.compare_exchange(UNKNOWN, ahead, Ordering::Relaxed, Ordering::Relaxed).is_ok() {

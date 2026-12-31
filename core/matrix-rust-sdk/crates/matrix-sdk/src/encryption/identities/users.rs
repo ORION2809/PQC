@@ -510,6 +510,13 @@ impl UserIdentity {
         self.inner.name()
     }
 
+    /// The same, and nothing before there was a certificate. Only this names the
+    /// identity in the same way on every device.
+    #[cfg(feature = "post-quantum")]
+    pub fn fingerprint(&self) -> Option<String> {
+        self.inner.fingerprint()
+    }
+
     /// Get the public part of the Master key of this user identity.
     ///
     /// The public part of the Master key is usually used to uniquely identify

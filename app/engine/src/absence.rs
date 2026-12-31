@@ -22,10 +22,10 @@ const MOST: usize = 20;
 /// Messages that were sent between the two, in milliseconds since 1970, may never have come.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Absence {
-    from: u64,
-    to: u64,
+    pub(crate) from: u64,
+    pub(crate) to: u64,
     /// How long the server keeps messages.
-    days: u32,
+    pub(crate) days: u32,
 }
 
 fn absence(last: u64, now: u64, days: u32) -> Option<Absence> {

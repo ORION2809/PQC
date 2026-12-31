@@ -27,16 +27,16 @@ use crate::{
     types::{DeviceKeys, events::room::encrypted::EncryptedEvent},
 };
 
-fn alice() -> &'static UserId {
+pub(super) fn alice() -> &'static UserId {
     user_id!("@alice:localhost")
 }
 
-fn bob() -> &'static UserId {
+pub(super) fn bob() -> &'static UserId {
     user_id!("@bob:localhost")
 }
 
 /// The server shows someone's identity and devices.
-async fn show(
+pub(super) async fn show(
     machine: &OlmMachine,
     identity: &PrivateCrossSigningIdentity,
     devices: &[DeviceKeys],
@@ -57,7 +57,7 @@ async fn show(
     machine.mark_request_as_sent(&TransactionId::new(), &response).await.unwrap();
 }
 
-async fn device(
+pub(super) async fn device(
     identity: &PrivateCrossSigningIdentity,
     name: &DeviceId,
     certificate: bool,

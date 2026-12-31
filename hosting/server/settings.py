@@ -143,7 +143,9 @@ write(
         {
             "port": 7880,
             "bind_addresses": ["127.0.0.1"],
-            "rtc": {"tcp_port": 7881, "udp_port": 7882, "node_ip": ip, "use_external_ip": False},
+            "rtc": {"tcp_port": 7881, "udp_port": 7882, "node_ip": ip, "use_external_ip": False,
+                    # Without one of its own it sends people to Twilio and Google for that.
+                    "stun_servers": [f"{turn}:3478"]},
             "keys": {"nacre": secret["livekit-secret"]},
             # For networks that only let web pages through: nginx takes port 443 and passes it on.
             "turn": {

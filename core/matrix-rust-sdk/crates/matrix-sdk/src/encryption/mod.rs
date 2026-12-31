@@ -1314,6 +1314,20 @@ impl Encryption {
         Ok(keys)
     }
 
+    /// Not part of the upstream SDK: whether this device ever opened a message
+    /// of this name. Nothing if it never had the key.
+    #[cfg(feature = "post-quantum")]
+    pub async fn was_opened(
+        &self,
+        room_id: &ruma::RoomId,
+        sender: &UserId,
+        place: &str,
+    ) -> Result<Option<bool>> {
+        let olm = self.client.olm_machine().await;
+        let Some(olm) = olm.as_ref() else { return Ok(None) };
+        Ok(olm.was_opened(room_id, sender, place).await?)
+    }
+
     /// Not part of the upstream SDK: forget one of them. The backup may have it
     /// too, see `SymmetricBackup::forget_session`.
     pub async fn forget_room_key(&self, room_id: &ruma::RoomId, session_id: &str) -> Result<()> {
@@ -1714,6 +1728,29 @@ impl Encryption {
 
         let identity = olm.get_identity(user_id, None).await?;
         Ok(identity.map(|i| UserIdentity::new(self.client.clone(), i)))
+    }
+
+    /// Sign what this user says about a room, with both kinds of signatures.
+    /// Nothing if this device isn't approved.
+    #[cfg(feature = "post-quantum")]
+    pub async fn sign_words(&self, room: &ruma::RoomId, words: &str) -> Option<String> {
+        self.client.olm_machine().await.as_ref()?.sign_words(room, words).await
+    }
+
+    /// Whether this user said that about the room, going by the identity that
+    /// this device knows of them.
+    #[cfg(feature = "post-quantum")]
+    pub async fn are_words_of(
+        &self,
+        user: &UserId,
+        room: &ruma::RoomId,
+        words: &str,
+        signature: &str,
+    ) -> bool {
+        match self.client.olm_machine().await.as_ref() {
+            Some(olm) => olm.are_words_of(user, room, words, signature).await,
+            None => false,
+        }
     }
 
     /// Make sure that there's an Olm session with every one of these users.

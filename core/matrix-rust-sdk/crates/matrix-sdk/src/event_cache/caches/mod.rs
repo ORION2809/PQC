@@ -602,6 +602,26 @@ impl Caches {
         Ok(false)
     }
 
+    /// Not part of the upstream SDK: the newest saved events in their order, back
+    /// to the first gap between them, and about as many as asked for.
+    pub(super) async fn newest_events(&self, about: usize) -> Result<Vec<Event>> {
+        let state = self.internals.state.read().await?;
+        let id = LinkedChunkId::Room(self.room.room_id());
+        let mut chunk = state.store.load_last_chunk(id).await?.0;
+        let mut newest = Vec::new();
+
+        while let Some(now) = chunk {
+            let ChunkContent::Items(events) = now.content else { break };
+            newest.extend(events.into_iter().rev());
+            if newest.len() >= about || now.previous.is_none() {
+                break;
+            }
+            chunk = state.store.load_previous_chunk(id, now.identifier).await?;
+        }
+        newest.reverse();
+        Ok(newest)
+    }
+
     /// Not part of the upstream SDK: the last saved event before the oldest gap
     /// between saved events. What is missing before the first of them is no gap,
     /// but history that nobody has asked for yet.

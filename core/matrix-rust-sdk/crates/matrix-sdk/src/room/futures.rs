@@ -63,9 +63,10 @@ pub struct SendMessageLikeEventResult {
     /// The encryption info, if the event was encrypted
     pub encryption_info: Option<EncryptionInfo>,
     /// Not part of the upstream SDK: what was encrypted, if it was, and its
-    /// name that the server can't change.
+    /// name that the server can't change. More than one if it went out more than
+    /// once.
     #[cfg(feature = "post-quantum")]
-    pub as_sent: Option<(Raw<AnyMessageLikeEventContent>, String)>,
+    pub as_sent: Option<(Raw<AnyMessageLikeEventContent>, Vec<String>)>,
 }
 
 /// Future returned by [`Room::send`].
@@ -298,6 +299,15 @@ impl<'a> IntoFuture for SendRawMessageLikeEvent<'a> {
             let request = assign!(request, { sticky_duration_ms: sticky_duration });
             #[cfg(feature = "post-quantum")]
             let encrypted_content = encryption_info.is_some().then(|| request.body.clone());
+            #[cfg(feature = "post-quantum")]
+            let as_sent = match (as_sent, room.client.olm_machine().await.as_ref()) {
+                (Some((content, place)), Some(machine)) => {
+                    let places = machine.note_try(room.room_id(), &request.txn_id, &place).await;
+                    // If that can't be kept, it's as if nobody knew.
+                    Some((content, places.unwrap_or_default()))
+                }
+                _ => None,
+            };
 
             let response = room.client.send(request).with_request_config(request_config).await?;
 
@@ -313,6 +323,15 @@ impl<'a> IntoFuture for SendRawMessageLikeEvent<'a> {
                     .await
             {
                 warn!("Couldn't remember which event a message became: {error}");
+            }
+
+            #[cfg(feature = "post-quantum")]
+            if let Some((_, places)) = &as_sent
+                && let [place] = &places[..]
+                && let Some(machine) = room.client.olm_machine().await.as_ref()
+                && let Err(error) = machine.set_last_sent(room.room_id(), place).await
+            {
+                warn!("Couldn't remember which message was the last one: {error}");
             }
 
             Span::current().record("event_id", tracing::field::debug(&response.event_id));
@@ -473,6 +492,18 @@ async fn prepare_message_like_event<'a>(
                 content = Raw::new(&with_more)?.cast_unchecked();
             }
 
+            #[cfg(feature = "post-quantum")]
+            {
+                let said = &room.client.inner.said_with_every_message;
+                let said = said.read().unwrap_or_else(|broken| broken.into_inner()).clone();
+                if !said.is_empty() {
+                    let mut with_more: serde_json::Map<String, serde_json::Value> =
+                        content.deserialize_as_unchecked()?;
+                    with_more.extend(said);
+                    content = Raw::new(&with_more)?.cast_unchecked();
+                }
+            }
+
             // One after the other: a message in between could use up the room key.
             let turn = room.client.locks().encrypting.of(room.room_id());
             let _turn = turn.lock().await;
@@ -484,7 +515,14 @@ async fn prepare_message_like_event<'a>(
                 let olm = room.client.olm_machine().await;
                 let olm = olm.as_ref().expect("Olm machine wasn't started");
 
-                match olm.encrypt_room_event_raw(room.room_id(), event_type, &content).await {
+                // A clock that nobody is sure of would blame the server for its own mistake.
+                #[cfg(feature = "post-quantum")]
+                let written = crate::server_clock::there_for_sure();
+                #[cfg(not(feature = "post-quantum"))]
+                let written = None;
+                let encrypted =
+                    olm.encrypt_room_event_written_at(room.room_id(), event_type, &content, written);
+                match encrypted.await {
                     // Its time was over just now.
                     Err(MegolmError::NoRoomKeyToEncrypt) if tries < 3 => tries += 1,
                     result => break result?,

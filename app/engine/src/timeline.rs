@@ -39,7 +39,7 @@ use matrix_sdk::{
     send_queue::SendHandle,
 };
 use matrix_sdk_base::{
-    crypto::olm::{BELONGS_TO, PLACE},
+    crypto::olm::{BELONGS_TO, PLACE, PLACES},
     store::{ComposerDraft, ComposerDraftType},
 };
 use matrix_sdk_ui::timeline::{
@@ -56,7 +56,7 @@ use tokio::{sync::broadcast::error::RecvError, task::AbortHandle};
 use crate::{
     Active, Engine, Error, Result,
     disappearing::{self, EXPIRES_IN},
-    done, ended, parse, rooms, sent,
+    done, ended, names, parse, rooms, sent,
     trust::Keys,
 };
 
@@ -314,6 +314,25 @@ impl Engine {
                 let open = active.timelines.lock().await.remove(room.as_str());
                 drop(open);
                 done()
+            }
+            // Where something is missing that the server didn't pass on.
+            "timeline.missing" => {
+                let RoomArg { room } = parse(args)?;
+                let room = self.room(&active, &room)?;
+                let events = crate::missing::newest(&room).await?;
+                // A message can have been opened later than it came, when its key was there.
+                let mut has_names = false;
+                for event in &events {
+                    let info = event.encryption_info().map(|info| &**info);
+                    has_names |= names::read(&active.client, event.raw(), info).await?;
+                    crate::let_in::read_who_is_out(&room, event.raw(), info).await?;
+                }
+                if has_names {
+                    self.somebody_has_a_name(&active).await;
+                }
+                Some(serde_json::to_value(
+                    crate::missing::in_chat(&room, &events, &self.absences(&active).await).await?,
+                )?)
             }
             "timeline.older" => {
                 let RoomArg { room } = parse(args)?;
@@ -882,6 +901,10 @@ impl Engine {
                     names.join(", ")
                 ),
             ));
+        }
+        let strangers = crate::let_in::strangers_by_now(room).await?;
+        if !strangers.is_empty() {
+            return Err(crate::let_in::error(&strangers));
         }
         if let Some(contact) = rooms::other_person(room).await {
             if rooms::has_left(room, &contact).await {
@@ -1459,6 +1482,7 @@ fn event_json(event: &EventTimelineItem, reader: &Reader) -> Value {
         }
         _ => (None, None),
     };
+    let name = names::heard_by(&reader.own, event.sender()).or(name);
     let (state, problem) = match event.send_state() {
         Some(EventSendState::NotSentYet { .. }) => ("sending", None),
         Some(EventSendState::SendingFailed {
@@ -1654,10 +1678,11 @@ async fn nothing_newer_elsewhere(room: &Room, message: &EventId) -> Result<()> {
 }
 
 /// Why the guard doesn't let something go.
-pub(crate) const REFUSED: [&str; 8] = [
+pub(crate) const REFUSED: [&str; 9] = [
     "not_protected",
     "identity_changed",
     "someone_else",
+    "not_let_in",
     "contact_left",
     "contact_blocked",
     "needs_update",
@@ -1702,8 +1727,10 @@ async fn what_it_belongs_to(room: &Room, message: &EventId, how: &str) -> Map<St
     if message.encryption_info().is_none() {
         return more;
     }
-    if let Ok(Some(place)) = message.raw().get_field::<Value>(PLACE) {
-        more.insert(BELONGS_TO.to_owned(), place);
+    // An own message that went out more than once has a name for each time.
+    let name = |field: &str| message.raw().get_field::<Value>(field).ok().flatten();
+    if let Some(name) = name(PLACE).or_else(|| name(PLACES)) {
+        more.insert(BELONGS_TO.to_owned(), name);
     }
     if how == "m.replace"
         && let Some(end) = disappearing::expires_at(message.raw())
@@ -1736,10 +1763,12 @@ pub(crate) fn content(content: &TimelineItemContent, reader: &Reader) -> Value {
                     TimelineDetails::Ready(event) => json!({
                         "event": reply.event_id,
                         "sender": event.sender,
-                        "name": match &event.sender_profile {
-                            TimelineDetails::Ready(profile) => profile.display_name.clone(),
-                            _ => None,
-                        },
+                        "name": names::heard_by(&reader.own, &event.sender).or_else(|| {
+                            match &event.sender_profile {
+                                TimelineDetails::Ready(profile) => profile.display_name.clone(),
+                                _ => None,
+                            }
+                        }),
                         "own": event.sender == reader.own,
                         "content": quoted(event, reader),
                         "expires_at": event.original_json.as_ref().and_then(disappearing::expires_at),
@@ -1753,7 +1782,7 @@ pub(crate) fn content(content: &TimelineItemContent, reader: &Reader) -> Value {
             "kind": "membership",
             "change": change.change().map(|change| format!("{change:?}")),
             "person": change.user_id(),
-            "person_name": change.display_name(),
+            "person_name": names::heard_by(&reader.own, change.user_id()).or(change.display_name()),
         }),
         TimelineItemContent::OtherState(state) => {
             json!({ "kind": "state", "type": state.content().event_type().to_string() })

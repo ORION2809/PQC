@@ -52,6 +52,11 @@ async function step(items, name, work) {
   let error
   try {
     await work()
+    // The server here is honest, so nobody may be told that something is missing.
+    for (const [who, one] of Object.entries(people)) {
+      const told = await one.page?.getByTestId('missing').count().catch(() => 0)
+      check(!told, `${who} is told that something is missing`)
+    }
   } catch (problem) {
     error = problem.message.replace(/\u001b\[\d+m/g, '').split('\n').filter(Boolean).slice(0, 14).join(' | ').slice(0, 1200)
     if (phone === 'android') phoneThere()
@@ -574,6 +579,9 @@ await step(['V1', 'V3', 'P5'], 'A voice call rings, is answered, becomes a video
   await T.getByTestId('call-protected').waitFor()
   await wait(600)
   await picture('tomas', '10-voice-call')
+  // Left to itself, the media server sends each call to Twilio and Google for a look at its own address.
+  const asked = await M.evaluate(() => new RTCPeerConnection({ iceServers: [{ urls: ['stun:one.example', 'turn:two.example'], username: 'a', credential: 'b' }] }).getConfiguration().iceServers.flatMap((one) => one.urls))
+  check(asked.join() === 'turn:two.example', `a call also asks ${asked}`)
   await mira.button('Turn the camera on').click()
   const seen = phone === 'android' ? tomas.app.allow('CAMERA') : true
   await tomas.button('Turn the camera on').click()
@@ -1023,6 +1031,28 @@ await step(['C7', 'P5'], 'Someone removed from the group gets nothing that is wr
   await wait(1500)
   check((await I.getByText('a boat').count()) === 0, 'the change went out all the same')
   await tomas.button('Decline').click()
+  await T.getByRole('button', { name: 'Decline' }).waitFor({ state: 'detached' })
+})
+await step(['C7', 'P5'], 'Someone whom the server puts into a group gets nothing until a person decides', async () => {
+  // What a server would do by itself. Here someone's password does it, past the app.
+  const api = async (path, body, token) => (await fetch(`${FRONT}/_matrix/client/v3/${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...(token && { authorization: `Bearer ${token}` }) }, body: JSON.stringify(body) })).json()
+  const { access_token: token } = await api('login', { type: 'm.login.password', identifier: { type: 'm.id.user', user: `mira${id}` }, password: PASS })
+  // The row of the open chat, because what the browser's history says is the one that was opened first.
+  const room = await M.locator('.chat-row[aria-current=true]').getAttribute('data-room')
+  const put = await api(`rooms/${encodeURIComponent(room)}/invite`, { user_id: address('tomas') }, token)
+  // Before anything else: the list of devices is looked at later.
+  await api('logout', {}, token)
+  check(!put.errcode, `the server didn’t do it: ${JSON.stringify(put)} ${room}`)
+  for (const page of [M, I]) {
+    await page.getByTestId('strangers').waitFor()
+    check((await page.getByRole('textbox', { name: 'Message', exact: true }).count()) === 0, 'one can still write')
+  }
+  await picture('mira', '27-put-in-by-the-server')
+  await I.getByRole('button', { name: 'I asked, they belong here' }).click()
+  await I.getByRole('textbox', { name: 'Message', exact: true }).waitFor()
+  await M.getByRole('button', { name: 'Remove them' }).click()
+  await mira.say('Just us again')
+  await ines.sees('Just us again')
   await T.getByRole('button', { name: 'Decline' }).waitFor({ state: 'detached' })
 })
 await step(['C9'], 'Disappearing messages go for everyone', async () => {

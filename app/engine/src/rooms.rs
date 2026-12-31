@@ -38,7 +38,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    Active, Engine, Error, Result, done, ended, parse,
+    Active, Engine, Error, Result, done, ended, let_in, names, parse,
     timeline::{self, Reader},
     trust::Keys,
 };
@@ -201,7 +201,14 @@ impl Engine {
                     must_not_be_blocked(client, person).await?;
                     self.must_be_reachable(&active, person).await?;
                 }
-                let room = create(client, Some(name), topic, people).await?;
+                let_in::begin(client, &people).await?;
+                let room = create(client, Some(name.clone()), topic, people.clone()).await?;
+                let_in::let_in(&room, &people).await?;
+                let_in::call_it(&room, &name).await?;
+                // The others wait for it before they write. If it fails, it's told again later.
+                if let Err(error) = let_in::tell(&room).await {
+                    tracing::warn!("Nobody knows yet who is in a new group: {error}");
+                }
                 Some(json!({ "room": room.room_id() }))
             }
             "rooms.accept" => {
@@ -235,6 +242,12 @@ impl Engine {
                 let RoomArg { room } = parse(args)?;
                 let room = self.room(&active, &room)?;
                 hand_over(&room).await;
+                if room.state() == RoomState::Joined {
+                    // Nobody waits long for that.
+                    let told =
+                        let_in::tell_who_is_out(&room, room.own_user_id(), let_in::right_now());
+                    let _ = tokio::time::timeout(Duration::from_secs(3), told).await;
+                }
                 active.delete_chat(&room).await?;
                 self.emit("rooms.list", room_list(&active).await?);
                 let (engine, account) = (self.clone(), Arc::downgrade(&active));
@@ -257,6 +270,12 @@ impl Engine {
                 let room = self.room(&active, &room)?;
                 if let Some(name) = name {
                     room.set_name(name.trim().to_owned()).await?;
+                    if other_person(&room).await.is_none() {
+                        let_in::call_it(&room, &name).await?;
+                        if let Err(error) = let_in::tell(&room).await {
+                            tracing::warn!("The others hear of the new name later: {error}");
+                        }
+                    }
                 }
                 if let Some(topic) = topic {
                     room.set_room_topic(topic.trim()).await?;
@@ -284,17 +303,51 @@ impl Engine {
                 let RoomUser { room, user } = parse(args)?;
                 must_not_be_blocked(client, &user).await?;
                 self.must_be_reachable(&active, &user).await?;
-                self.room(&active, &room)?.invite_user_by_id(&user).await?;
+                let room = self.room(&active, &room)?;
+                // First, or the others would hear of someone whom nobody let in.
+                if other_person(&room).await.is_none() {
+                    let_in::let_in(&room, std::slice::from_ref(&user)).await?;
+                    match let_in::tell(&room).await {
+                        Err(error) if error.code == "offline" => return Err(error),
+                        Err(error) => {
+                            tracing::warn!("The others can't hear who was let in: {error}")
+                        }
+                        Ok(()) => (),
+                    }
+                }
+                room.invite_user_by_id(&user).await?;
+                done()
+            }
+            // The people in this group whom nobody let in who belongs there.
+            "rooms.strangers" => {
+                let RoomArg { room } = parse(args)?;
+                let room = self.room(&active, &room)?;
+                members(&room).await?;
+                let people = let_in::strangers_by_now(&room).await?;
+                Some(json!({ "people": people }))
+            }
+            "rooms.they_belong" => {
+                #[derive(Deserialize)]
+                struct Belong {
+                    room: OwnedRoomId,
+                    people: Vec<OwnedUserId>,
+                }
+                let Belong { room, people } = parse(args)?;
+                let room = self.room(&active, &room)?;
+                self.they_belong(&active, &room, people).await?;
                 done()
             }
             "rooms.remove" => {
                 let RoomUser { room, user } = parse(args)?;
                 let room = self.room(&active, &room)?;
                 room.kick_user(&user, None).await?;
+                let gone = let_in::right_now();
+                let_in::put_out(&room, &user).await?;
                 // The news of it takes a moment. A message that is sent meanwhile would still have a
                 // key that this person has, so the server is asked who is left before the next one.
                 room.mark_members_missing();
                 self.call_goes_on_without(&active, &room).await;
+                active.spawn(async move { let_in::tell_who_is_out(&room, &user, gone).await });
                 done()
             }
             "rooms.set_role" => {
@@ -557,6 +610,18 @@ impl Engine {
         let mut changes = active.client.room_info_notable_update_receiver();
         let mut sending = active.client.send_queue().subscribe();
         let mut blocking = active.client.subscribe_to_ignore_user_list_changes();
+        let mut blocked = active.client.subscribe_to_ignore_user_list_changes();
+        let client = active.client.clone();
+        active.spawn(async move {
+            loop {
+                if let Err(error) = crate::missing::note_blocked(&client).await {
+                    tracing::warn!("It isn't noted who is blocked: {error}");
+                }
+                if blocked.next().await.is_none() {
+                    return;
+                }
+            }
+        });
         let weak = Arc::downgrade(active);
         active.spawn(async move {
             use tokio::sync::broadcast::error::RecvError;
@@ -729,10 +794,12 @@ async fn accept(client: &Client, room: &Room) -> Result<Option<OwnedUserId>> {
     let direct = room.is_direct().await?;
     // First, because joining can work without an answer coming back. Then the chat is there, and
     // nothing would say any more that it's one for two.
-    let inviter = details
-        .filter(|_| direct)
-        // The server may leave out what else it knows about them.
-        .map(|details| details.inviter_id);
+    // The server may leave out what else it knows about them.
+    let host = details.map(|details| details.inviter_id);
+    if let Some(host) = host.as_ref().filter(|_| !direct) {
+        let_in::accepted(room, host).await?;
+    }
+    let inviter = host.filter(|_| direct);
     if let Some(inviter) = &inviter {
         client
             .account()
@@ -915,6 +982,8 @@ fn new_room(
         power_level_content_override: Some(
             Raw::new(&json!({ "events": {
                 CALL_MEMBER: 0,
+                // Each for themselves, see `let_in`.
+                let_in::PEOPLE: 0,
                 DISAPPEARING: if is_direct { 0 } else { 50 },
                 "m.room.encryption": 100,
                 "m.room.history_visibility": 100,
@@ -1012,10 +1081,14 @@ async fn summary(room: &Room) -> Value {
         room.invite_details().await.ok().map(|details| {
             json!({
                 "user_id": &details.inviter_id,
-                "name": match &details.inviter {
-                    Some(inviter) => inviter.name(),
-                    None => details.inviter_id.as_str(),
-                },
+                "name": names::of(
+                    room,
+                    &details.inviter_id,
+                    Some(match &details.inviter {
+                        Some(inviter) => inviter.name(),
+                        None => details.inviter_id.as_str(),
+                    }),
+                ),
             })
         })
     } else {
@@ -1054,6 +1127,19 @@ async fn summary(room: &Room) -> Value {
 }
 
 pub(crate) async fn name(room: &Room) -> String {
+    // A chat for two has the name of the other person, unless somebody gave it one.
+    if room.name().is_none_or(|name| name.is_empty())
+        && let Some(contact) = other_person(room).await
+        && let Some(name) = names::of(room, &contact, None)
+        && is_for_two(room).await
+    {
+        return name;
+    }
+    if let Some(name) = let_in::name(room).await
+        && other_person(room).await.is_none()
+    {
+        return name;
+    }
     match room.display_name().await {
         // Everyone else has left. It keeps their name: that nobody is there is said in the chat.
         Ok(RoomDisplayName::EmptyWas(name)) => name,
@@ -1226,23 +1312,35 @@ pub(crate) async fn came_after(
     // An invitation counts only if it's here too: it can have come after the message, and then be
     // missing here together with what else came in that time.
     let mut invited: BTreeSet<String> = BTreeSet::new();
-    let events = cache.stored_events(room.room_id()).await;
-    for event in events.map_err(crate::disappearing::internal)? {
-        let (at, json) = (event.timestamp(), event.raw());
-        let json: Value = json.deserialize_as_unchecked().unwrap_or_default();
-        let Some(user) = json["state_key"].as_str() else {
-            continue;
-        };
-        if json["type"] == "m.room.member"
-            && at <= sent
-            && json["content"]["membership"] == "invite"
-        {
-            invited.insert(user.to_owned());
+    // The list of people is newer than the chat for a moment, when both just came.
+    for wait in [0, 300, 1000] {
+        tokio::time::sleep(Duration::from_millis(wait)).await;
+        first.clear();
+        invited.clear();
+        let events = cache.stored_events(room.room_id()).await;
+        for event in events.map_err(crate::disappearing::internal)? {
+            let (at, json) = (event.timestamp(), event.raw());
+            let json: Value = json.deserialize_as_unchecked().unwrap_or_default();
+            let Some(user) = json["state_key"].as_str() else {
+                continue;
+            };
+            if json["type"] == "m.room.member"
+                && at <= sent
+                && json["content"]["membership"] == "invite"
+            {
+                invited.insert(user.to_owned());
+            }
+            let is_earlier = |(known, _): &(_, _)| at < *known;
+            if json["type"] == "m.room.member"
+                && at > sent
+                && first.get(user).is_none_or(is_earlier)
+            {
+                let was = json["unsigned"]["prev_content"]["membership"].as_str();
+                first.insert(user.to_owned(), (at, was.map(ToOwned::to_owned)));
+            }
         }
-        let is_earlier = |(known, _): &(_, _)| at < *known;
-        if json["type"] == "m.room.member" && at > sent && first.get(user).is_none_or(is_earlier) {
-            let was = json["unsigned"]["prev_content"]["membership"].as_str();
-            first.insert(user.to_owned(), (at, was.map(ToOwned::to_owned)));
+        if newer.iter().all(|user| first.contains_key(user.as_str())) {
+            break;
         }
     }
     newer.retain(|user| {
@@ -1316,9 +1414,10 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
                 content
             };
             let name = match &profile {
-                TimelineDetails::Ready(profile) => profile.display_name.clone(),
+                TimelineDetails::Ready(profile) => profile.display_name.as_deref(),
                 _ => None,
             };
+            let name = names::of(room, &sender, name);
             let value =
                 json!({ "own": is_own, "sender": sender, "name": name, "content": content });
             (value, Some(timestamp.get().into()))
@@ -1522,7 +1621,7 @@ async fn info(room: &Room) -> Result<Value> {
                 .flatten();
             json!({
                 "user_id": member.user_id(),
-                "name": member.name(),
+                "name": names::of(room, member.user_id(), Some(member.name())),
                 "avatar": member.avatar_url(),
                 "admin": is_admin(member),
                 "role_stays": !may_change_role_of(me, member),

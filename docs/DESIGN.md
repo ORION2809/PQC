@@ -138,8 +138,8 @@ The Ed25519 key that signs group messages is classical and needed only at receip
 The device from which somebody removes a member asks the server who is left before it sends anything more.
 
 People see messages from their invitation on, so whoever is invited gets keys before accepting.
-Membership is the server's word, as everywhere in Matrix: the app shows who joined, and only
-devices that a known identity has approved get keys. A chat for two in which someone else turns up is
+Only devices that a known identity has approved get keys, and only those of people who belong in the chat (6c).
+A chat for two in which someone else turns up is
 shown with everyone in it, and nothing is sent to it. With whom a chat for two is, a device writes down when
 something is first sent there, and goes by that from then on, not by the server's list. Keys from before an invitation are never
 passed on. A quoted message is held to the same rules as the message itself.
@@ -188,6 +188,69 @@ what the key still opens. Until then, whoever kept the sealed messages from the 
 hold of a device with its passcode, or of the recovery key, can open what those keys open, also messages
 that are deleted or have disappeared. When someone deletes a whole chat, its keys go at once, from all
 their devices and from the backup.
+
+## 6c. Who belongs in a group
+
+In Matrix the server says who is in a room. It could write that Ann invited Eve and that Eve joined, and
+everyone's app would hand Eve the keys of what comes next, with nothing but a line in the chat about it.
+So whoever lets somebody in signs that:
+
+```text
+type:      "io.github.orion2809.people", state key: the user who says it
+words:     { "in": { user: how often they were let in }, "out": { user: the same },
+             "at": { user: when that was the last time, in milliseconds since 1970 },
+             "who": { user: the fingerprint of their identity (8a), base64 } }     as text
+signature: base64(0x01 || master ML-DSA key || self-signing ML-DSA key || identity: both signatures
+                  || words: both signatures)
+signed:    M("words about a room"; user, hash of the identity statement (8a), room, words)
+```
+
+The identity part is the one of a certificate (8a), so whoever knows the person's identity can check the words
+without having seen the device that signed them, also years later. An identity that changed and wasn't looked at doesn't count.
+
+Each device keeps a book of who belongs in each group:
+
+- Whoever makes a group believes themselves. Whoever accepts an invitation believes the person it came from.
+- From there on, everyone whom somebody in the book let in goes into the book, whatever the order is.
+- Whoever leaves or is taken out is out. Letting them in again counts one higher, so the words from
+  before don't bring them back. The news that they left counts if it's from after the time in `at`, as both
+  can reach a device in any order. Who is out is taken only from the person whose invitation was
+  accepted, and from one's own devices. Otherwise any member could shut out all others.
+- The book stands in the account too, signed in the same way, for one's other devices.
+- The groups that a device had before this began with everyone who was in them.
+
+If someone is in the group and not in the book, nothing is sent there and no call key goes to them, until the user
+says that they belong there or takes them out. The words go to the server before the invitation. In a new group they
+come a moment after it, so the app waits for them for up to five seconds.
+
+`who` says as whom the signer knows these people. Someone who joins sees most of the others for the first
+time and has only the server to ask who they are, so it could show them a false Carol. If somebody in the group
+knows a Carol and nobody knows this one, that counts like a changed identity: nothing is sent, and no
+call key goes to her, until the user has compared pictures with her or says that it's fine. Whoever knows a member only from
+this group doesn't say so: that's what the server showed them, too. When someone starts over, the others
+sign it anew once their users have accepted that.
+
+Whoever starts over with a new identity on a new device has no book that they can believe. The app asks once in
+each group whether the people there belong in it.
+
+### What people are called
+
+The server keeps everyone's name and could give two people in a group each other's. Everything that one of them
+writes would then seem to come from the other. So each message says next to its content, inside the encryption, what its
+sender is called and since when: `"io.github.orion2809.name": {"name", "at"}`. The newest of these counts wherever
+the app shows a name, whatever the server says. Whoever gives themselves a new name also sends an encrypted event with
+nothing else in it, so that the others know it before the next message. Until somebody has written something, their name is the server's word.
+A group's name could be swapped with another one's as well, and what was meant for one would go to the other. So whoever
+gives a group its name signs that too, as `named` in the words above, if they may name it.
+The pictures of people and groups are its word always, and the address stands on the page about each person.
+
+Whoever takes somebody out says so in the chat as well, encrypted, and so does whoever leaves
+(`io.github.orion2809.out`). It counts from the person whose invitation was accepted, from one's own devices, and from
+the one who is out. If the server hides that they are gone, nothing is sent any more until the user decides, as with
+someone whom nobody let in. If it hides this message, too, the next one says that something is missing (8c).
+
+What stays: when an admin takes somebody out who didn't invite this user, the server can hide it from them. A member who
+works together with it can let in whomever they like, as they could pass everything on themselves.
 
 ## 7. Calls
 
@@ -420,12 +483,38 @@ still have the message. So the app asks whether the server has the message, and 
 as an encrypted event of the type `io.github.orion2809.deletion`, with the message's `event_id` and the same
 `reason`. It counts only from the message's own sender.
 
-What the server can still do: hold a deletion back, and drop a message that a device hasn't seen yet. It
+What the server can still do: hold a deletion back, and drop a message that a device hasn't seen yet, which the chat then says (8c). It
 also numbers the events. If it shows someone two messages under each other's number, and their sender
 then deletes one of them, the other goes. A device that was removed keeps the key until its owner starts
 over with a new identity, so together with the server it can sign deletions. Like messages in a group,
 deletions are signed with Ed25519 alone. Whoever breaks that and also controls the server could delete, and
 still read nothing.
+
+## 8c. Messages that the server leaves out
+
+Nobody can make a server pass a message on, but it shouldn't go unnoticed. Next to the content of each event, inside the
+encryption, stands `"io.github.orion2809.after"`: the session and the number of the last message that this device sent
+to the chat and that the server took. A message that was tried twice isn't named, because it's encrypted anew each time
+and its sender can't know which one the others got.
+
+A device that has a message, and not the one named in it, says in the chat that something from this person is
+missing. It says so only if nothing else explains it. So it says nothing if
+
+- it opened that message before, and it's gone since,
+- it never had its key, or has nothing older from the same device: it came to the chat later,
+- there's a gap in the chat that is still being filled,
+- something was deleted there, or can't be opened, which the chat shows by itself,
+- this user had blocked the person then,
+- it's more than 25 days old, so that the server may have deleted it.
+
+What stays: nobody notices as long as the server holds back everything that comes after it, too. And the last message
+before someone stops writing has no next one that names it.
+
+The server also says when a message was sent, and it can pass one on hours later. "Yes" would then answer another
+question. So `"io.github.orion2809.written"` stands next to the content as well: when the device encrypted the message,
+in milliseconds, by the server's clock as the device knows it. If the server's own time is more than ten minutes away
+from that, the chat shows above the message when it was written. A device that isn't sure of its clock, because it was
+set or hasn't heard from the server since the start, leaves the time out, and then nothing is said.
 
 ## 9. No silent downgrade
 
@@ -442,9 +531,14 @@ The app speaks v3 only. There is no negotiation to attack.
 | Server shows a message once more, as another event | Left out: the device remembers which event each message came as |
 | Someone passes a group session's key on as their own | Changes nothing for its real owner: each person's messages are held to the device that sent us the key in their name |
 | Server deletes a message that the device has, or sends it with other content | It stays as it is. A deletion needs the signature of its sender (8b) |
+| Server puts someone into a group | Nobody in the group let them in, so they get no key and nothing is sent there until the user decides (6c) |
+| Server shows someone who joins a group a false identity of a member | The person who let them in signed as whom they know the member. The app asks before it sends anything (6c) |
+| Server hides that somebody left a group or was taken out | It's said in the chat, encrypted, too. Nothing goes there until the user decides (6c) |
+| Server gives two people, or two groups, each other's names | Each message says what its sender is called, and whoever names a group signs that (6c) |
+| Server keeps a message to itself, or passes it on hours later | The next message names it, and each says when it was written. The chat shows both (8c) |
 | Server says that someone isn't in a chat any more | The chat stays on the device, read only. It goes only when its owner deletes it there, or another approved device of theirs says, encrypted, that it was deleted |
 | Server answers with another message when the app asks for a quoted one | Refused if it has another ID. An encrypted reply also carries a fingerprint of the message it answers, and one that doesn't fit isn't shown. Every message has 16 random bytes inside that go into it, so nobody finds the words of a message that is gone, or from before their time, by trying them |
-| Server gives a message another event ID, or that of another message | A change or a reaction says inside the encryption which message it belongs to, by the session and the number in it. It isn't shown with any other |
+| Server gives a message another event ID, or that of another message | A change or a reaction says inside the encryption which message it belongs to, by the session and the number in it. It isn't shown with any other. A message that went out more than once, because the answer was lost, has a name for each time, and the change gives all of them |
 | A member encrypts something that looks like news from the server, with a state key for example | Only the kind, the content and the chat count of what was encrypted |
 | Server keeps the note with a new backup key from the other devices | This device uses the new one alone. The others go on with the old one as long as the server hides everything about the change from them. Whoever thinks that somebody has the old recovery key signs the other devices out as well |
 | Server switches key backup on | Ignored |
@@ -486,7 +580,7 @@ A phone is slower, but a chat of 300 devices still costs well under a second whe
 
 ## 11. What servers still see
 
-Accounts, devices, IP addresses, room membership, room names and avatars unless encrypted
+Accounts, devices, IP addresses, room membership and who let whom in, room names and avatars unless encrypted
 state is used, who sends when, about how long a message is (filled up to 256 bytes, or an eighth of a long
 one) and how large a file (a sixteenth more at most), read receipts, that someone is typing, who calls
 whom, when and for how long. The app must not claim otherwise.

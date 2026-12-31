@@ -91,13 +91,14 @@ READABLE = {
         "m.room.create", "m.room.member", "m.room.power_levels", "m.room.join_rules", "m.room.guest_access",
         "m.room.history_visibility", "m.room.encryption", "m.room.name", "m.room.topic", "m.room.avatar",
         "org.matrix.msc3401.call.member", "io.github.orion2809.disappearing",
+        "io.github.orion2809.people",
     },
     "account data": {
         "m.direct", "m.ignored_user_list", "m.cross_signing.master", "m.cross_signing.self_signing",
         "m.cross_signing.user_signing", "m.secret_storage.default_key", "m.secret_storage.key",
         "io.github.orion2809.megolm_backup.v1", "io.github.orion2809.checked",
     },
-    "data of a person about a chat": {"m.fully_read", "m.marked_unread"},
+    "data of a person about a chat": {"m.fully_read", "m.marked_unread", "io.github.orion2809.people"},
     "marks of a chat": {"m.favourite", "u.nacre.archived"},
 }
 # These end in the number of a key or of a person.

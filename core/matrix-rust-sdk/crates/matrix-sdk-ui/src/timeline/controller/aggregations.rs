@@ -187,9 +187,9 @@ pub(crate) struct Aggregation {
     pub send_handle: Option<SendHandle>,
 
     /// The message that its sender meant, by the name that the server can't
-    /// change.
+    /// change. If it went out more than once, any of its names.
     #[cfg(feature = "post-quantum")]
-    pub belongs_to: Option<String>,
+    pub belongs_to: Option<Vec<String>>,
 }
 
 impl Aggregation {
@@ -203,7 +203,7 @@ impl Aggregation {
             json.get_field::<String>(matrix_sdk_base::crypto::olm::PLACE).ok().flatten()
         });
         // It's not there in what was stored by an older version.
-        place.is_none_or(|place| place == *belongs_to)
+        place.is_none_or(|place| belongs_to.contains(&place))
     }
 
     #[cfg(not(feature = "post-quantum"))]
@@ -215,9 +215,20 @@ impl Aggregation {
     #[cfg(feature = "post-quantum")]
     pub fn read_belongs_to(&mut self, event: Option<&Raw<AnySyncTimelineEvent>>) {
         self.belongs_to = event.and_then(|event| {
-            let content = event.get_field::<serde_json::Value>("content").ok()??;
+            #[derive(serde::Deserialize)]
+            #[serde(untagged)]
+            enum Names {
+                One(String),
+                Any(Vec<String>),
+            }
+            let mut content = event.get_field::<serde_json::Value>("content").ok()??;
             let name = matrix_sdk_base::crypto::olm::BELONGS_TO;
-            Some(content.get(name)?.as_str()?.to_owned())
+            match serde_json::from_value(content.get_mut(name)?.take()) {
+                Ok(Names::One(name)) => Some(vec![name]),
+                Ok(Names::Any(names)) => Some(names),
+                // Whoever says something else says that it belongs to nothing here.
+                Err(_) => Some(Vec::new()),
+            }
         });
     }
 }

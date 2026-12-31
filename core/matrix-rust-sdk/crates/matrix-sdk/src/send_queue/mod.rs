@@ -1140,11 +1140,15 @@ impl RoomSendQueue {
                                     event[SIGNED_DELETIONS] = true.into();
                                 }
                                 // If the answer to an earlier try got lost, the server has the
-                                // words from that one, in another place. Nobody would take a
-                                // change for this one then.
+                                // words from that one, in another place. So all are kept.
                                 #[cfg(feature = "post-quantum")]
-                                if first_try && let Some(place) = _place {
-                                    event[matrix_sdk_base::crypto::olm::PLACE] = place.into();
+                                if let Some(places) = _place {
+                                    use matrix_sdk_base::crypto::olm::{PLACE, PLACES};
+                                    match &places[..] {
+                                        [] => (),
+                                        [place] => event[PLACE] = place.as_str().into(),
+                                        _ => event[PLACES] = places.into(),
+                                    }
                                 }
 
                                 let timeline_event = match serde_json::value::to_raw_value(&event)
@@ -1438,7 +1442,7 @@ impl RoomSendQueue {
         request: QueuedRequest,
         cancel_upload_rx: Option<oneshot::Receiver<()>>,
         progress: Option<SharedObservable<TransmissionProgress>>,
-    ) -> Result<(Option<SentRequestKey>, Option<EncryptionInfo>, Option<String>), crate::Error> {
+    ) -> Result<(Option<SentRequestKey>, Option<EncryptionInfo>, Option<Vec<String>>), crate::Error> {
         match request.kind {
             QueuedRequestKind::Event {
                 content,
@@ -1477,9 +1481,9 @@ impl RoomSendQueue {
 
                 // As the others get it, with what the app put in at the last moment.
                 #[cfg(feature = "post-quantum")]
-                let place = result.as_sent.map(|(content, place)| {
+                let place = result.as_sent.map(|(content, places)| {
                     event = content;
-                    place
+                    places
                 });
                 #[cfg(not(feature = "post-quantum"))]
                 let place = None;

@@ -80,6 +80,17 @@ const ROTATION_PERIOD: Duration = ONE_WEEK;
 const ROTATION_PERIOD: Duration = Duration::from_secs(24 * 60 * 60);
 const ROTATION_MESSAGES: u64 = 100;
 
+/// What a device says about a message, inside the encryption and next to its
+/// content.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Marks<'a> {
+    /// Whether a deletion of it is going to be signed.
+    pub signed_deletions: bool,
+    /// The message that this device sent before it.
+    pub after: Option<&'a str>,
+    pub written: Option<ruma::MilliSecondsSinceUnixEpoch>,
+}
+
 /// How long a room key is used. The room's setting comes from the server, so
 /// in the post-quantum mode it can only make the time shorter.
 fn rotation_period(wanted: Option<u64>) -> Duration {
@@ -615,15 +626,15 @@ impl OutboundGroupSession {
         event_type: &str,
         content: &Raw<AnyMessageLikeEventContent>,
     ) -> OutboundGroupSessionEncryptionResult {
-        self.encrypt_with_deletions(event_type, content, false).await
+        self.encrypt_with_marks(event_type, content, Default::default()).await
     }
 
-    /// The same, and say whether a deletion of the event is going to be signed.
-    pub(crate) async fn encrypt_with_deletions(
+    /// The same, and say more about it that the server can't change.
+    pub(crate) async fn encrypt_with_marks(
         &self,
         event_type: &str,
         content: &Raw<AnyMessageLikeEventContent>,
-        signed_deletions: bool,
+        marks: Marks<'_>,
     ) -> OutboundGroupSessionEncryptionResult {
         #[derive(Serialize)]
         struct Payload<'a> {
@@ -637,13 +648,29 @@ impl OutboundGroupSession {
                 skip_serializing_if = "std::ops::Not::not"
             )]
             signed_deletions: bool,
+            // The name is `AFTER`.
+            #[serde(rename = "io.github.orion2809.after", skip_serializing_if = "Option::is_none")]
+            after: Option<&'a str>,
+            // The name is `WRITTEN`.
+            #[serde(
+                rename = "io.github.orion2809.written",
+                skip_serializing_if = "Option::is_none"
+            )]
+            written: Option<ruma::MilliSecondsSinceUnixEpoch>,
             #[serde(rename = "io.github.orion2809.pad", skip_serializing_if = "str::is_empty")]
             pad: &'a str,
         }
 
         #[allow(unused_mut)]
-        let mut payload =
-            Payload { event_type, content, room_id: &self.room_id, signed_deletions, pad: "" };
+        let mut payload = Payload {
+            event_type,
+            content,
+            room_id: &self.room_id,
+            signed_deletions: marks.signed_deletions,
+            after: marks.after,
+            written: marks.written,
+            pad: "",
+        };
 
         // The length of what is encrypted can be seen, and a yes is shorter than
         // most answers.

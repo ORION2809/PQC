@@ -1,0 +1,428 @@
+//! A server that puts people into groups. What it says about members is taken from it as in every
+//! Matrix app, but the keys of what is written next go only to people whom a member let in.
+
+use std::time::Duration;
+
+use matrix_sdk::{SqliteStateStore, StateStore};
+use nacre_engine::vault::Vault;
+use serde_json::{Value, json};
+
+use super::{ByHand, Device, PASSWORD, find, forger::Liar, group, register, server};
+
+async fn code(device: &Device, command: &str, args: Value) -> &'static str {
+    match device.engine.dispatch(command, args).await {
+        Ok(_) => "fine",
+        Err(error) => error.code,
+    }
+}
+
+async fn comes(person: &Device, room: &str) {
+    person
+        .until("the invitation", "rooms.list", json!({}), |list| {
+            let all = list["rooms"].as_array().unwrap();
+            all.iter()
+                .any(|one| one["id"] == *room && one["invited"] == true)
+        })
+        .await;
+    person.run("rooms.accept", json!({ "room": room })).await;
+    person.run("timeline.open", json!({ "room": room })).await;
+}
+
+async fn are_there(who: &[&Device], room: &str, people: usize) {
+    for one in who {
+        let there = json!({ "room": room });
+        one.until("everyone", "rooms.info", there, |info| {
+            let all = info["people"].as_array().unwrap();
+            all.iter().filter(|one| one["invited"] == false).count() == people
+        })
+        .await;
+    }
+}
+
+async fn strangers(who: &Device, room: &str) -> Value {
+    who.run("rooms.strangers", json!({ "room": room })).await["people"].clone()
+}
+
+async fn says(who: &Device, room: &str, text: &str) -> &'static str {
+    code(who, "timeline.send", json!({ "room": room, "text": text })).await
+}
+
+async fn never_reads(who: &Device, room: &str, text: &str) {
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let items = who.run("timeline.open", json!({ "room": room })).await;
+    let read = find(items["items"].as_array().unwrap(), text);
+    assert!(read.is_none(), "“{text}” was read");
+}
+
+/// An invitation without its signature is just what a server can make up: it can write any event in
+/// anybody's name, and then its own person joins.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_gets_into_a_group_on_the_servers_word_alone() {
+    let Some(server) = server() else { return };
+    let ((alice, alice_id, _), (bob, bob_id, _), (carol, carol_id, _), (eve, eve_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol"),
+        register(&server, "eve")
+    );
+    let room = group(&alice, &[(&bob, &bob_id)]).await;
+    assert_eq!(says(&alice, &room, "Hello Bob").await, "fine");
+    bob.sees(&room, "Hello Bob").await;
+    assert_eq!(says(&bob, &room, "Hello Alice").await, "fine");
+    alice.sees(&room, "Hello Alice").await;
+
+    let forged = ByHand::new(&server, &alice_id).await;
+    // It has what Alice signed before, and puts Eve's name into it.
+    let place = format!("rooms/{room}/state/io.github.orion2809.people/{alice_id}");
+    let mut said = forged.ask("GET", &place, Value::Null).await;
+    let words = said["words"].as_str().unwrap();
+    assert!(words.contains(&bob_id));
+    said["words"] = words.replace(&bob_id, &eve_id).into();
+    forged.ask("PUT", &place, said).await;
+    let invite = json!({ "user_id": eve_id });
+    forged
+        .ask("POST", &format!("rooms/{room}/invite"), invite)
+        .await;
+    comes(&eve, &room).await;
+    are_there(&[&alice, &bob], &room, 3).await;
+    for one in [&alice, &bob] {
+        assert_eq!(strangers(one, &room).await, json!([eve_id]));
+        assert_eq!(says(one, &room, "Not for Eve").await, "not_let_in");
+    }
+    never_reads(&eve, &room, "Not for Eve").await;
+
+    // Whom somebody in the group lets in belongs to it, for everyone, and believes the others.
+    alice
+        .run("rooms.remove", json!({ "room": room, "user": eve_id }))
+        .await;
+    let let_in = json!({ "room": room, "user": carol_id });
+    alice.run("rooms.invite", let_in).await;
+    comes(&carol, &room).await;
+    are_there(&[&alice, &bob, &carol], &room, 3).await;
+    for one in [&alice, &bob, &carol] {
+        assert_eq!(strangers(one, &room).await, json!([]));
+    }
+    assert_eq!(says(&bob, &room, "Welcome Carol").await, "fine");
+    carol.sees(&room, "Welcome Carol").await;
+    assert_eq!(says(&carol, &room, "Thank you").await, "fine");
+    for one in [&alice, &bob] {
+        one.sees(&room, "Thank you").await;
+    }
+
+    // Carol was let in once. After she's out, that word doesn't bring her back.
+    alice
+        .run("rooms.remove", json!({ "room": room, "user": carol_id }))
+        .await;
+    // At once, so that nobody's app gets to look at the chat without her.
+    let invite = json!({ "user_id": carol_id });
+    forged
+        .ask("POST", &format!("rooms/{room}/invite"), invite)
+        .await;
+    comes(&carol, &room).await;
+    are_there(&[&alice, &bob], &room, 3).await;
+    for one in [&alice, &bob] {
+        assert_eq!(strangers(one, &room).await, json!([carol_id]));
+        assert_eq!(says(one, &room, "Not for Carol").await, "not_let_in");
+    }
+    never_reads(&carol, &room, "Not for Carol").await;
+
+    // Whom somebody lets in again is in again, for everyone.
+    let who = json!({ "room": room, "user": carol_id });
+    alice.run("rooms.remove", who.clone()).await;
+    alice.run("rooms.invite", who.clone()).await;
+    comes(&carol, &room).await;
+    are_there(&[&alice, &bob], &room, 3).await;
+    for one in [&alice, &bob, &carol] {
+        assert_eq!(strangers(one, &room).await, json!([]));
+    }
+    assert_eq!(says(&bob, &room, "Welcome back").await, "fine");
+    carol.sees(&room, "Welcome back").await;
+    alice.run("rooms.remove", who).await;
+    let invite = json!({ "user_id": carol_id });
+    forged
+        .ask("POST", &format!("rooms/{room}/invite"), invite)
+        .await;
+    comes(&carol, &room).await;
+    are_there(&[&alice], &room, 3).await;
+    assert_eq!(strangers(&alice, &room).await, json!([carol_id]));
+
+    // Alice knows better, and says so. That counts for her alone.
+    let belongs = json!({ "room": room, "people": [carol_id] });
+    alice.run("rooms.they_belong", belongs).await;
+    assert_eq!(strangers(&alice, &room).await, json!([]));
+    assert_eq!(says(&alice, &room, "It was me").await, "fine");
+    carol.sees(&room, "It was me").await;
+}
+
+/// Somebody was let in again and said no. Then the server invites them once more, at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_declined_is_out() {
+    let Some(server) = server() else { return };
+    let ((alice, alice_id, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol")
+    );
+    let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
+    assert_eq!(says(&alice, &room, "Hello").await, "fine");
+    bob.sees(&room, "Hello").await;
+    let forged = ByHand::new(&server, &alice_id).await;
+    let who = json!({ "room": room, "user": carol_id });
+    alice.run("rooms.remove", who.clone()).await;
+    are_there(&[&alice, &bob], &room, 2).await;
+    alice.run("rooms.invite", who).await;
+    let invited = |list: &Value| {
+        let all = list["rooms"].as_array().unwrap();
+        all.iter()
+            .any(|one| one["id"] == *room && one["invited"] == true)
+    };
+    carol
+        .until("the invitation", "rooms.list", json!({}), invited)
+        .await;
+    carol.run("rooms.leave", json!({ "room": room })).await;
+    let invite = json!({ "user_id": carol_id });
+    forged
+        .ask("POST", &format!("rooms/{room}/invite"), invite)
+        .await;
+    for one in [&alice, &bob] {
+        one.until(
+            "that nobody let Carol in",
+            "rooms.strangers",
+            json!({ "room": room }),
+            |said| said["people"] == json!([carol_id]),
+        )
+        .await;
+    }
+}
+
+/// Alice takes Carol out, and the server doesn't tell Bob. He would go on writing to her.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_cant_hide_that_somebody_is_out() {
+    let Some(server) = server() else { return };
+    let to_bob = Liar::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _), (carol, carol_id, _), (dan, dan_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&to_bob.address, "bob"),
+        register(&server, "carol"),
+        register(&server, "dan")
+    );
+    let people = [(&bob, &*bob_id), (&carol, &*carol_id), (&dan, &*dan_id)];
+    let room = group(&alice, &people).await;
+    assert_eq!(says(&bob, &room, "Hello").await, "fine");
+    carol.sees(&room, "Hello").await;
+
+    let hidden = [carol_id.clone(), dan_id.clone()];
+    to_bob.tell(move |_, answer| {
+        fn hide(answer: &mut Value, who: &[String]) {
+            let is_news = |one: &Value| {
+                one["type"] == "m.room.member"
+                    && who.iter().any(|user| one["state_key"] == **user)
+                    && one["content"]["membership"] != "join"
+            };
+            match answer {
+                Value::Array(all) => {
+                    all.retain(|one| !is_news(one));
+                    all.iter_mut().for_each(|one| hide(one, who));
+                }
+                Value::Object(all) => all.values_mut().for_each(|one| hide(one, who)),
+                _ => (),
+            }
+        }
+        hide(answer, &hidden);
+    });
+    // One is taken out, and the other one goes.
+    alice
+        .run("rooms.remove", json!({ "room": room, "user": carol_id }))
+        .await;
+    dan.run("rooms.leave", json!({ "room": room })).await;
+    let there = json!({ "room": room });
+    bob.until("that both are out", "rooms.strangers", there, |said| {
+        let mut out: Vec<_> = said["people"].as_array().unwrap().iter().collect();
+        out.sort_by_key(|one| one.to_string());
+        out == [&json!(carol_id), &json!(dan_id)]
+    })
+    .await;
+    assert_eq!(says(&bob, &room, "Not for them").await, "not_let_in");
+}
+
+/// The other devices of someone who accepted an invitation didn't see it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_device_knows_who_belongs_in_a_group() {
+    let Some(server) = server() else { return };
+    let ((alice, _, _), (bob, bob_id, recovery), (carol, carol_id, _), (eve, eve_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol"),
+        register(&server, "eve")
+    );
+    let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
+    assert_eq!(says(&bob, &room, "From the phone").await, "fine");
+    // It's noted a moment later.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    let laptop = Device::new().await;
+    let login = json!({ "server": server, "username": bob_id, "password": PASSWORD });
+    laptop.run("account.login", login).await;
+    let unlock = json!({ "recovery_key": recovery });
+    laptop.run("trust.unlock_recovery", unlock).await;
+    laptop
+        .until("the group", "rooms.list", json!({}), |list| {
+            let all = list["rooms"].as_array().unwrap();
+            all.iter().any(|one| one["id"] == *room)
+        })
+        .await;
+    laptop.run("timeline.open", json!({ "room": room })).await;
+    are_there(&[&laptop], &room, 3).await;
+    assert_eq!(strangers(&laptop, &room).await, json!([]));
+    assert_eq!(says(&laptop, &room, "From the laptop").await, "fine");
+    carol.sees(&room, "From the laptop").await;
+
+    // And it knows who doesn't.
+    let forged = ByHand::new(&server, &bob_id).await;
+    let promoted = json!({ "room": room, "user": bob_id, "admin": true });
+    alice.run("rooms.set_role", promoted).await;
+    forged
+        .ask(
+            "POST",
+            &format!("rooms/{room}/invite"),
+            json!({ "user_id": eve_id }),
+        )
+        .await;
+    comes(&eve, &room).await;
+    are_there(&[&laptop, &carol], &room, 4).await;
+    for one in [&laptop, &carol] {
+        assert_eq!(strangers(one, &room).await, json!([eve_id]));
+    }
+    assert_eq!(says(&laptop, &room, "Not for Eve").await, "not_let_in");
+}
+
+/// Groups from before anyone signed whom they let in stay as they are.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_from_before_goes_on() {
+    let Some(server) = server() else { return };
+    let ((alice, alice_id, _), (bob, bob_id, _), (carol, carol_id, _), (eve, eve_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol"),
+        register(&server, "eve")
+    );
+    // An app of that time made it.
+    let forged = ByHand::new(&server, &alice_id).await;
+    let made = json!({
+        "name": "Old friends", "preset": "private_chat", "invite": [bob_id],
+        "initial_state": [{
+            "type": "m.room.encryption", "state_key": "",
+            "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+        }],
+        "power_level_content_override": { "events": { "io.github.orion2809.people": 0 } },
+    });
+    let made = forged.ask("POST", "createRoom", made).await;
+    let room = made["room_id"].as_str().unwrap().to_owned();
+    comes(&bob, &room).await;
+    are_there(&[&alice, &bob], &room, 2).await;
+    assert_eq!(strangers(&alice, &room).await, json!([bob_id]));
+
+    let dir = alice._dir.path().to_owned();
+    let secret = alice.secret.clone();
+    alice
+        .run("app.set_passcode", json!({ "passcode": "2718281" }))
+        .await;
+    alice.run("app.lock", json!({})).await;
+    let Device { engine, _dir, .. } = alice;
+    drop(engine);
+    {
+        let copy = tempfile::tempdir().unwrap();
+        std::fs::copy(dir.join("vault.json"), copy.path().join("vault.json")).unwrap();
+        let vault = Vault::new(copy.path(), secret.clone()).unwrap();
+        let key = vault.open(Some("2718281")).unwrap();
+        let store = SqliteStateStore::open_with_key(dir.join("store"), Some(&*key))
+            .await
+            .unwrap();
+        let had = store.remove_custom_value(b"nacre.let_in").await.unwrap();
+        assert!(had.is_some());
+    }
+    let engine = nacre_engine::Engine::new(&dir, secret.clone()).unwrap();
+    let alice = Device {
+        events: engine.events(),
+        engine,
+        secret,
+        _dir,
+    };
+    alice.run("app.start", json!({})).await;
+    alice
+        .run("app.unlock", json!({ "passcode": "2718281" }))
+        .await;
+    alice.run("timeline.open", json!({ "room": room })).await;
+    are_there(&[&alice], &room, 2).await;
+    assert_eq!(strangers(&alice, &room).await, json!([]));
+    assert_eq!(says(&alice, &room, "As before").await, "fine");
+    bob.sees(&room, "As before").await;
+
+    // Whoever comes now needs somebody who lets them in.
+    alice
+        .run("rooms.invite", json!({ "room": room, "user": carol_id }))
+        .await;
+    comes(&carol, &room).await;
+    are_there(&[&alice, &bob, &carol], &room, 3).await;
+    for one in [&alice, &bob, &carol] {
+        assert_eq!(strangers(one, &room).await, json!([]));
+    }
+    let invite = json!({ "user_id": eve_id });
+    forged
+        .ask("POST", &format!("rooms/{room}/invite"), invite)
+        .await;
+    comes(&eve, &room).await;
+    are_there(&[&alice, &bob, &carol], &room, 4).await;
+    for one in [&alice, &bob, &carol] {
+        assert_eq!(strangers(one, &room).await, json!([eve_id]));
+    }
+}
+
+/// Whoever comes into a group sees most people in it for the first time, and has only the server to
+/// ask who they are. Whoever let them in knows some of them already.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_joins_hears_from_the_others_who_somebody_is() {
+    let Some(server) = server() else { return };
+    let ((alice, _, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol")
+    );
+    let room = group(&alice, &[(&carol, &carol_id)]).await;
+    let invite = json!({ "room": room, "user": bob_id });
+    alice.run("rooms.invite", invite).await;
+    // Alice's app is closed, and what the server shows as Carol has other keys from now on.
+    alice
+        .run("app.set_passcode", json!({ "passcode": "2718281" }))
+        .await;
+    alice.run("app.lock", json!({})).await;
+    let start_over = json!({ "password": PASSWORD });
+    carol.run("trust.start_over", start_over).await;
+    carol.run("trust.create_recovery", json!({})).await;
+
+    comes(&bob, &room).await;
+    are_there(&[&bob], &room, 3).await;
+    let args = json!({ "room": room });
+    let shown = bob
+        .until("the other Carol", "trust.changed", args, |changed| {
+            changed["people"][0]["user"] == *carol_id
+        })
+        .await;
+    assert_eq!(shown["people"][0]["otherwise"], true, "{shown:#}");
+    assert_eq!(shown["people"][0]["again"], false, "{shown:#}");
+    assert_eq!(shown["people"].as_array().unwrap().len(), 1);
+    assert_eq!(strangers(&bob, &room).await, json!([]));
+    // What Bob's own app notes about her doesn't settle it.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let later = bob.run("trust.changed", json!({ "room": room })).await;
+    assert_eq!(later["people"], shown["people"]);
+    assert_eq!(says(&bob, &room, "Who are you?").await, "identity_changed");
+    never_reads(&carol, &room, "Who are you?").await;
+
+    let accept = json!({ "user": carol_id, "identity": shown["people"][0]["identity"] });
+    bob.run("trust.accept_identity", accept).await;
+    let changed = bob.run("trust.changed", json!({ "room": room })).await;
+    assert_eq!(changed["people"], json!([]));
+    assert_eq!(says(&bob, &room, "I asked you").await, "fine");
+    carol.sees(&room, "I asked you").await;
+}

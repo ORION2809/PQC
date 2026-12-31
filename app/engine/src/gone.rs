@@ -209,6 +209,7 @@ impl Active {
                 room.leave().await?;
             }
         }
+        crate::let_in::forget(room).await;
         // If it was muted, the account would go on saying that there was such a chat.
         let settings = self.client.notification_settings().await;
         let unmuted = settings
