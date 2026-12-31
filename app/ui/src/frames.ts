@@ -44,3 +44,13 @@ export class Once {
     return heard.first(time, count)
   }
 }
+
+/** What another worker knew, as it comes over from there: the same, but only its contents. */
+export function onceMore(before: Map<string, Once>): Map<string, Once> {
+  const all = new Map<string, Once>()
+  for (const [person, { streams }] of before as unknown as Map<string, { streams: Map<string, object> }>) {
+    const heard = [...streams].map(([stream, one]) => [stream, Object.assign(new Heard(), one)] as const)
+    all.set(person, Object.assign(new Once(), { streams: new Map(heard) }))
+  }
+  return all
+}

@@ -2,15 +2,20 @@
 //! key, or an open phone for a minute, can approve a device of their own, and then reads everything
 //! without a sign of it.
 
-use std::{collections::BTreeMap, pin::pin, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    pin::pin,
+    sync::Arc,
+    time::Duration,
+};
 
 use futures_util::StreamExt;
 use matrix_sdk::{
     Client,
     encryption::identities::Device,
-    ruma::{DeviceKeyAlgorithm, OwnedDeviceId},
+    ruma::{DeviceId, DeviceKeyAlgorithm, OwnedDeviceId, UserId},
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use crate::{
@@ -27,6 +32,10 @@ const LATER: u64 = 60 * 60 * 1000;
 const TELL_AGAIN: Duration = Duration::from_secs(20);
 /// Those that were removed, here or on another device of this user, and when.
 const REMOVED: &[u8] = b"nacre.own_devices.removed";
+/// Those that were there when this device began to look. Only the server said so.
+const FIRST: &[u8] = b"nacre.own_devices.first";
+/// By each other device of this user that said so: the ones that it knows.
+const HEARD: &[u8] = b"nacre.own_devices.heard";
 
 /// The approved devices that were seen so far. Those the user doesn't know about yet have the time
 /// when they were first seen here.
@@ -39,14 +48,32 @@ impl Known {
         let Some(Self(mut all)) = known else {
             return Self(approved.into_iter().map(|one| (one, None)).collect());
         };
-        for one in approved {
-            all.entry(one).or_insert(Some(now));
-        }
         for since in all.values_mut().flatten() {
             // The clock was set back.
             *since = now.min(*since);
         }
+        // Whoever signs in as another one every now and then doesn't get out of the question.
+        let since = all.values().flatten().min().copied().unwrap_or(now);
+        for one in approved {
+            all.entry(one).or_insert(Some(since));
+        }
         Self(all)
+    }
+
+    /// Another device of this user knows only `these`. Of those that were there first, the user is asked
+    /// about the rest.
+    fn compare(&mut self, first: &mut Marks, by: &str, these: &Marks, now: u64) {
+        let rest = first.extract_if(.., |one| one != by && !these.contains(one));
+        for one in rest {
+            if let Some(since) = self.0.get_mut(&one) {
+                since.get_or_insert(now);
+            }
+        }
+    }
+
+    /// The user knows it, or it was there first.
+    fn is_clear(&self, device: &str) -> bool {
+        self.0.get(device) == Some(&None)
     }
 
     /// The server says that these don't exist any more. One that comes back is news again: it was
@@ -59,8 +86,7 @@ impl Known {
     /// Whoever sees one of these from now on is asked whether they know it.
     fn ask_about(&mut self, ids: &[OwnedDeviceId], now: u64) {
         for (one, since) in &mut self.0 {
-            let id = one.split(' ').next().unwrap_or_default();
-            if ids.iter().any(|gone| gone == id) {
+            if ids.iter().any(|gone| gone == id_in(one)) {
                 *since = Some(now);
             }
         }
@@ -71,6 +97,12 @@ impl Known {
     }
 }
 
+type Marks = BTreeSet<String>;
+
+fn id_in(mark: &str) -> &str {
+    mark.split(' ').next().unwrap_or_default()
+}
+
 /// Someone can sign in with the name of a device that is gone. Its key is another one.
 pub(crate) fn mark(device: &Device) -> String {
     let key = device.get_key(DeviceKeyAlgorithm::Ed25519);
@@ -78,9 +110,45 @@ pub(crate) fn mark(device: &Device) -> String {
     format!("{} {key}", device.device_id())
 }
 
-async fn saved(client: &Client) -> Result<Option<Known>> {
-    let saved = client.state_store().get_custom_value(KNOWN).await?;
+async fn load<T: DeserializeOwned>(client: &Client, key: &[u8]) -> Result<Option<T>> {
+    let saved = client.state_store().get_custom_value(key).await?;
     Ok(saved.and_then(|saved| serde_json::from_slice(&saved).ok()))
+}
+
+async fn put(client: &Client, key: &[u8], value: &impl Serialize) -> Result<()> {
+    let value = serde_json::to_vec(value)?;
+    client.state_store().set_custom_value(key, value).await?;
+    Ok(())
+}
+
+async fn saved(client: &Client) -> Result<Option<Known>> {
+    load(client, KNOWN).await
+}
+
+/// Whether this device was removed here. Its keys are forgotten once the server doesn't show it any more,
+/// its name isn't.
+pub(crate) async fn is_out(client: &Client, user: &UserId, device: &DeviceId) -> bool {
+    let encryption = client.encryption();
+    if Some(user) == client.user_id() {
+        let out = encryption.who_is_kept_out().await;
+        if !out.is_ok_and(|out| !out.iter().any(|one| one == device)) {
+            return true;
+        }
+    }
+    let device = encryption.get_device(user, device).await;
+    !device.is_ok_and(|device| device.is_none_or(|device| !device.is_blacklisted()))
+}
+
+/// Whether a device of this user, by its mark, is one that they haven't said yes to, while another one was
+/// removed. Whoever has that one can approve more of them. So it's told nothing and isn't believed.
+pub(crate) async fn unclear(client: &Client) -> Result<impl Fn(&str) -> bool + use<>> {
+    let removed = removed(client).await?;
+    let known = saved(client).await?;
+    Ok(move |mark: &str| {
+        let is_any_out =
+            !removed.is_empty() && !removed.contains_key(<&DeviceId>::from(id_in(mark)));
+        is_any_out && known.as_ref().is_some_and(|known| !known.is_clear(mark))
+    })
 }
 
 /// When an approved device was first seen here, if the user hasn't said that they know it.
@@ -92,10 +160,10 @@ pub(crate) async fn added(client: &Client) -> Result<impl Fn(&Device) -> Option<
 /// How long the question about a new device waits. Not at all once another one was removed: whoever has
 /// that one still has the keys to approve a third, and they'd get everything until somebody asks. The
 /// removed one itself can still be on the server's list for a moment.
-async fn later(client: &Client) -> Result<impl Fn(&Device) -> u64 + use<>> {
+async fn later(client: &Client) -> Result<impl Fn(&DeviceId) -> u64 + use<>> {
     let removed = removed(client).await?;
-    Ok(move |device: &Device| {
-        if removed.is_empty() || removed.contains_key(device.device_id()) {
+    Ok(move |device: &DeviceId| {
+        if removed.is_empty() || removed.contains_key(device) {
             LATER
         } else {
             0
@@ -108,32 +176,72 @@ pub(crate) async fn to_ask_about(client: &Client) -> Result<Vec<Value>> {
     let added = added(client).await?;
     let later = later(client).await?;
     let mut all = Vec::new();
-    for device in own_other_devices(client).await? {
-        if let Some(at) = added(&device).filter(|at| at + later(&device) <= now()) {
+    let there = own_other_devices(client).await?;
+    for device in &there {
+        if let Some(at) = added(device).filter(|at| at + later(device.device_id()) <= now()) {
             let name = device.display_name().map(crate::trust::tidy);
-            all.push(json!({ "id": device.device_id(), "name": name, "at": at }));
+            let mark = mark(device);
+            all.push(json!({ "id": device.device_id(), "mark": mark, "name": name, "at": at }));
+        }
+    }
+    // One that isn't there any more could read everything while it was.
+    let there: Marks = there.iter().map(mark).collect();
+    let removed = removed(client).await?;
+    for (mark, at) in saved(client).await?.unwrap_or_default().0 {
+        let id = <&DeviceId>::from(id_in(&mark));
+        let is_due = at.is_some_and(|at| at + later(id) <= now());
+        if is_due && !there.contains(&mark) && !removed.contains_key(id) {
+            all.push(json!({ "id": id, "mark": mark, "name": null, "at": at, "gone": true }));
         }
     }
     Ok(all)
 }
 
-/// The user said that these are theirs. If one of them was removed, it's one of them again.
-pub(crate) async fn are_known(active: &Active, ids: &[OwnedDeviceId]) -> Result<()> {
+/// The user said that these are theirs, by the marks that they were asked about: the server could show
+/// another key under the same name by now. If one of them was removed, it's one of them again.
+pub(crate) async fn are_known(active: &Active, marks: &Marks) -> Result<()> {
     let turn = active.own_devices.lock().await;
     let client = &active.client;
+    let there = own_other_devices(client).await?;
+    let there: Marks = there.iter().map(mark).collect();
     let mut known = saved(client).await?.unwrap_or_default();
-    for device in own_other_devices(client).await? {
-        if ids.iter().any(|id| id == device.device_id()) {
-            known.0.insert(mark(&device), None);
+    for mark in marks {
+        if there.contains(mark) || known.0.contains_key(mark) {
+            known.0.insert(mark.clone(), None);
         }
     }
     save(client, &known).await?;
-    let let_in = client.encryption().let_back_in(ids).await;
+    let ids: Vec<_> = there
+        .intersection(marks)
+        .map(|mark| id_in(mark).into())
+        .collect();
+    let let_in = client.encryption().let_back_in(&ids).await;
     let_in.map_err(internal)?;
     drop(turn);
     // They hear now what this device knows.
     look(active).await?;
-    Ok(())
+    crate::own::tell_who_is_out(client).await
+}
+
+/// The devices that this one has seen, itself among them. It asks about the new ones by itself, so the
+/// others needn't. Only what may come from a removed one isn't passed on.
+pub(crate) async fn seen_here(client: &Client) -> Result<Marks> {
+    let known = saved(client).await?.unwrap_or_default();
+    let unclear = unclear(client).await?;
+    let own = client.encryption().get_own_device().await?;
+    let seen = known.0.into_keys().filter(|mark| !unclear(mark));
+    Ok(seen.chain(own.as_ref().map(mark)).collect())
+}
+
+/// Another device of this user says which ones it knows.
+pub(crate) async fn heard(active: &Active, by: String, these: Marks) -> Result<()> {
+    let turn = active.own_devices.lock().await;
+    let client = &active.client;
+    let mut all: BTreeMap<String, Marks> = load(client, HEARD).await?.unwrap_or_default();
+    all.entry(by).or_default().extend(these);
+    put(client, HEARD, &all).await?;
+    drop(turn);
+    look(active).await.map(drop)
 }
 
 /// Takes note that these aren't there any more, neither in the list nor among the keys.
@@ -222,14 +330,11 @@ pub(crate) async fn are_out(active: &Active, mut all: Removed) -> Result<()> {
 /// The names of the approved devices that were ever seen here and not signed out since.
 pub(crate) async fn seen(client: &Client) -> Result<Vec<OwnedDeviceId>> {
     let known = saved(client).await?.unwrap_or_default();
-    let names = known.0.keys().filter_map(|mark| mark.split(' ').next());
-    Ok(names.map(Into::into).collect())
+    Ok(known.0.keys().map(|mark| id_in(mark).into()).collect())
 }
 
 async fn save(client: &Client, known: &Known) -> Result<()> {
-    let value = serde_json::to_vec(known).expect("valid JSON");
-    client.state_store().set_custom_value(KNOWN, value).await?;
-    Ok(())
+    put(client, KNOWN, known).await
 }
 
 /// Remembers which approved devices there are. Returns how long it is until there's something to ask.
@@ -245,22 +350,35 @@ async fn look(active: &Active) -> Result<Option<Duration>> {
     let before = saved(client).await?;
     let first = before.is_none();
     let had = before.as_ref().map(|known| known.0.clone());
-    let known = Known::look(before, devices.iter().map(mark).collect(), now());
+    let mut known = Known::look(before, devices.iter().map(mark).collect(), now());
+    if first {
+        put(client, FIRST, &known.0.keys().collect::<Vec<_>>()).await?;
+    }
+    if let Some(heard) = load::<BTreeMap<String, Marks>>(client, HEARD).await? {
+        let mut first: Marks = load(client, FIRST).await?.unwrap_or_default();
+        let before = first.len();
+        for (by, these) in &heard {
+            known.compare(&mut first, by, these, now());
+        }
+        if first.len() != before {
+            save(client, &known).await?;
+            put(client, FIRST, &first).await?;
+        }
+    }
     if first || had.as_ref() != Some(&known.0) {
         save(client, &known).await?;
     }
     // Where one was removed before, a new one hears nothing until the user knows it.
-    let later = later(client).await?;
-    let (unclear, clear): (Vec<_>, Vec<_>) = devices
-        .iter()
-        .partition(|device| later(device) == 0 && known.added(&mark(device)).is_some());
+    let unclear = unclear(client).await?;
+    let (unclear, clear): (Vec<_>, Vec<_>) =
+        devices.iter().partition(|device| unclear(&mark(device)));
     let told = crate::own::tell_new_ones(client, &clear, &unclear).await;
     if let Err(error) = &told {
         tracing::warn!("A new device doesn't know yet what this one knows: {error}");
     }
-    let due = devices
-        .iter()
-        .filter_map(|device| Some(known.added(&mark(device))? + later(device)));
+    let later = later(client).await?;
+    let since = known.0.iter();
+    let due = since.filter_map(|(mark, since)| Some((*since)? + later(id_in(mark).into())));
     let next = due.filter(|at| *at > now()).min();
     let next = next.map(|at| Duration::from_millis(at - now()));
     let again = (!matches!(told, Ok(true))).then_some(TELL_AGAIN);
@@ -328,7 +446,42 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
-    use super::Known;
+    use super::{Known, Marks};
+
+    /// A thief who signs in as another device every now and then.
+    #[test]
+    fn the_question_doesnt_begin_anew_with_the_next_device() {
+        let known = Known::look(Some(Known::default()), vec!["a".to_owned()], 1000);
+        let known = Known::look(Some(known), vec!["b".to_owned()], 2000);
+        let known = Known::look(Some(known), vec!["c".to_owned()], 3000);
+        let added = ["a", "b", "c"].map(|one| known.added(one));
+        assert_eq!(added, [Some(1000); 3]);
+    }
+
+    #[test]
+    fn what_was_there_first_is_compared_with_what_the_others_know() {
+        let marks = |all: &[&str]| all.iter().map(ToString::to_string).collect::<Marks>();
+        let first = marks(&["phone", "tablet", "thief"]);
+        let mut known = Known::look(None, first.iter().cloned().collect(), 1000);
+        let mut left = first;
+        known.compare(
+            &mut left,
+            "phone",
+            &marks(&["phone", "tablet", "this"]),
+            2000,
+        );
+        let added = ["phone", "tablet", "thief"].map(|one| known.added(one));
+        assert_eq!(added, [None, None, Some(2000)]);
+        // The user knows it, and nobody asks again.
+        known.0.insert("thief".to_owned(), None);
+        known.compare(
+            &mut left,
+            "phone",
+            &marks(&["phone", "tablet", "this"]),
+            3000,
+        );
+        assert!(known.is_clear("thief"));
+    }
 
     #[test]
     fn a_device_is_news_until_the_user_knows_it() {
@@ -355,7 +508,8 @@ mod tests {
         known.gone(&names(&["thief", "new"]));
         let known = Known::look(Some(known), names(&["phone", "thief", "new"]), 7000);
         let added = ["phone", "thief", "new"].map(|one| known.added(one));
-        assert_eq!(added, [None, Some(7000), Some(6000)]);
+        // The question about "new" is still open, and the other one came after it.
+        assert_eq!(added, [None, Some(6000), Some(6000)]);
         assert_eq!(Known::look(None, Vec::new(), 1).0.len(), 0);
         assert_eq!(
             Known::look(Some(Known::default()), names(&["new"]), 7).added("new"),

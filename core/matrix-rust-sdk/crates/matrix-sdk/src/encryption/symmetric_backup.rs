@@ -168,6 +168,16 @@ impl SymmetricBackup {
         }
     }
 
+    /// Go over to the backup that another device made with this key, if that is
+    /// the one that the server holds. Nothing is made anew here.
+    pub async fn go_over_to(&self, key: &SymmetricBackupKey) -> Result<()> {
+        match self.server_backup().await? {
+            Some(backup) if backup.fits(key) => self.use_version(key, backup.version).await,
+            Some(_) => Err(BackupError::OtherKey),
+            None => Err(BackupError::NotEnabled),
+        }
+    }
+
     /// Get ready for [`SymmetricBackup::renew`]: fetch what only the server
     /// holds, and choose the next key. Nothing on the server changes yet.
     pub async fn prepare_renewal(&self) -> Result<()> {

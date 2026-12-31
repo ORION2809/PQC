@@ -230,15 +230,7 @@ pub(crate) async fn is_from_them(client: &Client, info: &EncryptionInfo) -> bool
     let Some(device) = &info.sender_device else {
         return true;
     };
-    // The keys of one that isn't on the server's list any more are forgotten here, its name isn't.
-    if Some(&*info.sender) == client.user_id() {
-        let out = encryption.who_is_kept_out().await;
-        if !out.is_ok_and(|out| !out.contains(device)) {
-            return false;
-        }
-    }
-    let device = encryption.get_device(&info.sender, device).await;
-    device.is_ok_and(|device| device.is_none_or(|device| !device.is_blacklisted()))
+    !crate::devices::is_out(client, &info.sender, device).await
 }
 
 /// Look at what a message says about its sender.

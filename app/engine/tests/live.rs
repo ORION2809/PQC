@@ -2400,7 +2400,10 @@ async fn call_keys_go_to_the_people_in_the_call_and_change() {
         .await;
     assert_eq!(started["started"], true);
     let ring = bob.event("calls.ringing", |e| e["room"] == *room).await;
-    assert_eq!(ring["video"], true);
+    assert_eq!(
+        (&ring["video"], &ring["call"]),
+        (&json!(true), &started["call"])
+    );
 
     // Bob joins. He gets Alice's key, and it isn't the one from before he came.
     let joined = bob.run("calls.join", json!({ "room": room })).await;
@@ -4048,6 +4051,8 @@ async fn a_new_chat_isnt_one_that_was_there_before() {
 mod back;
 #[path = "live/blocked.rs"]
 mod blocked;
+#[path = "live/calls.rs"]
+mod calls;
 #[path = "live/devices.rs"]
 mod devices;
 #[path = "live/forger.rs"]

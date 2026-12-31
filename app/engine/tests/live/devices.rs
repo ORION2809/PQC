@@ -62,7 +62,13 @@ async fn an_added_device_is_news_until_its_owner_knows_it() {
         assert_eq!(one["added"], Value::Null, "{list:#}");
     }
 
-    let known = json!({ "devices": [other_id] });
+    // The name alone isn't enough: the server could give it another key.
+    alice
+        .run("trust.know_devices", json!({ "devices": [other_id] }))
+        .await;
+    let list = alice.run("trust.devices", json!({})).await;
+    assert!(find(&list).unwrap()["added"].is_u64(), "{list:#}");
+    let known = json!({ "devices": [find(&list).unwrap()["mark"]] });
     alice.run("trust.know_devices", known).await;
     let list = alice.run("trust.devices", json!({})).await;
     assert_eq!(find(&list).unwrap()["added"], Value::Null);
@@ -285,7 +291,7 @@ async fn after_a_removed_device_a_new_one_is_asked_about_at_once() {
     let blocked = new.run("people.blocked", json!({})).await;
     assert_eq!(blocked["people"], json!([]), "it knows it already");
 
-    let known = json!({ "devices": [new_id] });
+    let known = json!({ "devices": [state["new_devices"][0]["mark"]] });
     phone.run("trust.know_devices", known).await;
     new.until("whom she blocked", "people.blocked", json!({}), |list| {
         list["people"] == json!([carol])
@@ -293,6 +299,137 @@ async fn after_a_removed_device_a_new_one_is_asked_about_at_once() {
     .await;
     let state = phone.run("app.state", json!({})).await;
     assert_eq!(state["new_devices"], json!([]));
+}
+
+async fn signs_in(server: &str, user: &str, recovery: &str) -> (Device, String) {
+    let device = Device::new().await;
+    let sign_in = json!({ "server": server, "username": user, "password": PASSWORD });
+    device.run("account.login", sign_in).await;
+    let unlock = json!({ "recovery_key": recovery });
+    device.run("trust.unlock_recovery", unlock).await;
+    let id = device.run("app.state", json!({})).await["device_id"].clone();
+    (device, id.as_str().unwrap().to_owned())
+}
+
+async fn makes_recovery(device: &Device) {
+    let password = json!({ "password": PASSWORD });
+    device.run("account.prove", password).await;
+    let key = device.run("trust.create_recovery", json!({})).await["recovery_key"].clone();
+    let kept = json!({ "recovery_key": key });
+    device.run("trust.recovery_kept", kept).await;
+}
+
+async fn has_backup(device: &Device, wanted: bool) {
+    let what = format!("a backup: {wanted}");
+    device
+        .until(&what, "trust.protection", json!({}), |now| {
+            now["backup"] == wanted
+        })
+        .await;
+}
+
+/// The thief's device sent a key for the backup, and the server held up the rest until that device was
+/// removed and its owner had started over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_of_a_removed_device_doesnt_take_the_backup_over() {
+    let Some(server) = server() else { return };
+    let line = Between::new(&server).await;
+    let (phone, alice_id, recovery) = register(&line.address, "alice").await;
+    let (thief, id) = signs_in(&server, &alice_id, &recovery).await;
+    phone
+        .until("the other one", "trust.devices", json!({}), |list| {
+            list["devices"].as_array().unwrap().len() == 2
+        })
+        .await;
+    line.set(|request| {
+        let no = json!({ "errcode": "M_FORBIDDEN", "error": "Not now" });
+        let asks = request.starts_with("GET") && request.ends_with("/room_keys/version");
+        asks.then_some((403, no))
+    });
+    makes_recovery(&thief).await;
+    tokio::time::sleep(crate::Duration::from_secs(4)).await;
+    let remove = json!({ "device": id, "password": PASSWORD });
+    phone.run("trust.remove_device", remove).await;
+    line.set(|_| None);
+    let start_over = json!({ "password": PASSWORD });
+    phone.run("trust.start_over", start_over).await;
+    // It tries a waiting key once more a moment after it has started.
+    let phone = phone.starts_again().await;
+    tokio::time::sleep(crate::Duration::from_secs(9)).await;
+    let now = phone.run("trust.protection", json!({})).await;
+    assert_eq!(now["backup"], false, "it has the thief's key");
+}
+
+/// Nobody has said yet that this device is theirs, and it makes a new backup.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unknown_device_isnt_believed_after_one_was_removed() {
+    let Some(server) = server() else { return };
+    let ((phone, alice_id, recovery), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let room = chat(&phone, &bob, &bob_id).await;
+    let (_lost, lost) = signs_in(&server, &alice_id, &recovery).await;
+    phone
+        .until("the lost one", "trust.devices", json!({}), |list| {
+            list["devices"].as_array().unwrap().len() == 2
+        })
+        .await;
+    let remove = json!({ "device": lost, "password": PASSWORD });
+    phone.run("trust.remove_device", remove).await;
+    let (new, _) = signs_in(&server, &alice_id, &recovery).await;
+    let state = phone
+        .until("the question", "app.state", json!({}), |state| {
+            !state["new_devices"].as_array().unwrap().is_empty()
+        })
+        .await;
+    makes_recovery(&new).await;
+    // With a new key to keep, the phone sees that its backup isn't there any more.
+    let message = json!({ "room": room, "text": "Hello" });
+    bob.run("timeline.send", message).await;
+    phone.sees(&room, "Hello").await;
+    has_backup(&phone, false).await;
+    tokio::time::sleep(crate::Duration::from_secs(3)).await;
+    has_backup(&phone, false).await;
+    let known = json!({ "devices": [state["new_devices"][0]["mark"]] });
+    phone.run("trust.know_devices", known).await;
+    has_backup(&phone, true).await;
+}
+
+/// The server shows a new device one more of the user's devices, which the older one never saw.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_device_doesnt_take_everyone_for_known() {
+    let Some(server) = server() else { return };
+    let liar = Liar::new(&server).await;
+    let (phone, alice_id, recovery) = register(&liar.address, "alice").await;
+    let phone_id = phone.run("app.state", json!({})).await["device_id"].clone();
+    let thief = Device::new().await;
+    let sign_in = json!({ "server": server, "username": alice_id, "password": PASSWORD });
+    let state = thief.run("account.login", sign_in).await;
+    let hidden = state["device_id"].as_str().unwrap().to_owned();
+    let (own, name) = (alice_id.clone(), hidden.clone());
+    liar.tell(move |path, answer| {
+        let devices = answer["device_keys"][&own].as_object_mut();
+        if let Some(devices) = devices.filter(|_| path.contains("/keys/query")) {
+            devices.remove(&name);
+        }
+    });
+    let unlock = json!({ "recovery_key": recovery });
+    thief.run("trust.unlock_recovery", unlock).await;
+    let (tablet, _) = signs_in(&server, &alice_id, &recovery).await;
+    let added = |list: &Value, id: &Value| {
+        let all = list["devices"].as_array().unwrap();
+        let one = all.iter().find(|one| one["id"] == *id);
+        one.map(|one| one["added"].clone())
+    };
+    let hidden = json!(hidden);
+    let list = tablet
+        .until(
+            "that the phone doesn't know one of them",
+            "trust.devices",
+            json!({}),
+            |list| added(list, &hidden).is_some_and(|added| added.is_u64()),
+        )
+        .await;
+    assert_eq!(added(&list, &phone_id), Some(Value::Null), "{list:#}");
 }
 
 /// A phone gets lost, and the laptop removes it. The server goes on showing it to the tablet.
@@ -331,6 +468,12 @@ async fn a_removed_device_is_out_for_the_other_ones_too() {
             answer["device_keys"][&own][&name] = keys.clone();
         }
     });
+    let list = laptop.run("trust.devices", json!({})).await;
+    let marks = list["devices"].as_array().unwrap().iter();
+    let marks: Vec<_> = marks.map(|one| &one["mark"]).collect();
+    laptop
+        .run("trust.know_devices", json!({ "devices": marks }))
+        .await;
     let remove = json!({ "device": id, "password": PASSWORD });
     laptop.run("trust.remove_device", remove).await;
 
@@ -359,7 +502,8 @@ async fn a_removed_device_is_out_for_the_other_ones_too() {
     assert!(!gets("three").await, "the phone got something");
 
     // If the user says that it is, it's one of them again.
-    let mine = json!({ "devices": [id] });
+    let list = tablet.run("trust.devices", json!({})).await;
+    let mine = json!({ "devices": [find(&list).unwrap()["mark"]] });
     tablet.run("trust.know_devices", mine).await;
     let list = tablet.run("trust.devices", json!({})).await;
     assert!(find(&list).unwrap()["added"].is_null(), "{list:#}");

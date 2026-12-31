@@ -51,7 +51,7 @@ use url::Url;
 
 use crate::{
     Active, Engine, Error, Result,
-    clock::{here, there as now},
+    clock::{here, there as now, there_at_least},
     done, parse,
     rooms::CALL_MEMBER,
     vault::{Secret, random_secret},
@@ -143,7 +143,13 @@ impl Lately {
 pub(crate) struct OpenCall {
     room: Room,
     call: String,
+    /// Made anew each time this device joins. Only a key that was sent for it counts: the server can hold
+    /// back a message with a key and pass it on much later, and then an old call would play as this one.
+    visit: String,
     me: Member,
+    /// The newest key that each of the others sent, by when it was made. One from before that has no say
+    /// any more, whoever still has it.
+    newest: std::sync::Mutex<BTreeMap<Member, u64>>,
     /// The earliest time that the server gave for someone in this call.
     started: AtomicU64,
     state: Mutex<Keys>,
@@ -158,16 +164,49 @@ pub(crate) struct OpenCall {
     look: Arc<Notify>,
 }
 
+/// Which visit each device in the call is there for, as the chat says. The server could write something
+/// else there. Then the key doesn't count for that device, and it asks for it.
+type Visits = BTreeMap<Member, Option<String>>;
+
 struct Keys {
     index: u8,
     key: Secret,
-    /// The devices that have the current key.
-    shared_with: BTreeSet<Member>,
+    /// Goes up with every key.
+    made: u64,
+    /// The devices that have the current key, and which visit of theirs it was for.
+    shared_with: Visits,
     /// Who asked for the key again, and when.
     asked: BTreeMap<Member, Instant>,
 }
 
+impl Keys {
+    fn new(index: u8) -> Self {
+        /// Over all calls.
+        static LAST: AtomicU64 = AtomicU64::new(0);
+        let now = crate::disappearing::now();
+        let last = LAST.try_update(Ordering::SeqCst, Ordering::SeqCst, |last| {
+            Some(now.max(last + 1))
+        });
+        Self {
+            index,
+            key: random_secret(),
+            made: now.max(last.unwrap_or_default() + 1),
+            shared_with: Visits::new(),
+            asked: BTreeMap::new(),
+        }
+    }
+}
+
 impl OpenCall {
+    /// Whether this is the newest key of that device, or once more the same.
+    fn is_newest(&self, member: &Member, made: u64) -> bool {
+        let mut all = self.newest.lock().expect("not poisoned");
+        let newest = all.entry(member.clone()).or_default();
+        let is_newest = *newest <= made;
+        *newest = made.max(*newest);
+        is_newest
+    }
+
     fn may_look_for(&self, member: &Member) -> bool {
         let mut looked = self.looked_for.lock().expect("not poisoned");
         let now = Instant::now();
@@ -196,6 +235,9 @@ struct KeyMessage {
     call: String,
     index: u8,
     key: String,
+    made: u64,
+    /// Those that it's for.
+    visits: Vec<String>,
 }
 
 /// "Your key didn't reach me." Messages can get lost, and without the key
@@ -204,6 +246,7 @@ struct KeyMessage {
 struct KeyAsk {
     room: OwnedRoomId,
     call: String,
+    visit: String,
 }
 
 /// Sent to every device of everyone in the chat. The chat itself also gets a
@@ -211,6 +254,7 @@ struct KeyAsk {
 #[derive(Serialize, Deserialize)]
 struct Ring {
     room: OwnedRoomId,
+    call: String,
     event: OwnedEventId,
     video: bool,
     until: u64,
@@ -268,9 +312,11 @@ impl Engine {
                     room: OwnedRoomId,
                     #[serde(default)]
                     video: bool,
+                    /// Of a ring that is answered.
+                    call: Option<String>,
                 }
-                let Join { room, video } = parse(args)?;
-                Some(self.join_call(&active, &room, video).await?)
+                let Join { room, video, call } = parse(args)?;
+                Some(self.join_call(&active, &room, video, call).await?)
             }
             // The chat said that a call goes on, but nobody is there.
             "calls.ring" => {
@@ -284,7 +330,7 @@ impl Engine {
                 let open = open.ok_or_else(|| Error::not_found("call"))?;
                 let mut rings = open.rings.lock().await;
                 if rings.is_none() {
-                    *rings = Some(self.ring(&active, &open.room, video).await?);
+                    *rings = Some(self.ring(&active, &open.room, &open.call, video).await?);
                 }
                 Some(json!({ "ring": *rings }))
             }
@@ -386,6 +432,7 @@ impl Engine {
         active: &Arc<Active>,
         room_id: &OwnedRoomId,
         video: bool,
+        answered: Option<String>,
     ) -> Result<Value> {
         let room = self.room(active, room_id)?;
         let left = active.joining.left.load(Ordering::SeqCst);
@@ -404,7 +451,9 @@ impl Engine {
         // Right after hanging up, this device may still be listed in the last call.
         let mut all = everyone_in_calls(&room).await?;
         all.retain(|one| one.member != me);
-        let running = all.first().map(|one| one.call.clone());
+        // Whoever answers a ring goes to whoever rang, whatever else the server shows there.
+        let answered = answered.filter(|call| all.iter().any(|one| one.call == *call));
+        let running = answered.or_else(|| all.first().map(|one| one.call.clone()));
         let others = running.as_deref().map(|call| of_call(&all, call));
         let starts = running.is_none();
         let call = running.unwrap_or_else(random_name);
@@ -413,14 +462,11 @@ impl Engine {
         let open = Arc::new(OpenCall {
             room: room.clone(),
             call: call.clone(),
+            visit: random_name(),
             me: me.clone(),
+            newest: Default::default(),
             started: AtomicU64::new(u64::MAX),
-            state: Mutex::new(Keys {
-                index: 0,
-                key: random_secret(),
-                shared_with: BTreeSet::new(),
-                asked: BTreeMap::new(),
-            }),
+            state: Mutex::new(Keys::new(0)),
             tasks: Default::default(),
             looked_for: Default::default(),
             goodbye: Default::default(),
@@ -434,13 +480,14 @@ impl Engine {
         // Everyone who is in already gets this device's key right away.
         let others = others.into_iter().flatten().collect();
         let others = self.approved(active, &open, others).await;
-        self.share_key(active, &open, others).await;
+        let visits = visits(&all, &call, &others);
+        self.share_key(active, &open, others, visits).await;
         self.watch_call(active, &open);
 
         let ring = match starts {
             true => {
                 still()?;
-                Some(self.ring(active, &room, video).await?)
+                Some(self.ring(active, &room, &call, video).await?)
             }
             false => None,
         };
@@ -524,7 +571,7 @@ impl Engine {
     /// take that back when it doesn't hear from the device any more.
     async fn stay_in_call(&self, active: &Arc<Active>, open: &Arc<OpenCall>) -> Result<()> {
         let key = state_key(&open.me);
-        let content = membership(&open.me, &open.call);
+        let content = membership(open);
         // Without a goodbye, a device that is lost now would stay in the call for hours. Only a server
         // that really doesn't know them gets by without: others can refuse once, for example when the
         // sign-in ran out at this very moment.
@@ -586,8 +633,8 @@ impl Engine {
                     // wrote over our entry, which those who come later would go by. And in a long call
                     // it gets too old for the others, who then send this device no key any more.
                     let old = said.elapsed() > Duration::from_millis(stale_after() / 2);
-                    if old || !stands_there(&room, &me, &open.call).await {
-                        let content = membership(&me, &open.call);
+                    if old || !stands_there(&open).await {
+                        let content = membership(&open);
                         let again = room.send_state_event_raw(CALL_MEMBER, &key, content);
                         if again.await.is_ok() {
                             said = Instant::now();
@@ -602,7 +649,7 @@ impl Engine {
                 if let Ok(again) = again.await {
                     keep(&again.delay_id);
                     delay_id = Some(again.delay_id);
-                    let content = membership(&me, &open.call);
+                    let content = membership(&open);
                     let _ = room.send_state_event_raw(CALL_MEMBER, &key, content).await;
                 }
             }
@@ -741,18 +788,20 @@ impl Engine {
         }
         // A device that was removed, or whose owner's identity changed, counts as gone.
         let others = self.approved(active, open, others).await;
-        if others.keys().eq(&open.state.lock().await.shared_with) {
+        // Whoever left and came back within a moment is here for another visit.
+        let visits = visits(&all, call, &others);
+        if visits == open.state.lock().await.shared_with {
             return;
         }
         // Someone came or went: a new key for all that are there now.
         let (index, key) = {
             let mut state = open.state.lock().await;
-            state.index = (state.index + 1) % KEY_SLOTS;
-            state.key = random_secret();
-            state.shared_with.clear();
+            let asked = std::mem::take(&mut state.asked);
+            *state = Keys::new((state.index + 1) % KEY_SLOTS);
+            state.asked = asked;
             (state.index, state.key.clone())
         };
-        self.share_key(active, open, others).await;
+        self.share_key(active, open, others, visits).await;
 
         let (engine, open_again) = (self.clone(), Arc::downgrade(open));
         let task = tokio::spawn(async move {
@@ -869,6 +918,7 @@ impl Engine {
         open: &OpenCall,
         keys: &Keys,
         devices: &BTreeMap<Member, Device>,
+        visits: Vec<String>,
     ) -> Result<()> {
         if devices.is_empty() {
             return Ok(());
@@ -878,6 +928,8 @@ impl Engine {
             call: open.call.clone(),
             index: keys.index,
             key: STANDARD.encode(*keys.key),
+            made: keys.made,
+            visits,
         };
         let content: Raw<AnyToDeviceEventContent> =
             Raw::new(&message).expect("valid JSON").cast_unchecked();
@@ -898,11 +950,18 @@ impl Engine {
         Ok(())
     }
 
-    async fn share_key(&self, active: &Active, open: &OpenCall, with: BTreeMap<Member, Device>) {
+    async fn share_key(
+        &self,
+        active: &Active,
+        open: &OpenCall,
+        with: BTreeMap<Member, Device>,
+        visits: Visits,
+    ) {
         let mut state = open.state.lock().await;
-        let sent = self.send_key(active, open, &state, &with).await;
+        let for_visits = visits.values().flatten().cloned().collect();
+        let sent = self.send_key(active, open, &state, &with, for_visits).await;
         // Devices that it didn't reach count as served: they ask when they need it.
-        state.shared_with = with.into_keys().collect();
+        state.shared_with = visits;
         if let Err(error) = sent {
             tracing::warn!("The call key wasn't sent: {error:?}");
             // Try again on the next look.
@@ -919,6 +978,7 @@ impl Engine {
         let ask = KeyAsk {
             room: open.room.room_id().to_owned(),
             call: open.call.clone(),
+            visit: open.visit.clone(),
         };
         let content: Raw<AnyToDeviceEventContent> =
             Raw::new(&ask).expect("valid JSON").cast_unchecked();
@@ -949,18 +1009,27 @@ impl Engine {
         }
         let mut state = open.state.lock().await;
         let recent = |at: &Instant| at.elapsed() < ANSWER_EVERY;
-        if !state.shared_with.contains(&sender) || state.asked.get(&sender).is_some_and(recent) {
+        if !state.shared_with.contains_key(&sender) || state.asked.get(&sender).is_some_and(recent)
+        {
             return;
         }
         state.asked.insert(sender.clone(), Instant::now());
         let devices = self.approved(active, &open, [sender].into()).await;
-        let sent = self.send_key(active, &open, &state, &devices).await;
+        let sent = self
+            .send_key(active, &open, &state, &devices, vec![ask.visit])
+            .await;
         if let Err(error) = sent {
             tracing::warn!("The call key wasn't sent again: {error:?}");
         }
     }
 
-    async fn ring(&self, active: &Active, room: &Room, video: bool) -> Result<OwnedEventId> {
+    async fn ring(
+        &self,
+        active: &Active,
+        room: &Room,
+        call: &str,
+        video: bool,
+    ) -> Result<OwnedEventId> {
         // The others compare it with the server's clock too.
         let now = MilliSecondsSinceUnixEpoch(UInt::new_saturating(now()));
         let mut content = RtcNotificationEventContent::new(now, RING_FOR, NotificationType::Ring);
@@ -974,6 +1043,7 @@ impl Engine {
         let until = u64::from(now.get()) + RING_FOR.as_millis() as u64;
         let ring = Ring {
             room: room.room_id().to_owned(),
+            call: call.to_owned(),
             event: event.clone(),
             video,
             until,
@@ -1112,9 +1182,7 @@ impl Engine {
             user: info.sender.clone(),
             device: info.sender_device.clone().ok_or("its device isn’t known")?,
         };
-        let encryption = active.client.encryption();
-        let device = encryption.get_device(&sender.user, &sender.device).await;
-        if matches!(device, Ok(Some(device)) if device.is_blacklisted()) {
+        if crate::devices::is_out(&active.client, &sender.user, &sender.device).await {
             return Err("its device was removed");
         }
         let malformed = "it has the wrong form";
@@ -1143,7 +1211,7 @@ impl Engine {
         match kind {
             Some(KEY_EVENT) => {
                 let message = raw.get_field("content").ok().flatten().ok_or(malformed)?;
-                self.receive_key(&room, message, &sender)
+                self.receive_key(active, &room, message, &sender).await
             }
             Some(ASK_EVENT) => {
                 let ask: KeyAsk = raw.get_field("content").ok().flatten().ok_or(malformed)?;
@@ -1157,7 +1225,7 @@ impl Engine {
                 if sender.user == room.own_user_id() {
                     return Ok(());
                 }
-                if ring.until <= now() {
+                if ring.until <= there_at_least() {
                     return Err("it rang earlier, and that is over");
                 }
                 if active.client.is_user_ignored(&sender.user).await {
@@ -1190,7 +1258,8 @@ impl Engine {
     /// Ring for a call that its caller is really in.
     async fn ring_here(&self, room: &Room, ring: Ring, caller: &Member) {
         let start = Instant::now();
-        let is_in = |all: Vec<InCall>| all.iter().any(|one| one.member == *caller);
+        let is_there = |one: &InCall| one.member == *caller && one.call == ring.call;
+        let is_in = |all: Vec<InCall>| all.iter().any(is_there);
         while !everyone_in_calls(room).await.is_ok_and(is_in) {
             if start.elapsed() > RING_WAITS {
                 tracing::warn!("Someone rang without a call");
@@ -1206,6 +1275,7 @@ impl Engine {
                 "room": room.room_id(),
                 "room_name": crate::rooms::name(room).await,
                 "event": ring.event,
+                "call": ring.call,
                 "from": caller.user,
                 "me": room.own_user_id(),
                 "video": ring.video,
@@ -1216,8 +1286,9 @@ impl Engine {
         );
     }
 
-    fn receive_key(
+    async fn receive_key(
         &self,
+        active: &Active,
         room: &Room,
         message: KeyMessage,
         sender: &Member,
@@ -1227,8 +1298,17 @@ impl Engine {
         {
             return Err("it has the wrong form");
         }
-        // The interface keeps it for the call it names, which may still be
-        // connecting on this device.
+        // In the interface it may still be connecting.
+        let open = active.call.lock().await.clone();
+        let is_here = |open: &Arc<OpenCall>| {
+            open.room.room_id() == room.room_id()
+                && open.call == message.call
+                && message.visits.contains(&open.visit)
+        };
+        let open = open.filter(is_here).ok_or("it’s for another call")?;
+        if !open.is_newest(sender, message.made) {
+            return Err("there is a newer key already");
+        }
         self.emit_key(room, &message.call, sender, message.index, &message.key);
         Ok(())
     }
@@ -1319,6 +1399,7 @@ struct InCall {
     since: u64,
     member: Member,
     call: String,
+    visit: Option<String>,
 }
 
 /// Who is in the call in this chat, oldest first, and which call it is.
@@ -1349,13 +1430,17 @@ async fn leave_forgotten_calls(active: &Active) {
 }
 
 /// Whether the server has our own word that we're in this call. If it can't be found out, yes.
-async fn stands_there(room: &Room, me: &Member, call: &str) -> bool {
-    let key = state_key(me);
+async fn stands_there(open: &OpenCall) -> bool {
+    let key = state_key(&open.me);
     let kind = StateEventType::from(CALL_MEMBER);
-    match room.get_state_event(kind, &key).await {
+    match open.room.get_state_event(kind, &key).await {
         Ok(Some(RawAnySyncOrStrippedState::Sync(event))) => {
             let event = event.deserialize_as_unchecked().unwrap_or_default();
-            in_call(&event).is_some_and(|one| one.member == *me && one.call == call)
+            in_call(&event).is_some_and(|one| {
+                one.member == open.me
+                    && one.call == open.call
+                    && one.visit.as_ref() == Some(&open.visit)
+            })
         }
         Ok(_) => false,
         Err(_) => true,
@@ -1374,6 +1459,13 @@ pub(crate) async fn goes_on(room: &Room) -> bool {
 fn of_call(all: &[InCall], call: &str) -> Vec<Member> {
     let here = all.iter().filter(|one| one.call == call);
     here.map(|one| one.member.clone()).collect()
+}
+
+fn visits<T>(all: &[InCall], call: &str, members: &BTreeMap<Member, T>) -> Visits {
+    let here = all.iter().filter(|one| one.call == call);
+    here.filter(|one| members.contains_key(&one.member))
+        .map(|one| (one.member.clone(), one.visit.clone()))
+        .collect()
 }
 
 /// The call that a device in `mine`, which started at `started`, belongs in. It
@@ -1409,9 +1501,12 @@ async fn everyone_in_calls(room: &Room) -> Result<Vec<InCall>> {
     let joined: HashSet<_> = room.joined_user_ids().await?.into_iter().collect();
     let intruders = crate::rooms::intruders(room).await?;
     let strangers = crate::let_in::strangers(room).await?;
+    // Neither is a device of one's own that was removed.
+    let out = room.client().encryption().who_is_kept_out().await?;
     all.retain(|one| {
-        let user = &one.member.user;
-        joined.contains(user) && !intruders.contains(user) && !strangers.contains(user)
+        let Member { user, device } = &one.member;
+        let is_out = user == room.own_user_id() && out.contains(device);
+        joined.contains(user) && !intruders.contains(user) && !strangers.contains(user) && !is_out
     });
     all.sort_by(|a, b| (a.since, &a.member).cmp(&(b.since, &b.member)));
     Ok(all)
@@ -1454,7 +1549,9 @@ fn last_word(room: &RoomId, event: &Value) -> Option<InCall> {
     }));
     // That is what the device said last, also if we heard something else before, like that it's in.
     match (known, before) {
-        (Some(known), Some(before)) if known.call == before.call => Some(known),
+        (Some(known), Some(before)) if known.call == before.call && known.visit == before.visit => {
+            Some(known)
+        }
         (_, before) => {
             match &before {
                 Some(before) => drop(words.insert(place, before.clone())),
@@ -1476,20 +1573,24 @@ fn in_call(event: &Value) -> Option<InCall> {
         since: event["origin_server_ts"].as_u64()?,
         member,
         call: content["io.github.orion2809.call"].as_str()?.to_owned(),
+        visit: content["io.github.orion2809.visit"]
+            .as_str()
+            .map(ToOwned::to_owned),
     })
 }
 
-fn membership(me: &Member, call: &str) -> Value {
+fn membership(open: &OpenCall) -> Value {
     json!({
         "application": "m.call",
         "call_id": "",
         "scope": "m.room",
-        "device_id": me.device,
+        "device_id": open.me.device,
         "expires": STALE_AFTER,
         "created_ts": now(),
         "focus_active": { "type": "livekit", "focus_selection": "oldest_membership" },
         "foci_preferred": [],
-        "io.github.orion2809.call": call,
+        "io.github.orion2809.call": open.call,
+        "io.github.orion2809.visit": open.visit,
     })
 }
 

@@ -280,9 +280,19 @@ Calls, two people included, go through LiveKit with its frame encryption on.
   call inside a v3 message. The message names room, call and key index. Whose key it is comes from the
   authenticated sender of the message, not from its text. Keys and rings from someone whose identity
   changed are refused until the user accepted it.
+- Each time a device joins, it makes a random name for this visit and writes it beside the call in the chat. A
+  key counts only if its message names the present visit of the device that gets it. The server can hold such
+  a message back, because an Olm session keeps the keys of skipped messages, and could otherwise pass it on days
+  later, list the sender in the old call again, and play what it recorded then as if it were said now.
+- Key messages are numbered (`made`). One that is older than what a device has from that sender doesn't count, or
+  a key from before somebody left could come back, and whoever left could speak in the sender's name.
 - New key when anyone joins or leaves. The others drop the old one ten seconds after the new one came.
-- Each encrypted frame plays once, so the media server can't play again what someone said earlier. It
-  can still hold a frame back and pass it on late, and a new connection doesn't remember the old one's.
+- Each encrypted frame plays once, so the media server can't play again what someone said earlier. When a
+  connection is made anew, the next one is told which frames the last one played. The server
+  can still hold a frame back and pass it on late.
+- The media server names the tracks. If it gives two lines one name, LiveKit's client opens both with the key of one
+  person, and what they say plays under the other's picture. In our decrypting part a line's name has its
+  person's in it.
 - Frames aren't signed. Everyone in a call has everyone's current key, so someone in the call who
   also controls the media server could speak in another member's name. Nobody else can.
 - A device that gets frames it has no key for asks their sender again, in a v3 message. The sender
@@ -303,13 +313,15 @@ Calls, two people included, go through LiveKit with its frame encryption on.
 - LiveKit needs a ticket per user. `app/call-token` is a small service of our own: it checks a proof
   from the chat server and never sees a key. A ticket opens the door for one minute, and LiveKit
   learns a hash instead of the room's name.
-- Rings and declines go straight to people's approved devices in v3 messages.
+- Rings and declines go straight to people's approved devices in v3 messages. A ring names its call, rings only if
+  its sender is in that one, and leads there. Whether it's over goes by the latest time that the server ever
+  showed: it can't set its clock back and let a ring from this morning ring once more.
 - Tested: someone let into the media room by the server itself receives the data, and decodes no
   picture ([result](evidence/interface/outsider.json)). Their decoder may make a frame of noise.
 - Whoever is removed from a chat gets no new key: the device that removes them makes one at once, the
   others when the server tells them. The media server doesn't throw them out, though. They can stay
   connected, without sound or picture, and learn who is in the call. After half a minute the app says
-  that someone is there. The next call has a new name, which only the chat knows.
+  that someone is there. The next call has a new name, which only the chat and its server know.
 
 ## 8. Identity and signatures
 
@@ -336,7 +348,13 @@ keeps it in the conversation with them until its owner starts over with a new id
 Whoever holds such a device also keeps the keys of the identity that were on it. With the server's help they can approve
 another device under a new name, and sign what an account says about itself (6c, 8a, 8d). So once a device was removed,
 the app asks about every new one at once and not an hour later, and tells it nothing (8a) before the user has said that it's theirs.
-Only a new identity ends this for good.
+Until then it isn't believed either: a new key for the backup from it waits, and what it says about deleted chats, removed devices and
+people doesn't count. The answer is for the key that the question was about, not for the device's name. A device that was there for a
+while and is gone again is still asked about, and one that comes after it doesn't begin a new hour. A new device takes the
+ones that it finds for known, but only until an older one tells it which ones that has seen.
+The removed device also has the key of the backup. Whatever comes after its removal goes there under the same key, until the user
+makes a new recovery key. So with the server's help it reads on until then, and the window that removes a device says so.
+Only a new identity ends all of this for good. A backup key that another device sent is thrown away then, too, if it still waits.
 
 ## 8a. Certificates
 
