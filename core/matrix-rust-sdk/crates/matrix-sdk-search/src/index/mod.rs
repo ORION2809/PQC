@@ -763,7 +763,9 @@ mod tests {
         drop(index);
 
         // The index can't be decrypted with another key, so it's
-        // recreated, empty.
+        // recreated, empty. Its name comes from the key, too.
+        let place = |key| tmpdir.path().join(super::builder::directory_name(room_id, Some(key)));
+        std::fs::rename(place("key"), place("another key")).unwrap();
         let index = RoomIndexBuilder::new_on_disk(tmpdir.path().to_path_buf(), room_id)
             .encrypted("another key")
             .build()
