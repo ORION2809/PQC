@@ -4218,7 +4218,16 @@ async fn a_sign_out_that_is_cut_short_counts() {
             ..
         } = alice;
         drop(engine);
-        let engine = Engine::new(_dir.path(), secret).unwrap();
+        // What was begun ends a moment later. When a real app is closed, all of it ends at once.
+        let mut again = Engine::new(_dir.path(), secret.clone());
+        for _ in 0..100 {
+            if again.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            again = Engine::new(_dir.path(), secret.clone());
+        }
+        let engine = again.unwrap();
         let state = engine.dispatch("app.start", json!({})).await.unwrap();
         assert_eq!(state["phase"], "signed_out");
         assert_eq!(state["has_passcode"], false);

@@ -49,6 +49,8 @@ use crate::{
 
 /// How long the lock waits until the other side knows that a check with pictures is over.
 const CHECKS_END: Duration = Duration::from_secs(2);
+/// The user changes the password and signs the others out, which are two steps.
+const PASSWORD_BEGUN: &[u8] = b"nacre.password_begun";
 /// And so long the goodbye of a call may take then.
 const CALL_ENDS: Duration = Duration::from_secs(5);
 /// How long the server may take to hear of a sign-out that nobody waits for any more.
@@ -419,8 +421,16 @@ impl Engine {
                 // First, because the app can be closed between the two, and then nobody would hear
                 // that whoever knew the old password is still in.
                 if sign_out_others {
+                    let store = client.state_store();
+                    let before = store.set_custom_value(PASSWORD_BEGUN, vec![1]).await?;
                     let gone = self.sign_out_others_of(&client, &old).await;
-                    gone.map_err(wrong_password)?;
+                    if let Err(error) = gone {
+                        // An earlier try can still be unclear.
+                        if !error.may_have_worked() && before.is_none() {
+                            store.remove_custom_value(PASSWORD_BEGUN).await?;
+                        }
+                        return Err(wrong_password(error));
+                    }
                 }
                 let mut result = change(&old).await;
                 // Without an answer nobody knows which password counts now. The server takes the
@@ -439,6 +449,7 @@ impl Engine {
                     }
                 }
                 result?;
+                self.password_is_settled().await?;
                 // Whoever has signed in meanwhile, with the old one.
                 if sign_out_others && let Err(error) = self.sign_out_others_of(&client, &new).await
                 {
@@ -448,6 +459,11 @@ impl Engine {
                         "Your password is changed, but your other devices are still signed in. Remove them under Devices.",
                     ));
                 }
+                done()
+            }
+            // The user knows, and leaves it as it is.
+            "account.leave_password" => {
+                self.password_is_settled().await?;
                 done()
             }
             // The server ended the session, and what this device holds is still here.
@@ -602,7 +618,9 @@ impl Engine {
 
     async fn start(&self) -> Result<Value> {
         let start = async {
-            if self.leaving().exists() {
+            // A page that is loaded again starts the app once more, also while somebody signs out.
+            let leaving = self.0.switching.lock().await;
+            if self.leaving().exists() && self.0.active.read().await.is_none() {
                 // The user signed out, and the app was closed before that was done.
                 if !self.0.vault.has_passcode().unwrap_or(true) {
                     let key = self.0.vault.open(None);
@@ -611,6 +629,7 @@ impl Engine {
                 }
                 self.wipe().await?;
             }
+            drop(leaving);
             if !self.0.vault.has_passcode()? {
                 Box::pin(self.unlock(None)).await?;
             }
@@ -720,6 +739,8 @@ impl Engine {
             "recovery_made": protection.phase() == "needs_recovery" && self.made_recovery(client).await,
             "protection": protection,
             "new_devices": crate::devices::to_ask_about(client).await?,
+            "blocked_before": crate::blocked::unclear(client).await?,
+            "password_waits": active.password_waits.load(Ordering::Relaxed),
             "connection": connection_name(&active.sync.state().get()),
         }))
     }
@@ -1184,16 +1205,21 @@ impl Engine {
         let Some(saved) = self.saved_session().await.filter(|saved| !saved.ended) else {
             return;
         };
+        let client = self.client(&saved.server, saved.homeserver.as_ref());
+        let client = match tokio::time::timeout(LEAVES_IN, Box::pin(client)).await {
+            Ok(Ok(client)) => client,
+            Ok(Err(error)) => return tracing::info!("The device stays in the list: {error}"),
+            Err(_) => return tracing::info!("The device stays in the list: no answer"),
+        };
         let leave = async {
-            let client = self
-                .client(&saved.server, saved.homeserver.as_ref())
-                .await?;
             Box::pin(client.restore_session(saved.session)).await?;
             let left = client.matrix_auth().logout().await;
-            client.end().await;
             left.map(drop).map_err(Error::from)
         };
-        match tokio::time::timeout(LEAVES_IN, Box::pin(leave)).await {
+        let left = tokio::time::timeout(LEAVES_IN, Box::pin(leave)).await;
+        // Also without an answer, or it would go on to hold what is cleared next.
+        client.end().await;
+        match left {
             Ok(Ok(())) => (),
             Ok(Err(error)) => tracing::info!("The device stays in the list: {error}"),
             Err(_) => tracing::info!("The device stays in the list: no answer"),
@@ -1324,6 +1350,13 @@ impl Engine {
             own_devices: Default::default(),
             removing: Default::default(),
             tries: Default::default(),
+            password_waits: client
+                .state_store()
+                .get_custom_value(PASSWORD_BEGUN)
+                .await?
+                .is_some()
+                .into(),
+            taking_out: Default::default(),
             telling: Default::default(),
             people_changed: Default::default(),
             blocked: Default::default(),
@@ -1912,6 +1945,16 @@ pub(crate) async fn check_password(client: &Client, password: &str) -> Result<()
 }
 
 impl Engine {
+    async fn password_is_settled(&self) -> Result<()> {
+        let active = self.active().await?;
+        let store = active.client.state_store();
+        store.remove_custom_value(PASSWORD_BEGUN).await?;
+        if active.password_waits.swap(false, Ordering::Relaxed) {
+            self.emit("app.state", self.state().await?);
+        }
+        Ok(())
+    }
+
     /// Sign out every device of this person but this one.
     async fn sign_out_others_of(&self, client: &Client, password: &str) -> Result<()> {
         let all = patiently!(client.devices())?.devices.into_iter();

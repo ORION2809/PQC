@@ -99,7 +99,8 @@ starts `nacre-update`, which does the first setup the same way as every later up
   that was. This shows who takes the most room:
   `sudo -u synapse psql synapse -c 'select user_id, pg_size_pretty(sum(media_length)) from local_media_repository group by 1 order by sum(media_length) desc limit 5'`
 - **Backups:** a copy of the database every night in `/var/backups/nacre`, kept for two days. Older ones
-  would keep old messages alive. `sudo nacre-restore` goes back to the newest one, see
+  would keep old messages alive. If no new one can be made, the newest stays for two weeks, and
+  `sudo nacre-check` says so. `sudo nacre-restore` goes back to the newest one, see
   [Going back to a copy](#going-back-to-a-copy) before you do it in any other way.
 - **Tried:** the workflow [Server](../.github/workflows/server.yml) runs the file on a clean Arm
   machine that has only an inner address, as in a cloud, and then the whole test from the outside.

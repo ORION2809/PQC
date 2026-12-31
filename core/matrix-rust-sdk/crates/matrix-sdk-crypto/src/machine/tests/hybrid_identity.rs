@@ -273,9 +273,9 @@ async fn test_ed25519_alone_adds_no_device() {
     assert_ne!(before, after);
 
     // Whoever accepts it has seen just this one.
-    assert!(!changed.pin_if_shown(&before).await.unwrap());
+    assert!(!changed.pin_if_shown(&before, true).await.unwrap());
     assert!(identity(&machine).await.identity_needs_user_approval());
-    assert!(changed.pin_if_shown(&after).await.unwrap());
+    assert!(changed.pin_if_shown(&after, true).await.unwrap());
     assert!(!identity(&machine).await.identity_needs_user_approval());
     assert!(approved(&machine, device_id!("FALSE2")).await);
 }
@@ -292,7 +292,7 @@ async fn test_a_new_identity_has_to_be_accepted_and_needs_a_certificate() {
     assert!(changed.identity_needs_user_approval());
     let master_key = changed.master_key().get_first_key().unwrap().to_base64();
     assert_eq!(changed.name(), Some(master_key.clone()));
-    assert!(changed.pin_if_shown(&master_key).await.unwrap());
+    assert!(changed.pin_if_shown(&master_key, true).await.unwrap());
     assert!(!identity(&machine).await.identity_needs_user_approval());
     assert!(!approved(&machine, device_id!("PHONE2")).await);
 

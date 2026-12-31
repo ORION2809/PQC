@@ -141,6 +141,11 @@ struct State {
     /// Versions with older keys. They go once this one holds everything.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     old: Vec<String>,
+    /// The name of the key that this one took the place of. It's saved together
+    /// with the new one, or a device that is closed in between would go on to
+    /// take the old key for a good one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gives_up: Option<String>,
     /// Another device made a newer version, and this one lacks its key.
     #[serde(default)]
     replaced: bool,
@@ -269,7 +274,7 @@ impl SymmetricBackup {
     /// message with its key, at any time. So the order counts, and not the
     /// server's word.
     pub async fn given_up(&self) -> Result<Vec<String>> {
-        let mut all = self.names(OVER_KEY).await?;
+        let mut all = self.given_up_here().await?;
         all.extend(self.heard_over().await?.into_values().flatten());
         Ok(all)
     }
@@ -278,7 +283,7 @@ impl SymmetricBackup {
     /// ones count most there. Those that are known here from itself come last, and
     /// of the others as many from each device: one of them may have said a lot.
     pub async fn given_up_to_tell(&self) -> Result<Vec<String>> {
-        let mut all = self.names(OVER_KEY).await?;
+        let mut all = self.given_up_here().await?;
         all.reverse();
         let mut heard: Vec<_> =
             self.heard_over().await?.into_values().map(|names| names.into_iter().rev()).collect();
@@ -295,6 +300,13 @@ impl SymmetricBackup {
         }
         all.truncate(MOST_NAMES);
         all.reverse();
+        Ok(all)
+    }
+
+    async fn given_up_here(&self) -> Result<Vec<String>> {
+        let mut all = self.names(OVER_KEY).await?;
+        let last = self.state().await?.and_then(|state| state.gives_up.clone());
+        all.extend(last.filter(|name| !all.contains(name)));
         Ok(all)
     }
 
@@ -728,6 +740,9 @@ impl SymmetricBackup {
             left.push(state.version.clone());
             left.extend(state.old.iter().cloned());
             self.save_left_versions(&left).await?;
+            if let Some(name) = state.gives_up.clone() {
+                self.add_names(OVER_KEY, vec![name]).await?;
+            }
             self.give_up(&state.key).await?;
             let _turn = TURN.lock().await;
             self.client.state_store().remove_custom_value(STATE_KEY).await?;
@@ -876,6 +891,10 @@ impl SymmetricBackup {
         let olm = self.client.olm_machine().await;
         let olm = olm.as_ref().ok_or(crate::Error::NoOlmMachine)?;
         olm.store().reset_backup_state().await?;
+        // The one from before that, if this device was closed then.
+        if let Some(name) = self.state().await?.and_then(|state| state.gives_up.clone()) {
+            self.add_names(OVER_KEY, vec![name]).await?;
+        }
         let given = Zeroizing::new(key.to_base64().to_string());
         let before = {
             let _turn = TURN.lock().await;
@@ -889,6 +908,10 @@ impl SymmetricBackup {
                 version,
                 next: None,
                 old,
+                gives_up: before
+                    .as_ref()
+                    .filter(|before| before.key != *given)
+                    .map(|before| name_of(&before.key)),
                 replaced: false,
                 made_here,
                 with_senders: true,
@@ -896,7 +919,7 @@ impl SymmetricBackup {
             self.save(&state).await?;
             before.map(|before| before.key.clone())
         };
-        // After that, or a device that is closed in between would have no key.
+        // Now that the new one is saved, or a device that is closed in between would have none.
         if let Some(before) = before.map(Zeroizing::new)
             && before != given
         {
@@ -1021,6 +1044,11 @@ mod tests {
             backup.enable_with_key(key).await.unwrap();
         }
         assert!(backup.is_over(&one).await.unwrap());
+        // Also if the app was closed right after it had saved the new one.
+        client.state_store().remove_custom_value(OVER_KEY).await.unwrap();
+        assert!(backup.is_over(&one).await.unwrap() && !backup.is_over(&two).await.unwrap());
+        assert_eq!(backup.given_up_to_tell().await.unwrap(), [name_of(&one.to_base64())]);
+        backup.give_up(&one.to_base64()).await.unwrap();
         let name = |number: usize| format!("{number:0>43}");
         let names = |from| (from..from + 5 * MOST_NAMES).map(name).collect();
         backup.note_given_up("THIEF", names(0)).await.unwrap();

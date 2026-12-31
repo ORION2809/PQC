@@ -115,6 +115,44 @@ async fn a_new_device_signs_nothing_that_only_the_server_says() {
     has_blocked(&alice, &[]).await;
 }
 
+/// Alice had blocked Bob, lost everything and starts over. Nobody can check her old words any more, so she's
+/// asked, and until then the server's list stays as it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_starts_over_is_asked_whom_they_had_blocked() {
+    let Some(server) = server() else { return };
+    let ((alice, alice_id, _), (_bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let hand = ByHand::new(&server, &alice_id).await;
+    let block = json!({ "user": bob_id, "on": true });
+    alice.run("people.block", block).await;
+    let before = on_the_server(&hand, &[&bob_id]).await;
+    drop(alice);
+
+    let phone = Device::new().await;
+    let sign_in = json!({ "server": server, "username": alice_id, "password": PASSWORD });
+    phone.run("account.login", sign_in).await;
+    phone
+        .run("trust.start_over", json!({ "password": PASSWORD }))
+        .await;
+    phone.run("trust.create_recovery", json!({})).await;
+    phone
+        .until("the question", "app.state", json!({}), |state| {
+            state["blocked_before"] == json!([bob_id])
+        })
+        .await;
+    assert_eq!(on_the_server(&hand, &[&bob_id]).await, before);
+    let keep = json!({ "people": [bob_id] });
+    phone.run("people.keep_blocked", keep).await;
+    has_blocked(&phone, &[&bob_id]).await;
+    let state = phone.run("app.state", json!({})).await;
+    assert_eq!(state["blocked_before"], json!([]));
+    let start = Instant::now();
+    while on_the_server(&hand, &[&bob_id]).await == before {
+        assert!(start.elapsed() < Duration::from_secs(30));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
 /// The server puts a chat into the archive and mutes it, so that nobody hears of it any more. Only the user can,
 /// and then it's so on all their devices.
 #[tokio::test(flavor = "multi_thread")]

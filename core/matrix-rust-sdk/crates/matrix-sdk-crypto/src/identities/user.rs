@@ -211,12 +211,50 @@ impl UserIdentity {
         hybrid.known_since().map(|known| (known.by_user, known.since.get().into(), known.checked))
     }
 
+    /// As whom this device knows them, whomever the server shows, in the way of
+    /// [`UserIdentity::fingerprint`].
+    #[cfg(feature = "post-quantum")]
+    pub fn known_as(&self) -> Option<String> {
+        let hybrid = match self {
+            UserIdentity::Own(u) => u.inner.hybrid(),
+            UserIdentity::Other(u) => u.inner.hybrid(),
+        };
+        hybrid.known_as().map(vodozemac::base64_encode)
+    }
+
+    /// Their identities from before of which the user said, here or on another
+    /// device, that it's still the same person.
+    #[cfg(feature = "post-quantum")]
+    pub fn earlier(&self) -> Vec<String> {
+        let hybrid = match self {
+            UserIdentity::Own(u) => u.inner.hybrid(),
+            UserIdentity::Other(u) => u.inner.hybrid(),
+        };
+        hybrid.earlier().iter().map(vodozemac::base64_encode).collect()
+    }
+
+    /// The same for the user's other devices, without what only a note says, like
+    /// [`UserIdentity::known_since`].
+    #[cfg(feature = "post-quantum")]
+    pub fn earlier_to_tell(&self) -> Vec<String> {
+        let hybrid = match self {
+            UserIdentity::Own(u) => u.inner.hybrid(),
+            UserIdentity::Other(u) => u.inner.hybrid(),
+        };
+        let known = hybrid.known_since().map(|known| known.earlier).unwrap_or_default();
+        known.iter().map(vodozemac::base64_encode).collect()
+    }
+
     /// Accept the identity of another user if it's still the one that was shown.
     /// See [`OtherUserIdentity::pin_if_shown`].
-    pub async fn pin_if_shown(&self, shown: &str) -> Result<bool, CryptoStoreError> {
+    pub async fn pin_if_shown(
+        &self,
+        shown: &str,
+        is_the_same: bool,
+    ) -> Result<bool, CryptoStoreError> {
         match self {
             UserIdentity::Own(_) => Ok(false),
-            UserIdentity::Other(u) => u.pin_if_shown(shown).await,
+            UserIdentity::Other(u) => u.pin_if_shown(shown, is_the_same).await,
         }
     }
 
@@ -544,7 +582,14 @@ impl OtherUserIdentity {
     /// the server can replace it between the comparison and the pinning.
     /// Returns `false`, and changes nothing, if the identity is another one by
     /// now.
-    pub async fn pin_if_shown(&self, shown: &str) -> Result<bool, CryptoStoreError> {
+    ///
+    /// `is_the_same` says that it's still the person from before, so what they
+    /// said then goes on to count. See [`UserIdentity::earlier`].
+    pub async fn pin_if_shown(
+        &self,
+        shown: &str,
+        is_the_same: bool,
+    ) -> Result<bool, CryptoStoreError> {
         let store = self.verification_machine.store.inner();
         let _guard = store.identities_lock.lock().await;
         let Some(UserIdentityData::Other(now)) = store.get_user_identity(self.user_id()).await?
@@ -555,6 +600,10 @@ impl OtherUserIdentity {
             return Ok(false);
         }
         let current = Self { inner: now, ..self.clone() };
+        if is_the_same {
+            #[cfg(feature = "post-quantum")]
+            current.inner.hybrid.write().pin_as_the_same();
+        }
         if current.is_verified() {
             current.pin_current_master_key().await?;
         } else {
@@ -2380,18 +2429,18 @@ pub(crate) mod tests {
         assert_ne!(first, second);
 
         // What was shown is the first one, but it's the second by now.
-        assert!(!shown.pin_if_shown(&first).await.unwrap());
+        assert!(!shown.pin_if_shown(&first, true).await.unwrap());
         assert!(identity().await.identity_needs_user_approval());
 
         // The identity changes once more after it was shown. The new one stays,
         // and isn't replaced by the old copy.
         answer(DataSet::key_query_with_identity_a()).await;
-        assert!(!shown.pin_if_shown(&second).await.unwrap());
+        assert!(!shown.pin_if_shown(&second, true).await.unwrap());
         assert_eq!(key(&identity().await), first);
 
         answer(DataSet::key_query_with_identity_b()).await;
         identity().await.mark_as_previously_verified().await.unwrap();
-        assert!(shown.pin_if_shown(&second).await.unwrap());
+        assert!(shown.pin_if_shown(&second, true).await.unwrap());
         let accepted = identity().await;
         assert!(!accepted.identity_needs_user_approval());
         assert!(!accepted.has_verification_violation());

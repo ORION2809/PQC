@@ -710,16 +710,17 @@ impl Active {
         self.with_endings(async |all| all.get(id).cloned()).await
     }
 
-    async fn change_endings(&self, change: impl FnOnce(&mut Kept)) {
+    /// Returns whether all of it is saved.
+    async fn change_endings(&self, change: impl FnOnce(&mut Kept)) -> bool {
         self.with_endings(async |all| {
             change(all);
-            all.save(&self.client).await;
+            all.save(&self.client).await
         })
-        .await;
+        .await
     }
 
-    pub(crate) async fn save_endings(&self) {
-        self.change_endings(|_| ()).await;
+    pub(crate) async fn save_endings(&self) -> bool {
+        self.change_endings(|_| ()).await
     }
 
     async fn with_endings<T>(&self, with: impl AsyncFnOnce(&mut Kept) -> T) -> T {

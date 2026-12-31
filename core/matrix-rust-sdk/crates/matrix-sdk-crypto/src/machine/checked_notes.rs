@@ -304,10 +304,12 @@ impl OlmMachine {
     /// What the user decided counts more than what a device just saw first. Of
     /// two decisions the later one counts, and of two first looks the earlier
     /// one. If somebody else is shown here than the one who counts, they count
-    /// as changed from now on. `checked` says that the user compared them there.
+    /// as changed from now on. `checked` says that the user compared them there,
+    /// and `earlier` is what [`UserIdentity::earlier`] says there.
     ///
     /// [`UserIdentity::fingerprint`]: crate::UserIdentity::fingerprint
     /// [`UserIdentity::known_since`]: crate::UserIdentity::known_since
+    /// [`UserIdentity::earlier`]: crate::UserIdentity::earlier
     pub async fn know_as(
         &self,
         user: &UserId,
@@ -315,9 +317,10 @@ impl OlmMachine {
         by_user: bool,
         since: u64,
         checked: bool,
+        earlier: &[String],
     ) -> StoreResult<KnownAs> {
-        let fingerprint = base64_decode(fingerprint).ok();
-        let Some(fingerprint) = fingerprint.and_then(|one| Fingerprint::try_from(one).ok()) else {
+        let read = |one: &str| Fingerprint::try_from(base64_decode(one).ok()?).ok();
+        let Some(fingerprint) = read(fingerprint) else {
             return Ok(KnownAs::NobodyYet);
         };
         let since = MilliSecondsSinceUnixEpoch(since.try_into().unwrap_or(UInt::MAX));
@@ -327,7 +330,13 @@ impl OlmMachine {
             return Ok(KnownAs::NobodyYet);
         };
         let was_changed = identity.has_pin_violation();
-        let is_news = identity.told(Told { fingerprint, by_user, since, checked });
+        let is_news = identity.told(Told {
+            fingerprint,
+            by_user,
+            since,
+            checked,
+            earlier: earlier.iter().filter_map(|one| read(one)).collect(),
+        });
         let answer = if identity.known_as() != Some(fingerprint) {
             match identity.known_as() {
                 Some(_) => KnownAs::KnownBetterHere,

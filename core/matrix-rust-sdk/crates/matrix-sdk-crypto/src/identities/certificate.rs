@@ -200,6 +200,10 @@ pub(crate) struct HybridIdentity {
     /// When it was pinned.
     #[serde(default = "epoch")]
     since: MilliSecondsSinceUnixEpoch,
+    /// Those that were pinned before, of which the user said that this is still
+    /// the same person. The newest one is the last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    earlier: Vec<Fingerprint>,
     /// Something of this comes from a note, and nobody else has said it yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     noted: Option<Noted>,
@@ -235,14 +239,19 @@ pub(crate) enum Checked {
     Yes,
 }
 
+/// How many identities of one person from before are kept.
+const MOST_EARLIER: usize = 3;
+
 /// As whom another device of ours knows somebody.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Told {
     pub(crate) fingerprint: Fingerprint,
     pub(crate) by_user: bool,
     pub(crate) since: MilliSecondsSinceUnixEpoch,
     /// The user compared it there, with the keys of both kinds.
     pub(crate) checked: bool,
+    /// See [`HybridIdentity::earlier`].
+    pub(crate) earlier: Vec<Fingerprint>,
 }
 
 /// What one of our devices tells the others about the identity of someone. It's
@@ -256,6 +265,8 @@ pub(crate) struct Note {
     checked: Checked,
     by_user: bool,
     since: MilliSecondsSinceUnixEpoch,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    earlier: Vec<Fingerprint>,
 }
 
 impl Note {
@@ -281,6 +292,7 @@ impl HybridIdentity {
             checked: Checked::No,
             by_user: false,
             since: epoch(),
+            earlier: Vec::new(),
             noted: None,
         }
     }
@@ -361,6 +373,17 @@ impl HybridIdentity {
         self.pin_as(true);
     }
 
+    /// The same, and the user says that it's still the person from before.
+    pub(crate) fn pin_as_the_same(&mut self) {
+        let mut earlier = std::mem::take(&mut self.earlier);
+        earlier.extend(self.pinned);
+        earlier.retain(|one| Some(*one) != self.fingerprint);
+        let too_many = earlier.len().saturating_sub(MOST_EARLIER);
+        earlier.drain(..too_many);
+        self.pin_as(true);
+        self.earlier = earlier;
+    }
+
     /// Accept the first certificate without asking. If they compared pictures
     /// before, that goes on to count: the key that they compared has signed the
     /// certificate.
@@ -377,6 +400,8 @@ impl HybridIdentity {
         self.classical &= self.pinned.is_none() && self.fingerprint.is_none();
         if self.pinned != self.fingerprint {
             self.checked = Checked::No;
+            // Whoever compares pictures says who this is, and not who the one before was.
+            self.earlier.clear();
         }
         self.pinned = self.fingerprint;
         self.noted = None;
@@ -418,6 +443,7 @@ impl HybridIdentity {
             checked: self.checked,
             by_user: self.by_user,
             since: self.since,
+            earlier: self.earlier.clone(),
         })
     }
 
@@ -435,6 +461,7 @@ impl HybridIdentity {
             checked: if by.checked { Checked::Yes } else { Checked::No },
             by_user: by.by_user,
             since: by.since,
+            earlier: by.earlier,
         };
 
         self.weigh(&note);
@@ -444,6 +471,8 @@ impl HybridIdentity {
             if (known.pinned, known.checked, known.by_user)
                 == (self.pinned, self.checked, self.by_user)
             {
+                // What a note said besides goes with it.
+                self.earlier = known.earlier.clone();
                 self.noted = None;
             }
         }
@@ -468,7 +497,14 @@ impl HybridIdentity {
             by_user: known.by_user,
             since: known.since,
             checked: known.checked == Checked::Yes,
+            earlier: known.earlier.clone(),
         })
+    }
+
+    /// Those that were pinned before, of which the user said that it's still the
+    /// same person. Also if only a note says so.
+    pub(crate) fn earlier(&self) -> &[Fingerprint] {
+        &self.earlier
     }
 
     /// Take in what the note of another device of ours says. Returns `true` if
@@ -546,6 +582,11 @@ impl HybridIdentity {
             self.checked = note.checked;
             self.by_user = note.by_user;
             self.since = since;
+            // The one that this device knew until now is only among them if the other one says so:
+            // the server can have shown it somebody else. And a device that knew the right one all
+            // along doesn't take in whom another one had taken for them.
+            let earlier = note.earlier.iter().rev().take(MOST_EARLIER).rev();
+            self.earlier = earlier.copied().collect();
         }
 
         *self != before

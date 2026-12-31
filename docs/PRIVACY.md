@@ -55,7 +55,8 @@ The names of someone's devices can be read by everyone with an account on the sa
 
 A server set up with [hosting/](../hosting) deletes messages and files 30 days after they were sent,
 whether everyone has them or not. The devices keep theirs. The nightly copies of the database are two
-days old at most, so after 32 days nothing that anyone sent is left, in any copy.
+days old at most, so after 32 days nothing that anyone sent is left, in any copy. If no new copy can be made, because the disk
+is full for example, the newest one stays until there is one, and two weeks at most.
 
 Who was in which call and when, and the names, descriptions and pictures that a chat had before, go with
 the messages of that time.

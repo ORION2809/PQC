@@ -1817,9 +1817,12 @@ impl Encryption {
         by_user: bool,
         since: u64,
         checked: bool,
+        earlier: &[String],
     ) -> Result<matrix_sdk_base::crypto::KnownAs> {
         match self.client.olm_machine().await.as_ref() {
-            Some(olm) => Ok(olm.know_as(user, fingerprint, by_user, since, checked).await?),
+            Some(olm) => {
+                Ok(olm.know_as(user, fingerprint, by_user, since, checked, earlier).await?)
+            }
             None => Ok(matrix_sdk_base::crypto::KnownAs::NobodyYet),
         }
     }

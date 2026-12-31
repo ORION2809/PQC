@@ -78,34 +78,46 @@ struct AsWhom {
     since: u64,
     /// The user compared the pictures with them.
     checked: bool,
+    /// Their identities from before of which the user said that it's still them.
+    earlier: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
 enum AsWritten {
-    Whole(String, bool, u64, bool),
+    Whole(String, bool, u64, bool, Vec<String>),
+    First(String, bool, u64, bool),
     /// Until 31 December 2026.
     Name(String),
 }
 
 impl From<AsWritten> for AsWhom {
     fn from(written: AsWritten) -> Self {
-        let (name, by_user, since, checked) = match written {
-            AsWritten::Whole(name, by_user, since, checked) => (name, by_user, since, checked),
-            AsWritten::Name(name) => (name, false, u64::MAX, false),
+        let (name, by_user, since, checked, earlier) = match written {
+            AsWritten::Whole(name, by_user, since, checked, earlier) => {
+                (name, by_user, since, checked, earlier)
+            }
+            AsWritten::First(name, by_user, since, checked) => {
+                (name, by_user, since, checked, Vec::new())
+            }
+            AsWritten::Name(name) => (name, false, u64::MAX, false, Vec::new()),
         };
         Self {
             name,
             by_user,
             since,
             checked,
+            earlier,
         }
     }
 }
 
 impl From<AsWhom> for AsWritten {
     fn from(one: AsWhom) -> Self {
-        Self::Whole(one.name, one.by_user, one.since, one.checked)
+        if one.earlier.is_empty() {
+            return Self::First(one.name, one.by_user, one.since, one.checked);
+        }
+        Self::Whole(one.name, one.by_user, one.since, one.checked, one.earlier)
     }
 }
 
@@ -221,6 +233,7 @@ async fn known_here(client: &Client, user: &UserId) -> Result<Option<AsWhom>> {
             by_user,
             since,
             checked,
+            earlier: identity.earlier_to_tell(),
         })
     }))
 }
@@ -708,12 +721,18 @@ async fn send_as(
 
 /// The user went on with somebody's new identity here, so all their devices do.
 pub(crate) async fn tell_about(client: &Client, user: &UserId) -> Result<()> {
+    note_about(client, user).await?;
+    tell_what_is_unheard(client).await
+}
+
+/// The other devices have to hear about this person, also if the app is closed before they do.
+pub(crate) async fn note_about(client: &Client, user: &UserId) -> Result<()> {
     change_unheard(client, |all| {
         all.people.insert(user.to_owned(), now());
         all.only = None;
     })
-    .await?;
-    tell_what_is_unheard(client).await
+    .await
+    .map(drop)
 }
 
 /// This device knows more about who belongs in a group. The others hear it encrypted once a device of this
@@ -909,7 +928,11 @@ fn take_in_people(all: &mut People, more: People) {
             Some(before) => known.counts_more_than(before),
             None => all.len() < MOST_PEOPLE,
         };
-        if known.name.len() <= 100 && counts {
+        let is_short = known.earlier.len() <= 10
+            && std::iter::once(&known.name)
+                .chain(&known.earlier)
+                .all(|name| name.len() <= 100);
+        if is_short && counts {
             all.insert(user, known);
         }
     }
@@ -924,7 +947,8 @@ pub(crate) async fn compare(client: &Client, people: &[OwnedUserId]) -> Result<(
     for user in people {
         let Some(one) = told.get(user) else { continue };
         let encryption = client.encryption();
-        let answer = encryption.know_as(user, &one.name, one.by_user, one.since, one.checked);
+        let (name, earlier) = (&one.name, &one.earlier);
+        let answer = encryption.know_as(user, name, one.by_user, one.since, one.checked, earlier);
         match answer.await? {
             KnownAs::KnownBetterHere => {
                 tracing::warn!("The server may have shown another device somebody else for {user}");
@@ -935,10 +959,6 @@ pub(crate) async fn compare(client: &Client, people: &[OwnedUserId]) -> Result<(
                 tracing::warn!("The server showed this device somebody else for {user}");
             }
             KnownAs::TheSame | KnownAs::NobodyYet => (),
-        }
-        // The user said there that it's the same person.
-        if one.by_user {
-            let_in::still_them(client, user, &one.name).await?;
         }
         known.push(user.clone());
     }
@@ -1155,6 +1175,7 @@ mod tests {
                 by_user,
                 since,
                 checked: false,
+                earlier: vec![],
             };
             People::from([(bob.clone(), one)])
         };
@@ -1192,6 +1213,7 @@ mod tests {
                 by_user: false,
                 since: 1_798_724_629_844,
                 checked: true,
+                earlier: vec![],
             };
             (UserId::parse(user).unwrap(), known)
         });

@@ -473,6 +473,12 @@ function applyChanges({ room, session, changes }: Changes) {
 // ----------------------------------------------------------------- events
 
 const states = inOrder()
+/** Who used the app here before leaves no settings behind. */
+function isSignedOut(state: AppState, before: AppState['phase']) {
+  // A try to sign in that didn't work says it once more. Then the address that was typed stays.
+  if (state.phase === 'signed_out' && before !== 'signed_out') ofAccount.forEach((clear) => clear(before === 'starting'))
+}
+
 listen('app.state', (state: AppState) => {
   if (!states.isNews(state.order)) return
   if (state.protection?.certificate_shown === false && app.get().protection?.certificate_shown !== false) say('Your server doesn’t show your security keys to others. New contacts can’t write to you.', 'error')
@@ -481,8 +487,7 @@ listen('app.state', (state: AppState) => {
   if (CLOSED.includes(state.phase)) forget()
   else if (state.phase === 'ready' && !rooms.get()) void loadRooms()
   if (state.phase === 'signed_out') absences.set([])
-  // A try to sign in that didn't work says it once more. Then the address that was typed stays.
-  if (state.phase === 'signed_out' && before !== 'signed_out') ofAccount.forEach((clear) => clear(before === 'starting'))
+  isSignedOut(state, before)
 })
 listen('app.connection', connection.set)
 listen('account.absences', absences.set)
@@ -696,7 +701,11 @@ export async function refresh() {
   })
   if (!answer) return
   newPage = false
-  if (states.isNews(answer.order)) app.set(answer)
+  if (states.isNews(answer.order)) {
+    const before = app.get().phase
+    app.set(answer)
+    isSignedOut(answer, before)
+  }
   // Locked in the meantime, for example.
   const state = app.get()
   if (state.connection) connection.set(state.connection)

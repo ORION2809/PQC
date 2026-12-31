@@ -1005,14 +1005,23 @@ impl Engine {
             // `trust.changed` said about it, so that nothing newer gets accepted with it.
             "trust.accept_identity" => {
                 let Shown { user, identity } = parse(args)?;
-                let accepted = encryption
+                let shown = encryption
                     .get_user_identity(&user)
                     .await?
-                    .ok_or_else(|| Error::not_found("person"))?
-                    .pin_if_shown(&identity)
-                    .await?;
+                    .ok_or_else(|| Error::not_found("person"))?;
+                // First, or the app could end between the two, and the others in a group would go on to know
+                // somebody else.
+                if shown.name().as_ref() == Some(&identity) {
+                    crate::let_in::accept_identity(client, &user, &identity).await?;
+                }
+                // So whom they let in stays. Not on a device that others know better than: there the one from
+                // before can have been somebody else whom the server showed it.
+                let is_the_same = !crate::own::is_new(client).await?;
+                let accepted = shown.pin_if_shown(&identity, is_the_same).await?;
                 if accepted {
-                    crate::let_in::accepted_identity(client, &user, &identity).await?;
+                    if let Err(error) = crate::own::note_about(client, &user).await {
+                        tracing::warn!("The other devices may not hear of a new identity: {error}");
+                    }
                     forget_told(client, &user).await;
                     // Whoever said it wants to go on writing, and doesn't wait for the server.
                     let (engine, account) = (self.clone(), Arc::downgrade(&active));
@@ -1571,11 +1580,13 @@ impl Engine {
             tracing::warn!("Contacts may look as if they had changed: {error}");
         }
         // Nobody can read any more what this user said in the groups as somebody else.
-        if let Ok(active) = self.active().await
-            && let Some(changed) = active.people_changed.get()
-        {
-            for room in client.joined_rooms() {
-                let _ = changed.send(room.room_id().to_owned());
+        if let Ok(active) = self.active().await {
+            // And what the user had muted couldn't be read before.
+            active.aside.notify_one();
+            if let Some(changed) = active.people_changed.get() {
+                for room in client.joined_rooms() {
+                    let _ = changed.send(room.room_id().to_owned());
+                }
             }
         }
         // What was written here before waits for nothing else.
@@ -1813,6 +1824,10 @@ impl Engine {
                     let device = sas.other_device().device_id();
                     let signed = is_signed(&account, sas.other_user_id(), Some(device)).await;
                     if signed && let Some(active) = account.upgrade() {
+                        let user = sas.other_user_id();
+                        if let Err(error) = crate::own::note_about(&active.client, user).await {
+                            tracing::warn!("The other devices may not hear of this: {error}");
+                        }
                         forget_told(&active.client, sas.other_user_id()).await;
                         let (engine, user) = (self.clone(), sas.other_user_id().to_owned());
                         let account = account.clone();

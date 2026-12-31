@@ -1056,11 +1056,21 @@ async fn nobody_leaves_entries_without_end() {
 #[tokio::test(flavor = "multi_thread")]
 async fn whoever_starts_over_keeps_whom_they_let_in() {
     let Some(server) = server() else { return };
-    let ((alice, alice_id, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+    let ((alice, alice_id, recovery), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
         register(&server, "alice"),
         register(&server, "bob"),
         register(&server, "carol")
     );
+    // Alice lost a tablet once. Since then she doesn't go by what the server holds of her own words.
+    let tablet = crate::fresh::signs_in(&server, &alice_id, &recovery).await;
+    let id = tablet.run("app.state", json!({})).await["device_id"].clone();
+    alice
+        .until("the tablet", "trust.devices", json!({}), |list| {
+            list["devices"].as_array().unwrap().len() == 2
+        })
+        .await;
+    let remove = json!({ "device": id, "password": PASSWORD });
+    alice.run("trust.remove_device", remove).await;
     let room = group(&carol, &[(&alice, &alice_id), (&bob, &bob_id)]).await;
     are_there(&[&alice, &bob, &carol], &room, 3).await;
     all_belong(&alice, &room).await;
@@ -1078,7 +1088,7 @@ async fn whoever_starts_over_keeps_whom_they_let_in() {
             .await;
         let identity = changed["people"][0]["identity"].clone();
         let accept = json!({ "user": carol_id, "identity": identity });
-        assert_eq!(one.run("trust.accept_identity", accept).await, json!(true));
+        one.run("trust.accept_identity", accept).await;
     }
     for (one, text) in [
         (&alice, "Alice goes on"),

@@ -296,7 +296,7 @@ async fn test_a_new_device_knows_whom_the_others_have_seen() {
     assert!(identity(&alice, bob.user()).await.identity_needs_user_approval());
     let older = data.clone();
     let name = identity(&laptop, bob.user()).await.name().unwrap();
-    assert!(identity(&laptop, bob.user()).await.pin_if_shown(&name).await.unwrap());
+    assert!(identity(&laptop, bob.user()).await.pin_if_shown(&name, true).await.unwrap());
     assert_eq!(exchange(&laptop, &mut data).await, 1);
     assert_eq!(exchange(&alice, &mut data).await, 0);
     assert!(!identity(&alice, bob.user()).await.identity_needs_user_approval());
@@ -313,7 +313,7 @@ async fn test_a_new_device_knows_whom_the_others_have_seen() {
         show(&bob, &master_key(&bob).await, true, device).await;
     }
     let name = identity(&alice, bob.user()).await.name().unwrap();
-    assert!(identity(&alice, bob.user()).await.pin_if_shown(&name).await.unwrap());
+    assert!(identity(&alice, bob.user()).await.pin_if_shown(&name, true).await.unwrap());
     assert_eq!(exchange(&alice, &mut data).await, 1);
     assert_eq!(exchange(&laptop, &mut data).await, 0);
     for device in [&alice, &laptop] {
@@ -420,14 +420,14 @@ async fn test_what_an_own_device_says_counts_more_than_the_first_look() {
     let (mut at, long_ago) = (0, 1_000_000);
     let mut knows = async |name: &str, by_user: bool| {
         at += 1;
-        alice.machine.know_as(bob(), name, by_user, long_ago + at, false).await.unwrap()
+        alice.machine.know_as(bob(), name, by_user, long_ago + at, false, &[]).await.unwrap()
     };
     let is_changed = async || identity(&alice, bob()).await.identity_needs_user_approval();
 
     // The same one, somebody without keys here, and no name at all.
     let eve = user_id!("@eve:localhost");
     assert_eq!(knows(&name, false).await, KnownAs::TheSame);
-    let hers = alice.machine.know_as(eve, &name, false, long_ago, false).await.unwrap();
+    let hers = alice.machine.know_as(eve, &name, false, long_ago, false, &[]).await.unwrap();
     assert_eq!(hers, KnownAs::NobodyYet);
     assert_eq!(knows("Bob", false).await, KnownAs::NobodyYet);
     assert!(!is_changed().await);
@@ -435,7 +435,7 @@ async fn test_what_an_own_device_says_counts_more_than_the_first_look() {
     // A device that has just come, and was shown somebody else.
     let real = base64_encode([7; 32]);
     let later = u64::from(MilliSecondsSinceUnixEpoch::now().get()) + 60_000;
-    let newer = alice.machine.know_as(bob(), &real, false, later, false).await.unwrap();
+    let newer = alice.machine.know_as(bob(), &real, false, later, false, &[]).await.unwrap();
     assert_eq!(newer, KnownAs::KnownBetterHere);
     assert!(!is_changed().await);
 
@@ -448,7 +448,7 @@ async fn test_what_an_own_device_says_counts_more_than_the_first_look() {
 
     // What the user decides here stands.
     assert_eq!(knows(&real, true).await, KnownAs::SomebodyElseIsShown);
-    assert!(identity(&alice, bob()).await.pin_if_shown(&name).await.unwrap());
+    assert!(identity(&alice, bob()).await.pin_if_shown(&name, true).await.unwrap());
     for by_user in [true, false] {
         assert_eq!(knows(&real, by_user).await, KnownAs::KnownBetterHere);
     }
@@ -499,9 +499,52 @@ async fn test_the_notes_of_a_removed_device_change_nothing() {
         show(&bob, &signed_by(&alice, &bob).await, true, &device).await;
         assert!(!identity(&device, bob.user()).await.is_verified());
         let since = 1_000_000;
-        device.machine.know_as(bob.user(), &name, true, since, true).await.unwrap();
+        device.machine.know_as(bob.user(), &name, true, since, true, &[]).await.unwrap();
         assert!(identity(&device, bob.user()).await.is_verified());
     }
+}
+
+/// Bob has a new identity, and the user goes on with him on the phone. The
+/// server had shown the laptop somebody else first. The laptop hears who he was
+/// before, and the one that it was shown isn't among them.
+#[async_test]
+async fn test_only_who_he_was_before_is_still_him() {
+    require_certificates();
+    let (alice, bob) = (alice_herself().await, Person::new(bob()).await);
+    let (new_bob, mallory) = (Person::new(bob.user()).await, Person::new(bob.user()).await);
+    let (laptop, tablet) = (her_laptop(&alice).await, her_laptop(&alice).await);
+    show(&mallory, &master_key(&mallory).await, true, &laptop).await;
+    let false_one = identity(&laptop, bob.user()).await.name().unwrap();
+    show(&bob, &master_key(&bob).await, true, &tablet).await;
+    show(&bob, &master_key(&bob).await, true, &alice).await;
+    let first = identity(&alice, bob.user()).await.name().unwrap();
+    for one in [&alice, &laptop] {
+        show(&new_bob, &master_key(&new_bob).await, true, one).await;
+    }
+    show(&new_bob, &master_key(&new_bob).await, true, &tablet).await;
+    let name = identity(&alice, bob.user()).await.name().unwrap();
+    assert!(identity(&alice, bob.user()).await.pin_if_shown(&name, true).await.unwrap());
+
+    let known = async |one: &Person| {
+        let known = one.machine.get_identity(bob.user(), None).await.unwrap().unwrap();
+        (known.known_as().unwrap(), known.earlier())
+    };
+    assert_eq!(known(&alice).await, (name.clone(), vec![first.clone()]));
+    assert_eq!(known(&tablet).await, (first.clone(), vec![]));
+    let of_alice = alice.machine.get_identity(bob.user(), None).await.unwrap().unwrap();
+    let (by_user, since, checked) = of_alice.known_since().unwrap();
+    assert!(by_user);
+    let earlier = of_alice.earlier();
+    for one in [&laptop, &tablet] {
+        let hears = one.machine.know_as(bob.user(), &name, by_user, since, checked, &earlier);
+        assert_eq!(hears.await.unwrap(), KnownAs::TheSame);
+        assert_eq!(known(one).await, (name.clone(), vec![first.clone()]));
+    }
+
+    // Somebody who knew the new one all along doesn't take in whom another device had taken for him.
+    let hears = laptop.machine.know_as(bob.user(), &name, true, since + 1, false, &[false_one]);
+    hears.await.unwrap();
+    assert_eq!(known(&laptop).await.1, [first]);
 }
 
 /// The laptop heard long ago who Bob is. The phone went on with his new
@@ -517,7 +560,7 @@ async fn test_a_word_from_before_stays_behind_a_note() {
     }
     let first = identity(&laptop, bob.user()).await.name().unwrap();
     let hears = async || {
-        laptop.machine.know_as(bob.user(), &first, false, 1_000_000, false).await.unwrap()
+        laptop.machine.know_as(bob.user(), &first, false, 1_000_000, false, &[]).await.unwrap()
     };
     hears().await;
     for one in [&alice, &laptop] {
@@ -525,7 +568,7 @@ async fn test_a_word_from_before_stays_behind_a_note() {
         assert!(identity(one, bob.user()).await.identity_needs_user_approval());
     }
     let name = identity(&alice, bob.user()).await.name().unwrap();
-    assert!(identity(&alice, bob.user()).await.pin_if_shown(&name).await.unwrap());
+    assert!(identity(&alice, bob.user()).await.pin_if_shown(&name, true).await.unwrap());
     let mut data = Data::new();
     exchange(&alice, &mut data).await;
     let is_changed = async || identity(&laptop, bob.user()).await.identity_needs_user_approval();

@@ -70,7 +70,23 @@ chats_run() {
 }
 # The apps hear from this that the server forgot something, see nacre-restore. Without it they would
 # take themselves for removed, and delete the chats that they hold.
-forgot() { date +%s%3N > /var/www/nacre/about/restored; }
+about=/var/www/nacre/about
+forgot() {
+  rm -f "$about/before"
+  if [ -e "$about/restored" ]; then
+    # On a full disk half a copy would take the place of the one that's there.
+    cp -p "$about/restored" "$about/before.part" && mv "$about/before.part" "$about/before" ||
+      { rm -f "$about/before.part"; return 1; }
+  fi
+  date +%s%3N > "$about/restored"
+}
+# It didn't come to that, so nobody was forgotten. Only if that database is surely still beside the other one:
+# one time too many costs a password, and one too few the chats.
+# unsaid COMING
+unsaid() {
+  [ "$(sql -At -c "select 1 from pg_database where datname = '$1'")" = 1 ] || return 0
+  if [ -e "$about/before" ]; then mv "$about/before" "$about/restored"; else rm -f "$about/restored"; fi
+}
 # Both names change at once, or a power cut in between would leave a server without a database.
 # swap ASIDE COMING
 swap() { sql -1 -c "alter database synapse rename to $1" -c "alter database $2 rename to synapse"; }
@@ -87,9 +103,9 @@ turn_back_database() {
     { sql -c 'drop database if exists synapse_before'; return 1; }
   systemctl stop synapse
   forgot || return
-  sql -c 'drop database if exists synapse_failed' || return
+  sql -c 'drop database if exists synapse_failed' || { unsaid synapse_before; return 1; }
   touch "$state/turned"
-  swap synapse_failed synapse_before || return
+  swap synapse_failed synapse_before || { unsaid synapse_before; return 1; }
   apply "$have" put || {
     # With this one people can write again, so it stays, whatever else is broken.
     ! chats_run || return 1

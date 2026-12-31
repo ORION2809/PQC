@@ -78,6 +78,136 @@ async fn a_removed_device_is_out_whatever_the_server_answers() {
     assert_eq!(state["protection"]["backup_shared"], false);
 }
 
+/// The line breaks while the user removes the tablet, and then the app is closed. The tablet still gets what
+/// others write, so the next start says at once that it isn't removed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removal_that_was_cut_short_is_said_at_the_next_start() {
+    let Some(server) = server() else { return };
+    let line = Between::new(&server).await;
+    let (phone, alice_id, recovery) = register(&line.address, "alice").await;
+    let tablet = signs_in(&server, &alice_id, &recovery).await;
+    let id = tablet.run("app.state", json!({})).await["device_id"].clone();
+    let two = |list: &Value| list["devices"].as_array().unwrap().len() == 2;
+    phone
+        .until("the tablet", "trust.devices", json!({}), two)
+        .await;
+    let passcode = json!({ "passcode": "2718281" });
+    phone.run("app.set_passcode", passcode.clone()).await;
+    let password = json!({ "old": "not this", "new": "Another one 7", "sign_out_others": true });
+    let refused = code(&phone, "account.change_password", password).await;
+    assert_eq!(refused, "wrong_password");
+    line.set(|request| {
+        let removes = request.contains("/delete_devices");
+        removes.then(|| (502, json!({})))
+    });
+    let remove = json!({ "device": id, "password": PASSWORD });
+    let removed = phone.engine.dispatch("trust.remove_device", remove.clone());
+    assert!(removed.await.is_err());
+
+    phone.run("app.lock", json!({})).await;
+    let state = phone.run("app.unlock", passcode.clone()).await;
+    assert_eq!(state["password_waits"], false);
+    let state = phone
+        .until("the question", "app.state", json!({}), |state| {
+            state["new_devices"][0]["cut"] == true
+        })
+        .await;
+    assert_eq!(state["new_devices"][0]["id"], id);
+
+    // The same when the password is being changed.
+    let password = json!({ "old": PASSWORD, "new": "Another one 7", "sign_out_others": true });
+    let changed = phone.engine.dispatch("account.change_password", password);
+    assert!(changed.await.is_err());
+    phone.run("app.lock", json!({})).await;
+    let state = phone.run("app.unlock", passcode).await;
+    assert_eq!(state["password_waits"], true);
+    phone.run("account.leave_password", json!({})).await;
+
+    line.set(|_| None);
+    phone.run("trust.remove_device", remove).await;
+    let state = phone
+        .until("no question", "app.state", json!({}), |state| {
+            state["new_devices"] == json!([])
+        })
+        .await;
+    assert_eq!(state["password_waits"], false);
+}
+
+/// Alice takes Mallory out, the line breaks, and the app is closed.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_was_being_taken_out_is_out_after_the_next_start() {
+    let Some(server) = server() else { return };
+    let line = Between::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _), (mallory, mallory_id, _)) = tokio::join!(
+        register(&line.address, "alice"),
+        register(&server, "bob"),
+        register(&server, "mallory")
+    );
+    let room = group(&alice, &[(&bob, &bob_id), (&mallory, &mallory_id)]).await;
+    let passcode = json!({ "passcode": "2718281" });
+    alice.run("app.set_passcode", passcode.clone()).await;
+    line.set(|request| request.contains("/kick").then(|| (502, json!({}))));
+    let remove = json!({ "room": room, "user": mallory_id });
+    let removed = alice.engine.dispatch("rooms.remove", remove).await;
+    assert!(removed.is_err());
+    alice.run("app.lock", json!({})).await;
+    line.set(|_| None);
+    alice.run("app.unlock", passcode).await;
+    bob.until(
+        "two people",
+        "rooms.info",
+        json!({ "room": room }),
+        |info| info["people"].as_array().unwrap().len() == 2,
+    )
+    .await;
+    let send = json!({ "room": room, "text": "Without her" });
+    alice.run("timeline.send", send).await;
+    bob.sees(&room, "Without her").await;
+
+    // Again, and this time only the answer is lost. Bob lets her in once more before Alice is back.
+    let admin = json!({ "room": room, "user": bob_id, "admin": true });
+    alice.run("rooms.set_role", admin).await;
+    let invite = json!({ "room": room, "user": mallory_id });
+    alice.run("rooms.invite", invite.clone()).await;
+    comes(&mallory, &room).await;
+    are_there(&bob, &room, 3).await;
+    are_there(&alice, &room, 3).await;
+    line.lose_answers(|request| request.contains("/kick"));
+    let remove = json!({ "room": room, "user": mallory_id });
+    let removed = alice.engine.dispatch("rooms.remove", remove);
+    let _ = tokio::time::timeout(Duration::from_secs(3), removed).await;
+    alice.run("app.lock", json!({})).await;
+    are_there(&bob, &room, 2).await;
+    sleep(Duration::from_secs(2)).await;
+    bob.run("rooms.invite", invite).await;
+    comes(&mallory, &room).await;
+    are_there(&bob, &room, 3).await;
+    line.lose_answers(|_| false);
+    alice
+        .run("app.unlock", json!({ "passcode": "2718281" }))
+        .await;
+    sleep(Duration::from_secs(6)).await;
+    are_there(&bob, &room, 3).await;
+    are_there(&alice, &room, 3).await;
+}
+
+async fn are_there(one: &Device, room: &str, many: usize) {
+    one.until("so many", "rooms.info", json!({ "room": room }), |info| {
+        info["people"].as_array().unwrap().len() == many
+    })
+    .await;
+}
+
+async fn comes(one: &Device, room: &str) {
+    one.until("the invite", "rooms.list", json!({}), |list| {
+        let all = list["rooms"].as_array().unwrap();
+        all.iter()
+            .any(|one| one["id"] == *room && one["invited"] == true)
+    })
+    .await;
+    one.run("rooms.accept", json!({ "room": room })).await;
+}
+
 /// Alice takes Mallory out. The server does it, but says that something went wrong, and hides from Bob that
 /// Mallory is gone.
 #[tokio::test(flavor = "multi_thread")]

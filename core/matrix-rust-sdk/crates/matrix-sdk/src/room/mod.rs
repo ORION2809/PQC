@@ -5501,6 +5501,10 @@ mod tests {
         server.mock_crypto_endpoints_preset().await;
         server.mock_send_to_device().expect_any_access_token().ok().mount().await;
         let (alice, bob) = server.set_up_alice_and_bob_for_encryption().await;
+        // Nobody without an identity gets a key.
+        for one in [&bob, &alice] {
+            one.encryption().bootstrap_cross_signing(None).await.unwrap();
+        }
         let (own, bob) = (alice.user_id().unwrap(), bob.user_id().unwrap());
         let room_id = room_id!("!a:example.org");
         let f = EventFactory::new().room(room_id).sender(user_id!("@alice:example.org"));
@@ -5534,7 +5538,9 @@ mod tests {
         let news = JoinedRoomBuilder::new(room_id).add_timeline_event(gone);
         server.sync_room(&alice, news).await;
         assert!(!room.nobody_else_has_the_key().await.unwrap());
-        assert!(who_has_it().await.is_empty());
+        // The next message has another key.
+        room.share_room_key(None).await.unwrap();
+        assert!(who_has_it().await.iter().all(|(user, _)| user != bob));
     }
 
     #[cfg(all(feature = "sqlite", feature = "e2e-encryption"))]

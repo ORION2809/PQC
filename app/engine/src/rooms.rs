@@ -462,6 +462,7 @@ impl Engine {
                 let room = self.room(&active, &room)?;
                 // First: the server decides when its answer comes, and the app can end before that. The
                 // others have to hear of it all the same.
+                let going = let_in::Going::begin(&active, &room, &user);
                 let before = let_in::put_out(&room, &user).await?;
                 self.look_at_call(&active, &room).await;
                 let mut removed = room.kick_user(&user, None).await.map_err(Error::from);
@@ -483,7 +484,12 @@ impl Engine {
                 // key that this person has, so the server is asked who is left before the next one.
                 room.mark_members_missing();
                 self.call_goes_on_without(&active, &room).await;
-                active.spawn(async move { let_in::tell_who_was_taken_out(&room, &user).await });
+                let is_out = removed.is_ok();
+                active.spawn(async move {
+                    // Until that's through, the next look at the chat doesn't take it for cut short.
+                    let _going = going;
+                    let_in::tell_who_was_taken_out(&room, &user, is_out).await;
+                });
                 removed?;
                 done()
             }
@@ -635,6 +641,17 @@ impl Engine {
                         }
                     });
                 }
+                done()
+            }
+            // After starting over only the server says who was blocked. The user looked at them.
+            "people.keep_blocked" => {
+                #[derive(Deserialize)]
+                struct Keep {
+                    people: Vec<OwnedUserId>,
+                }
+                let Keep { people } = parse(args)?;
+                crate::blocked::answer(&active, &people).await?;
+                self.emit("app.state", self.state().await?);
                 done()
             }
             "people.blocked" => {

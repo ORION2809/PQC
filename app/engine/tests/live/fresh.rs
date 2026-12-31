@@ -19,7 +19,7 @@ use crate::{
     group, register, server,
 };
 
-async fn signs_in(server: &str, user: &str, recovery: &str) -> Device {
+pub(crate) async fn signs_in(server: &str, user: &str, recovery: &str) -> Device {
     let device = Device::new().await;
     let sign_in = json!({ "server": server, "username": user, "password": PASSWORD });
     device.run("account.login", sign_in).await;

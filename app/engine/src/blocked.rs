@@ -42,6 +42,8 @@ const TRY_AGAIN: Duration = Duration::from_secs(60);
 const AHEAD: u64 = 10 * 60 * 1000;
 /// More than anybody blocks. The server takes no list without end.
 const MOST: usize = 5_000;
+/// The user looks through these.
+const MOST_ASKED: usize = 200;
 /// Before anything that was signed.
 const LONG_AGO: u64 = 1;
 
@@ -61,12 +63,36 @@ struct Book {
     /// Whether this device has seen what the server has. Until then a list counts that nobody
     /// signed: it can be from before there was a signature.
     asked: bool,
+    /// Whom the user had blocked, as only the server says. They're asked about it.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    said_by_server: BTreeSet<OwnedUserId>,
+    /// The user answered that.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    answered: bool,
 }
 
 impl Book {
     fn blocked(&self) -> BTreeSet<OwnedUserId> {
         let on = self.people.iter().filter(|(_, since)| since.on);
         on.map(|(user, _)| user.clone()).collect()
+    }
+
+    /// Whoever starts over has a new identity, and nobody can tell any more whether the old one blocked these
+    /// people. To say nothing would let all of them write again.
+    fn ask_about(&mut self, there: &There) {
+        let is_unclear = there.signed.is_none() && self.people.is_empty() && !self.answered;
+        self.said_by_server = match is_unclear {
+            true => there.people.iter().take(MOST_ASKED).cloned().collect(),
+            false => BTreeSet::new(),
+        };
+    }
+
+    fn answer(&mut self, keep: &[OwnedUserId], now: u64) {
+        for user in keep {
+            self.say(user, true, now);
+        }
+        self.said_by_server.clear();
+        self.answered = true;
     }
 
     /// What was said last about somebody counts.
@@ -154,8 +180,10 @@ pub(crate) async fn start(client: &Client) -> Result<()> {
             book.asked = true;
         })
         .await?;
+        return Ok(());
     }
-    Ok(())
+    // The app can have been closed between the two halves of the last change.
+    change(client, |_| ()).await.map(drop)
 }
 
 fn from_before(people: impl IntoIterator<Item = OwnedUserId>) -> People {
@@ -224,6 +252,8 @@ enum Done {
     Same,
     /// It has it now.
     Sent,
+    /// The user is asked first.
+    Asks,
     Later,
 }
 
@@ -242,8 +272,12 @@ async fn settle(client: &Client) -> Result<Done> {
         if let Some(signed) = &there.signed {
             book.take_in(signed, right_now());
         }
+        book.ask_about(&there);
     })
     .await?;
+    if !book.said_by_server.is_empty() {
+        return Ok(Done::Asks);
+    }
     // Also if nobody was ever blocked. Then a new device of theirs sees that it's so.
     let same = there.people == book.blocked() && there.signed.as_ref() == Some(&book.people);
     if same {
@@ -280,6 +314,19 @@ pub(crate) async fn people(client: &Client) -> Result<Vec<OwnedUserId>> {
     Ok(book.blocked().into_iter().collect())
 }
 
+/// Those of whom only the server says that the user had blocked them.
+pub(crate) async fn unclear(client: &Client) -> Result<Vec<OwnedUserId>> {
+    let book = load(client).await?.unwrap_or_default();
+    Ok(book.said_by_server.into_iter().collect())
+}
+
+/// The user looked at them, and these stay blocked.
+pub(crate) async fn answer(active: &Active, keep: &[OwnedUserId]) -> Result<()> {
+    change(&active.client, |book| book.answer(keep, right_now())).await?;
+    active.blocked.notify_one();
+    Ok(())
+}
+
 impl Engine {
     pub(crate) fn watch_blocked(&self, active: &Arc<Active>) {
         let news = Arc::new(Notify::new());
@@ -289,15 +336,20 @@ impl Engine {
             async {}
         };
         active.client.add_event_handler(on_news);
-        let weak = Arc::downgrade(active);
+        let (engine, weak) = (self.clone(), Arc::downgrade(active));
         let said = active.blocked.clone();
         active.spawn(async move {
             loop {
                 let Some(active) = weak.upgrade() else { return };
                 let settled = settle(&active.client).await;
                 drop(active);
+                if let Ok(Done::Asks) = settled
+                    && let Ok(state) = engine.state().await
+                {
+                    engine.emit("app.state", state);
+                }
                 let wait = match settled {
-                    Ok(Done::Same) => Duration::MAX,
+                    Ok(Done::Same | Done::Asks) => Duration::MAX,
                     Ok(Done::Sent) => {
                         // Not again at once, whatever the server answers to that.
                         let _ = tokio::time::timeout(SEND_AGAIN, said.notified()).await;
@@ -344,6 +396,33 @@ mod tests {
         let before = one.clone();
         one.take_in(&phone.people, 300);
         assert_eq!(one, before);
+    }
+
+    #[test]
+    fn whom_only_the_server_calls_blocked_is_asked_about() {
+        let (ann, ben) = (user_id!("@ann:x"), user_id!("@ben:x"));
+        let there = There {
+            people: [ann.to_owned(), ben.to_owned()].into(),
+            signed: None,
+        };
+        let mut book = Book::default();
+        book.ask_about(&there);
+        assert_eq!(book.said_by_server.len(), 2);
+        assert!(book.blocked().is_empty());
+        let mut none = book.clone();
+        book.answer(&[ann.to_owned()], 100);
+        book.ask_about(&there);
+        assert!(book.said_by_server.is_empty());
+        assert_eq!(book.blocked(), [ann.to_owned()].into());
+        // Nobody asks twice, whatever the server says.
+        none.answer(&[], 100);
+        none.ask_about(&there);
+        assert!(none.said_by_server.is_empty() && none.blocked().is_empty());
+        // This device knows it itself.
+        let mut known = Book::default();
+        known.say(ben, true, 50);
+        known.ask_about(&there);
+        assert!(known.said_by_server.is_empty());
     }
 
     /// Whoever had one of the user's devices blocks a friend of theirs for all times.

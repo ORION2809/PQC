@@ -44,7 +44,7 @@ mod trust;
 pub mod vault;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -133,6 +133,11 @@ pub(crate) struct Active {
     /// How many removals of the user's other devices wait for the server's answer.
     pub removing: Arc<std::sync::atomic::AtomicUsize>,
     pub tries: Arc<devices::Tries>,
+    /// The app was closed the last time that the user changed the password, and nobody knows whether it's
+    /// changed.
+    pub password_waits: AtomicBool,
+    /// Whom the user is taking out of which chat right now.
+    pub taking_out: std::sync::Mutex<HashSet<(OwnedRoomId, OwnedUserId)>>,
     /// The other devices are being told what this one knows.
     pub telling: Mutex<()>,
     /// The chats in which somebody has to look at who belongs there.

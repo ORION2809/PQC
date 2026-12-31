@@ -48,6 +48,10 @@ const DOUBTED: &[u8] = b"nacre.own_devices.doubted";
 const MOST_OUT: usize = 1000;
 /// Those that the user wants to remove, until it's known whether the server did it.
 const REMOVING: &[u8] = b"nacre.own_devices.removing";
+/// Those whose removal was cut short, or whose answer got lost, and whether the server still lists them.
+const CUT: &[u8] = b"nacre.own_devices.cut";
+/// Those that are being shut out here right now. It's done in several steps.
+const HALF: &[u8] = b"nacre.own_devices.half";
 /// By each other device of this user that said so: the ones that it knows.
 const HEARD: &[u8] = b"nacre.own_devices.heard";
 
@@ -183,7 +187,7 @@ pub(crate) async fn is_any_out(client: &Client) -> Result<bool> {
 
 /// Those whose removal waits for the server.
 pub(crate) async fn on_their_way_out(client: &Client) -> Result<Vec<OwnedDeviceId>> {
-    Ok(load(client, REMOVING).await?.unwrap_or_default())
+    Ok(begun(client).await?.into_keys().collect())
 }
 
 /// Whether a device of this user, by its mark, is one that they haven't said yes to, while another one was
@@ -239,9 +243,17 @@ async fn later(client: &Client) -> Result<impl Fn(&DeviceId) -> u64 + use<>> {
 pub(crate) async fn to_ask_about(client: &Client) -> Result<Vec<Value>> {
     let added = added(client).await?;
     let later = later(client).await?;
+    let cut = cut(client).await?;
     let mut all = Vec::new();
     let there = own_other_devices(client).await?;
     for device in &there {
+        // The user wanted it gone, and only this device knows. Everybody else still writes to it.
+        if cut.get(device.device_id()) == Some(&true) {
+            let name = device.display_name().map(crate::trust::tidy);
+            let mark = mark(device);
+            all.push(json!({ "id": device.device_id(), "mark": mark, "name": name, "at": now(), "cut": true }));
+            continue;
+        }
         if let Some(at) = added(device).filter(|at| at + later(device.device_id()) <= now()) {
             let name = device.display_name().map(crate::trust::tidy);
             let mark = mark(device);
@@ -281,6 +293,12 @@ pub(crate) async fn are_known(active: &Active, marks: &Marks) -> Result<()> {
         .collect();
     let let_in = client.encryption().let_back_in(&ids).await;
     let_in.map_err(internal)?;
+    let mut cut = cut(client).await?;
+    cut.retain(|id, _| !ids.contains(id));
+    put(client, CUT, &cut).await?;
+    let mut half: Removed = load(client, HALF).await?.unwrap_or_default();
+    half.retain(|id, _| !ids.contains(id));
+    put(client, HALF, &half).await?;
     // What another device said before that counts no more, also if it gets here only now.
     let mut out = removed(client).await?;
     let at = to_sign();
@@ -365,7 +383,8 @@ pub(crate) async fn remove(
     let now = Now::begin(active, ids);
     // The app can be closed before the answer comes, and the server decides when it does.
     let began = crate::disappearing::now();
-    change_removing(&active.client, |all| all.extend(ids.iter().cloned())).await?;
+    let begun = ids.iter().map(|id| (id.clone(), Some(began)));
+    change_removing(&active.client, |all| all.extend(begun)).await?;
     crate::calls::look_again(active).await;
     let done = remove.await;
     if let Err(error) = &done
@@ -375,7 +394,7 @@ pub(crate) async fn remove(
         drop(now);
         change_removing(&active.client, |all| {
             let tries = active.tries.lock().expect("not poisoned");
-            all.retain(|id| !ids.contains(id) || tries.contains_key(id));
+            all.retain(|id, _| !ids.contains(id) || tries.contains_key(id));
         })
         .await?;
         crate::calls::look_again(active).await;
@@ -386,12 +405,8 @@ pub(crate) async fn remove(
     encryption.keep_out(ids).await.map_err(internal)?;
     drop(now);
     let turn = active.own_devices.lock().await;
-    let mut here: Removed = load(&active.client, REMOVED_HERE)
-        .await?
-        .unwrap_or_default();
-    here.extend(ids.iter().map(|id| (id.clone(), began)));
-    put(&active.client, REMOVED_HERE, &here).await?;
-    finish_removing(active, ids).await?;
+    let ids = ids.iter().map(|id| (id.clone(), Some(began))).collect();
+    finish_removing(active, &ids, done.is_err()).await?;
     drop(turn);
     let client = active.client.clone();
     active.spawn(async move {
@@ -443,8 +458,27 @@ impl Drop for Now {
     }
 }
 
-/// They're out here, whatever the server says about them.
-async fn finish_removing(active: &Active, ids: &[OwnedDeviceId]) -> Result<()> {
+/// They're out here, whatever the server says about them. If it's `unclear` whether that got through, the
+/// server is asked, see [`see_what_was_cut`].
+async fn finish_removing(active: &Active, these: &Begun, unclear: bool) -> Result<()> {
+    let ids: Vec<_> = these.keys().cloned().collect();
+    let mut here: Removed = load(&active.client, REMOVED_HERE)
+        .await?
+        .unwrap_or_default();
+    here.extend(
+        these
+            .iter()
+            .filter_map(|(id, began)| Some((id.clone(), (*began)?))),
+    );
+    put(&active.client, REMOVED_HERE, &here).await?;
+    let mut cut = cut(&active.client).await?;
+    for id in &ids {
+        match unclear {
+            true => cut.insert(id.clone(), false),
+            false => cut.remove(id),
+        };
+    }
+    put(&active.client, CUT, &cut).await?;
     let at = to_sign();
     let backup = active.client.encryption().symmetric_backup();
     if let Some(key) = backup.key().await? {
@@ -455,36 +489,80 @@ async fn finish_removing(active: &Active, ids: &[OwnedDeviceId]) -> Result<()> {
             .await?;
     }
     shut_out(active, &ids.iter().map(|id| (id.clone(), at)).collect()).await?;
-    not_removing(&active.client, ids).await
+    change_removing(&active.client, |all| {
+        all.retain(|id, _| !these.contains_key(id));
+    })
+    .await
+}
+
+async fn cut(client: &Client) -> Result<BTreeMap<OwnedDeviceId, bool>> {
+    Ok(load(client, CUT).await?.unwrap_or_default())
+}
+
+/// Whether the server still has those whose removal was cut short. Without an answer it's asked again.
+async fn see_what_was_cut(client: &Client) -> Result<()> {
+    let mut cut = cut(client).await?;
+    if cut.is_empty() {
+        return Ok(());
+    }
+    let own = client.user_id().expect("signed in");
+    if cut.values().any(|is_there| !is_there) {
+        crate::error::soon(client.encryption().request_user_identity(own)).await?;
+    }
+    let there = own_other_devices(client).await?;
+    let is_there = |id: &OwnedDeviceId| there.iter().any(|one| one.device_id() == id);
+    let before = cut.clone();
+    cut.retain(|id, _| is_there(id));
+    cut.values_mut().for_each(|is_there| *is_there = true);
+    if cut != before {
+        put(client, CUT, &cut).await?;
+    }
+    Ok(())
+}
+
+/// Those that are being removed, and when that began by the clock of this device.
+type Begun = BTreeMap<OwnedDeviceId, Option<u64>>;
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum BegunAsWritten {
+    Now(Begun),
+    /// Until 1 January 2027.
+    Before(Vec<OwnedDeviceId>),
+}
+
+async fn begun(client: &Client) -> Result<Begun> {
+    Ok(match load(client, REMOVING).await? {
+        Some(BegunAsWritten::Now(begun)) => begun,
+        Some(BegunAsWritten::Before(ids)) => ids.into_iter().map(|id| (id, None)).collect(),
+        None => Begun::default(),
+    })
 }
 
 /// More than one can be on its way out at a time.
-async fn change_removing(
-    client: &Client,
-    change: impl FnOnce(&mut BTreeSet<OwnedDeviceId>),
-) -> Result<()> {
+async fn change_removing(client: &Client, change: impl FnOnce(&mut Begun)) -> Result<()> {
     static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _turn = TURN.lock().await;
-    let mut all: BTreeSet<OwnedDeviceId> = load(client, REMOVING).await?.unwrap_or_default();
+    let mut all = begun(client).await?;
     change(&mut all);
     put(client, REMOVING, &all).await
-}
-
-async fn not_removing(client: &Client, ids: &[OwnedDeviceId]) -> Result<()> {
-    change_removing(client, |all| all.retain(|id| !ids.contains(id))).await
 }
 
 /// What was begun and not finished, because the app was closed or the disk was full.
 async fn finish_what_was_begun(active: &Active) -> Result<()> {
     let client = &active.client;
-    let begun: Vec<OwnedDeviceId> = load(client, REMOVING).await?.unwrap_or_default();
+    let begun = begun(client).await?;
     // One that began just now can still end with a wrong password.
     if active.removing.load(Ordering::SeqCst) > 0 {
         return Ok(());
     }
     if !begun.is_empty() {
         tracing::warn!("A device was about to be removed, and nobody knows whether it was");
-        finish_removing(active, &begun).await?;
+        finish_removing(active, &begun, true).await?;
+    }
+    let shutting: Removed = load(client, HALF).await?.unwrap_or_default();
+    if !shutting.is_empty() {
+        shut_out(active, &shutting).await?;
     }
     let noted = removed(client).await?;
     let mut half = kept_out(client).await?;
@@ -520,6 +598,9 @@ async fn removed(client: &Client) -> Result<Removed> {
 
 async fn shut_out(active: &Active, new: &Removed) -> Result<()> {
     let client = &active.client;
+    let mut half: Removed = load(client, HALF).await?.unwrap_or_default();
+    half.extend(new.clone());
+    put(client, HALF, &half).await?;
     let ids: Vec<_> = new.keys().cloned().collect();
     client.encryption().keep_out(&ids).await.map_err(internal)?;
     let mut known = saved(client).await?;
@@ -537,7 +618,9 @@ async fn shut_out(active: &Active, new: &Removed) -> Result<()> {
     // not have read it yet.
     crate::own::tell_about_all_groups(client).await?;
     distrust_what_they_have(client).await?;
-    doubt_what_they_wrote(client).await
+    doubt_what_they_wrote(client).await?;
+    half.retain(|id, _| !new.contains_key(id));
+    put(client, HALF, &half).await
 }
 
 /// The server can hold the news of a removed device back from another one that has just come, while that one
@@ -699,6 +782,10 @@ async fn look(active: &Active) -> Result<Option<Duration>> {
     if !own.is_some_and(|device| device.is_cross_signed_by_owner()) {
         return Ok(None);
     }
+    let is_cut_clear = see_what_was_cut(client).await;
+    if let Err(error) = &is_cut_clear {
+        tracing::warn!("Nobody knows yet whether a device was removed: {error}");
+    }
     let devices = own_other_devices(client).await?;
     let before = saved(client).await?;
     let first = before.is_none();
@@ -758,7 +845,8 @@ async fn look(active: &Active) -> Result<Option<Duration>> {
     let due = since.filter_map(|(mark, since)| Some((*since)? + later(id_in(mark).into())));
     let next = due.filter(|at| *at > now()).min();
     let next = next.map(|at| Duration::from_millis(at - now()));
-    let again = (!matches!((&told, &given), (Ok(true), Ok(true)))).then_some(TELL_AGAIN);
+    let is_done = matches!((&told, &given), (Ok(true), Ok(true))) && is_cut_clear.is_ok();
+    let again = (!is_done).then_some(TELL_AGAIN);
     Ok(next.into_iter().chain(again).min())
 }
 
@@ -784,6 +872,7 @@ impl Engine {
             {
                 tracing::warn!("The other devices don't hear again who was removed: {error}");
             }
+            let mut asked = false;
             loop {
                 let wait = {
                     let Some(active) = account.upgrade() else {
@@ -795,12 +884,15 @@ impl Engine {
                     })
                 };
                 let state = engine.state().await;
-                if let Ok(state) = state
-                    && state["new_devices"]
+                if let Ok(state) = state {
+                    let asks = state["new_devices"]
                         .as_array()
-                        .is_some_and(|all| !all.is_empty())
-                {
-                    engine.emit("app.state", state);
+                        .is_some_and(|all| !all.is_empty());
+                    // Also once there's nothing to ask any more, because the device has gone by itself.
+                    if asks || asked {
+                        engine.emit("app.state", state);
+                    }
+                    asked = asks;
                 }
                 // A computer that sleeps doesn't count the time, so it looks again now and then.
                 let wait = wait.map_or(LATER, |wait| wait.as_millis() as u64 + 1000);

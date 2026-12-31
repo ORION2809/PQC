@@ -208,7 +208,10 @@ async fn note(client: &Client, user: &UserId, said: Said) -> Result<bool> {
     }
     let (_, news) = {
         let mut heard = HEARD.write().expect("not poisoned");
-        let names = heard.entry(own.to_owned()).or_default();
+        // The account was closed in between.
+        let Some(names) = heard.get_mut(own) else {
+            return Ok(false);
+        };
         let is_news = hear(names, user, said, there());
         // Nearly always it's what everyone knows, and the list holds all people ever heard of.
         (is_news, is_news.then(|| names.clone()))

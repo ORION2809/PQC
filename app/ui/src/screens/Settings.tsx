@@ -212,12 +212,15 @@ type Device = { id: string; name: string | null; last_seen: number | null; this:
 
 /** Whoever adds a device to someone's account reads everything from then on. So its owner is asked. */
 export function NewDevices() {
-  const { new_devices: added = [], phase } = useStore(app)
+  const { new_devices: all = [], phase, password_waits: waits } = useStore(app)
+  // One that was about to be removed comes first: everybody still writes to it.
+  const cut = all.filter((device) => device.cut)
+  const added = cut.length ? cut : all
   const which = added.map((device) => device.mark).join()
   const [page, setPage] = useState<'devices' | 'account' | null>(null)
   /** Looked at, but not answered. The next start asks again, and another device does at once. */
   const [later, setLater] = useState('')
-  const [quiet] = useQuiet(phase === 'ready' && which ? which : null)
+  const [quiet] = useQuiet(phase === 'ready' && (which || waits) ? which || 'password' : null)
   const calling = usePart(call, (now) => now?.small === false)
   if (phase !== 'ready') return null
   if (page) {
@@ -228,9 +231,31 @@ export function NewDevices() {
     )
   }
   // Over a call nobody could hang up or mute any more. It's asked afterwards.
-  if (!which || !quiet || later === which || calling) return null
+  if (!quiet || calling) return null
+  if (waits && (!which || later === which)) return (
+    <Dialog title="Is your password changed?" footer={
+      <>
+        <Button look="plain" onClick={() => attempt(run('account.leave_password'))}>Leave it</Button>
+        <Button look="main" onClick={() => setPage('account')}>Change it</Button>
+      </>
+    }>
+      <p>Something came in between when you changed it. If it’s still the old one, whoever knows that can sign in. Change it once more to be sure.</p>
+    </Dialog>
+  )
+  if (!which || later === which) return null
   const one = added.length === 1
   const there = added.filter((device) => !device.gone)
+  if (cut.length) return (
+    <Dialog title={one ? 'This device isn’t removed yet' : 'These devices aren’t removed yet'} footer={
+      <>
+        <Button look="plain" onClick={() => attempt(run('trust.know_devices', { devices: added.map((device) => device.mark) }))}>Keep {one ? 'it' : 'them'}</Button>
+        <Button look="main" onClick={() => setPage('devices')}>Remove {one ? 'it' : 'them'}</Button>
+      </>
+    }>
+      {added.map((device) => <Row key={device.mark} icon={Laptop} title={device.name || 'Unnamed device'} />)}
+      <p>Something came in between when you removed {one ? 'it' : 'them'}. {one ? 'It' : 'They'} can still read your chats, so remove {one ? 'it' : 'them'} again.</p>
+    </Dialog>
+  )
   return (
     <Dialog title={one ? 'Did you add this device?' : 'Did you add these devices?'} footer={
       <>
@@ -242,6 +267,27 @@ export function NewDevices() {
       {there.length
         ? <p>{one ? 'It' : 'They'} can read your chats. If you don’t know {one ? 'it' : 'one of them'}, remove it, then change your password and your recovery key.</p>
         : <p>{one ? 'It' : 'They'} could read your chats. If you don’t know {one ? 'it' : 'one of them'}, change your password and your recovery key.</p>}
+    </Dialog>
+  )
+}
+
+/** Nobody can check any more whom the old identity had blocked. To say nothing would let them all write again. */
+export function BlockedBefore() {
+  const { blocked_before: people = [], phase } = useStore(app)
+  const [quiet] = useQuiet(phase === 'ready' && people.length ? people.join() : null)
+  const calling = usePart(call, (now) => now?.small === false)
+  if (phase !== 'ready' || !people.length || !quiet || calling) return null
+  const one = people.length === 1
+  const answer = (keep: string[]) => attempt(run('people.keep_blocked', { people: keep }))
+  return (
+    <Dialog title={one ? 'Keep this person blocked?' : 'Keep these people blocked?'} footer={
+      <>
+        <Button look="plain" onClick={() => answer([])}>Unblock</Button>
+        <Button look="main" onClick={() => answer(people)}>Keep blocked</Button>
+      </>
+    }>
+      <div className="people">{people.map((user) => <PersonRow key={user} person={{ user_id: user, name: null, avatar: null }} />)}</div>
+      <p>Your server says you had blocked {one ? 'them' : 'them all'}. This device can’t check that. You can unblock anyone later in Settings.</p>
     </Dialog>
   )
 }

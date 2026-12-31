@@ -32,7 +32,11 @@ export type AppState = {
   key_gone?: boolean
   connection?: 'online' | 'connecting' | 'offline'
   /** Approved an hour ago or earlier, and the user hasn't said yet that they know them. */
-  new_devices?: { id: string; mark: string; name: string | null; at: number; gone?: boolean }[]
+  /** After starting over: whom this person had blocked, as only the server says. */
+  blocked_before?: string[]
+  /** The app was closed while the password was being changed. */
+  password_waits?: boolean
+  new_devices?: { id: string; mark: string; name: string | null; at: number; gone?: boolean; cut?: boolean }[]
 }
 
 export type Content = {
