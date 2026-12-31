@@ -1519,15 +1519,14 @@ mod timed_tests {
 
         let items = room_event_cache.events().await.unwrap();
 
-        // Because the persisted content was invalid, the room store is reset:
-        // there are no events in the cache.
-        assert!(items.is_empty());
+        // Not as upstream, where all is gone then: only the order was invalid, and
+        // it's made again.
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].event_id(), Some(event_id!("$42")));
 
-        // Storage doesn't contain anything. It would also be valid that it
-        // contains a single initial empty items chunk.
         let raw_chunks =
             event_cache_store.load_all_chunks(LinkedChunkId::Room(room_id.into())).await.unwrap();
-        assert!(raw_chunks.is_empty());
+        assert_eq!(raw_chunks.len(), 1);
     }
 
     async fn sync_events(room_event_cache: &RoomEventCache, events: Vec<Event>) {
@@ -2334,31 +2333,26 @@ mod timed_tests {
         let events = room_event_cache.events().await.unwrap();
         assert_eq!(events.len(), 1);
 
-        // Shrink while loading the last chunk fails: the chunks' metadata are
-        // loaded, but the storage is then cleared.
+        // Shrink while loading the last chunk fails. Not as upstream, where the
+        // storage is cleared then: a disk that is busy for a moment doesn't cost
+        // anybody their messages.
         event_cache_store.fail_next_last_chunk_load();
-        room_event_cache
-            .inner
-            .state
-            .reload_no_preprocessing()
-            .await
-            .expect("shrinking should succeed");
-
-        // Reading the events lazily creates a new first chunk.
-        assert!(room_event_cache.events().await.unwrap().is_empty());
+        assert!(room_event_cache.inner.state.reload_no_preprocessing().await.is_err());
+        assert_eq!(room_event_cache.events().await.unwrap().len(), 1);
 
         event_cache_store.stop_failing_next_last_chunk_load();
-
-        // Shrinking again must not panic: the order tracker must not have kept
-        // the metadata of the chunks that have been cleared.
         room_event_cache
             .inner
             .state
             .reload_no_preprocessing()
             .await
             .expect("shrinking should succeed");
+        assert_eq!(room_event_cache.events().await.unwrap().len(), 1);
 
-        assert!(room_event_cache.events().await.unwrap().is_empty());
+        // Everything is still there.
+        let outcome = room_event_cache.pagination().run_backwards_once(20).await.unwrap();
+        assert_eq!(outcome.events.len(), 1);
+        assert_eq!(room_event_cache.events().await.unwrap().len(), 2);
     }
 
     #[async_test]

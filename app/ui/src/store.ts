@@ -184,10 +184,11 @@ export async function handOver(room: string, words: string, send: () => Promise<
 /** Chats that this person is just leaving, so that nobody tells them. */
 export const leaving = new Set<string>()
 /** What someone made of a message that they were changing, when they went away before it was saved. */
-export const halfChanged = new Map<string, { room: string; text: string }>()
-export function keepChange(item: string, room: string, text: string) {
+export const halfChanged = new Map<string, { room: string; text: string; from: string }>()
+/** `from`: what the message said until then. */
+export function keepChange(item: string, room: string, text: string, from: string) {
   // The text box goes a moment after everything else.
-  if (!CLOSED.includes(app.get().phase) && !gone.has(room)) halfChanged.set(item, { room, text })
+  if (!CLOSED.includes(app.get().phase) && !gone.has(room)) halfChanged.set(item, { room, text, from })
 }
 type Answers = { reply_to?: string | null }
 export const unsentVoices = new Map<string, Ready & Answers>()

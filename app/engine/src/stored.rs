@@ -4,6 +4,7 @@
 //! arrives after them. The same goes for deletions. So this follows what is stored, however it came.
 
 use std::{
+    collections::BTreeSet,
     sync::{Arc, Weak},
     time::Duration,
 };
@@ -11,8 +12,9 @@ use std::{
 use matrix_sdk::{
     Room, RoomState,
     deserialized_responses::TimelineEvent,
+    event_cache::History,
     ruma::{
-        EventId, OwnedEventId,
+        EventId, OwnedEventId, OwnedRoomId,
         events::room::{message::OriginalSyncRoomMessageEvent, redaction::SyncRoomRedactionEvent},
     },
 };
@@ -29,6 +31,82 @@ use crate::{
 const FILES_LAST: u64 = 30 * 24 * 60 * 60 * 1000;
 /// Whether everything that was stored before this existed was looked at.
 const LOOKED: &[u8] = b"nacre.stored.looked";
+
+/// So long until it's looked at again whether older messages are missing, when some still are and when
+/// none are.
+const SOON: Duration = Duration::from_secs(60);
+const LATER: Duration = Duration::from_secs(60 * 60);
+/// The same as long as this device waits for its approval.
+const NOT_YET: Duration = Duration::from_secs(10);
+/// Between two pieces, so that whatever the person does comes first.
+const A_MOMENT: Duration = Duration::from_millis(500);
+
+/// A new device shows the newest messages of each chat. What came before is fetched bit by bit, because
+/// the server deletes it after a while, and then no scrolling brings it back. The search finds it then,
+/// too.
+async fn fetch_history(account: Weak<Active>) {
+    // Where the server has no more, although it doesn't say so.
+    let mut complete = BTreeSet::new();
+    for turn in 0_u32.. {
+        // Right after signing in, not all of them are here yet.
+        let mut rest = turn < 5;
+        let Some(rooms) = rooms_of(&account).await else {
+            tokio::time::sleep(NOT_YET).await;
+            continue;
+        };
+        for (id, room) in rooms {
+            loop {
+                let Some(active) = account.upgrade() else {
+                    return;
+                };
+                // Nothing comes in above what somebody is reading, unless it stays open for long.
+                let is_open = active.timelines.lock().await.contains_key(id.as_str());
+                if complete.contains(&id) || room.state() != RoomState::Joined {
+                    break;
+                }
+                let Some(cache) = active.client.event_cache() else {
+                    return;
+                };
+                if is_open && turn % 10 != 9 {
+                    rest |= cache.has_gaps(&id).await.unwrap_or(true);
+                    break;
+                }
+                let history = cache.fetch_history(&id).await;
+                drop(active);
+                match history {
+                    Ok(History::Complete) => drop(complete.insert(id.clone())),
+                    Ok(History::HasMore) => {
+                        tokio::time::sleep(A_MOMENT).await;
+                        continue;
+                    }
+                    Ok(History::Failed) => rest = true,
+                    Err(error) => {
+                        tracing::warn!("Older messages stay on the server for now: {error}");
+                        rest = true;
+                    }
+                }
+                break;
+            }
+        }
+        tokio::time::sleep(if rest { SOON } else { LATER }).await;
+    }
+}
+
+/// The chats, those with the newest messages first. None as long as this device isn't approved: it couldn't
+/// open what it gets.
+async fn rooms_of(account: &Weak<Active>) -> Option<Vec<(OwnedRoomId, Room)>> {
+    let active = account.upgrade()?;
+    let own = active.client.encryption().get_own_device().await;
+    if !matches!(own, Ok(Some(own)) if own.is_cross_signed_by_owner()) {
+        return None;
+    }
+    let mut rooms = active.client.joined_rooms();
+    rooms.sort_by_key(|room| std::cmp::Reverse(room.recency_stamp()));
+    let with_ids = rooms
+        .into_iter()
+        .map(|room| (room.room_id().to_owned(), room));
+    Some(with_ids.collect())
+}
 
 impl Engine {
     pub(crate) fn watch_what_is_stored(&self, active: &Arc<Active>) {
@@ -116,6 +194,7 @@ impl Engine {
                     tracing::warn!("Couldn't look for what is missing: {error}");
                 }
             }
+            fetch_history(weak).await;
         });
     }
 

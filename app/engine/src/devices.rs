@@ -258,12 +258,16 @@ async fn look(active: &Active) -> Result<Option<Duration>> {
     if let Err(error) = &told {
         tracing::warn!("A new device doesn't know yet what this one knows: {error}");
     }
+    let given = crate::trust::give_backup_key(client, &clear).await;
+    if let Err(error) = &given {
+        tracing::warn!("A new device doesn't have the key of the backup yet: {error}");
+    }
     let due = devices
         .iter()
         .filter_map(|device| Some(known.added(&mark(device))? + later(device)));
     let next = due.filter(|at| *at > now()).min();
     let next = next.map(|at| Duration::from_millis(at - now()));
-    let again = (!matches!(told, Ok(true))).then_some(TELL_AGAIN);
+    let again = (!matches!((&told, &given), (Ok(true), Ok(true)))).then_some(TELL_AGAIN);
     Ok(next.into_iter().chain(again).min())
 }
 

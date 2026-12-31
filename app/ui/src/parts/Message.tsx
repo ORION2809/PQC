@@ -255,7 +255,7 @@ function Body({ item, nameOf, early }: { item: Item; nameOf: (user: string) => s
   if (item.type === 'text' || !item.file) return text
   return (
     <>
-      <FileView kind={item.type!} file={item.file} sent={Boolean(item.event)} />
+      <FileView kind={item.type!} file={item.file} at={item.at} sent={Boolean(item.event)} />
       {text}
     </>
   )
@@ -302,20 +302,21 @@ function UnclearLink({ link, host, href }: { link: string; host: string; href: s
   )
 }
 
-function FileView({ kind, file, sent }: { kind: string; file: FileInfo; sent: boolean }) {
+function FileView({ kind, file, at, sent }: { kind: string; file: FileInfo; at: number; sent: boolean }) {
   const away = useNotHere(file.source)
   return (
     <>
       <FileBox kind={kind} file={file} sent={sent} away={away} />
-      {away && <Away />}
+      {away && <Away at={at} />}
     </>
   )
 }
 
 /** The server forgets files. One that didn't come by itself would be gone then. */
-function Away() {
+function Away({ at }: { at: number }) {
   const [days, setDays] = useState<number | null>(null)
   useEffect(() => { run<{ days: number | null }>('account.server_keeps').then((answer) => setDays(answer.days), () => {}) }, [])
+  if (days && at < Date.now() - days * 86_400_000) return <small className="away">Not on this device. The server deleted it {days} days after it was sent.</small>
   return <small className="away">Not on this device yet.{days ? ` The server deletes it ${days} days after it was sent, so open it before that.` : ' It comes when you open it.'}</small>
 }
 

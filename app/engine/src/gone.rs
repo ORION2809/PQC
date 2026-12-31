@@ -563,6 +563,7 @@ impl Active {
             self.forget_late_keys(room).await?;
         } else {
             self.client.encryption().forget_room_keys(room).await?;
+            rooms::forget_contact(&self.client, room).await?;
         }
         if !one.emptied {
             self.change_gone(|gone| {

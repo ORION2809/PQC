@@ -16,9 +16,14 @@ use std::collections::{HashMap, HashSet};
 
 use matrix_sdk_base::{
     deserialized_responses::TimelineEventKind,
-    event_cache::{Event, Gap, store::EventCacheStoreLockGuard},
+    event_cache::{
+        Event, Gap,
+        store::{DEFAULT_CHUNK_CAPACITY, EventCacheStoreError, EventCacheStoreLockGuard},
+    },
     executor::spawn,
-    linked_chunk::{ChunkMetadata, LinkedChunkId, OwnedLinkedChunkId, Update},
+    linked_chunk::{
+        ChunkIdentifier, ChunkMetadata, LinkedChunkId, OwnedLinkedChunkId, Position, Update,
+    },
 };
 use ruma::{EventId, RoomId, events::relation::RelationType, serde::Raw};
 use tracing::{error, trace};
@@ -276,17 +281,54 @@ pub(super) async fn go_back_to_what_is_stored(
     };
 
     if let Err(error) = stored.await {
-        // What is stored can't be used either. All of it can be asked for again.
-        error!(?linked_chunk_id, %error, "Couldn't go back to the stored events, clearing them");
+        // Nothing of it is in memory then. It's still stored, and read again later.
+        error!(?linked_chunk_id, %error, "Couldn't go back to the stored events");
 
-        if let Err(error) =
-            store.handle_linked_chunk_updates(linked_chunk_id, vec![Update::Clear]).await
-        {
-            error!(?linked_chunk_id, %error, "Couldn't clear the stored events");
+        if let Err(error) = repair_order(store, linked_chunk_id, error).await {
+            error!(?linked_chunk_id, %error, "The stored events stay as they are");
         }
         event_linked_chunk.reset();
         let _ = event_linked_chunk.store_updates().take();
     }
+}
+
+/// Not part of the upstream SDK: what to do when a room's stored events couldn't
+/// be read. Returns the error, unless their order is broken and could be made
+/// again. Then they can be read now.
+///
+/// Upstream throws all of them away after any error, because the server has them.
+/// This app's server keeps messages for 30 days, so older ones would be gone for
+/// good, and a single read that failed on a busy disk would be enough.
+pub(super) async fn repair_order(
+    store: &EventCacheStoreLockGuard,
+    linked_chunk_id: LinkedChunkId<'_>,
+    error: EventCacheError,
+) -> Result<()> {
+    let is_broken = matches!(
+        error,
+        EventCacheError::InvalidLinkedChunkMetadata { .. }
+            | EventCacheError::LinkedChunkLoader(_)
+            | EventCacheError::Storage(EventCacheStoreError::InvalidData { .. })
+    );
+    if !is_broken {
+        return Err(error);
+    }
+
+    // The events themselves are stored apart from their order.
+    let mut events = store.get_room_events(linked_chunk_id.room_id(), None, None).await?;
+    events.retain(|event| event.event_id().is_some());
+    events.sort_by_key(|event| event.timestamp());
+    error!(?linked_chunk_id, %error, events = events.len(), "Putting the stored events in order again");
+
+    let mut updates = vec![Update::Clear];
+    let mut previous = None;
+    for (number, events) in events.chunks(DEFAULT_CHUNK_CAPACITY).enumerate() {
+        let new = ChunkIdentifier::new(number as u64);
+        updates.push(Update::NewItemsChunk { previous, new, next: None });
+        updates.push(Update::PushItems { at: Position::new(new, 0), items: events.to_vec() });
+        previous = Some(new);
+    }
+    Ok(store.handle_linked_chunk_updates(linked_chunk_id, updates).await?)
 }
 
 /// Strips the bundled relations from a collection of events.

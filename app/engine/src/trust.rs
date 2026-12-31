@@ -1,6 +1,7 @@
 //! Devices, identities, the recovery key and the encrypted backup.
 
 use std::{
+    collections::BTreeSet,
     sync::{Arc, Weak, atomic::Ordering},
     time::{Duration, Instant},
 };
@@ -41,7 +42,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::time::timeout;
 
-use crate::{Active, Engine, Error, Result, account, done, parse};
+use crate::{Active, Engine, Error, Result, account, devices, done, parse};
 
 /// What protects the account right now. All of it is read from live state.
 #[derive(Serialize)]
@@ -264,6 +265,77 @@ pub(crate) async fn is_from_own_device(client: &Client, message: &ToDeviceMessag
     let device = client.encryption().get_device(&info.sender, device).await;
     // One that was removed here has nothing to say any more.
     matches!(device, Ok(Some(device)) if !device.is_blacklisted())
+}
+
+/// Those that it didn't reach.
+async fn send_backup_key(
+    client: &Client,
+    devices: Vec<&Device>,
+    key: &SymmetricBackupKey,
+) -> Result<Vec<OwnedDeviceId>> {
+    let message = BackupKey {
+        key: key.to_base64().to_string(),
+    };
+    let content: Raw<AnyToDeviceEventContent> = Raw::new(&message)?.cast_unchecked();
+    let strategy = CollectStrategy::IdentityBasedStrategy;
+    let missed = client
+        .encryption()
+        .encrypt_and_send_raw_to_device(devices, BACKUP_KEY_EVENT, content, strategy)
+        .await?;
+    Ok(missed.into_iter().map(|(_, device)| device).collect())
+}
+
+/// Which devices got the key of the backup from this one, and of which.
+const GIVEN: &[u8] = b"nacre.backup.given";
+
+#[derive(Default, PartialEq, Serialize, Deserialize)]
+struct Given {
+    version: String,
+    devices: BTreeSet<String>,
+}
+
+/// Give the key of the backup to those of the user's approved devices that don't have it from this one. One
+/// that was approved with pictures gets it nowhere else, and couldn't open anything from before. Returns
+/// whether all have it.
+pub(crate) async fn give_backup_key(client: &Client, devices: &[&Device]) -> Result<bool> {
+    let backup = client.encryption().symmetric_backup();
+    let (Some(version), Some(key)) = (backup.version().await?, backup.key().await?) else {
+        return Ok(true);
+    };
+    let store = client.state_store();
+    let saved = store.get_custom_value(GIVEN).await?;
+    let saved = saved.and_then(|saved| serde_json::from_slice::<Given>(&saved).ok());
+    let before = saved
+        .filter(|saved| saved.version == version)
+        .unwrap_or_default();
+    let there: Vec<_> = devices
+        .iter()
+        .copied()
+        .filter(|device| !device.is_blacklisted())
+        .collect();
+    let new: Vec<_> = there
+        .iter()
+        .copied()
+        .filter(|device| !before.devices.contains(&devices::mark(device)))
+        .collect();
+    let missed = if new.is_empty() {
+        Vec::new()
+    } else {
+        send_backup_key(client, new, &key).await?
+    };
+    let have = there
+        .iter()
+        .filter(|device| !missed.iter().any(|one| one == device.device_id()));
+    let given = Given {
+        version,
+        devices: have.map(|device| devices::mark(device)).collect(),
+    };
+    if given != before {
+        store
+            .set_custom_value(GIVEN, serde_json::to_vec(&given)?)
+            .await?;
+    }
+    Ok(missed.is_empty())
 }
 
 /// There as long as a new recovery key was made and nobody said that they have it.
@@ -851,21 +923,7 @@ impl Engine {
         if devices.is_empty() {
             return;
         }
-        let message = BackupKey {
-            key: key.to_base64().to_string(),
-        };
-        let content: Raw<AnyToDeviceEventContent> =
-            Raw::new(&message).expect("valid JSON").cast_unchecked();
-        let strategy = CollectStrategy::IdentityBasedStrategy;
-        let sent = encryption
-            .encrypt_and_send_raw_to_device(
-                devices.iter().collect(),
-                BACKUP_KEY_EVENT,
-                content,
-                strategy,
-            )
-            .await;
-        if let Err(error) = sent {
+        if let Err(error) = send_backup_key(client, devices.iter().collect(), &key).await {
             tracing::warn!("The other devices didn't get the backup's key: {error}");
         }
     }
@@ -900,6 +958,11 @@ impl Engine {
         let key = SymmetricBackupKey::from_base64(&key)
             .map_err(|_| Error::bad_request("It isn’t a key."))?;
         let backup = active.client.encryption().symmetric_backup();
+        let known = backup.key().await?;
+        if backup.is_enabled().await? && known.as_ref() == Some(&key) {
+            store.remove_custom_value(NEW_BACKUP_KEY).await?;
+            return Ok(());
+        }
         // Only if the server's backup was made with this key.
         match backup.enable_with_key(&key).await {
             Err(BackupError::OtherKey) => {
@@ -907,6 +970,10 @@ impl Engine {
                 return Err(BackupError::OtherKey.into());
             }
             used => used?,
+        }
+        if known.is_none() {
+            // This device was approved with pictures. What was written before opens now.
+            backup.restore().await?;
         }
         store.remove_custom_value(NEW_BACKUP_KEY).await?;
         backup.upload().await?;

@@ -5,7 +5,7 @@ import { Avatar, Button, Dialog, layers, letterOf } from '../parts/basics'
 import { call, type Call, canShareScreen, choose, chosen, devices, flipCamera, joinCall, leaveCall, type Seat, setCamera, setMic, setScreen } from '../call'
 import { listen, run } from '../engine'
 import { length, shortName } from '../format'
-import { app, attempt, connection, openChat, ringing, rooms, say, stopRinging, useStore } from '../store'
+import { app, attempt, connection, markRead, openChat, ringing, rooms, say, stopRinging, useStore } from '../store'
 import { endCall, showCall } from '../notifications'
 import { closeWindows, inView, OPEN_WINDOWS } from '../system'
 import type { Ringing, RoomInfo } from '../types'
@@ -164,6 +164,9 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
     // The call would be behind them.
     closeWindows()
     void openChat(ring.room)
+    // Behind the call nobody sees the chat, and on this person's other devices it would stand there as a
+    // missed one. Whatever else is unread stays unread.
+    if ((room.unread ?? 0) <= 1) void markRead(ring.room, { event: ring.event })
     await attempt(joinCall(room, video, { rings: false, answers: ring.event }))
   }
   return (

@@ -112,6 +112,8 @@ export type RoomSummary = {
   people: number
   preview: { own: boolean; state?: string; sender?: string; name?: string; content: Content } | null
   at: number | null
+  /** Nothing that was written there is known here: not yet, or not any more. */
+  quiet?: boolean
 }
 
 /** What is missing in someone's security keys. With all but `older`, nothing is sent to them. */

@@ -272,7 +272,13 @@ impl Engine {
         if waiting.is_empty() {
             return;
         }
-        for (id, Read { event, quietly, .. }) in waiting {
+        for (id, read) in waiting {
+            let Read {
+                event,
+                quietly,
+                marked,
+                ..
+            } = read;
             let Some(room) = active.client.get_room(&id) else {
                 active.reads.all().remove(&id);
                 active.reads.save(&active.client).await;
@@ -286,7 +292,10 @@ impl Engine {
             let answer = async {
                 room.send_single_receipt(kind, ReceiptThread::Unthreaded, event.clone())
                     .await?;
-                active.reads.flag(&room, false).await?;
+                // A mark that was set since then, on another device as well, counts.
+                if marked {
+                    active.reads.flag(&room, false).await?;
+                }
                 Ok::<_, matrix_sdk::Error>(())
             };
             let answer = crate::error::soon(answer).await;

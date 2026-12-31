@@ -142,6 +142,11 @@ impl SymmetricBackup {
         })
     }
 
+    /// The version that this device uses, as the server names it.
+    pub async fn version(&self) -> Result<Option<String>> {
+        Ok(self.state().await?.filter(|state| !state.replaced).map(|state| state.version.clone()))
+    }
+
     /// Set the backup up with a new key, or go on with the one in use.
     pub async fn enable(&self) -> Result<SymmetricBackupKey> {
         let key = match self.key().await? {

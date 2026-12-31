@@ -101,13 +101,16 @@ pub(crate) struct BackPaginationRequest {
 }
 
 /// Not part of the upstream SDK: number of network paginations allowed to fill
-/// a gap.
+/// a gap, before other rooms get their turn.
 const GAP_MAX_BATCHES: usize = 10;
 /// Not part of the upstream SDK: so many empty pages in a row are followed.
 const MOST_EMPTY_PAGES: usize = 10;
 /// Not part of the upstream SDK: how long to wait after a failure, at first and
 /// at most.
 const GAP_FIRST_PAUSE: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 5000 });
+/// Not part of the upstream SDK: how long others have before a large gap goes
+/// on.
+const GAP_SHORT_PAUSE: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 1000 });
 const GAP_LONGEST_PAUSE: Duration = Duration::from_secs(5 * 60);
 
 impl BackPaginationQueue {
@@ -136,9 +139,19 @@ impl BackPaginationQueue {
 
         spawn(async move {
             let mut pause = GAP_FIRST_PAUSE;
-            while handle.join().await.reason == BackPaginationStopReason::Failed {
-                sleep(pause).await;
-                pause = (pause * 2).min(GAP_LONGEST_PAUSE);
+            loop {
+                match handle.join().await.reason {
+                    BackPaginationStopReason::Failed => {
+                        sleep(pause).await;
+                        pause = (pause * 2).min(GAP_LONGEST_PAUSE);
+                    }
+                    // A larger gap. It goes on where it stopped.
+                    BackPaginationStopReason::LimitReached => {
+                        sleep(GAP_SHORT_PAUSE).await;
+                        pause = GAP_FIRST_PAUSE;
+                    }
+                    _ => return,
+                }
                 let Some(inner) = queue.upgrade() else { return };
                 let Ok(again) = (Self { inner }).enqueue(request(&room_id, &last_before)) else {
                     return;
@@ -147,6 +160,44 @@ impl BackPaginationQueue {
             }
         });
     }
+
+    /// Not part of the upstream SDK: ask for a part of what was said before the
+    /// first event that is here, after everything else that waits.
+    pub(super) async fn fetch_history(&self, room_id: &RoomId) -> History {
+        let handle = self.enqueue(BackPaginationRequest {
+            room_id: room_id.to_owned(),
+            priority: Priority::Low,
+            stop: Box::new(|_| ControlFlow::Continue(())),
+            batch_size: BATCH_SIZE,
+            limit: BackPaginationLimit::NetworkOnly(GAP_MAX_BATCHES),
+            up_to: None,
+        });
+        let Ok(handle) = handle else { return History::Failed };
+        match handle.join().await.reason {
+            BackPaginationStopReason::ReachedTimelineStart
+            | BackPaginationStopReason::NoDataAvailable
+            | BackPaginationStopReason::Skipped => History::Complete,
+            // It can also have been the request for a gap.
+            BackPaginationStopReason::LimitReached | BackPaginationStopReason::StopConditionMet => {
+                History::HasMore
+            }
+            BackPaginationStopReason::Failed | BackPaginationStopReason::Cancelled => {
+                History::Failed
+            }
+        }
+    }
+}
+
+/// Not part of the upstream SDK: what became of
+/// [`EventCache::fetch_history`][super::EventCache::fetch_history].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum History {
+    /// All that the server has is here.
+    Complete,
+    /// There is more to ask for.
+    HasMore,
+    /// The server didn't answer, for example.
+    Failed,
 }
 
 /// A limit on the number of paginations of a [`BackPaginationRequest`].
@@ -767,8 +818,8 @@ mod tests {
     use ruma::{EventId, RoomId, event_id, user_id};
 
     use super::{
-        BackPaginationLimit, BackPaginationRequest, BackPaginationStopReason, PendingRequest,
-        Priority, cancellation_for, next_runnable, try_coalesce,
+        BackPaginationLimit, BackPaginationRequest, BackPaginationStopReason, History,
+        PendingRequest, Priority, cancellation_for, next_runnable, try_coalesce,
     };
     use crate::{
         Client,
@@ -1120,6 +1171,79 @@ mod tests {
         );
         // Nobody asks for more than what was missing.
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+
+    /// A device that was away from a busy chat for long misses more than one run
+    /// asks for. And what was said before its first message comes when it's asked
+    /// for, piece by piece, down to the start.
+    #[async_test]
+    async fn test_a_large_gap_and_the_history_fill() {
+        let server = MatrixMockServer::new().await;
+        let client = server
+            .client_builder()
+            .on_builder(|builder| builder.with_enable_automatic_back_pagination(true))
+            .build()
+            .await;
+        let cache = client.event_cache().unwrap();
+        let room_id: &RoomId = TestRoom::Default.into();
+        let f = EventFactory::new().room(room_id).sender(client.user_id().unwrap());
+        let message = |id: &str| f.text_msg(id).event_id(&EventId::parse(id).unwrap());
+        // Each page has one message, and the last one ends with `after`.
+        let pages = async |name: &str, count: usize, after: Option<&str>| {
+            for page in 0..count {
+                let is_last = page + 1 == count;
+                let mut events =
+                    vec![message(&format!("${name}{:02}", count - page)).into_raw_timeline()];
+                events.extend(
+                    after.filter(|_| is_last).map(|after| message(after).into_raw_timeline()),
+                );
+                let mut answer = RoomMessagesResponseTemplate::default().events(events);
+                if !is_last {
+                    answer = answer.end_token(&format!("{name}{}", page + 1));
+                } else if after.is_some() {
+                    // What was said before that is the history.
+                    answer = answer.end_token("history0");
+                }
+                server
+                    .mock_room_messages()
+                    .match_from(&format!("{name}{page}"))
+                    .ok(answer)
+                    .mock_once()
+                    .mount()
+                    .await;
+            }
+        };
+        let here = async || {
+            let mut stored = cache.stored_events(room_id).await.unwrap();
+            stored.sort_by_key(|event| event.event_id().map(ToOwned::to_owned));
+            stored.len()
+        };
+
+        let known = JoinedRoomBuilder::new(room_id)
+            .set_timeline_prev_batch("history0")
+            .add_timeline_event(message("$known"));
+        server.sync_room(&client, known).await;
+        pages("missed", 25, Some("$known")).await;
+        let news = JoinedRoomBuilder::new(room_id)
+            .set_timeline_limited()
+            .set_timeline_prev_batch("missed0")
+            .add_timeline_event(message("$news"));
+        server.sync_room(&client, news).await;
+        for _ in 0..200 {
+            if here().await == 27 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(here().await, 27);
+
+        pages("history", 13, None).await;
+        assert_eq!(cache.fetch_history(room_id).await.unwrap(), History::HasMore);
+        assert_eq!(here().await, 37);
+        assert_eq!(cache.fetch_history(room_id).await.unwrap(), History::Complete);
+        assert_eq!(here().await, 40);
+        // Nothing is missing any more, and nobody is asked.
+        assert_eq!(cache.fetch_history(room_id).await.unwrap(), History::Complete);
     }
 
     /// The connection breaks while it asks for what is missing. It asks again.

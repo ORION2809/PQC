@@ -161,7 +161,7 @@ function follow(now: Call) {
   if (!right || right === now.call || now.status === 'connecting') return
   void joinCall({ ...now, id: now.room }, wanted.camera, { mic: wanted.mic, rings: false }).catch((error) => say(words(error), 'error'))
 }
-listen('calls.declined', ({ room, event }: { room: string; event: string }) => {
+listen('calls.declined', ({ room, event, by }: { room: string; event: string; by: string }) => {
   // The other one called at the same moment, and gave that up to come into this call.
   // Or the one who called says once more that they gave up an earlier ring.
   if (ring && event !== ring) return
@@ -170,8 +170,12 @@ listen('calls.declined', ({ room, event }: { room: string; event: string }) => {
   if (!ring && now?.status === 'connecting') return
   if (now?.room === room && now.direct && now.seats.length < 2) {
     // The one who called can also have given up, just when we answered.
-    say(started ? `${now.name} declined.` : 'The call ended.')
-    void leaveCall()
+    // On their second device somebody can press “Decline” just after the first one answered. That one is in the call.
+    void run<{ members: { user: string }[] }>('calls.members', { room }).catch(() => ({ members: [] })).then(({ members }) => {
+      if (call.get()?.call !== now.call || members.some(({ user }) => user === by)) return
+      say(started ? `${now.name} declined.` : 'The call ended.')
+      void leaveCall()
+    })
   }
 })
 listen('calls.removed', ({ room }: { room: string }) => {

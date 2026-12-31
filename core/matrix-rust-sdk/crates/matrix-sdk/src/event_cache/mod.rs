@@ -84,7 +84,7 @@ pub use redecryptor::{DecryptionRetryRequest, RedecryptorReport};
 
 pub(crate) use self::caches::room::RFindMapOutcome;
 pub use self::{
-    back_pagination_queue::BackPaginationQueue,
+    back_pagination_queue::{BackPaginationQueue, History},
     caches::{
         TimelineVectorDiffs,
         event_focused::{EventFocusThreadMode, EventFocusedCache, EventFocusedCacheKey},
@@ -651,6 +651,19 @@ impl EventCache {
             queue.fill_gap(room_id, &event_id);
         }
         Ok(true)
+    }
+
+    /// Not part of the upstream SDK: ask for a part of what was said in a room
+    /// before the first event that is saved. The server doesn't keep it for ever,
+    /// so a new device can't wait until somebody scrolls there.
+    pub async fn fetch_history(&self, room_id: &RoomId) -> Result<History> {
+        if !self.has_gaps(room_id).await? {
+            return Ok(History::Complete);
+        }
+        Ok(match self.back_pagination_queue() {
+            Some(queue) => queue.fetch_history(room_id).await,
+            None => History::Complete,
+        })
     }
 
     /// Not part of the upstream SDK: every event that gets into the store or
