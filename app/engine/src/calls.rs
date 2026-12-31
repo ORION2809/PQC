@@ -1597,6 +1597,26 @@ fn right_call<'a>(all: &'a [InCall], mine: &'a str, started: u64) -> &'a str {
     }
 }
 
+/// Whether this user has been in a call there since then, on any device. What says that they were in one
+/// stays, empty, when they leave.
+pub(crate) async fn was_in_one_since(room: &Room, then: u64) -> bool {
+    let events = room
+        .get_state_events(StateEventType::from(CALL_MEMBER))
+        .await;
+    events.unwrap_or_default().into_iter().any(|event| {
+        let RawAnySyncOrStrippedState::Sync(event) = event else {
+            return false;
+        };
+        event
+            .get_field::<OwnedUserId>("sender")
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some(room.own_user_id())
+            && event.get_field::<u64>("origin_server_ts").ok().flatten() >= Some(then)
+    })
+}
+
 async fn everyone_in_calls(room: &Room) -> Result<Vec<InCall>> {
     let events = room
         .get_state_events(StateEventType::from(CALL_MEMBER))

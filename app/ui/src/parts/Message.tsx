@@ -123,6 +123,8 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, w
   const canForward = isMessage && Boolean(item.event)
   const canAct = canForward && !over
   const canAnswer = canAct && writable
+  // It hasn't gone out yet. The queue sends the new words in place of the old ones.
+  const waits = isMessage && !item.event && item.state !== 'failed'
 
   return (
     <InRow.Provider value={stay}>
@@ -199,7 +201,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, w
             menu.link ? { icon: Copy, label: 'Copy link', run: () => copy(menu.link!) } : null,
             item.text ? { icon: Copy, label: 'Copy text', run: () => copy(item.text!) } : null,
             canForward ? { icon: Forward, label: 'Forward', run: () => setForwarding(true) } : null,
-            item.editable && item.type === 'text' && canAnswer ? { icon: Pencil, label: 'Edit', run: () => onEdit(item) } : null,
+            item.editable && item.type === 'text' && (canAnswer || (waits && writable && !over)) ? { icon: Pencil, label: 'Edit', run: () => onEdit(item) } : null,
             item.own && item.event && !over ? { icon: Trash2, label: 'Delete for everyone', danger: true, run: () => setDeleting(true) } : null,
             !item.event ? { icon: Trash2, label: 'Don’t send', danger: true, run: () => void attempt(run('timeline.cancel', which)) } : null,
           ]}

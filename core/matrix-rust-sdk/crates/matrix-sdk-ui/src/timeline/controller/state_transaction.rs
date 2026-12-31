@@ -855,6 +855,7 @@ impl<'a, P: RoomDataProvider> TimelineStateTransaction<'a, P> {
             TimelineEventKind::UnableToDecrypt { utd_info, event } => (event, Some(utd_info)),
             _ => (event.kind.into_raw(), None),
         };
+        let shows_reading = matrix_sdk::event_cache::shows_reading(&raw);
 
         let (
             event_id,
@@ -921,6 +922,7 @@ impl<'a, P: RoomDataProvider> TimelineStateTransaction<'a, P> {
         };
 
         // Remember the event. See [`ObservableItems::all_remote_events`].
+        let read_until = shows_reading.then_some(timestamp);
         self.add_or_update_remote_event(
             EventMeta::new(
                 event_id.clone(),
@@ -930,7 +932,7 @@ impl<'a, P: RoomDataProvider> TimelineStateTransaction<'a, P> {
                 thread_root,
             ),
             Some(&sender),
-            Some(timestamp),
+            read_until,
             position,
             room_data_provider,
             settings,
@@ -1155,6 +1157,9 @@ impl<'a, P: RoomDataProvider> TimelineStateTransaction<'a, P> {
         {
             self.load_read_receipts_for_event(&event_id, room_data_provider).await;
 
+            self.maybe_add_implicit_read_receipt(&event_id, sender, timestamp);
+        } else if settings.track_read_receipts.is_enabled() {
+            // Only now it can be opened, and shows that its sender wrote it.
             self.maybe_add_implicit_read_receipt(&event_id, sender, timestamp);
         }
     }

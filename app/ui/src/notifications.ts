@@ -1,11 +1,12 @@
 import { useEffect } from 'react'
 import { call } from './call'
 import { gist } from './format'
+import { missedCall } from './notes'
 import { sameNames, whose, wrote } from './whose'
 import { inApp } from './engine'
 import { unmarked } from './names'
 import { hasPassed } from './shown'
-import { app, followed, notify, openOrShow, openRoom, recoveryKept, ringing, rooms, Store } from './store'
+import { app, connection, followed, notify, openOrShow, openRoom, recoveryKept, ringing, rooms, Store } from './store'
 import { APPLE_TOUCH, closeWindows, inView, isCovered, PHONE } from './system'
 import type { AppState, RoomSummary } from './types'
 
@@ -49,6 +50,7 @@ export function useNotifications(state: AppState) {
     const known = rooms.get()
     let before = known && new Map(known.map((room) => [room.id, room]))
     if (known && PHONE && inApp) knowOlder(known)
+    for (const { id, at } of known ?? []) since.set(id, { at, seen: 0, told: false })
     const asking = [rooms, recoveryKept].map((store) => store.subscribe(askOnce))
     askOnce()
     const stop = rooms.subscribe(() => {
@@ -56,17 +58,28 @@ export function useNotifications(state: AppState) {
       if (!list) return
       if (!before && PHONE && inApp) knowOlder(list)
       // Words that were deleted, or read on another device, don't stay on the screen.
-      for (const [id, { at }] of shown) if (hasPassed(at, list.find((room) => room.id === id))) takeBack(id)
+      for (const [id, one] of shown) {
+        const room = list.find((room) => room.id === id)
+        if (!hasPassed(one.at, room)) continue
+        // The newest was deleted, and the one before it still waits to be read.
+        const older = room && !room.invited && room.unread > 0 && (room.at ?? 0) < one.at && room.preview?.content.kind === 'message' && isForNow(room)
+        // The new one takes its place.
+        if (!older) takeBack(id)
+        else if (notify.get().show_content) show(room, me, true)
+        else one.at = room.at ?? 0
+      }
       for (const [id, one] of calls) {
         const room = list.find((room) => room.id === id)
         // It counts as new a moment after it was shown, and until it was seen on any device.
         if (room?.mentions) one.counted = true
-        else if ((one.counted || !room) && !ringing.get().some((ring) => ring.room === id)) endCall(id)
+        // The caller can have written since, and then the last thing there isn't the call any more.
+        else if (((one.counted && !room?.unread) || !room) && !ringing.get().some((ring) => ring.room === id)) endCall(id)
       }
-      const unread = list.reduce((sum, room) => sum + (room.muted ? 0 : room.unread), 0)
+      const unread = list.reduce((sum, room) => sum + (room.muted ? 0 : room.unread || Number(missedCall(room) !== null)), 0)
       showUnread(unread)
       // One person’s invitations make themselves heard once, until they’re answered.
       const waiting = (user?: string) => !!user && [...before!.values()].some((room) => room.invited && room.inviter?.user_id === user)
+      for (const room of list) if (since.get(room.id)?.at !== room.at) since.set(room.id, { at: room.at, seen: before ? Date.now() : 0, told: false })
       for (const room of before ? list : []) {
         const old = before!.get(room.id)
         // The number alone isn't enough: reading one message and getting the next can arrive as one change.
@@ -74,7 +87,17 @@ export function useNotifications(state: AppState) {
         const isNew = room.invited ? !old?.invited && !waiting(room.inviter?.user_id) : room.unread > (old?.unread ?? 0) || newer
         const { at } = shown.get(room.id) ?? {}
         // What was missed comes in parts after a break, and each makes the number higher. The newest message is the same.
-        if (isNew && (room.invited || at !== (room.at ?? 0)) && isForNow(room)) announce(room, me)
+        // The first news after a break come while the person looks at the list, and the numbers in it say it all.
+        const words = since.get(room.id)!
+        const quiet = isNew && inView() && Date.now() - online < CATCHES_UP
+        if (quiet) words.told = !room.invited
+        // What else was missed comes in parts, and makes the number higher.
+        if (quiet || (words.told && !room.invited)) continue
+        // More are unread, and the newest words are the old ones: there's one that can't be opened, or not yet.
+        const closed = isNew && !room.invited && old?.at === room.at && Date.now() - words.seen > 3000
+        if (closed && at === undefined) lookAgain(room.id, me, room.at)
+        else if (isNew && (room.invited || at !== (room.at ?? 0)) && isForNow(room)) announce(room, me)
+        else if (isNew && room.preview?.own && room.unread > (old?.unread ?? 0)) lookAgain(room.id, me)
         // A correction makes no sound. A phone would make one, so there the first words stay.
         else if (!PHONE && !later.has(room.id) && at !== undefined && at < (room.at ?? 0) && room.preview?.content.edited && notify.get().show_content && isForNow(room)) show(room, me, true)
       }
@@ -108,12 +131,32 @@ function follow(room: string) {
   openOrShow(room)
 }
 
-const isForNow = (room: RoomSummary) => !room.muted && !room.preview?.own && room.preview?.content.kind !== 'blocked' && !(inView() && openRoom.get() === room.id && !isCovered())
+const isForNow = (room: RoomSummary, own = false) => !room.muted && (own || !room.preview?.own) && room.preview?.content.kind !== 'blocked' && !(inView() && openRoom.get() === room.id && !isCovered())
 
 /** How long a chat that was just heard keeps still. After that the newest message speaks for all that came meanwhile. */
 const PAUSE = 4000
 const heard = new Map<string, number>()
 const later = new Set<string>()
+
+/** The last words that could be opened, in a chat with a newer message that can't be. They aren't the news. */
+const closedAfter = new Map<string, number | null | undefined>()
+/** Since when each chat's newest words are the ones that they are. */
+const since = new Map<string, { at?: number | null; seen: number; told: boolean }>()
+
+/** After a break it takes a moment until everything is here that came meanwhile. */
+const CATCHES_UP = 4000
+let online = 0
+connection.subscribe(() => { if (connection.get() === 'online') online = Date.now() })
+
+/** Something new came, and the list still shows this person's own words: they have one there that couldn't be sent.
+ *  Mostly the new words are in the list a moment later. */
+function lookAgain(id: string, me: string, closed?: number | null) {
+  setTimeout(() => {
+    const now = rooms.get()?.find((one) => one.id === id)
+    if (closed !== undefined) closedAfter.set(id, closed)
+    if (now && now.unread > 0 && app.get().user_id === me && isForNow(now, true) && shown.get(id)?.at !== (now.at ?? 0)) announce(now, me)
+  }, 1200)
+}
 
 /** Whoever writes five short messages, or a device that is back after a day, makes one or two sounds and not fifty. */
 function announce(room: RoomSummary, me: string) {
@@ -135,7 +178,7 @@ function show(room: RoomSummary, me: string, quiet = false) {
   const { show_content } = notify.get()
   const body = room.invited
     ? 'New invitation'
-    : show_content
+    : show_content && !room.preview?.own && !(closedAfter.has(room.id) && closedAfter.get(room.id) === room.at)
       ? `${room.preview?.content.kind === 'message' ? wrote(room, room.preview) : ''}${gist(room.preview?.content, me, room.preview?.sender, room.preview?.name)}`
       : 'New message'
   const close = post(room, body, room.id, quiet)
@@ -154,6 +197,10 @@ function takeBack(room: string) {
 function knowOlder(list: RoomSummary[]) {
   const passed = list.filter((room) => !shown.has(room.id) && hasPassed(0, room)).map((room) => room.id)
   if (passed.length) void remove(passed)
+  // What says “Missed call” there goes with it, as soon as that was seen on any device.
+  const seen = list.filter((room) => !calls.has(room.id) && !room.mentions && !room.unread && !ringing.get().some((ring) => ring.room === room.id))
+  if (seen.length) void remove(seen.map((room) => `call ${room.id}`))
+  for (const room of list) if (!calls.has(room.id) && (room.mentions || room.unread)) calls.set(room.id, { close: () => {}, counted: true, room, body: 'Missed call' })
   for (const { id, at } of list) if (!shown.has(id) && !passed.includes(id)) shown.set(id, { at: at ?? 0, close: () => void remove([id]) })
 }
 

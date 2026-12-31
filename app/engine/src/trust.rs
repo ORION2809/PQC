@@ -472,9 +472,17 @@ struct Unseen {
     /// The names of the one that the account had, here and at the server, and of the new one.
     before: Vec<String>,
     made: Option<String>,
+    /// The account never had one that somebody has seen.
+    #[serde(default)]
+    first: bool,
 }
 
 impl Unseen {
+    async fn load(client: &Client) -> Option<Self> {
+        let saved = client.state_store().get_custom_value(NEW_RECOVERY).await;
+        serde_json::from_slice(&saved.ok()??).ok()
+    }
+
     async fn save(&self, client: &Client) -> Result<()> {
         let store = client.state_store();
         store
@@ -496,12 +504,52 @@ async fn recovery_before(client: &Client) -> Result<Vec<String>> {
         .collect())
 }
 
+/// The version of the backup that this device has fetched as a whole.
+const FETCHED_BACKUP: &[u8] = b"nacre.backup.fetched";
+
+/// Nothing is missing either if there's no backup, or if it was made here.
+async fn is_history_here(client: &Client) -> Result<bool> {
+    let backup = client.encryption().symmetric_backup();
+    let Some(version) = backup.version().await? else {
+        return Ok(true);
+    };
+    if backup.was_made_here().await? {
+        return Ok(true);
+    }
+    let fetched = client.state_store().get_custom_value(FETCHED_BACKUP).await;
+    Ok(fetched.map_err(matrix_sdk::Error::from)? == Some(version.into_bytes()))
+}
+
+async fn whole_backup(client: &Client) -> Result<usize, BackupError> {
+    let backup = client.encryption().symmetric_backup();
+    let version = backup.version().await?;
+    let count = backup.restore().await?;
+    // Nothing is taken from one that a removed device had.
+    if let Some(version) = version
+        && backup.version().await?.as_ref() == Some(&version)
+        && backup.distrusted_key().await?.is_none()
+    {
+        let store = client.state_store();
+        let noted = store.set_custom_value(FETCHED_BACKUP, version.into_bytes());
+        noted.await.map_err(matrix_sdk::Error::from)?;
+    }
+    Ok(count)
+}
+
 /// The name of the recovery key that the account has, as far as this device knows.
 async fn recovery_in_use(client: &Client) -> Option<String> {
     let account = client.account();
     let content = account.account_data::<SecretStorageDefaultKeyEventContent>();
     let content = content.await.ok().flatten()?;
     content.deserialize().ok().map(|content| content.key_id)
+}
+
+#[derive(Deserialize)]
+struct Kept {
+    recovery_key: String,
+    /// Typed or pasted by the person, so it can be another one. Otherwise it's what the app has shown.
+    #[serde(default)]
+    from_copy: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -536,14 +584,26 @@ impl Engine {
                 self.must_be_approved(client).await?;
                 // Someone who finds the app open can't take the account's key with them.
                 // Whether there is one, only this device can say for sure.
-                if encryption.symmetric_backup().key().await?.is_some()
-                    || encryption.secret_storage().is_enabled().await?
-                {
+                let has_one = encryption.symmetric_backup().key().await?.is_some()
+                    || encryption.secret_storage().is_enabled().await?;
+                // The one that is there can also be from a try that broke off, on a bad line.
+                let unseen = Unseen::load(client).await.filter(|one| one.first);
+                let first = match unseen {
+                    _ if !has_one => true,
+                    // Another device can have made one since that somebody has seen.
+                    Some(one) => recovery_before(client)
+                        .await?
+                        .iter()
+                        .all(|key| one.before.contains(key) || one.made.as_ref() == Some(key)),
+                    None => false,
+                };
+                if !first {
                     self.must_be_proven()?;
                 }
                 let backup = encryption.symmetric_backup();
                 // Only the present recovery key opens that backup, and this would write over it.
                 if !without_old
+                    && !first
                     && !backup.is_enabled().await?
                     && encryption.secret_storage().is_enabled().await?
                     && backup.server_backup().await?.is_some()
@@ -560,6 +620,7 @@ impl Engine {
                 let mut unseen = Unseen {
                     before: recovery_before(client).await?,
                     made: None,
+                    first,
                 };
                 unseen.save(client).await?;
                 let store = encryption
@@ -594,17 +655,26 @@ impl Engine {
             // The user has the new recovery key. Another of their devices may have made one
             // meanwhile, so it's tried once before it counts.
             "trust.recovery_kept" => {
-                let Unlock { recovery_key } = parse(args)?;
+                let Kept {
+                    recovery_key,
+                    from_copy,
+                } = parse(args)?;
                 let opened = in_time(
                     encryption
                         .secret_storage()
-                        .open_secret_store(recovery_key.trim()),
+                        .open_secret_store(&only_the_key(&recovery_key)),
                 )
                 .await?;
                 let store = client.state_store();
                 let opened = match opened {
                     Ok(opened) => opened,
                     Err(SecretStorageError::Sdk(error)) => return Err(error.into()),
+                    Err(_) if from_copy => {
+                        return Err(Error::new(
+                            "wrong_recovery_key",
+                            "That recovery key doesn’t fit this account.",
+                        ));
+                    }
                     // The device that made the newer one sees to it that the user has that.
                     Err(_) => {
                         store
@@ -693,11 +763,11 @@ impl Engine {
                     if !has_backup {
                         return Ok(0);
                     }
-                    backup.restore().await
+                    whole_backup(client).await
                 };
                 let restored = match timeout(Duration::from_secs(120), restoring).await {
                     Ok(Ok(count)) => count,
-                    // Single keys are fetched when a chat needs them.
+                    // It's tried again, see `bring_history`.
                     Ok(Err(error)) => {
                         tracing::warn!("The backup didn't come: {error}");
                         0
@@ -707,6 +777,9 @@ impl Engine {
                         0
                     }
                 };
+                if has_backup {
+                    self.bring_history(&active);
+                }
                 // This one works, whatever became of a new one.
                 let _ = client.state_store().remove_custom_value(NEW_RECOVERY).await;
                 self.emit("app.state", self.state().await?);
@@ -980,6 +1053,27 @@ impl Engine {
                     }
                     return Ok(Some(json!({ "flow": id })));
                 }
+                // It would wait for ten minutes for an answer that nobody can give.
+                let nobody = || {
+                    Error::new(
+                        "nobody_there",
+                        if user == own {
+                            "No other approved device of yours is signed in. Use your recovery key."
+                        } else {
+                            "They aren’t signed in anywhere right now. Try again later."
+                        },
+                    )
+                };
+                if device.is_none() {
+                    let theirs = encryption.get_user_devices(&user).await?;
+                    let mut theirs = theirs.devices();
+                    if !theirs.any(|device| {
+                        device.is_cross_signed_by_owner()
+                            && !(user == own && Some(device.device_id()) == client.device_id())
+                    }) {
+                        return Err(nobody());
+                    }
+                }
                 let request = match device.filter(|_| user == own) {
                     Some(device) => {
                         let device = encryption.get_device(&own, &device).await?;
@@ -1042,6 +1136,7 @@ impl Engine {
         let Ok(Unseen {
             before,
             made: Some(made),
+            ..
         }) = serde_json::from_slice(&unseen)
         else {
             return true;
@@ -1112,7 +1207,11 @@ impl Engine {
     }
 
     /// Another device of ours made a new backup and sends its key.
-    async fn receive_backup_key(&self, active: &Active, message: ToDeviceMessage) -> Result<()> {
+    async fn receive_backup_key(
+        &self,
+        active: &Arc<Active>,
+        message: ToDeviceMessage,
+    ) -> Result<()> {
         let client = &active.client;
         let from = own_sender(client, &message)
             .await
@@ -1156,7 +1255,7 @@ impl Engine {
 
     /// Goes over to the key that another device sent, if there is one that isn't in use yet.
     /// Until that works, this device would go on with one that no longer counts.
-    async fn use_new_backup_key(&self, active: &Active) -> Result<()> {
+    async fn use_new_backup_key(&self, active: &Arc<Active>) -> Result<()> {
         let client = &active.client;
         let _turn = active.backup.lock().await;
         let mut all = waiting_keys(client).await?;
@@ -1178,10 +1277,52 @@ impl Engine {
         result
     }
 
+    /// Fetches what the backup holds, once for each backup, and goes on until it's here. Without that a
+    /// new device would only get the keys of the messages that somebody looks at, and find nothing older.
+    pub(crate) fn bring_history(&self, active: &Arc<Active>) {
+        static FOR: std::sync::Mutex<Weak<Active>> = std::sync::Mutex::new(Weak::new());
+        let account = Arc::downgrade(active);
+        {
+            let mut under_way = FOR.lock().expect("not poisoned");
+            if under_way.ptr_eq(&account) {
+                return;
+            }
+            *under_way = account.clone();
+        }
+        active.spawn(async move {
+            for wait in [3, 10, 30, 60, 300, 900] {
+                tokio::time::sleep(Duration::from_secs(wait)).await;
+                let Some(active) = account.upgrade() else {
+                    break;
+                };
+                match is_history_here(&active.client).await {
+                    Ok(true) => break,
+                    Ok(false) => (),
+                    Err(_) => continue,
+                }
+                match whole_backup(&active.client).await {
+                    Ok(_) => break,
+                    Err(error) => tracing::info!("The backup didn't come yet: {error}"),
+                }
+            }
+            let mut under_way = FOR.lock().expect("not poisoned");
+            if under_way.ptr_eq(&account) {
+                *under_way = Weak::new();
+            }
+        });
+    }
+
+    /// A recovery key was made here, and nobody has said that they kept it. They can have it all the same,
+    /// if the app was closed or locked right after that.
+    pub(crate) async fn made_recovery(&self, client: &Client) -> bool {
+        let made = Unseen::load(client).await.and_then(|unseen| unseen.made);
+        made.is_some() && made == recovery_in_use(client).await
+    }
+
     /// Goes over to this one if that's possible now. Returns whether it goes on waiting.
     async fn look_at_backup_key(
         &self,
-        active: &Active,
+        active: &Arc<Active>,
         one: &WaitingKey,
         is_any_made: bool,
     ) -> Result<bool> {
@@ -1249,7 +1390,11 @@ impl Engine {
         if known.as_ref() != Some(&key) {
             // This device was approved with pictures, or it had the key of the backup before. What
             // was written until now opens.
-            backup.restore().await?;
+            // If that doesn't work out now, it mustn't end here: this key isn't looked at again.
+            if let Err(error) = whole_backup(client).await {
+                tracing::warn!("The backup comes later: {error}");
+                self.bring_history(active);
+            }
         }
         backup.upload().await?;
         self.emit("app.state", self.state().await?);
@@ -1700,7 +1845,7 @@ impl Engine {
                         }
                     }
                     if is_news && let Some(active) = account.upgrade() {
-                        engine.somebody_has_a_name(&active).await;
+                        engine.somebody_has_a_name(&active);
                     }
                 }
             },

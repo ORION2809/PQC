@@ -19,6 +19,8 @@ export type AppState = {
   account?: string
   device_id?: string
   server?: string
+  /** With `needs_recovery`: one was made, and the app was closed before anybody said that they kept it. */
+  recovery_made?: boolean
   protection?: Protection
   /** What the system says, with `closed`. */
   problem?: string

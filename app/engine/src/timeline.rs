@@ -367,7 +367,7 @@ impl Engine {
                 });
                 has_news |= timer::read(&room, words).await?;
                 if has_news {
-                    self.somebody_has_a_name(&active).await;
+                    self.somebody_has_a_name(&active);
                 }
                 Some(serde_json::to_value(
                     crate::missing::in_chat(&room, &events, &self.absences(&active).await).await?,
@@ -449,7 +449,7 @@ impl Engine {
                 must_fit(text, LONGEST / 2)?;
                 let id = args.id()?;
                 if let TimelineEventItemId::EventId(event) = active.names.newest(id.clone()) {
-                    let mut newcomers = rooms::came_after(timeline.room(), &event).await?;
+                    let mut newcomers = rooms::came_after(timeline.room(), &event, true).await?;
                     // One more can have come while the question stood there.
                     newcomers.retain(|user| !args.also_to.contains(user));
                     if !newcomers.is_empty() {
@@ -742,6 +742,7 @@ impl Engine {
         let engine = self.clone();
         let mut blocking = active.client.subscribe_to_ignore_user_list_changes();
         let mut renamed = names::news();
+        let mut clock = crate::clock::changes();
         let mut reader = Reader::new(room, blocking.next_now());
         reader.deleted_until = crate::gone::deleted_until(room).await;
         let (watched, id, mut shown) = (timeline.clone(), room_id.clone(), items.clone());
@@ -763,6 +764,8 @@ impl Engine {
                         reader.deleted_until = deleted_until;
                         Some(vec![VectorDiff::Reset { values: shown.clone() }])
                     }
+                    // Each message that goes says when, by the clock here.
+                    _ = clock.recv() => Some(vec![VectorDiff::Reset { values: shown.clone() }]),
                     news = renamed.recv() => {
                         match news {
                             Ok((own, who)) if own == reader.own => drop(called.insert(who)),
@@ -957,7 +960,7 @@ impl Engine {
     /// A change brings all words of the message. It can have waited for the line, and whoever came
     /// meanwhile would get what was said before.
     async fn nobody_came_since(&self, room: &Room, message: &EventId) -> Result<()> {
-        let mut newcomers = rooms::came_after(room, message).await?;
+        let mut newcomers = rooms::came_after(room, message, false).await?;
         if let Ok(active) = self.active().await {
             let may_have = active.may_have.lock().expect("not poisoned");
             let agreed = may_have.get(message).map_or(&[][..], Vec::as_slice);
@@ -1278,6 +1281,8 @@ impl Engine {
                 })
             }));
             let mut found = 0;
+            // In a large group it takes a while to see who else is called that.
+            let mut called = HashMap::new();
             while let Some(hit) = hits.next().await {
                 let (at, event) = match hit {
                     Ok(hit) => hit,
@@ -1319,7 +1324,14 @@ impl Engine {
                 }
                 found += 1;
                 let (name, twin) = match &sender {
-                    Some(sender) => rooms::called(&room, sender).await,
+                    Some(sender) => match called.get(sender) {
+                        Some(known) => Clone::clone(known),
+                        None => {
+                            let known = rooms::called(&room, sender).await;
+                            called.insert(sender.clone(), known.clone());
+                            known
+                        }
+                    },
                     None => (None, false),
                 };
                 // It stands in the chat where the first one was written, also in time.

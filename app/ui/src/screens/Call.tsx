@@ -75,12 +75,17 @@ function useRing(kind: 'in' | 'out' | null) {
 function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
   const room = useStore(rooms)?.find((one) => one.id === ring.room)
   // Behind another app, a phone would ring and shake without a word about why, if no notification may say it.
-  const [seen, setSeen] = useState(() => !window.NacreScreen || inView())
+  // So would a computer with a chat that is muted. With another one it's enough that somebody hears it.
+  const [seen, setSeen] = useState(() => inView() || (!window.NacreScreen && !rooms.get()?.find((one) => one.id === ring.room)?.muted))
   useEffect(() => {
     if (seen) return
     const look = () => inView() && setSeen(true)
     document.addEventListener('visibilitychange', look)
-    return () => document.removeEventListener('visibilitychange', look)
+    addEventListener('focus', look)
+    return () => {
+      document.removeEventListener('visibilitychange', look)
+      removeEventListener('focus', look)
+    }
   }, [seen])
   useRing(below || !seen ? null : 'in')
   useEffect(() => {
@@ -182,8 +187,8 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
     closeWindows()
     void openChat(ring.room)
     // Behind the call nobody sees the chat, and on this person's other devices it would stand there as a
-    // missed one. Whatever else is unread stays unread.
-    if ((room.unread ?? 0) <= 1) void markRead(ring.room, { event: ring.event })
+    // missed one. Whatever else is unread stays unread. The call itself isn't counted there.
+    if (!room.unread) void markRead(ring.room, { event: ring.event })
     await attempt(joinCall(room, video, { rings: false, answers: ring }))
   }
   return (

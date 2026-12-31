@@ -258,7 +258,7 @@ impl Engine {
             }
         }
         if is_news {
-            self.somebody_has_a_name(active).await;
+            self.somebody_has_a_name(active);
         }
     }
 

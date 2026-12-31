@@ -13,6 +13,7 @@ export function usePeople(query: string, without: Person[] = []) {
   const [lost, setLost] = useState<string | null>(null)
   const [again, setAgain] = useState(0)
   const online = useStore(connection)
+  const [more, setMore] = useState(false)
   const known = useStore(rooms)
   const wanted = query.trim()
   /** People there's a chat with already. Whoever has two chats with someone still knows one person. */
@@ -40,8 +41,9 @@ export function usePeople(query: string, without: Person[] = []) {
     setPeople(meanwhile)
     const wait = setTimeout(async () => {
       try {
-        const { people } = await run<{ people: Person[] }>('people.search', { query: wanted })
+        const { people, more } = await run<{ people: Person[]; more?: boolean }>('people.search', { query: wanted })
         // The server only knows how a name begins, and tells accents apart.
+        if (current) setMore(!!more)
         if (current) setPeople([...sought, ...people.filter(({ user_id }) => !sought.some((one) => one.user_id === user_id))])
       } catch (error) {
         // Without an answer nobody can say that nobody was found.
@@ -53,13 +55,19 @@ export function usePeople(query: string, without: Person[] = []) {
       clearTimeout(wait)
     }
   }, [wanted, again])
-  return { people, lost }
+  return { people, lost, more: more && !!wanted }
 }
 
 /** In the place of the people, while none are there. */
 export function NobodyYet({ people, lost }: { people: Person[] | null; lost: string | null }) {
   if (lost && !people?.length) return <Empty title="The search didn’t work">{lost}</Empty>
   return people ? null : <span className="spinner" role="status" aria-label="Looking for people" />
+}
+
+/** For whoever can't see them come. */
+export function Said({ people, lost, query, more }: { people: Person[] | null; lost: string | null; query: string; more?: boolean }) {
+  const found = !query.trim() || !people ? '' : lost ?? (people.length ? `${people.length} ${people.length === 1 ? 'person' : 'people'} found${more ? ', and there are more' : ''}` : 'Nobody found')
+  return <span className="unseen" role="status">{found}</span>
 }
 
 export function PersonRow({ person, end, onClick }: { person: Person; end?: React.ReactNode; onClick?: (event: React.MouseEvent<HTMLElement>) => void }) {
@@ -80,7 +88,8 @@ export function NewChat({ onClose }: { onClose: () => void }) {
   const [name, setName] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
-  const { people, lost } = usePeople(query)
+  const { people, lost, more } = usePeople(query)
+  const me = useStore(app).user_id
   const server = useStore(app).user_id?.split(':').slice(1).join(':')
 
   const closed = useRef(false)
@@ -106,6 +115,8 @@ export function NewChat({ onClose }: { onClose: () => void }) {
     }
   }
   const toggle = (person: Person) => {
+    if (person.user_id === me) return setProblem('That’s your own address. You’re in the group anyway.')
+    setProblem(null)
     setQuery('')
     if (!matchMedia('(pointer: coarse)').matches) document.querySelector<HTMLElement>('.dialog input[type=search]')?.focus()
     setGroup((all) => (all!.some((one) => one.user_id === person.user_id) ? all!.filter((one) => one.user_id !== person.user_id) : [...all!, person]))
@@ -144,16 +155,18 @@ export function NewChat({ onClose }: { onClose: () => void }) {
         </div>
       )}
       {problem && <p className="field-error" role="alert">{problem}</p>}
-      {!group && <Row icon={Users} title="New group" onClick={() => setGroup([])} />}
+      {!group && <Row icon={Users} title="New group" onClick={() => { setProblem(null); setGroup([]) }} />}
+      <Said people={people} lost={lost} query={query} more={more} />
       <div className="people">
         {people?.map((person) => (
           <PersonRow
             key={person.user_id}
             person={person}
             onClick={() => (group ? toggle(person) : go(person.user_id, 'rooms.start_chat', { user: person.user_id }))}
-            end={busy === person.user_id ? <span className="spinner" /> : group?.some((one) => one.user_id === person.user_id) ? <Check size={18} className="accent-text" /> : null}
+            end={busy === person.user_id ? <span className="spinner" /> : group?.some((one) => one.user_id === person.user_id) ? <Check size={18} className="accent-text" aria-label="Chosen" /> : null}
           />
         ))}
+        {more && !!people?.length && <p className="small-print">There are more. Type more of the name to see them.</p>}
         <NobodyYet people={people} lost={lost} />
         {people?.length === 0 && !lost && (query.trim() ? <Empty title="Nobody found">Check the spelling, or paste the full address.</Empty> : <Empty title="Who do you want to write to?">Search for a name, or paste an address like @name:{server}.</Empty>)}
       </div>

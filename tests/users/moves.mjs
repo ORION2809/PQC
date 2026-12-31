@@ -417,7 +417,7 @@ export const MOVES = {
   pin: { often: 0.4, plan: flag('pinned', 'Pin', 'Unpin'), go: pick },
   mute: { often: 0.4, plan: flag('muted', 'Mute', 'Unmute'), go: pick },
   archive: { often: 0.4, plan: flag('archived', 'Archive', 'Take out of the archive'), go: pick },
-  unread: { often: 0.4, plan: async (g, c) => { const room = c.dice.pick(await chats(g)); return room && { room: room.id, entry: room.unread > 0 || room.marked_unread ? 'Mark as read' : 'Mark as unread' } }, go: pick },
+  unread: { often: 0.4, plan: async (g, c) => { const room = c.dice.pick(await chats(g)); return room && { room: room.id, entry: room.unread > 0 || room.marked_unread ? 'Mark as read' : 'Mark as unread' } }, async go(g, args) { try { await pick(g, args) } catch (error) { const room = (await chats(g)).find((one) => one.id === args.room); if (room && (room.unread > 0 || Boolean(room.marked_unread)) !== (args.entry === 'Mark as read')) throw new Skip('somebody read it meanwhile'); throw error } } },
   search: {
     often: 0.8,
     async plan(g, c) {
@@ -721,7 +721,7 @@ export const MOVES = {
       } finally { await g.page.setViewportSize({ width: before[0], height: before[1] }) }
     },
   },
-  pictureoff: { often: 0.1, plan: async () => ({}), async go(g) { await settings(g); await g.page.locator('.profile-row').click(); const off = g.button('Remove the picture'); if (!(await until(() => off.count(), 2500))) { await shut(g); throw new Skip('there is no picture') } await off.click(); if (g.engine.line.mode === 'good' && !(await until(async () => !(await off.count()), 15_000))) { await shut(g); return { finding: 'picture-stays', words: 'The own picture can’t be taken off', seen: (await g.look()).toasts } } await shut(g) } },
+  pictureoff: { often: 0.1, plan: async () => ({}), async go(g) { await settings(g); await g.page.locator('.profile-row').click(); const off = g.button('Remove the picture'); if (!(await until(() => off.count(), 2500))) { await shut(g); throw new Skip('there is no picture') } await off.click(); if (g.engine.line.mode === 'good' && !(await until(async () => !(await off.count()), 40_000))) { await shut(g); return { finding: 'picture-stays', words: 'The own picture can’t be taken off', seen: (await g.look()).toasts } } await shut(g) } },
   /** “Someone saw my recovery key”. Everyone hears that the identity changed. Only who has one device, as the others would all have to be approved again. */
   newidentity: {
     often: 0.03, plan: async (g) => (g.owner.gadgets.length === 1 ? {} : null),

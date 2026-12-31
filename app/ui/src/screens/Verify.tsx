@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Button, Dialog, useQuiet } from '../parts/basics'
 import { run } from '../engine'
 import { call } from '../call'
-import { app, attempt, rooms, say, usePart, useStore, verification } from '../store'
+import { app, attempt, putAway, rooms, say, usePart, useStore, verification } from '../store'
 import { closedByApp } from '../system'
 import { shortName } from '../format'
 
@@ -37,6 +37,8 @@ export function VerificationDialog() {
   const close = () => {
     // A call or a notification closes the windows. That isn't a no to the pictures.
     if (closedByApp() && !over) return
+    // Nobody has to hear that something stopped which they stopped themselves. Once the pictures were there it's a warning.
+    if (!over && flow.step !== 'compare') putAway.add(flow.flow)
     if (!over) void run('trust.verify_cancel', { flow: flow.flow }).catch(() => {})
     verification.set(null)
   }

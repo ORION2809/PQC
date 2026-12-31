@@ -145,6 +145,7 @@ pub(crate) struct Active {
     /// How the chats stood in the list last.
     pub listed: std::sync::Mutex<rooms::Listed>,
     pub names: sent::Names,
+    pub renamed: names::Renamed,
     /// Who may have the words of a message though they came after it, because the user said so.
     pub may_have: std::sync::Mutex<HashMap<matrix_sdk::ruma::OwnedEventId, Vec<OwnedUserId>>>,
     pub reads: reads::Reads,

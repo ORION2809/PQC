@@ -54,12 +54,16 @@ export const openRoom = new Store<string | null>(null)
 export const wantedEvent = new Store<string | null>(null)
 export const typing = new Store<Record<string, string[]>>({})
 export const verification = new Store<Verification | null>(null)
+/** Comparisons that were closed or declined here before there was anything to compare. */
+export const putAway = new Set<string>()
 /** Who is calling. Two people can call at the same time: the newest is on top, and then the other one again. */
 export const ringing = new Store<Ringing[]>([])
 export const stopRinging = (ring: Ringing) => ringing.set((all) => all.filter((one) => one !== ring))
 export const toasts = new Store<{ id: number; text: string; tone: 'info' | 'error' }[]>([])
 /** Goes up when someone's identity changed or was accepted, so that views look again. */
 export const identities = new Store(0)
+/** Whom the last of them was about, or nobody if that isn't known. */
+export const keyNews = new Store<string[]>([])
 /** When this device was away for longer than the server keeps messages, `days` long: those between the two never came. */
 export type Absence = { from: number; to: number; days: number }
 export const absences = new Store<Absence[]>([])
@@ -549,10 +553,11 @@ listen('rooms.not_sent', ({ name, waited }: { name: string; waited: number }) =>
 listen('app.missed_events', () => void refresh())
 /** Chats that went from this device. The text box of one goes a moment later, and keeps nothing any more. */
 const gone = new Set<string>()
-type List = { rooms: RoomSummary[]; order?: Order }
+/** `comes`: this device has never heard of any chat, and the server hasn't answered yet. */
+type List = { rooms: RoomSummary[]; order?: Order; comes?: boolean }
 const lists = inOrder()
-function listOf({ rooms: list, order }: List) {
-  if (!lists.isNews(order)) return
+function listOf({ rooms: list, order, comes }: List) {
+  if (!lists.isNews(order) || (comes && !rooms.get())) return
   const here = new Set(list.map(({ id }) => id))
   for (const { id } of rooms.get() ?? []) if (!here.has(id)) gone.add(id)
   for (const id of [...gone]) {
@@ -606,6 +611,7 @@ listen('trust.verification', (next: Verification) => {
   }
   const waiting = asksNext
   if (over(next)) asksNext = null
+  if (next.step === 'cancelled' && putAway.delete(next.flow)) return verification.set(waiting && waiting.flow !== next.flow ? waiting : null)
   if (next.step === 'cancelled' && waiting && waiting.flow !== next.flow) return verification.set(waiting)
   // Someone pressed “Start” on another device of theirs. It goes on there, so nothing has stopped.
   if (next.step === 'cancelled' && next.elsewhere) {
@@ -614,7 +620,10 @@ listen('trust.verification', (next: Verification) => {
   }
   verification.set(next)
 })
-listen('trust.identities', () => identities.set((n) => n + 1))
+listen('trust.identities', ({ people }: { people?: string[] }) => {
+  keyNews.set(people ?? [])
+  identities.set((n) => n + 1)
+})
 listen('calls.ringing', (ring: Ringing) => ringing.set((all) => [...all.filter((one) => one.room !== ring.room), ring]))
 listen('account.signed_out_by_server', () => say('The server signed this device out. Sign in again.', 'error'))
 

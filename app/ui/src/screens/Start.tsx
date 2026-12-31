@@ -131,7 +131,7 @@ export function Welcome() {
           {(id) => <input id={id} value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} required />}
         </Field>
         <Field label="Password" hint={creating ? 'At least 10 characters. It never opens your messages by itself.' : undefined} error={wrong(['weak_password', 'wrong_password'])}>
-          {(id) => <input id={id} type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={creating ? 'new-password' : 'current-password'} minLength={creating ? 10 : 1} required />}
+          {(id) => <input id={id} type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={creating ? 'new-password' : 'current-password'} minLength={creating ? 10 : 1} maxLength={creating ? 512 : undefined} required />}
         </Field>
         {creating && (
           <Field label="Again" error={wrong(['different'])}>
@@ -193,6 +193,8 @@ export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
   const [copied, setCopied] = useState(false)
   useClearedCopy(copied, checking, () => setCopied(false))
   const keeps = useKeeps()
+  const [waits, setWaits] = useState(false)
+  const [has, setHas] = useState(false)
   const parts = key?.split(' ') ?? []
   const last = parts.slice(-1)[0] ?? ''
 
@@ -224,6 +226,8 @@ export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
           <li data-testid="server-keeps"><Hourglass size={18} aria-hidden /> {keeps}</li>
         </ul>
         <Button look="main" wide busy={busy} onClick={() => create()}>Create recovery key</Button>
+        {app.get().recovery_made && !busy && <button type="button" className="link" onClick={() => setHas(true)}>I already kept the one from before</button>}
+        {has && <KeptBefore onClose={() => setHas(false)} onKept={(state) => { setHas(false); recoveryKept.set(true); app.set(state); onDone?.(true) }} />}
         {asking && <Prove title="Make a new recovery key" action="Go on" onDone={(proven) => { setAsking(false); if (proven) void create() }} />}
         {oldBackup && <OldBackup onClose={() => setOldBackup(false)} onOpened={() => setOldBackup(false)} onLost={() => { setOldBackup(false); void create(true) }} />}
       </Frame>
@@ -250,13 +254,16 @@ export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
     <Frame title="Check your copy." lead="Type the last group of letters from where you kept the key.">
       <form className="stack" onSubmit={async (event) => {
         event.preventDefault()
+        if (waits) return
         // Whoever brings the whole key along from their copy has shown even more.
         if (![last, key].includes(typed.replace(/^\s*Nacre recovery key\s/i, '').trim().replace(/\s+/g, ' '))) return setWrong(true)
         // First what the engine says of it: without that, the start screen would take the settings' place for a moment.
         let state: AppState
+        setWaits(true)
         try {
           state = await run<AppState>('trust.recovery_kept', { recovery_key: key })
         } catch (error) {
+          setWaits(false)
           say(words(error), 'error')
           // Another device made a key meanwhile, so this one opens nothing or not everything.
           const newer = code(error) === 'newer_recovery_key'
@@ -268,6 +275,7 @@ export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
           if (newer) onDone?.(false)
           return
         }
+        setWaits(false)
         setCopied(false)
         newRecovery.set({ busy: false, key: null })
         recoveryKept.set(true)
@@ -278,11 +286,39 @@ export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
           {(id) => <input id={id} value={typed} onChange={(e) => { setTyped(e.target.value); setWrong(false) }} className="mono" autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false} autoFocus />}
         </Field>
         <div className="pair">
-          <Button onClick={() => setChecking(false)}>Show the key again</Button>
-          <Button type="submit" look="main"><Check size={17} aria-hidden /> Done</Button>
+          <Button aria-disabled={waits || undefined} onClick={() => waits || setChecking(false)}>Show the key again</Button>
+          <Button type="submit" look="main" busy={waits}><Check size={17} aria-hidden /> Done</Button>
         </div>
       </form>
     </Frame>
+  )
+}
+
+/** The app was closed or locked after the key was saved, and before anybody could say so. */
+function KeptBefore({ onClose, onKept }: { onClose: () => void; onKept: (state: AppState) => void }) {
+  const [typed, setTyped] = useState('')
+  const [problem, setProblem] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const held = useHeld(busy)
+  return (
+    <Dialog title="The key from before" onClose={held ? undefined : onClose}>
+      <form className="stack" onSubmit={async (event) => {
+        event.preventDefault()
+        if (busy) return
+        setBusy(true)
+        try {
+          onKept(await run<AppState>('trust.recovery_kept', { recovery_key: typed, from_copy: true }))
+        } catch (error) {
+          setProblem(code(error) === 'offline' ? words(error) : 'That key doesn’t open your account. Look at your copy again, or make a new one.')
+          setBusy(false)
+        }
+      }}>
+        <Field label="Recovery key" hint="The whole key, from where you kept it." error={problem}>
+          {(id) => <input id={id} value={typed} onChange={(e) => { setTyped(e.target.value); setProblem(null) }} className="mono" autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false} required />}
+        </Field>
+        <Button type="submit" look="main" busy={busy}>Go on</Button>
+      </form>
+    </Dialog>
   )
 }
 
@@ -465,6 +501,8 @@ export function StartOver({ seen, lost, onClose }: { seen?: boolean; lost?: bool
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const held = useHeld(busy)
+  const here = useRef(true)
+  useEffect(() => { here.current = true; return () => void (here.current = false) }, [])
   return (
     <Dialog title={seen ? 'Get new keys?' : 'Start over?'} onClose={held ? undefined : onClose} footer={
       <>
@@ -480,6 +518,8 @@ export function StartOver({ seen, lost, onClose }: { seen?: boolean; lost?: bool
             recoveryKept.set(true)
             setProblem(words(error))
             setBusy(false)
+            // Whoever has closed this would take the old keys for worthless.
+            if (!here.current) say(`${seen ? 'You don’t have new keys.' : 'Nothing has started over.'} ${words(error)}`, 'error')
           }
         }}>{seen ? 'Get new keys' : 'Start over'}</Button>
       </>
@@ -526,6 +566,7 @@ export function Damaged() {
           setSure(false)
         }}>
           <p>The chats on this device can’t be brought back after that. Your account and your other devices stay as they are.</p>
+          <p>What this device was until now stays in your list under Devices. Sign it out there afterwards.</p>
         </Confirm>
       )}
     </Frame>
@@ -604,6 +645,7 @@ export function Lock() {
         }}>
           <p>Nobody can bring the passcode back. Everything that Nacre keeps on this device is deleted.</p>
           <p>Your account stays. Sign in again and approve this device with your recovery key or another device. The messages that the server still has come back then.</p>
+          <p>What this device was until now stays in your list under Devices. Sign it out there afterwards.</p>
         </Confirm>
       )}
     </Frame>

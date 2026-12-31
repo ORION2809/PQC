@@ -1170,11 +1170,16 @@ impl RoomSendQueue {
                                 // words from that one, in another place. So all are kept.
                                 #[cfg(feature = "post-quantum")]
                                 if let Some(places) = _place {
-                                    use matrix_sdk_base::crypto::olm::{PLACE, PLACES};
+                                    use matrix_sdk_base::crypto::olm::{PLACE, PLACES, WRITTEN};
                                     match &places[..] {
                                         [] => (),
                                         [place] => event[PLACE] = place.as_str().into(),
                                         _ => event[PLACES] = places.into(),
+                                    }
+                                    // Without a time an edit would count as older than the one of
+                                    // another device.
+                                    if let Some(now) = crate::server_clock::there_for_sure() {
+                                        event[WRITTEN] = u64::from(now.get()).into();
                                     }
                                 }
 

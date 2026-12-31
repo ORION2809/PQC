@@ -91,6 +91,7 @@ pub use self::{
         event_focused::{EventFocusThreadMode, EventFocusedCache, EventFocusedCacheKey},
         pagination::{BackPaginationOutcome, PaginationStatus},
         pinned_events::PinnedEventsCache,
+        read_receipts::shows_reading,
         room::{
             RoomEventCache, RoomEventCacheGenericUpdate, RoomEventCacheUpdate,
             pagination::RoomPagination,
