@@ -4237,6 +4237,16 @@ impl Room {
         self.client.search_index().forget_room(room_id).await?;
 
         if let Some(event_cache) = self.client.event_cache() {
+            // Not those that opened nothing here: they can be for what comes after the
+            // user is asked back.
+            #[cfg(feature = "post-quantum")]
+            if let Ok(events) = event_cache.stored_events(room_id).await {
+                let used = events.iter().filter_map(|event| event.kind.session_id());
+                let used: BTreeSet<_> = used.map(ToOwned::to_owned).collect();
+                let used: Vec<_> = used.into_iter().collect();
+                let backup = self.client.encryption().symmetric_backup();
+                backup.note_forgotten(room_id, &used).await?;
+            }
             event_cache.forget_room(room_id).await?;
         }
 

@@ -823,7 +823,7 @@ impl SymmetricBackup {
     /// These keys go from this device for good. The server is asked to take them
     /// out of the backup as well. If it keeps them, and hands the messages out
     /// again, the backup would open what somebody deleted.
-    pub(super) async fn note_forgotten(
+    pub(crate) async fn note_forgotten(
         &self,
         room_id: &RoomId,
         sessions: &[String],
@@ -833,15 +833,13 @@ impl SymmetricBackup {
         }
         let _turn = TURN.lock().await;
         let mut all = self.forgotten(room_id).await?;
-        let before = all.len();
-        for mark in sessions.iter().map(|one| mark_of(one)) {
-            if !all.contains(&mark) {
-                all.push(mark);
-            }
-        }
-        if all.len() == before {
+        let known: BTreeSet<_> = all.iter().cloned().collect();
+        let marks = sessions.iter().map(|one| mark_of(one));
+        let news: BTreeSet<_> = marks.filter(|mark| !known.contains(mark)).collect();
+        if news.is_empty() {
             return Ok(());
         }
+        all.extend(news);
         all.drain(..all.len().saturating_sub(MOST_FORGOTTEN));
         let place = format!("{FORGOTTEN_KEY}{room_id}");
         let value = serde_json::to_vec(&all)?;
@@ -1023,6 +1021,11 @@ mod tests {
         megolm::{GroupSession, SessionConfig},
     };
 
+    use wiremock::{
+        Mock, ResponseTemplate,
+        matchers::{method, path},
+    };
+
     use super::*;
     use crate::test_utils::mocks::MatrixMockServer;
 
@@ -1111,6 +1114,7 @@ mod tests {
             store.import_from_symmetric_backup(all, "1", &name).await.unwrap()
         };
         take(vec![gone.clone()]).await;
+        backup.note_forgotten(room, &[gone.session_id().to_owned()]).await.unwrap();
         client.encryption().forget_room_keys(room).await.unwrap();
         take(vec![alone.clone(), stays.clone()]).await;
         client.encryption().forget_room_key(room, alone.session_id()).await.unwrap();

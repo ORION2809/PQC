@@ -118,8 +118,7 @@ struct Words {
     /// When somebody was let in the last time, by the server's clock.
     #[serde(default)]
     at: BTreeMap<OwnedUserId, u64>,
-    /// When they went the last time, as far as this device knows. It isn't said to the others, who hear of it
-    /// themselves: from the server, or from the messages of whoever took them out.
+    /// When they went the last time, as far as this device knows.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     gone: BTreeMap<OwnedUserId, u64>,
 }
@@ -200,11 +199,16 @@ struct Written {
     /// Whoever has none there is known without anybody's word.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     heard: Option<(Vec<(OwnedUserId, String)>, String)>,
+    /// When those of `people` went who are out, one after the other, as in `,,1767225600000`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    gone: String,
 }
 
 impl From<Said> for Written {
     fn from(said: Said) -> Self {
         let mut people = BTreeMap::<OwnedUserId, One>::new();
+        let mut gone = said.words.gone.clone();
+        gone.retain(|user, _| said.words.outside.contains_key(user) && !said.words.has(user));
         for (user, often) in said.words.inside {
             people.entry(user).or_default().0 = often;
         }
@@ -233,11 +237,20 @@ impl From<Said> for Written {
             let whose = whose.map(|(user, name)| (user.clone(), name.clone()));
             (whose.collect(), all.join(","))
         });
+        let gone = match gone.is_empty() {
+            true => String::new(),
+            false => {
+                let at = people.keys().map(|user| gone.get(user));
+                let at = at.map(|at| at.map(u64::to_string).unwrap_or_default());
+                at.collect::<Vec<_>>().join(",")
+            }
+        };
         Self {
             people,
             named: said.named,
             pictured: said.pictured,
             heard,
+            gone,
         }
     }
 }
@@ -261,6 +274,9 @@ impl From<Written> for Said {
             }),
             ..Self::default()
         };
+        let gone = written.people.keys().zip(written.gone.split(','));
+        let gone = gone.filter_map(|(user, at)| Some((user.clone(), at.parse().ok()?)));
+        said.words.gone = gone.collect();
         for (user, (inside, outside, at, name)) in written.people {
             let numbers = [
                 (&mut said.words.inside, inside),
@@ -287,7 +303,12 @@ impl Said {
     fn only_about(&mut self, seen: &BTreeSet<OwnedUserId>) -> bool {
         let words = &mut self.words;
         let mut all = true;
-        for people in [&mut words.inside, &mut words.outside, &mut words.at] {
+        for people in [
+            &mut words.inside,
+            &mut words.outside,
+            &mut words.at,
+            &mut words.gone,
+        ] {
             let before = people.len();
             people.retain(|user, _| seen.contains(user));
             all &= people.len() == before;
@@ -475,7 +496,6 @@ impl Book {
     /// this one, and whoever they didn't find in it came later.
     fn for_own_devices(&self, noted: Option<&Words>) -> Words {
         let mut words = self.words.clone();
-        words.gone.clear();
         if let Some(noted) = noted {
             words
                 .inside
@@ -805,16 +825,21 @@ impl Words {
                     let known = self.at.entry(user.clone()).or_default();
                     *known = (*known).max(*at);
                 }
-                // An old word that comes late: they went after it.
-                let at = self.at.get(user).copied().unwrap_or(0);
-                if self.gone.get(user).is_some_and(|gone| at <= *gone) {
-                    self.put_out(user);
-                }
             }
         }
         for (user, often) in other.outside.iter().filter(|(_, often)| **often <= MOST) {
             if *often > self.outside.get(user).copied().unwrap_or(0) {
                 self.outside.insert(user.clone(), *often);
+            }
+        }
+        for (user, time) in &other.gone {
+            self.went(user, *time);
+        }
+        // An old word that comes late: they went after it.
+        for user in other.inside.keys().chain(other.gone.keys()) {
+            let at = self.at.get(user).copied().unwrap_or(0);
+            if self.gone.get(user).is_some_and(|gone| at <= *gone) {
+                self.put_out(user);
             }
         }
     }
@@ -833,8 +858,8 @@ impl Words {
         out.sort_by_key(|user| (!first.contains_key(user), u64::MAX - at(user)));
         let mut left = ABOUT_THOSE_OUT;
         for user in out {
-            // The address, three numbers, and what stands between them.
-            let takes = user.as_str().len() + 40;
+            // The address, four numbers, and what stands between them.
+            let takes = user.as_str().len() + 55;
             if takes > left {
                 self.inside.remove(&user);
                 self.outside.remove(&user);
@@ -844,6 +869,7 @@ impl Words {
         let (inside, outside) = (&self.inside, &self.outside);
         self.at
             .retain(|user, _| inside.contains_key(user) || outside.contains_key(user));
+        self.gone.retain(|user, _| outside.contains_key(user));
     }
 
     /// What counts of these words when they're from this person. Nobody lets themselves in, or they
@@ -853,12 +879,13 @@ impl Words {
     fn said_by(mut self, user: &UserId, now: u64) -> Self {
         self.inside.remove(user);
         self.outside.remove(user);
+        self.gone.remove(user);
         self.until(now)
     }
 
     /// Nothing in it happens later than now.
     fn until(mut self, now: u64) -> Self {
-        for at in self.at.values_mut() {
+        for at in self.at.values_mut().chain(self.gone.values_mut()) {
             *at = (*at).min(now + CLOCKS_DIFFER);
         }
         self
@@ -1115,14 +1142,17 @@ async fn let_in_at(room: &Room, user: &UserId) -> u64 {
 
 /// When this user took them out. The server has just written it down, and whoever lets them in again
 /// goes by that too. It can't be before they were let in, whatever the server says.
-async fn when_they_went(room: &Room, user: &UserId) -> u64 {
-    let about_now = about_now(room, user).await;
+///
+/// Nor can it be before the user took them out. The server could keep it to itself that somebody let them in
+/// before that. And if it doesn't say when, somebody may have let them in again meanwhile.
+async fn when_they_went(room: &Room, user: &UserId, out: Option<u64>) -> u64 {
+    let out = match out {
+        Some(at) => at,
+        None => about_now(room, user).await,
+    };
     match newest(room, user).await {
-        Some(time) => {
-            let time = time.min(right_now() + CLOCKS_DIFFER);
-            time.max(let_in_at(room, user).await)
-        }
-        None => about_now,
+        Some(time) => time.min(right_now() + CLOCKS_DIFFER).max(out),
+        None => out,
     }
 }
 
@@ -1478,10 +1508,13 @@ async fn finish_taking_out(active: &Arc<Active>, room: &Room) -> Result<()> {
 /// they're out, that's looked at again later.
 pub(crate) async fn tell_who_was_taken_out(room: &Room, user: &UserId, is_out: bool) {
     let heard = AtomicBool::default();
-    let at = when_they_went(room, user).await;
+    let book = load::<Book>(&room.client(), &key(room)).await;
+    let out = book.ok().and_then(|book| Some(book.out_here.get(user)?.at));
+    let at = when_they_went(room, user, out).await;
     let noted = change(room, |book| {
         if let Some(out) = book.out_here.get_mut(user) {
             out.at = at;
+            book.words.went(user, at);
         }
     });
     let out = match noted.await {
@@ -2198,6 +2231,10 @@ async fn learn_from(
         }
         let again = again || too_late || not_yet;
         said.words = said.words.said_by(&user, right_now());
+        let words = &mut said.words;
+        words
+            .gone
+            .retain(|user, _| words.outside.contains_key(user));
         let mut took_out = Vec::new();
         for out in said.words.outside.keys().cloned().collect::<Vec<_>>() {
             // Of those of whom the user said that they belong here it's known that they say themselves
@@ -2206,8 +2243,12 @@ async fn learn_from(
             let is_settled = user != own && book.stay.contains(&out);
             if is_settled || !book.counts_who_is_out(room, &user, &out).await {
                 said.words.outside.remove(&out);
+                said.words.gone.remove(&out);
             } else {
                 let may = user == own || may_take_out(room, &user, &out).await;
+                if !may {
+                    said.words.gone.remove(&out);
+                }
                 took_out.push((out, may));
             }
         }
@@ -2731,6 +2772,7 @@ impl Known {
         let inside = &words.inside;
         words.at.retain(|user, _| inside.contains_key(user));
         words.outside.clear();
+        words.gone.clear();
         self.hosts.clear();
         self.said.named = None;
         self.said.pictured = None;
@@ -2810,7 +2852,7 @@ impl Book {
                 inside: numbers(&self.words.inside),
                 outside: numbers(&self.words.outside),
                 at: numbers(&self.words.at),
-                gone: BTreeMap::new(),
+                gone: numbers(&self.words.gone),
             };
             for user in some.iter().copied() {
                 if self.only_there(user) {
@@ -3762,6 +3804,30 @@ mod tests {
             assert!(others.has(eve));
         }
         assert_eq!(anns, heard_before);
+
+        // Carol hears of the removal only from what Ann signed, and of Ben's word after that.
+        let mut anns = anns.clone();
+        (anns.inside, anns.outside) = [1, 1]
+            .map(|often| [(eve.to_owned(), often)].into())
+            .into();
+        anns.at.insert(eve.to_owned(), now - 90_000);
+        let said = super::Said {
+            words: anns.clone(),
+            ..Default::default()
+        };
+        let signed = serde_json::to_string(&said).unwrap();
+        let said: super::Said = serde_json::from_str(&signed).unwrap();
+        assert_eq!(said.words, anns);
+        let mut carols = Words::default();
+        carols.take_in(&said.words);
+        carols.take_in(&bens);
+        assert!(!carols.has(eve));
+        // Without a removal there's nothing about it.
+        let signed = serde_json::to_string(&super::Said {
+            words: bens.clone(),
+            ..Default::default()
+        });
+        assert!(!signed.unwrap().contains("gone"));
     }
 
     /// Ben wasn't there when Ann let Eve in for the second time and put her out again.

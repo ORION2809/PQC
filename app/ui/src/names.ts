@@ -14,7 +14,7 @@ export const plainName = (name: string) => cut(name).replace(UNSEEN, '').replace
 /** Letters of other scripts, and capitals in the size of small letters, that look like these. */
 const LOOKS = {
   a: 'аαɑᴀᎪꓮ⍺', b: 'ЬвβʙᏴᏏꓐ', c: 'сϲᴄᏟꓚⲥ', d: 'ԁᴅᎠᏧꓓ', e: 'еёεᴇᎬꓰҽ℮', f: 'ꜰꓝքẝ', g: 'ɡɢցᏀꓖ', h: 'һнʜᎻꓧհᏂ',
-  i: 'іιıl1|ӏɪɩǀꓲꓡʟᏞᎥⵏן∣', j: 'јᴊᎫꓙϳ', k: 'кκᴋᏦꓗ', m: 'мᴍᎷꓟ', n: 'пηɴꓠոռ', o: 'оο0σᴏօჿⲟꓳ०০೦౦', p: 'рρᴘᏢꓑⲣ', q: 'ԛզգ',
+  i: 'іιıl1|ӏɪɩǀꓲꓡʟᏞᎥⵏן∣', j: 'јᴊᎫꓙϳ', k: 'кκᴋᏦꓗ', m: 'мᴍᎷꓟ', n: 'пηɴꓠոռ', o: 'оο0σςᴏօჿⲟꓳ०০೦౦', p: 'рρᴘᏢꓑⲣ', q: 'ԛզգ',
   r: 'гʀᎡᏒꓣᴦⲅ', s: 'ѕꜱᏚꓢ', t: 'тτᴛᎢꓔ', u: 'υᴜսʋꓴ', v: 'ѵνᴠᏙꓦ∨', w: 'ԝωᴡᎳꓪա', x: 'хχꓫ×', y: 'уүγʏꓬყɣ', z: 'ᴢᏃꓜ',
 }
 const LIKE = new Map(Object.entries(LOOKS).flatMap(([letter, all]) => [...all.toLowerCase()].map((one) => [one, letter] as const)))

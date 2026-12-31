@@ -819,6 +819,10 @@ impl Active {
                             one.from.clone_from(&from);
                         }
                         (one.size, one.tries, one.later) = (size, 0, false);
+                    } else if one.later && one.from != from && one.tries < TRIES {
+                        // Whoever named it first can have sent too much today already.
+                        one.from.clone_from(&from);
+                        one.later = false;
                     }
                 } else {
                     all.push(Waiting {

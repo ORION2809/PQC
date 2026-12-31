@@ -39,6 +39,8 @@ const EVENT: &str = "io.github.orion2809.chat_deleted";
 const STORE_KEY: &[u8] = b"nacre.gone";
 const MOST_GONE: usize = 5000;
 const BEFORE_KEY: &[u8] = b"nacre.gone_before";
+/// The server's clock is known to about a second.
+const CLOCKS_DIFFER: u64 = 10_000;
 /// An answer that left the server before the chat was deleted can bring it back for a moment.
 const LATE: u64 = 60 * 60 * 1000;
 /// No word waits longer than this, whether it could be passed on or not.
@@ -181,9 +183,17 @@ fn written_at(event: &TimelineEvent) -> Option<u64> {
     written.or_else(|| came_at(event))
 }
 
-/// The same for one that is known to be opened.
-pub(crate) fn written_in<T>(event: &Raw<T>) -> Option<u64> {
-    event.get_field::<u64>(WRITTEN).ok().flatten().map(sane)
+/// The same for one that is known to be opened. Nobody can have written it tomorrow.
+fn written_in<T>(event: &Raw<T>) -> Option<u64> {
+    let written = event.get_field::<u64>(WRITTEN).ok().flatten();
+    written.filter(|written| *written <= there() + CLOCKS_DIFFER)
+}
+
+/// Whether a message that is opened is from before the chat was deleted, see [`deleted_until`]. A key of it can
+/// still come from somewhere, and then the chat, the search and the list of chats don't show it all the same.
+pub(crate) fn is_from_before<T>(until: Option<u64>, event: &Raw<T>, came: Option<u64>) -> bool {
+    let at = written_in(event).or(came.map(sane));
+    until.is_some_and(|until| at.is_some_and(|at| at <= until))
 }
 
 fn is_message(event: &TimelineEvent) -> bool {
@@ -255,7 +265,12 @@ impl Active {
     async fn word(&self, room: &Room, announced: bool) -> Gone {
         Gone {
             // By the server's clock, like the times of the messages. What this device has read counts in any case.
-            at: to_sign().max(self.newest(room, written_at).await),
+            // But nothing that came is from later than now, whatever it says.
+            at: to_sign().max(
+                self.newest(room, written_at)
+                    .await
+                    .min(there() + CLOCKS_DIFFER),
+            ),
             heard: None,
             tell: Some(TRIES),
             told: 0,

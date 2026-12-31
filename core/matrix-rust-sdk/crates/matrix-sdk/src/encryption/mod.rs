@@ -1292,10 +1292,6 @@ impl Encryption {
     /// this device. The backup has them too, see `SymmetricBackup::forget_room`.
     pub async fn forget_room_keys(&self, room_id: &ruma::RoomId) -> Result<()> {
         if let Some(olm) = self.client.olm_machine().await.as_ref() {
-            // The one that it may still send with goes as well.
-            let sessions = olm.store().get_inbound_group_sessions_by_room_id(room_id).await?;
-            let all: Vec<_> = sessions.iter().map(|one| one.session_id().to_owned()).collect();
-            self.symmetric_backup().note_forgotten(room_id, &all).await?;
             olm.forget_room_keys(room_id).await?;
         }
         Ok(())

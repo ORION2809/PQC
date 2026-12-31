@@ -2386,6 +2386,14 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
             timeline::changes(event.raw()).is_some(),
             timeline::is_passed_on(event.raw()),
             crate::disappearing::is_over(event.raw())
+                || crate::gone::is_from_before(
+                    crate::gone::deleted_until(room).await,
+                    event.raw(),
+                    event
+                        .timestamp()
+                        .filter(|_| event.encryption_info().is_some())
+                        .map(|at| at.get().into()),
+                )
                 || crate::disappearing::edits_what_is_over(room, event.raw()).await,
         ),
         _ => (false, false, false, false),
