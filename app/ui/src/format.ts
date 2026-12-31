@@ -126,7 +126,8 @@ export const isOnlyEmoji = (text: string) => text.length < 200 && UP_TO_THREE.te
 /** One line about a message, wherever it doesn't stand itself. Of a long text, more than fits anywhere. What someone only passed on isn't in their words. */
 export function gist(content: Content | undefined, me: string | undefined, sender?: string, name?: string | null): string {
   const line = lineOf(content, me, sender, name)
-  return content?.forwarded ? `Forwarded: ${line}` : line
+  // In a notification a second line would look like the next message, from whomever it names.
+  return (content?.forwarded ? `Forwarded: ${line}` : line).replace(/[\s\p{Cc}]+/gu, ' ')
 }
 
 function lineOf(content: Content | undefined, me: string | undefined, sender?: string, name?: string | null): string {

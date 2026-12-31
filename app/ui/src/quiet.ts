@@ -5,7 +5,8 @@
  * sizes of a sentence can give away words. Here every packet is as large as the next, one goes out
  * every 20 ms whether someone speaks or not, and nobody writes down how loud it is.
  */
-export function evenly(sdp: string) {
+export function evenly(said: string) {
+  const sdp = onlyOpus(said)
   const opus = new Set([...sdp.matchAll(/^a=rtpmap:(\d+) opus\//gim)].map(([, number]) => number))
   const lines = sdp.split('\r\n').filter((line) => !/^a=extmap:\S+ urn:ietf:params:rtp-hdrext:(ssrc|csrc)-audio-level\b/i.test(line))
   const settings = (line: string) => /^a=fmtp:(\d+) (.*)$/i.exec(line)
@@ -20,6 +21,23 @@ export function evenly(sdp: string) {
     const bare = /^a=rtpmap:(\d+) opus\//i.exec(line)?.[1]
     return bare && missing.has(bare) ? [line, `a=fmtp:${bare} cbr=1`] : [line]
   }).join('\r\n')
+}
+
+/**
+ * The other end chooses how sound is packed. The first byte of each packet stays readable, and in some of the old ways
+ * that is a piece of the voice itself. Without a way that this app uses, no sound goes.
+ */
+function onlyOpus(sdp: string) {
+  return sdp.split(/(?=^m=)/m).map((part) => {
+    const [, port, how, all] = /^m=audio (\S+) (\S+) ([\d ]+)/.exec(part) ?? []
+    if (!all) return part
+    const fine = new Set([...part.matchAll(/^a=rtpmap:(\d+) (?:opus|red)\/48000/gim)].map(([, number]) => number))
+    const [kept, others] = [true, false].map((is) => all.split(' ').filter((number) => number && fine.has(number) === is))
+    if (!others.length) return part
+    const lines = part.split('\r\n').filter((line) => !others.includes(/^a=(?:rtpmap|fmtp|rtcp-fb):(\d+) /i.exec(line)?.[1] ?? ''))
+    lines[0] = kept.length ? `m=audio ${port} ${how} ${kept.join(' ')}` : `m=audio 0 ${how} ${others[0]}`
+    return lines.join('\r\n')
+  }).join('')
 }
 
 /** What the other end says it wants decides how this one sends. So that is where it's written. */

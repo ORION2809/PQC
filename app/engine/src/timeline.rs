@@ -180,14 +180,21 @@ impl Reader {
             && self.blocked.iter().any(|person| person == sender)
     }
 
-    /// The server hands out what they deleted when they're asked back to a chat. Nothing can open it.
+    /// The server hands out what they deleted when they're asked back to a chat. Nothing should open it, and if
+    /// something did, it's hidden all the same.
     fn has_deleted(&self, event: &EventTimelineItem, content: &Value) -> bool {
-        ["undecryptable", "deleted"]
-            .map(Value::from)
-            .contains(&content["kind"])
-            && self
-                .deleted_until
-                .is_some_and(|until| disappearing::sane(event.timestamp().get().into()) <= until)
+        let Some(until) = self.deleted_until else {
+            return false;
+        };
+        let is = |kinds: &[&str]| kinds.iter().any(|kind| content["kind"] == *kind);
+        let came = event.timestamp().get().into();
+        // What a message says of itself counts only if it was opened.
+        match event.encryption_info().and(event.original_json()) {
+            Some(event) if !is(&["membership", "state"]) => {
+                crate::gone::is_from_before(Some(until), event, Some(came))
+            }
+            _ => is(&["undecryptable", "deleted"]) && disappearing::sane(came) <= until,
+        }
     }
 }
 
@@ -1328,6 +1335,7 @@ impl Engine {
         for room in rooms {
             still_asked(this)?;
             let mut chat = Hits::of(room, query);
+            chat.reader.deleted_until = crate::gone::deleted_until(&chat.room).await;
             if let Some(at) = chat.go_on(&mut failed).await {
                 newest.push((at, Reverse(chats.len())));
             }
@@ -1359,7 +1367,10 @@ impl Engine {
                     None => None,
                 };
                 let timed = first.as_ref().unwrap_or(&event);
-                if disappearing::is_over(timed.raw()) {
+                let came = timed.timestamp().map(|at| at.get().into());
+                if disappearing::is_over(timed.raw())
+                    || crate::gone::is_from_before(reader.deleted_until, timed.raw(), came)
+                {
                     continue;
                 }
                 let ends = disappearing::expires_at(timed.raw());
@@ -2272,11 +2283,11 @@ fn quoted(event: &EmbeddedEvent, reader: &Reader) -> Value {
         if !event.is_encrypted {
             return json!({ "kind": "unprotected" });
         }
-        if event
-            .original_json
-            .as_ref()
-            .is_some_and(disappearing::is_over)
-        {
+        let is_over = |json| {
+            disappearing::is_over(json)
+                || crate::gone::is_from_before(reader.deleted_until, json, None)
+        };
+        if event.original_json.as_ref().is_some_and(is_over) {
             return json!({ "kind": "disappeared" });
         }
         value["forwarded"] = json!(event.original_json.as_ref().is_some_and(is_passed_on));

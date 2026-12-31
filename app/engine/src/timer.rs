@@ -51,9 +51,20 @@ impl Said {
         self.seconds == seconds
     }
 
+    /// The later one counts. Of two from the same moment it has to be the same one for everybody, whichever the
+    /// server hands out first: the shorter time.
+    fn order(&self) -> (u64, u64) {
+        let seconds = if self.seconds == 0 {
+            u64::MAX
+        } else {
+            self.seconds
+        };
+        (self.at, u64::MAX - seconds)
+    }
+
     fn is_news(&self, before: Option<&Self>, now: u64) -> bool {
         self.at <= now.saturating_add(CLOCKS_DIFFER)
-            && before.is_none_or(|before| before.at < self.at)
+            && before.is_none_or(|before| before.order() < self.order())
     }
 }
 
@@ -373,6 +384,10 @@ mod tests {
         assert!(said(6).is_news(Some(&said(5)), now));
         assert!(!said(5).is_news(Some(&said(5)), now));
         assert!(!said(4).is_news(Some(&said(5)), now));
+        let [off, short, long] = [0, 60, 3_600].map(|seconds| Said { seconds, at: 5 });
+        for (more, less) in [(&short, &long), (&short, &off), (&long, &off)] {
+            assert!(more.is_news(Some(less), now) && !less.is_news(Some(more), now));
+        }
         assert!(!said(now + 3_600_000).is_news(None, now));
     }
 }

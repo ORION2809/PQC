@@ -99,10 +99,10 @@ fits(answer.get("errcode") == "M_PASSWORD_TOO_SHORT", "a new password has ten ch
 
 profile = f"{CLIENT}/profile/{ben['user_id']}"
 fits(ask("GET", profile)[0] == 401, "a name and picture aren't for strangers")
-fits(ask("GET", profile, token=ann["access_token"])[0] == 200, "people with an account find someone by address")
+fits(ask("GET", profile, token=ann["access_token"])[0] == 403, "nor for people with an account who have nothing to do with that person")
 _, room = ask("POST", f"{CLIENT}/createRoom", {"invite": [ben["user_id"]]}, ann["access_token"])
 ask("POST", f"{CLIENT}/join/{room['room_id'].replace('!', '%21')}", {}, ben["access_token"])
-fits(ask("GET", profile, token=ann["access_token"])[0] == 200, "also in a chat with that person")
+fits(ask("GET", profile, token=ann["access_token"])[0] == 200, "in a chat with that person they are")
 fits(ask("GET", f"{CLIENT}/register/available?username=ann")[0] == 404, "nobody is told which names are taken")
 fits(ask("POST", f"{CLIENT}/knock/{room['room_id'].replace('!', '%21')}", {}, ben["access_token"])[0] == 404, "nobody knocks at a chat")
 fits(ask("POST", f"{CLIENT}/pushers/set", {}, ann["access_token"])[0] == 404, "the server calls no other computer")

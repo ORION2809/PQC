@@ -43,7 +43,9 @@ pub async fn save_begin(
 ) -> Result<Option<u32>, String> {
     static NUMBER: AtomicU32 = AtomicU32::new(0);
     #[cfg(target_os = "android")]
-    let ending = name.rsplit_once('.').map(|(_, ending)| ending.to_lowercase());
+    let ending = name
+        .rsplit_once('.')
+        .map(|(_, ending)| ending.to_lowercase());
     let asks = app.dialog().file().set_file_name(name);
     // Without a kind, Android puts the number of a second one behind the ending: “photo.jpg (1)”.
     // One that it doesn't know changes nothing.

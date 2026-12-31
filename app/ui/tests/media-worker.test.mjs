@@ -73,6 +73,24 @@ test('A line that is used again carries the next person', async () => {
   assert.equal(await first.play(await says('ben', 'three')), '')
 })
 
+test('Two lines of one person don’t carry the next person under the first one’s name', async () => {
+  const [first, second] = [await line('ben', 'twice'), await line('ben', 'twice')]
+  assert.equal(await second.play(await says('ben', 'one')), 'one')
+  await post('updateCodec', { participantIdentity: 'carol', trackId: 'new', previousTrackId: 'twice', encrypted: true })
+  await post('setEncrypted', { participantIdentity: 'carol', trackId: 'new', encrypted: true })
+  assert.equal(await second.play(await says('carol', 'two')), '')
+  await post('setEncrypted', { participantIdentity: 'ben', trackId: 'twice', encrypted: true })
+  assert.equal(await second.play(await says('carol', 'three')), '')
+  assert.equal(await first.play(await says('carol', 'four')), '')
+  assert.equal(await second.play(await says('ben', 'five')), 'five')
+})
+
+test('The server gets nothing closed with the key of this device that it chose itself', async () => {
+  const before = said.length
+  for (const kind of ['encryptDataRequest', 'decryptDataRequest']) await post(kind, { uuid: 'a', payload: new Uint8Array(8), participantIdentity: 'ben', iv: new Uint8Array(12), keyIndex: 1 })
+  assert.deepEqual(said.slice(before), [])
+})
+
 test('What was heard doesn’t play again after a new connection', async () => {
   const [before, one, two] = [await line('ben', 'before'), await says('ben', 'one'), await says('ben', 'two')]
   assert.equal(await before.play(one), 'one')

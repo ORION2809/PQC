@@ -21,7 +21,7 @@
 //! as it was.
 
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeSet, HashMap},
     time::Duration,
 };
 
@@ -40,6 +40,8 @@ use crate::{Client, Room, room::MessagesOptions};
 /// How far back it looks in a room, in requests and in events for each.
 const REQUESTS: usize = 10;
 const EVENTS: u16 = 100;
+/// So many corrections of one message are taken along.
+const MOST_EDITS: usize = 20;
 /// Whom it still has to look for, in the store.
 const WAITING: &[u8] = b"missed_changes";
 /// How long it waits before it asks again after a failure, and at most.
@@ -199,7 +201,7 @@ impl EventCacheInner {
         let mut token = None::<String>;
         let mut missed = Vec::new();
         // Of several edits only the newest counts.
-        let mut edited = HashSet::<OwnedEventId>::new();
+        let mut edited = HashMap::<OwnedEventId, usize>::new();
 
         for _ in 0..REQUESTS {
             let mut options = MessagesOptions::backward().from(token.as_deref());
@@ -218,7 +220,15 @@ impl EventCacheInner {
                 knows_the_oldest = self.has_event(room, &event_id).await?;
 
                 let is_change = match extract_relation(event.raw()) {
-                    Some((RelationType::Replacement, target)) => edited.insert(target),
+                    // The server says which one comes last, and the one that was written last
+                    // counts. So more than one is taken along, and none that is closed or
+                    // that anybody could have made takes the place of a real one.
+                    Some((RelationType::Replacement, target)) => {
+                        let is_opened = event.encryption_info().is_some();
+                        let known = edited.entry(target).or_default();
+                        *known += usize::from(is_opened);
+                        *known <= MOST_EDITS
+                    }
                     Some((RelationType::Annotation, _)) => true,
                     _ => extract_redaction_target(event.raw(), &redaction_rules).is_some(),
                 };

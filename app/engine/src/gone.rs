@@ -23,7 +23,7 @@ use matrix_sdk::{
     },
     send_queue::{LocalEcho, LocalEchoContent},
 };
-use matrix_sdk_base::crypto::CollectStrategy;
+use matrix_sdk_base::crypto::{CollectStrategy, olm::WRITTEN};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -39,6 +39,8 @@ const EVENT: &str = "io.github.orion2809.chat_deleted";
 const STORE_KEY: &[u8] = b"nacre.gone";
 const MOST_GONE: usize = 5000;
 const BEFORE_KEY: &[u8] = b"nacre.gone_before";
+/// The server's clock is known to about a second.
+const CLOCKS_DIFFER: u64 = 10_000;
 /// An answer that left the server before the chat was deleted can bring it back for a moment.
 const LATE: u64 = 60 * 60 * 1000;
 /// No word waits longer than this, whether it could be passed on or not.
@@ -168,6 +170,32 @@ pub(crate) async fn has_messages(room: &Room) -> bool {
     }
 }
 
+/// By the server's word.
+fn came_at(event: &TimelineEvent) -> Option<u64> {
+    Some(sane(event.timestamp()?.get().into()))
+}
+
+/// When a message was written stands inside the encryption. The server could give one from before the chat was
+/// deleted a later time, and it would stay. Or new ones an earlier time, and they would go.
+fn written_at(event: &TimelineEvent) -> Option<u64> {
+    let is_opened = event.encryption_info().is_some();
+    let written = is_opened.then(|| written_in(event.raw())).flatten();
+    written.or_else(|| came_at(event))
+}
+
+/// The same for one that is known to be opened. Nobody can have written it tomorrow.
+fn written_in<T>(event: &Raw<T>) -> Option<u64> {
+    let written = event.get_field::<u64>(WRITTEN).ok().flatten();
+    written.filter(|written| *written <= there() + CLOCKS_DIFFER)
+}
+
+/// Whether a message that is opened is from before the chat was deleted, see [`deleted_until`]. A key of it can
+/// still come from somewhere, and then the chat, the search and the list of chats don't show it all the same.
+pub(crate) fn is_from_before<T>(until: Option<u64>, event: &Raw<T>, came: Option<u64>) -> bool {
+    let at = written_in(event).or(came.map(sane));
+    until.is_some_and(|until| at.is_some_and(|at| at <= until))
+}
+
 fn is_message(event: &TimelineEvent) -> bool {
     let state = event.raw().get_field::<Value>("state_key");
     state.ok().flatten().is_none()
@@ -237,7 +265,12 @@ impl Active {
     async fn word(&self, room: &Room, announced: bool) -> Gone {
         Gone {
             // By the server's clock, like the times of the messages. What this device has read counts in any case.
-            at: to_sign().max(self.newest(room).await),
+            // But nothing that came is from later than now, whatever it says.
+            at: to_sign().max(
+                self.newest(room, written_at)
+                    .await
+                    .min(there() + CLOCKS_DIFFER),
+            ),
             heard: None,
             tell: Some(TRIES),
             told: 0,
@@ -299,20 +332,21 @@ impl Active {
     /// a little, and what was on its way may still have come.
     async fn goes_on_after(&self, room: &Room, at: u64) -> bool {
         const A_LITTLE: u64 = 10 * 60 * 1000;
-        self.newest(room).await > at.saturating_add(A_LITTLE)
+        // The server can give an old message a new time, and whoever wrote one can say that it's from tomorrow.
+        // Then the chat would stay on this device.
+        let sure = |event: &TimelineEvent| Some(came_at(event)?.min(written_at(event)?));
+        self.newest(room, sure).await > at.saturating_add(A_LITTLE)
     }
 
     /// When the newest message that this device could read was sent.
-    async fn newest(&self, room: &Room) -> u64 {
+    async fn newest(&self, room: &Room, sent: impl Fn(&TimelineEvent) -> Option<u64>) -> u64 {
         let Some(cache) = self.client.event_cache() else {
             return 0;
         };
         let events = cache.stored_events(room.room_id()).await;
         let events = events.unwrap_or_default().into_iter();
-        let sent = events
-            .filter(|event| event.encryption_info().is_some())
-            .filter_map(|event| event.timestamp());
-        sent.map(|sent| sane(sent.get().into())).max().unwrap_or(0)
+        let events = events.filter(|event| event.encryption_info().is_some());
+        events.filter_map(|event| sent(&event)).max().unwrap_or(0)
     }
 
     async fn gone_now(&self, room: &Room) -> Result<()> {
@@ -341,10 +375,7 @@ impl Active {
             return Ok(());
         };
         let id = room.room_id();
-        let is_old = |event: &TimelineEvent| {
-            let sent = event.timestamp().map(|sent| sane(sent.get().into()));
-            sent.is_some_and(|sent| sent <= at)
-        };
+        let is_old = |event: &TimelineEvent| written_at(event).is_some_and(|sent| sent <= at);
         // They only open what goes now.
         let encryption = self.client.encryption();
         let mut keys = Vec::new();

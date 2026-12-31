@@ -190,3 +190,32 @@ async fn test_the_length_of_a_message_says_little() {
     // As long as an event may be, so nothing is added.
     assert!(text(46_000).await < 65_000);
 }
+
+/// A member of a room could hide the server's own kind of deletion in there. Whether it counts was
+/// looked at before anybody could open it.
+#[async_test]
+async fn test_nothing_is_deleted_from_inside_of_the_encryption() {
+    let room = room_id!("!room:localhost");
+    let machine = OlmMachine::new(alice(), device_id!("ALICE")).await;
+    machine
+        .share_room_key(room, [alice()].into_iter(), EncryptionSettings::default())
+        .await
+        .unwrap();
+    let opens = async |kind: &str| {
+        let content = json!({ "redacts": "$of_somebody_else", "body": "Hello" });
+        let content: Raw<AnyMessageLikeEventContent> = Raw::new(&content).unwrap().cast_unchecked();
+        let encrypted = machine.encrypt_room_event_raw(room, kind, &content).await.unwrap();
+        let event: Raw<EncryptedEvent> = Raw::new(&json!({
+            "type": "m.room.encrypted", "event_id": "$message", "sender": alice(),
+            "origin_server_ts": 1, "content": encrypted.content,
+        }))
+        .unwrap()
+        .cast_unchecked();
+        let settings = crate::DecryptionSettings {
+            sender_device_trust_requirement: crate::TrustRequirement::Untrusted,
+        };
+        machine.decrypt_room_event(&event, room, &settings).await.is_ok()
+    };
+    assert!(!opens("m.room.redaction").await);
+    assert!(!opens("m.room.encrypted").await);
+}

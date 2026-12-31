@@ -881,6 +881,11 @@ impl RoomInfo {
         self.base_info.encryption = event;
     }
 
+    /// Whether this room said once that it's encrypted.
+    pub fn has_encryption_event(&self) -> bool {
+        self.base_info.encryption.is_some()
+    }
+
     /// Handle the encryption state.
     pub fn handle_encryption_state(
         &mut self,

@@ -40,16 +40,18 @@ Encrypted: messages, files, reactions, who answers what, the history backup and 
 Readable: account names, display names and profile pictures, a hash of the password, who is in which
 chat with which role and who let them in, that an admin is about to leave, chat names, descriptions and pictures, how long messages last in a chat, read marks
 (with read receipts turned off, the server still has them and the people in the chat don't),
-who is writing in which chat at the moment, about how large each file is,
+who is writing in which chat at the moment (also with read receipts turned off, and the people in the chat see it too), about how large each file is
+and that it's a picture or a film, who opens a very large one and when, which chat somebody has open,
 when, how much and from which of their devices someone sends, who deleted something and when, who calls whom and when, who compared emoji
-with whom, and IP addresses for as long as the server's settings say. Also each person's own lists: whom they
+with whom and how it ended, and IP addresses for as long as the server's settings say. Also each person's own lists: whom they
 blocked, or had blocked once, and when, which chats are for two and with whom, which they muted, pinned, archived or marked unread,
 whether they switched read receipts off, and what they type to find a person. The server can't mute or block anybody in someone's name: these lists are signed. But it
 could say that a message was read on another device, and then this one shows no notification for it. In the same way it could
 say that somebody has read what it never gave them: “Read” is the server's word, and only an answer proves more. And for each device its kind of system, when it was used last, and with which other
 devices it exchanged keys.
 
-The names of someone's devices can be read by everyone with an account on the same server.
+The names of someone's devices can be read by everyone with an account on the same server. Who has an invite code, or tries
+one name after the other for long enough, can find out which names are taken.
 
 ### How long it stays there
 
@@ -77,12 +79,22 @@ not "we store nothing about you".
 ## On the media server
 
 Encrypted sound and pictures, IP addresses, times, and who takes part, by their chat address.
-It sees who is muted and when a camera is on, but not who speaks when.
+It sees who is muted, when a camera is on and when a screen is shared, but not who speaks when. It also sees from which
+of their devices someone takes part, whose picture they have in view and about how large, the kind of system with its
+version (on Android the model of the phone, too), the kind of connection, and perhaps the address of the device in its own network.
 It learns a hash in place of the chat's name.
+
+## On the network
+
+Whoever runs the Wi-Fi or the line sees the server's name, when the app is connected, how much goes back and forth, and
+when there is a call and for how long. Somebody who watches the lines of two people can see from that who calls
+whom. They see neither accounts nor chats. The name of the server is looked up as for every website. Under a free
+name of sslip.io, that service can learn that somebody looked for it.
 
 ## Not there at all
 
 No analytics, no advertising, no crash reports to anyone, no upload of contacts, no phone number, no
-e-mail address, no other companies' servers. Fonts and pictures come with the app.
+e-mail address, no other companies' servers that the app would speak to. Fonts and pictures come with the app. The system itself
+can ask whoever issued the server's certificate whether it still holds, as it does for every website.
 
 If the app crashes, the system may write a report of its own. Its settings say who gets that.

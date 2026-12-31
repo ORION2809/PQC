@@ -245,6 +245,14 @@ test('A message that was found shows the word that was looked for', () => {
   assert.match(around(chinese, '吃饭'), /^….{2,12}吃饭吧$/)
 })
 
+test('The app’s engine compares names in the same way', () => {
+  const all = JSON.parse(readFileSync(new URL('./looks.json', import.meta.url), 'utf8'))
+  for (const [one, other] of all.same) assert.equal(fold(one), fold(other), `${one} ${other}`)
+  for (const [one, other] of all.others) assert.notEqual(fold(one), fold(other), `${one} ${other}`)
+  for (const name of all.with_address) assert.equal(twins([{ user: '@x:x', name }]).size, 1, name)
+  for (const name of all.fine) assert.equal(twins([{ user: '@x:x', name }]).size, 0, name)
+})
+
 test('whoever changed their name is still named in what was written before', () => {
   const now = { '@am77:x': ['Anna Schmidt', 'am77'], '@ben:x': ['Ben', 'ben'] }
   const then = (text, ...users) => Object.fromEntries(calledThen(text, users, (user) => now[user]))

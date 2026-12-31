@@ -19,11 +19,10 @@ test('The other end is said to want packets of one size, no pauses and no loudne
     'a=fmtp:96 max-fs=12288;usedtx=1',
   )
   const even = sdp(
-    'm=audio 9 UDP/TLS/RTP/SAVPF 111 0 109',
+    'm=audio 9 UDP/TLS/RTP/SAVPF 111 109',
     'a=extmap:4 urn:ietf:params:rtp-hdrext:sdes:mid',
     'a=rtpmap:111 opus/48000/2',
     'a=fmtp:111 minptime=10;useinbandfec=1;cbr=1',
-    'a=rtpmap:0 PCMU/8000',
     'a=rtpmap:109 OPUS/48000/2',
     'a=fmtp:109 cbr=1',
     'm=video 9 UDP/TLS/RTP/SAVPF 96',
@@ -32,6 +31,15 @@ test('The other end is said to want packets of one size, no pauses and no loudne
   )
   assert.equal(evenly(said), even)
   assert.equal(evenly(even), even)
+})
+
+test('Sound goes only in the way that hides it', () => {
+  const only = (numbers, ...lines) => evenly(sdp(`m=audio 9 UDP/TLS/RTP/SAVPF ${numbers}`, 'a=mid:0', ...lines, 'm=video 9 UDP/TLS/RTP/SAVPF 0'))
+  const red = ['a=rtpmap:63 red/48000/2', 'a=fmtp:63 111/111', 'a=rtpmap:111 opus/48000/2', 'a=fmtp:111 cbr=1']
+  assert.equal(only('0 63 13 111', 'a=rtpmap:0 PCMU/8000', 'a=rtpmap:13 CN/8000', ...red), only('63 111', ...red))
+  // These have a number of their own, and needn't say more.
+  assert.equal(only('0 8', 'a=sendrecv'), sdp('m=audio 0 UDP/TLS/RTP/SAVPF 0', 'a=mid:0', 'a=sendrecv', 'm=video 9 UDP/TLS/RTP/SAVPF 0'))
+  assert.equal(only('9 111', 'a=rtpmap:9 G722/8000', 'a=rtcp-fb:9 nack', ...red.slice(2)), only('111', ...red.slice(2)))
 })
 
 test('Every connection hears it that way', async () => {

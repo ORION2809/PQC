@@ -171,7 +171,7 @@ function ProtectionPage() {
     [state.has_passcode, 'App lock is on', 'Nacre asks for your passcode, and makes whoever guesses wait. Against someone who copies the device, only a long one helps.'],
     // Only when it goes wrong. There's nothing to turn on.
     ...(protection.certificate_shown === false ? [[false, 'Others can see your security keys', 'Your server doesn’t show your security keys to others. New contacts can’t write to you until it does.'] as [boolean, string, string]] : []),
-    [https, 'The way to the server is encrypted', 'This hides from the network who you talk to. Messages are encrypted on top of it.'],
+    [https, 'The way to the server is encrypted', 'The network sees that you use this server and when, and not who you talk to. Messages are encrypted on top of it.'],
   ]
   const on = checks.filter(([yes]) => yes).length
   return (
@@ -486,7 +486,7 @@ function NotificationsPage() {
         {window.NacreScreen && <Switch label="Stay connected" hint="Messages and calls reach you while another app is open. Android shows a small notice for it." on={now.on && connected} disabled={!now.on} onChange={stayConnected.set} />}
       </section>
       <section className="card">
-        <Switch label="Read receipts" hint="Others see when you’ve read their messages. An answer shows it too. This holds on all your devices." on={receipts} onChange={chooseReceipts} />
+        <Switch label="Read receipts" hint="Others see when you’ve read their messages. An answer shows it too, and that you’re writing shows either way. This holds on all your devices." on={receipts} onChange={chooseReceipts} />
       </section>
     </div>
   )

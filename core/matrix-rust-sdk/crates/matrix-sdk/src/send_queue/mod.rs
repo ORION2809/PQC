@@ -1593,6 +1593,8 @@ impl RoomSendQueue {
                         MediaSource::Encrypted(Box::new(encrypted_file))
                     } else {
                         trace!("upload will be in clear text (room without encryption)");
+                        #[cfg(feature = "post-quantum")]
+                        room.may_send_in_the_clear().await?;
 
                         let request_config = RequestConfig::short_retry()
                             .timeout(Media::reasonable_upload_timeout(&data));

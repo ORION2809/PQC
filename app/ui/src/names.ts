@@ -5,6 +5,9 @@ const UNSEEN = /[\u00ad\u061c\u115f\u1160\u180e\u200b\u200e\u200f\u202a-\u202e\u
 /** More signs on one letter than any script needs. They'd cover what stands above and below. */
 const PILED = /(\p{M}{4})\p{M}+/gu
 
+/** The same for longer texts. Some scripts put a few more on one letter there. */
+export const unpiled = (text: string) => text.replace(/(\p{M}{8})\p{M}+/gu, '$1')
+
 /** Nobody reads that far, and going through an endless name again and again would hold up the whole app. */
 const LONG = 1000
 const cut = (name: string, end = 0) => (name.length > LONG + end ? name.slice(0, LONG) + name.slice(name.length - end) : name)
@@ -14,7 +17,7 @@ export const plainName = (name: string) => cut(name).replace(UNSEEN, '').replace
 /** Letters of other scripts, and capitals in the size of small letters, that look like these. */
 const LOOKS = {
   a: 'аαɑᴀᎪꓮ⍺', b: 'ЬвβʙᏴᏏꓐ', c: 'сϲᴄᏟꓚⲥ', d: 'ԁᴅᎠᏧꓓ', e: 'еёεᴇᎬꓰҽ℮', f: 'ꜰꓝքẝ', g: 'ɡɢցᏀꓖ', h: 'һнʜᎻꓧհᏂ',
-  i: 'іιıl1|ӏɪɩǀꓲꓡʟᏞᎥⵏן∣', j: 'јᴊᎫꓙϳ', k: 'кκᴋᏦꓗ', m: 'мᴍᎷꓟ', n: 'пηɴꓠոռ', o: 'оο0σᴏօჿⲟꓳ०০೦౦', p: 'рρᴘᏢꓑⲣ', q: 'ԛզգ',
+  i: 'іιıl1|ӏɪɩǀꓲꓡʟᏞᎥⵏן∣', j: 'јᴊᎫꓙϳ', k: 'кκᴋᏦꓗ', m: 'мᴍᎷꓟ', n: 'пηɴꓠոռ', o: 'оο0σςᴏօჿⲟꓳ०০೦౦', p: 'рρᴘᏢꓑⲣ', q: 'ԛզգ',
   r: 'гʀᎡᏒꓣᴦⲅ', s: 'ѕꜱᏚꓢ', t: 'тτᴛᎢꓔ', u: 'υᴜսʋꓴ', v: 'ѵνᴠᏙꓦ∨', w: 'ԝωᴡᎳꓪա', x: 'хχꓫ×', y: 'уүγʏꓬყɣ', z: 'ᴢᏃꓜ',
 }
 const LIKE = new Map(Object.entries(LOOKS).flatMap(([letter, all]) => [...all.toLowerCase()].map((one) => [one, letter] as const)))

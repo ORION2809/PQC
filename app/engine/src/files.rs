@@ -171,6 +171,15 @@ struct Waiting {
     gone: bool,
 }
 
+/// Two messages say how large the same file is. Returns the second one if that counts: no file comes by itself that
+/// is over the limit, and what is larger than it was said to be stops on its way.
+/// One that isn't said can be as large as it may.
+fn the_likely_one(first: Option<u64>, second: Option<u64>) -> Option<Option<u64>> {
+    let [one, other] = [first, second].map(|size| size.unwrap_or(LIMITS.file));
+    let counts = other <= LIMITS.file && (one > LIMITS.file || other > one);
+    counts.then_some(second)
+}
+
 impl Waiting {
     /// Only what the file itself is to blame for counts as a try.
     fn failed(&mut self, error: &Error) {
@@ -802,8 +811,24 @@ impl Active {
                 small,
             } in files
             {
-                // What the first message says about it stays.
-                if !all.iter().any(|one| is(&one.source, source)) {
+                let known = all.iter_mut().find(|one| is(&one.source, source));
+                if let Some(one) = known {
+                    // Anybody in the chat can name somebody else's file, with a size that keeps it from
+                    // coming by itself.
+                    if let Some(size) = the_likely_one(one.size, *size) {
+                        // And with all that others may send in a day used up, it would wait for that.
+                        let was_wrong =
+                            one.tries > 0 || one.size.is_some_and(|size| size > LIMITS.file);
+                        if was_wrong {
+                            one.from.clone_from(&from);
+                        }
+                        (one.size, one.tries, one.later) = (size, 0, false);
+                    } else if one.later && one.from != from && one.tries < TRIES {
+                        // Whoever named it first can have sent too much today already.
+                        one.from.clone_from(&from);
+                        one.later = false;
+                    }
+                } else {
                     all.push(Waiting {
                         source: source.clone(),
                         size: *size,
@@ -1094,8 +1119,8 @@ mod tests {
             tries: 0,
             no_space: false,
             small: false,
-            gone: false,
             from: Some(from.clone()),
+            gone: false,
             since: 0,
         };
         let mut all = vec![waiting(&ben, 0)];
@@ -1146,5 +1171,19 @@ mod tests {
         assert!(!file.is_too_much(&today));
         today.add(None, 999);
         assert!(file.is_too_much(&today));
+    }
+
+    /// Somebody else in the chat names the file, too, and says that it's tiny or endless.
+    #[test]
+    fn a_wrong_size_keeps_no_file_from_coming() {
+        let limit = LIMITS.file;
+        let right = Some(5000);
+        for wrong in [Some(1), Some(limit + 1)] {
+            assert_eq!(the_likely_one(wrong, right), Some(right));
+            assert_eq!(the_likely_one(right, wrong), None);
+            assert_eq!(the_likely_one(wrong, None), Some(None));
+        }
+        assert_eq!(the_likely_one(right, right), None);
+        assert_eq!(the_likely_one(None, Some(limit + 1)), None);
     }
 }

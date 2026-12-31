@@ -2205,6 +2205,10 @@ impl Client {
 
         let request = join_room_by_id::v3::Request::new(room_id.to_owned());
         let response = self.send(request).await?;
+        // Who asked for one room doesn't mean another one that the server names.
+        if response.room_id != room_id {
+            return Err(Error::UnknownError("the server names another room".into()));
+        }
         self.finish_join_room(&response.room_id, pre_join_info).await
     }
 

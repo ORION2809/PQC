@@ -346,6 +346,15 @@ impl VerificationRequest {
             && self.creation_time.elapsed() < Duration::from_secs(30)
     }
 
+    /// Not part of the upstream SDK: somebody else asked, and nobody here has said
+    /// anything yet. If that ends by itself, they aren't told: it would show them
+    /// that this device is connected right now, whenever they like.
+    pub(super) fn is_unanswered(&self) -> bool {
+        !self.we_started()
+            && !self.is_self_verification()
+            && matches!(*self.inner.read(), InnerRequest::Requested(_))
+    }
+
     /// Is the verification request ready to start a verification flow.
     pub fn is_ready(&self) -> bool {
         matches!(*self.inner.read(), InnerRequest::Ready(_))
@@ -648,9 +657,10 @@ impl VerificationRequest {
         if self.is_cancelled() || self.is_done() {
             None
         } else if self.timed_out() {
+            let is_unanswered = self.is_unanswered();
             let request = self.cancel_with_code(CancelCode::Timeout);
 
-            if self.is_passive() {
+            if self.is_passive() || is_unanswered {
                 None
             } else {
                 trace!(

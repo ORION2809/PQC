@@ -671,6 +671,10 @@ impl<'a> StateLockWriteGuard<'a, ThreadEventCacheState> {
     /// redacted form.
     #[instrument(skip_all)]
     async fn maybe_apply_new_redaction(&mut self, event: &Event) -> Result<()> {
+        // Inside of the encryption it was never looked at whether it counts.
+        if event.encryption_info().is_some() {
+            return Ok(());
+        }
         let Some(event_id) =
             extract_redaction_target(event.raw(), &self.room_version_rules.redaction)
         else {

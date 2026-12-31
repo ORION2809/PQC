@@ -182,6 +182,15 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
     return () => guardPresses(-1)
   }, [])
 
+  // It opens by itself, or comes back to the top, perhaps right under a finger that means another call.
+  const [early, setEarly] = useState(true)
+  useEffect(() => {
+    setEarly(true)
+    if (below) return
+    const timer = setTimeout(() => setEarly(false), 700)
+    return () => clearTimeout(timer)
+  }, [below])
+
   const answer = async (video: boolean) => {
     // Just after the start the list of chats can still be on its way.
     for (let tries = 0; !rooms.get() && tries < 50; tries++) await new Promise((then) => setTimeout(then, 100))
@@ -209,20 +218,20 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
       <Avatar name={ring.room_name} seed={room?.contact ?? ring.room} url={room?.avatar} size={52} />
       <span>
         <b>{ring.room_name}</b>
-        <small>{room && !room.direct ? `${caller ? `${caller} (${ring.from})` : ring.from} calls the group` : `${ring.video ? 'Video call' : 'Voice call'} · ${ring.from}`}</small>
+        <small>{room && !room.direct ? `${caller ? `${caller} (${ring.from})` : ring.from} calls the group${ring.video ? ' with video' : ''}` : `${ring.video ? 'Video call' : 'Voice call'} · ${ring.from}`}</small>
       </span>
-      <Round icon={<PhoneOff size={22} />} label="Decline" look="end" onClick={() => {
+      <Round icon={<PhoneOff size={22} />} label="Decline" look="end" early={early} onClick={() => {
         stopRinging(ring)
         void run('calls.decline', { room: ring.room, event: ring.event }).catch(() => {})
       }} />
-      <Round icon={ring.video ? <Video size={22} /> : <Phone size={22} />} label="Answer" look="go" onClick={() => answer(ring.video)} />
+      <Round icon={ring.video ? <Video size={22} /> : <Phone size={22} />} label="Answer" look="go" early={early} onClick={() => answer(ring.video)} />
     </dialog>
   )
 }
 
-function Round({ icon, label, look = '', on, onClick }: { icon: ReactNode; label: string; look?: string; on?: boolean; onClick: () => void }) {
+function Round({ icon, label, look = '', on, early, onClick }: { icon: ReactNode; label: string; look?: string; on?: boolean; early?: boolean; onClick: () => void }) {
   return (
-    <button type="button" className={`round ${look}`} data-on={on} onClick={onClick} aria-label={label} title={label}>{icon}</button>
+    <button type="button" className={`round ${look}`} data-on={on} disabled={early} onClick={onClick} aria-label={label} title={label}>{icon}</button>
   )
 }
 

@@ -24,6 +24,7 @@ use crate::{
 };
 
 #[async_test]
+#[cfg_attr(feature = "post-quantum", ignore = "this app always asks first")]
 async fn test_interactive_verification() {
     let (alice, bob) = get_machine_pair_with_setup_sessions_test_helper(
         tests::alice_id(),
