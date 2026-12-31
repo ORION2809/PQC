@@ -8427,7 +8427,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   B613: {
     words: 'A message isn’t taken after its writer has gone to another chat and come back: its words are nowhere',
     async run({ ann, ben, cleo, pair, second }, c) {
-      const other = second, room = pair, seen = {}; await ann.enter(room); await wait(1500)
+      const other = second, room = pair, seen = {}; await ann.enter(room)
       const page = await tamper(ann, { 'timeline.send': { hold: true, error: { code: 'no_keys', message: 'There is no key for them.' } } }), words = `come back to me ${Date.now()}`
       try { await ann.field.fill(words); await ann.button('Send').click(); await until(() => page.held(), 4000); await ann.enter(other); await ann.enter(room); await wait(500) } finally { await page.honest() }
       seen.box = await until(async () => (await ann.field.inputValue()).includes(words), 4000); await ann.field.press('End'); await ann.page.keyboard.type(' now'); await ann.enter(other); await ann.enter(room); seen.later = await ann.field.inputValue(); await ann.field.fill('')
@@ -8437,7 +8437,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   B614: {
     words: 'A voice message isn’t taken after its speaker has gone to another chat and come back: nothing there says that it still waits',
     async run({ ann, ben, cleo, pair, second }, c) {
-      const other = second, room = pair, seen = {}; await ann.enter(room); await wait(1500)
+      const other = second, room = pair, seen = {}; await ann.enter(room)
       const page = await tamper(ann, { 'timeline.send_file': { hold: true, error: { code: 'no_keys', message: 'There is no key for them.' } } }), waits = ann.page.getByRole('button', { name: 'Send voice message' })
       try { await ann.button('Record a voice message').click(); await wait(1500); await waits.click(); if (!await until(() => page.held(), 8000)) return { there: null, seen: 'nothing sent' }; await ann.enter(other); await ann.enter(room); await wait(500) } finally { await page.honest() }
       seen.waits = Boolean(await until(() => waits.count(), 4000)); if (seen.waits) await waits.click()
