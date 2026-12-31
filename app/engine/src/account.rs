@@ -49,6 +49,8 @@ use crate::{
 
 /// How long the lock waits until the other side knows that a check with pictures is over.
 const CHECKS_END: Duration = Duration::from_secs(2);
+/// And so long the goodbye of a call may take then.
+const CALL_ENDS: Duration = Duration::from_secs(5);
 /// How long signing out waits for keys that are on their way.
 const KEYS_ON_THE_WAY: Duration = Duration::from_secs(5);
 
@@ -1269,6 +1271,7 @@ impl Engine {
             backup_behind: Default::default(),
             own_devices: Default::default(),
             removing: Default::default(),
+            tries: Default::default(),
             telling: Default::default(),
             people_changed: Default::default(),
             blocked: Default::default(),
@@ -1328,7 +1331,8 @@ impl Engine {
         if let Some(active) = active {
             // Else the question stays on the other device, and the next one would be refused.
             let _ = tokio::time::timeout(CHECKS_END, crate::trust::stop_checks(&active)).await;
-            let _ = self.leave_call(&active).await;
+            // The server can take its time with somebody who is just joining one. The call ends without it, too.
+            let _ = tokio::time::timeout(CALL_ENDS, self.leave_call(&active)).await;
             active.sync.stop().await;
             active.stop();
             // What still waits for an answer would hold on to the old client, beside the next one.

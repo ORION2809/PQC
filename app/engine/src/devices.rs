@@ -153,6 +153,25 @@ pub(crate) async fn is_out(client: &Client, user: &UserId, device: &DeviceId) ->
     !device.is_ok_and(|device| device.is_none_or(|device| !device.is_blacklisted()))
 }
 
+/// Those of these devices of the user that may hear something now, and the names of the others: they were
+/// removed since somebody looked, or may be on their way out.
+pub(crate) async fn may_hear<'a>(
+    client: &Client,
+    devices: Vec<&'a Device>,
+) -> Result<(Vec<&'a Device>, Vec<OwnedDeviceId>)> {
+    let leaving = on_their_way_out(client).await?;
+    let (mut may, mut not) = (Vec::new(), Vec::new());
+    for device in devices {
+        let id = device.device_id();
+        if leaving.iter().any(|one| one == id) || is_out(client, device.user_id(), id).await {
+            not.push(id.to_owned());
+        } else {
+            may.push(device);
+        }
+    }
+    Ok((may, not))
+}
+
 /// Whether any device of this user was removed.
 pub(crate) async fn is_any_out(client: &Client) -> Result<bool> {
     Ok(!kept_out(client).await?.is_empty() || !removed(client).await?.is_empty())
@@ -339,7 +358,7 @@ pub(crate) async fn remove(
     ids: &[OwnedDeviceId],
     remove: impl Future<Output = Result<()>>,
 ) -> Result<()> {
-    let now = Now::begin(active);
+    let now = Now::begin(active, ids);
     // The app can be closed before the answer comes, and the server decides when it does.
     let began = crate::disappearing::now();
     change_removing(&active.client, |all| all.extend(ids.iter().cloned())).await?;
@@ -348,7 +367,9 @@ pub(crate) async fn remove(
     if let Err(error) = &done
         && !error.may_have_worked()
     {
-        not_removing(&active.client, ids).await?;
+        // An earlier try can still wait for its answer, and may have worked.
+        let ids = now.end(ids);
+        not_removing(&active.client, &ids).await?;
         crate::calls::look_again(active).await;
         return done;
     }
@@ -375,18 +396,51 @@ pub(crate) async fn remove(
 
 /// How many removals wait for the server right now. Until they're through, no other device is told anything:
 /// it can be the one.
-struct Now(Arc<AtomicUsize>);
+struct Now {
+    removing: Arc<AtomicUsize>,
+    tries: Arc<Tries>,
+    ids: Vec<OwnedDeviceId>,
+}
+
+/// How many times each of them is being removed right now.
+pub(crate) type Tries = std::sync::Mutex<BTreeMap<OwnedDeviceId, usize>>;
 
 impl Now {
-    fn begin(active: &Active) -> Self {
+    fn begin(active: &Active, ids: &[OwnedDeviceId]) -> Self {
         active.removing.fetch_add(1, Ordering::SeqCst);
-        Self(active.removing.clone())
+        let mut tries = active.tries.lock().expect("not poisoned");
+        for id in ids {
+            *tries.entry(id.clone()).or_default() += 1;
+        }
+        Self {
+            removing: active.removing.clone(),
+            tries: active.tries.clone(),
+            ids: ids.to_vec(),
+        }
+    }
+
+    /// Those that nobody else is removing.
+    fn end(self, ids: &[OwnedDeviceId]) -> Vec<OwnedDeviceId> {
+        let tries = self.tries.clone();
+        drop(self);
+        let tries = tries.lock().expect("not poisoned");
+        let last = ids.iter().filter(|id| !tries.contains_key(*id));
+        last.cloned().collect()
     }
 }
 
 impl Drop for Now {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        self.removing.fetch_sub(1, Ordering::SeqCst);
+        let mut tries = self.tries.lock().expect("not poisoned");
+        for id in &self.ids {
+            if let Some(times) = tries.get_mut(id) {
+                *times -= 1;
+                if *times == 0 {
+                    tries.remove(id);
+                }
+            }
+        }
     }
 }
 

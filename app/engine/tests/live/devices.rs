@@ -112,13 +112,6 @@ async fn a_new_password_that_is_cut_short_leaves_nobody_else_in() {
     laptop
         .run("trust.unlock_recovery", json!({ "recovery_key": recovery }))
         .await;
-    let changed = AtomicBool::new(false);
-    between.set(move |request| {
-        changed.fetch_or(request.ends_with("/account/password"), Ordering::SeqCst);
-        let late = changed.load(Ordering::SeqCst) && request.contains("/delete_devices");
-        late.then_some((403, json!({ "errcode": "M_FORBIDDEN", "error": "Not now" })))
-    });
-
     let wrong = json!({ "old": "not this one", "new": "another horse battery 43", "sign_out_others": true });
     let wrong = phone
         .engine
@@ -126,6 +119,17 @@ async fn a_new_password_that_is_cut_short_leaves_nobody_else_in() {
         .await;
     assert_eq!(wrong.unwrap_err().code, "wrong_password");
     assert_eq!(laptop.run("app.state", json!({})).await["phase"], "ready");
+
+    // The new password is shown to the server once before, to hear whether it takes it.
+    let (asked, changed) = (AtomicBool::new(false), AtomicBool::new(false));
+    between.set(move |request| {
+        let removes = request.contains("/delete_devices");
+        asked.fetch_or(removes, Ordering::SeqCst);
+        let changes = request.ends_with("/account/password") && asked.load(Ordering::SeqCst);
+        changed.fetch_or(changes, Ordering::SeqCst);
+        let late = removes && changed.load(Ordering::SeqCst);
+        late.then_some((403, json!({ "errcode": "M_FORBIDDEN", "error": "Not now" })))
+    });
 
     let args =
         json!({ "old": PASSWORD, "new": "another horse battery 43", "sign_out_others": true });

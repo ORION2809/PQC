@@ -387,12 +387,18 @@ async fn send_backup_key(
 ) -> Result<Vec<OwnedDeviceId>> {
     let backup = client.encryption().symmetric_backup();
     let name = SymmetricBackup::name(key);
+    let (devices, not) = crate::devices::may_hear(client, devices).await?;
+    if devices.is_empty() {
+        return Ok(not);
+    }
     let own = client.device_id().into_iter();
     let who = own.chain(devices.iter().map(|device| device.device_id()));
     // Before it's sent. It can get there although this device hears of an error.
     backup
         .note_who_has(&name, who.map(ToString::to_string))
         .await?;
+    // One of them can have been removed in between, and then nobody else would look at this note.
+    crate::devices::distrust_what_they_have(client).await?;
     let message = BackupKey {
         key: key.to_base64().to_string(),
         over: backup.given_up_to_tell().await?,
@@ -405,7 +411,8 @@ async fn send_backup_key(
         .encryption()
         .encrypt_and_send_raw_to_device(devices, BACKUP_KEY_EVENT, content, strategy)
         .await?;
-    Ok(missed.into_iter().map(|(_, device)| device).collect())
+    let missed = missed.into_iter().map(|(_, device)| device);
+    Ok(missed.chain(not).collect())
 }
 
 /// Which devices got the key of the backup from this one, and of which.

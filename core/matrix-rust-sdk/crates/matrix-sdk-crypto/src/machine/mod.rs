@@ -1581,6 +1581,14 @@ impl OlmMachine {
         self.inner.group_session_manager.invalidate_group_session(room_id).await
     }
 
+    /// Not part of the upstream SDK: the devices that have the key of the next
+    /// message to this room, or are about to get it.
+    #[cfg(feature = "post-quantum")]
+    pub async fn who_has_room_key(&self, room_id: &RoomId) -> Vec<(OwnedUserId, OwnedDeviceId)> {
+        let session = self.inner.group_session_manager.outbound_session(room_id).await;
+        session.map(|session| session.who_has_it()).unwrap_or_default()
+    }
+
     /// Not part of the upstream SDK: forget all keys of the messages of a room.
     ///
     /// For a room that the user deleted. Its messages are gone then, but the

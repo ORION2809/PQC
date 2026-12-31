@@ -664,14 +664,7 @@ async fn tell(client: &Client, devices: &[&Device]) -> Result<BTreeSet<OwnedDevi
     let mut parts = all(client).await?;
     parts.extend(gone_since(client, now().saturating_sub(LONG_AGO)).await?);
     for part in as_one_round(parts) {
-        let mut there = Vec::new();
-        for device in devices {
-            // It can have been removed since the last part.
-            if !devices::is_out(client, device.user_id(), device.device_id()).await {
-                there.push(*device);
-            }
-        }
-        missed.extend(send(client, there, &part).await?);
+        missed.extend(send(client, devices.to_vec(), &part).await?);
     }
     Ok(missed)
 }
@@ -687,6 +680,11 @@ async fn send_as(
     kind: &str,
     content: &impl Serialize,
 ) -> Result<Vec<OwnedDeviceId>> {
+    // The server can have taken its time with what was sent before this.
+    let (devices, not) = devices::may_hear(client, devices).await?;
+    if devices.is_empty() {
+        return Ok(not);
+    }
     let content: Raw<AnyToDeviceEventContent> = Raw::new(content)?.cast_unchecked();
     let strategy = CollectStrategy::IdentityBasedStrategy;
     let missed = client
@@ -699,7 +697,8 @@ async fn send_as(
             missed.len()
         );
     }
-    Ok(missed.into_iter().map(|(_, device)| device).collect())
+    let missed = missed.into_iter().map(|(_, device)| device);
+    Ok(missed.chain(not).collect())
 }
 
 /// The user went on with somebody's new identity here, so all their devices do.
@@ -824,13 +823,7 @@ pub(crate) async fn tell_what_is_unheard(client: &Client) -> Result<()> {
     if let Some(only) = &all.only {
         devices.retain(|device| only.contains(device.device_id()));
     }
-    // One that is being removed right now hears it only if that fails.
-    let leaving = devices::on_their_way_out(client).await?;
-    let (leaving, devices): (Vec<_>, Vec<_>) = devices
-        .into_iter()
-        .partition(|device| leaving.iter().any(|id| id == device.device_id()));
-    let leaving = leaving.iter().map(|device| device.device_id().to_owned());
-    let mut missed: BTreeSet<_> = leaving.collect();
+    let mut missed = BTreeSet::new();
     if !devices.is_empty() {
         for known in parts {
             missed.extend(send(client, devices.iter().collect(), &known).await?);

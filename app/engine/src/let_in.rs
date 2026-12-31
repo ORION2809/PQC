@@ -297,6 +297,10 @@ struct Book {
     /// Whom this user took out, and what the others hear about it with each message.
     #[serde(default)]
     out_here: BTreeMap<OwnedUserId, Out>,
+    /// Whom this user is taking out: how often they had gone before that, and whether somebody else has said
+    /// meanwhile that they're out.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    taking_out: BTreeMap<OwnedUserId, (u64, bool)>,
     /// Those whom somebody let in who was gone by the time this device heard of it. That's good enough
     /// for this device, but not for saying it to the others.
     #[serde(default)]
@@ -457,6 +461,20 @@ impl Book {
             .is_some_and(|now| *now > before)
         {
             self.out_unsure.entry(user.to_owned()).or_insert(before);
+        }
+    }
+
+    /// Somebody else may take this person out and says so, or they go themselves, while this user is about to
+    /// take them out. That stays right also if the server says no to this user.
+    fn is_out_anyway(&mut self, user: &UserId, says_so: impl FnOnce(&mut Words)) {
+        let Some((before, _)) = self.taking_out.get(user) else {
+            return;
+        };
+        let mut words = self.words.clone();
+        words.outside.insert(user.to_owned(), *before);
+        says_so(&mut words);
+        if !words.has(user) {
+            self.taking_out.insert(user.to_owned(), (*before, true));
         }
     }
 
@@ -1096,6 +1114,10 @@ pub(crate) async fn put_out(room: &Room, user: &UserId) -> Result<Before> {
         };
         let often = book.words.inside.get(user).copied();
         let often = often.filter(|_| book.words.has(user));
+        if book.words.has(user) {
+            let gone = before.outside.unwrap_or(0);
+            book.taking_out.insert(user.to_owned(), (gone, false));
+        }
         book.words.put_out(user);
         let user = user.to_owned();
         book.out_here.insert(user.clone(), Out { user, at, often });
@@ -1123,7 +1145,9 @@ pub(crate) struct Before {
 /// The server says no: this user isn't an admin any more, for example.
 pub(crate) async fn take_back(room: &Room, user: &UserId, before: Before) -> Result<()> {
     change(room, |book| {
+        let is_out_anyway = book.taking_out.remove(user).is_some_and(|(_, said)| said);
         match before.outside {
+            _ if is_out_anyway => None,
             Some(often) => book.words.outside.insert(user.to_owned(), often),
             None => book.words.outside.remove(user),
         };
@@ -1131,7 +1155,7 @@ pub(crate) async fn take_back(room: &Room, user: &UserId, before: Before) -> Res
             Some(out) => book.out_here.insert(user.to_owned(), out),
             None => book.out_here.remove(user),
         };
-        if let Some(unsure) = before.unsure {
+        if let Some(unsure) = before.unsure.filter(|_| !is_out_anyway) {
             book.out_unsure.insert(user.to_owned(), unsure);
         }
     })
@@ -1404,6 +1428,7 @@ async fn note_who_is_out(
             };
             says_so(&mut book.words);
             if *may {
+                book.is_out_anyway(user, says_so);
                 book.is_sure_if(user, says_so);
             } else {
                 book.is_unsure(user, before);
@@ -1427,6 +1452,7 @@ async fn left(room: &Room, user: &UserId, time: u64) -> Result<()> {
         book.said_so.remove(user);
         book.stay.remove(user);
         book.words.left_at(user, time);
+        book.is_out_anyway(user, |words| words.left_at(user, time));
         if !book.words.has(user) {
             book.out_unsure.remove(user);
         }
@@ -1551,7 +1577,15 @@ pub(crate) async fn came_in(room: &Room, host: &UserId) -> Result<()> {
             .await
             .is_some_and(|(what, _)| what == "join")
     {
-        change(room, |book| book.words.let_in(host)).await?;
+        change(room, |book| {
+            // The server can take its time with that answer, and somebody can have said meanwhile that the host
+            // is out.
+            let gone = |book: &Book| book.words.outside.get(host).copied();
+            if gone(book) == gone(&after) && book.out_unsure == after.out_unsure {
+                book.words.let_in(host);
+            }
+        })
+        .await?;
     }
     Ok(())
 }
@@ -1846,6 +1880,9 @@ async fn learn_from(
             for (out, may) in took_out {
                 if may {
                     let often = said.words.outside.get(&out).copied().unwrap_or(0);
+                    if user != own {
+                        book.is_out_anyway(&out, |words| words.out_after(&out, often));
+                    }
                     book.is_sure_if(&out, |words| words.out_after(&out, often));
                 } else {
                     book.is_unsure(&out, outside.get(&out).copied().unwrap_or(0));
@@ -3335,6 +3372,23 @@ mod tests {
         known.without_what_was_heard();
         phone.hear(known, false, now, now);
         assert!(phone.words.has(&dora) && !phone.words.has(&eve));
+    }
+
+    /// This user takes Eve out, and the server doesn't answer. Bob takes her out meanwhile, and then the server
+    /// says no to this user.
+    #[test]
+    fn whoever_somebody_else_took_out_as_well_stays_out() {
+        let eve = user_id!("@eve:x");
+        let mut book = Book::default();
+        book.words.let_in(eve);
+        book.words.at.insert(eve.to_owned(), 50);
+        book.taking_out.insert(eve.to_owned(), (0, false));
+        book.words.put_out(eve);
+        // That was about the time before this one.
+        book.is_out_anyway(eve, |words| words.left_at(eve, 40));
+        assert_eq!(book.taking_out[eve], (0, false));
+        book.is_out_anyway(eve, |words| words.left_at(eve, 60));
+        assert_eq!(book.taking_out[eve], (0, true));
     }
 
     #[test]

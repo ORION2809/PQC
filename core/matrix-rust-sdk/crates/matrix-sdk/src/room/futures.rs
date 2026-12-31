@@ -481,7 +481,9 @@ async fn prepare_message_like_event<'a>(
             );
 
             #[cfg(feature = "post-quantum")]
-            if let Some(belongs_to) = belongs_to(&content) {
+            let belongs_to = belongs_to(&content);
+            #[cfg(feature = "post-quantum")]
+            if let Some(belongs_to) = belongs_to.clone() {
                 ensure_room_encryption_ready(room).await?;
                 let more = room.ask_send_guard(Some(belongs_to)).await?;
                 let mut with_more: serde_json::Map<String, serde_json::Value> =
@@ -512,6 +514,25 @@ async fn prepare_message_like_event<'a>(
 
                 let olm = room.client.olm_machine().await;
                 let olm = olm.as_ref().expect("Olm machine wasn't started");
+
+                // The key can have gone to somebody since then who has only just come. They
+                // may not have the words of an earlier message.
+                #[cfg(feature = "post-quantum")]
+                if let Some(belongs_to) = &belongs_to {
+                    let before = olm.who_has_room_key(room.room_id()).await;
+                    room.ask_send_guard(Some(belongs_to.clone())).await?;
+                    if olm.who_has_room_key(room.room_id()).await != before {
+                        tries += 1;
+                        if tries < 4 {
+                            continue;
+                        }
+                        use matrix_sdk_base::store::QueueWedgeError::GenericApiError;
+                        let msg = crate::send_queue::TRY_AGAIN.to_owned();
+                        return Err(crate::Error::SendQueueWedgeError(Box::new(
+                            GenericApiError { msg },
+                        )));
+                    }
+                }
 
                 // A clock that nobody is sure of would blame the server for its own mistake.
                 #[cfg(feature = "post-quantum")]

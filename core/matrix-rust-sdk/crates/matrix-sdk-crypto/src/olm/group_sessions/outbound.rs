@@ -856,6 +856,19 @@ impl OutboundGroupSession {
     /// Create a read-only view into the device sharing state of this session.
     /// This view includes pending requests, so it is not guaranteed that the
     /// represented state has been fully propagated yet.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn who_has_it(&self) -> Vec<(OwnedUserId, OwnedDeviceId)> {
+        let view = self.sharing_view();
+        let mut all: Vec<_> = view
+            .iter_shares(None, None)
+            .filter(|(_, _, info)| matches!(info, ShareInfo::Shared(_)))
+            .map(|(user, device, _)| (user.to_owned(), device.to_owned()))
+            .collect();
+        all.sort();
+        all.dedup();
+        all
+    }
+
     pub(crate) fn sharing_view(&self) -> SharingView<'_> {
         SharingView {
             shared_with_set: self.shared_with_set.read(),

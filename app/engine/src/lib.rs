@@ -132,6 +132,7 @@ pub(crate) struct Active {
     pub own_devices: Mutex<()>,
     /// How many removals of the user's other devices wait for the server's answer.
     pub removing: Arc<std::sync::atomic::AtomicUsize>,
+    pub tries: Arc<devices::Tries>,
     /// The other devices are being told what this one knows.
     pub telling: Mutex<()>,
     /// The chats in which somebody has to look at who belongs there.

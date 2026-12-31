@@ -3031,9 +3031,30 @@ impl Encryption {
         let olm = self.client.olm_machine().await;
         let olm = olm.as_ref().expect("Olm machine wasn't started");
 
+        let mut failures: Vec<(OwnedUserId, OwnedDeviceId)> = Default::default();
+        let mut recipients = Vec::new();
+        for device in recipient_devices {
+            // The server takes as long as it likes for the answer above, and the user can
+            // have removed one of these meanwhile.
+            #[cfg(feature = "post-quantum")]
+            {
+                let now = olm.get_device(device.user_id(), device.device_id(), None).await?;
+                let is_the_same = now.is_some_and(|now| {
+                    !now.is_blacklisted()
+                        && now.curve25519_key() == device.curve25519_key()
+                        && now.ed25519_key() == device.ed25519_key()
+                });
+                if !is_the_same {
+                    failures.push((device.user_id().to_owned(), device.device_id().to_owned()));
+                    continue;
+                }
+            }
+            recipients.push(device.deref().clone());
+        }
+
         let (requests, withhelds) = olm
             .encrypt_content_for_devices(
-                recipient_devices.into_iter().map(|d| d.deref().clone()).collect(),
+                recipients,
                 event_type,
                 &content
                     .deserialize_as::<serde_json::Value>()
@@ -3041,8 +3062,6 @@ impl Encryption {
                 share_strategy,
             )
             .await?;
-
-        let mut failures: Vec<(OwnedUserId, OwnedDeviceId)> = Default::default();
 
         // Push the withhelds in the failures
         withhelds.iter().for_each(|(d, _)| {
@@ -3121,6 +3140,34 @@ mod tests {
             client::mock_matrix_session, logged_in_client, no_retry_test_client, set_client_session,
         },
     };
+
+    /// Somebody looked which devices there are, and one was removed since.
+    #[cfg(all(feature = "post-quantum", feature = "experimental-send-custom-to-device"))]
+    #[async_test]
+    async fn test_a_device_that_was_removed_meanwhile_hears_nothing() {
+        use matrix_sdk_base::crypto::CollectStrategy;
+        use ruma::{device_id, serde::Raw};
+
+        use crate::test_utils::mocks::MatrixMockServer;
+
+        let server = MatrixMockServer::new().await;
+        server.mock_crypto_endpoints_preset().await;
+        let (alice, bob) = server.set_up_alice_and_bob_for_encryption().await;
+        let id = device_id!("LAPTOP");
+        let _laptop = server.set_up_new_device_for_encryption(&alice, id, vec![&bob]).await;
+        let encryption = alice.encryption();
+        let laptop = encryption.get_device(alice.user_id().unwrap(), id).await.unwrap().unwrap();
+        let tell = async || {
+            let words = Raw::new(&json!({ "a": 1 })).unwrap().cast_unchecked();
+            let strategy = CollectStrategy::AllDevices;
+            encryption.encrypt_and_send_raw_to_device(vec![&laptop], "words", words, strategy).await
+        };
+        assert!(tell().await.unwrap().is_empty());
+        encryption.keep_out(&[id.to_owned()]).await.unwrap();
+        let missed = tell().await.unwrap();
+        assert_eq!(missed.len(), 1);
+        assert_eq!(missed[0].1, id);
+    }
 
     #[async_test]
     async fn test_reaction_sending() {
