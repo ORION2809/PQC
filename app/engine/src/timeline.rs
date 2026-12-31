@@ -178,14 +178,21 @@ impl Reader {
             && self.blocked.iter().any(|person| person == sender)
     }
 
-    /// The server hands out what they deleted when they're asked back to a chat. Nothing can open it.
+    /// The server hands out what they deleted when they're asked back to a chat. Nothing should open it, and if
+    /// something did, it's hidden all the same.
     fn has_deleted(&self, event: &EventTimelineItem, content: &Value) -> bool {
-        ["undecryptable", "deleted"]
-            .map(Value::from)
-            .contains(&content["kind"])
-            && self
-                .deleted_until
-                .is_some_and(|until| disappearing::sane(event.timestamp().get().into()) <= until)
+        let Some(until) = self.deleted_until else {
+            return false;
+        };
+        let is = |kinds: &[&str]| kinds.iter().any(|kind| content["kind"] == *kind);
+        // What a message says of itself counts only if it was opened.
+        let written = event.encryption_info().and(event.original_json());
+        let written = written.and_then(crate::gone::written_in);
+        let came = || disappearing::sane(event.timestamp().get().into());
+        match written {
+            Some(written) => !is(&["membership", "state"]) && written <= until,
+            None => is(&["undecryptable", "deleted"]) && came() <= until,
+        }
     }
 }
 

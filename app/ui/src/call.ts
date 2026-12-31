@@ -82,7 +82,9 @@ const heard = () => {
   if (again && now.status === 'reconnecting') void followTo(again, now)
 }
 /** Whether they were in this call with this device. */
-const wasIn = (user: string) => known.some((one) => userOf(one.identity) === user)
+const wasIn = (user: string) => user !== own && known.some((one) => userOf(one.identity) === user)
+/** This person's own address. Another device of theirs doesn't fetch them either. */
+let own = ''
 /** A ring that this person hasn't heard, because they were in a call in that chat. */
 let refused: Ringing | null = null
 /** Somebody who wasn't in the call, or who calls while the others still are in it, can't fetch this person away from them. */
@@ -213,6 +215,7 @@ function follow(now: Call) {
 listen('calls.declined', ({ room, event, by, me }: { room: string; event: string; by: string; me?: boolean }) => {
   // The other one called at the same moment, and gave that up to come into this call.
   // Or the one who called says once more that they gave up an earlier ring.
+  if (refused?.event === event && (me || by === refused.from)) refused = null
   if (ring && event !== ring) return
   const now = call.get()
   // Somebody else in a chat for two is there only by the server's word.
@@ -358,7 +361,8 @@ async function hear(room: Room, voices: Voices) {
     // Not in `look`: when a connection ends, the others go from it one after the other before it says so.
     // One that LiveKit has mended by itself is made anew in a moment, and that asks what was before.
     if (room.state === 'connected' && !live.rebuilt) alone = ![...room.remoteParticipants.values()].some(belongs)
-    if (!alone) aloneSince = null
+    // Another device of one's own isn't who the call is with.
+    if ([...room.remoteParticipants.values()].some((one) => belongs(one) && userOf(one.identity) !== userOf(room.localParticipant.identity))) aloneSince = null
     const off = shownAsOff(room)
     times = off ? times + 1 : 0
     if (off && times > 3) {
@@ -557,7 +561,8 @@ function turnMic(room: Room, on: boolean): Promise<unknown> {
     if (track && !track.isMuted) track.mediaStreamTrack.enabled = true
   }
   const step = async () => {
-    if (!wanted.mic) return void (publication() && (await off()))
+    // LiveKit may be sending everything once more, and waits for that.
+    if (!wanted.mic) return void ((publication() || live?.rebuilt) && (await off()))
     // LiveKit knows it best while it mends a connection: it sends everything once more then.
     if (publication() || live?.rebuilt) {
       await me.setMicrophoneEnabled(true)
@@ -690,6 +695,7 @@ async function connect(ticket: Ticket) {
     throw { code: 'left', message: 'You hung up.' }
   }
   call.set((now) => now && { ...now, call: ticket.call })
+  own = userOf(ticket.identity)
   sending = Math.max(sending, ticket.made)
   await keys.set(ticket.identity, ticket.index, ticket.key)
   known = beside(known, ticket)
@@ -742,6 +748,10 @@ async function connect(ticket: Ticket) {
     const unmute = track.unmute.bind(track)
     const on = () => (track.source === Track.Source.Microphone ? wanted.mic : track.source === Track.Source.Camera && wanted.camera)
     track.unmute = async () => (on() ? unmute() : track.track)
+    // LiveKit sends everything once more after a break, and opens the microphone anew for that.
+    if (track.source !== Track.Source.Microphone || wanted.mic || track.isMuted || live?.room !== room) return
+    if (track.track) track.track.mediaStreamTrack.enabled = false
+    void mute(Track.Source.Microphone, room.localParticipant.setMicrophoneEnabled(false)).catch(() => {})
   })
   room.on(RoomEvent.ParticipantDisconnected, () => void endWhenAlone(room))
   // A lost server connection that comes back whole needs a look at the pictures. One that was
@@ -1018,6 +1028,7 @@ async function hangUp() {
   known = []
   sending = 0
   aloneSince = null
+  refused = null
   toldOfMine = false
   heardBefore = null
   missing.clear()

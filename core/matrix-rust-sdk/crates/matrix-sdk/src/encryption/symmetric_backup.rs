@@ -57,6 +57,17 @@ const MOST_KEYS: usize = 20;
 /// Of the devices that have one key.
 const MOST_DEVICES: usize = 1000;
 const BATCH: usize = 100;
+/// In front of a room's ID: its keys that were forgotten on purpose, see
+/// [`SymmetricBackup::note_forgotten`].
+const FORGOTTEN_KEY: &str = "io.github.orion2809.symmetric_backup_forgotten.";
+/// Of one room. The newest stay.
+const MOST_FORGOTTEN: usize = 10_000;
+
+/// Enough to tell the keys of one room apart, and short.
+fn mark_of(session_id: &str) -> String {
+    let hash = Sha256::new().chain_update(FORGOTTEN_KEY).chain_update(session_id).finalize();
+    Base64::<Standard, _>::new(hash[..12].to_vec()).encode()
+}
 
 /// Says nothing about the key itself.
 fn name_of(key: &str) -> String {
@@ -668,12 +679,15 @@ impl SymmetricBackup {
 
         let mut sessions = Vec::new();
         for (room_id, room) in &backup.rooms {
+            let forgotten = self.forgotten(room_id).await?;
             for (session_id, entry) in &room.sessions {
                 match entry
                     .deserialize_as_unchecked::<Value>()
                     .map_err(|_| SymmetricBackupError::Malformed)
                     .and_then(|entry| key.open(room_id, session_id, &entry))
                 {
+                    // Forgotten on purpose, and the server kept it.
+                    Ok(_) if forgotten.contains(&mark_of(session_id)) => (),
                     Ok(session) => sessions.push(session),
                     Err(error) => warn!(?room_id, session_id, "Left out a room key: {error}"),
                 }
@@ -697,6 +711,9 @@ impl SymmetricBackup {
     /// of. Another device can upload it at any time after [`Self::restore()`].
     /// Returns whether there was something new.
     pub async fn restore_one(&self, room_id: &RoomId, session_id: &str) -> Result<bool> {
+        if self.forgotten(room_id).await?.contains(&mark_of(session_id)) {
+            return Ok(false);
+        }
         let state = self.state().await?.ok_or(BackupError::NotEnabled)?;
         if !self.is_trusted(&state).await? {
             return Ok(false);
@@ -801,6 +818,41 @@ impl SymmetricBackup {
             }
         }
         Ok(())
+    }
+
+    /// These keys go from this device for good. The server is asked to take them
+    /// out of the backup as well. If it keeps them, and hands the messages out
+    /// again, the backup would open what somebody deleted.
+    pub(super) async fn note_forgotten(
+        &self,
+        room_id: &RoomId,
+        sessions: &[String],
+    ) -> crate::Result<()> {
+        if sessions.is_empty() {
+            return Ok(());
+        }
+        let _turn = TURN.lock().await;
+        let mut all = self.forgotten(room_id).await?;
+        let before = all.len();
+        for mark in sessions.iter().map(|one| mark_of(one)) {
+            if !all.contains(&mark) {
+                all.push(mark);
+            }
+        }
+        if all.len() == before {
+            return Ok(());
+        }
+        all.drain(..all.len().saturating_sub(MOST_FORGOTTEN));
+        let place = format!("{FORGOTTEN_KEY}{room_id}");
+        let value = serde_json::to_vec(&all)?;
+        self.client.state_store().set_custom_value(place.as_bytes(), value).await?;
+        Ok(())
+    }
+
+    async fn forgotten(&self, room_id: &RoomId) -> crate::Result<Vec<String>> {
+        let place = format!("{FORGOTTEN_KEY}{room_id}");
+        let value = self.client.state_store().get_custom_value(place.as_bytes()).await?;
+        Ok(value.map(|value| serde_json::from_slice(&value)).transpose()?.unwrap_or_default())
     }
 
     /// All backups of this user that the server can still have.
@@ -1017,6 +1069,71 @@ mod tests {
         backup.distrust(true).await.unwrap();
         backup.distrust(false).await.unwrap();
         assert_eq!(backup.distrusted_key().await.unwrap(), None);
+    }
+
+    /// The server keeps the key of a deleted chat, and hands it out again.
+    #[async_test]
+    async fn test_what_was_forgotten_doesnt_come_back() {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let backup = client.encryption().symmetric_backup();
+        let room = room_id!("!a:localhost");
+        let session = || {
+            let sender = SenderData::sender_unverified(
+                user_id!("@bob:localhost"),
+                device_id!("BOB"),
+                Ed25519SecretKey::new().public_key(),
+            );
+            InboundGroupSession::new(
+                Curve25519PublicKey::from_bytes([1; 32]),
+                Ed25519SecretKey::new().public_key(),
+                room,
+                &GroupSession::new(SessionConfig::version_1()).session_key(),
+                sender,
+                None,
+                EventEncryptionAlgorithm::MegolmV1AesSha2,
+                None,
+                false,
+            )
+            .unwrap()
+        };
+        let key = SymmetricBackupKey::new();
+        show(&server, &key, "1").await;
+        backup.enable_with_key(&key).await.unwrap();
+        let (gone, stays, alone) = (session(), session(), session());
+        let olm = client.olm_machine().await;
+        let store = olm.as_ref().unwrap().store();
+        let has = async |one: &InboundGroupSession| {
+            store.get_inbound_group_session(room, one.session_id()).await.unwrap().is_some()
+        };
+        let take = async |all: Vec<InboundGroupSession>| {
+            let name = SymmetricBackup::name(&key);
+            store.import_from_symmetric_backup(all, "1", &name).await.unwrap()
+        };
+        take(vec![gone.clone()]).await;
+        client.encryption().forget_room_keys(room).await.unwrap();
+        take(vec![alone.clone(), stays.clone()]).await;
+        client.encryption().forget_room_key(room, alone.session_id()).await.unwrap();
+        assert!(!has(&gone).await && !has(&alone).await && has(&stays).await);
+
+        let new = session();
+        let mut all = serde_json::Map::new();
+        for one in [&gone, &alone, &new] {
+            let sealed = serde_json::to_value(key.seal(one).await).unwrap();
+            all.insert(one.session_id().to_owned(), sealed);
+        }
+        let answer = json!({ "rooms": { room.as_str(): { "sessions": all } } });
+        Mock::given(method("GET"))
+            .and(path("/_matrix/client/v3/room_keys/keys"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+            .mount(server.server())
+            .await;
+        // The server isn't even asked for one of them.
+        for one in [&gone, &alone] {
+            assert!(!backup.restore_one(room, one.session_id()).await.unwrap());
+        }
+        assert_eq!(backup.restore().await.unwrap(), 1);
+        assert!(!has(&gone).await && !has(&alone).await && has(&new).await);
     }
 
     /// Another device says it before this one gets the key.

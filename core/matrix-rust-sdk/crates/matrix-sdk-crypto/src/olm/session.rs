@@ -90,7 +90,7 @@ impl fmt::Debug for Session {
 /// The server sees how long a message between two devices is, and without this
 /// it could tell a declined call from one that rings.
 #[cfg(feature = "post-quantum")]
-fn fill_up(message: &mut serde_json::Value) -> Result<(), serde_json::Error> {
+fn fill_up(message: &mut Value) -> Result<(), serde_json::Error> {
     const STEP: usize = 1024;
     /// The server takes 64 KB, and the encryption makes it a third longer.
     const LONGEST: usize = 40_000;

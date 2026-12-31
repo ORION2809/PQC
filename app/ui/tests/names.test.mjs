@@ -240,3 +240,11 @@ test('A message that was found shows the word that was looked for', () => {
   const chinese = `${'我们明天下午在图书馆门口见面然后一起坐车过去好吗'.repeat(3)}晚上去吃饭吧`
   assert.match(around(chinese, '吃饭'), /^….{2,12}吃饭吧$/)
 })
+
+test('The app’s engine compares names in the same way', () => {
+  const all = JSON.parse(readFileSync(new URL('./looks.json', import.meta.url), 'utf8'))
+  for (const [one, other] of all.same) assert.equal(fold(one), fold(other), `${one} ${other}`)
+  for (const [one, other] of all.others) assert.notEqual(fold(one), fold(other), `${one} ${other}`)
+  for (const name of all.with_address) assert.equal(twins([{ user: '@x:x', name }]).size, 1, name)
+  for (const name of all.fine) assert.equal(twins([{ user: '@x:x', name }]).size, 0, name)
+})

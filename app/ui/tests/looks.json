@@ -1,0 +1,83 @@
+{
+ "same": [
+  [
+   "Alice",
+   "Аlice"
+  ],
+  [
+   "Alice",
+   "ALICE"
+  ],
+  [
+   "Ann",
+   "Ánn"
+  ],
+  [
+   "Ann",
+   "A​nn "
+  ],
+  [
+   "Ann",
+   "Annㅤ"
+  ],
+  [
+   "Ann",
+   "Annﾠ"
+  ],
+  [
+   "Paul",
+   "PauI"
+  ],
+  [
+   "Mia K.",
+   "mia k."
+  ],
+  [
+   "محمد",
+   "مُحَمَّد"
+  ],
+  [
+   "Zoë 🦊",
+   "zoe🦊"
+  ]
+ ],
+ "others": [
+  [
+   "Ann",
+   "Anna"
+  ],
+  [
+   "🦊",
+   "🐼"
+  ],
+  [
+   "రాము",
+   "రమ"
+  ],
+  [
+   "Ben",
+   "Bea"
+  ],
+  [
+   "Ann 🦊",
+   "Ann"
+  ],
+  [
+   "Mia K.",
+   "Mia K"
+  ]
+ ],
+ "with_address": [
+  "You",
+  "yоu",
+  "Y o u",
+  "@ann:x.org",
+  "Ann @ann:x"
+ ],
+ "fine": [
+  "Yousef",
+  "ann@x.org",
+  "Ann",
+  "You!"
+ ]
+}

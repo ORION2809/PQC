@@ -4,7 +4,10 @@
 use std::{
     fs,
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -814,6 +817,77 @@ async fn an_invitation_that_is_over_takes_no_messages_along() {
     between.set(|_| None);
     bob.run("rooms.accept", accept).await;
     bob.sees(&room, "Kept for years").await;
+}
+
+/// Bob deletes a group, and the server keeps the keys of its messages. Once he's asked back, it hands both out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_chat_doesnt_come_back_from_the_backup() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let ((bob, bob_id, _), (alice, _, _)) = tokio::join!(
+        register(&between.address, "bob"),
+        register(&server, "alice")
+    );
+    let room = group(&alice, &[(&bob, &bob_id)]).await;
+    let send = json!({ "room": room, "text": "Thrown away" });
+    alice.run("timeline.send", send).await;
+    bob.sees(&room, "Thrown away").await;
+    // The key goes to the backup a moment later.
+    sleep(Duration::from_secs(5)).await;
+    let refused = Arc::new(AtomicUsize::new(0));
+    let asked = refused.clone();
+    between.set(move |request| {
+        let forget = request.starts_with("DELETE") && request.contains("/room_keys/keys");
+        forget.then(|| {
+            asked.fetch_add(1, Ordering::Relaxed);
+            (200, json!({ "count": 0, "etag": "1" }))
+        })
+    });
+    bob.run("rooms.leave", json!({ "room": room })).await;
+    for _ in 0..40 {
+        if refused.load(Ordering::Relaxed) > 0 {
+            break;
+        }
+        sleep(ARRIVED).await;
+    }
+    assert!(refused.load(Ordering::Relaxed) > 0, "nobody asked for it");
+
+    let person = json!({ "room": room, "user": bob_id });
+    alice.run("rooms.invite", person).await;
+    bob.until("the invite", "rooms.list", json!({}), |list| {
+        let rooms = list["rooms"].as_array().unwrap();
+        let invited = |one: &Value| one["id"] == *room && one["invited"] == true;
+        rooms.iter().any(invited)
+    })
+    .await;
+    bob.run("rooms.accept", json!({ "room": room })).await;
+    let send = json!({ "room": room, "text": "Welcome back" });
+    alice.run("timeline.send", send).await;
+    bob.sees(&room, "Welcome back").await;
+    // Otherwise this shows nothing.
+    let hand = ByHand::new(&server, &bob_id).await;
+    let backup = hand.ask("GET", "room_keys/version", Value::Null).await;
+    let path = format!(
+        "room_keys/keys?version={}",
+        backup["version"].as_str().unwrap()
+    );
+    let kept = hand.ask("GET", &path, Value::Null).await;
+    assert!(
+        kept["rooms"][&room]["sessions"].is_object(),
+        "no key is left"
+    );
+    let path = format!("rooms/{room}/messages?dir=b&limit=100");
+    let there = hand.ask("GET", &path, Value::Null).await;
+    let there = there["chunk"].as_array().unwrap().iter();
+    let there = there.filter(|one| one["type"] == "m.room.encrypted");
+    assert!(there.count() > 1, "the old message isn't there");
+    // It looks for keys a few times.
+    for _ in 0..10 {
+        sleep(Duration::from_secs(1)).await;
+        bob.run("timeline.older", json!({ "room": room })).await;
+        let all = bob.messages(&room, "the chat", |_| true).await;
+        assert!(find(&all, "Thrown away").is_none(), "{all:?}");
+    }
 }
 
 /// Needs `NACRE_CALL_SERVICE` as well. The server hands the ring out when it's over, and the call goes

@@ -812,8 +812,13 @@ impl Active {
                     // Anybody in the chat can name somebody else's file, with a size that keeps it from
                     // coming by itself.
                     if let Some(size) = the_likely_one(one.size, *size) {
-                        (one.size, one.tries, one.from) = (size, 0, from.clone());
-                        one.later = false;
+                        // And with all that others may send in a day used up, it would wait for that.
+                        let was_wrong =
+                            one.tries > 0 || one.size.is_some_and(|size| size > LIMITS.file);
+                        if was_wrong {
+                            one.from.clone_from(&from);
+                        }
+                        (one.size, one.tries, one.later) = (size, 0, false);
                     }
                 } else {
                     all.push(Waiting {
