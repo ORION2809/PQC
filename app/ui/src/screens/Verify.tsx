@@ -3,7 +3,7 @@ import { useRef, useState } from 'react'
 import { Button, Dialog, useQuiet } from '../parts/basics'
 import { run } from '../engine'
 import { call } from '../call'
-import { app, attempt, rooms, useStore, verification } from '../store'
+import { app, attempt, rooms, usePart, useStore, verification } from '../store'
 import { closedByApp } from '../system'
 import { shortName } from '../format'
 
@@ -17,7 +17,7 @@ export function VerificationDialog() {
   const compared = useRef<string | null>(null)
   if (flow?.step === 'compare') compared.current = flow.flow
   const [quiet, seen] = useQuiet(flow?.step === 'asked' ? flow.flow : null)
-  const covered = useStore(call)?.small === false
+  const covered = usePart(call, (now) => now?.small === false)
   // The person looks at the call, and goes on with the pictures afterwards.
   if (covered) return null
   // Taken back before anyone saw it.

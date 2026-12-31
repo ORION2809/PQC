@@ -22,6 +22,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
     thread::available_parallelism,
+    time::Duration,
 };
 
 use futures_util::{StreamExt as _, future::join_all, stream};
@@ -50,6 +51,7 @@ use ruma::{
         sticker::SyncStickerEvent,
     },
     room_version_rules::RedactionRules,
+    time::Instant,
 };
 use tokio::{
     sync::{Mutex, MutexGuard, Notify},
@@ -89,7 +91,16 @@ pub struct SearchIndex {
     /// Not part of the upstream SDK: says that [`Self::began_anew`] has news.
     /// A search can find that out, long before the next message comes.
     anew: Arc<Notify>,
+
+    /// Not part of the upstream SDK: when the indexes were closed last, see
+    /// [`Self::close_now_and_then`].
+    closed: Arc<std::sync::Mutex<Instant>>,
 }
+
+/// An open index has all its files in memory, decrypted. A search opens those of
+/// all rooms, and without this they would stay there for as long as the process
+/// runs.
+const CLOSED_AFTER: Duration = Duration::from_secs(10 * 60);
 
 impl SearchIndex {
     /// Create a new [`SearchIndex`]
@@ -97,7 +108,12 @@ impl SearchIndex {
         room_indexes: Arc<Mutex<HashMap<OwnedRoomId, RoomIndex>>>,
         search_index_store_kind: SearchIndexStoreKind,
     ) -> Self {
-        Self { room_indexes, search_index_store_kind, anew: Arc::default() }
+        Self {
+            room_indexes,
+            search_index_store_kind,
+            anew: Arc::default(),
+            closed: Arc::new(std::sync::Mutex::new(Instant::now())),
+        }
     }
 
     /// The directory the room indexes are stored in, if they are stored on
@@ -244,7 +260,20 @@ impl SearchIndex {
         T: Iterator<Item = TimelineEvent>,
     {
         let operations = parse_timeline_events(events, room_cache, redaction_rules).await?;
+        self.close_now_and_then(CLOSED_AFTER).await;
         self.lock().await.bulk_execute(operations, room_id)
+    }
+
+    /// Not part of the upstream SDK: close all indexes if that wasn't done for so
+    /// long. The next message or search opens those that it needs.
+    async fn close_now_and_then(&self, after: Duration) {
+        if matches!(self.search_index_store_kind, SearchIndexStoreKind::InMemory)
+            || self.closed.lock().unwrap().elapsed() < after
+        {
+            return;
+        }
+        *self.closed.lock().unwrap() = Instant::now();
+        self.room_indexes.lock().await.retain(|_, index| index.has_to_stay());
     }
 
     /// Not part of the upstream SDK: see [`Self::anew`].
@@ -875,6 +904,14 @@ mod tests {
             crate::sleep::sleep(std::time::Duration::from_millis(100)).await;
         }
         assert!(room_index.exists());
+
+        // Not part of the upstream SDK: once closed, it's opened again for a search.
+        let index = client.search_index();
+        index.close_now_and_then(std::time::Duration::from_secs(60)).await;
+        assert!(!index.lock().await.index_map.is_empty());
+        index.close_now_and_then(std::time::Duration::ZERO).await;
+        assert!(index.lock().await.index_map.is_empty());
+        assert_eq!(index.lock().await.search("sentence", 10, None, room_id).unwrap().total_count, 1);
 
         // The directory can be shared with other data.
         let other_file = dir.path().join("matrix-sdk-crypto.sqlite3");

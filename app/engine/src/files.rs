@@ -482,6 +482,15 @@ impl Engine {
 
     /// Nothing to wait for any more.
     async fn is_here(&self, active: &Active, file: &MediaSource) {
+        // Most files never waited, and to change the list writes all of it.
+        if !active
+            .waiting()
+            .await
+            .iter()
+            .any(|one| is(&one.source, file))
+        {
+            return;
+        }
         let later = active.files_for_later().await;
         active
             .change_waiting(|all| all.retain(|one| !is(&one.source, file)))
@@ -521,9 +530,14 @@ impl Engine {
             let from = from.and_then(|one| one.from);
             active.add_to_today(from, fetched).await;
         }
-        let bytes = bytes?;
-        self.is_here(active, &source).await;
-        Ok(bytes)
+        // One that the server has deleted won't come any more either.
+        if bytes
+            .as_ref()
+            .map_or_else(|error| error.code == "not_found", |_| true)
+        {
+            self.is_here(active, &source).await;
+        }
+        bytes
     }
 }
 

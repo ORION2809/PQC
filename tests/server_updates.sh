@@ -149,6 +149,11 @@ nacre-backup
 copy=$(sha256sum /var/backups/nacre/synapse-*.dump)
 (df() { echo Avail; echo 8; }; export -f df; nacre-backup) && exit 1
 is "$(ls /var/backups/nacre | grep -c part || true) $(sha256sum /var/backups/nacre/synapse-*.dump)" "0 $copy" "a copy that doesn't fit leaves nothing behind, and the last one stays"
+# Whichever of the two that run at night makes this file, the other one has to be able to open it.
+rm -f /run/nacre-update.lock
+systemctl start nacre-backup
+systemctl start nacre-forget
+echo "ok   what runs at night does so on a machine that has just started"
 later=$(nacre-invite 5 1)
 nacre-restore
 nacre-check

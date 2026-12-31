@@ -5895,6 +5895,22 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !back || !later || stays > 0, seen: { back: Boolean(back), later: Boolean(later), stays } }
     },
   },
+  B432: {
+    words: 'Someone writes an answer to a message from long ago, and the app is closed before they send it: afterwards the words are there, and nothing says any more what they answer',
+    async run({ ben, pair: room }) {
+      const first = `long ago ${Date.now()}`
+      await ask(ben, 'timeline.open', { room }); await ask(ben, 'timeline.send', { room, text: first, mentions: [] })
+      const its = async () => (await ask(ben, 'timeline.open', { room })).items?.find((one) => one.text === first)
+      if (!(await until(async () => (await its())?.event, 20_000))) return { there: null, seen: 'it wasn’t sent' }
+      const { event } = await its(); await many(ben, room, 90, 'after that')
+      await ask(ben, 'timeline.save_draft', { room, text: `Still true, ${first}`, answers: event })
+      await ben.crash(); await until(async () => (await ben.look()).heading === 'home'); await ben.enter(room)
+      const shows = await until(async () => ben.page.locator('.editing').innerText().catch(() => ''), 8000)
+      await ben.button('Send').click(); await wait(1500)
+      const sent = await until(async () => (await ask(ben, 'timeline.open', { room })).items?.findLast((one) => one.text === `Still true, ${first}` && one.event), 20_000)
+      return { there: !shows || sent?.reply?.event !== event, seen: { shows, reply: sent?.reply?.event, event } }
+    },
+  },
   B427: {
     words: 'Someone types the address of their server, the password is wrong, and the app is closed meanwhile: it has forgotten the address',
     async run(_, c) {

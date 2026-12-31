@@ -10,7 +10,7 @@ import { countsAsUnread, gist, isBubble, people, day, keysOf, withDays, OVER, sh
 import { twins } from '../names'
 import { goesInOrOut, howCallsEnded } from '../ended'
 import { inView } from '../system'
-import { type Absence, absences, answerOf, app, attempt, chats, connection, draftOf, identities, keepAnswer, keepDraft, loadOlder, markRead, NEW_AT_MOST, openChat, openRoom, say, shorten, stillWaits, today, typing, useOne, useStore, wantedEvent } from '../store'
+import { type Absence, absences, answerOf, app, attempt, chats, connection, draftOf, identities, keepAnswer, keepDraft, loadOlder, markRead, NEW_AT_MOST, openChat, openRoom, say, shorten, stillWaits, today, typing, useOne, usePart, useStore, wantedEvent } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
 
@@ -83,7 +83,7 @@ export function Conversation({ room }: { room: RoomSummary }) {
   const me = useStore(app).user_id!
   const writing = (useOne(typing, room.id) ?? []).filter((person) => person !== me)
   const [info, reload] = useRoomInfo(room.id)
-  const inThisCall = useStore(call)?.room === room.id
+  const inThisCall = usePart(call, (now) => now?.room === room.id)
   /** Whoever is in the call already wants to see it again, or to show themselves, and not to hang up. */
   function callHere(video: boolean) {
     if (!inThisCall) return void attempt(joinCall(room, video))
@@ -105,11 +105,14 @@ export function Conversation({ room }: { room: RoomSummary }) {
     if (!cameBack.current) {
       cameBack.current = true
       const was = draftOf(room.id).trim() ? answerOf(room.id) : null
-      const item = was && chat!.items.find((one) => one.event === was)
-      if (item) return setEditing((now) => now ?? { kind: 'reply', item })
+      // One from long ago isn't loaded yet. It's an answer to it all the same.
+      const item = was && (chat!.items.find((one) => one.event === was) ?? { id: was, event: was, kind: 'text', text: '', sender: '' } as unknown as Item)
+      if (item) return setEditing((now) => now ?? { kind: 'reply', item, quiet: true })
     }
     keepAnswer(room.id, answers)
   }, [loaded, answers])
+  const itsMessage = editing && !editing.item.sender ? chat?.items.find((one) => one.event === answers) : undefined
+  useEffect(() => { if (itsMessage) setEditing((now) => now && { ...now, item: itsMessage }) }, [itsMessage])
   // The same map for as long as the names are the same, or every message would be drawn again.
   const said = JSON.stringify(info?.people.map((person) => [person.user_id, person.name ?? shortName(person.user_id)]) ?? [])
   const names = useMemo(() => new Map<string, string>(JSON.parse(said)), [said])
@@ -383,7 +386,7 @@ function withoutSetup(items: Item[], direct: boolean) {
 
 function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { room: RoomSummary; items: Item[]; atStart: boolean; me: string; nameOf: (user: string) => string; called: Called; same: Set<string>; onEdit: (editing: Editing) => void }) {
   const box = useRef<HTMLDivElement>(null)
-  const covered = useStore(call)?.small === false
+  const covered = usePart(call, (now) => now?.small === false)
   const [missed, setMissed] = useState(0)
   const [, tick] = useState(0)
   // One time for the whole page. A message is either still shown and has a wake-up ahead, or it's gone:
@@ -612,6 +615,12 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
 
   const absent = useStore(absences)
   const { missing, late } = useWithheld(room.id, items)
+  // Once for all rows: each look goes through the messages from the beginning.
+  const gaps = new Map<number | undefined, Missing[]>()
+  for (const one of missing) {
+    const at = leftOutBefore(shown, atStart, one)
+    gaps.set(at, [...(gaps.get(at) ?? []), one])
+  }
   const outOfSight = (atEnd && shown.length > 0) || start > 0
 
   // A screen reader says what comes from others, and nothing else that changes: the whole list would be
@@ -638,7 +647,7 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
             const together = (other?: Item) => Boolean(other && other.sender === item.sender && isBubble(other) && Math.abs(other.at - item.at) < 300_000)
             const begins = item.id === newFrom
             const written = item.event && late.find(({ event }) => event === item.event)?.written
-            const leftOut = missing.filter((one) => leftOutBefore(shown, atStart, one) === index)
+            const leftOut = gaps.get(index) ?? []
             return (
               <Boundary key={item.id} instead={() => <div className="note">A message that can’t be shown</div>}>{leftOut.length > 0 && <LeftOut all={leftOut} me={me} called={called} />}{written && isBubble(item) && <div className="note" data-testid="late">The next message was written on {exactly(written)}. The server gives another time.</div>}{begins && <div className="new-line"><span>New</span></div>}<MessageRow
                 item={item}
@@ -662,7 +671,7 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
               /></Boundary>
             )
           })}
-          <LeftOut all={missing.filter((one) => leftOutBefore(shown, atStart, one) === shown.length)} me={me} called={called} />
+          <LeftOut all={gaps.get(shown.length) ?? []} me={me} called={called} />
         </div>
       </div>
       {!atEnd && (

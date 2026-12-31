@@ -6,13 +6,14 @@ import { code, run, words as problem } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
 import { hush, prepare, type Ready, VoiceRecorder } from '../media'
 import { askedFor, byName, direction, fileName, folded, mentionedIn } from '../names'
-import { app, attempt, draftOf, halfChanged, handOver, keepChange, keepDraft, keepVoice, leftBehind, say, sendVoice, unsentFiles, unsentVoices, useStore } from '../store'
+import { app, attempt, draftOf, halfChanged, handOver, keepAnswer, keepChange, keepDraft, keepVoice, leftBehind, say, sendVoice, unsentFiles, unsentVoices, usePart, useStore } from '../store'
 import { closedByApp, watchDrops } from '../system'
 import type { Item, Person, RoomInfo, RoomSummary } from '../types'
 import { Avatar, Button, composing, Confirm, Dialog, endOfWriting, IconButton, measured, onEnter, useQuiet } from './basics'
 import { EmojiPicker } from './Emoji'
 
-export type Editing = { kind: 'reply' | 'edit'; item: Item } | null
+/** `quiet`: it was begun before and only came back, so nobody has just asked for the keyboard. */
+export type Editing = { kind: 'reply' | 'edit'; item: Item; quiet?: boolean } | null
 
 const nameOfItem = ({ event, transaction }: Item) => event ?? transaction ?? ''
 
@@ -20,7 +21,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
   const me = useStore(app).user_id
   const [text, setText] = useState(() => draftOf(room.id))
   const [files, setFiles] = useState<File[]>(() => unsentFiles.get(room.id)?.files ?? [])
-  const covered = useStore(call)?.small === false
+  const covered = usePart(call, (now) => now?.small === false)
   const waiting = useRef(files)
   waiting.current = files
   const [emoji, setEmoji] = useState(false)
@@ -73,7 +74,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
     setVoice(voice ?? null)
   }
   // Whoever goes into a call speaks to the people there. What they said until then waits here.
-  const speaks = useStore(call) !== null
+  const speaks = usePart(call, (now) => now !== null)
   const waits = () => {
     const voice = recording.current
     if (!voice) return
@@ -121,7 +122,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
   }, [editing])
   // After the menu has given the focus back to where it was.
   useEffect(() => {
-    if (editing) box.current?.focus()
+    if (editing && !editing.quiet) box.current?.focus()
   }, [editing])
 
   // A draft stays with its chat, encrypted on this device.
@@ -230,7 +231,10 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
       setText((latest.current.text = before(now)))
       // It was an answer, and still is one.
       if (editing && !doing && !now) onEditing(editing)
-    } else keepDraft(room.id, before(draftOf(room.id)), 0)
+    } else {
+      if (editing?.item.event && !draftOf(room.id).trim()) keepAnswer(room.id, editing.item.event)
+      keepDraft(room.id, before(draftOf(room.id)), 0)
+    }
   }
 
   /** Someone goes on writing between the two, and can be quicker than the next picture on the screen. */
@@ -359,8 +363,8 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
       {editing && (
         <div className="editing">
           <span>
-            <b>{editing.kind === 'edit' ? 'Edit message' : `Reply to ${editing.item.own ? 'yourself' : (editing.item.name ?? nameOf(editing.item.sender))}`}</b>
-            <small dir={direction(editing.item.text)}>{gist(editing.item, me)}</small>
+            <b>{editing.kind === 'edit' ? 'Edit message' : `Reply to ${!editing.item.sender ? 'an earlier message' : editing.item.own ? 'yourself' : (editing.item.name ?? nameOf(editing.item.sender))}`}</b>
+            {editing.item.sender && <small dir={direction(editing.item.text)}>{gist(editing.item, me)}</small>}
           </span>
           <IconButton icon={X} label="Stop" size={17} onClick={() => onEditing(null)} />
         </div>

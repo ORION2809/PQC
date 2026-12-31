@@ -5,9 +5,8 @@ After=synapse.service
 [Service]
 Type=oneshot
 User=synapse
-EnvironmentFile=-/etc/nacre/answers
 # Not while an update or nacre-restore moves databases about.
-ExecStartPre=+/usr/bin/touch /run/nacre-update.lock
+ExecStartPre=+/bin/sh -c 'touch /run/nacre-update.lock && chmod 644 /run/nacre-update.lock'
 ExecStart=/usr/bin/flock -w 7200 /run/nacre-update.lock /usr/local/bin/nacre-forget
 NoNewPrivileges=yes
 ProtectSystem=strict
