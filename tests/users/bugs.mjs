@@ -8702,6 +8702,62 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !seen.after?.forwarded, seen }
     },
   },
+  B639: {
+    words: 'Someone changes a message on their computer, and after a break it isn’t loaded any more: what they changed on the phone meanwhile is replaced without a word',
+    async run({ ben }, c) {
+      const vera = await c.add(`vera${Date.now() % 10000}`, ['desktop', 'phone']), [desk, phone] = vera.gadgets, room = await c.together(vera, [ben.owner], `Twice ${Date.now() % 1000}`), seen = {}
+      await desk.enter(room); await phone.enter(room); await ask(desk, 'timeline.send', { room, text: 'the first words', mentions: [] }); let event
+      if (!await until(async () => (event = (await phone.messages()).find((one) => one.text === 'the first words')?.event), 20_000)) return { there: null, seen }
+      await ask(phone, 'timeline.edit', { room, event, text: 'from the phone', mentions: [] }); if (!await until(async () => (await desk.messages()).find((one) => one.event === event)?.text === 'from the phone', 20_000)) return { there: null, seen }
+      // This is what the page asks when the message isn't loaded there any more.
+      seen.first = await ask(desk, 'timeline.edit', { room, event, text: 'from the computer', mentions: [], began: 'the first words' }); await wait(3000); seen.stays = (await phone.messages()).find((one) => one.event === event)?.text
+      seen.second = await ask(desk, 'timeline.edit', { room, event, text: 'from the computer', mentions: [], began: 'from the phone' }); seen.then = Boolean(await until(async () => (await phone.messages()).find((one) => one.event === event)?.text === 'from the computer', 20_000))
+      return { there: seen.first?.changed !== 'from the phone' || seen.stays !== 'from the phone' || !seen.then, seen }
+    },
+  },
+  B640: {
+    words: 'Chats that were archived or muted on the phone stand in the list of a new device as any other, until the app starts again',
+    async run({ ben }, c) {
+      const vic = await c.add(`vic${Date.now() % 10000}`, ['desktop']), desk = vic.gadgets[0], room = await c.together(vic, [ben.owner], `Set aside ${Date.now() % 1000}`), seen = {}
+      seen.archived = await ask(desk, 'rooms.archive', { room, on: true }); seen.muted = await ask(desk, 'rooms.mute', { room, on: true }); await wait(3000)
+      const phone = await c.another(vic, 'phone', `${vic.id}-new`); vic.gadgets.push(phone)
+      const now = async () => { const one = (await ask(phone, 'rooms.list')).rooms?.find((one) => one.id === room); return one && [one.archived, one.muted] }
+      seen.takes = Date.now(); seen.same = Boolean(await until(async () => (await now())?.every(Boolean), 15_000)); seen.takes = Date.now() - seen.takes; seen.now = await now(); return { there: !seen.same, seen }
+    },
+  },
+  B641: {
+    words: 'Somebody changes a message that was read and names you in it: “Mark as read” on that chat does nothing',
+    async run({ ann, ben, group }) {
+      const word = `named later ${Date.now() % 10000}`, seen = {}; await ann.enter(group); await ask(ben, 'timeline.open', { room: group }); await ask(ben, 'timeline.send', { room: group, text: word, mentions: [] }); let event
+      if (!await until(async () => (event = (await ann.messages()).find((one) => one.text === word)?.event), 20_000)) return { there: null, seen }
+      await wait(1500); await ann.home(); await ask(ben, 'timeline.edit', { room: group, event, text: `${word} @Ann`, mentions: [ann.owner.user] })
+      const named = async () => (await ann.rooms())?.find((one) => one.id === group)?.mentions; if (!await until(named, 20_000)) return { there: null, seen: { mentions: await named() } }
+      await ann.page.locator(`[data-room="${group}"]`).first().click({ button: 'right' }); await ann.page.getByRole('menuitem', { name: 'Mark as read' }).click(); seen.gone = Boolean(await until(async () => !await named(), 10_000))
+      return { there: !seen.gone, seen }
+    },
+  },
+  B642: {
+    words: 'On a line that hangs, a chat is marked as unread: what is read in another chat meanwhile still counts as unread after the app was closed',
+    async run({ ann, ben, pair, second }, c) {
+      const room = await c.together(ben.owner, [ann.owner], `Read meanwhile ${Date.now() % 1000}`), seen = {}; await ann.enter(pair); await ask(ben, 'timeline.open', { room }); await ask(ben, 'timeline.send', { room, text: 'read this', mentions: [] })
+      const unread = async () => (await ask(ann, 'rooms.list')).rooms?.find((one) => one.id === room)?.unread; if (!await until(async () => await unread() === 1, 20_000)) return { there: null, seen }
+      ann.engine.line.set('hang')
+      try { void ask(ann, 'rooms.mark_unread', { room: second, on: true }).catch(() => {}); await wait(700); void ask(ann, 'timeline.open', { room }).then(() => ask(ann, 'timeline.read', { room, quietly: false })).catch(() => {}); seen.goes = Boolean(await until(async () => await unread() === 0, 6000)) } finally { ann.engine.line.set('cut'); await wait(300); ann.engine.line.set('good'); await wait(3000) }
+      return { there: !seen.goes, seen }
+    },
+  },
+  B643: {
+    words: 'In a chat whose messages disappear, the app goes through all that ever disappeared there each time the chat is opened, and with very many it never ends',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ben.owner, [ann.owner], `Gone by itself ${Date.now() % 1000}`), seen = {}; await ann.enter(room); await ask(ben, 'timeline.open', { room }); await ask(ben, 'rooms.change', { room, disappearing: 30 }); await until(async () => ann.page.locator('.disappears').count(), 15_000)
+      await sayMany(ben, room, 'Over soon', 400); await until(async () => /^Over soon/.test((await ann.rooms())?.find((one) => one.id === room)?.preview?.content.text ?? ''), 30_000); await wait(38_000); await ann.home(); await ann.page.reload(); await until(async () => (await ann.look()).heading === 'home', 30_000)
+      await ann.page.evaluate(() => { const { send } = WebSocket.prototype; window.asked = 0; WebSocket.prototype.send = function (text) { if (String(text).includes('"timeline.older"')) window.asked++; return send.call(this, text) } })
+      await ann.enter(room); await wait(9000); seen.asked = await ann.page.evaluate(() => window.asked); seen.stays = (await ann.messages()).length
+      const view = await ann.page.locator('.timeline').boundingBox(); await ann.page.mouse.move(view.x + 200, view.y + 200); for (let turn = 0; turn < 12; turn++) { await ann.page.mouse.wheel(0, -300); await wait(500) } seen.pulled = await ann.page.evaluate(() => window.asked)
+      if (!seen.asked) return { there: null, seen }
+      return { there: seen.asked > 12 || seen.pulled <= seen.asked, seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

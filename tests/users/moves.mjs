@@ -733,7 +733,7 @@ export const MOVES = {
       await g.button('Get new keys').click()
       const create = g.button('Create recovery key'), shown = g.page.getByTestId('recovery-key')
       // The proof of who it is lasts only some minutes, and ends with the app.
-      const said = new Set(), hear = async () => { for (const one of (await g.look()).toasts) said.add(one.text ?? one) }
+      const said = new Set(), hear = async () => { const { toasts, dialogs } = await g.look(); for (const one of [...toasts, ...dialogs]) said.add(one.text ?? one) }
       if (!await until(async () => { await hear(); if (await g.page.getByLabel('Your password').count()) { said.add('proves'); await c.proves(g) } else if (await create.count() && await create.isEnabled()) await create.click({ timeout: 2000 }).then(() => said.add('pressed'), (error) => said.add(error.message.slice(-300))); await hear(); return shown.count() }, 120_000, 1500)) throw new Error(`no new recovery key after two minutes: ${[...said].join(' | ')}`)
       const old = g.owner.key
       g.owner.key = await c.keep(g)

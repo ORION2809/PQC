@@ -630,6 +630,9 @@ impl EventCache {
     /// Not part of the upstream SDK: whether something may be missing between
     /// the start of a room and the newest event of it that is saved.
     pub async fn has_gaps(&self, room_id: &RoomId) -> Result<bool> {
+        if self.saved_without_a_gap(room_id, false).await? {
+            return Ok(false);
+        }
         self.inner.all_caches_for_room(room_id).await?.has_gaps().await
     }
 
@@ -647,12 +650,32 @@ impl EventCache {
     /// events of a room, if the app was closed before it all came. Returns
     /// whether something is missing.
     pub async fn fill_gaps(&self, room_id: &RoomId) -> Result<bool> {
+        if self.saved_without_a_gap(room_id, true).await? {
+            return Ok(false);
+        }
         let caches = self.inner.all_caches_for_room(room_id).await?;
         let Some(event_id) = caches.last_before_oldest_gap().await? else { return Ok(false) };
         if let Some(queue) = self.back_pagination_queue() {
             queue.fill_gap(room_id, &event_id);
         }
         Ok(true)
+    }
+
+    /// What the store alone can say. The caches of a room keep its newest events
+    /// in memory from then on, and with hundreds of rooms that's a lot for a
+    /// phone, only to hear that nothing is missing.
+    async fn saved_without_a_gap(&self, room_id: &RoomId, the_start_too: bool) -> Result<bool> {
+        let Some(client) = self.inner.client.get() else { return Ok(false) };
+        let store = match client.event_cache_store().lock().await? {
+            MappedCrossProcessLockState::Clean(store)
+            | MappedCrossProcessLockState::Dirty(store) => store,
+        };
+        let id = matrix_sdk_base::linked_chunk::LinkedChunkId::Room(room_id);
+        let chunks = store.load_all_chunks_metadata(id).await?;
+        // What is missing before the first event isn't between any.
+        let may_stay = |first: bool| the_start_too && first;
+        Ok(chunks.iter().any(|chunk| chunk.num_items > 0)
+            && chunks.iter().all(|chunk| chunk.num_items > 0 || may_stay(chunk.previous.is_none())))
     }
 
     /// Not part of the upstream SDK: ask for a part of what was said in a room

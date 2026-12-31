@@ -61,6 +61,8 @@ export function usePeople(query: string, without: Person[] = []) {
 /** In the place of the people, while none are there. */
 export function NobodyYet({ people, lost }: { people: Person[] | null; lost: string | null }) {
   if (lost && !people?.length) return <Empty title="The search didn’t work">{lost}</Empty>
+  // Those who stand there are from this device. The one who is looked for may be missing.
+  if (lost) return <p className="small-print">The search on the server didn’t work: {lost}</p>
   return people ? null : <span className="spinner" role="status" aria-label="Looking for people" />
 }
 

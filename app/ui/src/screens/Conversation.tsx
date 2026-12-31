@@ -606,18 +606,34 @@ function Timeline({ room, details, items, sure, atStart, writable, me, nameOf, c
 
   const connected = useStore(connection) === 'online'
   const [asked, askAgain] = useState(0)
+  // Where messages disappear, the oldest part of what is loaded can be nothing else than those that did, for months.
+  // The app doesn't go through all of them by itself. Whoever pulls further gets the next ones.
+  const [pulls, setPulls] = useState(0)
+  const oldestShown = items.findIndex(visible(now, room.direct))
+  const goneAbove = (oldestShown < 0 ? items : items.slice(0, oldestShown)).filter((item) => item.expires_at && item.expires_at <= now).length
+  const pauses = goneAbove >= GONE_AT_ONCE * (pulls + 1)
+  useEffect(() => {
+    if (!pauses) return
+    const view = box.current!
+    const pull = (event: Event) => {
+      const up = event instanceof WheelEvent ? event.deltaY < 0 : event instanceof KeyboardEvent ? ['ArrowUp', 'PageUp', 'Home'].includes(event.key) : true
+      if (up && view.scrollTop < 700) setPulls((n) => n + 1)
+    }
+    for (const kind of ['wheel', 'touchmove', 'keydown']) view.addEventListener(kind, pull, { passive: true })
+    return () => { for (const kind of ['wheel', 'touchmove', 'keydown']) view.removeEventListener(kind, pull) }
+  }, [pauses])
   // When most of what is loaded doesn't show, like who came and went, there's nothing to scroll, and scrolling
   // is what asks for older messages. Nor does somebody scroll who waits at the top until the line is back.
   useEffect(() => {
     const view = box.current!
-    if (!atStart && start === 0 && connected && view.clientHeight && (view.scrollHeight <= view.clientHeight + 1 || (view.scrollTop < 700 && !stays.current))) {
+    if (!atStart && !pauses && start === 0 && connected && view.clientHeight && (view.scrollHeight <= view.clientHeight + 1 || (view.scrollTop < 700 && !stays.current))) {
       // The server can be in trouble while everything else still comes. Nothing here changes then.
       let wait = 0
       let gone = false
       void loadOlder(room.id).then((worked) => { if (!worked && !gone) wait = window.setTimeout(() => askAgain((n) => n + 1), 8000) })
       return () => { gone = true; clearTimeout(wait) }
     }
-  }, [items, atStart, start, connected, room.id, asked])
+  }, [items, atStart, start, connected, room.id, asked, pauses])
 
   useEffect(() => {
     if (!atEnd) return
@@ -959,6 +975,8 @@ function firstNew(shown: Item[], unread: number) {
   return first < 0 ? shown.findIndex(countsAsUnread) : first
 }
 
+/** How many messages that have disappeared the app loads in a row while it looks for older ones to show. */
+const GONE_AT_ONCE = 200
 /** How long a chat that has begun at its end waits for the first of the new messages. */
 const NEW_COMES_WITHIN = 15_000
 

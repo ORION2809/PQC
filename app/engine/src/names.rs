@@ -305,10 +305,32 @@ pub(crate) async fn read(
     let Ok(said) = Said::deserialize(&content[NAME]) else {
         return Ok(false);
     };
+    // Every message says it, and nearly always it's what is known. To see who says it takes several looks
+    // into the store.
+    if client
+        .user_id()
+        .is_some_and(|own| says_nothing_new(own, &info.sender, &said))
+    {
+        return Ok(false);
+    }
     if !is_from_them(client, info).await {
         return Ok(false);
     }
     note(client, &info.sender, said).await
+}
+
+fn says_nothing_new(own: &UserId, user: &UserId, said: &Said) -> bool {
+    let Some(before) = said_by(own, user) else {
+        return false;
+    };
+    let mut names = Names::from([(user.to_owned(), before.clone())]);
+    hear(&mut names, user, said.clone(), there());
+    names.get(user).is_some_and(|now| {
+        now.name == before.name
+            && now.picture == before.picture
+            && now.name_since() == before.name_since()
+            && now.picture_since() == before.picture_since()
+    })
 }
 
 /// What a person is called: as they said themselves, or else as the server says.

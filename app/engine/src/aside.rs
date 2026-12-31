@@ -204,8 +204,18 @@ async fn settle(client: &Client) -> Result<(Done, bool)> {
     })
     .await?;
     let is_news = marks != before;
-    if there.as_ref() == Some(&marks) || there.is_none() && marks.0.is_empty() {
+    if there.as_ref() == Some(&marks) {
         return Ok((Done::Same, is_news));
+    }
+    if there.is_none() && marks.0.is_empty() {
+        // Until this device is approved it can't tell whose words the server has.
+        let own = client.user_id();
+        let own = match own {
+            Some(own) => client.encryption().get_user_identity(own).await?,
+            None => None,
+        };
+        let approved = own.is_some_and(|own| own.is_verified());
+        return Ok((if approved { Done::Same } else { Done::Later }, is_news));
     }
     let words = serde_json::to_string(&marks)?;
     let place = RoomId::parse(NOWHERE).expect("this is one");
@@ -233,6 +243,7 @@ impl Engine {
         active.client.add_event_handler(on_news);
         let (engine, weak) = (self.clone(), Arc::downgrade(active));
         let said = active.aside.clone();
+        let mut approved = active.client.encryption().verification_state();
         active.spawn(async move {
             loop {
                 let Some(active) = weak.upgrade() else { return };
@@ -257,7 +268,12 @@ impl Engine {
                     }
                 };
                 let anything = async {
-                    tokio::select! { _ = said.notified() => {}, _ = news.notified() => {} }
+                    tokio::select! {
+                        _ = said.notified() => {},
+                        _ = news.notified() => {},
+                        // Somebody has just approved this device.
+                        Some(_) = approved.next() => {},
+                    }
                 };
                 let _ = tokio::time::timeout(wait, anything).await;
             }

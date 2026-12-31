@@ -1516,7 +1516,10 @@ pub(crate) type Listed = BTreeMap<OwnedRoomId, ([u64; 2], Value)>;
 
 /// With `changed`, only these are looked at anew. Each look reads a lot from the disk, and someone with
 /// hundreds of chats gets news all the time.
-async fn list(active: &Active, changed: Option<&BTreeSet<OwnedRoomId>>) -> Result<Value> {
+pub(crate) async fn list(
+    active: &Active,
+    changed: Option<&BTreeSet<OwnedRoomId>>,
+) -> Result<Value> {
     let order = crate::order();
     let mut rooms = active.client.rooms();
     rooms.retain(|room| !room.is_space());
