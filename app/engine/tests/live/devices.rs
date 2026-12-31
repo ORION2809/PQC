@@ -414,7 +414,17 @@ async fn a_removed_device_can_have_a_key_that_nobody_told_the_phone_about() {
         register(&to_phone.address, "alice"),
         register(&server, "bob")
     );
-    let (tablet, _) = signs_in(&server, &alice_id, &recovery).await;
+    let (tablet, tablet_id) = signs_in(&server, &alice_id, &recovery).await;
+    let its = |list: &Value| {
+        let mut all = list["devices"].as_array().unwrap().iter();
+        all.find(|one| one["id"] == *tablet_id)
+            .map(|one| one["mark"].clone())
+    };
+    let is_there = |list: &Value| its(list).is_some_and(|mark| mark.is_string());
+    let list = phone.until("the tablet", "trust.devices", json!({}), is_there);
+    // Else its key would wait until the user says that the tablet is theirs.
+    let known = json!({ "devices": [its(&list.await).unwrap()] });
+    phone.run("trust.know_devices", known).await;
     let (_lost, lost_id) = signs_in(&server, &alice_id, &recovery).await;
     for one in [&phone, &tablet] {
         one.until("all three", "trust.devices", json!({}), |list| {
