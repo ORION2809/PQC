@@ -277,7 +277,8 @@ async fn the_name_of_a_group_doesnt_get_lost() {
     says_the_name(&alices, &room, "The boat").await;
 }
 
-/// The only admin leaves. Whoever is admin then gives the group another name.
+/// Bob hasn't looked at the group yet when its only admin leaves. Whoever is admin then gives it another
+/// name.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_next_admin_can_give_a_group_another_name() {
     let Some(server) = server() else { return };
@@ -286,29 +287,46 @@ async fn the_next_admin_can_give_a_group_another_name() {
         register(&server, "bob"),
         register(&server, "carol")
     );
-    let room = group(&alice, &[(&carol, &carol_id), (&bob, &bob_id)]).await;
-    alice.run("rooms.leave", json!({ "room": room })).await;
+    let made = json!({ "name": "Crew", "people": [bob_id, carol_id] });
+    let made = alice.run("rooms.start_group", made).await;
+    let room = made["room"].as_str().unwrap().to_owned();
     let there = json!({ "room": room });
+    super::people::comes(&carol, &room).await;
+    bob.until("the invitation", "rooms.list", json!({}), |list| {
+        let all = list["rooms"].as_array().unwrap();
+        all.iter().any(|one| one["id"] == *room)
+    })
+    .await;
+    bob.run("rooms.accept", there.clone()).await;
+    let are_there = |many: usize| {
+        move |info: &Value| {
+            let all = info["people"].as_array().unwrap();
+            all.iter().filter(|one| one["invited"] == false).count() == many
+        }
+    };
+    alice
+        .until("everyone", "rooms.info", there.clone(), are_there(3))
+        .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    alice.run("rooms.leave", there.clone()).await;
     carol
-        .until("that she's admin", "rooms.info", there, |info| {
-            let people = info["people"].as_array().unwrap();
-            people.len() == 2
-                && people
-                    .iter()
-                    .any(|one| one["user_id"] == *carol_id && one["admin"] == true)
-        })
+        .until(
+            "that Alice is gone",
+            "rooms.info",
+            there.clone(),
+            are_there(2),
+        )
         .await;
     carol
         .run("rooms.change", json!({ "room": room, "name": "Not alone" }))
         .await;
     for one in [&carol, &bob] {
-        one.until(
-            "the new name",
-            "rooms.info",
-            json!({ "room": room }),
-            |info| info["name"] == "Not alone",
-        )
+        one.until("the new name", "rooms.info", there.clone(), |info| {
+            info["name"] == "Not alone"
+        })
         .await;
+        let strangers = one.run("rooms.strangers", there.clone()).await;
+        assert_eq!(strangers["people"], json!([]));
     }
 }
 

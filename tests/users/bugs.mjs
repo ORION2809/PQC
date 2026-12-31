@@ -3720,7 +3720,8 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       try {
         await settings(ann, 'Blocked'); const row = ann.page.getByRole('dialog').locator('.person', { hasText: user }); await row.waitFor({ timeout: 15_000 }); await wait(400)
         ann.engine.line.set('slow'); await row.click(); await wait(60)
-        seen = { turns: Boolean(await row.locator('.spinner').count()) }
+        // Or the person is gone from the list at once, because the device knows by itself whom it blocks.
+        seen = { turns: Boolean(await row.locator('.spinner').count()) || !(await row.count()) }
         seen.goes = Boolean(await until(async () => !(await row.count()), 30_000))
       } finally { ann.engine.line.set('good'); await ann.home() }
       return { there: !seen.turns || !seen.goes, seen }
