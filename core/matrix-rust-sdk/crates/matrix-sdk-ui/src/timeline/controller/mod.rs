@@ -2079,7 +2079,7 @@ async fn newest_edit(
             edit.encryption_info().map(|info| &**info),
         )
         .is_ok()
-            && aggregations::was_meant_for(edit, original)
+            && was_meant_for(edit, original)
     });
     // The order of the chat is the server's word.
     #[cfg(feature = "post-quantum")]

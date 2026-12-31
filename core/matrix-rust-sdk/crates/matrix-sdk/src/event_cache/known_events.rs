@@ -168,7 +168,8 @@ pub(super) async fn keep_known_events(
                     && let Ok(redaction) = Raw::new(&redaction)
                 {
                     let redaction = Event::from_plaintext(redaction.cast_unchecked());
-                    waiting::keep(room, &redaction, event_id).await;
+                    let is_closed = known.kind.is_utd();
+                    wait.extend(waiting::Waiting::new(room, &redaction, event_id, is_closed));
                 }
                 known.waiting_on_remote_echo = false;
                 known

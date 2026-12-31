@@ -141,7 +141,7 @@ pub(crate) async fn start(client: &Client) -> Result<()> {
         let list = list.map(|list| list.deserialize()).transpose()?;
         let list = list.map(|list| list.ignored_users).unwrap_or_default();
         let people = from_before(list.into_keys());
-        change(client, |book| book.take_in(&people)).await?;
+        change(client, |book| book.take_in(&people, right_now())).await?;
     }
     Ok(())
 }
