@@ -106,16 +106,14 @@ impl Marks {
 
 /// Of each account that is open, so that the list of chats needn't ask the disk for each of them.
 static HELD: LazyLock<RwLock<HashMap<Account, Marks>>> = LazyLock::new(Default::default);
-type Account = (OwnedUserId, OwnedDeviceId);
+pub(crate) type Account = (OwnedUserId, OwnedDeviceId);
 
 /// To be called when an account is closed.
-pub(crate) fn forget(client: &Client) {
-    if let Some(account) = account(client) {
-        HELD.write().expect("not poisoned").remove(&account);
-    }
+pub(crate) fn forget(account: &Account) {
+    HELD.write().expect("not poisoned").remove(account);
 }
 
-fn account(client: &Client) -> Option<Account> {
+pub(crate) fn account(client: &Client) -> Option<Account> {
     Some((client.user_id()?.to_owned(), client.device_id()?.to_owned()))
 }
 

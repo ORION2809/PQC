@@ -1390,14 +1390,18 @@ impl Engine {
             // What still waits for an answer would hold on to the old client, beside the next one.
             let client = active.client.clone();
             drop(active);
+            let own = client.user_id().map(ToOwned::to_owned);
+            let account = crate::aside::account(&client);
             if !client.end().await {
                 tracing::warn!("Something still holds the account that was closed");
             }
             // Whoever comes next has nothing to do with whom this one knew.
-            if let Some(own) = client.user_id() {
+            if let Some(own) = &own {
                 crate::names::forget(own);
             }
-            crate::aside::forget(&client);
+            if let Some(account) = &account {
+                crate::aside::forget(account);
+            }
             self.0.backup_failed.store(0, Ordering::SeqCst);
             empty_logs(self.store_dir()).await;
         }
