@@ -12,6 +12,7 @@ use std::{
 };
 
 use futures_util::StreamExt;
+use matrix_sdk::send_queue::{LocalEcho, LocalEchoContent};
 use matrix_sdk::{
     Client, Room, RoomState, ToDeviceMessage,
     deserialized_responses::TimelineEvent,
@@ -72,6 +73,9 @@ struct Gone {
     /// The keys that this device had are gone. What came later isn't, see [`Active::forget_late_keys`].
     #[serde(default)]
     emptied: bool,
+    /// The others in the group have heard that this person goes, and write to them no more.
+    #[serde(default)]
+    announced: bool,
 }
 
 impl Gone {
@@ -196,7 +200,7 @@ impl Active {
     }
 
     /// Delete a chat here, with everything that belongs to it, and let the other devices know.
-    pub(crate) async fn delete_chat(&self, room: &Room) -> Result<()> {
+    pub(crate) async fn delete_chat(&self, room: &Room, announced: bool) -> Result<()> {
         // The server can make an invitation out of a chat. Whoever turns that down doesn't mean what
         // was said before.
         if room.state() == RoomState::Invited && has_messages(room).await {
@@ -213,6 +217,7 @@ impl Active {
             done: None,
             unlocked: false,
             emptied: false,
+            announced,
         };
         // Before and after, because the app can be closed in between, and until it's left the server
         // still lists it.
@@ -455,6 +460,7 @@ impl Active {
             done: None,
             unlocked: false,
             emptied: false,
+            announced: false,
         };
         self.change_gone(|gone| {
             gone.entry(room).or_insert(word);
@@ -462,8 +468,9 @@ impl Active {
         .await
     }
 
-    /// Take the chats away that this person deleted. Says whether the list of chats changed.
-    pub(crate) async fn drop_deleted(&self) -> Result<bool> {
+    /// Take the chats away that this person deleted. Says whether the list of chats changed. In `lost`
+    /// is what waited here to be sent, and goes with a chat that another device deleted.
+    async fn drop_deleted(&self, lost: &mut Vec<Lost>) -> Result<bool> {
         let client = &self.client;
         // Looked up first, so that nothing that happens meanwhile is judged by an older answer.
         let gone = all(client).await;
@@ -479,8 +486,25 @@ impl Active {
                 continue;
             }
             let id = room.room_id();
+            // The person was blocked without a connection, and the server heard it later.
+            if rooms::is_from_blocked(&room).await {
+                match self.delete_chat(&room, false).await {
+                    Ok(()) => changed = true,
+                    Err(error) => tracing::info!("An invitation stays for now: {error}"),
+                }
+                continue;
+            }
             let joined = there.joined_rooms.iter().any(|one| one == id);
             match (before, gone.contains_key(id)) {
+                // It was left, and the server never heard of it, but the others did.
+                (RoomState::Joined, true)
+                    if joined && gone[id].announced && gone[id].next == NOT_YET =>
+                {
+                    match self.delete_chat(&room, true).await {
+                        Ok(()) => changed = true,
+                        Err(error) => tracing::info!("A chat is left later: {error}"),
+                    }
+                }
                 // Joined again since then.
                 (_, true) if joined => {
                     self.is_back(&room).await?;
@@ -518,9 +542,19 @@ impl Active {
                 (RoomState::Joined | RoomState::Left | RoomState::Banned, true) => {
                     // Deleted here, and the app was closed before the server heard it.
                     let first = gone[id].tell.is_some() && gone[id].done.is_none();
+                    let waited = if first { 0 } else { waits_in(&room).await };
+                    let name = match waited {
+                        0 => String::new(),
+                        _ => rooms::name(&room).await,
+                    };
                     // One that can't be cleared now doesn't keep the others here.
                     match self.clear(&room, first).await {
-                        Ok(()) => self.gone_now(&room).await?,
+                        Ok(()) => {
+                            if waited > 0 {
+                                lost.push(Lost { name, waited });
+                            }
+                            self.gone_now(&room).await?;
+                        }
                         Err(error) => tracing::warn!("Couldn't clear a deleted chat: {error}"),
                     }
                     changed = true;
@@ -629,7 +663,12 @@ impl Engine {
     }
 
     pub(crate) async fn look_for_deleted(&self, active: &Active) {
-        match active.drop_deleted().await {
+        let mut lost = Vec::new();
+        let looked = active.drop_deleted(&mut lost).await;
+        for one in lost {
+            self.emit("rooms.not_sent", serde_json::json!(one));
+        }
+        match looked {
             Ok(true) => match rooms::room_list(active).await {
                 Ok(list) => self.emit("rooms.list", list),
                 Err(error) => tracing::warn!("Couldn't list the chats: {error}"),
@@ -642,4 +681,29 @@ impl Engine {
             tracing::info!("The other devices don't know yet what was deleted: {error}");
         }
     }
+}
+
+/// Messages that never went, in a chat that this person left on another device.
+#[derive(Serialize)]
+struct Lost {
+    name: String,
+    waited: usize,
+}
+
+async fn waits_in(room: &Room) -> usize {
+    let Ok((waiting, _)) = room.send_queue().subscribe().await else {
+        return 0;
+    };
+    let is_message = |one: &LocalEcho| match &one.content {
+        LocalEchoContent::Event {
+            serialized_event, ..
+        } => {
+            let (content, kind) = serialized_event.raw();
+            let content = content.deserialize_as_unchecked::<Value>();
+            kind == "m.room.message"
+                && content.is_ok_and(|it| !crate::sent::belongs_to_another(kind, &it))
+        }
+        _ => false,
+    };
+    waiting.iter().filter(|one| is_message(one)).count()
 }

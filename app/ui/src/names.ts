@@ -49,17 +49,31 @@ export function elsewhere(link: string): { host: string; href: string } | null {
 
 /** The web addresses in a text, with where they start. What ends a sentence or stands around an address isn't
  *  part of it: Chinese and Japanese signs too, because nobody writes a space before those. */
-const ADDRESS = /(?:https?:\/\/|www\.(?=[\p{L}\p{N}]))[^\s<>"“”„«»‹›、。〈〉《》「」『』【】，；：！？（）]+/giu
+// The end of a link as it's written in Markdown, or the next address behind a comma, isn't either.
+const ADDRESS = /(?:https?:\/\/|www\.(?=[\p{L}\p{N}]))(?:(?!\]\(|[,;|]https?:\/\/)[^\s<>"“”„«»‹›、。〈〉《》「」『』【】，；：！？（）])+/giu
+const EMOJI = /[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\u200d\ufe0f]/u
+/** Emoji that somebody put right behind an address. Where a place is named by one, it follows a slash. */
+function withoutEmoji(found: string, all: number) {
+  let end = all
+  for (;;) {
+    const length = /[\udc00-\udfff]/.test(found[end - 1] ?? '') ? 2 : 1
+    if (end <= length || !EMOJI.test(found.slice(end - length, end))) return found[end - 1] === '/' ? all : end
+    end -= length
+  }
+}
 const PAIRS: Record<string, string> = { ')': '(', ']': '[', '}': '{' }
 export function* links(text: string): Generator<{ at: number; link: string; href: string }> {
   for (const { index: at, 0: found } of text.matchAll(ADDRESS)) {
+    // Marks that make a word slanted or cross it out elsewhere stand on both sides.
+    const slanted = text[at - 1] === '_'
     const left: Record<string, number> = {}
     for (const sign of found) if ('()[]{}'.includes(sign)) left[sign] = (left[sign] ?? 0) + 1
     let end = found.length
     for (; end; end--) {
+      end = withoutEmoji(found, end)
       const last = found[end - 1]
       // As in the address of a page about one of several things: …/Nacre_(shell)
-      if (PAIRS[last] ? left[last] <= (left[PAIRS[last]] ?? 0) : !/[.,;:!?'’…*`—–।॥،؛؟۔]/.test(last)) break
+      if (PAIRS[last] ? left[last] <= (left[PAIRS[last]] ?? 0) : !(slanted && last === '_') && !/[.,;:!?'’…*`~—–।॥،؛؟۔]/.test(last)) break
       if (PAIRS[last]) left[last]--
     }
     const link = found.slice(0, end)
@@ -124,9 +138,23 @@ export const direction = (text: string | null | undefined) => (FROM_RIGHT.test(L
 export const folded = (text: string) =>
   text.normalize('NFKD').replace(/[\u0300-\u036f\u064b-\u065f\u0670]/g, '').toLowerCase().replace(/[\u0300-\u036f]/g, '').replaceAll('ı', 'i').normalize('NFC')
 
+/** The part of a text where a word stands that was looked for, for a place where only the beginning fits. */
+export function around(text: string, query: string): string {
+  const word = folded(query.trim().split(/\s+/)[0] ?? '')
+  const parts = text.split(/(\s+)/)
+  const at = word ? parts.findIndex((part) => folded(part).includes(word)) : -1
+  // Two words before it, if it isn't near the beginning anyway.
+  const from = parts.slice(0, Math.max(0, at - 4)).join('').length
+  return from > 24 ? `…${text.slice(from).trimStart()}` : text
+}
+
+/** What someone wrote, without what surrounds it. In several lines, as in a list or a program, the first one
+ *  keeps the spaces it begins with. */
+export const asWritten = (text: string) => (/\n/.test(text.trim()) ? text.replace(/^(?:[^\S\n]*\n)+/, '').trimEnd() : text.trim())
+
 export type Called = { user: string; names: string[] }
 /** The word after an “@” right before the cursor. In many scripts a vowel is a sign of its own (\p{M}). */
-export const askedFor = (before: string) => /(?:^|\s)@([\p{L}\p{M}\p{N}_.-]*)$/u.exec(before)?.[1]
+export const askedFor = (before: string) => /(?:^|[\s([{（「“"\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])@([\p{L}\p{M}\p{N}_.-]*)$/u.exec(before)?.[1]
 
 /** By name, as people read them, and the same on every device. */
 export const byName = (one: string, other: string) => folded(one).localeCompare(folded(other), 'en') || (one < other ? -1 : Number(one > other))
@@ -153,7 +181,9 @@ export function mentionedIn(text: string, picked: Called[], people: Called[]): s
   const found = new Set<string>()
   const lower = text.normalize('NFC').toLowerCase()
   for (let at = lower.indexOf('@'); at >= 0; at = lower.indexOf('@', at + 1)) {
-    if (/[\p{L}\p{M}\p{N}]$/u.test(lower.slice(Math.max(0, at - 2), at))) continue
+    // In Chinese and Japanese there's no space before it.
+    const before = lower.slice(Math.max(0, at - 2), at)
+    if (/[\p{L}\p{M}\p{N}]$/u.test(before) && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]$/u.test(before)) continue
     const name = names.find((one) => lower.startsWith(one, at + 1) && !/^[\p{L}\p{M}\p{N}]/u.test(lower.slice(at + 1 + one.length)))
     whose.get(name ?? '')?.forEach((user) => found.add(user))
   }

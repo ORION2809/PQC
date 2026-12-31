@@ -121,3 +121,8 @@ test('Two people who call each other at the same moment had one call', () => {
   assert.deepEqual([...later].sort(), [['one', 'unanswered'], ['two', 'missed']])
   assert.ok(![...howCallsEnded(both(true, false), me, false).values()].includes('met'))
 })
+
+test('Emoji alone are large, flags and keys too', () => {
+  for (const text of ['😀', '❤️', '🇮🇳', '1️⃣', '🇮🇳❤️', '🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}', '👨‍👩‍👧 👍🏽', '😀😀😀']) assert.ok(format.isOnlyEmoji(text), text)
+  for (const text of ['', '1', '©', '12', 'ok 😀', '😀😀😀😀', '🇮']) assert.ok(!format.isOnlyEmoji(text), text)
+})

@@ -10,15 +10,19 @@ use std::{
 };
 
 use futures_util::future::join_all;
+use matrix_sdk::send_queue::RoomSendQueueUpdate;
 use matrix_sdk::{
     Client, Room, RoomDisplayName, RoomMemberships, RoomState,
     notification_settings::RoomNotificationMode,
     room::RoomMember,
     ruma::{
-        EventId, Int, OwnedRoomId, OwnedUserId, RoomId, UserId,
+        EventId, Int, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UserId,
         api::client::{
             membership::{joined_members, joined_rooms},
-            room::create_room::v3::{Request as CreateRoom, RoomPreset},
+            room::{
+                create_room::v3::{Request as CreateRoom, RoomPreset},
+                get_room_event,
+            },
             state::get_state_event_for_key,
         },
         api::error::ErrorKind,
@@ -118,7 +122,7 @@ impl Engine {
             if room.state() != RoomState::Invited || crate::gone::has_messages(&room).await {
                 return;
             }
-            if let Err(error) = active.delete_chat(&room).await {
+            if let Err(error) = active.delete_chat(&room, false).await {
                 tracing::warn!("An invitation that is over stays: {error}");
             }
             if let Ok(list) = room_list(&active).await {
@@ -163,6 +167,16 @@ impl Engine {
                         existing = Some(room);
                         break;
                     }
+                }
+                // Nobody has said anything there, and this person has asked back meanwhile.
+                if let Some(ours) = existing.clone()
+                    && !invitations_of(&active, &user).await.is_empty()
+                    && !crate::gone::has_messages(&ours).await
+                    && is_only_invited(&ours, &user).await
+                    && let Some(theirs) = accept_from(&active, &user).await
+                {
+                    take_back_own(&active, &theirs, &user).await;
+                    existing = Some(theirs);
                 }
                 // Begun when the connection broke off, and nobody heard whether it was made.
                 if existing.is_none() && begun(client).await.contains(&user) {
@@ -270,17 +284,22 @@ impl Engine {
                     // Nobody waits long for that.
                     let told = let_in::tell_that_we_go(&room, &heard);
                     let _ = tokio::time::timeout(Duration::from_secs(3), told).await;
+                    // The other admin can have gone in the meantime.
+                    let again = hand_over(&room);
+                    let _ = tokio::time::timeout(Duration::from_secs(3), again).await;
                 }
                 // The others have heard it, and write no more until somebody who has said this is
                 // out. So a break in the middle must not leave this person in.
                 let began = Instant::now();
-                let mut left = active.delete_chat(&room).await;
+                let mut left = active
+                    .delete_chat(&room, heard.load(Ordering::Relaxed))
+                    .await;
                 while heard.load(Ordering::Relaxed)
                     && left.as_ref().is_err_and(Error::is_for_now)
                     && began.elapsed() < LEAVES_FOR
                 {
                     tokio::time::sleep(Duration::from_secs(4)).await;
-                    left = active.delete_chat(&room).await;
+                    left = active.delete_chat(&room, true).await;
                 }
                 left?;
                 self.emit("rooms.list", room_list(&active).await?);
@@ -344,6 +363,11 @@ impl Engine {
                     }
                 }
                 if let Some(seconds) = disappearing {
+                    // This device may not have heard yet that somebody took the role away. Then the
+                    // others would go on as before, and only the own messages went.
+                    if !may_oneself(&room, &newest_roles(&room).await?, DISAPPEARING).await {
+                        return Err(Error::new("forbidden", NOT_YOURS_TO_CHANGE));
+                    }
                     timer::set(&room, seconds).await?;
                     room.send_state_event_raw(DISAPPEARING, "", json!({ "seconds": seconds }))
                         .await?;
@@ -465,6 +489,13 @@ impl Engine {
                         Err(error) => match Error::from(error) {
                             error if error.code == "forbidden" => {
                                 if !is_here(client, &user) {
+                                    // Someone who is still typing hasn't come to the end of it.
+                                    let own =
+                                        client.user_id().map(|own| own.server_name().as_str());
+                                    let so_far = user.server_name().as_str();
+                                    if own.is_some_and(|own| own.starts_with(so_far)) {
+                                        return Ok(Some(json!({ "people": people })));
+                                    }
                                     return Err(elsewhere(&user));
                                 }
                                 let found = client.search_users(user.as_str(), 20).await;
@@ -519,7 +550,7 @@ impl Engine {
                         }
                         for room in waiting {
                             // On the other devices as well.
-                            if let Err(error) = active.delete_chat(&room).await {
+                            if let Err(error) = active.delete_chat(&room, false).await {
                                 tracing::warn!("An invitation stays: {error}");
                             }
                         }
@@ -587,12 +618,14 @@ impl Engine {
     /// muted last, or on another device, made a sound again.
     fn watch_muted(&self, active: &Arc<Active>) {
         let weak = Arc::downgrade(active);
+        let engine = self.clone();
         active.spawn(async move {
             use tokio::sync::broadcast::error::RecvError;
             let Some(active) = weak.upgrade() else { return };
             let settings = active.client.notification_settings().await;
             drop(active);
             let mut changes = settings.subscribe_to_changes();
+            let mut again = false;
             loop {
                 let Some(active) = weak.upgrade() else { return };
                 for room in active.client.joined_rooms() {
@@ -602,7 +635,16 @@ impl Engine {
                         None => room.clear_user_defined_notification_mode(),
                     }
                 }
+                // Nothing else says that a chat was muted on another device, and the library can have
+                // noted it by now.
+                if again {
+                    match room_list(&active).await {
+                        Ok(list) => engine.emit("rooms.list", list),
+                        Err(error) => tracing::warn!("Couldn't list the chats: {error}"),
+                    }
+                }
                 drop(active);
+                again = true;
                 if let Err(RecvError::Closed) = changes.recv().await {
                     return;
                 }
@@ -710,10 +752,10 @@ impl Engine {
         let mut sending = active.client.send_queue().subscribe();
         let mut blocking = active.client.subscribe_to_ignore_user_list_changes();
         let mut blocked = active.client.subscribe_to_ignore_user_list_changes();
-        let client = active.client.clone();
+        let blocker = active.client.clone();
         active.spawn(async move {
             loop {
-                if let Err(error) = crate::missing::note_blocked(&client).await {
+                if let Err(error) = crate::missing::note_blocked(&blocker).await {
                     tracing::warn!("It isn't noted who is blocked: {error}");
                 }
                 if blocked.next().await.is_none() {
@@ -721,12 +763,16 @@ impl Engine {
                 }
             }
         });
+        let client = active.client.clone();
         let weak = Arc::downgrade(active);
         active.spawn(async move {
             use tokio::sync::broadcast::error::{RecvError, TryRecvError};
             let mut whole = Instant::now();
             let mut only_some = false;
+            let mut tried = BTreeSet::new();
             loop {
+                let many = client.joined_rooms().len() / FEW_CHATS;
+                let pause = ALL_AGAIN * u32::try_from(many).unwrap_or(1).clamp(1, 15);
                 let mut changed = BTreeSet::new();
                 // Whoever lags behind doesn't know which chats changed.
                 let mut all = false;
@@ -737,6 +783,8 @@ impl Engine {
                         Err(RecvError::Closed) => return,
                     },
                     change = sending.recv() => match change {
+                        // Without a connection a message is tried again and again, and looks the same.
+                        Ok(change) if is_only_a_try(&change.update, &mut tried) => continue,
                         Ok(change) => drop(changed.insert(change.room_id)),
                         Err(RecvError::Lagged(_)) => all = true,
                         Err(RecvError::Closed) => return,
@@ -745,7 +793,7 @@ impl Engine {
                         Some(_) => all = true,
                         None => return,
                     },
-                    () = tokio::time::sleep(ALL_AGAIN), if only_some => all = true,
+                    () = tokio::time::sleep(pause), if only_some => all = true,
                     () = CATCHES_UP.notified() => (),
                 }
                 tokio::time::sleep(Duration::from_millis(60)).await;
@@ -765,7 +813,7 @@ impl Engine {
                 }
                 changed.extend(CAUGHT_UP.lock().expect("not poisoned").drain(..));
                 let Some(active) = weak.upgrade() else { return };
-                all |= whole.elapsed() > ALL_AGAIN;
+                all |= whole.elapsed() > pause;
                 if all {
                     whole = Instant::now();
                 }
@@ -933,6 +981,7 @@ async fn accept(client: &Client, room: &Room) -> Result<Option<OwnedUserId>> {
     if let Some(host) = host.as_ref().filter(|_| !direct) {
         let_in::accepted(room, host).await?;
     }
+    let into_group = host.clone().filter(|_| !direct);
     let inviter = host.filter(|_| direct);
     if let Some(inviter) = &inviter {
         client
@@ -959,6 +1008,11 @@ async fn accept(client: &Client, room: &Room) -> Result<Option<OwnedUserId>> {
     }
     if let Some(inviter) = &inviter {
         is_with(room, inviter).await?;
+    }
+    if let Some(host) = into_group
+        && let Err(error) = let_in::came_in(room, &host).await
+    {
+        tracing::warn!("What this user said in a group before isn't known: {error}");
     }
     Ok(inviter)
 }
@@ -1009,7 +1063,7 @@ fn elsewhere(user: &UserId) -> Error {
 
 /// Two people can start a chat with each other at the same moment. Whoever gets into the other one's
 /// takes their own back if nobody came and nothing was said in it, or each would write in their own.
-/// The invitation into it isn't good any more then, and accepting it says so.
+/// The invitation into it goes as well.
 async fn take_back_own(active: &Active, kept: &Room, user: &UserId) -> bool {
     let client = &active.client;
     let mut changed = false;
@@ -1031,7 +1085,12 @@ async fn take_back_own(active: &Active, kept: &Room, user: &UserId) -> bool {
         {
             continue;
         }
-        match active.delete_chat(&room).await {
+        // Otherwise it would still wait in their list, for a chat with nobody in it.
+        let take_back = room.kick_user(user, None);
+        if let Err(error) = crate::error::soon(take_back).await {
+            tracing::info!("An invitation stays with whoever got it: {error}");
+        }
+        match active.delete_chat(&room, false).await {
             Ok(()) => changed = true,
             Err(error) => tracing::warn!("A second chat with the same person stays: {error}"),
         }
@@ -1223,9 +1282,29 @@ pub(crate) async fn room_list(active: &Active) -> Result<Value> {
     list(active, None).await
 }
 
+/// Whether a message only failed once more to go out, for want of a connection.
+fn is_only_a_try(
+    update: &RoomSendQueueUpdate,
+    tried: &mut BTreeSet<matrix_sdk::ruma::OwnedTransactionId>,
+) -> bool {
+    if tried.len() > 1000 {
+        tried.clear();
+    }
+    match update {
+        RoomSendQueueUpdate::SendError {
+            transaction_id,
+            is_recoverable: true,
+            ..
+        } => !tried.insert(transaction_id.clone()),
+        _ => false,
+    }
+}
+
 /// How often all chats are looked at while something happens in some. Now and then one looks different
 /// without news of its own.
 const ALL_AGAIN: Duration = Duration::from_secs(20);
+/// So many chats are read in no time. With more it's done less often.
+const FEW_CHATS: usize = 50;
 /// After this long a chat stands in the list as it did before, and is looked at again soon.
 const LOOKS_FOR: Duration = Duration::from_secs(20);
 /// It goes on in the background for this long.
@@ -1242,7 +1321,22 @@ async fn look_at(room: &Room) -> Value {
     if !is_in && !is_over(room).await {
         return Value::Null;
     }
+    if is_from_blocked(room).await {
+        return Value::Null;
+    }
     summary(room).await
+}
+
+/// An invitation that came, or stayed, although whoever sent it is blocked.
+pub(crate) async fn is_from_blocked(room: &Room) -> bool {
+    if room.state() != RoomState::Invited {
+        return false;
+    }
+    let from = room.invite_details().await.ok();
+    match from.map(|invite| invite.inviter_id) {
+        Some(user) => room.client().is_user_ignored(&user).await,
+        None => false,
+    }
 }
 
 /// One chat that can't be looked at must not keep the news of all others back. It stands in the list
@@ -1547,7 +1641,10 @@ async fn members_within(room: &Room, wait: Duration) -> Result<Vec<RoomMember>> 
             Ok(Ok(Ok(()))) => drop(late.remove(room.room_id())),
             Ok(Ok(Err(error))) => {
                 let error = Error::from(error);
-                if !error.is_for_now() {
+                // The server says no more of a chat that was left on another device. What is known of
+                // it here is enough to look at it and to delete it.
+                let is_in = matches!(room.state(), RoomState::Joined | RoomState::Invited);
+                if is_in && !error.is_for_now() {
                     return Err(error);
                 }
             }
@@ -1762,7 +1859,7 @@ fn who_came(
 
 /// Whether this is a chat for two, and only two are in it. The server's word on it counts until
 /// something was sent there, see `remember_contact`.
-async fn is_direct(room: &Room) -> bool {
+pub(crate) async fn is_direct(room: &Room) -> bool {
     let known = other_person(room).await.is_some() || room.is_direct().await.unwrap_or(false);
     known && is_for_two(room).await
 }
@@ -1975,15 +2072,116 @@ async fn heir_now(room: &Room) -> Option<OwnedUserId> {
 /// one. What this device knows can be older than what it did itself a moment ago, or than what another
 /// admin did while it had no connection, and that would be undone.
 async fn set_level(room: &Room, user: &UserId, level: i64) -> Result<()> {
-    // Two presses in a row, too.
-    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let _turn = TURN.lock().await;
+    let mut wishes = ROLES.lock().await;
+    let own = change_roles(room, user, level).await?;
+    // Another admin can have asked for the list at the same moment, and written theirs after this one.
+    // Whoever is made or unmade twice in a row is looked at once, for the last wish.
+    let key = (room.room_id().to_owned(), user.to_owned());
+    if wishes
+        .insert(key.clone(), (level, Instant::now(), own))
+        .is_none()
+    {
+        let room = room.clone();
+        tokio::spawn(async move {
+            for _ in 0..8 {
+                // The other one looks again as well, and shouldn't do it at the same moment.
+                let apart = Duration::from_millis(rand::random_range(0..2000));
+                tokio::time::sleep(ROLES_SETTLE + apart).await;
+                let mut wishes = ROLES.lock().await;
+                let Some((level, since, own)) = wishes.get(&key).cloned() else {
+                    return;
+                };
+                // Changed once more just now, and the other one may still write.
+                if since.elapsed() < ROLES_SETTLE {
+                    continue;
+                }
+                let user = &key.1;
+                let settled = match newest_roles(&room).await {
+                    Ok(list) if level_in(&list, user) == level => true,
+                    Ok(list) if !may_oneself(&room, &list, "m.room.power_levels").await => true,
+                    Ok(_) if was_meant(&room, user, &own).await => true,
+                    Ok(_) => {
+                        match change_roles(&room, user, level).await {
+                            Ok(own) => drop(wishes.insert(key.clone(), (level, since, own))),
+                            Err(error) => {
+                                tracing::warn!("A role was undone by another change: {error}");
+                            }
+                        }
+                        false
+                    }
+                    Err(error) => {
+                        tracing::info!("Couldn't look at the roles again: {error}");
+                        false
+                    }
+                };
+                // In the same turn, or a wish that comes right now would go with this one.
+                if settled {
+                    wishes.remove(&key);
+                    return;
+                }
+            }
+            ROLES.lock().await.remove(&key);
+        });
+    }
+    Ok(())
+}
+
+/// Roles that were given a moment ago. One change after the other, too.
+static ROLES: tokio::sync::Mutex<
+    BTreeMap<(OwnedRoomId, OwnedUserId), (i64, Instant, OwnedEventId)>,
+> = tokio::sync::Mutex::const_new(BTreeMap::new());
+/// What the server would say as well.
+const NOT_YOURS_TO_CHANGE: &str = "Only an admin can change that, and you aren’t one any more.";
+/// By then, whoever changed the list at the same moment has written theirs.
+const ROLES_SETTLE: Duration = Duration::from_secs(2);
+
+async fn change_roles(room: &Room, user: &UserId, level: i64) -> Result<OwnedEventId> {
     let now = newest_roles(room).await?;
     let new = with_level(now, user, level)
         .ok_or_else(|| Error::new("internal", "The server’s list of roles can’t be read"))?;
-    room.send_state_event_raw("m.room.power_levels", "", new)
-        .await?;
-    Ok(())
+    let sent = room.send_state_event_raw("m.room.power_levels", "", new);
+    Ok(sent.await?.event_id)
+}
+
+/// Whether somebody gave this person another role after `own`, and not just wrote a list that they had
+/// asked for before it. Every change is about one thing. A list that changes something else as well takes
+/// back what its writer didn't know. And if two reach the server at the same moment, `own` can be a list
+/// that never counted: then no other one was written on top of it.
+async fn was_meant(room: &Room, user: &UserId, own: &EventId) -> bool {
+    let mut ask = get_state_event_for_key::v3::Request::new(
+        room.room_id().to_owned(),
+        StateEventType::RoomPowerLevels,
+        String::new(),
+    );
+    ask.format = get_state_event_for_key::v3::StateEventFormat::Event;
+    let Ok(answer) = room.client().send(ask).await else {
+        return false;
+    };
+    let mut list: Option<Value> = serde_json::from_str(answer.event_or_content.get()).ok();
+    let mut meant = None;
+    for _ in 0..8 {
+        let Some(one) = list else { return false };
+        if one["event_id"].as_str() == Some(own.as_str()) {
+            return meant == Some(true);
+        }
+        let (new, before) = (&one["content"], &one["unsigned"]["prev_content"]);
+        if !before.is_object() {
+            return false;
+        }
+        let was = level_in(before, user);
+        if meant.is_none() && level_in(new, user) != was {
+            let as_before = with_level(new.clone(), user, was);
+            meant = Some(as_before == with_level(before.clone(), user, was));
+        }
+        let Ok(before) = EventId::parse(one["unsigned"]["replaces_state"].as_str().unwrap_or(""))
+        else {
+            return false;
+        };
+        let ask = get_room_event::v3::Request::new(room.room_id().to_owned(), before);
+        let answer = room.client().send(ask).await.ok();
+        list = answer.and_then(|answer| serde_json::from_str(answer.event.json().get()).ok());
+    }
+    false
 }
 
 async fn newest_roles(room: &Room) -> Result<Value> {
@@ -1998,10 +2196,26 @@ async fn newest_roles(room: &Room) -> Result<Value> {
 
 /// Whether that list lets someone change it.
 fn may_change_roles(list: &Value, user: &UserId) -> bool {
-    let number = |value: &Value| value.as_i64();
-    let has = number(&list["users"][user.as_str()]).or(number(&list["users_default"]));
-    let needs = number(&list["events"]["m.room.power_levels"]).or(number(&list["state_default"]));
-    has.unwrap_or(0) >= needs.unwrap_or(50)
+    may_set(list, user, "m.room.power_levels")
+}
+
+async fn may_oneself(room: &Room, list: &Value, what: &str) -> bool {
+    // Whoever made a chat may do everything there, and in newer ones no list says so.
+    let made_it = || async {
+        let own = room.get_member_no_sync(room.own_user_id()).await.ok()??;
+        Some(own.power_level() == UserPowerLevel::Infinite)
+    };
+    may_set(list, room.own_user_id(), what) || made_it().await == Some(true)
+}
+
+fn may_set(list: &Value, user: &UserId, what: &str) -> bool {
+    let needs = list["events"][what].as_i64();
+    level_in(list, user) >= needs.or(list["state_default"].as_i64()).unwrap_or(50)
+}
+
+fn level_in(list: &Value, user: &UserId) -> i64 {
+    let has = list["users"][user.as_str()].as_i64();
+    has.or(list["users_default"].as_i64()).unwrap_or(0)
 }
 
 fn with_level(mut list: Value, user: &UserId, level: i64) -> Option<Value> {

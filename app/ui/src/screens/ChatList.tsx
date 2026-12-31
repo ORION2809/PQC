@@ -3,14 +3,21 @@ import { type KeyboardEvent, memo, useCallback, useDeferredValue, useEffect, use
 import { Avatar, Button, composing, Confirm, Dots, Empty, IconButton, Mark, Menu, spot, useHold } from '../parts/basics'
 import { run } from '../engine'
 import { gist, OVER, people, shortName, when } from '../format'
-import { direction, folded, twins } from '../names'
+import { around, direction, folded, twins } from '../names'
 import { missedCall } from '../notes'
 import { app, attempt, connection, leftOver, ofAccount, openChat, openRoom, readReceipts, rooms, stillWaits, today, typing, useOne, useStore } from '../store'
 import type { Content, RoomSummary } from '../types'
 import type { Sheet } from './Home'
 
 type Filter = 'all' | 'unread' | 'groups' | 'archived'
-type Found = { room: string; room_name: string; event: string; sender: string; at: number; expires_at?: number | null; content: Content }
+type Found = { room: string; room_name: string; event: string; sender: string; name?: string | null; direct?: boolean; at: number; expires_at?: number | null; content: Content }
+
+/** What a message that was found says, with the word that was looked for in it. It can stand in the name of a file. */
+function hit(content: Content, wanted: string, me: string | undefined) {
+  const { text } = content, name = content.kind === 'message' && content.type !== 'text' ? content.file?.name : undefined
+  if (name && folded(name).includes(folded(wanted)) && !folded(text ?? '').includes(folded(wanted))) return name
+  return gist(text ? { ...content, text: around(text, wanted) } : content, me)
+}
 
 export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   const list = useStore(rooms)
@@ -31,12 +38,14 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   const invites = allInvites.filter(({ inviter }) => by.set(inviter?.user_id, (by.get(inviter?.user_id) ?? 0) + 1).get(inviter?.user_id)! <= 3)
   const [blocking, setBlocking] = useState<{ user_id: string; name?: string } | null>(null)
   const hidden = list?.filter((room) => room.archived && !room.muted && (room.unread > 0 || missedCall(room))).length ?? 0
+  const isWanted = ({ name, contact, inviter }: RoomSummary) =>
+    [name, inviter?.name].some((one) => folded(one ?? '').includes(folded(wanted))) || [contact, inviter?.user_id].some((one) => one?.includes(wanted))
   /** What “Unread” showed last. */
   const stood = useRef(new Set<string>())
   const shown = useMemo(() => {
     const all = (list ?? []).filter((room) => !room.invited)
     const matching = wanted
-      ? all.filter((room) => folded(room.name).includes(folded(wanted)) || room.contact?.includes(wanted))
+      ? all.filter(isWanted)
       : all.filter((room) => {
           if (filter === 'archived') return room.archived
           if (room.archived) return false
@@ -102,11 +111,13 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
         <p className="offline"><WifiOff size={15} aria-hidden /> Offline. Messages are sent when you’re back.</p>
       )}
       <div className="list-scroll">
-        {!wanted && invites.map((room) => <Invite key={room.id} room={room} onDecline={() => {
+        {(wanted ? allInvites.filter(isWanted) : invites).map((room) => <Invite key={room.id} room={room} onDecline={() => {
           const { user_id, name } = room.inviter ?? {}
           if (!user_id) return
-          if (declined.has(user_id) || by.get(user_id)! > 1) setBlocking({ user_id, name })
-          declined.add(user_id)
+          // Another try with the same one doesn't count.
+          const before = [...declined].some(([id, user]) => user === user_id && id !== room.id)
+          if (before || by.get(user_id)! > 1) setBlocking({ user_id, name })
+          declined.set(room.id, user_id)
         }} />)}
         {blocking && (
           <Confirm title={`Block ${blocking.name ?? shortName(blocking.user_id)}?`} action="Block" danger onDone={async (yes) => {
@@ -136,7 +147,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
                     <Avatar name={message.room_name} seed={message.room} />
                     <span className="chat-main">
                       <span className="chat-top"><b>{message.room_name}</b><time>{when(message.at)}</time></span>
-                      <span className="chat-bottom"><span className="preview" dir={direction(message.content.text)}>{message.sender === state.user_id ? 'You: ' : ''}{gist(message.content, state.user_id)}</span></span>
+                      <span className="chat-bottom"><span className="preview" dir={direction(message.content.text)}>{message.sender === state.user_id ? 'You: ' : message.direct ? '' : `${message.name ?? shortName(message.sender)}: `}{hit(message.content, wanted, state.user_id)}</span></span>
                     </span>
                   </button>
                 </li>
@@ -145,7 +156,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
             {more && <p className="note">These are the newest 20 of each chat. Add a word to find older ones.</p>}
           </>
         )}
-        {list && !shown.length && !(invites.length && !wanted) && found?.length === 0 && (
+        {list && !shown.length && !(wanted ? allInvites.some(isWanted) : invites.length) && found?.length === 0 && (
           <Nothing filter={filter} searching={Boolean(wanted)} failed={failed} onNew={() => onSheet('new')} />
         )}
       </div>
@@ -267,7 +278,7 @@ const ChatRow = memo(function ChatRow({ room, twin, me, index, onMenu }: { room:
 })
 
 /** Whose invitations were declined since the app started. */
-const declined = new Set<string>()
+const declined = new Map<string, string>()
 ofAccount.push(() => declined.clear())
 
 function Invite({ room, onDecline }: { room: RoomSummary; onDecline: () => void }) {

@@ -1132,21 +1132,33 @@ impl Engine {
         let mut state = active.sync.state();
         let weak = Arc::downgrade(active);
         active.spawn(async move {
-            use tokio::sync::broadcast::error::RecvError;
+            use tokio::sync::broadcast::error::{RecvError, TryRecvError};
             loop {
+                // Nothing is said of all chats, or only of those that have news.
+                let mut news = Some(BTreeSet::new());
                 tokio::select! {
-                    change = changes.recv() => if matches!(change, Err(RecvError::Closed)) { return },
+                    change = changes.recv() => match change {
+                        Ok(change) => drop(news.as_mut().map(|all| all.insert(change.room_id))),
+                        Err(RecvError::Lagged(_)) => news = None,
+                        Err(RecvError::Closed) => return,
+                    },
                     now = state.next() => match now {
-                        Some(matrix_sdk_ui::sync_service::State::Running) => (),
+                        Some(matrix_sdk_ui::sync_service::State::Running) => news = None,
                         Some(_) => continue,
                         None => return,
                     },
                 }
                 // The news of the last goodbye may be on its way.
                 tokio::time::sleep(Duration::from_secs(2)).await;
-                changes = changes.resubscribe();
+                loop {
+                    match changes.try_recv() {
+                        Ok(change) => drop(news.as_mut().map(|all| all.insert(change.room_id))),
+                        Err(TryRecvError::Lagged(_)) => news = None,
+                        Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+                    }
+                }
                 let Some(active) = weak.upgrade() else { return };
-                leave_forgotten_calls(&active).await;
+                leave_forgotten_calls(&active, news).await;
             }
         });
     }
@@ -1458,7 +1470,7 @@ struct InCall {
 }
 
 /// Who is in the call in this chat, oldest first, and which call it is.
-async fn leave_forgotten_calls(active: &Active) {
+async fn leave_forgotten_calls(active: &Active, news: Option<BTreeSet<OwnedRoomId>>) {
     let (Some(user), Some(device)) = (active.client.user_id(), active.client.device_id()) else {
         return;
     };
@@ -1467,6 +1479,12 @@ async fn leave_forgotten_calls(active: &Active) {
         device: device.to_owned(),
     };
     for room in active.client.joined_rooms() {
+        if news
+            .as_ref()
+            .is_some_and(|all| !all.contains(room.room_id()))
+        {
+            continue;
+        }
         // Nobody joins or leaves meanwhile.
         let _turn = active.joining.turn.lock().await;
         let open = active.call.lock().await.clone();

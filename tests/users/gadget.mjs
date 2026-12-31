@@ -192,7 +192,7 @@ export class Gadget {
     })
     Object.assign(this, { app, page })
     this.page.setDefaultTimeout(12_000)
-    this.page.on('pageerror', (error) => this.trouble('page', error.message))
+    this.page.on('pageerror', (error) => this.trouble('page', `${error.message.slice(0, 160)}\n${(error.stack ?? '').split('\n').filter((line) => /^\s*at /.test(line)).slice(0, 9).map((line) => line.trim().replace(/\(?https?:\/\/[^ ]*\/assets\/|\(app:\/\/[^ ]*\/assets\//, '(')).join(' < ')}`))
     this.page.on('crash', () => this.trouble('crash', 'the window crashed'))
     this.page.on('console', (line) => line.type() === 'error' && this.trouble('console', `${line.text()} ${line.location().url.split('?')[0].replace(/^https?:\/\/[^/]*/, '')}`))
     this.page.on('dialog', (dialog) => dialog.dismiss().catch(() => {}))
@@ -208,7 +208,7 @@ export class Gadget {
     if (process.env.NACRE_OLD_PHONES && this.owner.processor) await (await this.page.context().newCDPSession(this.page)).send('Emulation.setCPUThrottlingRate', { rate: this.owner.processor })
   }
   trouble(kind, text) {
-    this.problems.push({ at: Date.now(), kind, text: text.replace(/access_token=[^&\s]+/g, 'access_token=…').slice(0, 400) })
+    this.problems.push({ at: Date.now(), kind, text: text.replace(/access_token=[^&\s]+/g, 'access_token=…').slice(0, 900) })
   }
   look() { return this.page.evaluate(look) }
   messages() { return this.page.evaluate(messages) }
@@ -236,8 +236,9 @@ export class Gadget {
     return events
   }
   /** What the engine wrote down about messages that it couldn't send. */
-  unsent() {
-    try { return readFileSync(this.engine.log, 'utf8').replace(/\u001b\[\d+m/g, '').split('\n').filter((line) => /when sending request/.test(line)).slice(-4).map((line) => line.replace(/access_token=[^&\s]+/g, '…').slice(0, 500)) } catch { return [] }
+  unsent() { return this.said(/when sending request/) }
+  said(pattern) {
+    try { return readFileSync(this.engine.log, 'utf8').replace(/\u001b\[\d+m/g, '').split('\n').filter((line) => pattern.test(line)).slice(-4).map((line) => line.replace(/access_token=[^&\s]+/g, '…').slice(0, 500)) } catch { return [] }
   }
   /** What the engine wrote down around a time, for a message that is nowhere. */
   about(at) {

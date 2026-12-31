@@ -47,7 +47,7 @@ jobs:
           cc -shared -fPIC -O2 -o /tmp/shim.so tests/users/shim.c -ldl
           "$GITHUB_WORKSPACE"/tests/ci/apt.sh xvfb > /dev/null
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 > /dev/null || true
-          cd app/ui && npm ci && npx vite build && node node_modules/electron/install.js
+          cd app/ui && npm ci && npx vite build --minify false && node node_modules/electron/install.js
       - name: A round
         run: |
           export NACRE_BIN=$PWD/built PYTHON=~/synapse/bin/python LIVEKIT=/usr/local/bin/livekit-server NACRE_SHIM_LIB=/tmp/shim.so
@@ -95,7 +95,7 @@ jobs:
           python3 -m venv ~/synapse && ~/synapse/bin/pip install -q matrix-synapse==1.167.1
           curl -fsSL --retry 5 --retry-all-errors https://github.com/livekit/livekit/releases/download/v1.14.1/livekit_1.14.1_linux_amd64.tar.gz | sudo tar xz -C /usr/local/bin livekit-server
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 > /dev/null || true
-          cd app/ui && npm ci && npm run build && node node_modules/electron/install.js
+          cd app/ui && npm ci && npx vite build --minify false && node node_modules/electron/install.js
       - name: Engine and the Android app
         if: steps.apk.outputs.cache-hit != 'true'
         run: |

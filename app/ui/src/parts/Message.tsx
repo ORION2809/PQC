@@ -2,7 +2,7 @@ import { Ban, Check, CheckCheck, Clock3, Copy, CornerUpLeft, FileText, Forward, 
 import { type MouseEvent, type ReactNode, type SyntheticEvent, memo, useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { run } from '../engine'
-import { clock, exactly, FILE_WORDS, gist, length, machine, membership, profileChange, size, thumbnail, shortName } from '../format'
+import { clock, exactly, FILE_WORDS, gist, isOnlyEmoji, length, machine, membership, profileChange, size, thumbnail, shortName } from '../format'
 import { callWords, setting } from '../notes'
 import { hold as keep, mediaUrl, plays, quietSince, silence, useMedia, useNotHere, VoiceRecorder } from '../media'
 import { direction, elsewhere, fileName, links, pieces, plainName, steady } from '../names'
@@ -98,7 +98,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, w
   if (item.kind === 'call') return ended === 'met' ? null : <CallNote item={item} words={callWords(item, name, direct, ended)} missed={direct && ended === 'missed'} />
 
   const isMessage = item.kind === 'message'
-  const bare = isMessage && item.type === 'text' && /^(\p{Extended_Pictographic}(\p{Emoji_Modifier}|\uFE0F|\u200D\p{Extended_Pictographic})*\s*){1,3}$/u.test(item.text ?? '') && !item.reply
+  const bare = isMessage && item.type === 'text' && isOnlyEmoji(item.text ?? '') && !item.reply
   const picture = isMessage && (item.type === 'image' || item.type === 'video')
   const canForward = isMessage && Boolean(item.event)
   const canAct = canForward && !over

@@ -436,7 +436,8 @@ impl Engine {
                 let args: MessageArg = parse(args)?;
                 let timeline = self.timeline(&active, &args.room).await?;
                 self.may_queue(timeline.room()).await?;
-                let text = args.text.as_deref().unwrap_or_default().trim();
+                // The first line keeps the spaces it begins with, as when it was sent.
+                let text = args.text.as_deref().unwrap_or_default().trim_end();
                 if text.is_empty() {
                     return Err(Error::bad_request("An edited message can’t be empty."));
                 }
@@ -1273,7 +1274,17 @@ impl Engine {
                     break;
                 }
                 found += 1;
+                let writer = match &sender {
+                    Some(user) => room.get_member_no_sync(user).await.ok().flatten(),
+                    None => None,
+                };
+                let name = sender.as_ref().and_then(|user| {
+                    let theirs = writer.as_ref().map(|member| member.name());
+                    crate::names::of(&room, user, theirs)
+                });
                 results.push(json!({
+                    "name": name,
+                    "direct": rooms::is_direct(&room).await,
                     "room": room.room_id(),
                     "room_name": rooms::name(&room).await,
                     "event": id,

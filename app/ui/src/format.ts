@@ -116,6 +116,11 @@ export const disappearWords = (seconds: number | null) =>
   disappearChoices.find(([value]) => value === (seconds ?? 0))?.[1] ?? `${seconds} seconds`
 
 /** One line that says what a message holds. Of a long text, more than fits anywhere. */
+const ONE_EMOJI = /(?:\p{Regional_Indicator}{2}|[0-9#*]\uFE0F?\u20E3|(?![©®™])\p{Extended_Pictographic}(?:\p{Emoji_Modifier}|\uFE0F|[\u{E0020}-\u{E007F}]|\u200D\p{Extended_Pictographic})*)\s*/u.source
+const UP_TO_THREE = new RegExp(`^(?:${ONE_EMOJI}){1,3}$`, 'u')
+/** Up to three emoji and nothing else. They're shown large. Flags and keys with a digit are more than one sign. */
+export const isOnlyEmoji = (text: string) => text.length < 200 && UP_TO_THREE.test(text)
+
 export function gist(content: Content | undefined, me: string | undefined, sender?: string, name?: string | null): string {
   const text = content?.text && [...content.text.slice(0, 1000)].slice(0, 400).join('')
   if (!content) return 'Message'

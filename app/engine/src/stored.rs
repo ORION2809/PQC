@@ -28,7 +28,7 @@ use crate::{
 };
 
 /// The server has no files of older messages.
-const FILES_LAST: u64 = 30 * 24 * 60 * 60 * 1000;
+pub(crate) const FILES_LAST: u64 = 30 * 24 * 60 * 60 * 1000;
 /// Whether everything that was stored before this existed was looked at.
 const LOOKED: &[u8] = b"nacre.stored.looked";
 
@@ -61,12 +61,16 @@ async fn fetch_history(account: Weak<Active>) {
                 };
                 // Nothing comes in above what somebody is reading, unless it stays open for long.
                 let is_open = active.timelines.lock().await.contains_key(id.as_str());
-                if complete.contains(&id) || room.state() != RoomState::Joined {
+                if room.state() != RoomState::Joined {
                     break;
                 }
                 let Some(cache) = active.client.event_cache() else {
                     return;
                 };
+                // Something can have been missed since, for example in a sleep.
+                if complete.contains(&id) && !cache.has_gaps(&id).await.unwrap_or(false) {
+                    break;
+                }
                 if is_open && turn % 10 != 9 {
                     rest |= cache.has_gaps(&id).await.unwrap_or(true);
                     break;

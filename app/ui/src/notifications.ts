@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { call } from './call'
-import { gist } from './format'
+import { gist, shortName } from './format'
 import { inApp } from './engine'
 import { unmarked } from './names'
 import { hasPassed } from './shown'
@@ -120,12 +120,16 @@ function announce(room: RoomSummary, me: string) {
   }, wait + 10)
 }
 
+/** In a group nobody else says who wrote. */
+const writer = ({ direct, preview }: RoomSummary) =>
+  !direct && preview?.content.kind === 'message' ? `${preview.name ?? shortName(preview.sender ?? '')}: ` : ''
+
 function show(room: RoomSummary, me: string, quiet = false) {
   const { show_content } = notify.get()
   const body = room.invited
     ? 'New invitation'
     : show_content
-      ? gist(room.preview?.content, me, room.preview?.sender, room.preview?.name)
+      ? `${writer(room)}${gist(room.preview?.content, me, room.preview?.sender, room.preview?.name)}`
       : 'New message'
   const close = post(room, body, room.id, quiet)
   if (close) shown.set(room.id, { at: room.at ?? 0, close })

@@ -126,7 +126,7 @@ function useKept(key: string | null, get: () => Kept, picture: boolean) {
         (problem) => {
           if (!current) return
           setState({ url: null, failed: true, why: problem?.code })
-          if (['not_found', 'forbidden', 'too_big', 'later', 'locked'].includes(problem?.code)) return
+          if (['not_found', 'forbidden', 'too_big', 'later', 'locked', 'broken', 'another_picture'].includes(problem?.code)) return
           again = window.setTimeout(() => {
             mine.uses--
             load(tries + 1)
@@ -155,9 +155,9 @@ let turn: Promise<unknown> = Promise.resolve()
 export const useFace = (url: string | null | undefined) =>
   useKept(url ? `face ${url}` : null, () => keep(`face ${url}`, async () => {
     const { blob, size } = await fetched({ url: url! }, undefined, undefined, true)
-    if (!size || size.width * size.height > FACE) throw { message: 'That picture is too large.' }
+    if (!size || size.width * size.height > FACE) throw { code: 'too_big', message: 'That picture is too large.' }
     const mine = turn.then(async () => {
-      const picture = await createImageBitmap(blob)
+      const picture = await createImageBitmap(blob).catch(() => { throw { code: 'broken', message: 'That picture can’t be read.' } })
       const small = await shrink(picture, picture.width, picture.height, Math.min(1024, 256 * (Math.max(size.width, size.height) / Math.min(size.width, size.height))), 0.86)
       picture.close()
       return { blob: small.blob, size: { width: small.width, height: small.height } }

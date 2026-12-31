@@ -35,7 +35,7 @@ use tokio::{
     sync::{Mutex, Semaphore},
 };
 
-use crate::{Active, Engine, Error, Result, disappearing::now};
+use crate::{Active, Engine, Error, Result, disappearing::now, stored::FILES_LAST};
 
 /// How long a file may take without a single new byte. A whole file has no limit, since nobody
 /// knows how big it is or how slow the line. But a connection can die without a word, and then a
@@ -153,6 +153,9 @@ struct Waiting {
     /// Who sent it, unless it was this user.
     #[serde(default)]
     from: Option<OwnedUserId>,
+    /// Since when it's in the list.
+    #[serde(default = "now")]
+    since: u64,
 }
 
 impl Waiting {
@@ -373,6 +376,14 @@ impl Engine {
             loop {
                 tokio::time::sleep(Duration::from_secs(60)).await;
                 let Some(active) = weak.upgrade() else { return };
+                // The server doesn't have them any more.
+                let too_old = |one: &Waiting| now().saturating_sub(one.since) > FILES_LAST;
+                if active.waiting().await.iter().any(too_old) {
+                    active
+                        .change_waiting(|all| all.retain(|one| !too_old(one)))
+                        .await;
+                    engine.emit("media.waiting", active.files_for_later().await);
+                }
                 for file in active.waiting().await {
                     engine.keep(&active, &file.source).await;
                 }
@@ -437,6 +448,7 @@ impl Engine {
         let Some(mut one) = find(active.waiting().await) else {
             return;
         };
+        let before = (one.tries, one.no_space);
         let most = at_most(&one.source, one.size, one.small).min(LIMITS.file);
         let enough = one.is_too_much(&active.fetched_today().await);
         // Fetched for nothing every hour it would only cost the person's data.
@@ -468,13 +480,16 @@ impl Engine {
         }
         let later = enough || one.tries >= TRIES || one.no_space;
         let changed = later != one.later;
-        active
-            .change_waiting(|all| {
-                if let Some(now) = all.iter_mut().find(|now| is(&now.source, file)) {
-                    (now.later, now.tries, now.no_space) = (later, one.tries, one.no_space);
-                }
-            })
-            .await;
+        // The whole list is written each time, and every file in it is looked at each hour.
+        if changed || (one.tries, one.no_space) != before {
+            active
+                .change_waiting(|all| {
+                    if let Some(now) = all.iter_mut().find(|now| is(&now.source, file)) {
+                        (now.later, now.tries, now.no_space) = (later, one.tries, one.no_space);
+                    }
+                })
+                .await;
+        }
         if changed {
             self.emit("media.waiting", active.files_for_later().await);
         }
@@ -627,6 +642,7 @@ impl Active {
                         no_space: false,
                         small: *small,
                         from: from.clone(),
+                        since: now(),
                     });
                 }
             }
