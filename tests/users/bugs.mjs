@@ -8383,16 +8383,16 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   B608: {
     words: 'Someone wants to compare pictures, and nobody is there who could answer: the window waits for ten minutes',
     async run(_, c) {
-      const mona = (await c.add('mona', ['desktop'])).gadgets[0], seen = {}; const began = Date.now(), said = await ask(mona, 'trust.verify', {}); seen.said = said.code ?? 'waits'; seen.after = Date.now() - began
-      if (!said.code) await ask(mona, 'trust.verify_cancel', { flow: said.flow })
-      return { there: seen.said !== 'nobody_there', seen }
+      const mona = (await c.add('alone608', ['desktop'])).gadgets[0], seen = {}; const began = Date.now(), said = await ask(mona, 'trust.verify', {}); seen.said = said.error ?? 'waits'; seen.after = Date.now() - began
+      if (!said.error) await ask(mona, 'trust.verify_cancel', { flow: said.flow })
+      return { there: !/signed in\. Use your recovery key/.test(seen.said), seen }
     },
   },
   B609: {
     words: 'A new password that the server doesn’t take, with “Sign out my other devices”: the others are signed out and clear themselves, and the old password still counts',
     async run(_, c) {
-      const { gadgets: [desk, phone], ...owner } = await c.add('nora', ['desktop', 'phone']), seen = {}; await wait(1500)
-      seen.said = (await ask(desk, 'account.change_password', { old: owner.password ?? PASSWORD, new: 'x'.repeat(600), sign_out_others: true })).code ?? 'done'; await wait(6000); seen.phone = (await phone.look()).state
+      const { gadgets: [desk, phone], ...owner } = await c.add('nora609', ['desktop', 'phone']), seen = {}; await wait(1500); desk.engine.line.set('weak')
+      seen.said = (await ask(desk, 'account.change_password', { old: owner.password ?? PASSWORD, new: 'short one', sign_out_others: true })).error ?? 'done'; desk.engine.line.set('good'); await wait(6000); seen.phone = (await phone.look()).state
       return { there: seen.said === 'done' ? null : seen.phone !== 'ready', seen }
     },
   },
