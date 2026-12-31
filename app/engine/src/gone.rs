@@ -125,7 +125,10 @@ async fn all_before(client: &Client) -> Result<BTreeMap<OwnedRoomId, u64>> {
 /// the person is asked back, and nobody has to look at a row of messages that they threw away.
 pub(crate) async fn deleted_until(room: &Room) -> Option<u64> {
     let before = all_before(&room.client()).await.ok()?;
-    before.get(room.room_id()).copied()
+    // The last message is the one that says that the user is out, and the server's clock is known to about
+    // a second.
+    let until = before.get(room.room_id()).copied();
+    until.map(|until| until.saturating_add(2_000))
 }
 
 /// Whether something was said in a chat. An invitation has nothing.
@@ -195,9 +198,8 @@ impl Active {
             return Ok(());
         }
         let word = Gone {
-            // By the server's clock, like the times of the messages. It's known to about a second, and the last
-            // message is the one that says that the user is out. What this device has read counts in any case.
-            at: (there() + 2_000).max(self.newest(room).await),
+            // By the server's clock, like the times of the messages. What this device has read counts in any case.
+            at: there().max(self.newest(room).await),
             tell: Some(TRIES),
             told: 0,
             // Nobody is told before it has worked here.
