@@ -493,7 +493,7 @@ async fn doubt_what_they_wrote(client: &Client) -> Result<()> {
         let here = here.get(&id).copied();
         (
             id.to_string(),
-            here.unwrap_or(at.saturating_sub(CLOCKS_DIFFER)),
+            here.unwrap_or(crate::clock::here(at).saturating_sub(CLOCKS_DIFFER)),
         )
     });
     let when: BTreeMap<_, _> = when.collect();
@@ -678,6 +678,9 @@ async fn look(active: &Active) -> Result<Option<Duration>> {
     let told = crate::own::tell_new_ones(client, &clear, &unclear).await;
     if let Err(error) = &told {
         tracing::warn!("A new device doesn't know yet what this one knows: {error}");
+    }
+    if let Err(error) = crate::own::tell_about_people(client).await {
+        tracing::info!("The other devices hear later whom the user accepted: {error}");
     }
     if let Err(error) = crate::own::tell_about_receipts(client).await {
         tracing::info!("The other devices hear later who sees what was read: {error}");

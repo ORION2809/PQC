@@ -212,6 +212,9 @@ struct Noted {
     /// When the last one of them was taken in here.
     at: MilliSecondsSinceUnixEpoch,
     before: Box<HybridIdentity>,
+    /// The Ed25519 key that was pinned then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    master_key: Option<MasterPubkey>,
 }
 
 fn epoch() -> MilliSecondsSinceUnixEpoch {
@@ -423,7 +426,7 @@ impl HybridIdentity {
     /// server showed somebody else, doesn't change what an older one knows.
     ///
     /// Unlike with a note, we know which device says it, and that it wasn't
-    /// removed. So it also counts more than what we have from notes alone.
+    /// removed. So it stays when a note doesn't count any more.
     pub(crate) fn told(&mut self, user: &UserId, by: Told) -> bool {
         let before = self.clone();
         let note = Note {
@@ -438,10 +441,7 @@ impl HybridIdentity {
         if let Some(noted) = &mut self.noted {
             noted.before.weigh(&note);
             let known = &noted.before;
-            if known.pinned == Some(note.fingerprint) && known.pinned != self.pinned {
-                // It counts more than a note that says something else.
-                *self = Self { fingerprint: self.fingerprint, ..(**known).clone() };
-            } else if (known.pinned, known.checked, known.by_user)
+            if (known.pinned, known.checked, known.by_user)
                 == (self.pinned, self.checked, self.by_user)
             {
                 self.noted = None;
@@ -478,29 +478,33 @@ impl HybridIdentity {
         if !self.weigh(note) {
             return false;
         }
-        let before = match before.noted.take() {
-            Some(noted) => noted.before,
-            None => Box::new(before),
+        let (before, master_key) = match before.noted.take() {
+            Some(noted) => (noted.before, noted.master_key),
+            None => (Box::new(before), None),
         };
-        self.noted = Some(Noted { at: MilliSecondsSinceUnixEpoch::now(), before });
+        self.noted = Some(Noted { at: MilliSecondsSinceUnixEpoch::now(), before, master_key });
 
         true
     }
 
-    /// A device was removed at this time, so what notes have said since then
-    /// doesn't count. Returns `true` if that changed anything.
-    ///
-    /// If all we know of somebody is from notes, they're as good as seen for the
-    /// first time now.
-    pub(crate) fn doubt_notes(&mut self, since: MilliSecondsSinceUnixEpoch) -> bool {
-        let Some(noted) = self.noted.take_if(|noted| noted.at >= since) else { return false };
-        let shown = self.fingerprint;
-        *self = Self { fingerprint: shown, ..*noted.before };
-        if self.pinned.is_none() && shown.is_some() {
-            self.pin_as(false);
+    /// This master key was pinned before a note said anything.
+    pub(crate) fn keep_master_key(&mut self, pinned: &MasterPubkey) {
+        if let Some(noted) = &mut self.noted {
+            noted.master_key.get_or_insert_with(|| pinned.clone());
         }
+    }
 
-        true
+    /// A device was removed at this time, so what notes have said since then
+    /// doesn't count. Returns the master key that was pinned before them, if
+    /// that changed anything.
+    pub(crate) fn doubt_notes(
+        &mut self,
+        since: MilliSecondsSinceUnixEpoch,
+    ) -> Option<Option<MasterPubkey>> {
+        let noted = self.noted.take_if(|noted| noted.at >= since)?;
+        *self = Self { fingerprint: self.fingerprint, ..*noted.before };
+
+        Some(noted.master_key)
     }
 
     /// Would this note change what the other one says?

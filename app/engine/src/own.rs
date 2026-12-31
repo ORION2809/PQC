@@ -46,6 +46,8 @@ const ASK_SINCE: &[u8] = b"nacre.own.ask_since";
 const NEW: &[u8] = b"nacre.own.new";
 /// The choice about receipts, while there's a device that hasn't heard it.
 const RECEIPTS_UNHEARD: &[u8] = b"nacre.own.receipts_unheard";
+/// Whom the user accepted or compared here, and since when, as long as not all of their devices have it.
+const PEOPLE_UNHEARD: &[u8] = b"nacre.own.people_unheard";
 const RECEIPTS: &[u8] = b"nacre.own.receipts";
 /// What was deleted in chats that this device doesn't have.
 const EARLY: &[u8] = b"nacre.own.early_deletions";
@@ -690,18 +692,63 @@ async fn send_as(
 
 /// The user went on with somebody's new identity here, so all their devices do.
 pub(crate) async fn tell_about(client: &Client, user: &UserId) -> Result<()> {
-    let Some(as_whom) = known_here(client, user).await? else {
-        return Ok(());
-    };
-    let devices = trust::devices_to_tell(client).await?;
-    if devices.is_empty() {
+    change_unheard(client, |all| {
+        all.insert(user.to_owned(), now());
+    })
+    .await?;
+    tell_about_people(client).await
+}
+
+type Unheard = BTreeMap<OwnedUserId, u64>;
+
+async fn change_unheard(client: &Client, change: impl FnOnce(&mut Unheard)) -> Result<Unheard> {
+    static TURN: Mutex<()> = Mutex::const_new(());
+    let _turn = TURN.lock().await;
+    let store = client.state_store();
+    let before = store.get_custom_value(PEOPLE_UNHEARD).await?;
+    let before = before.and_then(|before| serde_json::from_slice::<Unheard>(&before).ok());
+    let before = before.unwrap_or_default();
+    let mut all = before.clone();
+    change(&mut all);
+    if all != before {
+        store
+            .set_custom_value(PEOPLE_UNHEARD, serde_json::to_vec(&all)?)
+            .await?;
+    }
+    Ok(all)
+}
+
+/// Until all of them have it, also if the app is closed before that. Without it they'd ask the user once more.
+pub(crate) async fn tell_about_people(client: &Client) -> Result<()> {
+    // One that never comes back isn't told for ever.
+    let lately = |at: u64| now().abs_diff(at) < 30 * DAY;
+    let all = change_unheard(client, |all| all.retain(|_, at| lately(*at))).await?;
+    if all.is_empty() {
         return Ok(());
     }
-    let known = Known {
-        people: People::from([(user.to_owned(), as_whom)]),
-        ..Known::default()
-    };
-    send(client, devices.iter().collect(), &known).await?;
+    let mut people = People::new();
+    for user in all.keys() {
+        if let Some(as_whom) = known_here(client, user).await? {
+            people.insert(user.clone(), as_whom);
+        }
+    }
+    let devices = trust::devices_to_tell(client).await?;
+    if !devices.is_empty() {
+        for people in in_parts(people) {
+            let known = Known {
+                people,
+                ..Known::default()
+            };
+            let missed = send(client, devices.iter().collect(), &known).await?;
+            if !missed.is_empty() {
+                return Ok(());
+            }
+        }
+    }
+    change_unheard(client, |now| {
+        now.retain(|user, at| all.get(user) != Some(at))
+    })
+    .await?;
     Ok(())
 }
 

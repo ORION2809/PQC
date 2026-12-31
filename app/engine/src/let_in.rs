@@ -334,12 +334,23 @@ impl Book {
     /// The chat was here before there were books, and these are in it.
     fn were_there(&mut self, there: &[RoomMember], own: &UserId) {
         for member in there {
-            if member.user_id() != own {
-                self.words.let_in(member.user_id());
-                self.old.insert(member.user_id().to_owned());
+            let user = member.user_id();
+            if user != own && !self.words.has(user) {
+                self.words.let_in(user);
+                // They can have left while this device was away, and the news of it comes later than this.
+                match since(member) {
+                    Some(at) => self.words.at.insert(user.to_owned(), at.min(right_now())),
+                    None => self.words.at.remove(user),
+                };
+                self.old.insert(user.to_owned());
             }
         }
         self.from_before = false;
+    }
+
+    /// Those who were just there, before there were books. That's what the server said back then.
+    fn only_there(&self, user: &UserId) -> bool {
+        self.old.contains(user) && !self.mine.contains(user) && !self.hosts.contains(user)
     }
 
     /// What this device can say to the user's others. They may have looked at a chat from before earlier than
@@ -347,12 +358,9 @@ impl Book {
     fn for_own_devices(&self, noted: Option<&Words>) -> Words {
         let mut words = self.words.clone();
         if let Some(noted) = noted {
-            words.inside.retain(|user, _| {
-                let only_there = self.old.contains(user)
-                    && !self.mine.contains(user)
-                    && !self.hosts.contains(user);
-                !only_there || noted.inside.contains_key(user)
-            });
+            words
+                .inside
+                .retain(|user, _| !self.only_there(user) || noted.inside.contains_key(user));
         }
         words
     }
@@ -642,8 +650,17 @@ impl Book {
     /// What another device of this user knows. That one can have been removed a moment ago, or its
     /// clock can be wrong, so a time to come counts from it as little as from others: a name from the
     /// year 3000 would stay for good. One that's here already goes too.
-    fn hear(&mut self, known: Known, now: u64, there: u64) {
-        let Known { said, hosts } = known;
+    fn hear(&mut self, known: Known, is_new: bool, now: u64, there: u64) {
+        let Known {
+            mut said,
+            hosts,
+            old,
+        } = known;
+        if is_new {
+            self.old.extend(old);
+        } else {
+            said.words.inside.retain(|user, _| !old.contains(user));
+        }
         for user in said.words.inside.keys() {
             self.through.remove(user);
         }
@@ -1958,6 +1975,10 @@ pub(crate) struct Known {
     /// Those whose invitation this user accepted.
     #[serde(default)]
     hosts: BTreeSet<OwnedUserId>,
+    /// Those who were just there before the app kept books. That's news only for a device that has none yet:
+    /// another one may have looked earlier, and asks about whoever came after that.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    old: BTreeSet<OwnedUserId>,
 }
 
 pub(crate) async fn known(room: &Room) -> Result<Option<Known>> {
@@ -1965,7 +1986,9 @@ pub(crate) async fn known(room: &Room) -> Result<Option<Known>> {
     if book.words == Words::default() {
         return Ok(None);
     }
+    let old = book.old.iter().filter(|user| book.only_there(user));
     Ok(Some(Known {
+        old: old.cloned().collect(),
         said: Said {
             words: book.words,
             // The whole account's contacts are told apart from that.
@@ -1980,7 +2003,11 @@ pub(crate) async fn known(room: &Room) -> Result<Option<Known>> {
 
 /// Another device of this user knows it.
 pub(crate) async fn hear(client: &Client, room: &RoomId, known: Known) -> Result<()> {
-    change_at(client, room, |book| book.hear(known, right_now(), there())).await?;
+    let is_new = crate::own::is_new(client).await?;
+    change_at(client, room, |book| {
+        book.hear(known, is_new, right_now(), there());
+    })
+    .await?;
     Ok(())
 }
 
@@ -2720,8 +2747,8 @@ mod tests {
             words: phone.words.clone(),
             ..Said::default()
         };
-        let hosts = BTreeSet::new();
-        laptop.hear(Known { said, hosts }, now, now);
+        let (hosts, old) = (BTreeSet::new(), BTreeSet::new());
+        laptop.hear(Known { said, hosts, old }, false, now, now);
         assert!(laptop.words.has(&eve));
         assert!(laptop.stay.contains(&eve) && laptop.said_so.is_empty());
     }
@@ -2741,20 +2768,54 @@ mod tests {
             Known {
                 said,
                 hosts: BTreeSet::new(),
+                old: BTreeSet::new(),
             }
         };
         let name = |book: &Book| book.named.as_ref().map(|one| one.name.clone());
 
         let mut book = Book::default();
-        book.hear(known("Garden", now), now, now);
+        book.hear(known("Garden", now), false, now, now);
         assert_eq!(name(&book).as_deref(), Some("Garden"));
-        book.hear(known("For good", u64::MAX / 2), now, now);
+        book.hear(known("For good", u64::MAX / 2), false, now, now);
         assert_eq!(name(&book).as_deref(), Some("Garden"));
         assert!(book.words.at[&ann] <= now + CLOCKS_DIFFER);
         // One that an earlier version took in doesn't stay.
         book.named = known("For good", u64::MAX / 2).said.named;
-        book.hear(known("Garden", now + 1), now, now);
+        book.hear(known("Garden", now + 1), false, now, now);
         assert_eq!(name(&book).as_deref(), Some("Garden"));
+    }
+
+    /// The laptop got its new version later, and the server had put Eve into the group by then.
+    #[test]
+    fn a_list_from_before_is_news_only_for_a_new_device() {
+        let (ann, eve) = (user_id!("@ann:x").to_owned(), user_id!("@eve:x").to_owned());
+        let now = 1_000_000_000;
+        let mut laptop = Book::default();
+        for user in [&ann, &eve] {
+            laptop.words.let_in(user);
+            laptop.old.insert(user.clone());
+        }
+        let known = || Known {
+            said: Said {
+                words: laptop.words.clone(),
+                ..Said::default()
+            },
+            hosts: BTreeSet::new(),
+            old: laptop.old.clone(),
+        };
+        let mut phone = Book::default();
+        phone.words.let_in(&ann);
+        phone.old.insert(ann.clone());
+        phone.hear(known(), false, now, now);
+        assert!(phone.words.has(&ann) && !phone.words.has(&eve));
+        let noted = phone.words.clone();
+        assert!(!laptop.for_own_devices(Some(&noted)).has(&eve));
+        assert!(laptop.for_own_devices(None).has(&eve));
+
+        let mut new = Book::default();
+        new.hear(known(), true, now, now);
+        assert!(new.words.has(&ann) && new.words.has(&eve));
+        assert!(new.only_there(&eve));
     }
 
     #[test]

@@ -683,6 +683,79 @@ async fn a_new_device_knows_who_belongs_in_a_group() {
     assert_eq!(says(&laptop, &room, "Not for Eve").await, "not_let_in");
 }
 
+/// The app is closed, and comes back in the version that keeps books of who belongs in a group.
+async fn gets_books(alice: Device, meanwhile: impl Future<Output = ()>) -> Device {
+    let dir = alice._dir.path().to_owned();
+    let secret = alice.secret.clone();
+    alice
+        .run("app.set_passcode", json!({ "passcode": "2718281" }))
+        .await;
+    alice.run("app.lock", json!({})).await;
+    let Device { engine, _dir, .. } = alice;
+    drop(engine);
+    meanwhile.await;
+    {
+        let copy = tempfile::tempdir().unwrap();
+        std::fs::copy(dir.join("vault.json"), copy.path().join("vault.json")).unwrap();
+        let vault = Vault::new(copy.path(), secret.clone()).unwrap();
+        let key = vault.open(Some("2718281")).unwrap();
+        let store = SqliteStateStore::open_with_key(dir.join("store"), Some(&*key))
+            .await
+            .unwrap();
+        let had = store.remove_custom_value(b"nacre.let_in").await.unwrap();
+        assert!(had.is_some());
+    }
+    let engine = nacre_engine::Engine::new(&dir, secret.clone()).unwrap();
+    let alice = Device {
+        events: engine.events(),
+        engine,
+        secret,
+        _dir,
+    };
+    alice.run("app.start", json!({})).await;
+    alice
+        .run("app.unlock", json!({ "passcode": "2718281" }))
+        .await;
+    alice
+}
+
+/// Bob was taken out while Alice's app was closed, and then she updates it. Her list from before still has him
+/// for a moment.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_left_before_the_update_is_out() {
+    let Some(server) = server() else { return };
+    let ((alice, alice_id, _), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let forged = ByHand::new(&server, &alice_id).await;
+    let made = json!({
+        "name": "Old friends", "preset": "private_chat", "invite": [bob_id],
+        "initial_state": [{
+            "type": "m.room.encryption", "state_key": "",
+            "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+        }],
+    });
+    let made = forged.ask("POST", "createRoom", made).await;
+    let room = made["room_id"].as_str().unwrap().to_owned();
+    comes(&bob, &room).await;
+    are_there(&[&alice], &room, 2).await;
+    let him = json!({ "user_id": bob_id });
+    let alice = gets_books(alice, async {
+        let kick = format!("rooms/{room}/kick");
+        forged.ask("POST", &kick, him.clone()).await;
+        tokio::time::sleep(crate::Duration::from_secs(4)).await;
+    })
+    .await;
+    alice.run("timeline.open", json!({ "room": room })).await;
+    are_there(&[&alice], &room, 1).await;
+
+    // The server brings him back.
+    let invite = format!("rooms/{room}/invite");
+    forged.ask("POST", &invite, him).await;
+    comes(&bob, &room).await;
+    are_there(&[&alice], &room, 2).await;
+    assert_eq!(strangers(&alice, &room).await, json!([bob_id]));
+}
+
 /// Groups from before anyone signed whom they let in stay as they are.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_group_from_before_goes_on() {
@@ -708,36 +781,7 @@ async fn a_group_from_before_goes_on() {
     are_there(&[&alice, &bob], &room, 2).await;
     assert_eq!(strangers(&alice, &room).await, json!([bob_id]));
 
-    let dir = alice._dir.path().to_owned();
-    let secret = alice.secret.clone();
-    alice
-        .run("app.set_passcode", json!({ "passcode": "2718281" }))
-        .await;
-    alice.run("app.lock", json!({})).await;
-    let Device { engine, _dir, .. } = alice;
-    drop(engine);
-    {
-        let copy = tempfile::tempdir().unwrap();
-        std::fs::copy(dir.join("vault.json"), copy.path().join("vault.json")).unwrap();
-        let vault = Vault::new(copy.path(), secret.clone()).unwrap();
-        let key = vault.open(Some("2718281")).unwrap();
-        let store = SqliteStateStore::open_with_key(dir.join("store"), Some(&*key))
-            .await
-            .unwrap();
-        let had = store.remove_custom_value(b"nacre.let_in").await.unwrap();
-        assert!(had.is_some());
-    }
-    let engine = nacre_engine::Engine::new(&dir, secret.clone()).unwrap();
-    let alice = Device {
-        events: engine.events(),
-        engine,
-        secret,
-        _dir,
-    };
-    alice.run("app.start", json!({})).await;
-    alice
-        .run("app.unlock", json!({ "passcode": "2718281" }))
-        .await;
+    let alice = gets_books(alice, async {}).await;
     alice.run("timeline.open", json!({ "room": room })).await;
     are_there(&[&alice], &room, 2).await;
     all_belong(&alice, &room).await;

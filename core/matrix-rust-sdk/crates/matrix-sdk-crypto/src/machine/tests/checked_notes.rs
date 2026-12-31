@@ -504,25 +504,41 @@ async fn test_the_notes_of_a_removed_device_change_nothing() {
     }
 }
 
-/// What another device says itself counts more than a note, which can be from
-/// any of them.
+/// The laptop heard long ago who Bob is. The phone went on with his new
+/// identity, and its note is here before its word. Hearing the old word once
+/// more changes nothing, and after a removal it counts again.
 #[async_test]
-async fn test_a_word_counts_more_than_a_note() {
+async fn test_a_word_from_before_stays_behind_a_note() {
     require_certificates();
     let (alice, bob) = (alice_herself().await, Person::new(bob()).await);
-    let false_bob = Person::new(bob.user()).await;
-    let (stolen, laptop) = (her_laptop(&alice).await, her_laptop(&alice).await);
-    compare(&stolen, &false_bob).await;
-    let mut data = Data::new();
-    exchange(&stolen, &mut data).await;
-    show(&bob, &master_key(&bob).await, true, &alice).await;
+    let (laptop, new_bob) = (her_laptop(&alice).await, Person::new(bob.user()).await);
+    for one in [&alice, &laptop] {
+        show(&bob, &master_key(&bob).await, true, one).await;
+    }
+    let first = identity(&laptop, bob.user()).await.name().unwrap();
+    let hears = async || {
+        laptop.machine.know_as(bob.user(), &first, false, 1_000_000, false).await.unwrap()
+    };
+    hears().await;
+    for one in [&alice, &laptop] {
+        show(&new_bob, &master_key(&new_bob).await, true, one).await;
+        assert!(identity(one, bob.user()).await.identity_needs_user_approval());
+    }
     let name = identity(&alice, bob.user()).await.name().unwrap();
+    assert!(identity(&alice, bob.user()).await.pin_if_shown(&name).await.unwrap());
+    let mut data = Data::new();
+    exchange(&alice, &mut data).await;
+    let is_changed = async || identity(&laptop, bob.user()).await.identity_needs_user_approval();
+    for _ in 0..2 {
+        exchange(&laptop, &mut data).await;
+        assert!(!is_changed().await);
+        assert_eq!(hears().await, KnownAs::KnownBetterHere);
+        assert!(!is_changed().await);
+    }
 
-    show(&false_bob, &signed_by(&alice, &false_bob).await, true, &laptop).await;
-    exchange(&laptop, &mut data).await;
-    assert!(identity(&laptop, bob.user()).await.is_verified());
-    let answer = laptop.machine.know_as(bob.user(), &name, false, 1_000_000, false).await.unwrap();
-    assert_eq!(answer, KnownAs::SomebodyElseIsShown);
-    let shown = identity(&laptop, bob.user()).await;
-    assert!(!shown.is_verified() && shown.identity_needs_user_approval());
+    laptop.machine.doubt_notes(MilliSecondsSinceUnixEpoch(ruma::uint!(1))).await.unwrap();
+    assert!(is_changed().await);
+    // With him the key comes back that was pinned before.
+    show(&bob, &master_key(&bob).await, true, &laptop).await;
+    assert!(!is_changed().await);
 }

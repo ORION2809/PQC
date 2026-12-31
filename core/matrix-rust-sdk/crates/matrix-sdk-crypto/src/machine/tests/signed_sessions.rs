@@ -789,6 +789,33 @@ async fn test_a_message_that_was_opened_twice_does_no_harm() {
     assert_eq!(alice.proofs_of(&bob).await, [SessionProof::MlDsa]);
 }
 
+/// The server hands out the first message of a session, enough others for the
+/// app to forget that session, and the first one again, all in one answer.
+#[async_test]
+async fn test_a_message_comes_twice_in_one_answer() {
+    let (alice, bob) = both().await;
+    let (account, to) = (bob.account().await, bob.device_of(&alice).await);
+    let key = account.ml_dsa_65_key().unwrap();
+    let mut events = Vec::new();
+    for number in 0..52 {
+        let keys = alice.account().await.signed_fallback_keys();
+        let keys = keys
+            .into_iter()
+            .filter(|(id, _)| id.algorithm().as_str() == HYBRID_ONE_TIME_KEY_ALGORITHM)
+            .collect();
+        let mut session =
+            account.create_outbound_session(&to, &keys, account.device_keys()).unwrap();
+        let content = json!({ "number": number });
+        let content =
+            session.encrypt_and_sign(&to, CALL_KEY, content, None, Some(&key)).await.unwrap();
+        events.push(event(bob.user(), &content));
+    }
+    events.push(events[0].clone());
+    let events: Vec<_> = alice.sync(events).await.into_iter().map(opened).collect();
+    assert!(events[..52].iter().all(|event| event.is_some()));
+    assert_eq!(events[52], None);
+}
+
 #[async_test]
 async fn test_only_so_many_messages_wait() {
     require_certificates();

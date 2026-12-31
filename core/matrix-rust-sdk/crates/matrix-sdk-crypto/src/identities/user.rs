@@ -1158,7 +1158,18 @@ impl OtherUserIdentityData {
     /// anything.
     #[cfg(feature = "post-quantum")]
     pub(crate) fn doubt_notes(&self, since: ruma::MilliSecondsSinceUnixEpoch) -> bool {
-        self.pin_with(|hybrid| hybrid.doubt_notes(since))
+        let mut hybrid = self.hybrid.write();
+        let Some(master_key) = hybrid.doubt_notes(since) else { return false };
+        if let Some(master_key) = master_key {
+            *self.pinned_master_key.write() = master_key;
+        }
+        if !self.has_other_master_key() {
+            // All that we knew of them was from notes, so it's as if we saw them now.
+            hybrid.pin_first(false);
+        }
+        self.previously_verified.store(hybrid.was_compared(), Ordering::SeqCst);
+
+        true
     }
 
     /// See [`HybridIdentity::known_as`].
@@ -1179,6 +1190,7 @@ impl OtherUserIdentityData {
         let mut hybrid = self.hybrid.write();
         let before = hybrid.clone();
         let changed = change(&mut hybrid);
+        hybrid.keep_master_key(&self.pinned_master_key.read());
 
         let is_pinned = hybrid.fingerprint().is_some() && !hybrid.has_pin_violation();
         if changed && is_pinned {

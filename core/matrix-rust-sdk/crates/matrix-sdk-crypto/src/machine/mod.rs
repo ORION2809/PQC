@@ -2140,6 +2140,18 @@ impl OlmMachine {
             Err(DecryptToDeviceError::FromDehydratedDevice) => return None,
         };
 
+        // The store hears of those in this answer only at the end of it.
+        #[cfg(feature = "post-quantum")]
+        if changes.message_hashes.iter().any(|known| known.hash == decrypted.message_hash.hash) {
+            warn!("An Olm message came twice in one answer");
+            return Some(ProcessedToDeviceEvent::UnableToDecrypt {
+                encrypted_event: raw_event,
+                utd_info: ToDeviceUnableToDecryptInfo {
+                    reason: ToDeviceUnableToDecryptReason::DecryptionFailure,
+                },
+            });
+        }
+
         #[cfg(feature = "post-quantum")]
         let new_with = matches!(decrypted.session, SessionType::New(_))
             .then_some(decrypted.result.sender_key);
