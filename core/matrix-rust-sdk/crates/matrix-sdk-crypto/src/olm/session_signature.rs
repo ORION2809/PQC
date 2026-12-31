@@ -50,6 +50,8 @@ use crate::{DeviceData, SignatureError, types::DeviceKeys};
 
 const SIGNATURE: &str = "io.github.orion2809.session_signature";
 const PROVEN: &str = "io.github.orion2809.session_proven";
+/// What fills up the message.
+pub(super) const PAD: &str = "io.github.orion2809.pad";
 
 /// What proves that a session is with the device that it seems to be with.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +122,7 @@ pub(super) fn without_fields(message: Raw<AnyToDeviceEvent>) -> Raw<AnyToDeviceE
     let Ok(mut fields) = message.deserialize_as_unchecked::<JsonObject>() else { return message };
     fields.remove(SIGNATURE);
     fields.remove(PROVEN);
+    fields.remove(PAD);
 
     Raw::new(&fields).map(Raw::cast_unchecked).unwrap_or(message)
 }

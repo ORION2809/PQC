@@ -33,6 +33,8 @@ use super::SessionTrust;
 #[cfg(feature = "experimental-algorithms")]
 use crate::types::events::room::encrypted::OlmV2Curve25519AesSha2Content;
 #[cfg(feature = "post-quantum")]
+use super::session_signature::PAD;
+#[cfg(feature = "post-quantum")]
 use crate::types::events::room::encrypted::OlmV3Curve25519MlKemAesSha2Content;
 use crate::{
     DeviceData,
@@ -83,6 +85,22 @@ impl fmt::Debug for Session {
             .field("sender_key", &self.sender_key)
             .finish()
     }
+}
+
+/// The server sees how long a message between two devices is, and without this
+/// it could tell a declined call from one that rings.
+#[cfg(feature = "post-quantum")]
+fn fill_up(message: &mut serde_json::Value) -> Result<(), serde_json::Error> {
+    const STEP: usize = 1024;
+    /// The server takes 64 KB, and the encryption makes it a third longer.
+    const LONGEST: usize = 40_000;
+
+    message[PAD] = "".into();
+    let length = serde_json::to_string(message)?.len();
+    if length <= LONGEST {
+        message[PAD] = " ".repeat(length.next_multiple_of(STEP) - length).into();
+    }
+    Ok(())
 }
 
 impl Session {
@@ -248,6 +266,7 @@ impl Session {
                 let mut content = serde_json::to_value(&content)?;
                 self.sign(&mut content, recipient_device, key)
                     .map_err(|_| EventError::MissingSigningKey)?;
+                fill_up(&mut content)?;
                 content
             };
 
@@ -423,6 +442,27 @@ mod tests {
             room::encrypted::ToDeviceEncryptedEventContent,
         },
     };
+
+    #[cfg(feature = "post-quantum")]
+    #[test]
+    fn test_what_a_message_is_about_doesnt_show_in_its_length() {
+        use serde_json::json;
+
+        let length_of = |mut message: Value| {
+            super::fill_up(&mut message).unwrap();
+            // The keys of a message to a device are the larger part of it.
+            serde_json::to_string(&message).unwrap().len()
+        };
+        let keys = "k".repeat(2500);
+        let ring = json!({ "content": { "call": "c".repeat(43), "video": true }, "keys": keys });
+        let decline = json!({ "content": { "event": "e" }, "keys": keys });
+        assert_eq!(length_of(ring), 3072);
+        assert_eq!(length_of(decline), 3072);
+        let with_escapes = json!({ "content": "\"ü\n" });
+        assert_eq!(length_of(with_escapes), 1024);
+        let long = length_of(json!({ "content": "a".repeat(50_000) }));
+        assert!(long < 50_100, "{long}");
+    }
 
     #[async_test]
     async fn test_encryption_and_decryption() {
