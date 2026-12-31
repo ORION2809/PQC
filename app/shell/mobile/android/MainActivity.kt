@@ -7,7 +7,9 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
@@ -162,8 +164,21 @@ class MainActivity : TauriActivity() {
         webView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
     }
 
+    /** Whoever speaks a voice message doesn't want the music of another app in it. */
+    private val speaks = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+        .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+        .build()
+
     /** What the page may call. */
     inner class Screen {
+        @JavascriptInterface
+        fun records(on: Boolean) {
+            val audio = getSystemService(AudioManager::class.java)
+            if (!on) audio.abandonAudioFocusRequest(speaks)
+            // A call has quieted the others already.
+            else if (audio.mode == AudioManager.MODE_NORMAL) audio.requestAudioFocus(speaks)
+        }
+
         /** Which chat the person wants to see, or nothing. Only once. */
         @JavascriptInterface
         fun pressed() = pressed.also {

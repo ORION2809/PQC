@@ -538,6 +538,38 @@ async fn test_local_edit_send_state_transitions() {
 }
 
 #[async_test]
+async fn test_rewritten_while_it_was_sent() {
+    let timeline = TestTimeline::new().await;
+    let f = &timeline.factory;
+
+    let message = |body: &str| {
+        AnyMessageLikeEventContent::RoomMessage(RoomMessageEventContent::text_plain(body))
+    };
+    let txn_id = timeline.handle_local_event(message("at fvie")).await;
+    assert!(timeline.controller.replace_local_echo(&txn_id, message("at five")).await);
+
+    // The server has the first words already, and its echo is here before the
+    // answer. The edit is only sent after that.
+    let event_id = event_id!("$message");
+    let echo = |body: &str, event_id: &EventId| {
+        f.text_msg(body).sender(User::Alice).event_id(event_id).unsigned_transaction_id(&txn_id)
+    };
+    timeline.handle_live_event(echo("at fvie", event_id)).await;
+    let items = timeline.controller.items().await;
+    let shown = items.iter().filter_map(|item| item.as_event()?.content().as_message());
+    assert_eq!(shown.map(|it| it.body().to_owned()).collect::<Vec<_>>(), ["at five"]);
+
+    // A server can't put those words into another message.
+    let txn_id = timeline.handle_local_event(message("no")).await;
+    assert!(timeline.controller.replace_local_echo(&txn_id, message("yes")).await);
+    let other = f.text_msg("Shall I?").sender(User::Alice).event_id(event_id!("$other"));
+    timeline.handle_live_event(other.unsigned_transaction_id(&txn_id)).await;
+    let items = timeline.controller.items().await;
+    let last = items.iter().filter_map(|item| item.as_event()?.content().as_message()).last();
+    assert_eq!(last.unwrap().body(), "Shall I?");
+}
+
+#[async_test]
 async fn test_failed_edit_wins_over_a_later_pending_edit() {
     let timeline = TestTimeline::new().await;
     let mut stream = timeline.subscribe_events().await;

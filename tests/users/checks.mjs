@@ -74,6 +74,12 @@ export async function check({ world, book, people, note, shots }) {
   const left = (room, user, at) => at && truth.get(room)?.findLast((event) => event.type === 'm.room.member' && event.key === user && event.at < at + 5000)?.content.membership === 'leave'
   /** Whether someone went out of a chat, or was taken out, after this moment. */
   const wentOut = (room, user, since) => truth.get(room)?.some((event) => event.type === 'm.room.member' && event.key === user && event.at > since - 5000 && ['leave', 'ban'].includes(event.content.membership)) ?? false
+  /** And in again after that. Whoever only went out still has the chat as it was, with what they could never open. */
+  const cameBack = (room, user, since) => {
+    const ways = truth.get(room)?.filter((event) => event.type === 'm.room.member' && event.key === user && event.at > since - 5000) ?? []
+    const out = ways.findIndex((event) => ['leave', 'ban'].includes(event.content.membership))
+    return out >= 0 && ways.slice(out).some((event) => event.content.membership === 'join')
+  }
   // ------------------------------------------------- what every device shows
   await Promise.all(gadgets.map(async (g) => {
     const mine = shown.get(g) ?? new Map()
@@ -149,7 +155,7 @@ export async function check({ world, book, people, note, shots }) {
           // Written in the last moments of a phone that is gone, and its keys with it.
           if (before && g.approved - sent.at < 30_000) continue
           // The app leaves those out from before the chat was deleted. Another device of theirs can have been told later.
-          if (!before && sent && wentOut(room, user, sent.at + 5000)) { add('unreadable-again', 'After a new invitation, messages stand there that were deleted with the chat', { ...where, seen: { event: one.event, at: sent.at, sender: sender?.id, ways: events.filter((other) => other.type === 'm.room.member' && other.key === user).slice(-8).map((other) => [other.at, other.content.membership, other.sender === user ? 'own' : 'others']), key: g.keyStory?.(sent.content.session_id, user) } }); continue }
+          if (!before && sent && cameBack(room, user, sent.at + 5000)) { add('unreadable-again', 'After a new invitation, messages stand there that were deleted with the chat', { ...where, seen: { event: one.event, at: sent.at, sender: sender?.id, ways: events.filter((other) => other.type === 'm.room.member' && other.key === user).slice(-8).map((other) => [other.at, other.content.membership, other.sender === user ? 'own' : 'others']), key: g.keyStory?.(sent.content.session_id, user) } }); continue }
           add(before ? 'unreadable-history' : right?.since < 15_000 ? 'unreadable-new-member' : 'unreadable', `A message can’t be opened: “This device doesn’t have the key for this message”${before ? ' (sent before this device was signed in)' : right?.since < 15_000 ? ' (sent just after this person was invited)' : ''}`, { ...where, seen: { event: one.event, at: sent?.at, afterJoining: right?.since, sender: sender?.id, senderDevices: sender?.gadgets.length, mine: g.approved, fullDisk: g.diskFull ?? null, from: sent?.content.device_id ?? null, session: sent?.content.session_id?.slice(0, 8), before: events.filter((other) => other.content.session_id === sent?.content.session_id && other.at < sent.at).length, key: { theirs: (sender?.gadgets ?? []).map((other) => other.keyStory?.(sent?.content.session_id, user)), mine: g.keyStory?.(sent?.content.session_id, user), carried: (sender?.gadgets ?? []).flatMap((other) => other.keyStory?.(sent?.content.session_id, user)?.given ?? []).flatMap((one) => one.slice(1)).map((one) => g.carried?.(one.split(' by ')[1])), saved: inBackup(world, user, sent?.content.session_id) }, signedIn: g.signedIn, theirs: (sender?.gadgets ?? []).map((other) => [other.name, other.approved ?? null, other.aboutKeys?.(sent?.at)]), log: g.aboutKeys?.(sent?.at) } })
         }
         if (one.warning) add('warning', `A message carries a warning: ${one.warning}`, { ...where, seen: { event: one.event, sender: sent?.sender } })

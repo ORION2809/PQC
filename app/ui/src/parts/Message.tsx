@@ -171,7 +171,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, w
           )}
           {canAct && (
             <span className="message-tools">
-              <IconButton icon={SmilePlus} label="React" size={17} onClick={(event) => setMenu(spot(event))} />
+              <IconButton icon={SmilePlus} label="React" aria-haspopup="menu" aria-description="Also forward, copy, edit and delete" size={17} onClick={(event) => setMenu(spot(event))} />
               {writable && <IconButton icon={CornerUpLeft} label="Reply" size={17} onClick={() => onReply(item)} />}
             </span>
           )}
@@ -570,7 +570,13 @@ function Sound({ file, voice, sent }: { file: FileInfo; voice: boolean; sent: bo
   }
   const sound = (
     <span className="sound">
-      <button type="button" className="sound-play" onClick={toggle} aria-busy={waits} aria-label={playing ? 'Pause' : `Play ${voice ? 'voice message' : file.name}`}>
+      <button type="button" className="sound-play" onClick={toggle} onKeyDown={(event) => {
+        const by = event.key === 'ArrowLeft' ? -5 : event.key === 'ArrowRight' ? 5 : 0
+        const long = total / 1000 || audio.current?.duration
+        if (!by || !long || !Number.isFinite(long)) return
+        event.preventDefault()
+        void seek(Math.min(0.99, Math.max(0, ((audio.current?.currentTime ?? 0) + by) / long)))
+      }} aria-keyshortcuts="ArrowLeft ArrowRight" aria-busy={waits} aria-label={playing ? 'Pause' : `Play ${voice ? 'voice message' : file.name}`}>
         {waits ? <span className="spinner" aria-hidden /> : playing ? <Pause size={18} fill="currentColor" aria-hidden /> : <Play size={18} fill="currentColor" aria-hidden />}
       </button>
       <span className="wave" aria-hidden onClick={(event) => {

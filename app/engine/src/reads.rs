@@ -19,7 +19,7 @@ use matrix_sdk::{
     ruma::{
         OwnedEventId, OwnedRoomId,
         api::client::{config::set_room_account_data, receipt::create_receipt::v3::ReceiptType},
-        events::{marked_unread::MarkedUnreadEventContent, receipt::ReceiptThread},
+        events::marked_unread::MarkedUnreadEventContent,
     },
 };
 use matrix_sdk_ui::sync_service::State;
@@ -332,8 +332,7 @@ impl Engine {
                 ReceiptType::Read
             };
             let answer = async {
-                room.send_single_receipt(kind, ReceiptThread::Unthreaded, event.clone())
-                    .await?;
+                room.send_late_receipt(kind, event.clone()).await?;
                 // A mark that was set since then, on another device as well, counts.
                 if marked {
                     active.reads.flag(&room, false).await?;

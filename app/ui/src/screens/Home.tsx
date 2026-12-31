@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { letterOf, Mark } from '../parts/basics'
 import { Boundary, Failed } from '../parts/Boundary'
-import { leaving, openChat, openRoom, rooms, say, useStore } from '../store'
-import { OPEN_WINDOWS } from '../system'
+import { connection, leaving, openChat, openRoom, rooms, say, usePart, useStore } from '../store'
+import { MAC, OPEN_WINDOWS } from '../system'
 import { ChatList } from './ChatList'
 import { Conversation } from './Conversation'
 import { NewChat } from './NewChat'
@@ -14,12 +14,21 @@ export type Sheet = null | 'new' | 'settings'
 export function Home() {
   const room = useStore(openRoom)
   const list = useStore(rooms)
+  const offline = usePart(connection, (now) => now === 'offline')
   const [sheet, setSheet] = useState<Sheet>(null)
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const key = letterOf(event)
-      const command = (event.metaKey || event.ctrlKey) && !event.altKey
+      // On a Mac, Ctrl and Option move within the words that somebody writes.
+      const command = (MAC ? event.metaKey : event.metaKey || event.ctrlKey) && !event.altKey
+      const writes = MAC && (event.target as Element).matches?.('input, textarea')
+      // They stand last on the page, a hundred messages away.
+      const urgent = event.key === 'F6' && document.querySelector<HTMLElement>('.incoming[open] .go, .small-call button')
+      if (urgent) {
+        event.preventDefault()
+        urgent.focus()
+      }
       if (command && key === 'n') {
         event.preventDefault()
         setSheet('new')
@@ -32,7 +41,7 @@ export function Home() {
         event.preventDefault()
         document.querySelector<HTMLInputElement>('.chat-list input[type=search]')?.focus()
       }
-      if (event.altKey && (event.key === 'ArrowDown' || event.key === 'ArrowUp') && !document.querySelector(OPEN_WINDOWS)) {
+      if (event.altKey && !writes && (event.key === 'ArrowDown' || event.key === 'ArrowUp') && !document.querySelector(OPEN_WINDOWS)) {
         // As they stand in the list: pinned ones first, and only those of the chosen kind.
         const all = [...document.querySelectorAll<HTMLElement>('.chat-list [data-room]')]
         const at = all.findIndex((one) => one.dataset.room === openRoom.get())
@@ -87,6 +96,7 @@ export function Home() {
   }, [open, again, list, room])
   return (
     <div className="home" data-open={Boolean(open)}>
+      <span className="unseen" role="status">{offline && 'No connection. What you write waits until there is one.'}</span>
       <Boundary instead={(again) => <section className="chat-list"><Failed what="The list of chats" again={again} /></section>}>
         <ChatList onSheet={setSheet} />
       </Boundary>

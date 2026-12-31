@@ -142,6 +142,12 @@ export const direction = (text: string | null | undefined) => (FROM_RIGHT.test(L
 export const folded = (text: string) =>
   text.normalize('NFKD').replace(/[\u0300-\u036f\u064b-\u065f\u0670]/g, '').toLowerCase().replace(/[\u0300-\u036f]/g, '').replaceAll('ı', 'i').normalize('NFC')
 
+/** Whether a name has all the words that somebody typed, in any order. */
+export const isCalled = (wanted: string, ...names: (string | null | undefined)[]) => {
+  const all = folded(names.filter(Boolean).join(' '))
+  return wanted.trim().split(/\s+/).every((word) => all.includes(folded(word)))
+}
+
 /** The part of a text where a word stands that was looked for, for a place where only the beginning fits. */
 export function around(text: string, query: string): string {
   const typed = folded(query.trim().split(/\s+/)[0] ?? '')

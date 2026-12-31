@@ -10,8 +10,8 @@ import { Confirm, Mark, Toasts } from './parts/basics'
 import { Boundary, Failed } from './parts/Boundary'
 import { useAutoLock } from './lock'
 import { useNotifications } from './notifications'
-import { app, connection, recoveryInSettings, recoveryKept, recoveryLater, refresh, say, textSize, theme, today, usePart, useStore } from './store'
-import { inShell, whenClosed } from './system'
+import { app, connection, recoveryInSettings, recoveryKept, recoveryLater, refresh, say, textSize, theme, today, usePart, useStore, wouldLose } from './store'
+import { ENDS_WITH_WINDOW, inShell, whenClosed } from './system'
 
 /** In a new day and in another time zone, whatever shows a time is written anew. Nobody loses what they're filling in. */
 let trips = 0
@@ -67,13 +67,29 @@ export function App() {
 
 /** On a computer the app ends when its window is closed. One wrong click must not end a call. */
 function Closing() {
-  const on = usePart(call, Boolean)
+  const calls = usePart(call, Boolean)
+  // Not on a Mac, where the app goes on without its window.
+  const [holds, setHolds] = useState(false)
+  useEffect(() => {
+    if (!ENDS_WITH_WINDOW) return
+    const looks = setInterval(() => setHolds(wouldLose()), 300)
+    return () => clearInterval(looks)
+  }, [])
+  const on = calls || holds
   const [asked, setAsked] = useState(false)
   useEffect(() => void inShell('in_call', { on, asked }), [on, asked])
   useEffect(() => whenClosed(() => setAsked(true)), [])
-  // The question was about the call that is over.
+  // The question was about a call that is over, or files that have gone out.
   useEffect(() => { if (!on) setAsked(false) }, [on])
   if (!asked || !on) return null
+  if (!calls) return (
+    <Confirm title="Close Nacre without sending?" action="Close" danger onDone={async (yes) => {
+      if (yes) await inShell('close_app')
+      setAsked(false)
+    }}>
+      <p>There are files or a voice message that haven’t been sent yet. They’re gone when Nacre closes.</p>
+    </Confirm>
+  )
   return (
     <Confirm title="Leave the call and close Nacre?" action="Close" danger onDone={async (yes) => {
       if (yes) {

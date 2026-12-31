@@ -2369,6 +2369,28 @@ impl Room {
         thread: ReceiptThread,
         event_id: OwnedEventId,
     ) -> Result<()> {
+        self.send_receipt(receipt_type, thread, event_id, true).await
+    }
+
+    /// Not part of the upstream SDK: a receipt for what was read a while ago. The
+    /// room can have been marked as unread since then, here or on another
+    /// device, and that stays.
+    #[instrument(skip_all)]
+    pub async fn send_late_receipt(
+        &self,
+        receipt_type: create_receipt::v3::ReceiptType,
+        event_id: OwnedEventId,
+    ) -> Result<()> {
+        self.send_receipt(receipt_type, ReceiptThread::Unthreaded, event_id, false).await
+    }
+
+    async fn send_receipt(
+        &self,
+        receipt_type: create_receipt::v3::ReceiptType,
+        thread: ReceiptThread,
+        event_id: OwnedEventId,
+        unmark: bool,
+    ) -> Result<()> {
         // Since the receipt type and the thread aren't Hash/Ord, flatten then
         // as a string key.
         let request_key = format!("{}|{}", receipt_type, thread.as_str().unwrap_or("<unthreaded>"));
@@ -2391,7 +2413,7 @@ impl Room {
 
                 // Not part of the upstream SDK: this can take until the connection is
                 // back. A flag that another device has set meanwhile stays.
-                let was_marked = self.is_marked_unread();
+                let was_marked = unmark && self.is_marked_unread();
                 self.client.send(request).await?;
 
                 if is_unthreaded && was_marked {

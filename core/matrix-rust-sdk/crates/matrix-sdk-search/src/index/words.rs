@@ -165,6 +165,17 @@ fn folded(letter: char) -> Option<char> {
     })
 }
 
+/// Some letters of Hindi, Bengali, Punjabi and Odia have a dot, and keyboards write them as one
+/// character or as two. Unicode never joins these two, so `nfc` doesn't either.
+fn with_one_dotted_letter(text: &str) -> String {
+    const LETTERS: &str = "\u{0958}\u{0959}\u{095A}\u{095B}\u{095C}\u{095D}\u{095E}\u{095F}\
+        \u{09DC}\u{09DD}\u{09DF}\u{0A33}\u{0A36}\u{0A59}\u{0A5A}\u{0A5B}\u{0A5E}\u{0B5C}\u{0B5D}";
+    LETTERS.chars().fold(text.to_owned(), |text, one| {
+        let parts: String = std::iter::once(one).nfd().collect();
+        text.replace(&parts, one.encode_utf8(&mut [0; 4]))
+    })
+}
+
 /// Between these letters nobody writes spaces, so a word can stand anywhere.
 fn without_spaces(letter: char) -> bool {
     matches!(letter,
@@ -186,7 +197,8 @@ pub(super) fn query(
     // A Mac can write a letter and its accent, or the parts of a Korean syllable, as characters of
     // their own. Each text is in the index the way it was sent.
     let mut ways = vec![typed.to_owned()];
-    for way in [typed.nfc().collect::<String>(), typed.nfd().collect()] {
+    let joined: String = typed.nfc().collect();
+    for way in [with_one_dotted_letter(&joined), joined, typed.nfd().collect()] {
         if !ways.contains(&way) {
             ways.push(way);
         }
