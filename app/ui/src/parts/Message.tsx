@@ -4,7 +4,7 @@ import { flushSync } from 'react-dom'
 import { run } from '../engine'
 import { clock, exactly, FILE_WORDS, gist, length, machine, membership, profileChange, size, thumbnail, shortName } from '../format'
 import { callWords, setting } from '../notes'
-import { hold as keep, mediaUrl, plays, useMedia, useNotHere } from '../media'
+import { hold as keep, mediaUrl, plays, silence, useMedia, useNotHere } from '../media'
 import { direction, elsewhere, fileName, links, pieces, plainName, steady } from '../names'
 import { attempt, say } from '../store'
 import { openLink, saveFile } from '../system'
@@ -93,7 +93,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, m
   const react = (key: string) => void attempt(run('timeline.react', { ...which, key }))
   const name = item.name ?? nameOf(item.sender)
 
-  if (item.kind === 'call') return <CallNote item={item} words={callWords(item, name, direct, ended)} missed={direct && ended === 'missed'} />
+  if (item.kind === 'call') return ended === 'met' ? null : <CallNote item={item} words={callWords(item, name, direct, ended)} missed={direct && ended === 'missed'} />
 
   const isMessage = item.kind === 'message'
   const bare = isMessage && item.type === 'text' && /^(\p{Extended_Pictographic}(\p{Emoji_Modifier}|\uFE0F|\u200D\p{Extended_Pictographic})*\s*){1,3}$/u.test(item.text ?? '') && !item.reply
@@ -318,7 +318,11 @@ function Away() {
 
 function FileBox({ kind, file, sent, away }: { kind: string; file: FileInfo; sent: boolean; away: boolean }) {
   if (kind === 'image' || kind === 'video') return <Picture kind={kind} file={file} away={away} />
-  if (kind === 'voice' || kind === 'audio') return <Sound file={file} voice={kind === 'voice'} />
+  if (kind === 'voice' || kind === 'audio') return <Sound file={file} voice={kind === 'voice'} sent={sent} />
+  return <SavedAs file={file} sent={sent} />
+}
+
+function SavedAs({ file, sent }: { file: FileInfo; sent: boolean }) {
   return (
     <button type="button" className="file" disabled={!sent} onClick={() => save(file)}>
       <span className="file-icon"><FileText size={20} aria-hidden /></span>
@@ -390,16 +394,18 @@ function Viewer({ kind, file, onClose }: { kind: string; file: FileInfo; onClose
         <button type="button" onClick={() => save(file)}>Save</button>
         <button type="button" onClick={onClose}>Close</button>
       </header>
-      {url ? kind === 'image' ? <div ref={stage} className="viewer-stage" data-large={Boolean(wide)} tabIndex={wide ? 0 : undefined}><img src={url} alt={file.name} onClick={closer} style={wide ? { width: wide } : undefined} /></div> : <video src={url} controls autoPlay playsInline /> : failed ? <p>Nacre can’t show this file. You can still save it.</p> : <span className="spinner" />}
+      {url ? kind === 'image' ? <div ref={stage} className="viewer-stage" data-large={Boolean(wide)} tabIndex={wide ? 0 : undefined}><img src={url} alt={file.name} onClick={closer} style={wide ? { width: wide } : undefined} /></div> : <video src={url} controls autoPlay playsInline onPlay={silence} /> : failed ? <p>Nacre can’t show this file. You can still save it.</p> : <span className="spinner" />}
     </dialog>
   )
 }
 
-function Sound({ file, voice }: { file: FileInfo; voice: boolean }) {
+function Sound({ file, voice, sent }: { file: FileInfo; voice: boolean; sent: boolean }) {
   const audio = useRef<HTMLAudioElement | null>(null)
   const [playing, setPlaying] = useState(false)
   const [at, setAt] = useState(0)
-  const total = file.info?.duration ?? 0
+  /** Files from elsewhere don't say how long they are. */
+  const [found, setFound] = useState(0)
+  const total = file.info?.duration || found
   const bars = file.waveform?.length ? file.waveform.slice(0, 120).map((level) => (level > 1 ? level / 1024 : level)) : Array.from({ length: 40 }, (_, index) => 0.25 + 0.2 * Math.sin(index))
   const loudest = Math.max(0.15, ...bars)
   const release = useRef(() => {})
@@ -425,6 +431,7 @@ function Sound({ file, voice }: { file: FileInfo; voice: boolean }) {
         setPlaying(true)
       }
       player.onpause = () => setPlaying(false)
+      player.onloadedmetadata = () => setFound(Number.isFinite(player.duration) ? player.duration * 1000 : 0)
       player.onended = () => setAt(0)
     }
     if (playing) return audio.current.pause()
@@ -438,7 +445,7 @@ function Sound({ file, voice }: { file: FileInfo; voice: boolean }) {
     if (!audio.current) await toggle()
     if (audio.current && total) audio.current.currentTime = part * (total / 1000)
   }
-  return (
+  const sound = (
     <span className="sound">
       <button type="button" className="sound-play" onClick={toggle} aria-label={playing ? 'Pause' : `Play ${voice ? 'voice message' : file.name}`}>
         {playing ? <Pause size={18} fill="currentColor" aria-hidden /> : <Play size={18} fill="currentColor" aria-hidden />}
@@ -449,9 +456,11 @@ function Sound({ file, voice }: { file: FileInfo; voice: boolean }) {
       }}>
         {bars.map((level, index) => <i key={index} data-past={total > 0 && index / bars.length < at / total} style={{ height: `${Math.max(12, (level / loudest) * 100)}%` }} />)}
       </span>
-      <small>{length(playing || at ? at : total)}</small>
+      <small aria-live="off">{length(playing || at ? at : total)}</small>
     </span>
   )
+  // A voice message has no name. A song does, and someone may want to keep it.
+  return voice ? sound : <>{sound}<SavedAs file={file} sent={sent} /></>
 }
 
 function CallNote({ item, words, missed }: { item: Item; words: string; missed: boolean }) {

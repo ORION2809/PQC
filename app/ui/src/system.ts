@@ -5,14 +5,22 @@ import { fileName } from './names'
 export const PHONE = /Android|iPhone|iPad/.test(navigator.userAgent)
 const WINDOWS = /Windows/.test(navigator.userAgent)
 
+/** The system says it in a line of its own. What's there isn't the whole file. */
+export const whyNotSaved = (error: unknown) =>
+  /os error (28|112|122)\b|no space|not enough space/i.test(String((error as Error)?.message ?? error)) ? 'There isn’t enough room there, so the file isn’t complete. Save it somewhere else.' : 'The file couldn’t be saved there, or not all of it. Try another place.'
+
 /** Save bytes where the person says. False when they changed their mind. */
 export async function saveFile(name: string, bytes: Blob): Promise<boolean> {
   if (inApp) {
     const [{ save }, { writeFile }] = await Promise.all([import('@tauri-apps/plugin-dialog'), import('@tauri-apps/plugin-fs')])
     const place = await save({ defaultPath: fileName(name) })
     if (!place) return false
-    if (/Android/.test(navigator.userAgent)) await writeInParts(place, bytes)
-    else await writeFile(place, new Uint8Array(await bytes.arrayBuffer()))
+    try {
+      if (/Android/.test(navigator.userAgent)) await writeInParts(place, bytes)
+      else await writeFile(place, new Uint8Array(await bytes.arrayBuffer()))
+    } catch (error) {
+      throw { code: 'disk', message: whyNotSaved(error) }
+    }
     // Windows and a Mac then ask before they start a program that somebody sent.
     if (/Windows|Mac OS/.test(navigator.userAgent)) await (await import('@tauri-apps/api/core')).invoke('came_from_elsewhere', { path: place })
     return true

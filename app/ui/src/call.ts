@@ -280,12 +280,14 @@ function look() {
     const others = [...room.remoteParticipants.values()].filter(belongs)
     for (const { identity } of others) if (!keyed(identity)) void askFor(identity)
     const seats = [room.localParticipant, ...others].map(seat)
-    const status = room.state === 'reconnecting' || room.state === 'signalReconnecting' ? 'reconnecting' : room.state !== 'connected' ? now.status : seats.length > 1 ? 'on' : now.direct && now.since ? 'reconnecting' : 'waiting'
+    // In a chat for two, another device of the same person doesn't answer the call.
+    const answered = now.direct ? others.some((one) => userOf(one.identity) !== userOf(room.localParticipant.identity)) : others.length > 0
+    const status = room.state === 'reconnecting' || room.state === 'signalReconnecting' ? 'reconnecting' : room.state !== 'connected' ? now.status : answered ? 'on' : now.direct && now.since ? 'reconnecting' : 'waiting'
     return {
       ...now,
       seats,
       status,
-      since: now.since ?? (seats.length > 1 ? Date.now() : null),
+      since: now.since ?? (answered ? Date.now() : null),
       // While they are being switched on, what counts is what the person wants.
       mic: starting || recovering ? wanted.mic : room.localParticipant.isMicrophoneEnabled,
       camera: starting || recovering ? wanted.camera : room.localParticipant.isCameraEnabled,
@@ -668,6 +670,10 @@ async function pictures(room: Room) {
   return shown
 }
 
+/** Whoever turned the camera off themselves sends nothing, and nothing is wrong. */
+const switchedOff = (room: Room, person: string) =>
+  [...(room.remoteParticipants.get(person)?.videoTrackPublications.values() ?? [])].some(({ source, isMuted }) => source === Track.Source.Camera && isMuted)
+
 /** After a break the media server sometimes stays silent. Then only a new connection helps. */
 async function checkPictures(room: Room, before: string[]) {
   let last = await pictures(room)
@@ -680,7 +686,7 @@ async function checkPictures(room: Room, before: string[]) {
     for (const person of new Set([...before, ...now.keys()])) {
       const stands = now.has(person)
         ? now.get(person) !== -1 && now.get(person) === last.get(person)
-        : room.remoteParticipants.has(person)
+        : room.remoteParticipants.has(person) && !switchedOff(room, person)
       still.set(person, stands ? (still.get(person) ?? 0) + 1 : 0)
     }
     if ([...still.values()].some((times) => times >= 3)) {
@@ -694,7 +700,7 @@ async function checkPictures(room: Room, before: string[]) {
 /** A call between two people is over when one leaves, but not when their connection breaks for a moment. */
 async function endWhenAlone(room: Room) {
   const now = call.get(), me = userOf(room.localParticipant.identity)
-  while (now?.direct && live?.room === room && ![...room.remoteParticipants.values()].some(belongs)) {
+  while (now?.direct && live?.room === room && ![...room.remoteParticipants.values()].some((one) => belongs(one) && userOf(one.identity) !== me)) {
     const { members: there } = await run<{ members: { user: string }[] }>('calls.members', { room: now.room }).catch(() => ({ members: [{ user: '' }] }))
     // Not how many: right after a break this device may not be among them again yet.
     if (!there.some(({ user }) => user !== me)) {

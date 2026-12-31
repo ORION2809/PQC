@@ -171,6 +171,8 @@ export function keepChange(item: string, room: string, text: string) {
   if (!CLOSED.includes(app.get().phase) && !gone.has(room)) halfChanged.set(item, { room, text })
 }
 export const unsentVoices = new Map<string, Ready>()
+/** Files that someone chose, and hadn't sent yet when a call or a notification took them away from it. */
+export const unsentFiles = new Map<string, { files: File[]; caption: string; original: boolean }>()
 export async function sendVoice(room: string, ready: Ready, about: { reply_to?: string | null; disappearing?: number }) {
   const now = life
   unsentVoices.delete(room)
@@ -447,7 +449,7 @@ function forgetWordsOf(room: string) {
     clearTimeout(saving.timer)
     saving = null
   }
-  for (const kept of [drafts, unsentVoices, onItsWay, sessions, early]) kept.delete(room)
+  for (const kept of [drafts, unsentVoices, unsentFiles, onItsWay, sessions, early]) kept.delete(room)
   halfChanged.forEach((one, item) => one.room === room && halfChanged.delete(item))
   noteLeftOver(room, '')
   if (chats.get()[room]) chats.set(({ [room]: _, ...others }) => others)
@@ -491,6 +493,7 @@ function forget() {
   saving = null
   drafts.clear()
   unsentVoices.clear()
+  unsentFiles.clear()
   halfChanged.clear()
   onItsWay.clear()
   beingSaved.clear()

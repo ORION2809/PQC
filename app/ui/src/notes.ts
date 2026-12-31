@@ -12,30 +12,6 @@ export function setting(item: Item, by: string, nameOf: (user: string) => string
   return state(item.type, by)
 }
 
-export const goesInOrOut = (item: Item) => item.kind === 'state' && Boolean(item.type?.endsWith('call.member'))
-
-/**
- * How each call in the chat ended: 'missed', 'unanswered', or how many minutes it took. A call that
- * goes on isn't in the answer. Who goes into a call or leaves it writes that into the chat, though
- * nobody sees it there.
- */
-export function howCallsEnded(items: Item[], me: string, goingOn: boolean): Map<string, string> {
-  const ended = new Map<string, string>()
-  let end = items.length
-  for (let at = items.length - 1; at >= 0; at--) {
-    const call = items[at]
-    if (call.kind !== 'call') continue
-    const last = end === items.length
-    const moves = items.slice(at + 1, end).filter(goesInOrOut)
-    end = at
-    if (last && goingOn) continue
-    const answered = moves.find((move) => (call.own ? move.sender !== me : move.sender === me))
-    if (answered) ended.set(call.id, String(Math.max(0, Math.round((moves.at(-1)!.at - answered.at) / 60_000))))
-    else if (!call.declined_by?.length) ended.set(call.id, call.own ? 'unanswered' : 'missed')
-  }
-  return ended
-}
-
 export function callWords(item: Item, name: string, direct: boolean, ended?: string): string {
   const kind = item.video ? 'video call' : 'voice call'
   const started = item.own ? `You started a ${kind}` : `${name} started a ${kind}`
