@@ -595,7 +595,7 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 .file:disabled { opacity: 1; }
 .file > span:last-child { min-width: 0; display: flex; flex-direction: column; }
 .away { display: block; max-width: 17rem; padding: 0.25rem 0.125rem; font-size: 0.75rem; opacity: 0.85; }
-.file b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .file small { opacity: 0.75; }
+.file b { display: flex; white-space: pre; } .file b span:first-child { overflow: hidden; text-overflow: ellipsis; } .file b span:last-child { flex: none; } .file small { opacity: 0.75; }
 .file-icon { display: grid; place-items: center; width: 2.75rem; height: 2.75rem; border-radius: 0.875rem; background: var(--accent-soft); color: var(--accent-text); flex: none; }
 [data-own='true'] .file-icon { background: rgb(255 255 255 / 0.16); color: inherit; }
 .sound { display: flex; align-items: center; gap: 0.6875rem; padding: 0.125rem 0; width: 17rem; max-width: 100%; }

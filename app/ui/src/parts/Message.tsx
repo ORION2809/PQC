@@ -369,11 +369,13 @@ function FileBox({ kind, file, sent, away }: { kind: string; file: FileInfo; sen
   return <SavedAs file={file} sent={sent} />
 }
 
-function SavedAs({ file, sent }: { file: FileInfo; sent: boolean }) {
+function SavedAs({ file, sent, shown }: { file: FileInfo; sent: boolean; shown?: boolean }) {
+  // The end stays on the screen, because it says what kind of file it is.
+  const end = Math.max(0, file.name.length - 12, file.name.search(/\.[^.]{1,20}$/))
   return (
-    <button type="button" className="file" disabled={!sent} onClick={() => save(file)}>
+    <button type="button" className="file" disabled={!sent} onClick={() => save(file, shown)}>
       <span className="file-icon"><FileText size={20} aria-hidden /></span>
-      <span><b>{file.name}</b><small>{file.info?.size ? size(file.info.size) : 'File'}</small></span>
+      <span><b title={file.name}><span>{file.name.slice(0, end)}</span><span>{file.name.slice(end)}</span></b><small>{file.info?.size ? size(file.info.size) : 'File'}</small></span>
     </button>
   )
 }
@@ -404,9 +406,10 @@ function Picture({ kind, file, away }: { kind: string; file: FileInfo; away: boo
   const small = thumbnail(file)
   const smallAway = useNotHere(small ?? file.source)
   // Without a small picture the whole one is fetched. A large one only when someone asks for it.
+  // It's drawn before anyone asks for it, so it may not take much room. Opened, it can be larger.
   const waits = small ? smallAway : kind === 'image' && (away || !((file.info?.size ?? Infinity) <= 2e6))
   const shown = small ?? (kind === 'image' ? file.source : null)
-  const { url, failed, why } = useSame(waits ? null : shown, small ? 'image/jpeg' : file.info?.mimetype, true, small ? file.info?.thumbnail_info?.size : file.info?.size, true, small ? DRAWN_SMALL : undefined)
+  const { url, failed, why } = useSame(waits ? null : shown, small ? 'image/jpeg' : file.info?.mimetype, true, small ? file.info?.thumbnail_info?.size : file.info?.size, true, DRAWN_SMALL)
   const [w, h] = [file.info?.w || 4, file.info?.h || 3]
   /** Damaged, or of a kind that this system doesn't know. */
   const [broken, setBroken] = useState<string | null>(null)
@@ -547,7 +550,7 @@ function Sound({ file, voice, sent }: { file: FileInfo; voice: boolean; sent: bo
     </span>
   )
   // A voice message has no name. A song does, and someone may want to keep it.
-  return voice ? sound : <>{sound}<SavedAs file={file} sent={sent} /></>
+  return voice ? sound : <>{sound}<SavedAs file={file} sent={sent} shown /></>
 }
 
 function CallNote({ item, words, missed }: { item: Item; words: string; missed: boolean }) {

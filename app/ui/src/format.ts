@@ -197,9 +197,7 @@ export const state = (type: string | undefined, by: string) => `${by} ${shownSta
 export const thumbnail = (file: FileInfo) =>
   file.info?.thumbnail_file
     ? { file: file.info.thumbnail_file as { url: string } }
-    : file.info?.thumbnail_url
-      ? { url: file.info.thumbnail_url }
-      : null
+    : null
 
 /** A message, also one that can't be shown. The others are notes. */
 export const isBubble = (item: { kind: string }) => ['message', 'deleted', 'undecryptable', 'unprotected', 'unsupported'].includes(item.kind)

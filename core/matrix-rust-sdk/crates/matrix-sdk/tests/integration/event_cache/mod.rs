@@ -439,14 +439,15 @@ async fn look_for_changes_by_someone_who_was_ignored(fails_first: bool) {
     }
 
     for _ in 0..if fails_first { 600 } else { 50 } {
-        if room_event_cache.events().await.unwrap().len() == 5 {
+        if room_event_cache.events().await.unwrap().len() == 6 {
             break;
         }
         sleep(Duration::from_millis(20)).await;
     }
     let events = room_event_cache.events().await.unwrap();
     let ids = events.iter().filter_map(|event| event.event_id()).collect::<Vec<_>>();
-    assert_eq!(ids, [one, two, three, event_id!("$newer"), event_id!("$redaction")]);
+    let (older, newer) = (event_id!("$older"), event_id!("$newer"));
+    assert_eq!(ids, [one, two, three, older, newer, event_id!("$redaction")]);
     assert!(events[2].raw().deserialize().unwrap().is_redacted());
 }
 

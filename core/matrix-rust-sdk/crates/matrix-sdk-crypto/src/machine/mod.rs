@@ -4161,8 +4161,12 @@ impl UncommittedCrossSigningReset {
     pub async fn commit(self) -> Result<UploadSignaturesRequest, CryptoStoreError> {
         let Self { olm_machine, identity, public, upload_signatures_req, .. } = self;
 
-        *olm_machine.inner.user_identity.lock().await = identity.clone();
-
+        // Not part of the upstream SDK, which changes the one in memory first: until this is
+        // saved, the user's devices are still judged by the old identity, and one that was
+        // approved with it could ask for the new keys. An answer to `/keys/query` that comes in
+        // between would find the old ones wrong, and save that there are none.
+        let store = olm_machine.store().crypto_store();
+        let _guard = store.identities_lock.lock().await;
         olm_machine
             .store()
             .save_changes(Changes {
@@ -4174,6 +4178,7 @@ impl UncommittedCrossSigningReset {
                 ..Default::default()
             })
             .await?;
+        *olm_machine.inner.user_identity.lock().await = identity.clone();
 
         Ok(upload_signatures_req.clone())
     }

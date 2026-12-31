@@ -20,6 +20,7 @@ use matrix_sdk::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::{
     Active, Engine, Result,
@@ -135,8 +136,25 @@ impl Known {
 
 type Marks = BTreeSet<String>;
 
-fn id_in(mark: &str) -> &str {
-    mark.split(' ').next().unwrap_or_default()
+/// Its key has no blank, but whoever makes a device picks its name. “LOST x” isn't “LOST”, and mustn't count as
+/// known because that one was removed.
+pub(crate) fn id_in(mark: &str) -> &str {
+    mark.rsplit_once(' ').map_or(mark, |(id, _)| id)
+}
+
+/// The server says what a device is called, and could give two of them each other's name. This is made from the
+/// device itself, and each one shows its own.
+pub(crate) fn code(mark: &str) -> String {
+    const LETTERS: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let hash = Sha256::digest(format!("nacre device {mark}"));
+    // So many that nobody finds a device of their own with the same ones: they could try as many as they like.
+    let letters = |some: &[u8]| -> String {
+        let some = some.iter();
+        some.map(|one| char::from(LETTERS[usize::from(one % 32)]))
+            .collect()
+    };
+    let four: Vec<_> = hash[..16].chunks(4).map(letters).collect();
+    four.join(" ")
 }
 
 /// Someone can sign in with the name of a device that is gone. Its key is another one.
@@ -269,13 +287,13 @@ pub(crate) async fn to_ask_about(client: &Client) -> Result<Vec<Value>> {
         if cut.get(device.device_id()) == Some(&true) {
             let name = device.display_name().map(crate::trust::tidy);
             let mark = mark(device);
-            all.push(json!({ "id": device.device_id(), "mark": mark, "name": name, "at": now(), "cut": true }));
+            all.push(json!({ "id": device.device_id(), "code": code(&mark), "mark": mark, "name": name, "at": now(), "cut": true }));
             continue;
         }
         if let Some(at) = added(device).filter(|at| at + later(device.device_id()) <= now()) {
             let name = device.display_name().map(crate::trust::tidy);
             let mark = mark(device);
-            all.push(json!({ "id": device.device_id(), "mark": mark, "name": name, "at": at }));
+            all.push(json!({ "id": device.device_id(), "code": code(&mark), "mark": mark, "name": name, "at": at }));
         }
     }
     // One that isn't there any more could read everything while it was.
@@ -285,7 +303,7 @@ pub(crate) async fn to_ask_about(client: &Client) -> Result<Vec<Value>> {
         let id = <&DeviceId>::from(id_in(&mark));
         let is_due = at.is_some_and(|at| at + later(id) <= now());
         if is_due && !there.contains(&mark) && !out.contains(id) {
-            all.push(json!({ "id": id, "mark": mark, "name": null, "at": at, "gone": true }));
+            all.push(json!({ "id": id, "code": code(&mark), "mark": mark, "name": null, "at": at, "gone": true }));
         }
     }
     Ok(all)
@@ -1106,7 +1124,20 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
-    use super::{Known, Marks, Removed, believed};
+    use super::{Known, Marks, Removed, believed, code, id_in};
+
+    #[test]
+    fn a_device_shows_a_code_of_its_own() {
+        assert_eq!(id_in("LOST x itskey"), "LOST x");
+        let codes = ["PHONE one", "PHONE two", "LAPTOP one"].map(code);
+        assert!(
+            codes
+                .iter()
+                .all(|code| code.len() == 11 && code.as_bytes()[5] == b' ')
+        );
+        assert!(codes[0] != codes[1] && codes[0] != codes[2]);
+        assert_eq!(codes[0], code("PHONE one"));
+    }
 
     /// It could be the thief's device that says so.
     #[test]

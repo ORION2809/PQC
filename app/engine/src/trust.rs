@@ -628,8 +628,25 @@ impl Engine {
                         "Older messages are in a backup that this device can’t open yet.",
                     ));
                 }
+                let is_whole = async || {
+                    let status = encryption.cross_signing_status().await;
+                    status.is_some_and(|status| status.is_complete())
+                };
+                let missing = || {
+                    Error::new(
+                        "try_again",
+                        "This device doesn’t have all keys of your account yet. Open Nacre on another of your devices, then try again.",
+                    )
+                };
+                // A key that brings back less than the one before is none.
+                if !is_whole().await {
+                    return Err(missing());
+                }
                 // The old recovery key still works if this fails.
                 backup.prepare_renewal().await?;
+                if !is_whole().await {
+                    return Err(missing());
+                }
                 // From here on it doesn't, and nobody has seen the new one until the interface says
                 // so. If the app ends before that, it asks for another one.
                 let mut unseen = Unseen {
@@ -646,6 +663,10 @@ impl Engine {
                 unseen.made = Some(store.key_id().to_owned());
                 unseen.save(client).await?;
                 store.export_secrets().await.map_err(secret_storage)?;
+                // The server can have shown another identity just now, and then this device has no keys of its own.
+                if !is_whole().await {
+                    return Err(missing());
+                }
                 backup.renew(&store).await.map_err(secret_storage)?;
                 // Whoever sent one before this doesn't take the backup over later on.
                 forget_waiting_keys(client).await?;
@@ -875,6 +896,7 @@ impl Engine {
                             "certificate": device.has_certificate(),
                             "added": added(&device),
                             "mark": crate::devices::mark(&device),
+                            "code": crate::devices::code(&crate::devices::mark(&device)),
                         })
                     })
                     .collect();
@@ -891,6 +913,7 @@ impl Engine {
                             "certificate": keys.as_ref().is_some_and(|keys| keys.has_certificate()),
                             "added": keys.as_ref().and_then(&added),
                             "mark": keys.as_ref().map(crate::devices::mark),
+                            "code": keys.as_ref().map(crate::devices::mark).as_deref().map(crate::devices::code),
                         })
                     })
                     .chain(hidden)
@@ -1414,7 +1437,7 @@ impl Engine {
         };
         // A lot can have happened since: that device was removed, or the user has started over because
         // somebody else had their keys.
-        let id = one.from.split(' ').next().unwrap_or_default();
+        let id = crate::devices::id_in(&one.from);
         let user = client.user_id().expect("signed in");
         if own_fingerprint(client).await? != one.identity
             || crate::devices::is_out(client, user, id.into()).await

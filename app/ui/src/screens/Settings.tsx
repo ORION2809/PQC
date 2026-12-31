@@ -216,7 +216,7 @@ function ProtectionPage() {
   )
 }
 
-type Device = { id: string; name: string | null; last_seen: number | null; this: boolean; approved: boolean; certificate: boolean; added?: number | null }
+type Device = { id: string; name: string | null; last_seen: number | null; this: boolean; approved: boolean; certificate: boolean; code?: string | null; added?: number | null }
 
 /** Whoever adds a device to someone's account reads everything from then on. So its owner is asked. */
 export function NewDevices() {
@@ -260,7 +260,7 @@ export function NewDevices() {
         <Button look="main" onClick={() => setPage('devices')}>Remove {one ? 'it' : 'them'}</Button>
       </>
     }>
-      {added.map((device) => <Row key={device.mark} icon={Laptop} title={device.name || 'Unnamed device'} />)}
+      {added.map((device) => <Row key={device.mark} icon={Laptop} title={device.name || 'Unnamed device'} hint={`Code ${device.code}`} />)}
       <p>Something came in between when you removed {one ? 'it' : 'them'}. {one ? 'It' : 'They'} can still read your chats, so remove {one ? 'it' : 'them'} again.</p>
     </Dialog>
   )
@@ -271,7 +271,8 @@ export function NewDevices() {
         <Button look="main" onClick={() => attempt(run('trust.know_devices', { devices: added.map((device) => device.mark) }))}>{one ? 'Yes, it’s mine' : 'Yes, they’re mine'}</Button>
       </>
     }>
-      {added.map((device) => <Row key={device.mark} icon={Laptop} title={device.name || 'Unnamed device'} hint={`${device.gone ? 'Signed out since. Came' : 'New since'} ${exactly(device.at)}`} />)}
+      {added.map((device) => <Row key={device.mark} icon={Laptop} title={device.name || 'Unnamed device'} hint={`${device.gone ? 'Signed out since. Came' : 'New since'} ${exactly(device.at)} · Code ${device.code}`} />)}
+      {there.length > 0 && <p>The name comes from the server. {one ? 'It’s yours if your device' : 'They’re yours if each of your devices'} shows the same code, in Settings under Devices.</p>}
       {there.length
         ? <p>{one ? 'It' : 'They'} can read your chats. If you don’t know {one ? 'it' : 'one of them'}, remove it. Then change your password and choose “Someone saw my recovery key”. Both are in Settings under Account.</p>
         : <p>{one ? 'It' : 'They'} could read your chats. If you don’t know {one ? 'it' : 'one of them'}, change your password and choose “Someone saw my recovery key”. Both are in Settings under Account.</p>}
@@ -319,7 +320,7 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
           <Row
             icon={device.approved ? Laptop : ShieldAlert}
             title={device.name || 'Unnamed device'}
-            hint={`${device.this ? 'This device' : device.last_seen ? `Last seen ${exactly(device.last_seen)}` : 'Not seen yet'}${device.approved ? (device.this || device.certificate ? '' : ' · Needs the new version. Contacts can’t reach it later on.') : ' · Not approved'}${device.added ? ` · New since ${exactly(device.added)}` : ''}`}
+            hint={`${device.this ? 'This device' : device.last_seen ? `Last seen ${exactly(device.last_seen)}` : 'Not seen yet'}${device.approved ? (device.this || device.certificate ? '' : ' · Needs the new version. Contacts can’t reach it later on.') : ' · Not approved'}${device.added ? ` · New since ${exactly(device.added)}` : ''}${device.code ? ` · Code ${device.code}` : ''}`}
           />
           <div className="card-actions">
             <Button look="plain" onClick={() => setRenaming(device)}>Rename</Button>
@@ -344,6 +345,7 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
         setRemoving((now) => (now === removing ? null : now))
         await load()
       }}>
+        {removing.code && <p>Names come from the server. The one you mean shows the code {removing.code} there, under Devices.</p>}
         <p>It’s signed out and clears its chats when it’s next online.</p>
         <p>If it was lost or stolen, that isn’t enough. Its keys could be copied before, and with them someone who controls your server goes on reading. Also change your password, and choose “Someone saw my recovery key”. Both are in <button type="button" className="link" onClick={onAccount}>Settings, Account</button>.</p>
       </OneField>}

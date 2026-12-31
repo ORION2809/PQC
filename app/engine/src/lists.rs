@@ -69,7 +69,7 @@ pub(crate) struct Doubts {
 impl Doubts {
     pub(crate) fn is_about(&self, who: &str, heard: u64) -> bool {
         // With its key, see `devices::mark`.
-        let id = who.split(' ').next().unwrap_or_default();
+        let id = crate::devices::id_in(who);
         let since = match (self.out.get(id), self.out.values().min()) {
             (Some(since), _) => Some(since),
             (None, first) if who == ACCOUNT || !self.clear.contains(who) => first,
@@ -313,6 +313,15 @@ mod tests {
         let mut none = new();
         none.say("ann", false, NOW, NOW);
         assert_eq!(none, new());
+    }
+
+    /// Whoever makes a device picks its name, and this one sounds like one that was removed and is known.
+    #[test]
+    fn a_device_isnt_another_one_because_its_name_begins_the_same() {
+        let doubts = out("lost", NOW);
+        assert!(doubts.is_about("lost itskey", NOW) && doubts.is_about("lost x itskey", NOW));
+        assert_eq!(crate::devices::id_in("lost x itskey"), "lost x");
+        assert!(!doubts.is_about("new itskey", NOW));
     }
 
     #[test]
