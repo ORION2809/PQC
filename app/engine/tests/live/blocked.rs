@@ -156,6 +156,14 @@ async fn after_a_removal_the_devices_say_it_to_each_other() {
     }
     let remove = json!({ "device": id, "password": PASSWORD });
     phone.run("trust.remove_device", remove).await;
+    // From now on only those hear anything that she says are hers.
+    let asked = |state: &Value| !state["new_devices"].as_array().unwrap().is_empty();
+    let state = phone
+        .until("the question", "app.state", json!({}), asked)
+        .await;
+    let marks = state["new_devices"].as_array().unwrap().iter();
+    let known = json!({ "devices": marks.map(|one| &one["mark"]).collect::<Vec<_>>() });
+    phone.run("trust.know_devices", known).await;
     laptop
         .until("that it's out", "trust.devices", json!({}), |list| {
             !is_there(list)
