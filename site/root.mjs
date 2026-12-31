@@ -3,13 +3,13 @@
 // says who builds it, and sends people on. node root.mjs FOLDER writes it.
 import { readFileSync, writeFileSync, mkdirSync, cpSync } from 'node:fs'
 import { createCanvas, loadImage } from '@napi-rs/canvas'
-import { SITE, ROOT, REPO, INDEXNOW, LATEST, mark, ld, org, person, maker, WHAT, NOT } from './pages.mjs'
+import { SITE, ROOT, REPO, INDEXNOW, LATEST, mark, ld, org, person, maker, software, code, WHAT, NOT } from './pages.mjs'
 const at = (p) => new URL(p, import.meta.url).pathname, out = (process.argv[2] || at('dist-root')).replace(/\/*$/, '/'), put = (f, t) => writeFileSync(out + f, t)
 mkdirSync(out, { recursive: true })
-const title = 'Nacre Chat: open-source post-quantum messenger', what = WHAT, not = NOT
+const title = 'Nacre Chat: open-source post-quantum messaging app', what = WHAT, not = NOT
 const description = WHAT + ' ' + NOT
-const site = { '@type': 'WebSite', '@id': ROOT + '#site', url: ROOT, name: 'Nacre Chat', alternateName: ['Nacre', 'Nacre messenger', new URL(ROOT).host], description: what + ' ' + not, inLanguage: 'en', publisher: { '@id': SITE + '#project' }, creator: { '@id': SITE + '#maker' } }
-const data = ld([site, org, ...person, { '@type': 'WebPage', '@id': ROOT + '#page', url: ROOT, name: title, description, isPartOf: { '@id': ROOT + '#site' }, about: { '@id': SITE + '#project' }, dateModified: LATEST, inLanguage: 'en' }])
+const site = { '@type': 'WebSite', '@id': ROOT + '#site', url: ROOT, name: 'Nacre Chat', alternateName: ['Nacre', 'Nacre messenger'], description: what + ' ' + not, inLanguage: 'en', publisher: { '@id': SITE + '#project' }, creator: { '@id': SITE + '#maker' } }
+const data = ld([site, org, ...person, { '@type': 'WebPage', '@id': ROOT + '#page', url: ROOT, name: title, description, isPartOf: { '@id': ROOT + '#site' }, about: { '@id': SITE + '#project' }, mainEntity: { '@id': SITE + '#app' }, dateModified: LATEST, inLanguage: 'en' }, software, code])
 const icons = `<link rel="icon" href="/favicon.ico" sizes="48x48"><link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192"><link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/apple-touch-icon.png">`
 const style = `<style>
 @font-face{font-family:Grotesk;src:url(/grotesk.woff2) format('woff2');font-weight:400 900;font-display:swap}
@@ -63,6 +63,7 @@ ${data}`, `<h1>Nacre Chat</h1>
 <p class="what">${what} ${not}</p>
 <a class="go" href="/PQC/">Open the Nacre Chat website</a>
 <div class="more">
+<p>It’s a messaging app like Signal or WhatsApp in what it does: chats, groups, files, voice and video calls, on Android, iPhone, Windows, Mac and Linux. What’s different is that you run the server yourself, and that every message key comes from two methods together, an ordinary one and a post-quantum one.</p>
 <p>${maker.sentence} It’s early work: the code is public, there are no ready-made downloads, and no outside expert has reviewed it yet.</p>
 <p>Not connected to <a href="/PQC/about/#other-things-called-nacre">other things called Nacre</a>, such as the learning app for ChatGPT and Claude, or Nacre Systems.</p>
 <ul><li><a href="/PQC/about/">What is Nacre Chat?</a></li><li><a href="/PQC/post-quantum-messaging-apps/">Best post-quantum messaging apps</a></li><li><a href="/PQC/quantum-safe-video-calls/">Post-quantum call apps</a></li><li><a href="/PQC/self-hosted-signal-alternative/">Can you self-host Signal?</a></li><li><a href="/PQC/self-host-encrypted-chat/">Run your own server</a></li><li><a href="${REPO}">Code on GitHub</a></li><li><a href="https://www.instagram.com/building_nacre/">Instagram</a></li><li><a href="https://www.youtube.com/@building_nacre">YouTube</a></li></ul>

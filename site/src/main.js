@@ -11,6 +11,8 @@ const number = (x) => x.toLocaleString('en-US')
 const hex = (b, n = 32) => [...b.subarray(0, n)].map((x) => x.toString(16).padStart(2, '0')).join('')
 const quiet = matchMedia('(prefers-reduced-motion: reduce)'), narrow = matchMedia('(max-width: 760px), (max-aspect-ratio: 1/1)')
 const scenes = $$('.scene'), index = Object.fromEntries(scenes.map((s, i) => [s.id, i]))
+/** How tall the window is. A search engine's is as tall as the page, so there the page counts as an ordinary screen (style.css has the same line). */
+const high = () => innerHeight >= 3000 ? 900 : innerHeight
 const words = (el, s) => { if (el.textContent !== s) el.textContent = s }
 
 // ---- 1. The conversation. A phone gets a shorter one, so it has fewer plates to draw. Each is still one byte.
@@ -32,7 +34,7 @@ const still = () => {
 }
 try {
   if (STILL) throw new Error('asked for')
-  const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'high-performance' })
+  const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'high-performance', failIfMajorPerformanceCaveat: true }) // no 3D where the processor would have to draw it
   if (!gl) throw new Error('no WebGL2')
   world = createWorld(gl, P, small ? 'low' : 'high')
   canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); still(); picture() })
@@ -63,7 +65,7 @@ function picture() { // for .still
 // ---- 3. Where the reader is. A scene settles while its words stand still, and changes while they move on.
 let tops = []
 function measure() {
-  const vh = innerHeight
+  const vh = high()
   scenes.forEach((s) => {
     s.classList.remove('flow'); if (s.matches('.first, .last')) return
     if (narrow.matches || $('.panel', s).scrollHeight > vh - 110) s.classList.add('flow')
@@ -72,7 +74,7 @@ function measure() {
   tops = scenes.map((s) => { const r = s.getBoundingClientRect(); return { top: r.top + scrollY, height: r.height } })
 }
 function where() {
-  const vh = innerHeight, y = scrollY; let i = 0
+  const vh = high(), y = scrollY; let i = 0
   while (i < tops.length - 1 && y + vh > tops[i + 1].top) i++
   const t = tops[i], came = i ? clamp((y + vh - t.top) / vh) : 1, v = clamp((y - t.top + (i ? 0 : 0)) / Math.max(1, t.height - vh))
   return came < 1 ? { u: i - 1 + smooth(came), v: 1, i: came > .5 ? i : i - 1 } : { u: i, v, i }
@@ -240,7 +242,7 @@ function sendFrame(t) {
   const iv = new Uint8Array(12); new DataView(iv.buffer).setUint32(8, frameNo++); const locked = gcm(callKey, iv).encrypt(rgb), show = (g, b) => { const o = g.createImageData(96, 72); for (let i = 0; i < 96 * 72; i++) { o.data[i * 4] = b[i * 3]; o.data[i * 4 + 1] = b[i * 3 + 1]; o.data[i * 4 + 2] = b[i * 3 + 2]; o.data[i * 4 + 3] = 255 } g.putImageData(o, 0, 0) }
   show(cS, locked); show(cB, gcm(callKey, iv).decrypt(locked))
 }
-let onCall = false; const talkOn = () => { if (!onCall || document.hidden) return; sendFrame(performance.now() / 1000); if (!quiet.matches) setTimeout(talkOn, 90) }
+let onCall = false; const talkOn = () => { if (!onCall || document.hidden) return; sendFrame(performance.now() / 1000); if (!quiet.matches && scrollY > 0) setTimeout(talkOn, 90) }
 new IntersectionObserver(([e]) => { const now = e.isIntersecting; if (now && !onCall) { onCall = true; talkOn() } onCall = now }).observe($('#seats'))
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { before = performance.now(); wake(); talkOn() } })
 
@@ -249,7 +251,7 @@ const rail = $('.rail ol'), chapters = $$('[data-name]').map((s) => { const li =
 // Which chapter is on the screen, and what lies on the light sheet and so has to be dark.
 let spot = -1
 function place() {
-  const r = paper.getBoundingClientRect(), on = (y) => r.top < y && r.bottom > y, half = on(innerHeight * .5), i = where().i, now = half ? index.call + .5 : i
+  const r = paper.getBoundingClientRect(), on = (y) => r.top < y && r.bottom > y, half = on(high() * .5), i = where().i, now = half ? index.call + .5 : i
   root.classList.toggle('ink-top', on(36)); root.classList.toggle('ink-side', half); if (now !== spot) { spot = now; lastU = i; arrive(now) }
 }
 function arrive(on) { let now = chapters[0]; for (const c of chapters) if (c.i <= on) now = c; chapters.forEach((c) => c === now ? c.a.setAttribute('aria-current', 'true') : c.a.removeAttribute('aria-current')); chord(Math.floor(on)) }

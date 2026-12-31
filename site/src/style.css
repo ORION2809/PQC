@@ -40,15 +40,15 @@ a { color: inherit; text-underline-offset: .2em; text-decoration-thickness: 1px 
 
 /* ---- the words */
 main { position: relative; z-index: 2; pointer-events: none }
-.scene { height: calc(var(--len, 1.7) * 100svh); min-height: 700px }
-.stick { position: sticky; top: 0; min-height: 100svh; display: flex; align-items: center; padding: 84px var(--side) 40px }
+.scene { height: calc(var(--len, 1.7) * 100 * var(--v)); min-height: 700px }
+.stick { position: sticky; top: 0; min-height: calc(100 * var(--v)); display: flex; align-items: center; padding: 84px var(--side) 40px }
 .panel { width: min(29.5rem, 100%); text-shadow: 0 1px 14px rgb(4 14 18 / .6) }
 .panel > * + *, .say > * + * { margin-top: 1rem }
 .panel p, .panel h2, .panel h3, .panel a, .panel button, .panel input, .panel pre, .panel label, .paper, footer { pointer-events: auto }
 h1 { font-size: clamp(2.2rem, 1.3rem + 3.6vw, 4.1rem); line-height: 1.02; font-weight: 750 }
 h2 { font-size: clamp(1.85rem, 1.35rem + 1.9vw, 2.9rem); line-height: 1.06; font-weight: 720 }
 h3 { font-size: clamp(1.45rem, 1.2rem + 1vw, 2rem); line-height: 1.12; font-weight: 680; letter-spacing: -.015em; text-wrap: balance }
-.first .panel { text-shadow: 0 1px 18px rgb(4 14 18 / .8) } .first .stick { align-items: flex-end; padding-bottom: max(6svh, 40px) }
+.first .panel { text-shadow: 0 1px 18px rgb(4 14 18 / .8) } .first .stick { align-items: flex-end; padding-bottom: max(6 * var(--v), 40px) }
 .first .panel { width: min(41rem, 100%) }
 .lead { font-size: clamp(1.0625rem, 1rem + .35vw, 1.2rem) }
 .early { padding-left: 14px; border-left: 3px solid var(--gold); color: #fff }
@@ -107,7 +107,7 @@ details p { max-width: 46rem; padding-bottom: 22px }
 .paper pre { overflow-x: auto; padding: 18px 20px; border-radius: 12px; background: #0d3b3e; color: #eaf6f3 }
 code { font-family: var(--mono); font-size: .92em }
 footer { position: relative; padding: 26px var(--side) max(26px, env(safe-area-inset-bottom)); background: rgb(5 16 21 / .8); font-size: .9375rem; color: var(--soft) } footer p { max-width: 62rem } footer p + p { margin-top: 6px }
-.last { height: auto; display: flex; flex-direction: column } .last .stick { position: relative; min-height: 118svh }
+.last { height: auto; display: flex; flex-direction: column } .last .stick { position: relative; min-height: calc(118 * var(--v)) }
 
 /* ---- a phone: the scene above, the words below */
 @media (max-height: 1000px) { #event { max-height: 9rem } }
@@ -125,11 +125,11 @@ footer { position: relative; padding: 26px var(--side) max(26px, env(safe-area-i
 /* On a phone, and wherever the words need more room than the screen has: the scene comes first, the words scroll over
    it on cards, and what there is to press stays at the bottom for a while, with the scene free above it. */
 .flow { height: auto !important; min-height: 0 }
-.flow .stick { position: relative; display: block; min-height: 0; padding: 66svh var(--side) 30svh }
+.flow .stick { position: relative; display: block; min-height: 0; padding: calc(66 * var(--v)) var(--side) calc(30 * var(--v)) }
 .flow .panel { text-shadow: none } .flow .panel > * + * { margin-top: 0 }
 .flow .say { padding: 20px 18px 16px; border-radius: 18px; background: rgb(6 20 25 / .84); border: 1px solid var(--line) }
-.flow .pin { height: calc(var(--tool, 340px) + 74svh); margin-top: 34svh !important }
-.flow .pin .tool { position: sticky; top: calc(100svh - var(--tool, 340px) - 12px); background: rgb(6 20 25 / .8) }
+.flow .pin { height: calc(var(--tool, 340px) + 74 * var(--v)); margin-top: calc(34 * var(--v)) !important }
+.flow .pin .tool { position: sticky; top: calc(100 * var(--v) - var(--tool, 340px) - 12px); background: rgb(6 20 25 / .8) }
 .flow .more { margin-top: 0 !important }
 
 /* ---- no moving scenes: one still picture for each */
@@ -142,3 +142,7 @@ footer { position: relative; padding: 26px var(--side) max(26px, env(safe-area-i
 .again { margin-top: clamp(56px, 7vw, 92px) }
 .cards { list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: 32px 24px; margin-top: 34px }
 .cards a { display: block; color: #10282a; text-decoration: none } .cards img { display: block; width: 100%; height: auto; aspect-ratio: 16/10; object-fit: cover; border-radius: 12px } .cards b { display: block; margin-top: 12px; font-size: 1.1875rem; line-height: 1.22; letter-spacing: -.012em } .cards a:hover b { text-decoration: underline } .cards span { display: block; margin-top: 5px; font-size: 1rem; line-height: 1.42; color: #42595b }
+
+/* A search engine draws the whole page in one window that is as tall as the page. Heights that follow the window would make the page
+   taller each time, without end. Above any real screen they stop following it. */
+:root { --v: 1svh } @media (min-height: 3000px) { :root { --v: 9px } #stage { height: 900px } }

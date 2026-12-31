@@ -46,7 +46,7 @@ const making = {
 /** true as soon as the page at the top of the address is online: from then on the data names that page as the site. */
 const TOP = true, WEBSITE = TOP ? ROOT : SITE
 export const org = { '@type': 'Organization', '@id': SITE + '#project', name: 'Nacre Chat', alternateName: ['Nacre', 'Nacre messenger', 'building_nacre'], disambiguatingDescription: APART, url: SITE, logo: SITE + 'icon-512.png', ...(maker.name ? { founder: { '@id': SITE + '#maker' } } : {}), sameAs: [REPO, 'https://www.instagram.com/building_nacre/', 'https://www.youtube.com/@building_nacre'] }
-export const site = { '@type': 'WebSite', '@id': WEBSITE + '#site', url: WEBSITE, name: 'Nacre Chat', alternateName: ['Nacre', 'Nacre messenger', ...(TOP ? [new URL(ROOT).host] : [])], description: WHAT + ' ' + NOT, disambiguatingDescription: APART, inLanguage: 'en', publisher: { '@id': SITE + '#project' }, ...(maker.name ? { creator: { '@id': SITE + '#maker' } } : {}) }
+export const site = { '@type': 'WebSite', '@id': WEBSITE + '#site', url: WEBSITE, name: 'Nacre Chat', alternateName: ['Nacre', 'Nacre messenger'], description: WHAT + ' ' + NOT, disambiguatingDescription: APART, inLanguage: 'en', publisher: { '@id': SITE + '#project' }, ...(maker.name ? { creator: { '@id': SITE + '#maker' } } : {}) }
 export const software = {
   '@type': 'SoftwareApplication', '@id': SITE + '#app', name: 'Nacre Chat', alternateName: ['Nacre', 'Nacre messenger'], sameAs: [REPO], url: SITE, image: SITE + 'share/home.jpg', applicationCategory: 'CommunicationApplication',
   disambiguatingDescription: APART,
@@ -54,7 +54,7 @@ export const software = {
   operatingSystem: 'Android, iOS, Windows, macOS, Linux', isAccessibleForFree: true, offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' }, license: REPO + '/blob/main/LICENSE', softwareHelp: { '@type': 'CreativeWork', name: 'Readme', url: REPO + '#readme' }, releaseNotes: REPO + '#what-isnt-ready', creativeWorkStatus: 'In development', author: maker.name ? [{ '@id': SITE + '#maker' }, { '@id': SITE + '#project' }] : { '@id': SITE + '#project' }, ...(maker.name ? { creator: { '@id': SITE + '#maker' } } : {}),
   featureList: ['Chats for two and for groups', 'Encrypted files and voice messages', 'Voice and video calls with end-to-end encrypted sound and pictures', 'Your own server: Synapse and LiveKit, unmodified'],
 }
-const code = { '@type': 'SoftwareSourceCode', '@id': REPO + '#code', name: 'Nacre Chat', codeRepository: REPO, license: 'https://www.apache.org/licenses/LICENSE-2.0', programmingLanguage: ['Rust', 'JavaScript'], ...(maker.name ? { author: { '@id': SITE + '#maker' } } : {}), targetProduct: { '@id': SITE + '#app' } }
+export const code = { '@type': 'SoftwareSourceCode', '@id': REPO + '#code', name: 'Nacre Chat', codeRepository: REPO, license: 'https://www.apache.org/licenses/LICENSE-2.0', programmingLanguage: ['Rust', 'JavaScript'], ...(maker.name ? { author: { '@id': SITE + '#maker' } } : {}), targetProduct: { '@id': SITE + '#app' } }
 export const ld = (graph) => `<script type="application/ld+json">${JSON.stringify({ '@context': 'https://schema.org', '@graph': graph }).replace(/</g, '\\u003c')}</script>`
 
 /** Our own films, from our own server: no player of someone else, so nobody else learns who watches. */
