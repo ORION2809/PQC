@@ -420,9 +420,14 @@ What the app does with the certificates of others, always on top of the Ed25519 
 - **New contact:** only devices with a valid certificate count, from the first day.
 - **Contact from before:** goes on as before until the first certificate comes. That one is accepted
   without asking, like the first master key, and its fingerprint is pinned. Later devices need one
-  too. Devices that were there before still count without one, as their keys can't change any more.
+  too. Devices that were there before still count without one, as their keys can't change any more, until
+  they show their first one. After that they don't go back.
 - **Another fingerprint** counts as a new identity: sending stops until the user accepts it, and an
-  earlier comparison no longer counts.
+  earlier comparison no longer counts. What the new identity writes stays closed until then, too. If the
+  server shows the earlier one again, it stays closed for good.
+- **The user's own identity:** a device that has the master key knows the fingerprint itself. One without it
+  goes by what was compared or what the recovery key brought. If the server shows another fingerprint under
+  the same Ed25519 master key, no device of the user's counts as approved and nothing is sent.
 - **A certificate that is gone:** what was checked once still holds for the same device keys. So a server
   that throws certificates away changes nothing for devices that the app has seen.
 - **One-time keys:** from a device with version `0x02` the app asks only for keys under the name
@@ -432,7 +437,9 @@ What the app does with the certificates of others, always on top of the Ed25519 
   show its older certificate, for as long as version `0x01` counts.
 
 - **Sessions:** a device with version `0x02` also signs its Olm sessions. Without its signature nothing
-  that comes over a session counts, and nothing is sent over it.
+  that comes over a session counts, and nothing is sent over it. The app keeps with each session which device
+  proved itself: user ID, device ID and Ed25519 key. For any other device with the same Curve25519 key the
+  session proves nothing.
 
 An Olm session ID is a hash of both devices' keys and all that the first message chose, so a signature
 over it is good for that session only. It travels inside the encrypted messages as

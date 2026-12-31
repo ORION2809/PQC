@@ -7,10 +7,19 @@ and compared with ordinary Matrix: [what can a Matrix chat server see?](https://
 This describes what the code does. It isn't a privacy policy: whoever runs the servers has to write one,
 with their name, place and contact, and have it checked. The app stores ask for it too.
 
+A server that somebody has taken over can do one more thing: it sees the password while a person signs in or
+types it to confirm something, as with any service that asks for one. With it alone nobody reads messages. A new
+device needs the approval of another one or the recovery key for that. So the password should be one that is used
+nowhere else, and never the same as the recovery key.
+
 ## On the device
 
 All chats with their pictures and files, keys and settings. This is where the history lives. Everything but the theme and similar settings is
 encrypted with a secret from the system's own key storage. Signing out deletes it.
+
+There is one exception. While somebody looks at a large picture or video on an Android phone, from about 40 MB on, the
+part of the system that shows the page can write it to the app's own folder unencrypted. Other apps can't read
+that folder, and the file goes when it's closed.
 
 Notifications only say that there's something new. Whoever lets them show names and messages gives these
 words to the system. Windows and macOS keep them until they're cleared there, also when the message is

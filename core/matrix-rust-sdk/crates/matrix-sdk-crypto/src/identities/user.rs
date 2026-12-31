@@ -701,6 +701,23 @@ impl UserIdentityData {
         }
     }
 
+    /// Was it somebody else before, whom we verified, or whom the user goes by
+    /// until they accept this one?
+    ///
+    /// What comes from its devices stays closed until then. Otherwise a server
+    /// could show another identity for a moment, and what that one wrote would
+    /// go on standing there in the name of the real one.
+    pub(crate) fn is_not_who_it_was(&self) -> bool {
+        #[cfg(feature = "post-quantum")]
+        if let UserIdentityData::Other(other) = self
+            && other.has_pin_violation()
+        {
+            return true;
+        }
+
+        self.was_previously_verified()
+    }
+
     /// Do both have the same master keys, of both kinds?
     pub(crate) fn is_same_identity(&self, other: &Self) -> bool {
         #[cfg(feature = "post-quantum")]
@@ -1407,11 +1424,22 @@ impl OwnUserIdentityData {
     /// Returns `true` if the signature check succeeded, otherwise `false`.
     pub(crate) fn is_device_signed(&self, device: &DeviceData) -> bool {
         #[cfg(feature = "post-quantum")]
-        if !self.hybrid.read().vouches_for(device) {
+        if !self.hybrid.read().vouches_for(device) || self.is_forged() {
             return false;
         }
 
         self.user_id() == device.user_id() && self.self_signing_key.verify_device(device).is_ok()
+    }
+
+    /// Is the Ed25519 master key the one that we verified, while the devices
+    /// show another ML-DSA key than the one that belongs to it?
+    ///
+    /// Nobody makes a new identity like that. If it's really a new one, both
+    /// keys are, and the user has to approve this device again.
+    #[cfg(feature = "post-quantum")]
+    fn is_forged(&self) -> bool {
+        *self.verified.read() == OwnUserIdentityVerifiedState::Verified
+            && self.hybrid.read().has_pin_violation()
     }
 
     /// Take in what the certificates of all of our devices say.
@@ -1447,6 +1475,10 @@ impl OwnUserIdentityData {
 
     /// Mark our identity as verified.
     pub fn mark_as_verified(&self) {
+        #[cfg(feature = "post-quantum")]
+        if self.hybrid.read().fingerprint().is_some() {
+            self.hybrid.write().pin();
+        }
         *self.verified.write() = OwnUserIdentityVerifiedState::Verified;
     }
 
@@ -1460,6 +1492,11 @@ impl OwnUserIdentityData {
 
     /// Check if our identity is verified.
     pub fn is_verified(&self) -> bool {
+        #[cfg(feature = "post-quantum")]
+        if self.is_forged() {
+            return false;
+        }
+
         *self.verified.read() == OwnUserIdentityVerifiedState::Verified
     }
 

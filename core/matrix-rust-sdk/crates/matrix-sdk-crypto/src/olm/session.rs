@@ -334,7 +334,7 @@ impl Session {
             creation_time: self.creation_time,
             last_use_time: self.last_use_time,
             #[cfg(feature = "post-quantum")]
-            trust: *self.trust.read(),
+            trust: self.trust.read().clone(),
         }
     }
 

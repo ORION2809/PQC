@@ -2153,7 +2153,8 @@ impl OlmMachine {
         changes.sessions.extend(decrypted.closed_sessions);
         #[cfg(feature = "post-quantum")]
         if let Some(sender_key) = new_with
-            && let Err(error) = self.forget_oldest_sessions(sender_key, changes).await
+            && let Err(error) =
+                kept::forget_oldest_sessions(self.store(), sender_key, changes).await
         {
             error!(?error, "Couldn't look up the sessions with a device");
         }
@@ -4276,7 +4277,7 @@ impl From<DecryptToDeviceError> for OlmError {
 pub(crate) mod checked_notes;
 pub(crate) mod deletions;
 #[cfg(feature = "post-quantum")]
-mod kept;
+pub(crate) mod kept;
 #[cfg(feature = "post-quantum")]
 mod own_certificate;
 #[cfg(feature = "post-quantum")]

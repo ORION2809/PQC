@@ -321,7 +321,7 @@ function Changed({ people, nameOf }: { people: ChangedPerson[]; nameOf: (user: s
         <b>{otherwise ? `${people.every((one) => one.own_device) ? 'Your other device knows' : 'Others in this group know'} ${names} with another security identity.` : `The security identity of ${names} changed${again ? ' again' : ''}.`}</b>
         <p>{again
           ? 'It isn’t the one that you were told about before. Ask them once more, or better, compare pictures.'
-          : 'That happens when someone starts over with a new account identity. It would also happen if someone got in between you. Nothing is sent until you decide.'}</p>
+          : 'That happens when someone starts over with a new account identity. It would also happen if someone got in between you. Nothing is sent until you decide, and what they write now stays closed.'}</p>
         <div className="pair">
           {again
             ? <Button onClick={() => people.forEach(({ user, identity }) => void attempt(run('trust.ask_again', { user, identity })))}>I’ll ask again</Button>

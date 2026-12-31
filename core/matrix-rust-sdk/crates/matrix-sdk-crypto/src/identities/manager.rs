@@ -407,11 +407,19 @@ impl IdentityManager {
     ) -> StoreResult<DeviceChange> {
         let old_device =
             store.get_device_data(&device_keys.user_id, &device_keys.device_id).await?;
+        #[cfg(feature = "post-quantum")]
+        let is_own = |device: &DeviceData| {
+            device.user_id() == store.user_id() && device.device_id() == store.device_id()
+        };
 
         if let Some(mut device) = old_device {
             let changed = device.update_device(&device_keys);
             #[cfg(feature = "post-quantum")]
             let changed = changed.map(|changed| device.set_hybrid(hybrid) || changed);
+            #[cfg(feature = "post-quantum")]
+            if is_own(&device) {
+                device.mark_as_known_before();
+            }
 
             match changed {
                 Err(e) => {
@@ -437,10 +445,7 @@ impl IdentityManager {
             let device = device.map(|mut device| {
                 device.set_hybrid(hybrid);
                 // What the server says of our own device is compared with what we know below.
-                if known_before
-                    || (device.user_id() == store.user_id()
-                        && device.device_id() == store.device_id())
-                {
+                if (known_before && device.hybrid().is_none()) || is_own(&device) {
                     device.mark_as_known_before();
                 }
                 device
@@ -719,7 +724,9 @@ impl IdentityManager {
         let private_identity = self.store.private_identity();
         let private_identity = private_identity.lock().await;
 
-        if private_identity.get_public_identity_diff(identity).await.none_differ()
+        // The master key alone says who it is. Whoever breaks Ed25519 can put another key under it,
+        // and what we know mustn't count less because of that.
+        if !private_identity.get_public_identity_diff(identity).await.master_differs()
             && let Some(fingerprint) = private_identity.fingerprint().await
         {
             identity.set_fingerprint(fingerprint)

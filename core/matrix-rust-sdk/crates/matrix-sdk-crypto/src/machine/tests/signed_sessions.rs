@@ -34,7 +34,10 @@ use crate::{
     EncryptionSyncChanges, OlmMachine, OlmMachineBuilder, TrustRequirement,
     identities::certificate::testing::require_certificates,
     olm::{PrivateCrossSigningIdentity, Session, SessionProof},
-    store::MemoryStore,
+    store::{
+        CryptoStore, MemoryStore,
+        types::{Changes, DeviceChanges, PendingChanges},
+    },
     types::{
         DeviceKeys, HYBRID_ONE_TIME_KEY_ALGORITHM,
         events::room::encrypted::{EncryptedToDeviceEvent, ToDeviceEncryptedEventContent},
@@ -152,7 +155,10 @@ impl Person {
         let users = [other.user()];
         let request = self.machine.get_missing_sessions(users.into_iter()).await.unwrap();
         let Some((id, request)) = request else { return false };
-        let algorithm = &request.one_time_keys[other.user()][other.machine.device_id()];
+        let theirs = request.one_time_keys.get(other.user());
+        let Some(algorithm) = theirs.and_then(|keys| keys.get(other.machine.device_id())) else {
+            return false;
+        };
 
         let (_, one_time_keys, fallback_keys) = other.account().await.keys_for_upload();
         let (key_id, key) = one_time_keys
@@ -508,6 +514,168 @@ async fn test_a_signature_of_another_session_does_not_count() {
         let content = Raw::new(&session.build_encrypted_event(message, None).await.unwrap());
         assert_eq!(alice.read(event(bob.user(), &content.unwrap())).await, None);
     }
+}
+
+/// Eve can break X25519, so she has the secret of Bob's Curve25519 key and
+/// shows it as her own device's. All her other keys are hers.
+async fn eve_with_the_key_of(bob: &Person) -> Person {
+    let user = user_id!("@eve:localhost");
+    let mut hers = json!(Account::with_device_id(user, device_id!("PHONE")).pickle());
+    hers["pickle"]["diffie_hellman_key"] =
+        json!(bob.account().await.pickle())["pickle"]["diffie_hellman_key"].clone();
+    let account = Account::from_pickle(serde_json::from_value(hers).unwrap()).unwrap();
+    let store = Arc::new(MemoryStore::new());
+    let devices = DeviceChanges { new: vec![DeviceData::from_account(&account)], ..<_>::default() };
+    store.save_pending_changes(PendingChanges { account: Some(account) }).await.unwrap();
+    store.save_changes(Changes { devices, ..<_>::default() }).await.unwrap();
+
+    let machine = open(user, &store).await;
+    machine.bootstrap_cross_signing(false).await.unwrap();
+    let identity = machine.store().private_identity().lock().await.clone();
+    let eve = Person { machine, store, identity };
+    eve.make_keys().await;
+    assert_eq!(eve.machine.identity_keys().curve25519, bob.machine.identity_keys().curve25519);
+    assert_ne!(eve.machine.identity_keys().ed25519, bob.machine.identity_keys().ed25519);
+    eve
+}
+
+/// A session that Eve signed as herself is with her, and not with Bob, whose
+/// Curve25519 key it has.
+#[async_test]
+async fn test_a_session_counts_only_for_whom_it_was_proven() {
+    for eve_opens_it in [true, false] {
+        let (alice, bob) = both().await;
+        let eve = eve_with_the_key_of(&bob).await;
+        eve.show_to(&alice, true).await;
+        alice.show_to(&eve, true).await;
+
+        if eve_opens_it {
+            let hello = eve.write(&alice, CALL_KEY, json!({})).await;
+            assert!(alice.read(hello).await.is_some());
+        } else {
+            let hello = alice.write(&eve, CALL_KEY, json!({})).await;
+            assert!(eve.read(hello).await.is_some());
+        }
+        assert_eq!(alice.proofs_of(&eve).await, [SessionProof::MlDsa]);
+
+        // What she writes over it in Bob's name isn't his.
+        let mut session = eve.sessions_with(&alice).await.remove(0);
+        let ours = alice.machine.identity_keys().ed25519.to_base64();
+        let plaintext = json!({
+            "sender": bob.user(),
+            "recipient": alice.user(),
+            "keys": { "ed25519": bob.machine.identity_keys().ed25519.to_base64() },
+            "recipient_keys": { "ed25519": ours },
+            "type": CALL_KEY,
+            "content": {},
+        });
+        let message = session.encrypt_helper(&plaintext.to_string()).await.unwrap();
+        let content = Raw::new(&session.build_encrypted_event(message, None).await.unwrap());
+        assert_eq!(alice.read(event(bob.user(), &content.unwrap())).await, None);
+
+        // And nothing that is for Bob goes over it.
+        assert!(alice.open_session_with(&bob).await);
+        let message = alice.write(&bob, CALL_KEY, json!({ "for": "Bob" })).await;
+        assert!(bob.read(message).await.is_some());
+
+        // The three can go on.
+        for (from, to) in [(&eve, &alice), (&alice, &eve), (&bob, &alice), (&alice, &bob)] {
+            let message = from.write(to, CALL_KEY, json!({})).await;
+            assert!(to.read(message).await.is_some());
+        }
+    }
+}
+
+/// Each first message makes a session, also one that is refused. They stay few,
+/// and none of them pushes out the real one.
+#[async_test]
+async fn test_refused_messages_leave_few_sessions_behind() {
+    let (alice, bob) = both().await;
+    assert!(alice.read(bob.write(&alice, CALL_KEY, json!({})).await).await.is_some());
+    let real = alice.sessions_with(&bob).await.remove(0);
+
+    let forger = alice.forger_of(&bob).await;
+    for _ in 0..55 {
+        let mut session = forger.session(&alice).await;
+        let message = forger.write(&mut session, CALL_KEY, json!({}), None).await;
+        assert_eq!(alice.read(message).await, None);
+    }
+    let left = alice.sessions_with(&bob).await;
+    assert_eq!(left.len(), 50);
+    assert!(left.iter().any(|session| session.session_id() == real.session_id()));
+    let key = bob.machine.identity_keys().curve25519.to_base64();
+    assert_eq!(alice.store.get_sessions(&key).await.unwrap().unwrap().len(), 50);
+}
+
+/// The server shows another identity in Bob's name for a while. What that one
+/// wrote stays closed, unless Alice says that it's Bob.
+#[async_test]
+async fn test_what_another_identity_wrote_waits_for_a_yes() {
+    let room = room_id!("!room:localhost");
+    for alice_says_yes in [false, true] {
+        let (alice, bob) = both().await;
+        let store = Arc::new(MemoryStore::new());
+        let machine = open_device(bob.user(), device_id!("OTHER"), &store).await;
+        machine.bootstrap_cross_signing(false).await.unwrap();
+        let identity = machine.store().private_identity().lock().await.clone();
+        let other = Person { machine, store, identity };
+        other.make_keys().await;
+
+        alice.show_to(&other, true).await;
+        other.show_to(&alice, true).await;
+        // To-device messages too, except the keys.
+        let hello = other.write(&alice, CALL_KEY, json!({})).await;
+        assert_eq!(alice.read(hello).await, None);
+        let (key, session) = other.share_room_key(&alice).await;
+        alice.read(key).await;
+        assert!(alice.has_room_key(&session).await);
+        let content = json!({ "msgtype": "m.text", "body": "It's me" });
+        let content = Raw::new(&content).unwrap().cast_unchecked();
+        let encrypted =
+            other.machine.encrypt_room_event_raw(room, "m.room.message", &content).await.unwrap();
+        let event = json!({
+            "sender": bob.user(),
+            "event_id": "$one",
+            "origin_server_ts": 1,
+            "type": "m.room.encrypted",
+            "content": encrypted.content,
+        });
+        let event = Raw::new(&event).unwrap().cast_unchecked();
+        let opens =
+            async || alice.machine.decrypt_room_event(&event, room, &settings()).await.is_ok();
+
+        assert!(!opens().await);
+        if alice_says_yes {
+            let shown = alice.machine.get_identity(bob.user(), None).await.unwrap().unwrap();
+            shown.other().unwrap().pin_current_master_key().await.unwrap();
+            assert!(opens().await);
+        } else {
+            bob.show_to(&alice, true).await;
+            assert!(!opens().await);
+            // The real one is who he was.
+            assert!(alice.read(bob.write(&alice, CALL_KEY, json!({})).await).await.is_some());
+        }
+    }
+}
+
+/// The server shows another device of Bob's with his Curve25519 key. It has no
+/// approval, so it isn't taken for the one that writes.
+#[async_test]
+async fn test_a_made_up_device_with_the_same_key_changes_nothing() {
+    let (alice, bob) = both().await;
+    for name in ["A", "B", "C", "X", "Y", "Z"] {
+        let mut made_up = json!(Account::with_device_id(bob.user(), name.into()).pickle());
+        made_up["pickle"]["diffie_hellman_key"] =
+            json!(bob.account().await.pickle())["pickle"]["diffie_hellman_key"].clone();
+        let made_up = Account::from_pickle(serde_json::from_value(made_up).unwrap()).unwrap();
+        let device = DeviceData::try_from(&made_up.device_keys()).unwrap();
+        alice.machine.store().save_device_data(&[device]).await.unwrap();
+    }
+    for _ in 0..2 {
+        assert!(alice.read(bob.write(&alice, CALL_KEY, json!({})).await).await.is_some());
+        assert!(bob.read(alice.write(&bob, CALL_KEY, json!({})).await).await.is_some());
+    }
+    assert!(alice.proofs_of(&bob).await.contains(&SessionProof::MlDsa));
 }
 
 /// Both have a session of their own on the way.

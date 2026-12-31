@@ -86,6 +86,12 @@ impl DiffResult {
         self.master_differs || self.self_signing_differs || self.user_signing_differs
     }
 
+    /// Is it another master key than the one that we hold?
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn master_differs(&self) -> bool {
+        self.master_differs
+    }
+
     /// Do none of the cross-signing keys differ?
     ///
     /// Each cross signing key is considered not to differ if we don't hold the

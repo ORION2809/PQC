@@ -39,14 +39,17 @@ use matrix_sdk::{
     send_queue::SendHandle,
 };
 use matrix_sdk_base::{
-    crypto::olm::{BELONGS_TO, PLACE, PLACES},
+    crypto::{
+        olm::{BELONGS_TO, PLACE, PLACES},
+        types::events::UtdCause,
+    },
     store::{ComposerDraft, ComposerDraftType},
 };
 use matrix_sdk_ui::timeline::{
-    AttachmentConfig, AttachmentSource, EmbeddedEvent, EventSendState, EventTimelineItem,
-    MsgLikeKind, RoomExt, Timeline, TimelineDetails, TimelineEventItemId, TimelineEventShieldState,
-    TimelineEventShieldStateCode, TimelineItem, TimelineItemContent, TimelineItemKind,
-    TimelineReadReceiptTracking, VirtualTimelineItem,
+    AttachmentConfig, AttachmentSource, EmbeddedEvent, EncryptedMessage, EventSendState,
+    EventTimelineItem, MsgLikeKind, RoomExt, Timeline, TimelineDetails, TimelineEventItemId,
+    TimelineEventShieldState, TimelineEventShieldStateCode, TimelineItem, TimelineItemContent,
+    TimelineItemKind, TimelineReadReceiptTracking, VirtualTimelineItem,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -1854,6 +1857,10 @@ pub(crate) fn content(content: &TimelineItemContent, reader: &Reader) -> Value {
                     value
                 }
                 MsgLikeKind::Redacted => json!({ "kind": "deleted" }),
+                MsgLikeKind::UnableToDecrypt(EncryptedMessage::MegolmV1AesSha2 {
+                    cause: UtdCause::VerificationViolation,
+                    ..
+                }) => json!({ "kind": "undecryptable", "other_identity": true }),
                 MsgLikeKind::UnableToDecrypt(_) => json!({ "kind": "undecryptable" }),
                 _ => json!({ "kind": "unsupported" }),
             };

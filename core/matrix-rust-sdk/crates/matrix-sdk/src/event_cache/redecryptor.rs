@@ -147,7 +147,7 @@ use matrix_sdk_base::{
 #[cfg(doc)]
 use matrix_sdk_common::deserialized_responses::EncryptionInfo;
 use ruma::{
-    OwnedEventId, OwnedRoomId, RoomId,
+    OwnedEventId, OwnedRoomId, UserId, RoomId,
     events::{AnySyncTimelineEvent, room::encrypted::OriginalSyncRoomEncryptedEvent},
     push::Action,
     serde::Raw,
@@ -1112,6 +1112,33 @@ impl EventCache {
             self.inner.redecryption_channels.decryption_request_sender.send(request).inspect_err(
                 |_| warn!("Requesting a decryption while the redecryption task has been shut down"),
             );
+    }
+
+    /// Not part of the upstream SDK: open what this person wrote while nobody
+    /// had said that their new identity is really them.
+    ///
+    /// The key for it is there, so nothing else brings it up again.
+    pub async fn open_what_waited_for(&self, user: &UserId) {
+        let Ok(client) = self.inner.client() else { return };
+
+        for room in client.joined_rooms() {
+            let room_id = room.room_id();
+            let Ok(caches) = self.inner.all_caches_for_room(room_id).await else { continue };
+            let events = match caches.all_events_of_type(Some("m.room.encrypted"), None).await {
+                Ok(events) => events
+                    .filter(|event| event.sender().as_deref() == Some(user))
+                    .filter_map(filter_timeline_event_to_utd)
+                    .collect(),
+                Err(error) => {
+                    warn!(%room_id, "Failed to look for what waited for somebody: {error}");
+                    continue;
+                }
+            };
+
+            if let Err(error) = self.inner.retry_decryption_for_events(room_id, events).await {
+                warn!(%room_id, "Failed to open what waited for somebody: {error}");
+            }
+        }
     }
 
     /// Subscribe to reports that the redecryptor generates.

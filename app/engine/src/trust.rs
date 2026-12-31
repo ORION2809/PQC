@@ -973,7 +973,7 @@ impl Engine {
                 && encryption
                     .cross_signing_status()
                     .await
-                    .is_some_and(|keys| keys.has_self_signing),
+                    .is_some_and(|keys| keys.has_master && keys.has_self_signing),
             recovery: recovery.unwrap_or(false),
             recovery_known: recovery.is_some(),
             backup,
@@ -1656,7 +1656,16 @@ impl Engine {
                         }
                         let encryption = active.client.encryption();
                         let identity = encryption.get_user_identity(&user).await;
-                        if matches!(identity, Ok(Some(one)) if one.is_verified()) {
+                        let Ok(Some(identity)) = identity else {
+                            continue;
+                        };
+                        // What they wrote before anybody said that it's them.
+                        if !identity.needs_approval()
+                            && let Some(cache) = active.client.event_cache()
+                        {
+                            cache.open_what_waited_for(&user).await;
+                        }
+                        if identity.is_verified() {
                             sending.send_refused(&active, Some(&user)).await;
                         }
                     }

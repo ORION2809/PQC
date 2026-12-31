@@ -359,6 +359,78 @@ async fn test_own_devices_need_a_certificate_for_our_own_keys() {
     assert_eq!(approved(device_id!("ALICE")).await, (true, true));
 }
 
+/// Whoever breaks Ed25519 puts another user-signing key under our master key, or
+/// this device never got the private master key. It doesn't take a certificate of
+/// other ML-DSA keys for ours because of that.
+#[async_test]
+async fn test_our_own_ml_dsa_key_stays_the_one_we_know() {
+    require_certificates();
+    let own_identity = async |machine: &OlmMachine| {
+        machine.get_identity(alice(), None).await.unwrap().unwrap().own().unwrap()
+    };
+    for has_master_key in [true, false] {
+        let machine = machine().await;
+        machine.bootstrap_cross_signing(false).await.unwrap();
+        let ours = machine.store().private_identity().lock().await.clone();
+        let mut own = Person::new(alice());
+        // Another user-signing key, with the right signature of the master key.
+        own.identity = PrivateCrossSigningIdentity::from_pickle(ours.pickle().await).unwrap();
+        let another = Person::new(alice()).identity;
+        let another = another.user_signing_key.lock().await.take();
+        *own.identity.user_signing_key.lock().await = another;
+        if !has_master_key {
+            own.identity = PrivateCrossSigningIdentity::from_pickle(ours.pickle().await).unwrap();
+            *ours.master_key.lock().await = None;
+        }
+
+        own.forge(device_id!("FALSE"), &Ed25519SecretKey::new()).await;
+        own.show_to(&machine).await;
+        let device = machine.get_device(alice(), device_id!("FALSE"), None).await.unwrap().unwrap();
+        assert!(!device.is_cross_signed_by_owner() && !device.is_verified());
+        // With the master key we know better than what the server shows.
+        assert_eq!(own_identity(&machine).await.is_verified(), has_master_key);
+
+        // The real ones go on as before.
+        own.devices.clear();
+        own.add(device_id!("LAPTOP"), true).await;
+        own.show_to(&machine).await;
+        let device =
+            machine.get_device(alice(), device_id!("LAPTOP"), None).await.unwrap().unwrap();
+        assert!(device.is_cross_signed_by_owner() && device.is_verified());
+        assert!(own_identity(&machine).await.is_verified());
+    }
+}
+
+/// A device from before the certificates counts without one only until it shows
+/// its first. After that nobody makes it say something else with Ed25519 alone.
+#[async_test]
+async fn test_a_known_device_does_not_go_back() {
+    let machine = machine().await;
+    let mut bob = Person::new(bob());
+    let account = bob.add(device_id!("PHONE"), false).await;
+    bob.show_to(&machine).await;
+    require_certificates();
+    let mut keys = bob.devices[0].clone();
+    let key = account.ml_dsa_65_key().unwrap();
+    bob.identity.certify_device(&mut keys, &key).await.unwrap();
+    bob.devices = vec![keys];
+    bob.show_to(&machine).await;
+    assert!(approved(&machine, device_id!("PHONE")).await);
+
+    let mut keys = account.unsigned_device_keys();
+    keys.algorithms.push("m.made.up".into());
+    let signature = account.sign_json(to_canonical_value(&keys).unwrap()).unwrap();
+    keys.signatures.add_signature(
+        self::bob().to_owned(),
+        DeviceKeyId::from_parts(DeviceKeyAlgorithm::Ed25519, device_id!("PHONE")),
+        signature,
+    );
+    bob.identity.sign_device_keys(&mut keys).await.unwrap();
+    bob.devices = vec![keys];
+    bob.show_to(&machine).await;
+    assert!(!approved(&machine, device_id!("PHONE")).await);
+}
+
 /// The app that kept no certificates knew people already. It asks once for all
 /// of them.
 #[async_test]

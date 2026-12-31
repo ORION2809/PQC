@@ -1087,6 +1087,120 @@ async fn a_new_identity_is_told_once() {
     );
 }
 
+/// Nobody knows yet whether a new identity is really that person, so what it writes stays closed. A
+/// server could show another one for a moment otherwise, and its words would go on standing there.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_new_identity_writes_waits_until_it_was_accepted() {
+    let Some(server) = server() else { return };
+    let ((alice, _, _), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    has_certificate(&server, &bob_id).await;
+    let room = chat(&alice, &bob, &bob_id).await;
+    let write = async |text: &str| {
+        let message = json!({ "room": room, "text": text });
+        bob.run("timeline.send", message).await;
+    };
+    write("before").await;
+    alice.sees(&room, "before").await;
+
+    let password = json!({ "password": PASSWORD });
+    bob.run("trust.start_over", password).await;
+    has_certificate(&server, &bob_id).await;
+    let here = json!({ "room": room });
+    let shown = alice
+        .until("the change", "trust.changed", here.clone(), |list| {
+            list["people"][0]["identity"].is_string()
+        })
+        .await;
+    write("after").await;
+    let closed = |list: &Value| {
+        let items = list["items"].as_array().unwrap();
+        items
+            .iter()
+            .any(|one| one["kind"] == "undecryptable" && one["other_identity"] == true)
+    };
+    let list = alice
+        .until("a closed message", "timeline.open", here.clone(), closed)
+        .await;
+    let items = list["items"].as_array().unwrap();
+    assert!(find(items, "after").is_none());
+    assert!(
+        find(items, "before").is_some(),
+        "what they knew is still here"
+    );
+
+    let accept = json!({ "user": bob_id, "identity": shown["people"][0]["identity"] });
+    alice.run("trust.accept_identity", accept).await;
+    assert_eq!(alice.sees(&room, "after").await["warning"], Value::Null);
+    let list = alice.run("timeline.open", here).await;
+    assert!(!closed(&list));
+}
+
+/// Whoever breaks Ed25519 also puts another key for comparing under the user's own master key. That
+/// must not make this device take over what the server says of the user's ML-DSA keys.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forged_key_beside_it_changes_nothing_about_ones_own_identity() {
+    let Some(server) = server() else { return };
+    let liar = Liar::new(&server).await;
+    let ((alice, alice_id, _), (bob, bob_id, _)) =
+        tokio::join!(register_at(&liar, "alice"), register(&server, "bob"));
+    tokio::join!(
+        has_certificate(&server, &alice_id),
+        has_certificate(&server, &bob_id)
+    );
+    let room = chat(&alice, &bob, &bob_id).await;
+    let victim = Victim::new(&alice, &alice_id).await;
+    let forger = Forger::new();
+    let (mut forged, _) = victim.new_device("FORGED");
+    victim.certify(&mut forged, &forger, forger.device.public_key());
+    let other = Ed25519SecretKey::new().public_key().to_base64();
+    let mut comparing = json!({
+        "user_id": alice_id,
+        "usage": ["user_signing"],
+        "keys": { format!("ed25519:{other}"): other },
+    });
+    let signature = victim.master.sign(&canonical(&comparing)).to_base64();
+    let master = format!("ed25519:{}", victim.master.public_key().to_base64());
+    comparing["signatures"] = json!({ &alice_id: { master: signature } });
+    liar.addressed();
+    // Only the forged one shows a certificate, so there's nothing else to go by.
+    let own = devices(&alice_id, move |devices| {
+        without_certificates(devices);
+        devices.insert("FORGED".into(), forged.clone());
+    });
+    let user = alice_id.clone();
+    liar.tell(move |path, answer| {
+        own(path, answer);
+        if let Some(keys) = answer["user_signing_keys"].get_mut(&user) {
+            *keys = comparing.clone();
+        }
+        if path.ends_with("/devices") {
+            let all = answer["devices"].as_array_mut().unwrap();
+            all.push(json!({ "device_id": "FORGED", "display_name": "Alice’s laptop" }));
+        }
+    });
+    alice.run("trust.look_again", json!({})).await;
+    alice
+        .until("the forged one", "trust.devices", json!({}), |list| {
+            let list = list["devices"].as_array().unwrap();
+            list.len() == 2 && list.iter().all(|one| one["approved"] == one["this"])
+        })
+        .await;
+    for number in 0..3 {
+        let text = format!("just us {number}");
+        let message = json!({ "room": room, "text": text });
+        alice.run("timeline.send", message).await;
+        bob.sees(&room, &text).await;
+        alice.run("trust.look_again", json!({})).await;
+    }
+    let addressed = liar.addressed();
+    assert!(!addressed.is_empty());
+    assert!(
+        addressed.iter().all(|device| device.starts_with(&bob_id)),
+        "{addressed:?}"
+    );
+}
+
 /// What the user's other devices know about whom they compared.
 #[tokio::test(flavor = "multi_thread")]
 async fn without_the_right_note_nobody_is_compared() {

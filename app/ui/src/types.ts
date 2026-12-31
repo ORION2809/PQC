@@ -85,6 +85,8 @@ export type Item = Content & {
   expires_at: number | null
   /** It’s deleted, going by the server alone. */
   unproven?: boolean
+  /** It stays closed, because whoever wrote it has another security identity than the one that this user goes by. */
+  other_identity?: boolean
   /** What a change to the chat's settings says. */
   detail?: { name?: string | null; seconds?: number; admins?: string[]; not_admins?: string[] } | null
 }
