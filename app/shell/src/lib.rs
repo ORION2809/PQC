@@ -258,9 +258,13 @@ pub fn run() {
     let words = tracing_subscriber::fmt().with_env_filter(filter);
     // What an iPhone app says on its standard output doesn't get to whoever tests it.
     #[cfg(all(feature = "test-driver", debug_assertions))]
-    if let Some(file) =
-        std::env::var_os("NACRE_LOG_FILE").and_then(|file| std::fs::File::create(file).ok())
-    {
+    if let Some(file) = std::env::var_os("NACRE_LOG_FILE").and_then(|file| {
+        // An iPhone app may write only into its own folders.
+        let own = std::env::temp_dir().join("nacre-engine.txt");
+        std::fs::File::create(file)
+            .or_else(|_| std::fs::File::create(own))
+            .ok()
+    }) {
         words
             .with_ansi(false)
             .with_writer(std::sync::Mutex::new(file))

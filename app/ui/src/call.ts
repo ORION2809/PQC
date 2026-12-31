@@ -51,6 +51,8 @@ export type Call = {
   contact: string | null
   /** Names of the people in the chat. */
   names: Record<string, string>
+  /** This device rings the other one. Whoever answers doesn't hear the calling tone. */
+  calls: boolean
   call: string
   status: 'connecting' | 'waiting' | 'on' | 'reconnecting'
   since: number | null
@@ -149,7 +151,7 @@ async function askFor(identity: string) {
   }
 }
 
-type Members = { room: string; call: string | null; members: { identity: string }[] }
+type Members = { room: string; call: string | null; members: { identity: string; user: string }[] }
 listen('calls.members', ({ room, call: running, members: all }: Members) => {
   const now = call.get()
   if (now?.room === room) {
@@ -380,11 +382,12 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
   started = false
   ring = answers?.event ?? null
   right = null
-  call.set({ room: chat.id, name: chat.name, avatar: chat.avatar, direct: chat.direct, contact: chat.contact, names: {}, call: '', status: 'connecting', since: null, mic, camera: video, screen: false, seats: [], small: false })
+  call.set({ room: chat.id, name: chat.name, avatar: chat.avatar, direct: chat.direct, contact: chat.contact, names: {}, calls: rings && !answers, call: '', status: 'connecting', since: null, mic, camera: video, screen: false, seats: [], small: false })
   try {
     const [ticket] = await Promise.all([run<Ticket>('calls.join', { room: chat.id, video, call: answers?.call }), headsetAllowed()])
     if (over()) return
     started = ticket.started ?? false
+    call.set((now) => now && { ...now, calls: started })
     ring = ticket.ring ?? ring
     void nameThem(chat.id).then((people) => {
       if (over() || !people) return
@@ -415,6 +418,11 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
     if (without.mic) say(whyNot('microphone', without.mic, 'Allow the microphone, so that the others can hear you.'), 'error')
     if (without.camera) say(whyNot('camera', without.camera), 'error')
     starting = false
+    // It broke while the microphone was being opened, and nobody else would mend it.
+    if (live && live.room.state === ConnectionState.Disconnected) {
+      call.set((now) => now && { ...now, status: 'reconnecting' })
+      void recover()
+    }
     look()
     // It can have said so while this device was still connecting.
     const now = call.get()
@@ -446,7 +454,7 @@ async function switchOn(room: Room) {
   const without: { mic?: Error; camera?: Error } = {}
   const worked = () => undefined
   const failed = (error: Error) => error ?? new Error('unknown')
-  for (let tries = 0; live?.room === room && tries < 10; tries++) {
+  for (let tries = 0; live?.room === room && room.state !== ConnectionState.Disconnected && tries < 10; tries++) {
     const mic = me.isMicrophoneEnabled !== wanted.mic
     if (!mic && me.isCameraEnabled === wanted.camera) break
     const error = await (mic ? me.setMicrophoneEnabled(wanted.mic) : turnCamera(room, wanted.camera)).then(worked, failed)
@@ -477,7 +485,15 @@ let cameraWork: { room: Room; work: Promise<unknown> } | null = null
  */
 function turnCamera(room: Room, on: boolean) {
   const me = room.localParticipant
-  const step = async () => {
+  const step = () => press().catch(async (error) => {
+    // The one that was chosen isn't there any more. LiveKit would ask for it for ever.
+    if (!on || !['OverconstrainedError', 'NotFoundError'].includes(error?.name)) throw error
+    const [other] = await devices('videoinput')
+    if (!other || live?.room !== room) throw error
+    await room.switchActiveDevice('videoinput', other.deviceId)
+    await press()
+  })
+  const press = async () => {
     // Pressed once more meanwhile.
     if (on !== wanted.camera) return
     if (!on) return void (await mute(Track.Source.Camera, me.setCameraEnabled(false)))
@@ -513,6 +529,7 @@ async function ringIfAlone(mine: number, chat: Chat, video: boolean) {
   if (ticket?.ring) {
     started = true
     ring = ticket.ring
+    call.set((now) => now && { ...now, calls: true })
   }
   // Also when it couldn't ring: it says so on the screen, but nobody will come then either.
   if (chat.direct) void nobodyAnswers(mine)
@@ -687,6 +704,8 @@ async function joinAgain() {
       if (over() || !live) return
       await shareAgain(live.room)
       if (over() || !live) return
+      // It broke once more meanwhile. The news of that came while this was at work.
+      if (live.room.state === ConnectionState.Disconnected) throw new Error('The new connection broke')
       void checkPictures(live.room, [])
       void onceMore(live.room, without)
       // The other one can have left meanwhile, and this new connection never saw them.
@@ -723,9 +742,10 @@ let switched = 0
 async function pictures(room: Room) {
   const shown = new Map<string, number>()
   for (const person of [...room.remoteParticipants.values()].filter(belongs)) {
-    for (const { track, isMuted, source } of person.videoTrackPublications.values()) {
+    for (const { track, isMuted, source, isEnabled } of person.videoTrackPublications.values()) {
       if (isMuted || source !== Track.Source.Camera) continue
-      const hidden = track instanceof RemoteVideoTrack && !track.attachedElements.length
+      // LiveKit stops what isn't in sight, for example behind another app. Nothing is wrong then.
+      const hidden = track instanceof RemoteVideoTrack && (!track.attachedElements.length || document.hidden || !isEnabled)
       const frames = track instanceof RemoteVideoTrack ? (await track.getReceiverStats())?.framesDecoded ?? 0 : 0
       shown.set(person.identity, hidden ? -1 : frames)
     }
@@ -915,17 +935,41 @@ export async function flipCamera() {
   const camera = live?.room.localParticipant.getTrackPublication(Track.Source.Camera)?.videoTrack
   if (!camera) return
   const next = camera.mediaStreamTrack.getSettings().facingMode === 'user' ? 'environment' : 'user'
-  await camera.restartTrack({ facingMode: next }).then(() => { facing = next }, (error) => say(whyNot('camera', error), 'error'))
+  await camera.restartTrack({ facingMode: next }).then(() => { facing = next }, async (error) => {
+    say(whyNot('camera', error), 'error')
+    // The first one has been stopped for it.
+    const { room } = live ?? {}
+    if (room) await camera.restartTrack({ facingMode: next === 'user' ? 'environment' : 'user' }).catch(() => letGo(room, 'videoinput'))
+  })
 }
 
 export const devices = (kind: MediaDeviceKind) => Room.getLocalDevices(kind, false).catch(() => [] as MediaDeviceInfo[])
+/** Neither the new device nor the old one opens. Then the button has to say that nobody hears or sees this person. */
+async function letGo(room: Room, kind: MediaDeviceKind) {
+  if (live?.room !== room) return
+  const mic = kind === 'audioinput'
+  wanted[mic ? 'mic' : 'camera'] = false
+  await (mic ? mute(Track.Source.Microphone, room.localParticipant.setMicrophoneEnabled(false)) : turnCamera(room, false)).then(undefined, () => {})
+  look()
+}
 export const chosen = (kind: MediaDeviceKind) => live?.room.getActiveDevice(kind)
 export async function choose(kind: MediaDeviceKind, id: string) {
   const refused = (error: unknown) => {
     say(kind === 'audiooutput' ? 'This speaker can’t be used right now.' : whyNot(kind === 'audioinput' ? 'microphone' : 'camera', error), 'error')
     return false
   }
-  if (!live || !(await live.room.switchActiveDevice(kind, id).catch(refused))) return
+  if (!live) return
+  const { room } = live
+  const source = kind === 'audioinput' ? Track.Source.Microphone : Track.Source.Camera
+  const before = kind === 'audiooutput' ? undefined : room.localParticipant.getTrackPublication(source)?.track?.mediaStreamTrack.getSettings().deviceId
+  const works = await room.switchActiveDevice(kind, id).catch(async (error) => {
+    refused(error)
+    if (kind === 'audiooutput') return false
+    // LiveKit has stopped the one before, and goes on asking for this one.
+    await room.switchActiveDevice(kind, before ?? chosen(kind) ?? 'default').catch(() => letGo(room, kind))
+    return false
+  })
+  if (!works) return
   picked.set({ ...picked.get(), [kind]: id })
   if (kind === 'videoinput') facing = undefined
 }

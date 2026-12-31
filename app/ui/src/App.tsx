@@ -66,7 +66,8 @@ export function App() {
 /** A call that can't be shown must not go on unseen. */
 function CallFailed({ again }: { again: () => void }) {
   useEffect(() => {
-    void leaveCall().then(again)
+    // Also when leaving fails or hangs. No later call could be seen or answered otherwise.
+    void Promise.race([leaveCall(), new Promise((then) => setTimeout(then, 10_000))]).catch(() => {}).then(again)
     say('The call couldn’t be shown, so it ended.', 'error')
   }, [])
   return null

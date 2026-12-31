@@ -148,7 +148,7 @@ impl Reads {
         if chat.is_null() {
             return;
         }
-        let Some(read) = all.get(room.room_id()) else {
+        let Some(read) = all.get_mut(room.room_id()) else {
             return;
         };
         let now = room.num_unread_messages();
@@ -160,6 +160,13 @@ impl Reads {
             || heard.as_ref() == Some(&read.event)
             || moved && now == 0
         {
+            // Whoever had read it all and marked it: the numbers say nothing of the mark, and the
+            // server still has to hear that it's off.
+            if read.marked && !read.told && room.is_marked_unread() {
+                (read.unread, read.mentions) = (0, 0);
+                chat["marked_unread"] = json!(false);
+                return;
+            }
             all.remove(room.room_id());
             // The entry can be from before the server's answer.
             if chat["unread"].as_u64().is_some_and(|seen| seen > now) {
@@ -204,7 +211,7 @@ impl Engine {
             before: known(room),
             told: false,
         };
-        let counted = read.unread > 0 || read.marked;
+        let counted = read.unread > 0 || read.mentions > 0 || read.marked;
         active.reads.all().insert(room.room_id().to_owned(), read);
         let online = matches!(active.sync.state().get(), State::Running);
         if !online {

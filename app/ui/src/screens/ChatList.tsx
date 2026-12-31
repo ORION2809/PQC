@@ -323,7 +323,8 @@ function RoomMenu({ room, x, y, onClose }: { room: RoomSummary; x: number; y: nu
         // Nothing comes into a chat that is over.
         room.over ? null : unread
           ? { icon: MailOpen, label: 'Mark as read', run: async () => {
-              if (!room.unread) return void attempt(run('rooms.mark_unread', { room: room.id, on: false }))
+              // A missed call isn't counted, and goes only when it was read.
+              if (!room.unread && !missedCall(room)) return void attempt(run('rooms.mark_unread', { room: room.id, on: false }))
               // The list stays on the screen: nobody asked to see the chat.
               await attempt(run('timeline.need', { room: room.id }).then(() => run('timeline.read', { room: room.id, quietly: !readReceipts.get() })))
             } }

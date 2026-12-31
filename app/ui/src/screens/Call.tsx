@@ -153,6 +153,9 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
       }
     }
     dialog.show()
+    // On a phone the keyboard goes. It needs half of the screen, and on an iPhone it moves the page, with
+    // this window at its top, out of sight.
+    if (matchMedia('(pointer: coarse)').matches && before?.matches('input, textarea')) return before.blur()
     before?.focus()
     if (document.activeElement !== before) (document.activeElement as HTMLElement | null)?.blur()
     return () => { if (dialog.contains(document.activeElement)) giveBack(wrote.current ?? before) }
@@ -164,8 +167,11 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
   }, [])
 
   const answer = async (video: boolean) => {
+    // Just after the start the list of chats can still be on its way.
+    for (let tries = 0; !rooms.get() && tries < 50; tries++) await new Promise((then) => setTimeout(then, 100))
+    const room = rooms.get()?.find((one) => one.id === ring.room)
     stopRinging(ring)
-    if (!room) return
+    if (!room) return say('This call can’t be answered here.', 'error')
     // The call would be behind them.
     closeWindows()
     void openChat(ring.room)
@@ -201,7 +207,8 @@ const nameIn = (now: Call | null, seat: Seat) => (seat.me ? 'You' : (now?.names[
 function statusWords(now: Call) {
   if (now.status === 'connecting') return 'Connecting…'
   if (now.status === 'reconnecting') return 'Reconnecting…'
-  if (now.status === 'waiting' && !now.since) return now.direct ? 'Ringing…' : 'Waiting for others…'
+  if (now.status === 'waiting' && !now.since) return !now.direct ? 'Waiting for others…' : now.calls ? 'Ringing…' : 'Connecting…'
+  if (now.status === 'waiting' && !now.direct) return 'Nobody else is here'
   return ''
 }
 
@@ -233,7 +240,7 @@ function FullCall({ now }: { now: Call }) {
   const clock = useClock(now.since)
   const [speakerView, setSpeakerView] = useState(false)
   const [settings, setSettings] = useState(false)
-  useRing(now.status === 'waiting' && !now.since && now.direct ? 'out' : null)
+  useRing(now.status === 'waiting' && !now.since && now.direct && now.calls ? 'out' : null)
 
   // Someone writes "can you hear me?" while the call covers the chat.
   const unread = useStore(rooms)?.find((one) => one.id === now.room)?.unread ?? 0
@@ -297,7 +304,7 @@ function FullCall({ now }: { now: Call }) {
             <p className="call-words" aria-hidden>{statusWords(now) || clock}</p>
             {/* Without a picture nothing else says why it's quiet. */}
             <p className="call-quiet" role="status">
-              {main?.muted ? <><MicOff size={15} aria-hidden /> {nameIn(now, main)} is muted</> : main && !main.open && now.status === 'on' ? 'Waiting for the key…' : main?.weak ? <><WifiOff size={15} aria-hidden /> {nameIn(now, main)} has a weak connection</> : !main && now.since && !now.direct ? 'Nobody else is here right now' : null}
+              {main?.muted ? <><MicOff size={15} aria-hidden /> {nameIn(now, main)} is muted</> : main && !main.open && now.status === 'on' ? 'Waiting for the key…' : main?.weak ? <><WifiOff size={15} aria-hidden /> {nameIn(now, main)} has a weak connection</> : null}
             </p>
           </div>
         ) : focus ? (

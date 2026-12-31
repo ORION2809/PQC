@@ -45,7 +45,10 @@ export function useNotifications(state: AppState) {
   const me = state.user_id
   useEffect(() => {
     if (!me) return
-    let before: Map<string, RoomSummary> | null = null
+    // The list can be here before this is, and then the next one has news already.
+    const known = rooms.get()
+    let before = known && new Map(known.map((room) => [room.id, room]))
+    if (known && PHONE && inApp) knowOlder(known)
     const asking = [rooms, recoveryKept].map((store) => store.subscribe(askOnce))
     askOnce()
     const stop = rooms.subscribe(() => {

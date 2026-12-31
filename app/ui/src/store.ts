@@ -8,22 +8,9 @@ import { inOrder, type Order } from './order'
 import { PHONE } from './system'
 import { CLOSED } from './phase'
 import type { AppState, Item, MediaSource, Ringing, RoomSummary, Verification } from './types'
+import { Store } from './value'
 
-export class Store<T> {
-  private listeners = new Set<() => void>()
-  constructor(private value: T) {}
-  get = () => this.value
-  set = (next: T | ((value: T) => T)) => {
-    const value = typeof next === 'function' ? (next as (value: T) => T)(this.value) : next
-    if (Object.is(value, this.value)) return
-    this.value = value
-    this.listeners.forEach((listener) => listener())
-  }
-  subscribe = (listener: () => void) => {
-    this.listeners.add(listener)
-    return () => void this.listeners.delete(listener)
-  }
-}
+export { Store }
 
 export function useStore<T>(store: Store<T>): T {
   return useSyncExternalStore(store.subscribe, store.get)
@@ -204,8 +191,12 @@ export const halfChanged = new Map<string, { room: string; text: string; from: s
 /** `from`: what the message said until then. */
 export function keepChange(item: string, room: string, text: string, from: string) {
   // The text box goes a moment after everything else.
-  if (!CLOSED.includes(app.get().phase) && !gone.has(room)) halfChanged.set(item, { room, text, from })
+  if (gone.has(room)) return
+  if (CLOSED.includes(app.get().phase)) changesLeft++
+  else halfChanged.set(item, { room, text, from })
 }
+/** Changes that nobody saved before the app locked. They aren't written down, since the message can disappear. */
+let changesLeft = 0
 type Answers = { reply_to?: string | null }
 type Voice = Ready & Answers
 /** Those that couldn't be sent, or that were interrupted, the oldest first. Each waits until it's sent or thrown away. */
@@ -239,7 +230,8 @@ app.subscribe(() => {
   phaseBefore = phase
   if (phase === 'ready' && leftByLock) say(`${leftByLock === 1 ? 'One file wasn’t' : `${leftByLock} files weren’t`} sent, because the app locked. Choose ${leftByLock === 1 ? 'it' : 'them'} again.`, 'error')
   if (phase === 'ready' && voicesLeft) say(voicesLeft === 1 ? 'A voice message wasn’t sent, because the app locked.' : `${voicesLeft} voice messages weren’t sent, because the app locked.`, 'error')
-  if (phase === 'ready' || phase === 'signed_out') leftByLock = voicesLeft = 0
+  if (phase === 'ready' && changesLeft) say('A message still says what it said before: the app locked before your change was saved.', 'error')
+  if (phase === 'ready' || phase === 'signed_out') leftByLock = voicesLeft = changesLeft = 0
 })
 /** Signing out. Without a connection the server doesn't hear of it, and the person has to know. */
 export async function signOut() {
@@ -312,6 +304,8 @@ export function openOrShow(room: string) {
 
 export async function openChat(room: string, event: string | null = null) {
   if (!canOpen()) return void (tapped = room)
+  // It's open already, and nothing else would take the mark off.
+  if (openRoom.get() === room && rooms.get()?.find((one) => one.id === room)?.marked_unread) void markRead(room)
   openRoom.set(room)
   wantedEvent.set(event)
   return load(room, false)
@@ -522,7 +516,7 @@ listen('trust.unreachable', ({ room, people }: { room: string; people: string[] 
   news.forEach((user) => told.add(`${room} ${user}`))
   if (news.length) say(`${news.map(shortName).join(', ')} can’t read this yet: the server didn’t hand over a key for them.`, 'error')
 })
-listen('timeline.not_changed', ({ why }: { why: string }) => say(why === 'refused' ? 'The server didn’t take your change, so the message is as it was.' : 'Someone has joined since that message was sent, so your change wasn’t sent. Change it again if they may read it.', 'error'))
+listen('timeline.not_changed', ({ why }: { why: string }) => say(why === 'left' ? 'They have left this chat, so your change wasn’t sent.' : why === 'refused' ? 'The server didn’t take your change, so the message is as it was.' : 'Someone has joined since that message was sent, so your change wasn’t sent. Change it again if they may read it.', 'error'))
 listen('rooms.not_sent', ({ name, waited }: { name: string; waited: number }) => say(`You left ${name} on another device. ${waited === 1 ? 'A message that waited here wasn’t sent' : `${waited} messages that waited here weren’t sent`}.`, 'error'))
 listen('app.missed_events', () => void refresh())
 /** Chats that went from this device. The text box of one goes a moment later, and keeps nothing any more. */
@@ -613,6 +607,7 @@ function forget() {
   for (const waiting of unsentVoices.values()) voicesLeft += waiting.length
   unsentVoices.clear()
   unsentFiles.clear()
+  changesLeft += halfChanged.size
   halfChanged.clear()
   onItsWay.clear()
   beingSaved.clear()
