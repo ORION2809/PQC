@@ -37,7 +37,7 @@ for (const line of read('findings.jsonl').split('\n').filter(Boolean)) {
   if (!one.private) for (const line of before(one)) console.log('  before', line)
 }
 // What the engine of a device said that got stuck: each thing once, with its first time and how often.
-const stuck = read('findings.jsonl').split('\n').filter(Boolean).map((line) => JSON.parse(line)).filter((one) => /^(endless-wait|missing|stays-offline|history-won’t-load|unreadable|never-leaves|order|text-differs|failed-stays|lost|deleted-shows|reactions-differ|picture-stays|not-at-home)$/.test(one.check) && !one.private)
+const stuck = read('findings.jsonl').split('\n').filter(Boolean).map((line) => JSON.parse(line)).filter((one) => /^(endless-wait|stands-still|unread-stays|search-misses|stranger|missing|stays-offline|history-won’t-load|unreadable|never-leaves|order|text-differs|failed-stays|lost|deleted-shows|reactions-differ|picture-stays|not-at-home)$/.test(one.check) && !one.private)
 for (const device of new Set(stuck.flatMap((one) => [one.device, one.whose]).filter(Boolean))) {
   const said = new Map()
   // eslint-disable-next-line no-control-regex

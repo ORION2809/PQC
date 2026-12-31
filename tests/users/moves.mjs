@@ -431,7 +431,7 @@ export const MOVES = {
       await g.page.getByLabel('Search chats and messages').fill(word)
       const found = await until(async () => (await g.page.locator('.chat-list .list-heading').count()) > 0, 15_000)
       await wait(300)
-      const list = await g.page.locator('.chat-list .preview').allTextContents()
+      const list = await g.page.locator('.chat-list .preview').allTextContents(), stands = await g.page.locator('.chat-list .empty h3, .chat-list input[type=search]').evaluateAll((all) => all.map((one) => one.value ?? one.textContent)).catch(() => null)
       const there = (await g.rooms())?.some((one) => one.id === room && !one.invited)
       if (found && jump) {
         // What was found opens, and the message is shown.
@@ -447,8 +447,8 @@ export const MOVES = {
         const ask = () => g.page.evaluate((query) => window.ear.run('timeline.search', { query }).then((one) => JSON.stringify(one).slice(0, 300), (one) => one.message), word)
         const event = [...c.book.events].filter(([, key]) => key.endsWith(` ${token}`)).map(([id]) => id)
         const sent = [...(c.book.server?.() ?? new Map()).values()].flat().find((one) => event.includes(one.id))?.at
-        const engine = [await ask()]; await wait(20_000); engine.push(await ask())
-        return { finding: 'search-misses', words: 'Search finds nothing for a word that this person wrote themselves', seen: { word, token, list, sent: sent ? c.book.now() - sent : null, engine } }
+        const began = Date.now(), engine = [await ask()]; engine.push(`after ${Date.now() - began} ms`); await wait(20_000); engine.push(await ask())
+        return { finding: 'search-misses', words: 'Search finds nothing for a word that this person wrote themselves', seen: { word, token, stands, list, sent: sent ? c.book.now() - sent : null, engine } }
       }
     },
   },
