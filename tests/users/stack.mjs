@@ -247,7 +247,7 @@ async function line(ports, seed, port = 0) {
       // 'halfway': messages arrive, but their answers get lost, and no news come.
       || me.mode === 'halfway' && /\/send\/m\.room\./.test(request.url) && 'send'
       || (me.mode === 'lost' || me.mode === 'deaf') && !/GET/.test(request.method) && !/\/sync(\?|$)/.test(request.url) && `${request.method} ${request.url.split('?')[0]}`
-    const slow = me.mode === 'slow' ? dice.between(300, 2500) : bad ? dice.between(0, 600) : 0
+    const slow = me.mode === 'slow' ? dice.between(300, 2500) : bad ? dice.between(0, 600) : /\/sync(\?|$)/.test(request.url) ? 0 : me.far ?? 0
     const port = request.url.startsWith('/_nacre/call/') ? ports.tickets : ports.synapse
     let asked = ''
     setTimeout(() => {

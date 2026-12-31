@@ -537,7 +537,11 @@ impl Engine {
             }
             active.add_to_today(one.from.clone(), fetched).await;
             match result {
-                Ok(_) => return self.is_here(active, file).await,
+                Ok(_) if is_cached(&active.client, &one.source).await => {
+                    return self.is_here(active, file).await;
+                }
+                // It came, and there's no space to keep it.
+                Ok(_) => one.no_space = true,
                 Err(error) => {
                     tracing::warn!("A file didn't get here: {error}");
                     if error.code == "not_found" {
@@ -567,12 +571,7 @@ impl Engine {
     /// Nothing to wait for any more.
     async fn is_here(&self, active: &Active, file: &MediaSource) {
         // Most files never waited, and to change the list writes all of it.
-        if !active
-            .waiting()
-            .await
-            .iter()
-            .any(|one| is(&one.source, file))
-        {
+        if !active.is_waiting(file).await {
             return;
         }
         let later = active.files_for_later().await;
@@ -615,10 +614,11 @@ impl Engine {
             active.add_to_today(from, fetched).await;
         }
         // One that the server has deleted won't come any more either.
-        if bytes
-            .as_ref()
-            .map_or_else(|error| error.code == "not_found", |_| true)
-        {
+        let over = match &bytes {
+            Ok(_) => active.is_waiting(&source).await && is_cached(&active.client, &source).await,
+            Err(error) => error.code == "not_found",
+        };
+        if over {
             self.is_here(active, &source).await;
         }
         bytes
@@ -657,6 +657,10 @@ impl Active {
             }
         }
         all.clone().unwrap_or_default()
+    }
+
+    async fn is_waiting(&self, file: &MediaSource) -> bool {
+        self.waiting().await.iter().any(|one| is(&one.source, file))
     }
 
     async fn change_waiting(&self, change: impl FnOnce(&mut Vec<Waiting>)) {

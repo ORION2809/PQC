@@ -295,15 +295,22 @@ impl Engine {
                         "You accepted this invitation on another device. The chat is in your list now.",
                     ));
                 }
-                hand_over(&room).await;
+                hand_over(&room, &[]).await;
                 let heard = AtomicBool::default();
                 if room.state() == RoomState::Joined {
                     // Nobody waits long for that.
                     let told = let_in::tell_that_we_go(&room, &heard);
                     let _ = tokio::time::timeout(Duration::from_secs(3), told).await;
-                    // The other admin can have gone in the meantime.
-                    let again = hand_over(&room);
-                    let _ = tokio::time::timeout(Duration::from_secs(3), again).await;
+                    // The other admin can have gone in the meantime, or goes at the same moment.
+                    let again = async {
+                        let gone = which_admins_go(&room).await;
+                        let gone = gone.unwrap_or_else(|error| {
+                            tracing::warn!("Nobody knows if another admin goes: {error}");
+                            Vec::new()
+                        });
+                        hand_over(&room, &gone).await;
+                    };
+                    let _ = tokio::time::timeout(Duration::from_secs(8), again).await;
                 }
                 // The others have heard it, and write no more until somebody who has said this is
                 // out. So a break in the middle must not leave this person in.
@@ -1331,6 +1338,10 @@ const GOES_ON: Duration = Duration::from_secs(180);
 static SLOW: std::sync::Mutex<BTreeSet<OwnedRoomId>> = std::sync::Mutex::new(BTreeSet::new());
 static CAUGHT_UP: std::sync::Mutex<Vec<OwnedRoomId>> = std::sync::Mutex::new(Vec::new());
 static CATCHES_UP: tokio::sync::Notify = tokio::sync::Notify::const_new();
+/// An admin says in the group that they're about to leave it.
+const GOES: &str = "io.github.orion2809.goes";
+/// For so long that counts, in milliseconds.
+const GOES_FOR: u64 = 2 * 60 * 1000;
 /// How long to go on trying to leave once the others have heard it.
 const LEAVES_FOR: Duration = Duration::from_secs(30);
 
@@ -2192,8 +2203,8 @@ fn since(member: &RoomMember) -> impl Ord + use<> {
 }
 
 /// The same, going by what the server says now. This device may not know yet that the other admin
-/// left, or gave the role up.
-async fn heir_now(room: &Room) -> Option<OwnedUserId> {
+/// left, or gave the role up. Those in `gone` are about to leave.
+async fn heir_now(room: &Room, gone: &[OwnedUserId]) -> Option<OwnedUserId> {
     if room.state() != RoomState::Joined || is_direct(room).await {
         return None;
     }
@@ -2209,7 +2220,11 @@ async fn heir_now(room: &Room) -> Option<OwnedUserId> {
         let made_it = |member: &RoomMember| member.power_level() == UserPowerLevel::Infinite;
         may_change_roles(&list, user) || known(user).is_some_and(made_it)
     };
-    let others: Vec<_> = there.joined.keys().filter(|user| *user != own).collect();
+    let others: Vec<_> = there
+        .joined
+        .keys()
+        .filter(|user| *user != own && !gone.contains(user))
+        .collect();
     if !may(own) || others.iter().any(|user| may(user)) {
         return None;
     }
@@ -2401,9 +2416,41 @@ fn with_level(mut list: Value, user: &UserId, level: i64) -> Option<Value> {
     Some(list)
 }
 
+/// Say that this admin goes, and look which others said the same.
+///
+/// If two go at the same moment, each would leave the group to the other. The server puts one of the two
+/// words before the other, and whoever looks after saying their own can't miss the first one.
+async fn which_admins_go(room: &Room) -> Result<Vec<OwnedUserId>> {
+    let there = joined_members::v3::Request::new(room.room_id().to_owned());
+    let (list, there) = tokio::join!(newest_roles(room), room.client().send(there));
+    let (list, there) = (list?, there?);
+    let own = room.own_user_id();
+    let is_other = |user: &OwnedUserId| user != own && may_change_roles(&list, user);
+    let admins: Vec<_> = there.joined.into_keys().filter(is_other).collect();
+    if admins.is_empty() || !may_oneself(room, &list, GOES).await {
+        return Ok(Vec::new());
+    }
+    let now = crate::clock::there();
+    room.send_state_event_raw(GOES, own.as_str(), json!({ "at": now }))
+        .await?;
+    let ask = async |user: OwnedUserId| {
+        let ask = get_state_event_for_key::v3::Request::new(
+            room.room_id().to_owned(),
+            GOES.into(),
+            user.to_string(),
+        );
+        let word = room.client().send(ask).await.ok()?;
+        let word: Value = serde_json::from_str(word.event_or_content.get()).ok()?;
+        // One from long ago is from somebody who has come back, or who couldn't leave.
+        (word["at"].as_u64()?.abs_diff(now) < GOES_FOR).then_some(user)
+    };
+    let all = join_all(admins.into_iter().map(ask)).await;
+    Ok(all.into_iter().flatten().collect())
+}
+
 /// Leaves a group with an admin, before the only one goes. It's no reason to stay if that fails.
-async fn hand_over(room: &Room) {
-    if let Some(user) = heir_now(room).await
+async fn hand_over(room: &Room, gone: &[OwnedUserId]) {
+    if let Some(user) = heir_now(room, gone).await
         && let Err(error) = set_level(room, &user, 100).await
     {
         tracing::warn!("The group is left without an admin: {error}");
@@ -2413,14 +2460,14 @@ async fn hand_over(room: &Room) {
 /// The same for every group, before an account goes. The password has to be right already.
 pub(crate) async fn hand_all_over(client: &Client, password: &str) -> Result<()> {
     let rooms = client.joined_rooms();
-    let heirs = join_all(rooms.iter().map(heir_now)).await;
+    let heirs = join_all(rooms.iter().map(|room| heir_now(room, &[]))).await;
     let left_alone = rooms.iter().zip(heirs);
     let left_alone: Vec<_> = left_alone
         .filter_map(|(room, heir)| heir.map(|_| room))
         .collect();
     if !left_alone.is_empty() {
         crate::account::check_password(client, password).await?;
-        join_all(left_alone.into_iter().map(hand_over)).await;
+        join_all(left_alone.into_iter().map(|room| hand_over(room, &[]))).await;
     }
     Ok(())
 }

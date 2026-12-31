@@ -172,7 +172,7 @@ function messages() {
       event: one.dataset.event ?? null, own: one.dataset.own === 'true', state: one.dataset.state, quiet: bubble.classList.contains('quiet'),
       text: words, quote: bubble.querySelector('.quoted span')?.textContent ?? null, edited: /edited/.test(bubble.querySelector('.meta')?.textContent ?? ''),
       file: bubble.querySelector('.file b')?.textContent ?? bubble.querySelector('.picture-button')?.getAttribute('aria-label') ?? (bubble.querySelector('.sound') ? 'sound' : null),
-      broken: Boolean(bubble.querySelector('.picture-gone')), warning: one.querySelector('.warning:not(.failed)')?.textContent.trim() ?? null,
+      broken: Boolean(bubble.querySelector('.picture-gone')), why: bubble.querySelector('.picture-gone')?.dataset.why, warning: one.querySelector('.warning:not(.failed)')?.textContent.trim() ?? null,
       reactions: [...one.querySelectorAll('.reactions button')].map((button) => `${button.firstChild.textContent}${button.querySelector('small')?.textContent ?? 1}${button.getAttribute('aria-pressed') === 'true' ? '*' : ''}`).sort(),
       tick: one.querySelector('.meta svg[aria-label]:last-child')?.getAttribute('aria-label') ?? null,
       dies: Boolean(bubble.querySelector('.meta [aria-label=Disappears]')),

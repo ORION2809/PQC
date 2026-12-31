@@ -864,13 +864,18 @@ impl<'a> IntoFuture for GetMediaContentRequest<'a> {
                 .await?;
 
             if use_cache {
-                media
+                // Not part of the upstream SDK, which fails here: whoever asked can
+                // have the file, also if there's no space to keep it.
+                if let Err(error) = media
                     .client
                     .media_store()
                     .lock()
                     .await?
                     .add_media_content(request, content.clone(), IgnoreMediaRetentionPolicy::No)
-                    .await?;
+                    .await
+                {
+                    tracing::warn!("A file couldn't be kept: {error}");
+                }
             }
 
             Ok(content)

@@ -359,7 +359,7 @@ function Picture({ kind, file, away }: { kind: string; file: FileInfo; away: boo
   // Without a small picture the whole one is fetched. A large one only when someone asks for it.
   const waits = small ? smallAway : kind === 'image' && (away || !((file.info?.size ?? Infinity) <= 2e6))
   const shown = small ?? (kind === 'image' ? file.source : null)
-  const { url, failed } = useMedia(waits ? null : shown, small ? 'image/jpeg' : file.info?.mimetype, true, small ? file.info?.thumbnail_info?.size : file.info?.size, true)
+  const { url, failed, why } = useMedia(waits ? null : shown, small ? 'image/jpeg' : file.info?.mimetype, true, small ? file.info?.thumbnail_info?.size : file.info?.size, true)
   const [w, h] = [file.info?.w || 4, file.info?.h || 3]
   /** Damaged, or of a kind that this system doesn't know. */
   const [broken, setBroken] = useState<string | null>(null)
@@ -368,7 +368,7 @@ function Picture({ kind, file, away }: { kind: string; file: FileInfo; away: boo
   return (
     <>
       <button type="button" className="picture-button" style={{ width, aspectRatio: `${w} / ${h}` }} onClick={() => setOpen(true)} aria-label={`Open ${FILE_WORDS[kind].toLowerCase()} ${file.name}${kind === 'video' && file.info?.duration ? `, ${length(file.info.duration)}` : ''}${instead && `, ${instead}`}`}>
-        {url && !instead ? <img src={url} alt="" onError={() => setBroken(url)} /> : instead ? <span className="picture-gone">{instead}</span> : !away && <span className="picture-wait" />}
+        {url && !instead ? <img src={url} alt="" onError={() => setBroken(url)} /> : instead ? <span className="picture-gone" data-why={why ?? (url ? 'damaged' : undefined)}>{instead}</span> : !away && <span className="picture-wait" />}
         {kind === 'video' && <span className="play"><Play size={24} fill="currentColor" aria-hidden /></span>}
         {kind === 'video' && file.info?.duration && <span className="duration">{length(file.info.duration)}</span>}
       </button>
