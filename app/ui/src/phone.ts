@@ -1,13 +1,13 @@
 /** What a phone does around the page: its bars, its keyboard and its back button. */
 import { stayAwake } from './awake'
 import { call } from './call'
-import { app, notify, openRoom, secretsShown, shieldScreen, stayConnected } from './store'
+import { app, connection, notify, openRoom, secretsShown, shieldScreen, stayConnected } from './store'
 import { APPLE_TOUCH, shieldScreenHere, OPEN_WINDOWS } from './system'
 
 declare global {
   interface Window {
     /** Made by MainActivity.kt. */
-    NacreScreen?: { ready(): void; pressed(): string; dark(on: boolean): void; keep(call: boolean, connected: boolean): void; expects(on: boolean): void; ring(on: boolean): void; awake?(on: boolean): void; fills?(on: boolean): void; headset?(): boolean; shield(on: boolean): void; guard?(on: boolean): void; copySecret(text: string): void }
+    NacreScreen?: { ready(): void; pressed(): string; dark(on: boolean): void; keep(call: boolean, connected: boolean, offline: boolean): void; expects(on: boolean): void; ring(on: boolean): void; awake?(on: boolean): void; fills?(on: boolean): void; headset?(): boolean; shield(on: boolean): void; guard?(on: boolean): void; copySecret(text: string): void }
     nacreBars?: (top: number, bottom: number) => void
     nacreBack?: () => boolean
     nacreHeadset?: () => void
@@ -84,17 +84,27 @@ if (window.NacreScreen) {
   new MutationObserver(soon).observe(root, { attributeFilter: ['data-theme'], childList: true, subtree: true })
   soon()
   let told = ''
+  let offline = false
   const keep = () => {
     const now = call.get()
     // A locked app has forgotten its keys and hears nothing. Android's notice mustn't promise more.
     const connected = stayConnected.get() && notify.get().on && app.get().phase === 'ready'
     // Android asks for each permission when it's needed, so tell it again when something new is used.
-    const news = `${connected} ${now ? `${now.status === 'connecting'} ${now.mic} ${now.camera}` : ''}`
+    const news = `${connected} ${offline} ${now ? `${now.status === 'connecting'} ${now.mic} ${now.camera}` : ''}`
     if (news === told) return
     told = news
-    screen.keep(now !== null, connected)
+    screen.keep(now !== null, connected, offline)
   }
   for (const store of [call, app, notify, stayConnected]) store.subscribe(keep)
+  // Its notice says that messages can come. Not when there has been no connection for a while.
+  let gone = 0
+  connection.subscribe(() => {
+    if (connection.get() !== 'online') return void (gone ||= setTimeout(() => { offline = true; keep() }, 60_000))
+    clearTimeout(gone)
+    gone = 0
+    offline = false
+    keep()
+  })
   // A password manager can help with signing in and with the recovery key. It gets all that stands in a page for that,
   // so it isn't asked where people write messages or their passcode.
   let fills: boolean | undefined

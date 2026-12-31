@@ -7,7 +7,7 @@ import { listen, run } from '../engine'
 import { length } from '../format'
 import { app, attempt, connection, markRead, openChat, ringing, rooms, say, stopRinging, useStore } from '../store'
 import { endCall, showCall } from '../notifications'
-import { closeWindows, guardPresses, inView, OPEN_WINDOWS } from '../system'
+import { closeWindows, guardPresses, headsetAllowed, inView, OPEN_WINDOWS } from '../system'
 import type { Ringing, RoomInfo } from '../types'
 
 export function CallLayer() {
@@ -85,8 +85,12 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
   useRing(below || !seen ? null : 'in')
   useEffect(() => {
     const chat = () => rooms.get()?.find((one) => one.id === ring.room)
-    const about = chat()
-    if (about && showCall(about, ring.video ? 'Video call' : 'Voice call')) setSeen(true)
+    const tell = () => { const about = chat(); return Boolean(about && showCall(about, ring.video ? 'Video call' : 'Voice call')) }
+    if (tell()) setSeen(true)
+    // It began on the screen, and goes on ringing behind another app or in the dark.
+    const away = () => void (inView() || wasMissed || tell())
+    document.addEventListener('visibilitychange', away)
+    addEventListener('blur', away)
     let wasMissed = false
     const missed = () => {
       wasMissed = true
@@ -118,6 +122,8 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
       else if (members && (seen || ++empty >= 8)) missed()
     }, 1000)
     return () => {
+      document.removeEventListener('visibilitychange', away)
+      removeEventListener('blur', away)
       clearTimeout(end)
       clearInterval(check)
       stop.forEach((one) => one())
@@ -400,6 +406,8 @@ function DeviceDialog({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     const look = () => kinds.forEach(([kind]) => devices(kind).then((list) => setAll((now) => ({ ...now, [kind]: list }))))
     look()
+    // The system hides a headset that was connected in the middle of the call, until the person allows it.
+    void headsetAllowed().then(look)
     // Someone opens this, finds their headset missing and plugs it in.
     const media = navigator.mediaDevices
     media?.addEventListener('devicechange', look)

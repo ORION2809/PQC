@@ -7381,6 +7381,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         await wait(2500); for (const g of [ann, ben]) g.engine.line.far = slow
         one.left = await Promise.all([ask(ann, 'rooms.leave', { room }), ask(ben, 'rooms.leave', { room })]).then((all) => all.map((one) => one.error ?? true)); for (const g of [ann, ben]) g.engine.line.far = 0
         const alone = await until(async () => ((await ask(cleo, 'rooms.info', { room })).people ?? []).length === 1, 20_000); await wait(1500); one.admins = await admins(); seen.push(one)
+        if (!one.admins.includes(cleo.owner.user)) one.events = c.world.ask(`select e.type type, e.sender who, e.origin_server_ts at, j.json json from events e join event_json j using (event_id) where e.room_id = '${room}' and e.type in ('m.room.power_levels', 'm.room.member', 'io.github.orion2809.goes') order by e.stream_ordering`).slice(-9).map((event) => { const { content } = JSON.parse(event.json); return [event.at % 1_000_000, event.type.split('.').at(-1), event.who, JSON.stringify(content.membership ?? content.at ?? content.users)].join(' ') })
         if (!alone) return { there: null, seen }
       }
       return { there: seen.some((one) => !one.admins.includes(cleo.owner.user)), seen }
@@ -8034,10 +8035,10 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       await lena.enter(room); lena.engine.line.set('cut'); await wait(1500)
       try {
         await lena.button('Chat details').click(); await lena.page.getByText(/^Block /).click(); await lena.page.getByRole('dialog').getByRole('button', { name: 'Block', exact: true }).click()
-        seen.said = await until(async () => (await lena.page.locator('.toast').allInnerTexts()).find((one) => /connection|reached/.test(one)), 20_000)
+        seen.said = await until(async () => (await lena.page.locator('.toast').allInnerTexts()).find((one) => /connection|reached/.test(one)), 20_000); await wait(5500)
       } finally { lena.engine.line.set('good') }
-      seen.goes = Boolean(await until(async () => !(await lena.rooms())?.some((one) => one.id === room), 50_000)); await ask(lena, 'people.block', { user: hal.owner.user, on: false })
-      return { there: !seen.said ? null : !/is blocked/.test(seen.said) || !seen.goes, seen }
+      seen.goes = Boolean(await until(async () => !(await lena.rooms())?.some((one) => one.id === room), 50_000)); await wait(700); seen.blames = (await lena.page.locator('.toast').allInnerTexts()).some((one) => /another device/.test(one)); await ask(lena, 'people.block', { user: hal.owner.user, on: false })
+      return { there: !seen.said ? null : !/is blocked/.test(seen.said) || !seen.goes || seen.blames, seen }
     },
   },
   B582: {
@@ -8108,6 +8109,46 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       const { counts } = ann.engine.line, before = counts.unheard ?? 0; ann.engine.line.set('lost'); try { seen.answer = (await ask(ann, 'rooms.remove', { room, user: ben.owner.user })).error ?? true; seen.met = (counts.unheard ?? 0) > before } finally { ann.engine.line.set('good') }
       seen.out = Boolean(await until(async () => !((await ask(cleo, 'rooms.info', { room })).people ?? []).some((one) => one.user_id === ben.owner.user), 15_000))
       return { there: !seen.met || !seen.out ? null : seen.answer !== true, seen }
+    },
+  },
+  B588: {
+    words: 'Someone reads further up with a question open there when the connection comes back after a while: they stand somewhere else afterwards, and what they never got to counts as read',
+    async run({ ann, ben }, c) {
+      const room = await longChat(c, ann, ben, 'Held place', 120), seen = {}; await ann.enter(room); await until(async () => (await ann.messages()).length > 20, 10_000); await wait(1000)
+      for (let n = 0; n < 5; n++) { await ann.page.locator('.timeline').hover(); await ann.page.mouse.wheel(0, -900); await wait(250) }
+      const before = await reading(ann); await ann.page.locator('.bubble', { hasText: before.text }).first().click({ button: 'right' }); await ann.page.locator('.menu').getByText('Forward').click(); const window_ = ann.page.getByRole('dialog', { name: /^Forward to/ }); await window_.waitFor()
+      ann.engine.line.set('cut'); await wait(1500); await sayMany(ben, room, 'Meanwhile', 160); ann.engine.line.set('good')
+      const unread = async () => (await ann.rooms())?.find((one) => one.id === room)?.unread ?? 0
+      if (!await until(async () => /^Meanwhile/.test((await ann.rooms())?.find((one) => one.id === room)?.preview?.content.text ?? ''), 45_000)) return { there: null, seen: 'no news' }
+      await until(async () => (await unread()) >= 150, 15_000); seen.waiting = await unread()
+      await wait(1500); seen.stands = await window_.count(); seen.behind = [await reading(ann), await unread()]; await ann.page.keyboard.press('Escape'); await window_.waitFor({ state: 'detached' })
+      const after = await until(async () => { const now = await reading(ann); return now.text === before.text && now }, 12_000); await wait(1500); Object.assign(seen, { before, after: after || await reading(ann), unread: await unread() })
+      return { there: !seen.stands || !after || Math.abs(after.at - before.at) > 60 || seen.unread < 150, seen }
+    },
+  },
+  B589: {
+    words: 'Two admins give the role up one right after the other: nobody is left who can change anything in the group',
+    async run({ ann, ben, cleo }, c) {
+      const room = await c.together(ann.owner, [ben.owner, cleo.owner], `Last one ${Date.now() % 1000}`), seen = {}; for (const one of [ben, cleo]) await ask(ann, 'rooms.set_role', { room, user: one.owner.user, admin: true })
+      const admins = async () => ((await ask(cleo, 'rooms.info', { room })).people ?? []).filter((one) => one.admin).length
+      if (!await until(async () => (await admins()) === 3, 20_000)) return { there: null, seen: 'not three' }
+      await wait(2000); await ask(ann, 'rooms.leave', { room }); await until(async () => (await admins()) === 2, 20_000)
+      seen.first = (await ask(ben, 'rooms.set_role', { room, user: ben.owner.user, admin: false })).error ?? true; seen.second = (await ask(cleo, 'rooms.set_role', { room, user: cleo.owner.user, admin: false })).error ?? true; await wait(1500); seen.left = await admins()
+      return { there: !seen.left, seen }
+    },
+  },
+  B590: {
+    words: 'A call begins to ring on the screen, and the person goes to another app: it rings on there, and nothing says who calls',
+    async run({ ann, ben, pair }) {
+      const seen = {}; await settings(ann, 'Notifications'); await listens(ann); await ann.home(); await ben.enter(pair)
+      try {
+        await ben.button('Voice call').click(); if (!await until(async () => (await ann.look()).incoming, 20_000)) return { there: null, seen: 'it doesn’t ring' }
+        await wait(500); seen.before = await ann.page.evaluate(() => window.notes.length)
+        await ann.page.evaluate(() => { document.hasFocus = () => false; document.dispatchEvent(new Event('visibilitychange')) }); await wait(700)
+        seen.notes = await ann.page.evaluate(() => window.notes.map((one) => one.body)); seen.rings = (await ann.look()).incoming
+      } finally { await ann.page.evaluate(() => { document.hasFocus = () => true }); await ben.button('Leave the call').click().catch(() => {}); await until(async () => !(await ann.look()).incoming, 10_000) }
+      seen.goes = await ann.page.evaluate(() => window.notes.every((one) => one.closed || one.body !== 'Voice call'))
+      return { there: seen.before || !seen.rings ? null : !seen.notes.includes('Voice call'), seen }
     },
   },
 }

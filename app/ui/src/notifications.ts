@@ -5,7 +5,7 @@ import { sameNames, whose, wrote } from './whose'
 import { inApp } from './engine'
 import { unmarked } from './names'
 import { hasPassed } from './shown'
-import { app, notify, openOrShow, openRoom, recoveryKept, ringing, rooms, Store } from './store'
+import { app, followed, notify, openOrShow, openRoom, recoveryKept, ringing, rooms, Store } from './store'
 import { APPLE_TOUCH, closeWindows, inView, isCovered, PHONE } from './system'
 import type { AppState, RoomSummary } from './types'
 
@@ -104,6 +104,7 @@ export function useNotifications(state: AppState) {
 function follow(room: string) {
   closeWindows()
   call.set((now) => now && { ...now, small: true })
+  followed.set((n) => n + 1)
   openOrShow(room)
 }
 

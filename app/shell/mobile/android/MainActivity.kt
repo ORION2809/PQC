@@ -114,7 +114,7 @@ class MainActivity : TauriActivity() {
 
     override fun onDestroy() {
         Ring.set(this, false)
-        CallService.set(this, call = false, stay = false)
+        CallService.set(this, call = false, stay = false, offline = false)
         super.onDestroy()
     }
 
@@ -164,7 +164,7 @@ class MainActivity : TauriActivity() {
 
         /** What goes on while another app is in front. Called again when the camera is turned on. */
         @JavascriptInterface
-        fun keep(call: Boolean, connected: Boolean) = runOnUiThread { CallService.set(this@MainActivity, call, connected) }
+        fun keep(call: Boolean, connected: Boolean, offline: Boolean) = runOnUiThread { CallService.set(this@MainActivity, call, connected, offline) }
 
         @JavascriptInterface
         fun ring(on: Boolean) = Ring.set(this@MainActivity, on)

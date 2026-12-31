@@ -15,6 +15,8 @@ mod clipboard;
 #[cfg(target_os = "linux")]
 #[path = "clipboard_linux.rs"]
 mod clipboard;
+#[cfg(desktop)]
+mod closing;
 #[cfg(target_os = "ios")]
 mod cover;
 #[cfg(windows)]
@@ -305,6 +307,10 @@ pub fn run() {
             came_from_elsewhere,
             copy_secret,
             show_unread,
+            #[cfg(desktop)]
+            closing::in_call,
+            #[cfg(desktop)]
+            closing::close_app,
             #[cfg(target_os = "linux")]
             dropped::read_dropped,
             driver::test_answer
@@ -315,9 +321,17 @@ pub fn run() {
         came_from_elsewhere,
         copy_secret,
         show_unread,
+        #[cfg(desktop)]
+        closing::in_call,
+        #[cfg(desktop)]
+        closing::close_app,
         #[cfg(target_os = "linux")]
         dropped::read_dropped
     ]);
+    #[cfg(desktop)]
+    let builder = builder
+        .manage(closing::InCall::default())
+        .on_window_event(closing::on_window_event);
     #[cfg(target_os = "linux")]
     let builder = builder
         .manage(dropped::Dropped::default())
@@ -341,6 +355,14 @@ pub fn run() {
                 use tauri_plugin_notification::NotificationExt;
                 let app = _app.clone();
                 let _ = _app.notification().on_action(move |_| to_front(&app));
+            }
+            // Its window was closed, and someone clicks it in the Dock.
+            #[cfg(target_os = "macos")]
+            if matches!(_event, tauri::RunEvent::Reopen { .. })
+                && let Some(window) = _app.get_webview_window("main")
+            {
+                let _ = window.show();
+                to_front(_app);
             }
             #[cfg(target_os = "ios")]
             if matches!(_event, tauri::RunEvent::Ready) {

@@ -572,6 +572,8 @@ function SendFiles({ files, onPaste, mentionsOf, onLeft, room, disappearing, rep
         words = ''
         answers.current = null
       } catch (error) {
+        // The app locked while the engine was given this one.
+        if (app.get().phase !== 'ready' || code(error) === 'signed_out') return byLock(these.length - index)
         say(files.length > 1 ? `${file.name}: ${problem(error)}` : problem(error), 'error')
         left.push(file)
         // One file can be too big, or not be there any more. Anything else stands in the way of the others as well.

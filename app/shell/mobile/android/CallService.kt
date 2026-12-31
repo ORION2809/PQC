@@ -40,6 +40,7 @@ class CallService : Service() {
             return START_NOT_STICKY
         }
         val call = intent.getBooleanExtra(CALL, false)
+        offline = intent.getBooleanExtra(OFFLINE, false)
         val shown = show(call, kinds(call)) || show(call, waiting())
         starting = false
         if (!shown || !wanted) stopSelf()
@@ -90,8 +91,8 @@ class CallService : Service() {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, channel)
             .setSmallIcon(R.drawable.ic_stat_nacre)
-            .setContentTitle(if (call) "You’re in a call" else "Nacre stays open")
-            .setContentText(if (call) "Tap to go back to it." else "So messages and calls reach you, as long as there’s a connection.")
+            .setContentTitle(if (call) "You’re in a call" else if (offline) "No connection" else "Nacre stays open")
+            .setContentText(if (call) "Tap to go back to it." else if (offline) "Nacre tries again by itself." else "So messages and calls reach you, as long as there’s a connection.")
             .setContentIntent(open)
             .setCategory(if (call) Notification.CATEGORY_CALL else Notification.CATEGORY_SERVICE)
             .setOngoing(true)
@@ -103,6 +104,9 @@ class CallService : Service() {
         private const val ID = 1
         private const val CLOSED = 2
         private const val CALL = "call"
+        private const val OFFLINE = "offline"
+        /** For so long that the notice mustn’t promise anything. */
+        private var offline = false
         private var running = false
         /** Android was asked for the service and it isn't up yet. */
         private var starting = false
@@ -131,12 +135,12 @@ class CallService : Service() {
             manager.notify(CLOSED, notice)
         }
 
-        fun set(context: Context, call: Boolean, stay: Boolean) {
+        fun set(context: Context, call: Boolean, stay: Boolean, offline: Boolean) {
             wanted = call || stay
             // Android closes the whole app when a service that it was asked for is stopped before it
             // showed its notice. This one stops itself as soon as it did.
             if (!wanted && starting) return
-            val service = Intent(context, CallService::class.java).putExtra(CALL, call)
+            val service = Intent(context, CallService::class.java).putExtra(CALL, call).putExtra(OFFLINE, offline)
             try {
                 when {
                     !wanted -> context.stopService(service)

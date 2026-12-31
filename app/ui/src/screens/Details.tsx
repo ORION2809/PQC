@@ -66,13 +66,16 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
   const heir = info.people.find((one) => one.user_id === info.heir)
   const leave = async (blocked = false) => {
     leaving.add(room.id)
+    let later = false
     const left = await attempt(run('rooms.leave', { room: room.id }).then(() => true, (error) => {
-      if (!blocked || code(error) !== 'offline') throw error
+      // It can go long after this, and then it was still this person who wanted it.
+      later = code(error) === 'offline'
+      if (!blocked || !later) throw error
       // The engine deletes it as soon as it can.
       say(`${info.name} is blocked. This chat goes as soon as there’s a connection.`)
       return false
     }))
-    setTimeout(() => leaving.delete(room.id), 5000)
+    if (!later) setTimeout(() => leaving.delete(room.id), 5000)
     // On a bad line they can be in another chat by now.
     if (left && openRoom.get() === room.id) openRoom.set(null)
     over()

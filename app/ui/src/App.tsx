@@ -1,16 +1,17 @@
 import { useEffect, useState } from 'react'
-import { leaveCall } from './call'
+import { call, leaveCall } from './call'
 import { travelled } from './format'
 import { CallLayer } from './screens/Call'
 import { Home } from './screens/Home'
 import { Approve, Closed, Damaged, Lock, Recovery, SignInAgain, Welcome } from './screens/Start'
 import { NewDevices } from './screens/Settings'
 import { VerificationDialog } from './screens/Verify'
-import { Mark, Toasts } from './parts/basics'
+import { Confirm, Mark, Toasts } from './parts/basics'
 import { Boundary, Failed } from './parts/Boundary'
 import { useAutoLock } from './lock'
 import { useNotifications } from './notifications'
-import { app, recoveryInSettings, recoveryKept, refresh, say, textSize, theme, today, useStore } from './store'
+import { app, recoveryInSettings, recoveryKept, refresh, say, textSize, theme, today, usePart, useStore } from './store'
+import { inShell, whenClosed } from './system'
 
 /** Goes up when the device comes to another time zone. All times on the page are written anew then. */
 function useTrips() {
@@ -56,10 +57,31 @@ export function App() {
         <Screen phase={state.phase} trips={trips} />
       </Boundary>
       <Boundary instead={(again) => <CallFailed again={again} />}><CallLayer /></Boundary>
+      <Boundary instead={() => null}><Closing /></Boundary>
       <Boundary instead={() => null}><VerificationDialog /></Boundary>
       <Boundary instead={() => null}><NewDevices /></Boundary>
       <Toasts />
     </>
+  )
+}
+
+/** On a computer the app ends when its window is closed. One wrong click must not end a call. */
+function Closing() {
+  const on = usePart(call, Boolean)
+  const [asked, setAsked] = useState(false)
+  useEffect(() => void inShell('in_call', { on: on && !asked }), [on, asked])
+  useEffect(() => whenClosed(() => setAsked(true)), [])
+  if (!asked || !on) return null
+  return (
+    <Confirm title="Leave the call and close Nacre?" action="Close" danger onDone={async (yes) => {
+      if (yes) {
+        await Promise.race([leaveCall(), new Promise((then) => setTimeout(then, 3000))]).catch(() => {})
+        await inShell('close_app')
+      }
+      setAsked(false)
+    }}>
+      <p>Messages and calls reach you only while it’s open. You can make the window small instead.</p>
+    </Confirm>
   )
 }
 

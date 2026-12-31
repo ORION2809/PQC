@@ -9,7 +9,7 @@ import { DOWNLOAD, newer, RELEASES, version } from '../newest'
 import { allowNotifications, askSystem, permitted, SYSTEM_KEEPS_THEM } from '../notifications'
 import { app, attempt, chooseReceipts, connection, identities, lockAfter, notify, passwordStays, readReceipts, say, shieldScreen, signOut, stayConnected, textSize, theme, type Theme, usePart, useStore } from '../store'
 import { call } from '../call'
-import { openLink, PHONE, shieldScreenHere } from '../system'
+import { ENDS_WITH_WINDOW, openLink, PHONE, shieldScreenHere } from '../system'
 import type { Person } from '../types'
 import { PersonRow } from './NewChat'
 import { Prove, Recovery, StartOver } from './Start'
@@ -410,7 +410,7 @@ function NotificationsPage() {
   return (
     <div className="stack">
       <section className="card">
-        <Switch label="Show notifications" hint={PHONE && !window.NacreScreen ? 'An iPhone or iPad only shows them while Nacre is open. Nothing arrives while it’s closed.' : undefined} on={on} onChange={async (on) => {
+        <Switch label="Show notifications" hint={PHONE && !window.NacreScreen ? 'An iPhone or iPad only shows them while Nacre is open. Nothing arrives while it’s closed.' : ENDS_WITH_WINDOW ? 'Closing the window closes Nacre, and nothing arrives then. You can make the window small instead.' : undefined} on={on} onChange={async (on) => {
           if (on && !(await allowNotifications())) return say('Allow notifications for Nacre in your system’s settings.', 'error')
           notify.set({ ...now, on })
         }} />

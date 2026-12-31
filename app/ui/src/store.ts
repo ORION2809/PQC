@@ -184,6 +184,9 @@ export async function handOver(room: string, words: string, send: () => Promise<
   return sent
 }
 /** Voice messages that the engine didn't take. Each stays with its chat until it's sent or thrown away. */
+/** Goes up when someone presses a notification. */
+export const followed = new Store(0)
+
 /** Chats that this person is just leaving, so that nobody tells them. */
 export const leaving = new Set<string>()
 /** What someone made of a message that they were changing, when they went away before it was saved. */

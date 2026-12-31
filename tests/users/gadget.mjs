@@ -198,6 +198,8 @@ export class Gadget {
     this.page.on('dialog', (dialog) => dialog.dismiss().catch(() => {}))
     await this.page.exposeBinding('told', (_, one) => this.heard(this, one))
     await this.page.addInitScript(ear, { skew: this.skew * 1000, sluggish: Number(process.env.NACRE_SLUGGISH ?? 0) })
+    // As many times slower as this says, like a busy test machine or an old phone.
+    if (process.env.NACRE_SLOW_PAGE) await (await this.page.context().newCDPSession(this.page)).send('Emulation.setCPUThrottlingRate', { rate: Number(process.env.NACRE_SLOW_PAGE) })
     await this.page.goto(this.engine.url)
     // On a busy machine the page can lose its line to the engine right at the start. The app itself has no such line.
     for (let tries = 0; tries < 3; tries++) {

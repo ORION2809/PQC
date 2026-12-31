@@ -115,8 +115,11 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
     const { state } = await g.look()
     if (['signed_out', 'needs_approval'].includes(state) && g.owner.key) return signIn(g).then(() => 'signed in again')
     if (state !== 'needs_recovery' || !g.owner.key) return null
-    const create = g.button('Create recovery key'), shown = g.page.getByTestId('recovery-key')
-    await until(async () => { await proves(g); if (await create.count() && await create.isEnabled()) await create.click({ timeout: 2000 }).catch(() => {}); return shown.count() }, 60_000, 2000)
+    const create = g.button('Create recovery key'), shown = g.page.getByTestId('recovery-key'), before = g.owner.key
+    // What they were doing when everyone stopped can still end by itself, and it has the new key then.
+    const over = async () => g.owner.key !== before && (await g.look()).state === 'ready'
+    await until(async () => { if (await over()) return true; await proves(g); if (await create.count() && await create.isEnabled()) await create.click({ timeout: 2000 }).catch(() => {}); return shown.count() }, 60_000, 2000)
+    if (await over()) return 'has a new recovery key'
     g.owner.key = await keep(g)
     return 'kept a new recovery key'
   }
