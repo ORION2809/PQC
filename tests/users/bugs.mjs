@@ -5559,10 +5559,33 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         for (let at = 0; at < 40; at++) { await ask(ann, 'rooms.change', { room, name: `Full of notes ${at}` }); await ask(ann, 'timeline.send', { room, text: `news ${at}` }) }
         const unread = async () => (await ask(ben, 'rooms.list')).rooms?.find((one) => one.id === room)?.unread
         if (!(await until(async () => (await unread()) === 40, 30_000))) return { there: null, seen: { unread: await unread() } }
-        await ben.enter(room); await wait(3000)
+        // Started again: only the newest are on the page, and the others load.
+        await ben.reload(); await ben.enter(room); await wait(3000)
         const seen = await ben.page.evaluate(() => ({ line: !!document.querySelector('.new-line'), next: document.querySelector('.new-line')?.parentElement?.querySelector('.new-line ~ .message')?.innerText?.slice(0, 30) }))
         return { there: !seen.line, seen: { ...seen, unread: await unread() } }
       } finally { await ben.home().catch(() => {}) }
+    },
+  },
+  B354: {
+    words: 'Someone who deleted a group is asked back, and the first message stays closed for good: its key came before the invitation and was thrown away with the old chat',
+    async run({ ann, ben }, c) {
+      const { gadgets: [g] } = c.people.yuki ?? await c.add('yuki', ['phone'])
+      const room = await c.together(ann.owner, [ben.owner, g.owner], 'Asked back'), other = await c.together(ann.owner, [ben.owner, g.owner], 'Another one')
+      try {
+        await ask(ann, 'timeline.send', { room, text: 'before' }); await wait(2000)
+        await ask(g, 'rooms.leave', { room }); await wait(4000)
+        // The invitation is on its way for longer than the key.
+        g.engine.line.late = { path: /\/sync\?/, body: /"conn_id":"room-list"/, ms: 9000 }
+        await wait(1500); const asked = await ask(ann, 'rooms.invite', { room, user: g.owner.user })
+        await ask(ann, 'timeline.send', { room, text: 'welcome back' }); await wait(3000)
+        const here = async () => (await ask(g, 'rooms.list')).rooms?.find((one) => one.id === room), early = Boolean(await here())
+        // Whatever makes the app look for deleted chats.
+        await ask(g, 'rooms.leave', { room: other }); g.engine.line.late = undefined
+        if (!(await until(here, 30_000))) return { there: null, seen: { asked, early, came: false } }
+        await ask(g, 'rooms.accept', { room }); await wait(4000)
+        const items = (await ask(g, 'timeline.open', { room })).items ?? [], got = items.filter((one) => ['message', 'undecryptable'].includes(one.kind)).map((one) => one.text ?? one.kind)
+        return { there: early || !got.length ? null : !got.includes('welcome back'), seen: { asked, early, got } }
+      } finally { g.engine.line.late = undefined }
     },
   },
   B332: {

@@ -69,6 +69,9 @@ struct Gone {
     /// The keys of its messages are in the backup on the server until this says so.
     #[serde(default)]
     unlocked: bool,
+    /// The keys that this device had are gone. What came later isn't, see [`Active::forget_late_keys`].
+    #[serde(default)]
+    emptied: bool,
 }
 
 impl Gone {
@@ -77,6 +80,9 @@ impl Gone {
         self.tell.is_none() && self.done.is_none()
     }
 }
+
+/// By then an invitation is here that was sent together with a key.
+const ASKED_BACK: Duration = Duration::from_secs(3 * 60);
 
 /// Kept in the encrypted store.
 #[derive(Default)]
@@ -203,6 +209,7 @@ impl Active {
             next: NOT_YET,
             done: None,
             unlocked: false,
+            emptied: false,
         };
         // Before and after, because the app can be closed in between, and until it's left the server
         // still lists it.
@@ -426,6 +433,7 @@ impl Active {
             next: 0,
             done: None,
             unlocked: false,
+            emptied: false,
         };
         self.change_gone(|gone| {
             gone.entry(room).or_insert(word);
@@ -520,7 +528,7 @@ impl Active {
         }
         for (id, one) in all(client).await {
             let back = client.get_room(&id).is_some() || there.joined_rooms.contains(&id);
-            if !back && let Err(error) = self.forget_keys(&id, one.unlocked).await {
+            if !back && let Err(error) = self.forget_keys(&id, &one).await {
                 tracing::warn!("Keys of a deleted chat stay for now: {error}");
             }
         }
@@ -528,13 +536,24 @@ impl Active {
     }
 
     /// The server had the messages of a chat, sealed, and may have kept them. What opens them goes
-    /// with the chat, from here and from the backup. A key can still come after that, from someone
-    /// who wrote just before, so this looks again as long as the chat is remembered as gone.
-    async fn forget_keys(&self, room: &OwnedRoomId, unlocked: bool) -> Result<()> {
-        let encryption = self.client.encryption();
-        encryption.forget_room_keys(room).await?;
-        if !unlocked {
-            encryption.symmetric_backup().forget_room(room).await?;
+    /// with the chat, from here and from the backup.
+    async fn forget_keys(&self, room: &OwnedRoomId, one: &Gone) -> Result<()> {
+        if one.emptied {
+            self.forget_late_keys(room).await?;
+        } else {
+            self.client.encryption().forget_room_keys(room).await?;
+        }
+        if !one.emptied {
+            self.change_gone(|gone| {
+                if let Some(one) = gone.get_mut(room) {
+                    one.emptied = true;
+                }
+            })
+            .await?;
+        }
+        if !one.unlocked {
+            let backup = self.client.encryption().symmetric_backup();
+            backup.forget_room(room).await?;
             self.change_gone(|gone| {
                 if let Some(one) = gone.get_mut(room) {
                     one.unlocked = true;
@@ -542,6 +561,29 @@ impl Active {
             })
             .await?;
         }
+        Ok(())
+    }
+
+    /// A key can still come after that, from someone who wrote just before. But if this person was
+    /// asked back a moment ago, the keys of the chat can be here before the invitation is, and without
+    /// them the first messages would stay closed for good. So these go a little later, if nobody asked.
+    async fn forget_late_keys(&self, room: &OwnedRoomId) -> Result<()> {
+        let keys = self.client.encryption().room_keys_here(room).await?;
+        if keys.is_empty() {
+            return Ok(());
+        }
+        let (client, room) = (self.client.clone(), room.clone());
+        self.spawn(async move {
+            tokio::time::sleep(ASKED_BACK).await;
+            if client.get_room(&room).is_some() || !all(&client).await.contains_key(&room) {
+                return;
+            }
+            for key in keys {
+                if let Err(error) = client.encryption().forget_room_key(&room, &key).await {
+                    tracing::warn!("A late key of a deleted chat stays for now: {error}");
+                }
+            }
+        });
         Ok(())
     }
 }
