@@ -130,6 +130,12 @@ export function Dialog({ title, onClose, children, wide, footer }: { title: stri
   const box = useRef<HTMLDialogElement>(null)
   const close = useRef(onClose)
   close.current = onClose
+  // When the page moves what it stands in, it stays open but doesn't lie over the rest any more.
+  useLayoutEffect(() => {
+    if (!box.current?.open || box.current.matches(':modal')) return
+    box.current.removeAttribute('open')
+    box.current.showModal()
+  })
   useEffect(() => {
     const dialog = box.current!
     let here = true

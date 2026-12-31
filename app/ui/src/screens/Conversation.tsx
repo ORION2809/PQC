@@ -1,9 +1,9 @@
 import { ArrowDown, ArrowLeft, Info, Phone, ShieldAlert, ShieldCheck, Shield, Video, WifiOff } from 'lucide-react'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Avatar, Button, Dots, Empty, IconButton, Mark, measured } from '../parts/basics'
 import { Boundary } from '../parts/Boundary'
 import { Composer, type Editing } from '../parts/Composer'
-import { type Called, MessageRow, Note } from '../parts/Message'
+import { Busy, type Called, MessageRow, Note } from '../parts/Message'
 import { call, joinCall, setCamera } from '../call'
 import { run } from '../engine'
 import { countsAsUnread, gist, isBubble, people, day, keysOf, withDays, OVER, shortName, shownState, exactly } from '../format'
@@ -417,6 +417,13 @@ function Timeline({ room, items, atStart, writable, me, nameOf, called, same, ti
     if (event && !rows.current.has(event)) rows.current.set(event, id)
     return event ? rows.current.get(event)! : id
   }
+  const inUse = useRef(new Map<string, { item: Item; count: number }>())
+  const busy = useCallback((item: Item, by: 1 | -1) => {
+    if (!item.event) return
+    const count = (inUse.current.get(item.event)?.count ?? 0) + by
+    if (count > 0) inUse.current.set(item.event, { item, count })
+    else if (inUse.current.delete(item.event)) tick((n) => n + 1)
+  }, [])
   // One time for the whole page. A message is either still shown and has a wake-up ahead, or it's gone:
   // with two looks at the clock it could be neither, and stayed until something else happened.
   const now = Date.now()
@@ -759,16 +766,31 @@ function Timeline({ room, items, atStart, writable, me, nameOf, called, same, ti
 
   /** The server could say that somebody switched the timer off, while it goes on by what people signed. */
   const lastTimer = shown.findLast((item) => item.kind === 'state' && item.detail?.seconds !== undefined)
+  /** Puts what somebody is busy with between the rows, where it stood: a row that the browser has to move stops its
+   *  sound, and its window no longer lies over the others. It's one list, or the row would be made anew when its
+   *  message comes back. */
+  const withThoseAside = (list: ReactNode[]) => {
+    for (const { item } of [...inUse.current.values()].sort((a, b) => b.item.at - a.item.at)) {
+      if ((item.expires_at && item.expires_at <= now) || drawn.some((one) => one.event === item.event)) continue
+      const day = new Date(item.at).toDateString()
+      const before = drawn.findIndex((one) => one.at > item.at && (one.kind !== 'day' || new Date(one.at).toDateString() !== day))
+      list.splice(before < 0 ? list.length : before, 0, (
+        <Boundary key={rowOf(item)} instead={() => null}>{false}{false}{false}{false}<MessageRow item={item} aside room={room.id} direct={room.direct} over={Boolean(room.over)} writable={writable} me={me} nameOf={nameOf} called={called} firstOfGroup={false} lastOfGroup={false} twin={false} early={false} readBy={NOBODY} read quoteOver={false} onReply={reply} onEdit={edit} onJump={jump} /></Boundary>
+      ))
+    }
+    return list
+  }
+
   /** When this person was invited and came in. */
   const came = shown.filter((item) => item.kind === 'membership' && item.person === me && ['Invited', 'Joined', 'InvitationAccepted'].includes(item.change ?? '')).map((item) => item.at)
   return (
     <>
       <span className="unseen" role="status">{says && `${called(says.sender, says.name)}: ${gist(says, me)}`}</span>
-      <div className="timeline" ref={box} onScroll={onScroll} tabIndex={0} role="log" aria-live="off" aria-label="Messages">
+      <Busy.Provider value={busy}><div className="timeline" ref={box} onScroll={onScroll} tabIndex={0} role="log" aria-live="off" aria-label="Messages">
         <div className="timeline-inner">
           {/* It turns only while someone can see it: an animation costs battery, also out of sight. */}
           {atStart && start === 0 ? <Beginning room={room} /> : <span className={`older ${outOfSight ? 'spinner still' : 'spinner'}`} role="status" aria-label={outOfSight ? undefined : 'Loading older messages'} />}
-          {drawn.map((item, place) => {
+          {withThoseAside(drawn.map((item, place) => {
             const index = start + place
             if (item.kind === 'day') return <Day key={item.id} at={item.at} away={between(absent, shown[index - 1], shown[index + 1])} />
             if (NOTES.includes(item.kind)) return <Note key={item.id} item={item} me={me} nameOf={nameOf} called={called} title={room.name} timer={item === lastTimer ? timer : undefined} />
@@ -802,13 +824,13 @@ function Timeline({ room, items, atStart, writable, me, nameOf, called, same, ti
                 onJump={jump}
               /></Boundary>
             )
-          })}
+          }))}
           {until === shown.length && <>
             {quietSince && <Away {...quietSince} />}
             <LeftOut all={gaps.get(shown.length) ?? []} me={me} called={called} />
           </>}
         </div>
-      </div>
+      </div></Busy.Provider>
       {!atEnd && (
         <button type="button" className="to-end" onClick={() => {
           wantedEvent.set(null)

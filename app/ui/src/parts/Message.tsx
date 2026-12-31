@@ -1,5 +1,5 @@
 import { Ban, Check, CheckCheck, Clock3, Copy, CornerUpLeft, FileText, Forward, Hourglass, LockKeyholeOpen, Pause, Pencil, Phone, PhoneMissed, Play, RotateCcw, ShieldAlert, SmilePlus, Trash2, TriangleAlert, UserRound, Video } from 'lucide-react'
-import { type MouseEvent, type ReactNode, type SyntheticEvent, memo, useEffect, useRef, useState } from 'react'
+import { type MouseEvent, type ReactNode, type SyntheticEvent, createContext, memo, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { run } from '../engine'
 import { clock, exactly, FILE_WORDS, gist, isOnlyEmoji, length, machine, membership, profileChange, size, thumbnail, shortName } from '../format'
@@ -79,17 +79,37 @@ type Props = {
   onReply: (item: Item) => void
   onEdit: (item: Item) => void
   onJump: (event: string) => void
+  /** Not in the list right now, and drawn only for the window that is open on it or the sound that it plays. */
+  aside?: boolean
+}
+
+/** After a break in the connection the older messages leave the list for a moment. Those that somebody is busy with
+ *  stay where they are, see `aside`. */
+export const Busy = createContext<(item: Item, by: 1 | -1) => void>(() => {})
+const InRow = createContext<() => () => void>(() => () => {})
+function useStays(open: boolean) {
+  const stay = useContext(InRow)
+  useEffect(() => (open ? stay() : undefined), [open, stay])
 }
 
 /** In a long chat only the rows that changed are drawn again, so every prop has to stay the same
  *  thing for as long as it says the same. */
-export const MessageRow = memo(function MessageRow({ item, room, direct, over, writable, me, nameOf, called, firstOfGroup, lastOfGroup, twin, early, readBy, read, quoteOver, ended, onReply, onEdit, onJump }: Props) {
+export const MessageRow = memo(function MessageRow({ item, room, direct, over, writable, me, nameOf, called, firstOfGroup, lastOfGroup, twin, early, readBy, read, quoteOver, ended, aside, onReply, onEdit, onJump }: Props) {
   const [menu, setMenu] = useState<{ x: number; y: number; marked?: string; link?: string } | null>(null)
   const marked = useRef('')
   /** A phone shows no words beside the finger, so who reacted and who has read it stand in a menu too. */
   const [who, setWho] = useState<{ x: number; y: number; people: string[] } | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [forwarding, setForwarding] = useState(false)
+  const busy = useContext(Busy)
+  const now = useRef(item)
+  now.current = item
+  const stay = useCallback(() => {
+    const mine = now.current
+    busy(mine, 1)
+    return () => busy(mine, -1)
+  }, [busy])
+  useEffect(() => (deleting || forwarding ? stay() : undefined), [deleting, forwarding, stay])
   const hold = useHold(({ x, y, target }) => isMessage && setMenu({ x, y, link: linkAt(target) }))
   const which = { room, event: item.event ?? undefined, transaction: item.transaction ?? undefined }
   const react = (key: string) => void attempt(run('timeline.react', { ...which, key }))
@@ -105,7 +125,8 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, w
   const canAnswer = canAct && writable
 
   return (
-    <div className="message" role="article" aria-label={`${item.own ? 'You' : name}, ${clock(item.at)}`} data-own={item.own} data-first={firstOfGroup} data-last={lastOfGroup} data-event={item.event ?? undefined} data-state={item.state}>
+    <InRow.Provider value={stay}>
+    <div className={aside ? 'message aside' : 'message'} role="article" aria-label={`${item.own ? 'You' : name}, ${clock(item.at)}`} data-own={item.own} data-first={firstOfGroup} data-last={lastOfGroup} data-event={aside ? undefined : (item.event ?? undefined)} data-state={item.state}>
       {!item.own && !direct && <span className="message-avatar">{lastOfGroup && <Avatar name={name} seed={item.sender} url={item.avatar} size={30} />}</span>}
       <div className="message-column">
         {firstOfGroup && !item.own && !direct && <span className="message-name">{name}{twin && <small> {item.sender}</small>}</span>}
@@ -195,6 +216,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, w
       )}
       {forwarding && <ForwardDialog item={item} onClose={() => setForwarding(false)} />}
     </div>
+    </InRow.Provider>
   )
 })
 
@@ -354,6 +376,7 @@ export async function save(file: FileInfo) {
 
 function Picture({ kind, file, away }: { kind: string; file: FileInfo; away: boolean }) {
   const [open, setOpen] = useState(false)
+  useStays(open)
   const small = thumbnail(file)
   const smallAway = useNotHere(small ?? file.source)
   // Without a small picture the whole one is fetched. A large one only when someone asks for it.
@@ -429,6 +452,7 @@ function Viewer({ kind, file, onClose }: { kind: string; file: FileInfo; onClose
 function Sound({ file, voice, sent }: { file: FileInfo; voice: boolean; sent: boolean }) {
   const audio = useRef<HTMLAudioElement | null>(null)
   const [playing, setPlaying] = useState(false)
+  useStays(playing)
   const [at, setAt] = useState(0)
   /** Files from elsewhere don't say how long they are. */
   const [found, setFound] = useState(0)

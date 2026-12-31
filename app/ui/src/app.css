@@ -506,6 +506,9 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 .call-note time { white-space: nowrap; color: var(--faint); }
 
 .message { display: flex; gap: 0.5rem; margin-top: 0.125rem; animation: arrive var(--normal) var(--ease) both; }
+/* Its message isn't in the list for a moment. Only the window on it shows. */
+.message.aside { position: absolute; visibility: hidden; pointer-events: none; }
+.message.aside dialog { visibility: visible; pointer-events: auto; }
 .message[data-first='true'] { margin-top: 0.625rem; }
 .message[data-own='true'] { justify-content: flex-end; }
 .message-avatar { width: 1.875rem; flex: none; align-self: flex-end; }
