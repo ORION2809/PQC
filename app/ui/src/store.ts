@@ -6,6 +6,7 @@ import { code, listen, run, words } from './engine'
 import { forgetMedia, type Ready, type VoiceRecorder } from './media'
 import { inOrder, type Order } from './order'
 import { PHONE } from './system'
+import { CLOSED } from './phase'
 import type { AppState, Item, MediaSource, Ringing, RoomSummary, Verification } from './types'
 
 export class Store<T> {
@@ -438,8 +439,6 @@ function applyChanges({ room, session, changes }: Changes) {
 
 // ----------------------------------------------------------------- events
 
-/** Then nothing of a chat stays in memory here. */
-const CLOSED = ['locked', 'signed_out', 'needs_password']
 const states = inOrder()
 listen('app.state', (state: AppState) => {
   if (!states.isNews(state.order)) return

@@ -820,6 +820,16 @@ impl IdentitiesBeingVerified {
             return Ok(None);
         }
 
+        // Its owner may have started over meanwhile.
+        #[cfg(feature = "post-quantum")]
+        if let Some(before) = &self.identity_being_verified {
+            let now = self.store.get_user_identity(self.other_user_id()).await?;
+            if now.is_none_or(|now| now.is_another_than(before)) {
+                warn!("The owner of the device has another identity now, not marking it.");
+                return Ok(None);
+            }
+        }
+
         #[cfg(feature = "post-quantum")]
         let mut device = device;
         #[cfg(feature = "post-quantum")]

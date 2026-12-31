@@ -6,7 +6,7 @@ import { unlock } from '../lock'
 import { app, attempt, kept, newRecovery, recoveryInSettings, recoveryKept, refresh, say, signOut, useSecretOnScreen, useStore } from '../store'
 import { shortName } from '../format'
 import type { AppState } from '../types'
-import { copySecret, inView, saveFile } from '../system'
+import { clearCopy, clearOnReturn, copySecret, saveFile } from '../system'
 
 const server = kept('server', '', true)
 
@@ -169,18 +169,9 @@ function useKeeps() {
  * While they check their copy they may bring its last letters along, so then it waits for the end.
  */
 function useClearedCopy(copied: boolean, checking: boolean, done: () => void) {
-  useEffect(() => {
-    if (!copied || checking) return
-    let away = false
-    const left = () => { away ||= !inView() }
-    const back = () => {
-      if (away && inView()) navigator.clipboard.writeText('').then(done, () => {})
-    }
-    const events = [['blur', left], ['visibilitychange', left], ['focus', back], ['visibilitychange', back], ['click', back]] as const
-    events.forEach(([name, work]) => addEventListener(name, work, true))
-    return () => events.forEach(([name, work]) => removeEventListener(name, work, true))
-  }, [copied, checking])
-  useEffect(() => () => { if (copied) void navigator.clipboard.writeText('').catch(() => {}) }, [copied])
+  useEffect(() => (copied && !checking ? clearOnReturn(done) : undefined), [copied, checking])
+  // The app can lock in the background, and this screen is gone before anybody comes back.
+  useEffect(() => () => { if (copied) void clearCopy().catch(() => clearOnReturn()) }, [copied])
 }
 
 /** Shows the recovery key once, and goes on only when it was really kept. In the settings with `onDone`, which hears whether there's a new key. */

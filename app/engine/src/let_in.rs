@@ -394,6 +394,11 @@ impl Words {
     /// were let in tomorrow: until then they couldn't leave.
     fn said_by(mut self, user: &UserId, now: u64) -> Self {
         self.inside.remove(user);
+        self.until(now)
+    }
+
+    /// Nothing in it happens later than now.
+    fn until(mut self, now: u64) -> Self {
         for at in self.at.values_mut() {
             *at = (*at).min(now + CLOCKS_DIFFER);
         }
@@ -480,6 +485,31 @@ async fn change(room: &Room, change: impl FnOnce(&mut Book)) -> Result<Book> {
 }
 
 /// The chat may not be here yet.
+impl Book {
+    /// What another device of this user knows. That one can have been removed a moment ago, or its
+    /// clock can be wrong, so a time to come counts from it as little as from others: a name from the
+    /// year 3000 would stay for good. One that's here already goes too.
+    fn hear(&mut self, known: Known, now: u64, there: u64) {
+        let Known { said, hosts } = known;
+        self.words.take_in(&said.words.until(now));
+        self.hosts.extend(hosts);
+        let counts = |at: u64| at <= there + CLOCKS_DIFFER;
+        if let Some(named) = said.named.filter(|one| counts(one.at)) {
+            let known = self.named.as_ref().map(|one| one.at);
+            if known.is_none_or(|known| known < named.at || !counts(known)) {
+                self.named = Some(named);
+            }
+        }
+        let pictured = said.pictured;
+        if let Some(pictured) = pictured.filter(|one| counts(one.at) && one.picture.is_fine()) {
+            let known = self.pictured.as_ref().map(|one| one.at);
+            if known.is_none_or(|known| known < pictured.at || !counts(known)) {
+                self.pictured = Some(pictured);
+            }
+        }
+    }
+}
+
 async fn change_at(client: &Client, room: &RoomId, change: impl FnOnce(&mut Book)) -> Result<Book> {
     static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _turn = TURN.lock().await;
@@ -1294,23 +1324,7 @@ pub(crate) async fn known(room: &Room) -> Result<Option<Known>> {
 
 /// Another device of this user knows it.
 pub(crate) async fn hear(client: &Client, room: &RoomId, known: Known) -> Result<()> {
-    let Known { said, hosts } = known;
-    change_at(client, room, |book| {
-        book.words.take_in(&said.words);
-        book.hosts.extend(hosts);
-        let newer = |here: Option<u64>, there: Option<u64>| there > here;
-        if newer(
-            book.named.as_ref().map(|one| one.at),
-            said.named.as_ref().map(|one| one.at),
-        ) {
-            book.named = said.named;
-        }
-        let at = |one: &Option<Pictured>| one.as_ref().map(|one| one.at);
-        if newer(at(&book.pictured), at(&said.pictured)) {
-            book.pictured = said.pictured;
-        }
-    })
-    .await?;
+    change_at(client, room, |book| book.hear(known, right_now(), there())).await?;
     Ok(())
 }
 
@@ -1834,6 +1848,37 @@ mod tests {
     }
 
     /// A member writes thousands of names into what they sign, and everyone would say them again.
+    #[test]
+    fn an_own_device_says_nothing_about_tomorrow() {
+        let ann = user_id!("@ann:x").to_owned();
+        let now = 1_000_000_000;
+        let known = |name: &str, at: u64| {
+            let mut said = Said::default();
+            said.words.inside.insert(ann.clone(), 1);
+            said.words.at.insert(ann.clone(), at);
+            said.named = Some(Named {
+                name: name.to_owned(),
+                at,
+            });
+            Known {
+                said,
+                hosts: BTreeSet::new(),
+            }
+        };
+        let name = |book: &Book| book.named.as_ref().map(|one| one.name.clone());
+
+        let mut book = Book::default();
+        book.hear(known("Garden", now), now, now);
+        assert_eq!(name(&book).as_deref(), Some("Garden"));
+        book.hear(known("For good", u64::MAX / 2), now, now);
+        assert_eq!(name(&book).as_deref(), Some("Garden"));
+        assert!(book.words.at[&ann] <= now + CLOCKS_DIFFER);
+        // One that an earlier version took in doesn't stay.
+        book.named = known("For good", u64::MAX / 2).said.named;
+        book.hear(known("Garden", now + 1), now, now);
+        assert_eq!(name(&book).as_deref(), Some("Garden"));
+    }
+
     #[test]
     fn nobody_is_passed_on_whom_nobody_has_seen() {
         let (ann, ben, made_up) = (user_id!("@ann:x"), user_id!("@ben:x"), user_id!("@no:x"));

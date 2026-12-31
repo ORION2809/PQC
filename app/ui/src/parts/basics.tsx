@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom'
 import { initials } from '../format'
 import { useFace } from '../media'
 import { Store, toasts, useStore } from '../store'
+import { guardPresses } from '../system'
 
 /** The mark: a nacre spiral on deep teal. Drawn here so that it can sit on any ground. */
 export function Mark({ size = 40, onDark }: { size?: number; onDark?: boolean }) {
@@ -141,8 +142,11 @@ export function Dialog({ title, onClose, children, wide, footer }: { title: stri
     }
     dialog.addEventListener('close', gone)
     const shutIt = modal(dialog)
+    // Most questions stand in one. Nobody presses there through what another app lays over it.
+    guardPresses(1)
     const shut = () => {
       here = false
+      guardPresses(-1)
       dialog.removeEventListener('close', gone)
       shutIt()
     }

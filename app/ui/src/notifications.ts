@@ -84,7 +84,7 @@ export function useNotifications(state: AppState) {
   }, [me])
   useEffect(() => {
     // Whoever has the device could read there what the lock hides in the app.
-    if (state.phase !== 'signed_out' && !(state.phase === 'locked' && notify.get().show_content)) return
+    if (!['signed_out', 'needs_password'].includes(state.phase) && !(state.phase === 'locked' && notify.get().show_content)) return
     for (const room of [...shown.keys()]) takeBack(room)
     for (const [id, { room, body }] of [...calls]) {
       endCall(id)

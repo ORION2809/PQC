@@ -1018,11 +1018,10 @@ async fn a_file_that_was_never_sent_goes_with_its_chat() {
             "data": STANDARD.encode(b"A plan".repeat(500)),
         });
         alice.run("timeline.send_file", file).await;
-        let fits = |items: &[Value]| {
-            crate::find(items, caption).is_some_and(|one| one["state"] == "failed")
-        };
+        let has_failed = |one: &&Value| one["text"] == caption && one["state"] == "failed";
+        let fits = |items: &[Value]| items.iter().any(|one| has_failed(&one));
         let all = alice.messages(&room, "that it failed", fits).await;
-        crate::find(&all, caption).unwrap().clone()
+        all.iter().find(has_failed).unwrap().clone()
     };
     let is_here = async |item: &Value| {
         let source = json!({ "source": item["file"]["source"] });

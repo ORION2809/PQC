@@ -390,7 +390,8 @@ to the backup meanwhile, and it's looked at once more right before room keys fro
 What another device says about removed devices and old keys is limited in number and form, and a time that is still to come
 counts as now: the one that says so can be the one that is about to be removed.
 A new device that opens the backup before it has heard who was removed can't know better.
-Only a new identity ends all of this for good. A backup key that another device sent is thrown away then, too, if it still waits.
+Only a new identity ends all of this for good. That a device was once compared with pictures ends with the identity, too: a
+device counts by itself only from the comparison until its owner has another identity, and gets none of the new private keys. A backup key that another device sent is thrown away then, too, if it still waits.
 
 ## 8a. Certificates
 

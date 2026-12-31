@@ -728,6 +728,14 @@ impl UserIdentityData {
         self.master_key() == other.master_key()
     }
 
+    /// Whether the user has another master key of either kind than they had. The first
+    /// certificate of the same key doesn't count.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn is_another_than(&self, before: &Self) -> bool {
+        self.master_key().get_first_key() != before.master_key().get_first_key()
+            || (before.fingerprint().is_some() && before.fingerprint() != self.fingerprint())
+    }
+
     /// What names the identity with its master keys of both kinds.
     #[cfg(feature = "post-quantum")]
     pub(crate) fn fingerprint(&self) -> Option<Fingerprint> {

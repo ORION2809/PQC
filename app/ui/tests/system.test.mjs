@@ -59,3 +59,31 @@ test('Windows and a Mac can be asked to keep the window out of pictures', async 
   }
   for (const [system, fingers] of [[LINUX, 0], [IPHONE, 5], [MAC, 5]]) assert.equal((await on(system, fingers)).shieldScreenHere, undefined)
 })
+
+test('A copied recovery key goes when somebody comes back, whatever the app shows then', async () => {
+  const { clearOnReturn, copied } = await on(LINUX, 1)
+  let heard = []
+  globalThis.addEventListener = (name, work) => heard.push([name, work])
+  globalThis.removeEventListener = (name, work) => { heard = heard.filter((one) => one[0] !== name || one[1] !== work) }
+  let here = true
+  Object.defineProperty(globalThis, 'document', { value: { hasFocus: () => here }, configurable: true })
+  const happens = async (name) => {
+    for (const [at, work] of heard) if (at === name) work()
+    await new Promise((done) => setTimeout(done))
+  }
+  clearOnReturn()
+  await happens('click')
+  assert.deepEqual(copied, [])
+  here = false
+  await happens('blur')
+  here = true
+  await happens('focus')
+  assert.deepEqual(copied, [''])
+  assert.equal(heard.length, 0)
+  // The app locked behind another window, so nobody was here when it began.
+  here = false
+  clearOnReturn()
+  here = true
+  await happens('focus')
+  assert.deepEqual(copied, ['', ''])
+})

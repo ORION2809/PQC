@@ -29,6 +29,8 @@ import org.json.JSONObject
 
 class MainActivity : TauriActivity() {
     private var web: WebView? = null
+    private var shielded = false
+    private var guarded = false
     private var top = 0f
     private var bottom = 0f
 
@@ -195,7 +197,15 @@ class MainActivity : TauriActivity() {
         @JavascriptInterface
         fun shield(on: Boolean) = runOnUiThread {
             if (on) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE) else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            web?.filterTouchesWhenObscured = on
+            shielded = on
+            web?.filterTouchesWhenObscured = shielded || guarded
+        }
+
+        /** No presses through what another app lays over it, while the app asks something. */
+        @JavascriptInterface
+        fun guard(on: Boolean) = runOnUiThread {
+            guarded = on
+            web?.filterTouchesWhenObscured = shielded || guarded
         }
 
         /** Whether the phone's password manager may read and fill what stands in the page. It gets all fields of it. */

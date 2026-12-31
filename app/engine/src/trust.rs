@@ -926,16 +926,18 @@ impl Engine {
             }
             "trust.verify_match" => {
                 let FlowArg { flow } = parse(args)?;
-                if let Flow::Sas(sas) = self.flow(&active, &flow).await? {
-                    sas.confirm().await?;
-                }
+                let Flow::Sas(sas) = self.flow(&active, &flow).await? else {
+                    return Err(Error::not_found("check"));
+                };
+                sas.confirm().await?;
                 done()
             }
             "trust.verify_mismatch" => {
                 let FlowArg { flow } = parse(args)?;
-                if let Flow::Sas(sas) = self.flow(&active, &flow).await? {
-                    sas.mismatch().await?;
-                }
+                let Flow::Sas(sas) = self.flow(&active, &flow).await? else {
+                    return Err(Error::not_found("check"));
+                };
+                sas.mismatch().await?;
                 done()
             }
             "trust.verify_cancel" => {
@@ -1353,14 +1355,13 @@ impl Engine {
     }
 
     async fn follow_request(&self, active: &Arc<Active>, request: VerificationRequest) -> String {
-        let id = request.flow_id().to_owned();
+        // Whoever asks picks the number. With somebody else's in it, a yes to one would go to the other.
+        let id = format!("{} {}", request.other_user_id(), request.flow_id());
         let mut flows = active.verifications.lock().await;
-        if flows
-            .insert(id.clone(), Flow::Request(request.clone()))
-            .is_some()
-        {
+        if flows.contains_key(&id) {
             return id;
         }
+        flows.insert(id.clone(), Flow::Request(request.clone()));
         drop(flows);
 
         let engine = self.clone();

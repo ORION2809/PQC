@@ -7,7 +7,7 @@ import { listen, run } from '../engine'
 import { length } from '../format'
 import { app, attempt, connection, markRead, openChat, ringing, rooms, say, stopRinging, useStore } from '../store'
 import { endCall, showCall } from '../notifications'
-import { closeWindows, inView, OPEN_WINDOWS } from '../system'
+import { closeWindows, guardPresses, inView, OPEN_WINDOWS } from '../system'
 import type { Ringing, RoomInfo } from '../types'
 
 export function CallLayer() {
@@ -157,6 +157,11 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
     if (document.activeElement !== before) (document.activeElement as HTMLElement | null)?.blur()
     return () => { if (dialog.contains(document.activeElement)) giveBack(wrote.current ?? before) }
   }, [layer, below])
+
+  useEffect(() => {
+    guardPresses(1)
+    return () => guardPresses(-1)
+  }, [])
 
   const answer = async (video: boolean) => {
     stopRinging(ring)

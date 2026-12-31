@@ -406,6 +406,37 @@ async fn test_a_new_device_of_our_own_shows_its_key() {
     }
 }
 
+/// Alice's laptop is lost, and she starts over with a new identity on her phone. The laptop
+/// was compared before, which counted by itself, so it could ask for the new private keys.
+#[async_test]
+async fn test_a_compared_device_gets_nothing_of_a_new_identity() {
+    let (phone, laptop) = phone_and_laptop().await;
+    let comparison = Comparison::start(&laptop, &phone, &nothing).await;
+    comparison.confirm(&laptop, &phone).await;
+    assert_eq!(phone.device_of(&laptop).await.local_trust_state(), LocalTrust::Verified);
+
+    let asks: Vec<_> = laptop.machine.outgoing_requests().await.unwrap();
+    phone.machine.bootstrap_cross_signing(true).await.unwrap();
+    assert_ne!(phone.device_of(&laptop).await.local_trust_state(), LocalTrust::Verified);
+    let own = phone.device_of(&phone).await;
+    assert_eq!(own.local_trust_state(), LocalTrust::Verified);
+
+    for request in asks {
+        if let AnyOutgoingRequest::ToDeviceRequest(request) = request.request() {
+            bring(&laptop, &phone, request, &nothing).await;
+        }
+    }
+    assert!(phone.open_session_with_device(&laptop).await);
+    phone.sync(vec![]).await;
+    for request in phone.machine.outgoing_requests().await.unwrap() {
+        if let AnyOutgoingRequest::ToDeviceRequest(request) = request.request() {
+            bring(&phone, &laptop, request, &nothing).await;
+        }
+    }
+    let status = laptop.machine.cross_signing_status().await;
+    assert!(!status.has_master && !status.has_self_signing && !status.has_user_signing);
+}
+
 /// While the people look at the pictures, a certificate appears that gives the
 /// new device another key than the one that they compare.
 #[async_test]

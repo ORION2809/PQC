@@ -73,6 +73,28 @@ export async function copySecret(text: string) {
   await navigator.clipboard.writeText(text)
 }
 
+let asking = 0
+/** While the app asks something, Android passes on no presses through what another app lays over it. */
+export function guardPresses(more: 1 | -1) {
+  asking += more
+  window.NacreScreen?.guard?.(asking > 0)
+}
+
+export const clearCopy = () => navigator.clipboard.writeText('')
+
+/** Take the copy back as soon as the person was away and is here again, whatever the app shows then. */
+export function clearOnReturn(done = () => {}) {
+  let away = !inView()
+  const left = () => { away ||= !inView() }
+  const back = () => {
+    if (away && inView()) clearCopy().then(() => { stop(); done() }, () => {})
+  }
+  const events = [['blur', left], ['visibilitychange', left], ['focus', back], ['visibilitychange', back], ['click', back]] as const
+  const stop = () => events.forEach(([name, work]) => removeEventListener(name, work, true))
+  events.forEach(([name, work]) => addEventListener(name, work, true))
+  return stop
+}
+
 export async function openLink(url: string) {
   if (inApp) await (await import('@tauri-apps/plugin-opener')).openUrl(url)
   else window.open(url, '_blank', 'noopener')
