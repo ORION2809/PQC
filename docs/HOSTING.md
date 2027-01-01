@@ -119,7 +119,7 @@ starts `nacre-update`, which does the first setup the same way as every later up
   nobody can open the chats that are still on their devices. So every day or two bring to another computer: the newest file from
   `/var/backups/nacre`, the folder `/etc/nacre`, `/var/lib/nacre/removed` and `/var/lib/nacre/closed` if they're there, and
   `/var/lib/synapse` if the photos and files matter, which aren't in the copy. Only root can read them. Keep them as safe as the
-  server, and delete older ones there too. With them a new machine takes over, see
+  server, and delete them there after two days, too: messages stay in them, locked, and who wrote to whom. With them a new machine takes over, see
   [Moving to another machine](#moving-to-another-machine).
   On the other computer, with your server's name (it says so if one of the last two isn't there, which is fine):
   `ssh ubuntu@chat.example.com 'sudo tar c -C / var/backups/nacre etc/nacre var/lib/nacre/removed var/lib/nacre/closed' > nacre.tar`

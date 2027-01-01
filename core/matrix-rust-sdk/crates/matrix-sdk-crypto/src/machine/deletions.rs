@@ -173,7 +173,11 @@ impl OlmMachine {
             warn!(?event_id, "Somebody deleted another message with the same ID");
             return false;
         }
-        let identity = match self.inner.store.get_user_identity(user_id).await {
+        let identity = super::until_the_store_answers(
+            || self.inner.store.get_user_identity(user_id),
+            |_| true,
+        );
+        let identity = match identity.await {
             Ok(Some(identity)) => identity,
             Ok(None) => return false,
             Err(error) => {

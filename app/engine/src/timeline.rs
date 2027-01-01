@@ -627,12 +627,8 @@ impl Engine {
                 let timeline = self.timeline_to_write(&active, &args.room).await?;
                 self.may_queue(timeline.room()).await?;
                 // Now they may have it, whoever joined until now.
-                if let Some(message) = &args.transaction
-                    && sent::waits_because_of(timeline.room(), message).await
-                {
-                    let now = crate::let_in::right_now();
-                    let mut agreed = active.agreed.lock().expect("not poisoned");
-                    agreed.insert(message.clone(), now);
+                if let Some(message) = &args.transaction {
+                    active.agrees(timeline.room(), message).await;
                 }
                 timeline.room().send_queue().set_enabled(true);
                 self.send_handle(&timeline, &args)
@@ -684,16 +680,9 @@ impl Engine {
                 // Somebody who is blocked would see when the chat was opened, as often as they change their name there.
                 // And what was said on another device last counts, also before this page has heard of it.
                 let hush = crate::aside::receipts(&active.client).await;
-                let quietly = quietly
-                    || matches!(hush, Ok(Some(false)))
-                    || self.reads_quietly(timeline.room()).await;
+                let quietly = quietly || !matches!(hush, Ok(None | Some(true)));
                 // Without read receipts nobody else hears of it. The person's own devices have to,
                 // or what was read would count as unread for ever.
-                let kind = if quietly {
-                    ReceiptType::ReadPrivate
-                } else {
-                    ReceiptType::Read
-                };
                 let room = timeline.room();
                 // Up to here and no further. What was read without a connection is told later, and
                 // more can have arrived by then.
@@ -715,6 +704,16 @@ impl Engine {
                     .forget(&active.client, room.room_id(), Flipped::Marked)
                     .await;
                 self.read(&active, room, event.clone(), left, quietly).await;
+                // Who is in the chat can take a moment on a slow line. It counts as read here before that.
+                let quietly = quietly || self.reads_quietly(room).await;
+                if quietly {
+                    active.reads.is_quiet(room, &event);
+                }
+                let kind = if quietly {
+                    ReceiptType::ReadPrivate
+                } else {
+                    ReceiptType::Read
+                };
                 if pressed {
                     self.emit("rooms.list", crate::rooms::room_list(&active).await?);
                 }
@@ -1159,8 +1158,9 @@ impl Engine {
         if rooms::is_with_blocked(room).await {
             return true;
         }
+        // A receipt can't be taken back.
         let Ok(members) = rooms::members_soon(room).await else {
-            return false;
+            return true;
         };
         let fine = self.is_as_it_should_be(room, members).await;
         fine.is_err_and(|error| !error.is_for_now())
@@ -1284,8 +1284,9 @@ impl Engine {
             return Err(matrix_sdk::send_queue::TRY_AGAIN.to_owned());
         };
         // Without a queue, or with a clock that is wrong by days, nobody knows when it was written.
-        let waiting = room.send_queue().subscribe().await;
-        let waiting = waiting.map(|(waiting, _)| waiting).unwrap_or_default();
+        let Ok((waiting, _)) = room.send_queue().subscribe().await else {
+            return Err(matrix_sdk::send_queue::TRY_AGAIN.to_owned());
+        };
         let one = waiting.iter().find(|one| one.transaction_id == *message);
         let Some(matrix_sdk::send_queue::LocalEchoContent::Event {
             serialized_event,
@@ -1303,10 +1304,13 @@ impl Engine {
                 return Err(matrix_sdk::send_queue::TRY_AGAIN.to_owned());
             }
         }
-        let written = {
+        let agreed = {
             let agreed = active.agreed.lock().expect("not poisoned");
-            written.max(agreed.get(message).copied().unwrap_or(0))
+            agreed.get(message).cloned().unwrap_or_default()
         };
+        // Whoever heard only that it waited for long hasn't heard yet that somebody joined.
+        let counts_from = |why: &str| written.max(agreed.get(why).copied().unwrap_or(0));
+        let (late_from, joined_from) = (counts_from(sent::WAITED), counts_from(sent::JOINED));
         let (content, kind) = serialized_event.raw();
         let content = content.deserialize_as_unchecked::<Value>();
         // These are asked about in another way.
@@ -1316,15 +1320,18 @@ impl Engine {
         }
         // It shows today's date to those who get it. And what the user said since on another device, such as that they
         // deleted this chat, can be gone from the server.
-        let is_late = written.saturating_add(TOO_LATE) < crate::let_in::right_now()
-            && crate::absence::was_long_since(&active.client, written).await;
+        let is_old = late_from.saturating_add(TOO_LATE) < crate::let_in::right_now();
+        let was_away = crate::absence::was_long_since(&active.client, late_from);
+        let Ok(is_late) = was_away.await.map(|was_away| is_old && was_away) else {
+            return Err(matrix_sdk::send_queue::TRY_AGAIN.to_owned());
+        };
         if is_late && !sent::is_there_already(room, message).await {
             return Err(sent::WAITED.to_owned());
         }
         if is_for_two {
             return fine;
         }
-        match crate::let_in::has_somebody_joined_since(room, written).await {
+        match crate::let_in::has_somebody_joined_since(room, joined_from).await {
             Ok(false) => fine,
             // The server took it already, and only the answer got lost.
             Ok(true) if sent::is_there_already(room, message).await => fine,

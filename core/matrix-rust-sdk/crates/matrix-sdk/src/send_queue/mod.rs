@@ -618,6 +618,16 @@ fn is_from_elsewhere(error: &HttpError) -> bool {
     )
 }
 
+/// Not part of the upstream SDK: something that this device keeps couldn't be
+/// read or written right then. What takes an event back isn't dropped for that.
+fn is_from_a_store(error: &crate::Error) -> bool {
+    use crate::Error;
+    matches!(
+        error,
+        Error::CryptoStoreError(_) | Error::StateStore(_) | Error::EventCacheStore(_)
+    )
+}
+
 /// Whether the same request can succeed later, without anyone's help.
 fn is_recoverable(error: &crate::Error) -> bool {
     match error {
@@ -752,9 +762,15 @@ async fn is_the_one_sent(room: &Room, parent: &SentRequestKey, waits: bool) -> O
 }
 
 /// See `QueueStorage::mark_as_tried`.
-async fn note_try(store: &DynStateStore, transaction_id: &TransactionId, tried: bool) -> bool {
+///
+/// Returns whether that's new, and nothing if it couldn't be noted.
+async fn note_try(
+    store: &DynStateStore,
+    transaction_id: &TransactionId,
+    tried: bool,
+) -> Option<bool> {
     if !cfg!(feature = "post-quantum") {
-        return false;
+        return Some(false);
     }
     let key = tried_key(transaction_id);
     let before = if tried {
@@ -763,10 +779,10 @@ async fn note_try(store: &DynStateStore, transaction_id: &TransactionId, tried: 
         store.remove_custom_value(&key).await
     };
     match before {
-        Ok(before) => before.is_some() != tried,
+        Ok(before) => Some(before.is_some() != tried),
         Err(err) => {
             warn!("couldn't note that a request is tried: {err}");
-            false
+            None
         }
     }
 }
@@ -1170,7 +1186,15 @@ impl RoomSendQueue {
             };
 
             if let QueuedRequestKind::TakeBack { content, reason } = &queued_request.kind {
-                let result = Self::take_back(&room, &txn_id, content, reason.as_deref()).await;
+                let mut result =
+                    Self::take_back(&room, &txn_id, content, reason.as_deref()).await;
+                for wait in [1, 5, 15] {
+                    if !result.as_ref().is_err_and(is_from_a_store) {
+                        break;
+                    }
+                    matrix_sdk_common::sleep::sleep(Duration::from_secs(wait)).await;
+                    result = Self::take_back(&room, &txn_id, content, reason.as_deref()).await;
+                }
 
                 // The send guard lets nothing go to this room now, not even the
                 // empty event. People stopped this one, so it waits for that.
@@ -2322,8 +2346,20 @@ impl QueueStorage {
 
             // Whatever ends the next lines, a crash too, the server may have it then. Until this is
             // noted an edit changes what is saved here, and these are the words from before.
-            let first_try = matches!(request.kind, QueuedRequestKind::Event { .. })
-                && note_try(guard.client()?.state_store(), &request.transaction_id, true).await;
+            let is_event = matches!(request.kind, QueuedRequestKind::Event { .. });
+            let client = guard.client()?;
+            let mut first_try = false;
+            for wait in [100, 500, 2_000] {
+                if !is_event {
+                    break;
+                }
+                let noted = note_try(client.state_store(), &request.transaction_id, true).await;
+                if let Some(is_first) = noted {
+                    first_try = is_first;
+                    break;
+                }
+                matrix_sdk_common::sleep::sleep(Duration::from_millis(wait)).await;
+            }
 
             Ok(Next::Send(request, cancel_upload_rx, first_try))
         } else {
@@ -2511,7 +2547,7 @@ impl QueueStorage {
     async fn mark_as_tried(&self, transaction_id: &TransactionId, tried: bool) -> bool {
         let guard = self.store.lock().await;
         let Ok(client) = guard.client() else { return false };
-        note_try(client.state_store(), transaction_id, tried).await
+        note_try(client.state_store(), transaction_id, tried).await.unwrap_or(false)
     }
 
     async fn forget_tries(&self, store: &DynStateStore, transaction_id: &TransactionId) {
@@ -3517,7 +3553,7 @@ impl QueueStorage {
 
                     if let Err(err) = result {
                         warn!("error when sending a redact for a cancelled event: {err}");
-                        if !is_recoverable(&err) {
+                        if !is_recoverable(&err) && !is_from_a_store(&err) {
                             // Not any more in this room, for example.
                             return Ok(true);
                         }

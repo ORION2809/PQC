@@ -544,7 +544,7 @@ function LockPage() {
     <div className="stack">
       <p>Everything on this device is encrypted with your passcode. {FORGOTTEN}</p>
       {short && <p className="notice"><ShieldAlert size={18} aria-hidden /> Your passcode is short, so it’s quickly guessed. Change it to one with at least 6 characters.</p>}
-      <Field label="Lock after" hint={UNHEARD}>{(id) => (
+      <Field label="Lock after" hint={`Not during a call, and later during a recording or while something plays. ${UNHEARD}`}>{(id) => (
         <select id={id} value={after} onChange={(event) => {
           const minutes = Number(event.target.value)
           if (minutes <= after) lockAfter.set(minutes)
@@ -679,7 +679,7 @@ function BlockedPage() {
       ))}
       {asking && (
         <Confirm title="Unblock?" action="Unblock" onDone={(yes) => { setAsking(null); if (yes) void unblock(asking) }}>
-          <p>{asking} can write to you and call you again. What you wrote to them meanwhile goes to them now.</p>
+          <p>{asking} can write to you and call you again. Your reactions and changes from meanwhile go to them now. A message that says “Not sent” waits for “Try again”.</p>
         </Confirm>
       )}
     </div>
@@ -751,7 +751,7 @@ function AccountPage({ onDevices }: { onDevices?: () => void }) {
           setAsking(null)
         }}>
           {calling && <p>Your call ends.</p>}
-          <p>Your account and your backup go, and your chats on this device. Your other devices delete theirs once Nacre is opened there with a connection. Others keep what you sent them. This can’t be undone, and nobody can use the address again.</p>
+          <p>Your account and your backup go, and your chats on this device. Your other devices delete theirs once Nacre is opened there with a connection. Others keep what you sent them. The server keeps your address and its public keys, and your name in groups for as long as these are there. A group whose only admin you are gets another one. This can’t be undone, and nobody can use the address again.</p>
         </OneField>
       )}
     </div>

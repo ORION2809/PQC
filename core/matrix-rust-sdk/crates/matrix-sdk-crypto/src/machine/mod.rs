@@ -2529,17 +2529,20 @@ impl OlmMachine {
         // by the caller.
         let mut changes = Default::default();
 
-        if let Err(e) = self
-            .inner
-            .identity_manager
-            .receive_device_changes(
-                transaction.cache(),
-                sync_changes.changed_devices.changed.iter().map(|u| u.as_ref()),
-            )
-            .await
-        {
+        // Not as in the upstream SDK, which goes on without it: nobody says it again, and a
+        // device that somebody removed would go on getting the keys.
+        let changed = until_the_store_answers(
+            || {
+                self.inner.identity_manager.receive_device_changes(
+                    transaction.cache(),
+                    sync_changes.changed_devices.changed.iter().map(|u| u.as_ref()),
+                )
+            },
+            |_| true,
+        );
+        changed.await.inspect_err(|e| {
             error!(error = ?e, "Error marking a tracked user as changed");
-        }
+        })?;
 
         for raw_event in sync_changes.to_device_events {
             let processed_event = Box::pin(self.receive_to_device_event(

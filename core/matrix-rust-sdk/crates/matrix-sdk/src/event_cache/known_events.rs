@@ -136,7 +136,13 @@ pub(super) async fn keep_known_events(
             };
             let target_sender = target.as_ref().and_then(|target| target.sender());
 
-            if !may_redact(room, event.sender(), target_sender.as_deref()).await {
+            let may = may_redact(room, event.sender(), target_sender.as_deref()).await;
+            let Ok(may) = may else {
+                // Who is in the chat can't be read right now. It's looked at again.
+                wait.extend(waiting::Waiting::new(room, event, target_id, true));
+                continue;
+            };
+            if !may {
                 // Whoever wrote a message may delete it also after they have left, and the server can pass on that one
                 // last. Whether it was theirs shows then.
                 if target.is_none() && reason_of(event).is_some() {
@@ -245,21 +251,26 @@ async fn may_redact(
     room: &Room,
     sender: Option<OwnedUserId>,
     target_sender: Option<&UserId>,
-) -> bool {
-    let Some(sender) = sender else { return false };
+) -> crate::Result<bool> {
+    let Some(sender) = sender else { return Ok(false) };
 
     if target_sender == Some(&sender) {
-        return true;
+        return Ok(true);
     }
 
-    let is_in_room = matches!(
-        room.get_member_no_sync(&sender).await,
-        Ok(Some(member)) if *member.membership() == MembershipState::Join
-    );
-
-    is_in_room
-        && (target_sender.is_none()
-            || room.power_levels_or_default().await.user_can_redact_event_of_other(&sender))
+    let member = room.get_member_no_sync(&sender).await?;
+    let is_in_room = member.is_some_and(|one| *one.membership() == MembershipState::Join);
+    if !is_in_room || target_sender.is_none() {
+        return Ok(is_in_room);
+    }
+    let levels = match room.power_levels().await {
+        Err(matrix_sdk_base::Error::StateStore(error)) => {
+            return Err(crate::Error::StateStore(Box::new(error)));
+        }
+        Ok(levels) => levels,
+        Err(_) => room.power_levels_or_default().await,
+    };
+    Ok(levels.user_can_redact_event_of_other(&sender))
 }
 
 /// Whether an event that we know may be replaced by what the server sends now.
@@ -277,7 +288,8 @@ async fn may_replace(room: &Room, known: &Event, new: &Event) -> bool {
 
     if let Some(redaction_sender) = redacted_by(new) {
         let reason = redaction_of(new).and_then(|redaction| reason_in(&redaction));
-        return may_redact(room, redaction_sender.clone(), known.sender().as_deref()).await
+        let may = may_redact(room, redaction_sender.clone(), known.sender().as_deref()).await;
+        return may.unwrap_or(false)
             && is_signed(room, known, redaction_sender, reason).await;
     }
 
@@ -882,11 +894,13 @@ pub(super) mod waiting {
             }
             let is_own = target.sender().as_ref() == Some(&one.sender);
             let sender = target.sender();
-            if !is_own
-                && (one.told
-                    || !may_redact(&room, Some(one.sender.clone()), sender.as_deref()).await)
-            {
-                return Ok(false);
+            if !is_own {
+                let may = may_redact(&room, Some(one.sender.clone()), sender.as_deref()).await;
+                // It still can't be said if that can't be read.
+                let Ok(may) = may else { return Ok(true) };
+                if one.told || !may {
+                    return Ok(false);
+                }
             }
             if !is_signed(&room, &target, redaction.sender(), reason_of(&redaction)).await {
                 return Ok(target.kind.is_utd() || (is_own && one.reason.is_some()));

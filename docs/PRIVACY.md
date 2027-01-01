@@ -8,7 +8,8 @@ This describes what the code does. It isn't a privacy policy: whoever runs the s
 with their name, place and contact, and have it checked. The app stores ask for it too.
 
 A server that somebody has taken over can do two more things. It can say that a device is signed out, and that
-device then deletes its chats, as if it had been lost. And it sees the password while a person signs in or types it to confirm something, as with any service that asks for one. With it alone nobody reads messages. A new
+device then deletes its chats, as if it had been lost. And it sees the password while a person signs in or types it to confirm something, as with any service that asks for one. With it alone nobody reads messages. But whoever has it can start over in
+that person's name and sign out their devices, and these then delete their chats. A new
 device needs the approval of another one or the recovery key for that. So the password should be one that is used
 nowhere else, and never the same as the recovery key.
 
@@ -71,13 +72,17 @@ disappears, goes from the devices once the app runs there with a connection. One
 keep a message that somebody else deleted. Its locked text goes from the server about a day later, once the device that
 wrote it has been online, and after the 30 days at the latest, as a locked file does. The nightly copies of the database are two
 days old at most, and the one from before an update three days. Keys that waited, locked, for a device that was away
-stay a day or two longer than messages. So after 36 days nothing that anyone sent is left, in any copy. If no new copy can be made, because the disk
+stay a day or two longer than messages. So after 36 days nothing that anyone sent is left on the server. Whoever runs it is told to bring copies
+to another computer, and nobody but them knows how long these stay there. If no new copy can be made, because the disk
 is full for example, the newest one stays until there is one, and two weeks at most.
 
 Who was in which call and when, and the names, descriptions and pictures that a chat had before, go with
 the messages of that time.
 
-What stays until the account or the chat goes: accounts and their public keys, who is and was in which chat,
+When somebody deletes their account, the server keeps its address, since when it was there and its public keys, so that nobody else gets
+the address. Their name stays in the groups they were in until these go.
+
+What stays until the account or the chat goes: who is and was in which chat,
 a chat's name, description and picture, when each device was last in a call there, how far each
 person has read, when the newest message of a chat was sent and
 by whom (without what it said), and in each account one sealed note for every person whose keys a device has

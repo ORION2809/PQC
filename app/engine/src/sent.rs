@@ -1,7 +1,7 @@
 //! Changes and reactions, between the device and the server.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     sync::Arc,
     time::Duration,
 };
@@ -9,7 +9,7 @@ use std::{
 use matrix_sdk::{
     Client, QueueWedgeError, Room,
     ruma::{EventId, OwnedEventId, OwnedTransactionId, OwnedUserId, RoomId, TransactionId, UserId},
-    send_queue::{LocalEchoContent, RoomSendQueueUpdate},
+    send_queue::{LocalEcho, LocalEchoContent, RoomSendQueueUpdate, SendHandle},
     store::{QueuedRequest, QueuedRequestKind},
 };
 use matrix_sdk_ui::timeline::{EditError, Error as TimelineError, Timeline, TimelineEventItemId};
@@ -107,18 +107,71 @@ impl Active {
     }
 }
 
-/// Was this message refused the last time for what happened since it was written?
-pub(crate) async fn waits_because_of(room: &Room, message: &TransactionId) -> bool {
+/// Since when the user wants a message to go out though it waited, by what was told about it.
+const AGREED: &[u8] = b"nacre.agreed";
+pub(crate) type Agreed = HashMap<OwnedTransactionId, BTreeMap<String, u64>>;
+
+/// To be called when an account is opened.
+pub(crate) async fn agreed(client: &Client) -> std::sync::Mutex<Agreed> {
+    let store = client.state_store();
+    let waiting = store.load_rooms_with_unsent_requests().await;
+    if waiting.is_ok_and(|rooms| rooms.is_empty()) {
+        let _ = store.remove_custom_value(AGREED).await;
+        return Default::default();
+    }
+    let kept = store.get_custom_value(AGREED).await.ok().flatten();
+    let kept = kept.and_then(|kept| serde_json::from_slice(&kept).ok());
+    std::sync::Mutex::new(kept.unwrap_or_default())
+}
+
+impl Active {
+    /// The user wants this message to go out after all. All that waits in the chat for the same reason goes with it, in the
+    /// order in which it was written. The caller sends off the message itself.
+    pub(crate) async fn agrees(&self, room: &Room, message: &TransactionId) {
+        let mut all = wait_because_of(room).await;
+        let this = all.iter().find(|(one, _, _)| one == message);
+        let Some(why) = this.map(|(_, _, why)| why.clone()) else {
+            return;
+        };
+        all.retain(|(_, _, one)| *one == why);
+        let now = crate::let_in::right_now();
+        let agreed = {
+            let mut agreed = self.agreed.lock().expect("not poisoned");
+            for (one, _, _) in &all {
+                agreed
+                    .entry(one.clone())
+                    .or_default()
+                    .insert(why.clone(), now);
+            }
+            serde_json::to_vec(&*agreed).expect("names and numbers")
+        };
+        let store = self.client.state_store();
+        if let Err(error) = store.set_custom_value(AGREED, agreed).await {
+            tracing::warn!("That a message may go isn't known after the next start: {error}");
+        }
+        for (one, handle, _) in all.iter().filter(|(one, _, _)| one != message) {
+            if let Err(error) = handle.unwedge().await {
+                tracing::warn!("{one} goes on waiting: {error}");
+            }
+        }
+    }
+}
+
+/// Which messages were refused the last time for what happened since they were written?
+async fn wait_because_of(room: &Room) -> Vec<(OwnedTransactionId, SendHandle, String)> {
     let waiting = room.send_queue().subscribe().await;
-    waiting.is_ok_and(|(waiting, _)| {
-        waiting.iter().any(|one| {
-            let LocalEchoContent::Event { send_error, .. } = &one.content else {
-                return false;
-            };
-            one.transaction_id == *message
-                && matches!(send_error, Some(QueueWedgeError::GenericApiError { msg }) if [JOINED, WAITED].contains(&msg.as_str()))
-        })
-    })
+    let waiting = waiting.map(|(waiting, _)| waiting).unwrap_or_default();
+    let of = |one: LocalEcho| match one.content {
+        LocalEchoContent::Event {
+            send_error: Some(QueueWedgeError::GenericApiError { msg }),
+            send_handle,
+            ..
+        } if [JOINED, WAITED].contains(&msg.as_str()) => {
+            Some((one.transaction_id, send_handle, msg))
+        }
+        _ => None,
+    };
+    waiting.into_iter().filter_map(of).collect()
 }
 
 /// Has the server this message of ours already?

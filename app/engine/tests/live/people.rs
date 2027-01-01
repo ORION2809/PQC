@@ -1119,6 +1119,7 @@ async fn what_waited_doesnt_go_to_somebody_who_joined_since() {
     let room = group(&alice, &[(&bob, &bob_id)]).await;
     line.set(|path| path.contains("/send/").then(|| (502, json!({}))));
     assert_eq!(says(&bob, &room, "About Carol").await, "fine");
+    assert_eq!(says(&bob, &room, "And more").await, "fine");
     // By more than clocks can differ.
     tokio::time::sleep(Duration::from_secs(15)).await;
     let invite = json!({ "room": room, "user": carol_id });
@@ -1128,12 +1129,13 @@ async fn what_waited_doesnt_go_to_somebody_who_joined_since() {
     line.set(|_| None);
     let waiting = |chat: &Value| {
         let all = chat["items"].as_array().unwrap();
-        let one = all.iter().find(|item| item["problem"] == "joined_since");
-        one.map(|one| one["transaction"].clone())
+        let mut waiting = all.iter().filter(|item| item["problem"] == "joined_since");
+        let first = waiting.next()?;
+        waiting.next().map(|_| first["transaction"].clone())
     };
     let open = json!({ "room": room });
     let chat = bob
-        .until("that it waits", "timeline.open", open, |chat| {
+        .until("that both wait", "timeline.open", open, |chat| {
             waiting(chat).is_some()
         })
         .await;
@@ -1146,6 +1148,8 @@ async fn what_waited_doesnt_go_to_somebody_who_joined_since() {
     bob.run("timeline.retry", again).await;
     carol.sees(&room, "About Carol").await;
     alice.sees(&room, "About Carol").await;
+    // One press is enough for all that waited for this.
+    carol.sees(&room, "And more").await;
 }
 
 /// One member could leave entry after entry in a group, and every new device would have to fetch all of them.

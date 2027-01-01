@@ -412,6 +412,7 @@ impl Active {
             at: to_sign().max(
                 self.newest(room, written_at)
                     .await
+                    .unwrap_or(0)
                     .min(words_until() + CLOCKS_DIFFER),
             ),
             since: crate::clock::to_sign(),
@@ -493,7 +494,7 @@ impl Active {
             return Ok(false);
         }
         // Somebody was blocked on a device without a connection, and written with on another one for days after that.
-        if !before.announced && self.wrote_there_after(room, since).await {
+        if !before.announced && self.wrote_there_after(room, since).await? {
             self.is_back(room).await?;
             return Ok(false);
         }
@@ -550,7 +551,7 @@ impl Active {
 
     /// Whether there are messages from after that time, going by what this device has. Clocks differ
     /// a little, and what was on its way may still have come.
-    async fn goes_on_after(&self, room: &Room, at: u64) -> bool {
+    async fn goes_on_after(&self, room: &Room, at: u64) -> Result<bool> {
         const A_LITTLE: u64 = 10 * 60 * 1000;
         // The server can give an old message a new time, and whoever wrote one can say that it's from tomorrow.
         // Then the chat would stay on this device.
@@ -564,28 +565,32 @@ impl Active {
             }
             Some(came_at(event)?.min(written))
         };
-        self.newest(room, sure).await > at.saturating_add(A_LITTLE)
+        Ok(self.newest(room, sure).await? > at.saturating_add(A_LITTLE))
     }
 
     /// Whether this person has written there after that time. What the others wrote doesn't count.
-    async fn wrote_there_after(&self, room: &Room, at: u64) -> bool {
+    async fn wrote_there_after(&self, room: &Room, at: u64) -> Result<bool> {
         const A_LITTLE: u64 = 10 * 60 * 1000;
         let own = room.own_user_id();
         let mine = |event: &TimelineEvent| {
             written_at(event).filter(|_| event.sender().as_deref() == Some(own))
         };
-        self.newest(room, mine).await > at.saturating_add(A_LITTLE)
+        Ok(self.newest(room, mine).await? > at.saturating_add(A_LITTLE))
     }
 
-    /// When the newest message that this device could read was sent.
-    async fn newest(&self, room: &Room, sent: impl Fn(&TimelineEvent) -> Option<u64>) -> u64 {
+    /// When the newest message that this device could read was sent. Nothing is deleted because that can't be read.
+    async fn newest(
+        &self,
+        room: &Room,
+        sent: impl Fn(&TimelineEvent) -> Option<u64>,
+    ) -> Result<u64> {
         let Some(cache) = self.client.event_cache() else {
-            return 0;
+            return Ok(0);
         };
-        let events = cache.stored_events(room.room_id()).await;
-        let events = events.unwrap_or_default().into_iter();
+        let events = crate::error::patiently(|| cache.stored_events(room.room_id())).await;
+        let events = events.map_err(internal)?.into_iter();
         let events = events.filter(|event| event.encryption_info().is_some());
-        events.filter_map(|event| sent(&event)).max().unwrap_or(0)
+        Ok(events.filter_map(|event| sent(&event)).max().unwrap_or(0))
     }
 
     async fn gone_now(&self, room: &Room) -> Result<()> {
@@ -667,14 +672,16 @@ impl Active {
         let id = room.room_id();
         let _turn = self.gone.0.lock().await;
         // Without it the chat is gone all the same.
-        let Ok(mut before) = all_before(&self.client).await else {
+        let before = crate::error::patiently(|| all_before(&self.client)).await;
+        let Ok(mut before) = before else {
             return Ok(());
         };
         let at = before.entry(id.to_owned()).or_default();
         *at = until.max(*at);
         let saved = serde_json::to_vec(&before)?;
         let store = self.client.state_store();
-        if let Err(error) = store.set_custom_value(BEFORE_KEY, saved).await {
+        let saved = || store.set_custom_value(BEFORE_KEY, saved.clone());
+        if let Err(error) = crate::error::patiently(saved).await {
             tracing::warn!("When a chat was deleted couldn't be saved: {error}");
         }
         Ok(())
@@ -1044,7 +1051,15 @@ impl Active {
                     changed |= gone[id].is_news();
                 }
                 // Something was said there since. The word is about an earlier time.
-                (_, true) if self.goes_on_after(&room, gone[id].at).await => {
+                (_, true)
+                    if match self.goes_on_after(&room, gone[id].at).await {
+                        Ok(goes_on) => goes_on,
+                        Err(error) => {
+                            tracing::warn!("A deleted chat is looked at later: {error}");
+                            continue;
+                        }
+                    } =>
+                {
                     self.is_back(&room).await?;
                     changed |= gone[id].is_news();
                 }
@@ -1413,7 +1428,11 @@ pub(crate) async fn waits_from_before(room: &Room, has_news: bool) -> Option<Wai
     const TAKES: Duration = Duration::from_secs(3);
     /// The device on which they left the chat says so within this time, if it's on.
     const SAYS_SO: Duration = Duration::from_secs(60);
-    let (waiting, _) = room.send_queue().subscribe().await.ok()?;
+    let queue = room.send_queue();
+    // What can't be read says nothing, so nothing goes out on that.
+    let Ok((waiting, _)) = queue.subscribe().await else {
+        return Some(Waits::WhoKnows);
+    };
     let written = |one: &LocalEcho| match &one.content {
         LocalEchoContent::Event { send_handle, .. } => Some(crate::clock::at_the_server(
             send_handle.created_at.get().into(),
@@ -1421,7 +1440,10 @@ pub(crate) async fn waits_from_before(room: &Room, has_news: bool) -> Option<Wai
         _ => None,
     };
     let oldest = waiting.iter().filter_map(written).min()?;
-    let all = all(&room.client()).await;
+    let Ok(mut all) = for_sure(&room.client()).await else {
+        return Some(Waits::WhoKnows);
+    };
+    all.retain(|_, one| !one.back);
     let gone = all.get(room.room_id());
     // By a clock that is wrong by days everything here would be from before.
     let is_from_then = |gone: &&Gone| oldest <= gone.at && !crate::clock::is_far_off();

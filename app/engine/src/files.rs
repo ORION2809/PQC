@@ -1283,8 +1283,18 @@ impl Active {
             Some(OfMessage::Addresses(files)) => {
                 self.change_waiting(|all| all.retain(|one| !files.contains(uri(&one.source))))
                     .await;
-                for file in &files {
-                    let _ = self.client.media().remove_media_content_for_uri(file).await;
+                let mut still = Vec::new();
+                for file in files {
+                    let media = self.client.media();
+                    if media.remove_media_content_for_uri(&file).await.is_err() {
+                        still.push(file);
+                    }
+                }
+                if !still.is_empty() {
+                    self.save(key.as_bytes(), &OfMessage::Addresses(still))
+                        .await;
+                    self.is_still_here(message).await;
+                    return false;
                 }
             }
             None => return true,

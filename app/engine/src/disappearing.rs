@@ -538,7 +538,11 @@ impl Engine {
                 continue;
             }
             if ending.unclear && !crate::clock::is_far_off() {
-                active.reckon_anew(id, &mut ending).await;
+                if let Err(error) = active.reckon_anew(id, &mut ending).await {
+                    tracing::warn!("When a message ends isn't known right now: {error}");
+                    wait = wait.min(TRY_AGAIN);
+                    continue;
+                }
                 if let Some(left) = ending.at.checked_sub(now()).filter(|left| *left > 0) {
                     wait = wait.min(Duration::from_millis(left));
                     continue;
@@ -804,21 +808,22 @@ impl Active {
     }
 
     /// The clock is right again, so the message itself says when it ends.
-    async fn reckon_anew(&self, id: &EventId, ending: &mut Ending) {
+    async fn reckon_anew(&self, id: &EventId, ending: &mut Ending) -> Result<()> {
         let Some(room) = self.client.get_room(&ending.room) else {
-            return;
+            return Ok(());
         };
-        let Some(event) = on_this_device(&room, id).await else {
-            return;
+        let Some(event) = here_for_sure(&room, id).await? else {
+            return Ok(());
         };
         let Some((at, there)) = ends(event.raw()) else {
-            return;
+            return Ok(());
         };
         (ending.at, ending.there) = (at, Some(there));
         ending.ahead = Some(ahead_for(None));
         (ending.unclear, ending.doubt) = (false, None);
         self.put_ending(&ending.room, id, Some(ending.clone()))
             .await;
+        Ok(())
     }
 
     /// A change that got here when this device's clock said that its message is over. It ends the way the

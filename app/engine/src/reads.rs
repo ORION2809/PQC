@@ -103,6 +103,16 @@ impl Reads {
         }
     }
 
+    /// The others don't hear that this was read, also not later.
+    pub(crate) fn is_quiet(&self, room: &Room, event: &OwnedEventId) {
+        let mut all = self.all();
+        if let Some(read) = all.get_mut(room.room_id())
+            && read.event == *event
+        {
+            read.quietly = true;
+        }
+    }
+
     /// Whether it was this device that read up to where the server says.
     pub(crate) fn is_from_here(&self, room: &Room) -> bool {
         let all = self.all();
@@ -400,7 +410,7 @@ impl Engine {
             tokio::time::sleep(FIRST_NEWS).await;
         }
         let hush = crate::aside::receipts(&active.client).await;
-        let hush = matches!(hush, Ok(Some(false)));
+        let hush = !matches!(hush, Ok(None | Some(true)));
         let only: BTreeSet<_> = waiting.keys().cloned().collect();
         for (id, read) in waiting {
             // Each one can take a while, and they can have been switched off since.

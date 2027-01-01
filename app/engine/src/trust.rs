@@ -336,10 +336,8 @@ async fn own_sender(client: &Client, message: &ToDeviceMessage) -> Option<Device
     if !is_own || info.verification_state != MessageState::Verified {
         return None;
     }
-    let device = client
-        .encryption()
-        .get_device(&info.sender, info.sender_device.as_ref()?)
-        .await;
+    let (encryption, name) = (client.encryption(), info.sender_device.as_ref()?);
+    let device = crate::error::patiently(|| encryption.get_device(&info.sender, name)).await;
     let device = device.ok()?.filter(|device| !device.is_blacklisted())?;
     // Somebody can have compared it once more since, and that says nothing about why it was removed.
     let is_out = crate::devices::is_out(client, device.user_id(), device.device_id()).await;
@@ -365,8 +363,8 @@ async fn tell_own_devices(account: &Weak<Active>, user: &UserId) {
 /// The same, and nothing if the user still has to say whether that device is theirs.
 pub(crate) async fn own_device_of(client: &Client, message: &ToDeviceMessage) -> Option<Device> {
     let device = own_sender(client, message).await?;
-    let unclear = crate::devices::unclear(client).await.ok()?;
-    (!unclear(&crate::devices::mark(&device))).then_some(device)
+    let unclear = crate::error::patiently(|| crate::devices::unclear(client)).await;
+    (!unclear.ok()?(&crate::devices::mark(&device))).then_some(device)
 }
 
 /// A backup key that another device of this user sent. It waits here until the server says that its backup
@@ -785,11 +783,10 @@ const RECOVERY_KNOWN: &[u8] = b"nacre.recovery.known";
 /// This device signed in once more. Which one was in use here before that, and when the server was last there.
 const RECOVERY_LOOK: &[u8] = b"nacre.recovery.look";
 
-async fn some_recoveries(client: &Client, which: &[u8]) -> Vec<String> {
-    let saved = client.state_store().get_custom_value(which).await;
-    let saved = saved.ok().flatten();
+async fn some_recoveries(client: &Client, which: &[u8]) -> Result<Vec<String>> {
+    let saved = client.state_store().get_custom_value(which).await?;
     let saved = saved.and_then(|saved| serde_json::from_slice(&saved).ok());
-    saved.unwrap_or_default()
+    Ok(saved.unwrap_or_default())
 }
 
 /// Before the new sign-in is saved, so that it's looked at also if the app ends right after that.
@@ -797,7 +794,7 @@ pub(crate) async fn note_to_look_for_recovery(client: &Client, seen: u64) -> Res
     if let Some(here) = recovery_in_use(client).await {
         // One that is seen later can be from after the copy, and then it's the right one.
         is_recovery_lost(client).await;
-        let known = some_recoveries(client, RECOVERY_KNOWN).await;
+        let known = some_recoveries(client, RECOVERY_KNOWN).await?;
         let look = serde_json::to_vec(&(here, seen, known))?;
         let store = client.state_store();
         store.set_custom_value(RECOVERY_LOOK, look).await?;
@@ -845,8 +842,10 @@ async fn is_recovery_lost(client: &Client) -> bool {
     let Some(now) = recovery_in_use(client).await else {
         return false;
     };
-    let mut known = some_recoveries(client, RECOVERY_KNOWN).await;
-    if !known.contains(&now) {
+    // If they can't be read, they aren't written over.
+    if let Ok(mut known) = some_recoveries(client, RECOVERY_KNOWN).await
+        && !known.contains(&now)
+    {
         known.push(now.clone());
         known.drain(..known.len().saturating_sub(20));
         let store = client.state_store();
@@ -856,7 +855,8 @@ async fn is_recovery_lost(client: &Client) -> bool {
             tracing::warn!("Which recovery key is in use isn't noted: {error}");
         }
     }
-    some_recoveries(client, RECOVERY_LOST).await.contains(&now)
+    let lost = some_recoveries(client, RECOVERY_LOST).await;
+    lost.is_ok_and(|lost| lost.contains(&now))
 }
 
 /// The name of the recovery key that the account has, as far as this device knows.

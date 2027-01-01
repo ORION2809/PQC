@@ -486,6 +486,16 @@ async fn say_declined(room: &Room, ring: &matrix_sdk::ruma::EventId) -> Result<(
     Ok(())
 }
 
+/// Something couldn't be read. It's looked at again at once, and not with the next news.
+fn look_soon(open: &OpenCall) {
+    let look = open.look.clone();
+    let task = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        look.notify_one();
+    });
+    keep(open, task.abort_handle());
+}
+
 impl Engine {
     pub(crate) async fn calls_command(&self, command: &str, args: Value) -> Result<Option<Value>> {
         let active = self.active().await?;
@@ -842,12 +852,7 @@ impl Engine {
     async fn is_with_somebody_blocked(&self, active: &Active, open: &OpenCall) -> bool {
         let Ok(blocked) = crate::blocked::people(&active.client).await else {
             // It's asked again with the next look, and that one comes soon.
-            let look = open.look.clone();
-            let task = tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_secs(2)).await;
-                look.notify_one();
-            });
-            keep(open, task.abort_handle());
+            look_soon(open);
             return false;
         };
         if blocked.is_empty() {
@@ -1153,6 +1158,8 @@ impl Engine {
             return;
         }
         let Ok(all) = everyone_in_calls(&open.room).await else {
+            // Whoever was taken out hears on until there's a new key.
+            look_soon(open);
             return;
         };
         // The server can have said a goodbye that this device made on a bad line, and took it out with that. The

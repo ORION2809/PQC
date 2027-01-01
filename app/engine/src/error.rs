@@ -52,6 +52,21 @@ pub(crate) async fn soon<T, E: Into<Error>>(
     }
 }
 
+/// For what this device keeps itself. Another part can hold it for a moment, or the disk has no room: what can't be read
+/// isn't taken for nothing because of that.
+pub(crate) async fn patiently<T, E, F>(ask: impl Fn() -> F) -> std::result::Result<T, E>
+where
+    F: Future<Output = std::result::Result<T, E>>,
+{
+    for wait in [50, 300, 1_500] {
+        if let Ok(answer) = ask().await {
+            return Ok(answer);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+    }
+    ask().await
+}
+
 impl From<VaultError> for Error {
     fn from(error: VaultError) -> Self {
         match error {

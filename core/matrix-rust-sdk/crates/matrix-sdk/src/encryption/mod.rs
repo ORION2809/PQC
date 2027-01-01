@@ -2147,7 +2147,15 @@ impl Encryption {
         let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
         olm.send_over_new_sessions().await?;
         for room in self.client.rooms() {
-            olm.discard_room_key(room.room_id()).await?;
+            // One that can't be read right now would be used on. One that can never be read is
+            // used by nobody.
+            for wait in [100, 1_000, 3_000] {
+                match olm.discard_room_key(room.room_id()).await {
+                    Ok(_) => break,
+                    Err(error) => warn!("A room key isn't replaced yet: {error}"),
+                }
+                matrix_sdk_common::sleep::sleep(Duration::from_millis(wait)).await;
+            }
         }
         olm.goes_on().await?;
         Ok(())

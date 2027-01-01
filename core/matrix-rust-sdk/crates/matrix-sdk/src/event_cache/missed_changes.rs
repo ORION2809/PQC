@@ -107,8 +107,9 @@ impl EventCacheInner {
             if let (Some(mut waiting), Some(was_ignored)) = known {
                 waiting.extend(was_ignored);
                 waiting.retain(|user| !ignored.contains(user));
-                save(&client, WAITING, &waiting).await;
-                save(&client, IGNORED, &ignored.iter().cloned().collect()).await;
+                if save(&client, WAITING, &waiting).await {
+                    save(&client, IGNORED, &ignored.iter().cloned().collect()).await;
+                }
                 break waiting;
             }
             drop(client);
@@ -134,9 +135,10 @@ impl EventCacheInner {
                     waiting.retain(|user| !now_ignored.contains(user));
                     ignored = now_ignored;
                     if let Ok(client) = self.client() {
-                        save(&client, WAITING, &waiting).await;
                         // Only after that.
-                        save(&client, IGNORED, &is).await;
+                        if save(&client, WAITING, &waiting).await {
+                            save(&client, IGNORED, &is).await;
+                        }
                     }
                     if waiting == before {
                         continue;
@@ -310,7 +312,7 @@ async fn load(client: &Client, key: &[u8]) -> Option<BTreeSet<OwnedUserId>> {
     Some(saved.and_then(|saved| serde_json::from_slice(&saved).ok()).unwrap_or_default())
 }
 
-async fn save(client: &Client, key: &[u8], users: &BTreeSet<OwnedUserId>) {
+async fn save(client: &Client, key: &[u8], users: &BTreeSet<OwnedUserId>) -> bool {
     let store = client.state_store();
     let saved = if users.is_empty() {
         store.remove_custom_value(key).await.map(drop)
@@ -318,7 +320,8 @@ async fn save(client: &Client, key: &[u8], users: &BTreeSet<OwnedUserId>) {
         let users = serde_json::to_vec(users).expect("a list of names");
         store.set_custom_value(key, users).await.map(drop)
     };
-    if let Err(error) = saved {
+    if let Err(error) = &saved {
         warn!("Couldn't keep whose changes are missing: {error}");
     }
+    saved.is_ok()
 }

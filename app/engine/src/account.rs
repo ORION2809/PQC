@@ -990,7 +990,7 @@ impl Engine {
             if self.0.opening.load(Ordering::Relaxed) {
                 return Ok(json!({ "phase": "starting", "has_passcode": has_passcode }));
             }
-            return Ok(match self.saved_session().await {
+            return Ok(match self.session_for_sure().await? {
                 Some(saved) if saved.ended || self.has_ended(&saved) => json!({
                     "phase": "needs_password",
                     "has_passcode": has_passcode,
@@ -1693,7 +1693,11 @@ impl Engine {
                 "Sign out of the current account first.",
             ));
         }
-        if self.saved_session().await.is_some_and(|saved| saved.ended) {
+        if self
+            .session_for_sure()
+            .await?
+            .is_some_and(|saved| saved.ended)
+        {
             return Err(Error::new(
                 "signed_in",
                 "Sign in again with the account on this device, or sign out first.",
@@ -1972,7 +1976,7 @@ impl Engine {
             names: Default::default(),
             renamed: Default::default(),
             may_have: crate::sent::may_have(&client).await,
-            agreed: Default::default(),
+            agreed: crate::sent::agreed(&client).await,
             rules: Default::default(),
             has_history: Default::default(),
             reads: crate::reads::Reads::load(&client).await,
@@ -2165,20 +2169,42 @@ impl Engine {
         let deleted = self.0.deleting.lock();
         drop(tokio::time::timeout(Duration::from_secs(60), deleted).await);
         let active = self.active().await?;
-        let Some(mut saved) = self.saved_session().await else {
-            return Ok(());
+        let (server, device) = (
+            active.client.homeserver(),
+            active.client.device_id().map(ToOwned::to_owned),
+        );
+        drop(active);
+        // That news comes only once. A device that was removed would stay open with all its chats.
+        let mut saved = loop {
+            match self.session_for_sure().await {
+                Ok(Some(saved)) if Some(&saved.session.meta.device_id) == device.as_ref() => {
+                    break saved;
+                }
+                // They signed out meanwhile, or in again.
+                Ok(_) => return Ok(()),
+                Err(error) => {
+                    tracing::warn!("Who is signed in can't be read right now: {error}");
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                }
+            }
         };
         saved.ended = true;
-        saved.homeserver = Some(active.client.homeserver());
-        drop(active);
+        saved.homeserver = Some(server);
         if !for_now {
             match what_became(&saved).await {
-                Some(Became::Gone) => return self.clear_after_removal(&saved).await,
+                Some(Became::Gone) => {
+                    if let Err(error) = self.clear_after_removal(&saved).await {
+                        tracing::error!("Couldn't clear the account, it's tried again: {error}");
+                        self.watch_end(saved);
+                    }
+                    return Ok(());
+                }
                 became => saved.copied = became == Some(Became::Copied) && !saved.again,
             }
         }
         let _guard = self.0.switching.lock().await;
-        if self.is_still(&saved).await {
+        // It was a moment ago.
+        if self.is_still(&saved).await.unwrap_or(true) {
             self.close().await;
             // The disk can be full. The app has to say all the same that the account is closed, and the
             // server says it again at the next start.
@@ -2206,13 +2232,24 @@ impl Engine {
         let engine = self.clone();
         tokio::spawn(async move {
             let mut wait = Duration::from_secs(30);
-            while engine.0.asking.load(Ordering::SeqCst) == turn && engine.is_still(&saved).await {
+            while engine.0.asking.load(Ordering::SeqCst) == turn {
+                match engine.is_still(&saved).await {
+                    Ok(true) => (),
+                    Ok(false) => break,
+                    Err(error) => {
+                        tracing::warn!("Who is signed in can't be read right now: {error}");
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                        continue;
+                    }
+                }
                 match what_became(&saved).await {
                     Some(Became::Gone) => {
-                        if let Err(error) = engine.clear_after_removal(&saved).await {
-                            tracing::error!("Couldn't clear the account: {error}");
-                        }
-                        break;
+                        let Err(error) = engine.clear_after_removal(&saved).await else {
+                            break;
+                        };
+                        tracing::error!("Couldn't clear the account: {error}");
+                        tokio::time::sleep(wait).await;
+                        wait = (wait * 2).min(Duration::from_secs(15 * 60));
                     }
                     // The user can still remove it from another device.
                     Some(Became::Copied) => {
@@ -2253,14 +2290,14 @@ impl Engine {
     }
 
     /// Is this the session that is saved now? The user may have signed out or in again.
-    async fn is_still(&self, saved: &SavedSession) -> bool {
-        let now = self.saved_session().await;
-        now.is_some_and(|now| now.session.tokens == saved.session.tokens)
+    async fn is_still(&self, saved: &SavedSession) -> Result<bool> {
+        let now = self.session_for_sure().await?;
+        Ok(now.is_some_and(|now| now.session.tokens == saved.session.tokens))
     }
 
     async fn clear_after_removal(&self, ended: &SavedSession) -> Result<()> {
         let _guard = self.0.switching.lock().await;
-        if !self.is_still(ended).await {
+        if !self.is_still(ended).await? {
             return Ok(());
         }
         // Whoever signs in again here goes on without it, and wouldn't notice.
@@ -2283,8 +2320,20 @@ impl Engine {
     }
 
     pub(crate) async fn saved_session(&self) -> Option<SavedSession> {
-        let key = self.key().await.ok()?;
-        self.0.vault.load(&key, "session").ok().flatten()
+        self.session_for_sure().await.ok().flatten()
+    }
+
+    /// Nothing if the app is locked, or if the file is damaged: that stays, and they can sign in again. But another
+    /// program can hold the file for a moment, and that doesn't say that nobody is signed in.
+    async fn session_for_sure(&self) -> Result<Option<SavedSession>> {
+        let Ok(key) = self.key().await else {
+            return Ok(None);
+        };
+        let load = async || match self.0.vault.load(&key, "session") {
+            Err(crate::vault::VaultError::Damaged) => Ok(None),
+            answer => answer,
+        };
+        Ok(crate::error::patiently(load).await?)
     }
 
     fn watch_connection(&self, active: &Arc<Active>) {

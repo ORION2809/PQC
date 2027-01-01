@@ -644,7 +644,7 @@ export function StartOver({ seen, lost, doubt, none, onClose }: { seen?: boolean
         ? <p>Your messages stay on this device, and a new backup is made with a new key. Your other devices have to be approved again with the new recovery key. They stay signed in, so remove any that isn’t yours, in the settings under Devices.</p>
         : <p>You keep your account and your chats, but nobody can bring back the messages from before. Your backup is deleted, and your other devices have to be approved again. Chats that were muted or archived aren’t any more.</p>}
       {calling && <p>Your call ends.</p>}
-      <p>Everyone you write with is told that your security identity changed. Tell them yourself too, so that they know it was you. A server in wrong hands can hide it from them. Whoever you compared pictures with counts as not verified again.</p>
+      <p>Everyone you write with is told that your security identity changed. Tell them yourself too, so that they know it was you. A server in wrong hands can hide it from them. What you delete for everyone goes from their devices only once they’ve accepted it. Whoever you compared pictures with counts as not verified again.</p>
       <ReadAlong />
       <Field label="Your password" error={ofNext ? null : problem}>
         {(id) => <input id={id} type="password" value={password} onChange={(event) => { setPassword(event.target.value); setProblem(null) }} onKeyDown={enters} autoComplete="current-password" autoFocus />}

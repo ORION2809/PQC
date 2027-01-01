@@ -1087,3 +1087,8 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 1236 | The nightly copies hold no sign-ins and no invite codes | None of them counts after a copy is put back, and a thief could use them |
 | 1237 | nginx runs in a corner of its own like the other services | It hears everybody first |
 | 1238 | What the services write down goes to one place only | It was kept a second time, and for longer than promised |
+| 1239 | “Try again” on a message that waits because somebody joined sends all that wait in that chat for the same reason, and a restart asks nothing twice. What is said of one reason isn’t said of another | Twelve messages from a flight would need twelve presses |
+| 1240 | A chat counts as read on this device at once, before it’s clear whether the others may hear of it | On a slow line it stayed unread for seconds |
+| 1241 | The app and docs/PRIVACY.md say what stays after an account is deleted, whose copies last longer, and when a deletion doesn’t get through | People act on these words |
+| 1242 | What can’t be read for a moment is tried again and isn’t taken for nothing, also where a message goes out, a chat is deleted, a time ends or a session is over | One busy moment of the disk could delete a chat that the user is back in, or send a waiting message to somebody who joined later |
+| 1243 | Whoever can’t find out whether read receipts are on sends none | One can’t be taken back |

@@ -869,7 +869,7 @@ impl Engine {
                 let Block { user, on } = parse(args)?;
                 crate::blocked::block(&active, &user, on).await?;
                 if !on {
-                    // What was refused because of that goes now, and not in a minute.
+                    // Changes and reactions that were refused because of that go now, and not in a minute.
                     let (engine, account) = (self.clone(), Arc::downgrade(&active));
                     active.spawn(async move {
                         if let Some(active) = account.upgrade() {
@@ -3210,7 +3210,7 @@ pub(crate) async fn came_after(
     };
     // All these times and the order of the chat are the server's. Whoever let somebody in signed when that was.
     let written = crate::gone::written_at(&message).unwrap_or(sent);
-    let let_in = let_in::all_let_in_at(room).await;
+    let let_in = let_in::all_let_in_at(room).await?;
     let mut signed = BTreeSet::new();
     for member in people
         .iter()
@@ -3665,7 +3665,7 @@ async fn since(room: &Room, member: &RoomMember) -> impl Ord + use<> {
         && let Some(before) = &event.unsigned.prev_content
         && before.membership == MembershipState::Join
     {
-        let let_in = let_in::let_in_at(room, member.user_id()).await;
+        let let_in = let_in::let_in_at(room, member.user_id()).await.unwrap_or(0);
         at = Some(let_in).filter(|at| *at > 0).or(at);
     }
     (

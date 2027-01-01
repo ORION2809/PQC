@@ -33,8 +33,8 @@ const PROBLEMS: Record<string, string> = {
   not_protected: 'Not sent: this chat isn’t encrypted.',
   someone_else: 'Not sent: this chat is for two, and someone else is in it now.',
   not_let_in: 'Not sent: someone is in this group whom nobody you know let in.',
-  joined_since: 'Not sent: someone joined this group since you wrote it. “Try again” sends it to them, too.',
-  waited_long: 'Not sent: it has waited here for over a week. “Try again” sends it now.',
+  joined_since: 'Not sent: someone joined this group since you wrote it. “Try again” sends it to them, too, with all else that waits here for this.',
+  waited_long: 'Not sent: it has waited here for over a week. “Try again” sends it now, with all else that waits here for this.',
   contact_left: 'Not sent: they aren’t in this chat any more.',
   contact_blocked: 'Not sent: you blocked them.',
   needs_update: 'Not sent yet: they have to update Nacre first.',
@@ -242,7 +242,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, w
           if (yes) await attempt(run('timeline.delete', which))
           setDeleting(false)
         }}>
-          <p>The message goes from the devices in this chat as soon as they’re online. One that stays away for a month can keep it. Whoever was removed from the chat before keeps it. The server keeps a locked copy a little longer, of files until it deletes them anyway. Someone may have read or copied it already.</p>
+          <p>The message goes from the devices in this chat as soon as they’re online. One that stays away for a month can keep it. Whoever was removed from the chat before keeps it. If you got new security keys, it goes only to those who’ve accepted that. The server keeps a locked copy a little longer, of files until it deletes them anyway. Someone may have read or copied it already.</p>
         </Confirm>
       )}
       {forwarding && <ForwardDialog item={item} room={room} onClose={() => setForwarding(false)} />}

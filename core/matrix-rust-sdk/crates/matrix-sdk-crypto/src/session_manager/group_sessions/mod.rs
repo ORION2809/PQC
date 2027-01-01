@@ -92,18 +92,27 @@ impl GroupSessionCache {
     pub async fn get_or_load(&self, room_id: &RoomId) -> Option<OutboundGroupSession> {
         // Get the cached session, if there isn't one load one from the store
         // and put it in the cache.
+        self.load(room_id).await.unwrap_or_else(|e| {
+            error!("Couldn't restore an outbound group session: {e:?}");
+            None
+        })
+    }
+
+    /// Not part of the upstream SDK: the same for whoever has to know that
+    /// there is none.
+    async fn load(&self, room_id: &RoomId) -> StoreResult<Option<OutboundGroupSession>> {
         if let Some(s) = self.sessions.read().get(room_id) {
-            return Some(s.clone());
+            return Ok(Some(s.clone()));
         }
 
-        match self.store.get_outbound_group_session(room_id).await {
+        Ok(match self.store.get_outbound_group_session(room_id).await? {
             // Not part of the upstream SDK: whoever can write into the folder could put the
             // one of another room here, and its members would get the key of this one.
-            Ok(Some(s)) if s.room_id() != room_id => {
+            Some(s) if s.room_id() != room_id => {
                 error!("The outbound group session of a room is one of another room");
                 None
             }
-            Ok(Some(s)) => {
+            Some(s) => {
                 // Somebody else can have loaded it meanwhile, and used it already. Then this one
                 // is older.
                 let s = self.sessions.write().entry(room_id.to_owned()).or_insert(s).clone();
@@ -117,12 +126,8 @@ impl GroupSessionCache {
 
                 Some(s)
             }
-            Ok(None) => None,
-            Err(e) => {
-                error!("Couldn't restore an outbound group session: {e:?}");
-                None
-            }
-        }
+            None => None,
+        })
     }
 
     /// Get an outbound group session for a room, if one exists.
@@ -186,7 +191,7 @@ impl GroupSessionManager {
     }
 
     pub async fn invalidate_group_session(&self, room_id: &RoomId) -> StoreResult<bool> {
-        if let Some(s) = self.sessions.get_or_load(room_id).await {
+        if let Some(s) = self.sessions.load(room_id).await? {
             s.invalidate_session();
 
             let mut changes = Changes::default();

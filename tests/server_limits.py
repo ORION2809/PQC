@@ -671,7 +671,7 @@ for one, theirs in (("livekit", 8008), ("nacre-ticket", 8009), ("synapse", 8090)
     fits(any(re.search(rf"[ ,]{theirs}[, ]", line) for line in rule), f"{one} doesn't get to speak for another service", first)
     unit = "nginx" if one == "www-data" else one
     shown = subprocess.run(["systemctl", "show", "-p", "SocketBindDeny", unit], check=True, capture_output=True, text=True).stdout
-    fits(f":{theirs}" in shown or f"tcp:{theirs}" in shown, f"nor {unit} to take its place", shown)
+    fits(re.search(rf"\btcp:?{theirs}\b", shown), f"nor {unit} to take its place", shown)
 
 # Nobody can go on as somebody else with a copy of the database.
 with tempfile.TemporaryDirectory() as place:

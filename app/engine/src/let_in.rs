@@ -1699,7 +1699,7 @@ async fn their_place(room: &Room, user: &UserId) -> Option<(String, u64)> {
 pub(crate) async fn was_let_in_since(room: &Room, at: u64) -> Result<bool> {
     learn(room).await?;
     let own = room.own_user_id();
-    if let_in_at(room, own).await <= at {
+    if let_in_at(room, own).await? <= at {
         return Ok(false);
     }
     let (what, since) = their_place(room, own)
@@ -1722,17 +1722,17 @@ pub(crate) async fn was_asked_back_since(room: &Room, at: u64) -> Result<bool> {
 /// somebody who is let in again right away would seem to have left after that.
 async fn about_now(room: &Room, user: &UserId) -> u64 {
     let now = right_now().saturating_sub(UNSURE);
-    now.max(let_in_at(room, user).await)
+    now.max(let_in_at(room, user).await.unwrap_or(0))
 }
 
-pub(crate) async fn let_in_at(room: &Room, user: &UserId) -> u64 {
-    all_let_in_at(room).await.get(user).copied().unwrap_or(0)
+pub(crate) async fn let_in_at(room: &Room, user: &UserId) -> Result<u64> {
+    Ok(all_let_in_at(room).await?.get(user).copied().unwrap_or(0))
 }
 
 /// Whether somebody was let into this group after that, and came after it. Let in alone could be the word of somebody's
 /// app that was behind, and the server alone says only when they came.
 pub(crate) async fn has_somebody_joined_since(room: &Room, then: u64) -> Result<bool> {
-    let let_in = all_let_in_at(room).await;
+    let let_in = all_let_in_at(room).await?;
     let later = |at: u64| at > then.saturating_add(CLOCKS_DIFFER);
     for (user, at) in let_in {
         if !later(at) || user == room.own_user_id() {
@@ -1749,9 +1749,12 @@ pub(crate) async fn has_somebody_joined_since(room: &Room, then: u64) -> Result<
     Ok(false)
 }
 
-pub(crate) async fn all_let_in_at(room: &Room) -> BTreeMap<OwnedUserId, u64> {
-    let book = load::<Book>(&room.client(), &key(room)).await;
-    book.map(|book| book.words.at).unwrap_or_default()
+/// If that can't be read, it isn't said that nobody was: messages would go to somebody who joined since, and a chat that
+/// the user is back in would be deleted.
+pub(crate) async fn all_let_in_at(room: &Room) -> Result<BTreeMap<OwnedUserId, u64>> {
+    let (client, key) = (room.client(), key(room));
+    let book = crate::error::patiently(|| load::<Book>(&client, &key)).await?;
+    Ok(book.words.at)
 }
 
 /// When this user took them out. The server has just written it down, and whoever lets them in again

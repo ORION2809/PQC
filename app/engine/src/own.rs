@@ -1395,7 +1395,7 @@ pub(crate) async fn send_as(
 
 /// What can't be read right now keeps nothing else from the other devices.
 async fn those_who_are_different(client: &Client) -> trust::Different {
-    let all = trust::all_different(client).await;
+    let all = crate::error::patiently(|| trust::all_different(client)).await;
     all.unwrap_or_else(|error| {
         tracing::error!("With whom pictures were different can't be read: {error}");
         Default::default()
@@ -2142,7 +2142,16 @@ impl Engine {
                     }
                     continue;
                 }
-                match hear(&active, message).await {
+                let mut heard = hear(&active, message.clone()).await;
+                // Nobody says it again.
+                for wait in [1, 5] {
+                    if heard.is_ok() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_secs(wait)).await;
+                    heard = hear(&active, message.clone()).await;
+                }
+                match heard {
                     Ok(news) => {
                         if !news.people.is_empty() {
                             engine.emit("trust.identities", json!({ "people": news.people }));

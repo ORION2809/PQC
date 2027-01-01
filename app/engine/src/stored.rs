@@ -342,7 +342,10 @@ impl Engine {
         for one in heard {
             match one {
                 Ok(news) => is_news |= news,
-                Err(error) => tracing::warn!("A word couldn't be kept: {error}"),
+                Err(error) => {
+                    tracing::warn!("A word couldn't be kept: {error}");
+                    active.is_not_done_with(room);
+                }
             }
         }
         if is_news {
