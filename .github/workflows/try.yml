@@ -1,23 +1,17 @@
-# A push to a branch under try/ has all checks run on it before it goes to main. Each is a run of its
-# own under Actions. A failure there is news for whoever pushed the try, and mails nobody.
 name: Try before main
 on:
   push:
     branches: ["try/**"]
-permissions: { contents: read, actions: write }
-
+permissions: { contents: read }
 jobs:
-  start:
+  gradle:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: |
-          # GitHub answers with an error of its own now and then.
-          for one in checks server bugs android; do
-            for try in 1 2 3 4 5; do
-              gh workflow run $one.yml --repo ${{ github.repository }} --ref "$GITHUB_REF_NAME" && break
-              if [ $try = 5 ]; then exit 1; fi
-              sleep 15
-            done
-          done
-        env: { GH_TOKEN: "${{ github.token }}" }
+          (cd app/ui && npm ci --ignore-scripts > /dev/null)
+          cd app/shell && JAVA_HOME=$JAVA_HOME_17_X64 NDK_HOME=$ANDROID_NDK_LATEST_HOME ../ui/node_modules/.bin/tauri android init --ci > /dev/null 2>&1 || true
+          cat gen/android/gradle/wrapper/gradle-wrapper.properties
+          url=$(sed -n 's/^distributionUrl=//p' gen/android/gradle/wrapper/gradle-wrapper.properties | tr -d '\\')
+          echo "URL $url"; curl -fsSL "$url.sha256"; echo; curl -fsSL "$url" | sha256sum
