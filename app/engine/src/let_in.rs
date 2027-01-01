@@ -532,12 +532,13 @@ impl Book {
         }
     }
 
-    /// Whether this user took somebody out since they signed that. The messages say it for a while only, and of a few.
-    fn took_out_since(&self, signed: &Words) -> bool {
-        let often = |words: &Words, user| words.outside.get(user).copied().unwrap_or(0);
-        self.out_here
-            .keys()
-            .any(|user| !self.words.has(user) && often(&self.words, user) > often(signed, user))
+    /// Whom this user took out since they signed that. The messages say it for a while only, and of a few.
+    fn took_out_since<'a>(&'a self, signed: &'a Words) -> impl Iterator<Item = &'a OwnedUserId> {
+        let often = |words: &Words, user: &UserId| words.outside.get(user).copied().unwrap_or(0);
+        let all = self.out_here.keys();
+        all.filter(move |user| {
+            !self.words.has(user) && often(&self.words, user) > often(signed, user)
+        })
     }
 }
 
@@ -3465,7 +3466,7 @@ async fn left_without_a_word(
                 .words
                 .inside
                 .get(one)
-                .is_some_and(|known| known <= often)
+                .is_some_and(|known| known <= often && *often <= MOST)
             {
                 let all = if counts {
                     &mut said_now
@@ -3683,8 +3684,21 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
         said.iter()
             .any(|(user, name)| who.get(user).is_some_and(|now| now != name))
     };
-    // That somebody was let in often is nothing new for the others, and the answer to it shows that this app runs.
+    // That somebody was let in or taken out often is nothing new for the others, nor is a name that was given once
+    // more. Anybody can go on with that, and each answer to it shows that this app runs.
     let mut is_often = false;
+    let is_out_there =
+        |user: &UserId| !said.words.has(user) && said.words.outside.contains_key(user);
+    let (only_again, taken_out): (Vec<_>, Vec<_>) =
+        (book.took_out_since(&said.words)).partition(|user| is_out_there(user));
+    let (known_alone, alone): (Vec<_>, Vec<_>) =
+        (left_alone.iter().filter(|_| says_it_for_them)).partition(|user| said.words.has(user));
+    let calls = |name: &Option<Named>| name.as_ref().map(|one| one.name.clone());
+    let shows = |picture: &Option<Pictured>| picture.as_ref().map(|one| one.picture.clone());
+    is_often |= !only_again.is_empty()
+        || !known_alone.is_empty()
+        || book.named_here && said.named != book.named
+        || book.pictured_here && said.pictured != book.pictured;
     let mut to_say = is_old(&said.who)
         || book.mine.iter().any(|user| {
             let is_there = book.words.has(user) && who.contains_key(user);
@@ -3700,14 +3714,14 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
                 && !book.only_there(user);
             by_a_sibling && who.contains_key(user) && !said.words.has(user)
         })
-        || says_it_for_them
-        || book.took_out_since(&said.words)
+        || !alone.is_empty()
+        || !taken_out.is_empty()
         || book
             .not_come
             .iter()
             .any(|user| said.words.has(user) && !book.words.has(user))
-        || book.named_here && said.named != book.named
-        || book.pictured_here && said.pictured != book.pictured;
+        || book.named_here && calls(&said.named) != calls(&book.named)
+        || book.pictured_here && shows(&said.pictured) != shows(&book.pictured);
     to_say = to_say || is_often && may_say_it_again(room);
     // A device that hasn't heard yet what the group is called doesn't take that away from the others. It
     // doesn't say it to the group either.
@@ -4475,7 +4489,7 @@ mod tests {
             book.words.let_in(user);
         }
         let signed = book.words.clone();
-        assert!(!book.took_out_since(&signed));
+        assert!(book.took_out_since(&signed).next().is_none());
         for (number, user) in users.iter().enumerate() {
             book.words.put_out(user);
             let days = [10, 60][number % 2] + number as u64;
@@ -4487,8 +4501,8 @@ mod tests {
             };
             book.out_here.insert(user.clone(), out);
         }
-        assert!(book.took_out_since(&signed));
-        assert!(!book.took_out_since(&book.words));
+        assert!(book.took_out_since(&signed).next().is_some());
+        assert!(book.took_out_since(&book.words).next().is_none());
         let said = |now| book.out_to_say(now).len();
         assert_eq!(said(now), 6);
         assert_eq!(said(now + 60 * DAY), 5);

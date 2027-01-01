@@ -1221,18 +1221,23 @@ async fn nobody_finds_out_whether_an_app_is_there_by_counting() {
             serde_json::from_str(content.await.unwrap().into_content().json().get()).unwrap();
         serde_json::from_str(content["words"].as_str().unwrap()).unwrap()
     };
-    let mut last = says().await["people"][&bob_id][0].as_u64().unwrap();
-    let mut answers = 0;
-    for _ in 0..6 {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-        let word = json!([last + 1, 0, now.as_millis() as u64, ""]);
-        let words = json!({ "people": { &bob_id: word } }).to_string();
+    let tell = async |words: Value| {
+        let words = words.to_string();
         let encryption = mallory.client.encryption();
         let signature = encryption.sign_words(&id, &words).await.unwrap();
         let content = json!({ "words": words, "signature": signature });
         hers.send_state_event_raw("io.github.orion2809.people", &mallory.user, content)
             .await
             .unwrap();
+    };
+    let now = || {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        now.as_millis() as u64
+    };
+    let mut last = says().await["people"][&bob_id][0].as_u64().unwrap();
+    let mut answers = 0;
+    for _ in 0..6 {
+        tell(json!({ "people": { &bob_id: [last + 1, 0, now(), ""] } })).await;
         for _ in 0..8 {
             tokio::time::sleep(Duration::from_millis(500)).await;
             let now = says().await["people"][&bob_id][0].as_u64().unwrap();
@@ -1244,4 +1249,17 @@ async fn nobody_finds_out_whether_an_app_is_there_by_counting() {
     }
     assert!((1..=3).contains(&answers), "{answers} answers");
     all_belong(&alice, &room).await;
+
+    // As an admin she gives the group the name that it has, and then nobody but Alice says it.
+    let admin = json!({ "room": room, "user": mallory.user, "admin": true });
+    alice.run("rooms.set_role", admin).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let before = says().await["named"].clone();
+    for _ in 0..2 {
+        tell(json!({ "people": {}, "named": { "name": "Crew", "at": now() } })).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        tell(json!({ "people": {} })).await;
+        tokio::time::sleep(Duration::from_secs(4)).await;
+    }
+    assert_eq!(says().await["named"], before);
 }

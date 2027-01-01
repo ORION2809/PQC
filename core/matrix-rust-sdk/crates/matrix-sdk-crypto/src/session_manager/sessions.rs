@@ -43,6 +43,9 @@ use crate::{
     },
 };
 #[cfg(feature = "post-quantum")]
+use ruma::time::Instant;
+
+#[cfg(feature = "post-quantum")]
 use crate::types::HYBRID_ONE_TIME_KEY_ALGORITHM;
 
 #[derive(Debug, Clone)]
@@ -75,9 +78,18 @@ pub(crate) struct SessionManager {
     failures: FailuresCache<OwnedServerName>,
 
     failed_devices: Arc<StdRwLock<BTreeMap<OwnedUserId, FailuresCache<OwnedDeviceId>>>>,
+
+    /// Not part of the upstream SDK: when somebody's devices got new sessions
+    /// only because they sent something broken.
+    #[cfg(feature = "post-quantum")]
+    answered: Arc<StdRwLock<BTreeMap<OwnedUserId, Vec<Instant>>>>,
 }
 
 impl SessionManager {
+    /// Whoever sees that a new session came knows that this device is online. So
+    /// one person gets so many in an hour, whatever number of devices they have.
+    #[cfg(feature = "post-quantum")]
+    const ANSWERS_AN_HOUR: usize = 3;
     const KEY_CLAIM_TIMEOUT: Duration = Duration::from_secs(10);
     const UNWEDGING_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
@@ -95,6 +107,8 @@ impl SessionManager {
             outgoing_to_device_requests: Default::default(),
             failures: Default::default(),
             failed_devices: Default::default(),
+            #[cfg(feature = "post-quantum")]
+            answered: Default::default(),
         }
     }
 
@@ -122,11 +136,17 @@ impl SessionManager {
                 .unwrap_or(true);
 
             if should_unwedge {
-                self.users_for_key_claim
-                    .write()
-                    .entry(device.user_id().to_owned())
-                    .or_default()
-                    .insert(device.device_id().into());
+                #[cfg(feature = "post-quantum")]
+                let is_answered = self.may_answer(device.user_id());
+                #[cfg(not(feature = "post-quantum"))]
+                let is_answered = true;
+                if is_answered {
+                    self.users_for_key_claim
+                        .write()
+                        .entry(device.user_id().to_owned())
+                        .or_default()
+                        .insert(device.device_id().into());
+                }
                 self.wedged_devices
                     .write()
                     .entry(device.user_id().to_owned())
@@ -136,6 +156,39 @@ impl SessionManager {
         }
 
         Ok(())
+    }
+
+    /// Not part of the upstream SDK: whether this person gets a new session at
+    /// once. If not, they get it with the next thing that is sent to them.
+    #[cfg(feature = "post-quantum")]
+    fn may_answer(&self, user: &UserId) -> bool {
+        if user == self.key_request_machine.user_id() {
+            return true;
+        }
+        let now = Instant::now();
+        let mut answered = self.answered.write();
+        answered.retain(|_, all| {
+            all.retain(|at| now.duration_since(*at) < Self::UNWEDGING_INTERVAL);
+            !all.is_empty()
+        });
+        let lately = answered.entry(user.to_owned()).or_default();
+        let may = lately.len() < Self::ANSWERS_AN_HOUR;
+        if may {
+            lately.push(now);
+        }
+        may
+    }
+
+    /// Not part of the upstream SDK: no key of this device was any good. Taking
+    /// one after the other, after each sync, would show its owner that this
+    /// device is online. It's tried again when there is something to send.
+    #[cfg(feature = "post-quantum")]
+    fn take_no_more_for_now(&self, user: &UserId, device: &DeviceId) {
+        if user != self.key_request_machine.user_id()
+            && let Some(devices) = self.users_for_key_claim.write().get_mut(user)
+        {
+            devices.remove(device);
+        }
     }
 
     /// Not part of the upstream SDK: whose sessions are broken and get new ones
@@ -494,6 +547,8 @@ impl SessionManager {
                 let mut failed_devices_lock = self.failed_devices.write();
 
                 for (user_id, device_set) in missing_devices_by_user {
+                    #[cfg(feature = "post-quantum")]
+                    device_set.iter().for_each(|one| self.take_no_more_for_now(user_id, one));
                     failed_devices_lock.entry(user_id.clone()).or_default().extend(device_set);
                 }
             }
@@ -636,6 +691,8 @@ impl SessionManager {
                             .entry(user_id.to_owned())
                             .or_default()
                             .insert(device_id.to_owned());
+                        #[cfg(feature = "post-quantum")]
+                        self.take_no_more_for_now(user_id, device_id);
 
                         continue;
                     }
@@ -982,6 +1039,52 @@ mod tests {
         assert!(!manager.is_device_wedged(&bob_device));
         assert!(manager.get_missing_sessions(iter::once(bob.user_id())).await.unwrap().is_none());
         assert!(!manager.outgoing_to_device_requests.read().is_empty())
+    }
+
+    /// Not part of the upstream SDK: whoever sends broken messages again and
+    /// again, or has only bad keys, doesn't see each time that this device is
+    /// online.
+    #[cfg(feature = "post-quantum")]
+    #[async_test]
+    async fn test_broken_messages_are_answered_three_times_an_hour() {
+        use ruma::{SecondsSinceUnixEpoch, time::SystemTime};
+
+        let (manager, _identity_manager) = session_manager_test_helper().await;
+        let mut bob = bob_account();
+        let (_, mut session) = manager
+            .store
+            .with_transaction(async |tr| {
+                let manager_account = tr.account().await.unwrap();
+                Ok(bob.create_session_for_test_helper(manager_account).await)
+            })
+            .await
+            .unwrap();
+        let bob_device = DeviceData::from_account(&bob);
+        let time = SystemTime::now() - Duration::from_secs(3601);
+        session.creation_time = SecondsSinceUnixEpoch::from_system_time(time).unwrap();
+        manager.store.save_device_data(std::slice::from_ref(&bob_device)).await.unwrap();
+        manager.store.save_sessions(&[session]).await.unwrap();
+
+        let key = bob_device.curve25519_key().unwrap();
+        let waits = || {
+            let claims = manager.users_for_key_claim.read();
+            claims.get(bob.user_id()).is_some_and(|devices| !devices.is_empty())
+        };
+        for _ in 0..3 {
+            manager.mark_device_as_wedged(bob.user_id(), key).await.unwrap();
+            assert!(waits());
+            let (id, _) = manager.get_missing_sessions(iter::empty()).await.unwrap().unwrap();
+            let nothing = KeyClaimResponse::new(BTreeMap::new());
+            manager.receive_keys_claim_response(&id, &nothing).await.unwrap();
+            assert!(!waits());
+        }
+        manager.mark_device_as_wedged(bob.user_id(), key).await.unwrap();
+        assert!(!waits());
+        assert!(manager.get_missing_sessions(iter::empty()).await.unwrap().is_none());
+
+        // With the next message to him it gets a new one all the same.
+        let bobs = manager.get_missing_sessions(iter::once(bob.user_id())).await.unwrap();
+        assert!(bobs.unwrap().1.one_time_keys.contains_key(bob.user_id()));
     }
 
     #[async_test]
