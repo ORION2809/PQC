@@ -923,7 +923,9 @@ impl Engine {
                         Some(shown_with(&shown, &called))
                     }
                 };
-                let Some(diffs) = diffs else { return };
+                let Some(diffs) = diffs.map(only_the_last) else {
+                    return;
+                };
                 let new: Vec<_> = diffs.iter().flat_map(new_items).collect();
                 // Another device can have deleted what was said until now.
                 let is_empty = |item: &&Arc<TimelineItem>| {
@@ -1854,6 +1856,25 @@ fn fill_quotes<'a>(timeline: &Arc<Timeline>, items: impl Iterator<Item = &'a Arc
     });
 }
 
+/// When a hundred people have read a message, it's replaced a hundred times in one go. Only the last of them is seen.
+fn only_the_last<T: Clone>(diffs: Vec<VectorDiff<T>>) -> Vec<VectorDiff<T>> {
+    let mut later = HashSet::new();
+    let mut kept: Vec<_> = diffs
+        .into_iter()
+        .rev()
+        .filter(|diff| match diff {
+            VectorDiff::Set { index, .. } => later.insert(*index),
+            // After this the same number can mean another one.
+            _ => {
+                later.clear();
+                true
+            }
+        })
+        .collect();
+    kept.reverse();
+    kept
+}
+
 fn new_items(diff: &VectorDiff<Arc<TimelineItem>>) -> Vec<&Arc<TimelineItem>> {
     match diff {
         VectorDiff::Append { values } | VectorDiff::Reset { values } => values.iter().collect(),
@@ -2560,6 +2581,30 @@ pub(crate) fn message_json(message: &MessageType) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn of_several_changes_of_one_message_only_the_last_is_told() {
+        let set = |index, value| VectorDiff::Set { index, value };
+
+        let diffs = vec![
+            set(1, 10),
+            set(2, 20),
+            set(1, 11),
+            VectorDiff::PushFront { value: 9 },
+            set(1, 12),
+            set(1, 13),
+            set(2, 21),
+        ];
+        let told = only_the_last(diffs.clone());
+        assert_eq!(told.len(), 5);
+        let after = |diffs: Vec<VectorDiff<i32>>| {
+            let mut all = Default::default();
+            let first = (0..4).map(|value| VectorDiff::PushBack { value });
+            first.chain(diffs).for_each(|diff| diff.apply(&mut all));
+            all
+        };
+        assert_eq!(after(told), after(diffs));
+    }
 
     #[test]
     fn what_was_sent_goes_out_of_the_draft() {

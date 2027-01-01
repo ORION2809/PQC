@@ -2,7 +2,7 @@ import { Ban, Camera, Crown, Hourglass, LogOut, MessageCircle, Pencil, ShieldAle
 import { useEffect, useRef, useState } from 'react'
 import { Avatar, Button, Confirm, Dialog, Empty, Field, IconButton, Menu, NotLoaded, onEnter, Row, useChooser } from '../parts/basics'
 import { call, leaveCall } from '../call'
-import { code, run, words } from '../engine'
+import { code, isForNow, run, words } from '../engine'
 import { CLOSED } from '../phase'
 import { people, disappearChoices, keysMissing, disappearWords, shortName } from '../format'
 import { portrait } from '../media'
@@ -86,7 +86,7 @@ export function Details({ room, info, problem, onChange, onClose }: { room: Room
     const left = await attempt(run('rooms.leave', { room: room.id }).then(() => true, (error) => {
       // It can go long after this, and then it was still this person who wanted it.
       const goes = code(error) === 'leaves_later'
-      tried = code(error) === 'offline'
+      tried = code(error) === 'offline' || (blocked && isForNow(error))
       later = goes || (blocked && tried)
       if (!later) throw error
       // The engine deletes it as soon as it can.

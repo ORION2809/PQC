@@ -12170,6 +12170,44 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: seen.again !== true || seen.signsIn !== true || !String(seen.other).includes(`${name}x`) || seen.then !== true, seen }
     },
   },
+  B938: {
+    words: 'The server refuses a new recovery key, because it has a problem or is full. After that the person doesn’t get back to their chats, also after a restart',
+    async run({ ann }, c) {
+      const ola = await c.add(`ola${Date.now() % 10000}`, ['desktop']), [g] = ola.gadgets, seen = {}, { page } = g, chats = () => page.locator('.list-scroll').isVisible(); await c.together(ola, [ann.owner], 'Has chats')
+      try {
+        await settings(g, 'Account'); await page.locator('.settings .row', { hasText: 'Make a new recovery key' }).click(); await page.getByLabel('Your password').fill(PASSWORD); g.engine.line.refuses = true; g.engine.line.sick = /^PUT .*\/account_data\/m\.secret_storage/
+        await g.button('Go on').click(); await g.button('Create recovery key').click(); seen.said = Boolean(await until(async () => g.engine.line.counts.sick && await page.getByRole('button', { name: 'Create recovery key' }).isVisible() && await page.getByRole('button', { name: 'Create recovery key' }).isEnabled(), 40_000, 300)); if (!seen.said) return { there: null, seen: { ...seen, sick: g.engine.line.counts.sick, page: (await page.locator('body').innerText()).slice(0, 700) } }
+        await g.tidy().catch(() => {}); await page.keyboard.press('Escape'); await wait(1000); const link = page.getByRole('button', { name: /^Look at your chats/ })
+        if (!await chats() && await link.isVisible()) await link.click(); await wait(500); seen.chats = await chats()
+      } finally { g.engine.line.sick = null; g.engine.line.refuses = false }
+      return { there: !seen.chats, seen }
+    },
+  },
+  B939: {
+    words: 'The server has a problem for a moment while somebody looks for a person: “The search didn’t work” stays there for good',
+    async run({ ann, ben }) {
+      const seen = {}, { page } = ann; await ann.home()
+      try {
+        ann.engine.line.sick = /\/user_directory\/search/; await page.keyboard.press('Control+n'); await page.getByRole('dialog').locator('input').first().fill('Gil'); seen.says = await until(async () => (await page.getByRole('dialog').innerText()).match(/The search.*/)?.[0], 20_000)
+        if (!seen.says) return { there: null, seen }
+        const before = ann.engine.line.counts.sick ?? 0; await wait(20_000); seen.asked = (ann.engine.line.counts.sick ?? 0) - before
+      } finally { ann.engine.line.sick = null }
+      seen.goes = Boolean(await until(async () => !/search.*didn’t work/.test(await page.getByRole('dialog').innerText()), 25_000)); await page.keyboard.press('Escape')
+      return { there: !seen.goes, seen }
+    },
+  },
+  B940: {
+    words: 'A chat doesn’t open because the device is full for a moment. It says so for good, with nothing to press',
+    async run({ ann, pair }, c) {
+      const seen = {}, { page } = ann, room = await c.together(ann.owner, [c.people.ben], `Full now ${Date.now() % 1000}`); await ann.enter(pair)
+      await page.reload(); await until(async () => (await ann.rooms())?.length, 20_000); await tamper(ann, { 'timeline.open': { hold: true, error: { code: 'disk_full', message: 'This device has no space left. Free some and try again.' } } })
+      try {
+        await page.locator(`[data-room="${room}"]`).first().click(); await wait(500); await page.evaluate(() => { for (const go of window.tampered.held.splice(0)) go() }); seen.says = await until(async () => (await page.locator('.conversation .empty').innerText().catch(() => '')).split('\n'), 10_000)
+      } finally { await page.evaluate(() => window.tampered.back()) }
+      const again = page.locator('.conversation .empty').getByRole('button', { name: 'Try again' }); seen.button = await again.isVisible(); if (seen.button) await again.click(); await wait(2500); seen.open = await page.locator('.composer textarea').isVisible() && !await page.locator('.conversation .empty', { hasText: 'didn’t open' }).isVisible()
+      return { there: !seen.says ? null : !seen.button || !seen.open, seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

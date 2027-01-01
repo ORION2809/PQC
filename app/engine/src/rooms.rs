@@ -280,7 +280,7 @@ impl Engine {
                     });
                     for answer in join_all(asked).await {
                         match answer {
-                            Err(error) if ["offline", "slow_down"].contains(&error.code) => {
+                            Err(error) if error.is_for_now() => {
                                 return Err(error);
                             }
                             answer => stand_in_the_way.extend(answer.err()),

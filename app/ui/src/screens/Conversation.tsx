@@ -1,11 +1,12 @@
-import { ArrowDown, ArrowLeft, Info, Phone, ShieldAlert, ShieldCheck, Shield, Video, WifiOff } from 'lucide-react'
+import { ArrowDown, ArrowLeft, Info, Phone, ShieldAlert, ShieldCheck, Shield, Video } from 'lucide-react'
 import { memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Avatar, Button, Dots, Empty, holdsWindow, IconButton, layers, Mark, measured, useEarly, useMatches } from '../parts/basics'
 import { Boundary } from '../parts/Boundary'
+import { Offline } from '../parts/Offline'
 import { Composer, type Editing } from '../parts/Composer'
 import { Busy, type Called, copy, MessageRow, Note } from '../parts/Message'
 import { isThereToo, call, joinCall, pressesCall, setCamera } from '../call'
-import { listen, run, words } from '../engine'
+import { code, listen, run, words } from '../engine'
 import { countsAsUnread, gist, inOneLine, isBubble, people, day, keysOf, withDays, OVER, shortName, shownState, exactly, counted } from '../format'
 import { twins } from '../names'
 import { goesInOrOut, howCallsEnded } from '../ended'
@@ -240,12 +241,12 @@ function OpenChat({ room }: { room: RoomSummary }) {
           {!room.over && !room.left && !room.blocked && <IconButton icon={Video} label="Video call" onClick={() => callHere(true)} />}
           <IconButton icon={Info} label="Chat details" aria-pressed={details} onClick={() => setDetails(!details)} />
         </header>
-        {online === 'offline' && <p className="offline in-chat"><WifiOff size={15} aria-hidden /> Offline. Messages are sent when you’re back.</p>}
+        {online === 'offline' && <Offline inChat />}
         {room.in_call && !inThisCall && !room.blocked && <OngoingCall room={room} me={me} many={(info?.people.length ?? 0) > 100} nameOf={called} />}
         {!chat || chat.loading ? (
           <div className="timeline loading"><span className="spinner" aria-label="Loading messages" /></div>
         ) : chat.problem ? (
-          <div className="timeline"><Empty title="This chat didn’t open">{chat.problem}</Empty></div>
+          <div className="timeline"><Empty title="This chat didn’t open" action={<Button onClick={() => void openChat(room.id)}>Try again</Button>}>{chat.problem}</Empty></div>
         ) : (
           <Timeline room={room} details={details} items={chat.items} sure={chat.sure} told={chat.told ?? 0} atStart={chat.atStart || Boolean(chat.refused)} refused={chat.refused} writable={writable} me={me} nameOf={nameOf} called={called} same={same} timer={info?.disappearing} onEdit={setEditing} />
         )}
@@ -452,6 +453,15 @@ function Strangers({ room, people, out, by, nameOf, mayRemove }: { room: string;
   const { busy, act } = useActs()
   const names = people.map((user) => `${nameOf(user)} (${user})`).join(', ')
   const one = people.length === 1
+  // Without a connection each of them is out here all the same, and it's said once.
+  const removeAll = async () => {
+    let later = false
+    await Promise.all(people.map((user) => attempt(run('rooms.remove', { room, user }).catch((error) => {
+      if (code(error) !== 'removed_later') throw error
+      later = true
+    }))))
+    if (later) say(`${one ? 'They get' : 'They all get'} nothing from you any more. The others still send to them until you have a connection.`)
+  }
   // They were in it, and somebody whom the group trusts took them out, or they left. That's no question for the group.
   const wereIn = people.every((user) => out.includes(user))
   // Anybody in a group can hold it up with people whom only their app invites.
@@ -464,7 +474,7 @@ function Strangers({ room, people, out, by, nameOf, mayRemove }: { room: string;
         {wereIn ? <p>{one ? 'They were' : 'They were all'} taken out or left, but the server still shows them here. That can be over in a moment. Nothing is sent until it is, or until you decide. Only say that they belong here if someone from the group told you so in person or on the phone.</p> : <p>The server says that {one ? 'they’re' : 'they are all'} in it, but no member’s app confirms it, or their own app said that they left. It would also look like this if the server had put someone in. {hosts && `The server says that ${hosts} invited them. `}Nothing is sent until you decide. Ask someone from the group in person or on the phone.</p>}
         <div className="pair">
           <Button busy={busy === 'say'} onClick={() => act('say', [run('rooms.they_belong', { room, people })])}>I asked, {one ? 'they belong' : 'they all belong'} here</Button>
-          {mayRemove && <Button look="main" busy={busy === 'do'} onClick={() => act('do', people.map((user) => run('rooms.remove', { room, user })))}>Remove {one ? 'them' : 'them all'}</Button>}
+          {mayRemove && <Button look="main" busy={busy === 'do'} onClick={() => act('do', [removeAll()])}>Remove {one ? 'them' : 'them all'}</Button>}
         </div>
       </div>
     </section>
@@ -541,7 +551,9 @@ function withoutSetup(items: Item[], direct: boolean) {
   })
 }
 
-function Timeline({ room, details, items, sure, told, atStart, refused, writable, me, nameOf, called, same, timer, onEdit }: { room: RoomSummary; details: boolean; items: Item[]; sure: boolean; told: number; atStart: boolean; refused?: boolean; writable: boolean; me: string; nameOf: (user: string) => string; called: Called; same: Set<string>; timer?: number | null; onEdit: (editing: Editing) => void }) {
+/** When somebody types, or another chat gets a message, nothing in here changes. */
+const Timeline = memo(AllOfIt)
+function AllOfIt({ room, details, items, sure, told, atStart, refused, writable, me, nameOf, called, same, timer, onEdit }: { room: RoomSummary; details: boolean; items: Item[]; sure: boolean; told: number; atStart: boolean; refused?: boolean; writable: boolean; me: string; nameOf: (user: string) => string; called: Called; same: Set<string>; timer?: number | null; onEdit: (editing: Editing) => void }) {
   const box = useRef<HTMLDivElement>(null)
   const inCall = usePart(call, (now) => now?.small === false)
   // Looked at right after everything is drawn, and again when a window opens or closes.

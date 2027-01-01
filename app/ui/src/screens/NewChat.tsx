@@ -1,7 +1,7 @@
 import { ArrowRight, Check, Search, Users, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Avatar, Button, Dialog, Empty, Field, onEnter, Row } from '../parts/basics'
-import { code, run, words } from '../engine'
+import { code, isForNow, run, words } from '../engine'
 import { isAt, shortName } from '../format'
 import { asWritten, isCalled } from '../names'
 import { app, connection, isOfTheLock, openChat, rooms, say, useStore } from '../store'
@@ -30,13 +30,14 @@ export function usePeople(query: string, without: Person[] = []) {
   }, [wanted, known, without.length])
   // The chats change with every message that arrives, and nobody is looked for again because of that.
   const wasOnline = useRef(online)
-  const noAnswer = useRef(false)
+  /** After how long it's asked again. */
+  const noAnswer = useRef(0)
   useEffect(() => {
     const isBack = wasOnline.current !== online
     wasOnline.current = online
     if (!lost || online !== 'online' || !(isBack || noAnswer.current)) return
     // The connection can be back before the request on the broken one has given up.
-    const wait = setTimeout(() => setAgain((times) => times + 1), isBack ? 0 : 3000)
+    const wait = setTimeout(() => setAgain((times) => times + 1), isBack ? 0 : noAnswer.current)
     return () => clearTimeout(wait)
   }, [online, lost])
   useEffect(() => {
@@ -56,8 +57,8 @@ export function usePeople(query: string, without: Person[] = []) {
         if (current) setPeople([...sought, ...people.filter(({ user_id }) => !sought.some((one) => one.user_id === user_id))])
       } catch (error) {
         // Without an answer nobody can say that nobody was found.
-        noAnswer.current = code(error) === 'offline'
-        if (current) setLost(code(error) === 'offline' ? `${words(error)} The search starts again by itself once there’s a connection.` : words(error))
+        noAnswer.current = code(error) === 'offline' ? 3000 : isForNow(error) ? 15_000 : 0
+        if (current) setLost(code(error) === 'offline' ? `${words(error)} The search starts again by itself once there’s a connection.` : isForNow(error) ? `${words(error).replace(/ Try again later\.$| Wait a little and try again\.$/, '')} The search starts again by itself in a moment.` : words(error))
       }
     }, 250)
     return () => {

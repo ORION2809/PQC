@@ -11,7 +11,7 @@ import { Button, Confirm, Dialog, Mark, Toasts } from './parts/basics'
 import { Boundary, Failed } from './parts/Boundary'
 import { useAutoLock } from './lock'
 import { useNotifications } from './notifications'
-import { app, attempt, beingWritten, connection, readAlong, refusedToday, recoveryInSettings, recoveryKept, recoveryLater, refresh, say, textSize, theme, today, usePart, useStore, wentBack, wouldLose } from './store'
+import { app, attempt, beingWritten, connection, readAlong, refusedToday, recoveryInSettings, recoveryKept, recoveryLater, recoveryRefused, refresh, say, textSize, theme, today, usePart, useStore, wentBack, wouldLose } from './store'
 import { ENDS_WITH_WINDOW, inShell, whenClosed } from './system'
 
 /** In a new day and in another time zone, whatever shows a time is written anew. Nobody loses what they're filling in. */
@@ -164,9 +164,10 @@ function Screen({ phase }: { phase: string }) {
   // Closing the app before the key was written down starts over with a new key.
   const keptKey = useStore(recoveryKept)
   const inSettings = useStore(recoveryInSettings)
-  const later = useStore(recoveryLater)
+  const refused = useStore(recoveryRefused)
   const offline = useStore(connection) === 'offline'
-  if (phase === 'ready' && !keptKey && !inSettings && !(later && offline)) return <Recovery key="recovery" />
+  const later = useStore(recoveryLater) && (offline || refused)
+  if (phase === 'ready' && !keptKey && !inSettings && !later) return <Recovery key="recovery" />
   switch (phase) {
     case 'starting':
       return (
@@ -187,7 +188,7 @@ function Screen({ phase }: { phase: string }) {
     case 'needs_approval':
       return <Approve />
     case 'needs_recovery':
-      return inSettings || (later && offline) ? <Home /> : <Recovery key="recovery" />
+      return inSettings || later ? <Home /> : <Recovery key="recovery" />
     default:
       return <Home />
   }
