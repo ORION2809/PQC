@@ -12288,6 +12288,22 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: seen.admins.length !== 4, seen }
     },
   },
+  B947: {
+    words: 'A file with an Arabic name: its two halves stand in the wrong order. On a phone a long name pushes “Join” off the screen while a call goes on',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ann.owner, [ben.owner], `Long names ${Date.now() % 1000}`), seen = {}, { page } = ben, name = 'تقرير المبيعات السنوي.pdf'
+      await ann.enter(room); await ben.enter(room); await ann.page.getByTestId('files').setInputFiles({ name, mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 a few numbers') }); await ann.page.getByRole('dialog').getByRole('button', { name: 'Send', exact: true }).click()
+      const box = page.locator('.message .file b').last(); await box.waitFor({ timeout: 20_000 }); seen.name = (await box.innerText()).replace(/\n/g, '')
+      // The first part begins further to the right than the ending.
+      seen.places = await box.evaluate((one) => [...one.children].map((part) => Math.round(part.getBoundingClientRect().right))); seen.right = seen.places.length === 2 && seen.places[0] > seen.places[1] && seen.name === name
+      await page.setViewportSize({ width: 360, height: 740 }); await ann.button('Voice call').first().click()
+      try {
+        const join = page.locator('.ongoing').getByRole('button', { name: 'Join' }); await page.locator('.incoming').getByRole('button', { name: /decline/i }).first().click({ timeout: 20_000 }).catch(() => {}); await join.waitFor({ timeout: 15_000 })
+        await page.locator('.ongoing span').evaluate((one) => { one.textContent = '@venkatanarasimharaju.ramachandrapuram:chat.example.com is in a call.' }); const at = await join.boundingBox(); seen.join = Math.round(at.x + at.width)
+      } finally { await ann.button('Leave the call').first().click().catch(() => {}) }
+      return { there: !seen.right || !(seen.join <= 360), seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

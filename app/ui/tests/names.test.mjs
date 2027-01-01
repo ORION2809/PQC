@@ -30,6 +30,11 @@ test('A file’s name is only a name', () => {
     ['com1 .txt', '_com1 .txt'],
     ['console.txt', 'console.txt'],
     ['file.txt. . ', 'file.txt'],
+    // Joiners that the script needs, and one that only hides something.
+    ['ශ්\u200dරී ලංකා.pdf', 'ශ්\u200dරී ලංකා.pdf'],
+    ['می\u200cخواهم.pdf', 'می\u200cخواهم.pdf'],
+    ['👨\u200d👩\u200d👧.png', '👨\u200d👩\u200d👧.png'],
+    ['in\u200dvoice\u200d.p\u200cdf', 'invoice.pdf'],
   ]) assert.equal(fileName(given), wanted, JSON.stringify(given))
 })
 
@@ -46,7 +51,9 @@ test('Names lose what turns text around or can’t be seen', () => {
   assert.equal(plainName(' Ann \n Lee\u200b '), 'Ann Lee')
   assert.equal(plainName('\u2060\u3164'), 'No name')
   assert.equal(plainName('రామ 👩‍🚀'), 'రామ 👩‍🚀')
-  assert.equal(plainName('A\u2800nn' + '\u0301'.repeat(240)), 'Ann' + '\u0301'.repeat(4))
+  assert.equal(plainName('A\u2800nn' + '\u0301'.repeat(240)), 'Ann' + '\u0301'.repeat(6))
+  // “Secret” and “discount” in Burmese, with five signs on one letter.
+  for (const name of ['လျှို့ဝှက်', 'လျှော့ဈေး']) assert.equal(plainName(name), name)
 })
 
 test('Names that look the same are the same', () => {
@@ -199,11 +206,14 @@ test('Names in scripts with vowel signs can be asked for and mentioned', () => {
   for (const word of ['శ్రేయ', 'प्रिया', 'เอ็ม', 'Jose\u0301', 'Ana-Li']) assert.equal(askedFor(`Hi @${word}`), word)
   for (const word of ["O'Br", 'O’Br', 'می\u200cخ']) assert.equal(askedFor(`Hi @${word}`), word)
   assert.equal(askedFor('a@b'), undefined)
+  // Thai has no spaces between words.
+  assert.equal(askedFor('สวัสดี@สม'), 'สม')
   for (const before of ['👋', '❤️', '\u200f', '(', '…']) assert.equal(askedFor(`${before}@an`), 'an')
   for (const no of ['x.@b', 'x/@b', '9@b']) assert.equal(askedFor(no), undefined)
   assert.equal(askedFor('@'), '')
   const rama = [{ user: '@r:x', names: ['రామ'] }], jose = [{ user: '@j:x', names: ['Jose\u0301'] }]
   assert.deepEqual(mentionedIn('@రామ వచ్చాడు', [], rama), ['@r:x'])
+  assert.deepEqual(mentionedIn('สวัสดี@สมชาย มาไหม', [], [{ user: '@s:x', names: ['สมชาย'] }]), ['@s:x'])
   assert.deepEqual(mentionedIn('@రాము వచ్చాడు', [], rama), [])
   assert.deepEqual(mentionedIn('@José, hi', [], jose), ['@j:x'])
 })
@@ -261,6 +271,9 @@ test('A message that was found shows the word that was looked for', () => {
   const text = 'We could meet at the harbour on Saturday and take the ferry, José said'
   assert.equal(around(text, 'we could'), text)
   assert.equal(around(text, 'ferry'), '…take the ferry, José said')
+  // In Thai not in the middle of a letter.
+  const thai = 'วันนี้เราจะไปกินข้าวที่ร้านอาหารญี่ปุ่นใกล้บ้านแล้วค่อยกลับมาดูหนังด้วยกันที่บ้านของเพื่อน'
+  for (const word of ['ญี่ปุ่น', 'หนัง', 'ค่อย', 'เพื่อน', 'กลับ', 'บ้านของ']) assert.doesNotMatch(around(thai, word), /^…\p{M}/u, word)
   // Of several words the one that says most.
   assert.equal(around(text, 'we ferry'), '…take the ferry, José said')
   assert.equal(around(text, 'jose'), '…the ferry, José said')

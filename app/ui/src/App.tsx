@@ -160,6 +160,24 @@ function CallFailed({ again }: { again: () => void }) {
   return null
 }
 
+/** After an update the databases can be written anew, and with many messages that takes minutes. Whoever closes the app
+ *  then begins at the start again. */
+function Splash() {
+  const [takesLong, setTakesLong] = useState(false)
+  useEffect(() => {
+    const timer = setTimeout(() => setTakesLong(true), 6000)
+    return () => clearTimeout(timer)
+  }, [])
+  return (
+    <main className="splash" aria-label="Opening Nacre">
+      <div>
+        <Mark size={72} />
+        <p role="status">{takesLong && 'Getting your chats ready. After an update this can take a few minutes, so leave the app open.'}</p>
+      </div>
+    </main>
+  )
+}
+
 function Screen({ phase }: { phase: string }) {
   // Closing the app before the key was written down starts over with a new key.
   const keptKey = useStore(recoveryKept)
@@ -170,11 +188,7 @@ function Screen({ phase }: { phase: string }) {
   if (phase === 'ready' && !keptKey && !inSettings && !later) return <Recovery key="recovery" />
   switch (phase) {
     case 'starting':
-      return (
-        <main className="splash" aria-label="Opening Nacre">
-          <Mark size={72} />
-        </main>
-      )
+      return <Splash />
     case 'closed':
       return <Closed />
     case 'damaged':

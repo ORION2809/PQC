@@ -99,6 +99,9 @@ test('A picture made of letters takes whole signs', () => {
   assert.equal(format.initials('👨\u200d👩\u200d👧 Family'), '👨\u200d👩\u200d👧F')
   assert.equal(format.initials('E\u0301mile'), 'E\u0301')
   assert.equal(format.initials(''), '?')
+  // Joined, these two would be the word “poison”.
+  assert.equal(format.initials('سارة مراد'), 'س\u200cم')
+  assert.equal(format.initials('ნინო ბერიძე'), 'ნბ')
 })
 
 test('A line names three people of many', () => {

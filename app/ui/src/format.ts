@@ -88,6 +88,8 @@ export const shortName = (user: string) => user.replace(/^@/, '').split(':')[0]
 export const isAt = (wanted: string, user: string) => (wanted.includes(':') ? user : `@${shortName(user)}`).includes(wanted.toLowerCase())
 /** The first letter with its accents, or a whole emoji. A flag or a family is several signs in a row. */
 const signs = new Intl.Segmenter('en', { granularity: 'grapheme' })
+/** What a person sees as one letter each. */
+export const letters = (text: string) => Array.from(signs.segment(text), ({ segment }) => segment)
 const first = (text: string) => signs.segment(text)[Symbol.iterator]().next().value?.segment
 export const initials = (name: string) =>
   name
@@ -95,8 +97,10 @@ export const initials = (name: string) =>
     .split(/[\s._-]+/)
     .filter(Boolean)
     .slice(0, 2)
-    .map((part) => first(part)?.toUpperCase())
-    .join('') || '?'
+    // In Georgian only a few fonts have capitals, and nobody writes a name with them.
+    .map((part) => first(part)).map((one) => (/\p{Script=Georgian}/u.test(one ?? '') ? one : one?.toUpperCase()))
+    // Two Arabic letters would grow together, and make another word.
+    .reduce((all = '', one = '') => all + (/\p{Script=Arabic}/u.test(all) ? '\u200c' : '') + one, '') || '?'
 
 export const FILE_WORDS: Record<string, string> = {
   image: 'Photo',
