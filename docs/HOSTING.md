@@ -93,7 +93,7 @@ starts `nacre-update`, which does the first setup the same way as every later up
 - **People:** `sudo nacre-person` shows who has an account. `sudo nacre-person password NAME` gives someone who forgot
   theirs a new one; it doesn't open older messages, for that they need their recovery key or another device.
   `sudo nacre-person remove NAME` closes the account of someone who has left: they're taken out of all chats, and
-  their devices clear themselves.
+  their devices clear themselves once the app is opened there with a connection. Whoever wants to keep the chats can.
 - **Messages and files go after 30 days**, see [PRIVACY.md](PRIVACY.md). Synapse deletes them, and
   `nacre-forget` looks every night after what it leaves behind. `NACRE_KEEP_DAYS` in
   `/etc/nacre/answers` changes the time.

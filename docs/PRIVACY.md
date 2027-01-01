@@ -24,9 +24,9 @@ A copy of the app's folder that a backup program made before that can still be o
 uses the same account of the system there, unless app lock was on. When app lock is switched on, or the passcode is changed, that secret is made anew. Once the app
 has been opened again after a start an hour or more later, an older copy of the folder doesn't open what is here now. It still does if it holds the system's key storage from then, too.
 
-There is one exception. While somebody looks at a large picture or video on an Android phone, from about 40 MB on, the
+There is one exception. While somebody looks at, saves or forwards a large picture, video or file on an Android phone, from about 40 MB on, the
 part of the system that shows the page can write it to the app's own folder unencrypted. Other apps can't read
-that folder, and the file goes when it's closed.
+that folder, and the file goes when it's closed, or a little later.
 
 Notifications only say that there's something new. Whoever lets them show names and messages gives these
 words to the system. Windows and macOS keep them until they're cleared there, also when the message is

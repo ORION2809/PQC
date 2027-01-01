@@ -120,7 +120,7 @@ const LARGEST_SMALL: u64 = 2 * MB;
 const LONGEST_SOURCE: usize = 2000;
 /// So many files from one person wait at most. The older ones only come when somebody opens them, and the app
 /// doesn't say so beforehand.
-const MOST_WAIT: usize = 300;
+const MOST_WAIT: usize = 1000;
 /// After so many tries a file waits for someone who opens it.
 const TRIES: u8 = 3;
 

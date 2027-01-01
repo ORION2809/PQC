@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { run } from '../engine'
-import { app, draftOf, goingOut, leftOver, openRoom, signOut, unsentFiles, unsentVoices } from '../store'
+import { SYSTEM_KEEPS_THEM } from '../notifications'
+import { app, draftOf, goingOut, leftOver, notify, openRoom, signOut, unsentFiles, unsentVoices } from '../store'
 import { Confirm } from './basics'
 
 interface Lost { unsent: number; keys_behind: boolean; only_device?: boolean }
@@ -43,6 +44,7 @@ export function AskSignOut({ noKey, onClose, onBusy }: { noKey?: boolean; onClos
       {lost === null && <p className="warning">Nacre couldn’t look whether something you wrote still waits here. It would be lost.</p>}
       {(Boolean(lost?.unsent) || waits) && <p className="warning">Something you wrote hasn’t been sent yet. It would be lost.</p>}
       {lost?.keys_behind && <p className="warning">The server hasn’t taken the keys of your newest messages yet. If this is your only device, nobody could open those again.</p>}
+      {SYSTEM_KEEPS_THEM && notify.get().show_content && <p>What your system’s notifications showed stays there until you clear them.</p>}
       {app.get().has_passcode && <p>App lock goes off as well. Turn it on again after you sign in.</p>}
     </Confirm>
   )

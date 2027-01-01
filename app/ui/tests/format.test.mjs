@@ -49,7 +49,7 @@ test('what is missing in people’s security keys', () => {
   const chat = (...keys) => format.keysOf([{ user_id: 'me', me: true }, ...keys.map((one, index) => ({ user_id: 'mno'[index], keys: one }))], keys.length === 1, nameOf)
   assert.deepEqual(chat(null), { nobody: false, lines: [] })
   assert.deepEqual(chat(), { nobody: false, lines: [] })
-  assert.deepEqual(chat('older'), { nobody: false, lines: ['M uses an older version. It’s encrypted, but M should update soon.'] })
+  assert.deepEqual(chat('older'), { nobody: false, lines: ['M uses an older version. It’s encrypted, but what M writes may not reach you until they update.'] })
   assert.deepEqual(chat('needs_update'), { nobody: true, lines: ['M has to update Nacre before you can write.'] })
   assert.equal(chat('incomplete').nobody, true)
   assert.match(chat('incomplete').lines[0], /^M’s security keys are incomplete\. Nothing is sent/)

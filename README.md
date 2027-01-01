@@ -151,8 +151,8 @@ sequenceDiagram
 
 People, their devices and the keys that start a chat are signed twice, with Ed25519 and ML-DSA-65 (FIPS 204), and both
 must be right. Each message in a group is still signed with Ed25519 alone: writing in another member's name would take the
-group's key, control of the server and a way to break Ed25519. Contacts with an older version of the app keep working for
-now, and their chat says so. No outside expert has reviewed this yet.
+group's key, control of the server and a way to break Ed25519. What contacts
+with an older version of the app write may not arrive, and their chat says so. No outside expert has reviewed this yet.
 
 The full story: [design](docs/DESIGN.md) · [decisions and reasons](docs/DECISIONS.md) · [what we claim, and what we don't](docs/CLAIMS.md)
 
@@ -165,7 +165,7 @@ The full story: [design](docs/DESIGN.md) · [decisions and reasons](docs/DECISIO
 | Sound and picture of calls | Who writes to or calls whom, when, and how much |
 | The keys, the recovery key, and the backup of the keys to your messages | IP addresses, device names, how far someone has read, and whom they blocked |
 
-A server set up as below deletes messages and files after 30 days. The devices keep theirs until they're signed out, except for large files (over 25 MB on a phone, 100 MB on a computer) that nobody opened in that time. There is no
+A server set up as below deletes messages and files after 30 days. The devices keep theirs until they're signed out, except for files that nobody opened in that time, if they're large (over 25 MB on a phone, 100 MB on a computer) or very many came at once. There is no
 other copy: whoever loses their only phone loses what was older. More in [docs/PRIVACY.md](docs/PRIVACY.md).
 
 ## The parts

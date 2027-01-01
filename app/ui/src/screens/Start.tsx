@@ -148,7 +148,7 @@ export function Welcome() {
         <Field label="Username" error={wrong(['name_taken', 'bad_name'])}>
           {(id) => <input id={id} value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} required />}
         </Field>
-        <Field label="Password" hint={creating ? 'At least 10 characters. It never opens your messages by itself, but whoever has it can sign out your devices, and those delete their chats.' : undefined} error={wrong(['weak_password', 'wrong_password'])}>
+        <Field label="Password" hint={creating ? 'At least 10 characters. It never opens your messages by itself, but whoever has it sees who you write with and when, and can start over in your name.' : undefined} error={wrong(['weak_password', 'wrong_password'])}>
           {(id) => <input id={id} type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={creating ? 'new-password' : 'current-password'} minLength={creating ? 10 : 1} maxLength={creating ? 512 : undefined} required />}
         </Field>
         {creating && (
@@ -177,7 +177,7 @@ function useKeeps() {
   const [days, setDays] = useState<number | null>(null)
   useEffect(() => { void run<{ days: number | null }>('account.server_keeps').then((answer) => setDays(answer.days), () => {}) }, [])
   return days
-    ? `The server deletes messages and files after ${counted(days, 'day')}. Your devices keep them, except for large files that nobody opened, and a new phone gets only the last ${counted(days, 'day', false)}.`
+    ? `The server deletes messages and files after ${counted(days, 'day')}. Your devices keep them, except for files that nobody opened, if they’re large or very many came at once. A new phone gets only the last ${counted(days, 'day', false)}.`
     : 'A new phone gets only the messages and files that the server still has. Older ones stay on your other devices.'
 }
 
@@ -366,6 +366,11 @@ function KeptBefore({ onClose, onKept }: { onClose: () => void; onKept: (state: 
 }
 
 /** Before something that only the owner may do. Not the passcode, which belongs to this device alone. */
+/** Somebody said yes to that weeks ago, maybe, and types a new password now because the old one is known. */
+export function ReadAlong() {
+  return useStore(app).read_along ? <p className="warning">Something on the way to your server can read this password. Use another network if you can.</p> : null
+}
+
 export function Prove({ title, action, children, onDone }: { title: string; action: string; children?: ReactNode; onDone: (proven: boolean) => void }) {
   const [value, setValue] = useState('')
   const [busy, setBusy] = useState(false)
@@ -389,6 +394,7 @@ export function Prove({ title, action, children, onDone }: { title: string; acti
     <Dialog title={title} onClose={held ? undefined : () => onDone(false)}>
       {children}
       <form className="stack" onSubmit={prove}>
+        <ReadAlong />
         <Field label="Your password" error={problem}>
           {(id) => <input id={id} type="password" value={value} onChange={(event) => { setValue(event.target.value); setProblem(null) }} autoComplete="off" autoFocus required />}
         </Field>
@@ -594,6 +600,7 @@ export function StartOver({ seen, lost, doubt, onClose }: { seen?: boolean; lost
         : <p>You keep your account and your chats, but nobody can bring back the messages from before. Your backup is deleted, and your other devices have to be approved again. Chats that were muted or archived aren’t any more.</p>}
       {calling && <p>Your call ends.</p>}
       <p>Everyone you write with is told that your security identity changed. Tell them yourself too, so that they know it was you. Whoever you compared pictures with counts as not verified again.</p>
+      <ReadAlong />
       <Field label="Your password" error={problem}>
         {(id) => <input id={id} type="password" value={password} onChange={(event) => { setPassword(event.target.value); setProblem(null) }} autoComplete="current-password" autoFocus />}
       </Field>

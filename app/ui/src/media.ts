@@ -49,6 +49,8 @@ function keep(key: string, get: () => Promise<Opened>): Kept {
     if (mine !== life) throw { code: 'locked', message: 'Nacre was locked.' }
     kept.file = file
     trim(kept)
+    // Nobody lets go of one that was only saved or sent on.
+    setTimeout(() => mine === life && trim(), 60_000)
     return URL.createObjectURL(file.blob)
   })
   open.set(key, kept)
