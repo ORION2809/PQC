@@ -584,6 +584,12 @@ async fn is_history_here(client: &Client) -> Result<bool> {
     Ok(fetched.map_err(matrix_sdk::Error::from)? == Some(version.into_bytes()))
 }
 
+/// All of it comes once more, see [`Engine::bring_history`].
+pub(crate) async fn fetch_again(client: &Client) -> Result<()> {
+    let store = client.state_store();
+    Ok(store.remove_custom_value(FETCHED_BACKUP).await.map(drop)?)
+}
+
 /// The backup that another device made just now, and when this one went over to it. That one fills it only after it has
 /// told the others.
 const FILLING: &[u8] = b"nacre.backup.filling";
@@ -628,14 +634,13 @@ async fn whole_backup(client: &Client) -> Result<usize, BackupError> {
         Some(version) => is_being_filled(client, version).await?,
         None => false,
     };
-    let count = backup.restore().await?;
+    // If a device was removed that had it, what comes from there says nothing about who wrote a message.
+    let count = backup.restore_whatever_it_is().await?;
     if is_half {
         return Ok(count);
     }
-    // Nothing is taken from one that a removed device had.
     if let Some(version) = version
         && backup.version().await?.as_ref() == Some(&version)
-        && backup.distrusted_key().await?.is_none()
     {
         let store = client.state_store();
         let noted = store.set_custom_value(FETCHED_BACKUP, version.into_bytes());
@@ -645,33 +650,50 @@ async fn whole_backup(client: &Client) -> Result<usize, BackupError> {
 }
 
 /// Whoever starts over deletes the backup, and a new recovery key makes a new one. What only the server has comes
-/// first. If there can be such keys, it fails once. After that it goes on without: the server could keep somebody from
-/// a new key for ever otherwise, and whoever has the old one would read on.
+/// first. If there can be such keys, it fails once, and while they're on their way for some minutes more. After that it
+/// goes on without: the server could keep somebody from a new key for ever otherwise, and whoever has the old one would
+/// read on.
 async fn bring_what_is_left(client: &Client) -> Result<()> {
-    static FAILED: std::sync::Mutex<Option<matrix_sdk::ruma::OwnedUserId>> =
+    const LONGEST: Duration = Duration::from_secs(12 * 60);
+    static FAILED: std::sync::Mutex<Option<(matrix_sdk::ruma::OwnedUserId, Instant)>> =
         std::sync::Mutex::new(None);
-    let own = client.user_id().map(ToOwned::to_owned);
-    let backup = client.encryption().symmetric_backup();
-    let came = tokio::time::timeout(Duration::from_secs(90), backup.restore_before_it_goes()).await;
-    let Err(why) = came
-        .map_err(|_| "it took too long".to_owned())
-        .and_then(|came| came.map_err(|error| error.to_string()))
-    else {
-        *FAILED.lock().expect("not poisoned") = None;
-        return Ok(());
+    let own = client.user_id().expect("signed in").to_owned();
+    let before = FAILED.lock().expect("not poisoned").clone();
+    let since = before.filter(|(whose, _)| *whose == own).map(|(_, at)| at);
+    // It goes on here after that, and the next try waits for the same answer.
+    let all = client.clone();
+    let mut coming = tokio::spawn(async move { whole_backup(&all).await });
+    let came = tokio::time::timeout(Duration::from_secs(90), &mut coming).await;
+    let (why, is_coming) = match came {
+        Ok(Ok(Ok(_))) => {
+            *FAILED.lock().expect("not poisoned") = None;
+            return Ok(());
+        }
+        // Another device may have deleted that version.
+        Ok(Ok(Err(error))) if error.is_deleted() => return Ok(()),
+        Ok(Ok(Err(error))) => (error.to_string(), false),
+        Ok(Err(error)) => (error.to_string(), false),
+        Err(_) => ("it takes long".to_owned(), true),
     };
     tracing::warn!("The backup doesn't come before it goes: {why}");
     if is_history_here(client).await.unwrap_or(true) {
         return Ok(());
     }
-    let mut failed = FAILED.lock().expect("not poisoned");
-    if *failed == own {
+    if since.is_some_and(|since| !is_coming || since.elapsed() > LONGEST) {
         return Ok(());
     }
-    *failed = own;
+    let since = since.unwrap_or_else(Instant::now);
+    *FAILED.lock().expect("not poisoned") = Some((own, since));
     Err(Error::new(
         "older_messages",
-        "Your older messages aren’t on this device yet, and they’re lost if you go on now. Try again in a moment. The second time it goes on without them.",
+        match is_coming {
+            true => {
+                "Your older messages are still on their way to this device, and they’re lost if you go on now. Try again in a few minutes. After a quarter of an hour it goes on without them."
+            }
+            false => {
+                "Your older messages aren’t on this device yet, and they’re lost if you go on now. Try again in a moment. The second time it goes on without them."
+            }
+        },
     ))
 }
 
@@ -1078,6 +1100,16 @@ impl Engine {
                 self.emit("app.state", self.state().await?);
                 done()
             }
+            "trust.strange_device" => {
+                #[derive(Deserialize)]
+                struct Strange {
+                    device: String,
+                }
+                let Strange { device } = parse(args)?;
+                crate::devices::is_strange(&active, &device).await?;
+                self.emit("app.state", self.state().await?);
+                done()
+            }
             "trust.know_devices" => {
                 #[derive(Deserialize)]
                 struct Mine {
@@ -1085,6 +1117,8 @@ impl Engine {
                 }
                 let Mine { devices } = parse(args)?;
                 crate::devices::are_known(&active, &devices).await?;
+                // If the backup counts again.
+                self.bring_history(&active);
                 // What it said until now counted for nothing, and it has told it only once.
                 let since = crate::disappearing::now().saturating_sub(33 * 24 * 60 * 60 * 1000);
                 crate::own::note_absence(&active.client, since).await?;

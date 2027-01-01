@@ -48,7 +48,7 @@ use zeroize::Zeroizing;
 
 use super::OlmMachine;
 use crate::{
-    UserIdentityData,
+    OtherUserIdentityData, UserIdentityData,
     identities::certificate::{Fingerprint, HybridIdentity, Note, Told},
     store::{
         Result as StoreResult,
@@ -305,11 +305,15 @@ impl OlmMachine {
     /// two decisions the later one counts, and of two first looks the earlier
     /// one. If somebody else is shown here than the one who counts, they count
     /// as changed from now on. `checked` says that the user compared them there,
-    /// and `earlier` is what [`UserIdentity::earlier`] says there.
+    /// and `earlier` is what [`UserIdentity::earlier`] says there. `who` is the ID
+    /// of that device, and `through` what [`UserIdentity::heard_from`] says there.
+    /// We heard it first at the time `at`, in milliseconds since 1970 by the
+    /// server's clock.
     ///
     /// [`UserIdentity::fingerprint`]: crate::UserIdentity::fingerprint
     /// [`UserIdentity::known_since`]: crate::UserIdentity::known_since
     /// [`UserIdentity::earlier`]: crate::UserIdentity::earlier
+    #[allow(clippy::too_many_arguments)]
     pub async fn know_as(
         &self,
         user: &UserId,
@@ -318,12 +322,16 @@ impl OlmMachine {
         since: u64,
         checked: bool,
         earlier: &[String],
+        who: &str,
+        through: &[(String, u64)],
+        at: u64,
     ) -> StoreResult<KnownAs> {
         let read = |one: &str| Fingerprint::try_from(base64_decode(one).ok()?).ok();
         let Some(fingerprint) = read(fingerprint) else {
             return Ok(KnownAs::NobodyYet);
         };
-        let since = MilliSecondsSinceUnixEpoch(since.try_into().unwrap_or(UInt::MAX));
+        let time = |at: u64| MilliSecondsSinceUnixEpoch(at.try_into().unwrap_or(UInt::MAX));
+        let since = time(since);
         let store = self.store().crypto_store();
         let _guard = store.identities_lock.lock().await;
         let Some(UserIdentityData::Other(identity)) = store.get_user_identity(user).await? else {
@@ -336,6 +344,9 @@ impl OlmMachine {
             since,
             checked,
             earlier: earlier.iter().filter_map(|one| read(one)).collect(),
+            who: who.to_owned(),
+            through: through.iter().map(|(who, at)| (who.clone(), time(*at))).collect(),
+            at: time(at),
         });
         let answer = if identity.known_as() != Some(fingerprint) {
             match identity.known_as() {
@@ -367,6 +378,23 @@ impl OlmMachine {
         &self,
         since: MilliSecondsSinceUnixEpoch,
     ) -> StoreResult<Vec<OwnedUserId>> {
+        self.know_otherwise(|identity| identity.doubt_notes(since)).await
+    }
+
+    /// These devices of this user were removed, each at its time by the server's
+    /// clock. What they have said since then about who somebody is doesn't
+    /// count, see [`Self::know_as`]. Returns the same as [`Self::doubt_notes`].
+    pub async fn doubt_told(
+        &self,
+        out: &BTreeMap<String, MilliSecondsSinceUnixEpoch>,
+    ) -> StoreResult<Vec<OwnedUserId>> {
+        self.know_otherwise(|identity| identity.doubt_told(out)).await
+    }
+
+    async fn know_otherwise(
+        &self,
+        change: impl Fn(&OtherUserIdentityData) -> bool,
+    ) -> StoreResult<Vec<OwnedUserId>> {
         let store = self.store().crypto_store();
         let mut people: BTreeSet<_> =
             store.checked_notes.lock().await.seen.keys().cloned().collect();
@@ -377,7 +405,7 @@ impl OlmMachine {
         let mut who = Vec::new();
         for user in people {
             if let Some(UserIdentityData::Other(identity)) = store.get_user_identity(&user).await?
-                && identity.doubt_notes(since)
+                && change(&identity)
             {
                 changed.push(identity.into());
                 who.push(user);

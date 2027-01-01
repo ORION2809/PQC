@@ -462,6 +462,15 @@ impl UserIdentity {
         self.inner.withdraw_verification().await
     }
 
+    /// Not part of the upstream SDK: the same without accepting anybody, for
+    /// those with [`UserIdentity::lost_only_our_verification`].
+    pub(crate) async fn need_not_be_verified(&self) -> Result<(), CryptoStoreError> {
+        match &self.inner {
+            CryptoUserIdentity::Own(_) => Ok(()),
+            CryptoUserIdentity::Other(identity) => identity.need_not_be_verified().await,
+        }
+    }
+
     /// Was this identity previously verified, and is no longer?
     pub fn has_verification_violation(&self) -> bool {
         self.inner.has_verification_violation()
@@ -547,6 +556,14 @@ impl UserIdentity {
     #[cfg(feature = "post-quantum")]
     pub fn known_as(&self) -> Option<String> {
         self.inner.known_as()
+    }
+
+    /// The IDs of the user's other devices from which this one has that, unless it
+    /// knows it by itself, and when each of them said it, in milliseconds since
+    /// 1970 by the server's clock.
+    #[cfg(feature = "post-quantum")]
+    pub fn heard_from(&self) -> Vec<(String, u64)> {
+        self.inner.heard_from()
     }
 
     /// Their identities from before of which the user said, here or on another

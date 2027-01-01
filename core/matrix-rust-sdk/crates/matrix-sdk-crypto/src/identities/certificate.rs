@@ -34,7 +34,7 @@
 //! result, with the device ([`HybridDevice`]) and with the identity
 //! ([`HybridIdentity`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ruma::{
     DeviceId, DeviceKeyAlgorithm, DeviceKeyId, MilliSecondsSinceUnixEpoch, OwnedDeviceKeyId,
@@ -218,7 +218,50 @@ pub(crate) struct HybridIdentity {
     /// Something of this comes from a note, and nobody else has said it yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     noted: Option<Noted>,
+    /// What other devices of ours said about this, and what we knew without them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    heard: Option<Heard>,
+    /// From whom we have those of `earlier` that we didn't know ourselves.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    earlier_from: Vec<(Fingerprint, Vec<Source>)>,
 }
+
+/// The ID of a device of ours, and when it said something, by the server's clock.
+type Source = (String, MilliSecondsSinceUnixEpoch);
+
+/// It can turn out later whose device one of them was. So what we know is worked
+/// out anew from what we knew ourselves and what the others say.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Heard {
+    before: Box<HybridIdentity>,
+    /// The Ed25519 key that was pinned then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    master_key: Option<MasterPubkey>,
+    /// The last word of each device, by its ID.
+    by: BTreeMap<String, Word>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Word {
+    /// When we heard it first, by the server's clock.
+    at: MilliSecondsSinceUnixEpoch,
+    note: Note,
+    /// The devices from which that one has it, if not by itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    through: Vec<Source>,
+}
+
+/// One that was removed at the time that `out` has for it, or later than that, could
+/// say what it liked.
+fn is_from<'a>(
+    mut sources: impl Iterator<Item = (&'a str, MilliSecondsSinceUnixEpoch)>,
+    out: &BTreeMap<String, MilliSecondsSinceUnixEpoch>,
+) -> bool {
+    sources.any(|(who, at)| out.get(who).is_some_and(|since| at >= *since))
+}
+
+/// So many devices of a user are listened to.
+const MOST_HEARD: usize = 50;
 
 /// Every device that was ever approved can write notes, also after it was
 /// removed. So we keep what we knew without them.
@@ -263,13 +306,18 @@ pub(crate) struct Told {
     pub(crate) checked: bool,
     /// See [`HybridIdentity::earlier`].
     pub(crate) earlier: Vec<Fingerprint>,
+    /// The ID of the device that says it, and those from which it has that.
+    pub(crate) who: String,
+    pub(crate) through: Vec<Source>,
+    /// When we heard it first, by the server's clock.
+    pub(crate) at: MilliSecondsSinceUnixEpoch,
 }
 
 /// What one of our devices tells the others about the identity of someone. It's
 /// sealed, see [`OlmMachine::exchange_checked_note`].
 ///
 /// [`OlmMachine::exchange_checked_note`]: crate::OlmMachine::exchange_checked_note
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Note {
     pub(crate) user: OwnedUserId,
     fingerprint: Fingerprint,
@@ -306,6 +354,8 @@ impl HybridIdentity {
             earlier: Vec::new(),
             disputed: false,
             noted: None,
+            heard: None,
+            earlier_from: Vec::new(),
         }
     }
 
@@ -387,6 +437,23 @@ impl HybridIdentity {
 
     /// The same, and the user says that it's still the person from before.
     pub(crate) fn pin_as_the_same(&mut self) {
+        // Also if we know the one from before only from another device.
+        let earlier = self.pinned.filter(|_| self.by_user && !self.disputed).zip(self.heard_from());
+        if self.decide(|known| {
+            known.pin_as_the_same();
+            if let Some((earlier, from)) = earlier
+                && known.pinned != Some(earlier)
+                && !known.earlier.contains(&earlier)
+            {
+                known.earlier.push(earlier);
+                let too_many = known.earlier.len().saturating_sub(MOST_EARLIER);
+                known.earlier.drain(..too_many);
+                known.earlier_from.push((earlier, from));
+                known.earlier_from.retain(|(one, _)| known.earlier.contains(one));
+            }
+        }) {
+            return;
+        }
         let mut earlier = std::mem::take(&mut self.earlier);
         // If two devices first saw somebody else each, nobody knows whether this one was ever
         // them.
@@ -403,6 +470,9 @@ impl HybridIdentity {
     /// certificate.
     pub(crate) fn pin_first(&mut self, was_checked: bool) {
         if self.pinned.is_none() && self.fingerprint.is_some() {
+            if self.decide(|known| known.pin_first(was_checked)) {
+                return;
+            }
             self.pin_as(was_checked);
             if was_checked {
                 self.checked = Checked::Before;
@@ -410,12 +480,32 @@ impl HybridIdentity {
         }
     }
 
+    /// What the user says here stays when it turns out whose device one of the
+    /// others was, and nothing of what that one said may come in with it.
+    fn decide(&mut self, decision: impl FnOnce(&mut Self)) -> bool {
+        let Some(heard) = &mut self.heard else { return false };
+        let known = &mut heard.before;
+        known.fingerprint = self.fingerprint;
+        known.classical &= self.classical;
+        known.since = known.since.max(self.since);
+        decision(known);
+        // It's the one that is shown now.
+        heard.master_key = None;
+        self.work_out();
+
+        true
+    }
+
     fn pin_as(&mut self, by_user: bool) {
+        if self.decide(|known| known.pin_as(by_user)) {
+            return;
+        }
         self.classical &= self.pinned.is_none() && self.fingerprint.is_none();
         if self.pinned != self.fingerprint {
             self.checked = Checked::No;
             // Whoever compares pictures says who this is, and not who the one before was.
             self.earlier.clear();
+            self.earlier_from.clear();
         }
         self.pinned = self.fingerprint;
         self.noted = None;
@@ -429,6 +519,9 @@ impl HybridIdentity {
 
     /// The user compared the identity that the devices show now.
     pub(crate) fn check(&mut self) {
+        if self.decide(Self::check) {
+            return;
+        }
         self.pin();
         if self.pinned.is_some() {
             self.checked = Checked::Yes;
@@ -468,21 +561,45 @@ impl HybridIdentity {
     /// server showed somebody else, doesn't change what an older one knows.
     ///
     /// Unlike with a note, we know which device says it, and that it wasn't
-    /// removed. So it stays when a note doesn't count any more.
+    /// removed. So it stays when a note doesn't count any more, until that device
+    /// is removed, see [`Self::doubt_told`].
     pub(crate) fn told(&mut self, user: &UserId, by: Told) -> bool {
         let before = self.clone();
         let note = Note {
             user: user.to_owned(),
             fingerprint: by.fingerprint,
-            checked: if by.checked { Checked::Yes } else { Checked::No },
+            // To compare somebody is a decision.
+            checked: if by.checked && by.by_user { Checked::Yes } else { Checked::No },
             by_user: by.by_user,
             since: by.since,
             earlier: by.earlier,
         };
 
-        self.weigh(&note, A_DAY);
+        let mut known = self.clone();
+        known.weigh_told(&note);
+        if self.heard.is_none() && known == before {
+            return false;
+        }
+        let heard = self.heard.get_or_insert_with(|| Heard {
+            before: Box::new(before.clone()),
+            master_key: None,
+            by: BTreeMap::new(),
+        });
+        let known = heard.by.get(&by.who);
+        if known.is_none_or(|word| word.note != note || word.through != by.through)
+            && (known.is_some() || heard.by.len() < MOST_HEARD)
+        {
+            heard.by.insert(by.who, Word { at: by.at, note, through: by.through });
+        }
+        self.work_out();
+
+        *self != before
+    }
+
+    fn weigh_told(&mut self, note: &Note) {
+        self.weigh(note, A_DAY);
         if let Some(noted) = &mut self.noted {
-            noted.before.weigh(&note, A_DAY);
+            noted.before.weigh(note, A_DAY);
             let known = &noted.before;
             if (known.pinned, known.checked, known.by_user)
                 == (self.pinned, self.checked, self.by_user)
@@ -493,8 +610,81 @@ impl HybridIdentity {
                 self.noted = None;
             }
         }
+    }
 
-        *self != before
+    /// From what we knew ourselves and the words of the others.
+    fn work_out(&mut self) {
+        let Some(heard) = self.heard.take() else { return };
+        let mut known = (*heard.before).clone();
+        known.fingerprint = self.fingerprint;
+        known.classical &= self.classical;
+        // In the order in which they came.
+        let mut words: Vec<_> = heard.by.values().collect();
+        words.sort_by_key(|word| word.at);
+        for word in words {
+            known.weigh_told(&word.note);
+        }
+        known.heard = Some(heard).filter(|heard| !heard.by.is_empty());
+        *self = known;
+    }
+
+    /// These devices were removed, each at its time, and what they have said since
+    /// then doesn't count, nor what others have from them. What they said until
+    /// then does. Returns the master key that was pinned before any of them, if
+    /// that changed anything.
+    pub(crate) fn doubt_told(
+        &mut self,
+        out: &BTreeMap<String, MilliSecondsSinceUnixEpoch>,
+    ) -> Option<Option<MasterPubkey>> {
+        let before = self.clone();
+        self.forget_earlier(out);
+        let Some(heard) = self.heard.as_mut() else {
+            return (*self != before).then_some(None);
+        };
+        heard.before.forget_earlier(out);
+        heard.by.retain(|who, word| {
+            let through = word.through.iter().map(|(who, at)| (&**who, *at));
+            !is_from(std::iter::once((&**who, word.at)).chain(through), out)
+        });
+        let master_key = heard.master_key.clone();
+        self.work_out();
+
+        (*self != before).then_some(master_key)
+    }
+
+    fn forget_earlier(&mut self, out: &BTreeMap<String, MilliSecondsSinceUnixEpoch>) {
+        self.earlier_from.retain(|(one, from)| {
+            let stays = !is_from(from.iter().map(|(who, at)| (&**who, *at)), out);
+            if !stays {
+                self.earlier.retain(|earlier| earlier != one);
+            }
+            stays
+        });
+    }
+
+    /// The devices from which we have that, unless we know it ourselves, and when
+    /// each of them said it. Nothing
+    /// if there are more than another one would take: it has to know them all.
+    pub(crate) fn heard_from(&self) -> Option<Vec<Source>> {
+        let Some(heard) = &self.heard else { return Some(Vec::new()) };
+        // A note can be from any of them.
+        let before = heard.before.noted.as_ref().map_or(&heard.before, |noted| &noted.before);
+        if (before.pinned, before.checked, before.by_user)
+            == (self.pinned, self.checked, self.by_user)
+        {
+            return Some(Vec::new());
+        }
+        let from = heard.by.iter().filter(|(_, word)| Some(word.note.fingerprint) == self.pinned);
+        let mut all: BTreeMap<&String, MilliSecondsSinceUnixEpoch> = BTreeMap::new();
+        for (who, word) in from {
+            let through = word.through.iter().map(|(who, at)| (who, *at));
+            for (who, at) in std::iter::once((who, word.at)).chain(through) {
+                let last = all.entry(who).or_insert(at);
+                *last = at.max(*last);
+            }
+        }
+        (all.len() <= MOST_HEARD)
+            .then(|| all.into_iter().map(|(who, at)| (who.clone(), at)).collect())
     }
 
     /// Who they are for us, whomever the server shows.
@@ -515,6 +705,9 @@ impl HybridIdentity {
             since: known.since,
             checked: known.checked == Checked::Yes,
             earlier: known.earlier.clone(),
+            who: String::new(),
+            through: self.heard_from()?,
+            at: MilliSecondsSinceUnixEpoch::now(),
         })
     }
 
@@ -527,6 +720,11 @@ impl HybridIdentity {
     /// Take in what the note of another device of ours says. Returns `true` if
     /// that changed anything. See [`Self::weigh`].
     pub(crate) fn take_in(&mut self, note: &Note) -> bool {
+        if let Some(heard) = &mut self.heard {
+            let changed = heard.before.take_in(note);
+            self.work_out();
+            return changed;
+        }
         let mut before = self.clone();
         if !self.weigh(note, 0) {
             return false;
@@ -540,10 +738,18 @@ impl HybridIdentity {
         true
     }
 
+    fn pinned_by(&self) -> (Option<Fingerprint>, Checked, bool) {
+        (self.pinned, self.checked, self.by_user)
+    }
+
     /// This master key was pinned before a note said anything.
     pub(crate) fn keep_master_key(&mut self, pinned: &MasterPubkey) {
         if let Some(noted) = &mut self.noted {
             noted.master_key.get_or_insert_with(|| pinned.clone());
+        }
+        if let Some(heard) = &mut self.heard {
+            heard.master_key.get_or_insert_with(|| pinned.clone());
+            heard.before.keep_master_key(pinned);
         }
     }
 
@@ -554,6 +760,12 @@ impl HybridIdentity {
         &mut self,
         since: MilliSecondsSinceUnixEpoch,
     ) -> Option<Option<MasterPubkey>> {
+        if let Some(heard) = &mut self.heard {
+            let master_key = heard.before.doubt_notes(since)?;
+            heard.master_key.clone_from(&master_key);
+            self.work_out();
+            return Some(master_key);
+        }
         let noted = self.noted.take_if(|noted| noted.at >= since)?;
         *self = Self { fingerprint: self.fingerprint, ..*noted.before };
 
@@ -618,6 +830,7 @@ impl HybridIdentity {
             // along doesn't take in whom another one had taken for them.
             let earlier = note.earlier.iter().rev().take(MOST_EARLIER).rev();
             self.earlier = earlier.copied().collect();
+            self.earlier_from.clear();
         }
 
         *self != before
@@ -1182,6 +1395,134 @@ mod tests {
         assert!(phone.is_checked());
         assert!(laptop.take_in(&phone.note(user).unwrap()));
         assert!(laptop.is_checked());
+    }
+
+    /// A device of the user turns out to be somebody else's. What it said about
+    /// Bob goes with it, and what others said stays.
+    #[test]
+    fn test_what_a_removed_device_told_us_doesnt_stay() {
+        let user = user_id!("@bob:example.org");
+        let at = |seconds: u32| MilliSecondsSinceUnixEpoch(UInt::from(seconds) * uint!(1000));
+        let says = |device: &str, who: u8, seconds| Told {
+            fingerprint: [who; 32],
+            by_user: true,
+            since: at(seconds),
+            checked: true,
+            earlier: Vec::new(),
+            who: device.to_owned(),
+            through: Vec::new(),
+            at: MilliSecondsSinceUnixEpoch::now(),
+        };
+        let out = |device: &str, since| BTreeMap::from([(device.to_owned(), since)]);
+        let mut phone = HybridIdentity::new();
+        phone.see(&BTreeSet::from([[1; 32]]));
+        phone.pin_first(false);
+        let alone = phone.clone();
+        assert!(phone.told(user, says("LAPTOP", 1, 10)) && phone.is_checked());
+        assert!(!phone.told(user, says("LAPTOP", 1, 10)));
+        assert_eq!(phone.heard_from().unwrap()[0].0, "LAPTOP");
+        let before = phone.clone();
+        for n in 0..20 {
+            assert!(phone.told(user, says("THIEF", 2 + n % 2, 100 + u32::from(n))));
+        }
+        assert!(phone.has_pin_violation() && !phone.is_checked());
+        // A third one has it from there.
+        let relayed = Told { through: phone.heard_from().unwrap(), ..says("TABLET", 3, 119) };
+        assert!(phone.told(user, relayed));
+
+        // It was fine until then.
+        let now = MilliSecondsSinceUnixEpoch::now();
+        let later = MilliSecondsSinceUnixEpoch(now.0 + uint!(60_000));
+        assert!(phone.clone().doubt_told(&out("THIEF", later)).is_none());
+        assert!(phone.clone().doubt_told(&out("OTHER", at(0))).is_none());
+        assert!(phone.doubt_told(&out("THIEF", at(50))).is_some());
+        assert!(phone == before && phone.is_checked());
+        // Whoever corrects themselves is believed.
+        assert!(phone.told(user, Told { checked: false, ..says("LAPTOP", 1, 10) }));
+        assert!(!phone.is_checked());
+        assert!(phone.doubt_told(&out("LAPTOP", at(0))).is_some() && phone == alone);
+
+        // The user says who it is, and nothing of what the thief said comes with that.
+        phone.see(&BTreeSet::from([[3; 32]]));
+        assert!(phone.told(user, says("THIEF", 3, 200)) && phone.is_checked());
+        phone.pin();
+        assert!(phone.doubt_told(&out("THIEF", at(0))).is_some());
+        assert!(phone.heard.is_none() && phone.by_user && !phone.is_checked());
+        assert!(!phone.has_pin_violation() && phone.pinned == Some([3; 32]));
+
+        // Whom the user knew through another device is somebody from before as well.
+        phone.see(&BTreeSet::from([[4; 32]]));
+        let far = u32::try_from(u64::from(now.0) / 1000).unwrap();
+        assert!(phone.told(user, says("THIEF", 4, far + 100)));
+        phone.see(&BTreeSet::from([[5; 32]]));
+        phone.pin_as_the_same();
+        assert_eq!(phone.earlier, [[3; 32], [4; 32]]);
+        assert!(phone.clone().doubt_told(&out("THIEF", later)).is_none());
+        assert!(phone.doubt_told(&out("THIEF", at(50))).is_some());
+        assert_eq!(phone.earlier, [[3; 32]]);
+    }
+
+    /// Somebody gets a new phone and removes the old one. What that one said
+    /// before goes on to count, and others can have it from here.
+    #[test]
+    fn test_what_a_device_told_us_before_it_was_removed_stays() {
+        let user = user_id!("@bob:example.org");
+        let at = |seconds: u32| MilliSecondsSinceUnixEpoch(UInt::from(seconds) * uint!(1000));
+        let says = |device: &str, heard, through: Vec<Source>| Told {
+            fingerprint: [1; 32],
+            by_user: true,
+            since: at(5),
+            checked: true,
+            earlier: Vec::new(),
+            who: device.to_owned(),
+            through,
+            at: at(heard),
+        };
+        let out = BTreeMap::from([("OLD".to_owned(), at(20))]);
+        let mut phone = HybridIdentity::new();
+        phone.see(&BTreeSet::from([[1; 32]]));
+        phone.pin_first(false);
+        let mut tablet = phone.clone();
+        assert!(phone.told(user, says("OLD", 10, Vec::new())));
+        // The tablet comes long after that.
+        assert!(tablet.told(user, says("PHONE", 50, phone.heard_from().unwrap())));
+        for one in [&mut phone, &mut tablet] {
+            assert!(one.doubt_told(&out).is_none() && one.is_checked());
+        }
+        let both = [("OLD".to_owned(), at(10)), ("PHONE".to_owned(), at(50))];
+        assert_eq!(tablet.heard_from().unwrap(), both);
+        // It turns out that somebody else had it before that already.
+        let out = BTreeMap::from([("OLD".to_owned(), at(9))]);
+        for one in [&mut phone, &mut tablet] {
+            assert!(one.doubt_told(&out).is_some() && !one.is_checked() && one.heard.is_none());
+        }
+
+        // One after the other is removed, and what came from the first goes with it.
+        assert!(tablet.told(user, says("OLD", 30, vec![("THIEF".to_owned(), at(25))])));
+        let out = |who: &str, since| BTreeMap::from([(who.to_owned(), at(since))]);
+        assert!(tablet.doubt_told(&out("OLD", 40)).is_none() && tablet.is_checked());
+        assert!(tablet.doubt_told(&out("THIEF", 20)).is_some() && !tablet.is_checked());
+
+        // A note says the same. It can be from that device too, so we don't know it ourselves.
+        tablet.see(&BTreeSet::from([[1; 32]]));
+        let note = Note {
+            user: user.to_owned(),
+            fingerprint: [1; 32],
+            checked: Checked::Yes,
+            by_user: true,
+            since: at(5),
+            earlier: Vec::new(),
+        };
+        assert!(tablet.told(user, Told { checked: false, ..says("THIEF", 30, Vec::new()) }));
+        assert!(tablet.take_in(&note));
+        assert!(tablet.told(user, says("THIEF", 31, Vec::new())) || tablet.is_checked());
+        assert_eq!(tablet.heard_from().unwrap()[0].0, "THIEF");
+
+        // Nobody hides among many others.
+        let many = (0..MOST_HEARD).map(|one| (format!("A{one}"), at(1))).collect();
+        let mut laptop = HybridIdentity::new();
+        assert!(laptop.told(user, says("THIEF", 30, many)));
+        assert!(laptop.heard_from().is_none() && laptop.known_since().is_none());
     }
 
     /// Whoever has a device of the user says that they had compared somebody

@@ -1746,7 +1746,7 @@ impl Encryption {
             if let Some(identity) = self.get_user_identity(&user_id).await?
                 && identity.lost_only_our_verification()
             {
-                identity.withdraw_verification().await?;
+                identity.need_not_be_verified().await?;
             }
         }
 
@@ -1873,10 +1873,29 @@ impl Encryption {
         }
     }
 
-    /// Another device of this user knows this person by that fingerprint.
+    /// These devices of this user were removed, each at its time in milliseconds
+    /// since 1970 by the server's clock. What they have said since then about
+    /// who somebody is doesn't count. Returns whose identity we know otherwise
+    /// now.
+    #[cfg(feature = "post-quantum")]
+    pub async fn doubt_told(&self, out: &BTreeMap<String, u64>) -> Result<Vec<OwnedUserId>> {
+        let out = out.iter().map(|(device, since)| {
+            let since = (*since).try_into().unwrap_or(ruma::UInt::MAX);
+            (device.clone(), MilliSecondsSinceUnixEpoch(since))
+        });
+        match self.client.olm_machine().await.as_ref() {
+            Some(olm) => Ok(olm.doubt_told(&out.collect()).await?),
+            None => Ok(vec![]),
+        }
+    }
+
+    /// The device `who` of this user knows this person by that fingerprint, and
+    /// has that from those in `through`, if not by itself. This one heard it
+    /// first at the time `at`, in milliseconds since 1970 by the server's clock.
     /// Returns whether this one knew somebody else until now, whom the user
     /// hasn't accepted here.
     #[cfg(feature = "post-quantum")]
+    #[allow(clippy::too_many_arguments)]
     pub async fn know_as(
         &self,
         user: &UserId,
@@ -1885,10 +1904,24 @@ impl Encryption {
         since: u64,
         checked: bool,
         earlier: &[String],
+        who: &str,
+        through: &[(String, u64)],
+        at: u64,
     ) -> Result<matrix_sdk_base::crypto::KnownAs> {
         match self.client.olm_machine().await.as_ref() {
             Some(olm) => {
-                Ok(olm.know_as(user, fingerprint, by_user, since, checked, earlier).await?)
+                let known = olm.know_as(
+                    user,
+                    fingerprint,
+                    by_user,
+                    since,
+                    checked,
+                    earlier,
+                    who,
+                    through,
+                    at,
+                );
+                Ok(known.await?)
             }
             None => Ok(matrix_sdk_base::crypto::KnownAs::NobodyYet),
         }

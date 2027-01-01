@@ -107,6 +107,8 @@ const HOLDS_FOR: Duration = Duration::from_secs(2 * 60);
 const MESSAGE_TAKES: Duration = Duration::from_secs(45);
 /// So many calls of one person ring within a minute.
 const RINGS_A_MINUTE: usize = 5;
+/// Keys too. In a large group where people come and go all the time it's one every few seconds.
+const WORDS_A_MINUTE: usize = 200;
 const MINUTE: Duration = Duration::from_secs(60);
 /// Calls that start within this many milliseconds become one.
 const SAME_MOMENT: u64 = 10_000;
@@ -698,11 +700,20 @@ impl Engine {
         let ring = match starts {
             true => {
                 still()?;
-                Some(self.ring(active, &room, &call, video).await?)
+                let rings = async {
+                    let ring = self.start_ringing(&room, &call, video).await?;
+                    // From here on hanging up can take it back.
+                    *open.rings.lock().await = Some(ring.event.clone());
+                    self.tell_devices(active, &room, RING_EVENT, &ring).await;
+                    Ok::<_, Error>(ring.event)
+                };
+                tokio::select! {
+                    ring = rings => Some(ring?),
+                    () = given_up() => return Err(hung_up()),
+                }
             }
             false => None,
         };
-        open.rings.lock().await.clone_from(&ring);
         let own = open.own_key().await;
         Ok(json!({
             "call": call,
@@ -1414,6 +1425,12 @@ impl Engine {
         call: &str,
         video: bool,
     ) -> Result<OwnedEventId> {
+        let ring = self.start_ringing(room, call, video).await?;
+        self.tell_devices(active, room, RING_EVENT, &ring).await;
+        Ok(ring.event)
+    }
+
+    async fn start_ringing(&self, room: &Room, call: &str, video: bool) -> Result<Ring> {
         // The others compare it with the server's clock too.
         let now = MilliSecondsSinceUnixEpoch(UInt::new_saturating(now()));
         let mut content = RtcNotificationEventContent::new(now, RING_FOR, NotificationType::Ring);
@@ -1425,15 +1442,13 @@ impl Engine {
         content.mentions = Some(Mentions::with_room_mention());
         let event = room.send(content).await?.response.event_id;
         let until = u64::from(now.get()) + RING_FOR.as_millis() as u64;
-        let ring = Ring {
+        Ok(Ring {
             room: room.room_id().to_owned(),
             call: call.to_owned(),
-            event: event.clone(),
+            event,
             video,
             until,
-        };
-        self.tell_devices(active, room, RING_EVENT, &ring).await;
-        Ok(event)
+        })
     }
 
     /// Send something to all other approved devices of the people in a chat,
@@ -1583,6 +1598,11 @@ impl Engine {
             user: info.sender.clone(),
             device: info.sender_device.clone().ok_or("its device isn’t known")?,
         };
+        // They're looked at one by one, and somebody else's ring can be behind them.
+        let words = &active.call_words;
+        if !words.may(&sender.user, Instant::now(), WORDS_A_MINUTE, MINUTE) {
+            return Err("its sender says too much");
+        }
         if crate::devices::is_out(&active.client, &sender.user, &sender.device).await {
             return Err("its device was removed");
         }

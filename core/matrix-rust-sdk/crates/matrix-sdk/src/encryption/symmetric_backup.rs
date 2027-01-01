@@ -124,6 +124,13 @@ pub enum BackupError {
     Sdk(#[from] crate::Error),
 }
 
+impl BackupError {
+    /// The server says that it has no such backup any more.
+    pub fn is_deleted(&self) -> bool {
+        matches!(self, Self::Sdk(crate::Error::Http(error)) if is_not_found(error))
+    }
+}
+
 type Result<T, E = BackupError> = std::result::Result<T, E>;
 
 macro_rules! sdk_error {
@@ -699,13 +706,19 @@ impl SymmetricBackup {
     /// somebody else could write to it, what isn't here yet comes all the same,
     /// and none of it says who sent it. If there's none, nothing is missing.
     pub async fn restore_before_it_goes(&self) -> Result<usize> {
-        let Some(state) = self.state().await? else { return Ok(0) };
-        let is_trusted = self.is_trusted(&state).await?;
-        match self.restore_from(state, is_trusted, true).await {
+        match self.restore_whatever_it_is().await {
             // Another device may have deleted that version.
-            Err(BackupError::Sdk(crate::Error::Http(error))) if is_not_found(&error) => Ok(0),
+            Err(error) if error.is_deleted() => Ok(0),
             restored => restored,
         }
+    }
+
+    /// Like [`Self::restore()`], also if somebody else could write to it.
+    /// Nothing that comes from it says who sent it then.
+    pub async fn restore_whatever_it_is(&self) -> Result<usize> {
+        let Some(state) = self.state().await? else { return Ok(0) };
+        let is_trusted = self.is_trusted(&state).await?;
+        self.restore_from(state, is_trusted, true).await
     }
 
     async fn restore_from(

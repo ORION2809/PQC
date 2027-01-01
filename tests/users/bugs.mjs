@@ -3819,7 +3819,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       let seen
       try {
         await settings(ann, 'Blocked'); const row = ann.page.getByRole('dialog').locator('.person', { hasText: user }); await row.waitFor({ timeout: 15_000 }); await wait(400)
-        ann.engine.line.set('slow'); await row.click()
+        ann.engine.line.set('slow'); await row.click(); await ann.page.getByRole('dialog', { name: 'Unblock?' }).getByRole('button', { name: 'Unblock' }).click()
         // Since blocking works without a connection, it can be done at once.
         seen = { turns: Boolean(await until(async () => (await row.locator('.spinner').count()) || !(await row.count()), 1500, 20)) }
         seen.goes = Boolean(await until(async () => !(await row.count()), 30_000))

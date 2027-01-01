@@ -232,10 +232,10 @@ news = lambda who: ask("POST", "/_matrix/client/unstable/org.matrix.simplified_m
 fits(news(ben), "and everyone still hears what comes")
 # An app whose sign-in is over asks whether its device is still there, before it deletes its chats. It has none to show.
 there = lambda who, device: ask("POST", "/_nacre/device", {"user": who["user_id"], "device": device})
-fits(there(ben, ben["device_id"]) == (200, {"there": True}), "and an app can ask whether its device is still there", there(ben, ben["device_id"]))
+fits(there(ben, ben["device_id"]) == (200, {"there": True, "removed": False}), "and an app can ask whether its device is still there", there(ben, ben["device_id"]))
 subprocess.run(["systemctl", "start", "nacre-guard"], check=True)
 fits(ask("POST", UPLOAD, picture(), ann["access_token"])[0] == 200, "with room on the disk everything goes on")
-fits(there(ben, "NEVERSEEN1") == (200, {"there": False}), "a device that was removed isn't")
+fits(there(ben, "NEVERSEEN1") == (200, {"there": False, "removed": False}), "a device that was removed isn't")
 fits(ask("POST", "/_nacre/device", {"user": 1, "device": []})[0] == 400, "and what isn't a question gets no answer")
 # There are only so many sign-ins in a while, and here are more.
 def come(body):
@@ -327,15 +327,20 @@ many = lambda i: may("POST", "keys/upload", {"one_time_keys": {f"odd{i}:AAAA{i}"
 fits({many(i) for i in range(70)} == {200, 429}, "nor leaves keys without end")
 big = {"messages": {ben["user_id"]: {ben["device_id"]: {f"it{i}": long[:50_000] for i in range(3)}}}}
 fits({may("PUT", f"sendToDevice/m.dummy/big{i}", big) for i in range(25)} == {429}, "nor takes the shares of others with what doesn't fit")
-# While somebody does that, the owner signs in on a new phone.
+# While somebody does that, with many devices, the owner signs in on a new phone.
+for i in range(20):
+    _, more = come(login)
+    fits(ask("PUT", f"{CLIENT}/sendToDevice/m.dummy/s{i}", {"messages": {ben["user_id"]: {ben["device_id"]: {}}}}, more["access_token"])[0] == 200, "each sign-in takes a share")
+    ask("POST", f"{CLIENT}/keys/upload", {"one_time_keys": {f"odd:B{i}": "x"}}, more["access_token"])
+    ask("POST", f"{CLIENT}/logout", {}, more["access_token"])
 _, tablet = come(login | {"device_id": "NEWPHONE"})
 of_new = lambda method, path, body: ask(method, f"{CLIENT}/{path}", body, tablet["access_token"])[0]
 fits(of_new("POST", "keys/upload", {"device_keys": of_device(secrets.token_bytes(32), tablet), "one_time_keys": {"odd:AAAA": long}}) == 200, "the owner's new phone still says its keys")
 fits(of_new("PUT", "sendToDevice/m.dummy/new", {"messages": {ben["user_id"]: {ben["device_id"]: {"it": long[:5_000]}}}}) == 200, "and asks the others to approve it")
 fits(ask("POST", f"{CLIENT}/logout", {}, thief["access_token"])[0] == 200, "and can always sign out")
 noted = ask("GET", f"{CLIENT}/user/{ben['user_id']}/account_data/io.github.orion2809.sign_ins", token=ben["access_token"])[1]
-strange = [one for one in noted.get("all", {}) if one.startswith("?")]
-fits(len(strange) == 1, "but it's written down for the owner", noted)
+strange = sorted((one for one in noted.get("all", {}) if one.startswith("?")), key=lambda one: -noted["all"][one])
+fits(len(strange) > 1, "but it's written down for the owner", noted)
 # Somebody with the password starts over, and the owner's devices are the ones that nobody approved.
 _, carl = person("carl")
 keep = ben
@@ -373,6 +378,7 @@ plain = {name: whole[name] for name in ("user_id", "device_id", "algorithms", "k
 approval = {ben["user_id"]: {"SPARE": signed_by(signs, ben["user_id"], plain)}}
 fits(not ask("POST", f"{CLIENT}/keys/signatures/upload", approval, ben["access_token"])[1]["failures"], "which the phone approves")
 fits(ask("POST", f"{CLIENT}/delete_devices", uia | {"devices": ["SPARE"]}, ben["access_token"])[0] == 200, "and removes")
+fits(there(ben, "SPARE") == (200, {"there": False, "removed": True}), "its app hears that, whatever became of the server")
 fits(come(spare)[0] == 403, "nobody signs in under the name of a device that was removed")
 noted = ask("GET", f"{CLIENT}/user/{ben['user_id']}/account_data/io.github.orion2809.sign_ins", token=ben["access_token"])[1]
 fits(noted["approved"] == ["SPARE"] and strange[0] in noted["all"], "and the others hear that it was approved", noted)

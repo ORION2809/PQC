@@ -1,6 +1,7 @@
 #!/bin/bash
 # Does everything run, seen from where the app comes in? Says what doesn't.
 set -uo pipefail
+[ "$(id -u)" = 0 ] || { echo "Only for root: sudo nacre-check"; exit 1; }
 name=$(< /etc/nacre/name)
 if [ -f /etc/nacre/answers ]; then set -a; . /etc/nacre/answers; set +a; fi
 bad=0
@@ -30,6 +31,9 @@ at=$(getent ahostsv4 "$(< /etc/nacre/turn-name)" | awk 'NR == 1 { print $1 }')
 # Only said as well. The version before wouldn't make a copy either.
 if [ -d /var/backups/nacre ] && [ -z "$(find /var/backups/nacre -name 'synapse-*.dump' -mmin -4320)" ]; then
   echo "nacre-check: there's been no new copy of the database for three days. See: journalctl -u nacre-backup"
+fi
+if [ -f /etc/nacre/tls/fullchain.pem ] && ! openssl x509 -checkend $((20 * 86400)) -noout -in /etc/nacre/tls/fullchain.pem > /dev/null; then
+  echo "nacre-check: the certificate ends within twenty days and wasn't renewed, and then no app connects. See: sudo certbot renew"
 fi
 if systemctl is-failed -q nacre-forget 2> /dev/null; then
   echo "nacre-check: what is over wasn't cleared last night. See: journalctl -u nacre-forget"

@@ -99,6 +99,59 @@ async fn an_added_device_is_news_until_its_owner_knows_it() {
         .await;
 }
 
+/// The user says that a device isn't theirs. It gets nothing from that moment on, and the password is only needed to sign
+/// it out. Of one that has signed out by itself nobody asks any more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_strange_device_gets_nothing_from_the_no_on() {
+    let Some(server) = server() else { return };
+    let (alice, alice_id, recovery) = register(&server, "alice").await;
+    for signs_out in [false, true] {
+        let other = Device::new().await;
+        let login = json!({ "server": server, "username": alice_id, "password": PASSWORD });
+        other.run("account.login", login).await;
+        let unlock = json!({ "recovery_key": recovery });
+        other.run("trust.unlock_recovery", unlock).await;
+        let id = other.run("app.state", json!({})).await["device_id"].clone();
+        let find = |list: &Value| -> Option<Value> {
+            let all = list["devices"].as_array().unwrap();
+            all.iter().find(|one| one["id"] == id).cloned()
+        };
+        let is_new = |list: &Value| find(list).is_some_and(|one| one["added"].is_u64());
+        let list = "trust.devices";
+        let found = alice.until("the new one", list, json!({}), is_new).await;
+        let mark = find(&found).unwrap()["mark"].clone();
+        if signs_out {
+            other.run("account.logout", json!({})).await;
+            let is_gone = |list: &Value| find(list).is_none();
+            alice
+                .until("that it's gone", list, json!({}), is_gone)
+                .await;
+        }
+        let strange = json!({ "device": mark });
+        // Once one was removed, it's asked at once.
+        if signs_out {
+            let state = alice.run("app.state", json!({})).await;
+            assert_eq!(state["new_devices"][0]["id"], id);
+        }
+        alice.run("trust.strange_device", strange).await;
+        let state = alice.run("app.state", json!({})).await;
+        let asked = state["new_devices"].as_array().unwrap();
+        if signs_out {
+            assert!(asked.is_empty(), "{asked:#?}");
+            continue;
+        }
+        // One that is still there would hear of it, and could be first. So it has to be removed.
+        let is_cut = |one: &Value| one["cut"] == true;
+        assert!(!asked.iter().any(is_cut), "{asked:#?}");
+        let found = alice.run(list, json!({})).await;
+        assert!(is_new(&found), "{found:#?}");
+        let remove = json!({ "device": id, "password": PASSWORD });
+        alice.run("trust.remove_device", remove).await;
+        let state = alice.run("app.state", json!({})).await;
+        assert_eq!(state["new_devices"], json!([]));
+    }
+}
+
 /// Nothing gets through any more once the password is changed, as if the app were closed there. The
 /// other devices are out all the same.
 #[tokio::test(flavor = "multi_thread")]

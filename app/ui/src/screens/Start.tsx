@@ -148,7 +148,7 @@ export function Welcome() {
         <Field label="Username" error={wrong(['name_taken', 'bad_name'])}>
           {(id) => <input id={id} value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} required />}
         </Field>
-        <Field label="Password" hint={creating ? 'At least 10 characters. It never opens your messages by itself, but whoever has it sees who you write with and when, and can start over in your name.' : undefined} error={wrong(['weak_password', 'wrong_password'])}>
+        <Field label="Password" hint={creating ? 'At least 10 characters. It never opens your messages by itself, but whoever has it sees who you write with and when, and can start over in your name. Then they could sign out your devices, and those delete their chats.' : undefined} error={wrong(['weak_password', 'wrong_password'])}>
           {(id) => <input id={id} type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={creating ? 'new-password' : 'current-password'} minLength={creating ? 10 : 1} maxLength={creating ? 512 : undefined} required />}
         </Field>
         {creating && (
@@ -422,7 +422,7 @@ export function Approve() {
   return (
     <Frame
       title={state.replaced ? 'Your security keys were replaced.' : 'Approve this device.'}
-      lead={state.replaced ? <>Somebody started over in the name of {shortName(state.user_id ?? '')}. If that was you, on another device, approve this one with that device or with the new recovery key. If it wasn’t, somebody knows your password. They can’t read your messages, and those on this device are still here. Choose “It wasn’t me”, and then change your password and sign out your other devices, in the settings under Account.</> : <>You’re signed in as {shortName(state.user_id ?? '')}. Until this device is approved, it can’t read or send anything. Whoever only has your password can’t read your messages either, but could start over in your name. Your contacts would be told.</>}
+      lead={state.replaced ? <>Somebody started over in the name of {shortName(state.user_id ?? '')}. If that was you, on another device, approve this one with that device or with the new recovery key. If it wasn’t, somebody knows your password. They can’t read your messages, and those on this device are still here. Choose “It wasn’t me”. You get a new password and new keys there, and then remove the device that isn’t yours, in the settings under Devices.</> : <>You’re signed in as {shortName(state.user_id ?? '')}. Until this device is approved, it can’t read or send anything. Whoever only has your password can’t read your messages either, but could start over in your name. Your contacts would be told.</>}
     >
       <form className="stack" onSubmit={async (event) => {
         event.preventDefault()
@@ -564,6 +564,11 @@ function NoIdentity() {
 /** With `lost`, this device isn't approved, and if it is by the time the server answers, nothing has to start over. */
 export function StartOver({ seen, lost, doubt, onClose }: { seen?: boolean; lost?: boolean; doubt?: boolean; onClose: () => void }) {
   const [password, setPassword] = useState('')
+  /** Whoever did this knows the old one, and would do it again a moment later. */
+  const [stranger] = useState(Boolean(lost && app.get().replaced))
+  const [next, setNext] = useState('')
+  const [again, setAgain] = useState('')
+  const [isNew, setIsNew] = useState(false)
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const held = useHeld(busy)
@@ -574,16 +579,24 @@ export function StartOver({ seen, lost, doubt, onClose }: { seen?: boolean; lost
     <Dialog title={seen ? 'Get new keys?' : 'Start over?'} onClose={held ? undefined : onClose} footer={
       <>
         <Cancel busy={busy} onClose={onClose} />
-        <Button look="danger" busy={busy} disabled={!password} onClick={async () => {
+        <Button look="danger" busy={busy} disabled={!password || (stranger && !isNew && (next.length < 10 || next !== again))} onClick={async () => {
           setBusy(true)
           // The next screen shows the new recovery key. In the settings it would take this one away too early.
           if (!seen) recoveryKept.set(false)
           try {
-            await run('trust.start_over', { password, only_unapproved: lost })
+            let now = password
+            if (stranger && !isNew) {
+              await run('account.change_password', { old: password, new: next, sign_out_others: false })
+              // If the rest doesn't work, it's tried again with this one.
+              now = next
+              setPassword(next)
+              setIsNew(true)
+            }
+            await run('trust.start_over', { password: now, only_unapproved: lost })
             recoveryKept.set(false)
           } catch (error) {
             recoveryKept.set(true)
-            setProblem(code(error) === 'wrong_password' ? 'That isn’t your password.' : words(error))
+            setProblem(code(error) === 'wrong_password' ? `That isn’t your password.${stranger ? ' If you changed it a moment ago, it’s the new one.' : ''}` : words(error))
             setBusy(false)
             // Whoever has closed this would take the old keys for worthless.
             if (here.current) return
@@ -596,7 +609,7 @@ export function StartOver({ seen, lost, doubt, onClose }: { seen?: boolean; lost
     }>
       {doubt && <p>Your recovery key is whole, and yet the server shows nothing that it opens. A server that wants you to start over can do that. Ask whoever runs it first, or try the key again later.</p>}
       {seen || app.get().replaced
-        ? <p>Your messages stay on this device, and a new backup is made with a new key. Your other devices have to be approved again with the new recovery key.</p>
+        ? <p>Your messages stay on this device, and a new backup is made with a new key. Your other devices have to be approved again with the new recovery key. They stay signed in, so remove any that isn’t yours, in the settings under Devices.</p>
         : <p>You keep your account and your chats, but nobody can bring back the messages from before. Your backup is deleted, and your other devices have to be approved again. Chats that were muted or archived aren’t any more.</p>}
       {calling && <p>Your call ends.</p>}
       <p>Everyone you write with is told that your security identity changed. Tell them yourself too, so that they know it was you. Whoever you compared pictures with counts as not verified again.</p>
@@ -604,6 +617,8 @@ export function StartOver({ seen, lost, doubt, onClose }: { seen?: boolean; lost
       <Field label="Your password" error={problem}>
         {(id) => <input id={id} type="password" value={password} onChange={(event) => { setPassword(event.target.value); setProblem(null) }} autoComplete="current-password" autoFocus />}
       </Field>
+      {stranger && !isNew && <Field label="New password" hint="At least 10 characters. Somebody else knows the one you have.">{(id) => <input id={id} type="password" value={next} minLength={10} maxLength={512} onChange={(event) => setNext(event.target.value)} autoComplete="new-password" />}</Field>}
+      {stranger && !isNew && <Field label="Again" error={again && next !== again ? 'The two passwords aren’t the same.' : null}>{(id) => <input id={id} type="password" value={again} onChange={(event) => setAgain(event.target.value)} autoComplete="new-password" />}</Field>}
     </Dialog>
   )
 }
@@ -671,6 +686,7 @@ export function SignInAgain() {
           setBusy(false)
         }
       }}>
+        <ReadAlong />
         <Field label="Password" error={problem}>
           {(id) => <input id={id} type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" autoFocus required />}
         </Field>

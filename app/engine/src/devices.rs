@@ -360,15 +360,39 @@ pub(crate) async fn to_ask_about(client: &Client) -> Result<Vec<Value>> {
     }
     // One that isn't there any more could read everything while it was.
     let there: Marks = there.iter().map(mark).collect();
+    // After starting over it isn't approved any more, and still signed in.
+    let own = client.user_id().expect("signed in");
+    let listed = client.encryption().get_user_devices(own).await;
+    let listed = listed.map_err(internal)?;
+    let listed: Marks = listed.devices().map(|device| mark(&device)).collect();
     let out = kept_out(client).await?;
     for (mark, at) in saved(client).await?.unwrap_or_default().0 {
         let id = <&DeviceId>::from(id_in(&mark));
         let is_due = at.is_some_and(|at| has_waited(&mark, at, later(id)));
         if is_due && !there.contains(&mark) && !out.contains(id) {
-            all.push(json!({ "id": id, "code": code(&mark), "mark": mark, "name": null, "at": at, "gone": true }));
+            let gone = !listed.contains(&mark);
+            all.push(json!({ "id": id, "code": code(&mark), "mark": mark, "name": null, "at": at, "gone": gone, "left_out": !gone }));
         }
     }
     Ok(all)
+}
+
+/// The user said that this one isn't theirs, and it's gone by itself. What it said since it came doesn't count.
+/// One that is still signed in has to be removed, which takes the password: if it heard of this before, it could
+/// do the same to this one first.
+pub(crate) async fn is_strange(active: &Active, mark: &str) -> Result<()> {
+    let _turn = active.own_devices.lock().await;
+    let client = &active.client;
+    let known = saved(client).await?.unwrap_or_default();
+    let own = client.user_id().expect("signed in");
+    let listed = client.encryption().get_user_devices(own).await;
+    let listed = listed.map_err(internal)?;
+    let is_there = listed.devices().any(|one| self::mark(&one) == mark);
+    if is_there || !known.0.contains_key(mark) {
+        return Ok(());
+    }
+    let begun = Begun::from([(id_in(mark).into(), Some(now()))]);
+    finish_removing(active, &begun, false).await
 }
 
 /// The user said that these are theirs, by the marks that they were asked about: the server could show
@@ -652,7 +676,8 @@ async fn finish_removing(active: &Active, these: &Begun, unclear: bool) -> Resul
         .await?
         .unwrap_or_default();
     for (id, began) in these {
-        let since = known.asked_since(id).into_iter().chain(*began).min();
+        let asked = known.asked_since(id).map(crate::clock::here);
+        let since = asked.into_iter().chain(*began).min();
         if let Some(since) = since {
             let first = here.entry(id.clone()).or_insert(since);
             *first = since.min(*first);
@@ -865,6 +890,7 @@ async fn shut_out(active: &Active, new: &Removed, first: &Removed) -> Result<()>
 async fn out_here(client: &Client) -> Result<BTreeMap<String, u64>> {
     let out = kept_out(client).await?;
     let here: Removed = load(client, REMOVED_HERE).await?.unwrap_or_default();
+    let since: Removed = load(client, SINCE).await?.unwrap_or_default();
     let when = removed(client).await?.into_iter();
     // Those without a time are from before it was noted.
     let when = when.filter(|(id, at)| *at > 1 && out.contains(id));
@@ -872,12 +898,21 @@ async fn out_here(client: &Client) -> Result<BTreeMap<String, u64>> {
     // this one took from the backup or the account until then is fine.
     Ok(when
         .map(|(id, at)| {
-            let here = here.get(&id).copied();
-            (
-                id.to_string(),
-                here.unwrap_or(crate::clock::here(at).saturating_sub(CLOCKS_DIFFER)),
-            )
+            let by_clock = |at| crate::clock::here(at).saturating_sub(CLOCKS_DIFFER);
+            let here = here.get(&id).copied().unwrap_or_else(|| by_clock(at));
+            // Another one knows that it was somebody else's from an earlier time on.
+            let since = since.get(&id).filter(|since| **since < at);
+            let since = since.map_or(here, |since| here.min(by_clock(*since)));
+            (id.to_string(), since)
         })
+        .collect())
+}
+
+/// The same by the server's clock.
+pub(crate) async fn out_there(client: &Client) -> Result<BTreeMap<String, u64>> {
+    let out = out_here(client).await?.into_iter();
+    Ok(out
+        .map(|(id, at)| (id, crate::clock::at_the_server(at)))
         .collect())
 }
 
@@ -973,6 +1008,7 @@ async fn doubt_what_they_wrote(client: &Client) -> Result<()> {
             );
         }
     }
+    crate::own::doubt(client, &out_there(client).await?).await?;
     let backup = client.encryption().symmetric_backup();
     let doubted = backup.doubt_what_they_wrote(&when).await?;
     if doubted > 0 {
@@ -993,6 +1029,10 @@ async fn look_at_backup(client: &Client) -> Result<()> {
     if let Some(key) = backup.key().await? {
         let who = backup.who_has(&SymmetricBackup::name(&key)).await?;
         if who.is_disjoint(&names_of(kept_out(client).await?)) {
+            if backup.distrusted_key().await?.is_some() {
+                // What came from there meanwhile says nothing about who wrote it.
+                crate::trust::fetch_again(client).await?;
+            }
             backup.distrust(false).await?;
         }
     }
@@ -1074,6 +1114,14 @@ pub(crate) async fn are_out(
 ) -> Result<()> {
     let _turn = active.own_devices.lock().await;
     let client = &active.client;
+    // This one can have seen it long before the one that says so, and nobody here has said that it's theirs.
+    let asks = saved(client).await?.unwrap_or_default();
+    for (id, at) in &all {
+        if let Some(asked) = asks.asked_since(id) {
+            let first = since.entry(id.clone()).or_insert(*at);
+            *first = asked.min(*first);
+        }
+    }
     let known = removed(client).await?;
     let denied: Denied = load(client, DENIED).await?.unwrap_or_default();
     let (denied, said): (Removed, _) = all.into_iter().partition(|(id, _)| {

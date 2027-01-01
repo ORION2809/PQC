@@ -146,7 +146,7 @@ ABOUT_ITSELF = re.compile(r"/_matrix/client/[^/]+/(delete_devices|keys/(?:claim|
 # for the owner's new phone, while somebody else uses up the rest.
 MOST = {"keys": (2_000_000, 20_000_000), "words": (100_000, 1_000_000)}
 # So many devices get a share of their own in an hour, and the next ones at least this.
-SHARES, LITTLE = 20, {"keys": 100_000, "words": 20_000}
+SHARES, LITTLE, LEAST = 20, {"keys": 500_000, "words": 20_000}, {"keys": 100_000, "words": 10_000}
 # What nacre-guard counts for each of them beside what stands in it.
 PER_KEY, PER_WORD = 200, 500
 IDENTITY = re.compile(r"/_matrix/client/[^/]+/keys/device_signing/upload/?")
@@ -188,7 +188,16 @@ class Devices(DirectServeJsonResource):
         user, device = asked.get("user"), asked.get("device")
         if type(user) is not str or type(device) is not str:
             raise SynapseError(400, "Whose, and which", Codes.BAD_JSON)
-        return 200, {"there": device in await self.api._store.get_devices_by_user(user)}
+        there = device in await self.api._store.get_devices_by_user(user)
+        # Also after the server was put back to a copy, when it says to everybody that their sign-in is over.
+        return 200, {"there": there, "removed": not there and await was_approved(self.api, user, device)}
+
+
+async def was_approved(api, user, device):
+    """Synapse keeps the signature when a device is removed. Its keys aren't secret, so whoever signs in under its name
+    could bring them along, and would be approved."""
+    signed = {"user_id": user, "target_user_id": user, "target_device_id": device}
+    return bool(await api._store.db_pool.simple_select_list(SIGNATURES, signed, ("key_id",), "nacre_was_approved"))
 
 
 class Events:
@@ -277,7 +286,7 @@ class Events:
         keys = await self.keys_of(user, device)
         found = re.fullmatch(r"([0-9]{1,12}):([A-Za-z0-9+/]{86})", str(name))
         if not keys:
-            if await self.was_approved(user, device):
+            if await was_approved(self.api, user, device):
                 return OTHER_DEVICE
             # Somebody could read it there until the app has given the device its name.
             if found:
@@ -300,13 +309,6 @@ class Events:
             self.proofs = {one: last for one, last in self.proofs.items() if time.time() - last < PROOF_LASTS}
         self.proofs[user, device] = int(at)
         return None
-
-    async def was_approved(self, user, device):
-        """Synapse keeps the signature when a device is removed. Its keys aren't secret, so whoever signs in under its name
-        could bring them along, and would be approved."""
-        signed = {"user_id": user, "target_user_id": user, "target_device_id": device}
-        columns = ("key_id",)
-        return bool(await self.api._store.db_pool.simple_select_list(SIGNATURES, signed, columns, "nacre_was_approved"))
 
     async def keys_of(self, user, device):
         keys = await self.api._store.get_e2e_device_keys_for_cs_api([(user, device)], include_displaynames=False)
@@ -427,6 +429,10 @@ class Events:
         # Booked only for what fits into it.
         if length > own or not has_own and not self.fits((user, what, ("shares",)), 1, SHARES):
             mine, own = (*mine, "little"), LITTLE[what]
+            # Each sign-in brings one of these, and together they would be too much by and by.
+            if mine not in self.spent and not self.fits((user, what, ("little",)), 1, 3 * SHARES):
+                # Enough to ask another device. Nothing at all would keep the user's own new one out as well.
+                mine, own = (user, what, device, "least"), LEAST[what]
         if not self.fits(mine, length, own) and not self.fits((user, what, None), length, of_all):
             wait = {"retry_after_ms": 10 * 60 * 1000}
             raise SynapseError(429, "That's enough until somebody approves this device", Codes.LIMIT_EXCEEDED, wait)
@@ -492,7 +498,7 @@ class Events:
         # In the tests somebody takes a device off the server by hand, as if the server had been put back to a copy.
         for device, (by, signature) in approved.items() if not self.free else ():
             # What stood beside the keys is gone with them, and `was_approved` looks here.
-            if not await self.was_approved(user, device):
+            if not await was_approved(self.api, user, device):
                 row = {"user_id": user, "key_id": by, "target_user_id": user, "target_device_id": device, "signature": signature}
                 await self.api._store.db_pool.simple_insert(SIGNATURES, row, "nacre_was_approved")
         await self.delete_devices(user, devices)

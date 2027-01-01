@@ -2401,16 +2401,25 @@ async fn say_how_long(room: Room, seconds: u64) {
 async fn time_it_as_signed(room: Room, seconds: u64) {
     for wait in [6, 30, 300] {
         tokio::time::sleep(Duration::from_secs(wait)).await;
-        // By then the word of whoever set a newer one is here, see `timer::catch_up`.
-        let Ok(Some(said)) = timer::said(&room).await else {
-            return;
-        };
-        if !said.is(seconds) {
+        let event = disappearing_event(&room).await;
+        let there = event.as_ref().map(setting);
+        // The word of whoever set a newer one may not be here yet.
+        if let (Some(event), Some(there)) = (&event, &there)
+            && matches!(timer::is_behind(&room, there).await, Ok(true))
+        {
+            let id = event["event_id"].as_str();
+            let Some(id) = id.and_then(|id| EventId::parse(id).ok()) else {
+                continue;
+            };
+            if let Err(error) = timer::catch_up(&room, &id).await {
+                tracing::info!("Who set how long messages stay isn't here: {error}");
+                continue;
+            }
+        }
+        if !matches!(timer::said(&room).await, Ok(Some(said)) if said.is(seconds)) {
             return;
         }
-        let there = disappearing_at_the_server(&room).await;
-        let is_older = there.as_ref().is_none_or(|there| said.is_after(there));
-        if (is_older || wait > 6) && there.and_then(|there| there.seconds).unwrap_or(0) != seconds {
+        if there.and_then(|there| there.seconds).unwrap_or(0) != seconds {
             let content = json!({ "seconds": seconds });
             let said = room.send_state_event_raw(DISAPPEARING, "", content);
             if let Err(error) = crate::error::soon(said).await {
@@ -3672,6 +3681,10 @@ pub(crate) async fn disappearing(room: &Room) -> Option<u64> {
 }
 
 async fn disappearing_at_the_server(room: &Room) -> Option<timer::AtTheServer> {
+    disappearing_event(room).await.as_ref().map(setting)
+}
+
+async fn disappearing_event(room: &Room) -> Option<Value> {
     let event = room
         .get_state_event(StateEventType::from(DISAPPEARING), "")
         .await
@@ -3684,7 +3697,7 @@ async fn disappearing_at_the_server(room: &Room) -> Option<timer::AtTheServer> {
             raw.deserialize_as_unchecked().ok()?
         }
     };
-    Some(setting(&event))
+    Some(event)
 }
 
 fn setting(event: &Value) -> timer::AtTheServer {

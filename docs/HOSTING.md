@@ -74,7 +74,7 @@ circle of people who decide what runs on the server.
 ### By hand instead
 
 [hosting/oracle-setup.sh](../hosting/oracle-setup.sh) also goes into the box for a start script when a
-server is created on Oracle's site, or runs as root on any fresh Ubuntu 24.04 machine. Before that, put
+server is created on Oracle's site, or runs as root on any fresh Ubuntu 24.04 machine with a public IPv4 address. Before that, put
 `yes` after `terms=` once you accept the terms of Let's Encrypt. It gets the branch `deployment` and
 starts `nacre-update`, which does the first setup the same way as every later update.
 
@@ -236,7 +236,7 @@ app refuses to send to until that person approves it.
     sudo nacre-restore /var/backups/nacre/synapse-2027-01-31.dump
 
 **Never start Synapse with an older database in any other way.** The copy knows none of the sign-ins made
-since, and they change every five minutes. To an app that looks as if its device had been removed, and a
+since, and they change every half hour. To an app that looks as if its device had been removed, and a
 removed device deletes everything it holds, also messages that exist nowhere else. So the server has to
 say first that it was put back. `nacre-restore` does that, and `nacre-update` when an update takes the
 database back with it. By hand it's this line, after Synapse has stopped and *before* it starts again:
@@ -260,15 +260,19 @@ over since then has to do it once more, or their contacts go on with the identit
 The name stays, since everyone's address ends with it. So this only works with a name of your own; one from
 sslip.io belongs to the old address.
 
-1. On the new machine, before the first setup: put `/etc/nacre` of the old one in place, with
-   `NACRE_IP=` and the new public address in `/etc/nacre/answers`. Write the line with `restored`, see
-   [above](#going-back-to-a-copy); `sudo mkdir -p /var/www/nacre/about` makes its folder.
-2. Let both names (`/etc/nacre/name` and `/etc/nacre/turn-name`) lead to the new address, and do the first setup.
-3. On the old one, end the service but leave the machine on: `sudo systemctl stop nacre-update.timer caddy synapse`. Then
+1. On the old one, end the service for good, and leave the machine on: `sudo systemctl disable --now nacre-update.timer caddy synapse`.
+   **Nothing of it may start again after the next steps, and the steps go in this order.** Whoever still reached the old server
+   after the line with `restored` was written would lose all their chats once the new one answers. Then
    `sudo systemctl start nacre-backup` makes a last copy of the database, the newest file in `/var/backups/nacre`. The one
    from the night before lacks everything since.
-4. Bring `/var/lib/nacre/removed` and `/var/lib/nacre/closed` over, which say what accounts were closed, then that file,
-   and the files that people sent, which lie in `/var/lib/synapse`. On the new machine they have to
+2. On the new machine, before the first setup: put `/etc/nacre` of the old one in place, with
+   `NACRE_IP=` and the new public address in `/etc/nacre/answers`, and `/var/lib/nacre/removed` and `/var/lib/nacre/closed`, which
+   say what accounts were closed. Write the line with `restored`, see
+   [above](#going-back-to-a-copy); `sudo mkdir -p /var/www/nacre/about` makes its folder.
+3. If there are CAA records with `accounturi` (see **Certificates** above), take that part out of them: the new machine has another account at
+   Let's Encrypt. Once it has its certificate, put the new address in.
+4. Let both names (`/etc/nacre/name` and `/etc/nacre/turn-name`) lead to the new address, and do the first setup.
+5. Bring the copy of the database over, and the files that people sent, which lie in `/var/lib/synapse`. On the new machine they have to
    belong to Synapse: `sudo chown -R synapse: /var/lib/synapse`. Then run `sudo nacre-restore` with the copy.
 
 When only the address of a machine changed, `NACRE_IP` is enough. `nacre-check` says when calls look for the server at
@@ -276,8 +280,25 @@ another address than the one it has.
 
 ### After a break-in
 
-If someone was on the machine, don't clean it: set up a new one, as at the start. If only a copy of the
-database or of `/etc/nacre` got away, this makes it worthless. Synapse keeps sign-ins in the database in
+**If someone was on the machine,** don't clean it, set up a new one:
+
+1. On the old one, if you still trust its newest copy of the database, bring that copy somewhere safe, with
+   `/var/lib/nacre/removed` and `/var/lib/nacre/closed`, and `/var/lib/synapse` if people should keep the pictures and files of the last month.
+   Of `/etc/nacre` take only `name` and `turn-name`, and look into them: one name each, and nothing else. In `removed` and `closed`
+   each line has a time and one address, like `1798761600 @somebody:example.org`. Write `answers` anew by hand, with the lines
+   `NACRE_…=` that you know. The setup runs that file as root, so don't copy it.
+   Never take a file that ends with `-secret`, and nothing from `tls`.
+   Make the old certificate worthless with `sudo certbot revoke --cert-name nacre --reason keycompromise --no-delete-after-revoke`.
+   Then switch the machine off. On Oracle, delete its
+   disk as well: a new machine would start from it otherwise, with whatever was left there.
+2. On the new one, before the first setup, put these files in place and write the line with `restored`, as under
+   [Moving to another machine](#moving-to-another-machine). **Without that line every app that connects takes
+   its account for closed and deletes its chats.** The first setup writes it by itself if it makes an empty database.
+3. Do the first setup, and run `sudo nacre-restore` with the copy. Without a copy everybody
+   needs a new account.
+4. Make the stolen sign-ins and passwords worthless with the lines below, but without the two with `certbot`, and ask everybody to choose a new password.
+
+**If only a copy of the database or of `/etc/nacre` got away,** this makes most of it worthless. Synapse keeps sign-ins in the database in
 clear, so whoever has the copy can act as anyone in it until they're gone.
 
     sudo systemctl stop nacre-update.timer caddy synapse livekit nacre-ticket
@@ -285,10 +306,14 @@ clear, so whoever has the copy can act as anyone in it until they're gone.
     date +%s%3N | sudo tee /var/www/nacre/about/restored
     sudo sh -c 'rm -f /etc/nacre/*-secret /var/backups/nacre/* /var/lib/nacre/before-update.dump*'
     sudo bash -c 'set -a; . /etc/nacre/answers; NACRE_VERSION=$(cat /var/lib/nacre/version) /var/lib/nacre/releases/$(cat /var/lib/nacre/version)/hosting/server/install.sh'
+    sudo certbot revoke --cert-name nacre --reason keycompromise --no-delete-after-revoke
     sudo certbot renew --force-renewal
     sudo systemctl start nacre-update.timer
 
-The line before the last two makes new secrets and starts everything. Then everyone has to sign in again. Because
+The line with `install.sh` makes new secrets and starts everything. The old certificate lies in `/etc/nacre/tls`, and apps don't
+ask whether one was revoked. Until it runs out, after 90 days at most, whoever has it and controls a network can stand in for
+the server there and read a password that's typed. So ask people to sign in again at home or with mobile data, and not in
+a network that they don't know. Then everyone has to sign in again. Because
 of the line with `restored`, see [above](#going-back-to-a-copy), the apps ask for the password and keep what they
 hold. Ask people to choose a new password as well. The stolen copy holds their old one only as a hash, but a
 short one can be found from it.

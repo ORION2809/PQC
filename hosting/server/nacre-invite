@@ -9,7 +9,7 @@ if [ "${1:-}" = none ]; then
   exit
 fi
 people=${1:-1} hours=${2:-24}
-[[ $people =~ ^[0-9]+$ && $hours =~ ^[0-9]+$ ]]
+[[ $people =~ ^[0-9]+$ && $hours =~ ^[0-9]+$ ]] || { sed -n '2,3s/^# //p' "$0"; exit 1; }
 code=$(openssl rand -hex 12)
 cd /
 echo "insert into registration_tokens (token, uses_allowed, pending, completed, expiry_time)

@@ -623,7 +623,13 @@ of the user's contacts, who belongs in each group (6c), whom each chat for two i
 devices were removed (8), and which chats and messages were deleted in the last 400 days. If the
 server shows the new device other people than that, they count as changed: the app asks before anything is sent, and what they
 write from then on stays closed until the user has said that it's them. If the server gives no key for the new
-device, the other one tries again until it could tell it. What stays: until an older
+device, the other one tries again until it could tell it.
+
+Any approved device can say who somebody is, also one that turns out later to have been in other hands. So each
+device keeps what it knows itself apart from what the others say, and with each word the device it's from, those that
+it came through, and when each of them said it. Once one of them is removed, what came from it since it was in other hands
+goes, here and wherever it was passed on, and everything else stays. What the user decides on a device is that
+device's own, and a stranger's “compared” doesn't come in with it. What stays: until an older
 device has been online once more, and for whoever has only one, the server's word is all there is.
 
 The app stores the result of the check and not the certificate, which would be read for each message.

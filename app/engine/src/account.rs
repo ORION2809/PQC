@@ -482,6 +482,9 @@ impl Engine {
                     sign_out_others,
                 } = parse(args)?;
                 let client = self.active().await?.client.clone();
+                if old == new {
+                    return Err(Error::new("same", "That’s the one you have already."));
+                }
                 let change = async |known: &str| {
                     let request = assign!(change_password::v3::Request::new(new.clone()), {
                         auth: Some(password_auth(&client, known, None)),
@@ -491,6 +494,7 @@ impl Engine {
                     });
                     client.send(request).await.map(drop).map_err(wrong_password)
                 };
+                let is_wrong = |error: &Error| error.code == "wrong_password";
                 // The server says whether it takes the new password before it asks for the old one. The
                 // other devices clear themselves when they're signed out, and that would be for nothing.
                 let mut is_changed = false;
@@ -504,22 +508,40 @@ impl Engine {
                         Err(error) => return Err(error.into()),
                     }
                 }
-                let old = if is_changed { new.clone() } else { old };
+                let mut old = if is_changed { new.clone() } else { old };
                 // First, because the app can be closed between the two, and then nobody would hear
                 // that whoever knew the old password is still in.
                 if sign_out_others {
                     let store = client.state_store();
                     let before = store.set_custom_value(PASSWORD_BEGUN, vec![1]).await?;
-                    let gone = self.sign_out_others_of(&client, &old).await;
+                    let mut gone = self.sign_out_others_of(&client, &old).await;
+                    // An earlier try can have worked without an answer.
+                    if let Err(error) = gone {
+                        let error = wrong_password(error);
+                        gone = Err(error);
+                        if gone.as_ref().is_err_and(is_wrong) {
+                            match self.sign_out_others_of(&client, &new).await {
+                                Ok(()) => {
+                                    gone = Ok(());
+                                    old.clone_from(&new);
+                                }
+                                Err(error) if error.may_have_worked() => gone = Err(error),
+                                Err(_) => (),
+                            }
+                        }
+                    }
                     if let Err(error) = gone {
                         // An earlier try can still be unclear.
                         if !error.may_have_worked() && before.is_none() {
                             store.remove_custom_value(PASSWORD_BEGUN).await?;
                         }
-                        return Err(wrong_password(error));
+                        return Err(error);
                     }
                 }
                 let mut result = change(&old).await;
+                if result.as_ref().is_err_and(is_wrong) && change(&new).await.is_ok() {
+                    result = Ok(());
+                }
                 // Without an answer nobody knows which password counts now. The server takes the
                 // new one from whoever shows the new one, so that is how it says. The first try can
                 // still be on its way there: too late for this question, and in time to make the old
@@ -527,10 +549,7 @@ impl Engine {
                 if result.as_ref().is_err_and(|error| error.code == "offline") {
                     for known in [&new, &old, &new] {
                         result = patiently!(change(known));
-                        if !result
-                            .as_ref()
-                            .is_err_and(|error| error.code == "wrong_password")
-                        {
+                        if !result.as_ref().is_err_and(is_wrong) {
                             break;
                         }
                     }
@@ -1687,6 +1706,7 @@ impl Engine {
             call: Default::default(),
             joining: Default::default(),
             rings: Default::default(),
+            call_words: Default::default(),
             comparisons: Default::default(),
             strangers: Default::default(),
             news: Default::default(),
@@ -1877,12 +1897,14 @@ impl Engine {
                     Ok(SessionChange::UnknownToken(answer)) => {
                         // Not from this task, which ends with the account.
                         let engine = engine.clone();
-                        tokio::spawn(async move {
+                        let ends = tokio::spawn(async move {
                             if let Err(error) = engine.session_ended(answer.soft_logout).await {
                                 tracing::error!("Couldn't close the account: {error}");
                             }
                         });
-                        return;
+                        // If it goes on after all, the server can still end it later.
+                        let _ = ends.await;
+                        changes = changes.resubscribe();
                     }
                     Err(RecvError::Closed) => return,
                 }
@@ -2384,12 +2406,15 @@ async fn what_became(saved: &SavedSession) -> Option<Became> {
         Some(seen) => at.is_some_and(|at| at > seen),
         None => was_put_back(at, server_time, saved.seen),
     };
+    let there = is_there(server, saved).await;
     if was_put_back {
-        return Some(Became::Ended);
+        // The server still knows about some that they were removed.
+        let is_gone = matches!(there, Some(Some(There::Removed)));
+        return Some(if is_gone { Became::Gone } else { Became::Ended });
     }
-    Some(match is_there(server, saved).await? {
+    Some(match there? {
         // It has run out, and the other half that renews it was used up by somebody else.
-        Some(true) => Became::Copied,
+        Some(There::Yes) => Became::Copied,
         _ if answer.soft_logout => Became::Ended,
         _ => Became::Gone,
     })
@@ -2404,16 +2429,26 @@ async fn is_still_listed(saved: Option<SavedSession>) -> bool {
         return true;
     };
     let asked = tokio::time::timeout(Duration::from_secs(8), is_there(&server, &saved)).await;
-    !matches!(asked, Ok(Some(None | Some(false))))
+    !matches!(asked, Ok(Some(None | Some(There::No | There::Removed))))
+}
+
+#[derive(Debug, PartialEq)]
+enum There {
+    Yes,
+    No,
+    /// It was approved once, and somebody removed it.
+    Removed,
 }
 
 /// Whether the server still has this device. Nobody can sign in with that, and the sign-in can't say it any more. One
 /// that isn't ours doesn't know the question, and then there's nothing in the answer. There's none at all if it's in
 /// trouble, and it has to be asked again.
-async fn is_there(server: &url::Url, saved: &SavedSession) -> Option<Option<bool>> {
+async fn is_there(server: &url::Url, saved: &SavedSession) -> Option<Option<There>> {
     #[derive(Deserialize)]
     struct Answer {
         there: bool,
+        #[serde(default)]
+        removed: bool,
     }
     let meta = &saved.session.meta;
     let question = json!({ "user": meta.user_id, "device": meta.device_id });
@@ -2427,7 +2462,11 @@ async fn is_there(server: &url::Url, saved: &SavedSession) -> Option<Option<bool
     let text = answer.text().await.ok()?;
     if status == 200 {
         let answer: Answer = serde_json::from_str(&text).ok()?;
-        return Some(Some(answer.there));
+        return Some(Some(match answer {
+            Answer { there: true, .. } => There::Yes,
+            Answer { removed: true, .. } => There::Removed,
+            _ => There::No,
+        }));
     }
     tracing::info!("The server doesn't say whether it still has the device: {status}");
     // Whatever else stands in the way, like a proxy, says nothing about the device.

@@ -82,8 +82,10 @@ pub const ROOM_KEYS_RECEIVED_CAPACITY: usize = 10;
 pub const ROOM_KEYS_WITHHELD_RECEIVED_CAPACITY: usize = 10;
 /// Capacity of the secrets inbox broadcast channel.
 pub const SECRETS_BROADCASTER_CAPACITY: usize = 10;
-/// Capacity of the identity data broadcast channel.
-pub const IDENTITIES_BROADCASTER_CAPACITY: usize = 20;
+/// Capacity of the identity data broadcast channel. Whoever reads it may wait
+/// for the server in between, and nobody tells the user of a change that was lost
+/// here.
+pub const IDENTITIES_BROADCASTER_CAPACITY: usize = 1000;
 /// Capacity of the historic room key bundle broadcast channel.
 pub const HISTORIC_ROOM_KEY_BUNDLES_BROADCASTER_CAPACITY: usize = 10;
 

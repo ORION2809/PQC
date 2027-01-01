@@ -245,6 +245,18 @@ impl UserIdentity {
         known.iter().map(vodozemac::base64_encode).collect()
     }
 
+    /// The IDs of the devices of ours from which this one has that, unless it
+    /// knows it by itself, and when each of them said it, in milliseconds since
+    /// 1970 by the server's clock.
+    #[cfg(feature = "post-quantum")]
+    pub fn heard_from(&self) -> Vec<(String, u64)> {
+        let from = match self {
+            UserIdentity::Own(u) => u.inner.hybrid().heard_from(),
+            UserIdentity::Other(u) => u.inner.hybrid().heard_from(),
+        };
+        from.unwrap_or_default().into_iter().map(|(who, at)| (who, at.0.into())).collect()
+    }
+
     /// Accept the identity of another user if it's still the one that was shown.
     /// See [`OtherUserIdentity::pin_if_shown`].
     pub async fn pin_if_shown(
@@ -658,6 +670,17 @@ impl OtherUserIdentity {
         };
         self.verification_machine.store.inner().save_changes(changes).await?;
         Ok(())
+    }
+
+    /// Not part of the upstream SDK: as [`Self::withdraw_verification`], for
+    /// somebody whose identity didn't change. So this is no decision about who
+    /// they are.
+    pub async fn need_not_be_verified(&self) -> Result<(), CryptoStoreError> {
+        self.inner.previously_verified.store(false, Ordering::SeqCst);
+        let changed = vec![UserIdentityData::Other(self.inner.clone())];
+        let identities = IdentityChanges { changed, ..Default::default() };
+        let changes = Changes { identities, ..Default::default() };
+        self.verification_machine.store.inner().save_changes(changes).await
     }
 
     /// Test helper that marks that an identity has been previously verified and
@@ -1153,8 +1176,15 @@ impl OtherUserIdentityData {
     /// communications.
     pub(crate) fn has_pin_violation(&self) -> bool {
         #[cfg(feature = "post-quantum")]
-        if self.hybrid.read().has_pin_violation() {
-            return true;
+        {
+            let hybrid = self.hybrid.read();
+            // Both master keys are in it.
+            if hybrid.fingerprint().is_some() && hybrid.known_as().is_some() {
+                return hybrid.has_pin_violation();
+            }
+            if hybrid.has_pin_violation() {
+                return true;
+            }
         }
 
         self.has_other_master_key()
@@ -1215,6 +1245,29 @@ impl OtherUserIdentityData {
         if !self.has_other_master_key() {
             // All that we knew of them was from notes, so it's as if we saw them now.
             hybrid.pin_first(false);
+        }
+        self.previously_verified.store(hybrid.was_compared(), Ordering::SeqCst);
+
+        true
+    }
+
+    /// See [`HybridIdentity::doubt_told`]. Returns `true` if that changed
+    /// anything, also if it's only from whom we have it.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn doubt_told(
+        &self,
+        out: &std::collections::BTreeMap<String, ruma::MilliSecondsSinceUnixEpoch>,
+    ) -> bool {
+        let mut hybrid = self.hybrid.write();
+        let Some(master_key) = hybrid.doubt_told(out) else { return false };
+        if let Some(master_key) = master_key {
+            *self.pinned_master_key.write() = master_key;
+        }
+        if !self.has_other_master_key() {
+            hybrid.pin_first(false);
+        }
+        if hybrid.fingerprint().is_some() && !hybrid.has_pin_violation() {
+            *self.pinned_master_key.write() = self.master_key.as_ref().clone();
         }
         self.previously_verified.store(hybrid.was_compared(), Ordering::SeqCst);
 

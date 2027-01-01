@@ -175,6 +175,7 @@ function ProtectionPage() {
       </div>
       <section className="card">
         {checks.map(([on, title, hint]) => <Row key={title} icon={on ? ShieldCheck : ShieldAlert} title={title} hint={hint} end={<small className={on ? 'good' : 'bad'}>{on ? 'Yes' : on === null ? 'Not known yet' : 'No'}</small>} />)}
+        {state.read_along && <Row icon={ShieldX} title="Don’t let it read along any more" hint="Without it Nacre may not get a connection in this network. Then change your password in another one, because this one could read it." onClick={() => void attempt(run('app.let_read_along', { on: false }).then(() => say('Nothing may read along any more.')))} />}
       </section>
       <section>
         <h3>Safe against a future quantum computer</h3>
@@ -217,6 +218,8 @@ export function NewDevices() {
   const added = cut.length ? cut : all
   const which = added.map((device) => device.mark).join()
   const [page, setPage] = useState<'devices' | 'account' | null>(null)
+  /** Changing the password comes first, or whoever knows it signs in again. Then there's still a device to remove. */
+  const [removes, setRemoves] = useState(false)
   /** Looked at, but not answered. The next start asks again, and another device does at once. */
   const [later, setLater] = useState('')
   const signedIn = signIns.map((one) => one.id).join()
@@ -229,7 +232,7 @@ export function NewDevices() {
   if (page) {
     return (
       <Dialog key={page} title={TITLES[page]} onClose={() => { setPage(null); if (!closedByApp()) { setLater(which); setLaterToo(signedIn) } }} wide>
-        {page === 'devices' ? <DevicesPage onAccount={() => setPage('account')} /> : <AccountPage />}
+        {page === 'devices' ? <DevicesPage onAccount={() => setPage('account')} /> : <AccountPage onDevices={removes ? () => setPage('devices') : undefined} />}
       </Dialog>
     )
   }
@@ -242,7 +245,7 @@ export function NewDevices() {
     return (
       <Dialog key={`in ${signedIn}`} sudden title="Did you sign in on another device?" onClose={() => setLaterToo(signedIn)} footer={
         <>
-          <Button look="plain" className="danger-text" onClick={() => { void answer(false); setPage(there ? 'devices' : 'account') }}>No</Button>
+          <Button look="plain" className="danger-text" onClick={() => { void answer(false); setRemoves(there); setPage('account') }}>No</Button>
           <Button onClick={() => answer(true)}>Yes, that was me</Button>
         </>
       }>
@@ -250,7 +253,7 @@ export function NewDevices() {
         {signIns.some((one) => one.read)
           ? <p>Somebody signed in with your password, and approved {only ? 'that device' : 'the one that says so'}. Until it signed out, it could read your messages.</p>
           : <p>Somebody signed in with your password. {only ? 'That device' : 'Those devices'} can’t read your messages, but {only ? 'it sees' : 'they see'} who you write with and when.</p>}
-        <p>If it wasn’t you, {there ? `remove ${only ? 'it' : 'them'}, and then change your password` : 'change your password'}{signIns.some((one) => one.read) ? ', and get new keys, because somebody has your recovery key' : ''}. {there ? 'Both are' : 'That’s'} in the settings, under {there ? 'Devices and Account' : 'Account'}.</p>
+        <p>If it wasn’t you, change your password{there ? `, and then remove ${only ? 'it' : 'them'}` : ''}{signIns.some((one) => one.read) ? `${there ? ' and' : ', and'} get new keys, because somebody has your recovery key` : ''}. {there ? 'Both are' : 'That’s'} in the settings, under {there ? 'Account and Devices' : 'Account'}.</p>
       </Dialog>
     )
   }
@@ -281,7 +284,12 @@ export function NewDevices() {
   return (
     <Dialog key={`new ${which}`} sudden title={one ? 'Did you add this device?' : 'Did you add these devices?'} onClose={() => setLater(which)} footer={
       <>
-        <Button look="plain" className="danger-text" onClick={() => setPage(there.length ? 'devices' : 'account')}>No</Button>
+        <Button look="plain" className="danger-text" onClick={() => {
+          // Of several, nobody has said yet which one. And one that is still there has to be removed first.
+          if (one && !there.length) void attempt(run('trust.strange_device', { device: added[0].mark }))
+          setRemoves(false)
+          setPage(there.length ? 'devices' : 'account')
+        }}>No</Button>
         <Button onClick={() => attempt(run('trust.know_devices', { devices: added.map((device) => device.mark) }))}>{one ? 'Yes, it’s mine' : 'Yes, they’re mine'}</Button>
       </>
     }>
@@ -289,7 +297,7 @@ export function NewDevices() {
       {there.filter((device) => device.out_by).map((device) => <p key={device.mark}>Your device “{device.out_by!.name || 'Unnamed device'}” (code {device.out_by!.code}) {device.out_by!.heard ? 'heard from another one' : 'says'} that you removed {device.name ? `“${device.name}”` : 'it'}. {device.out_by!.heard ? 'If you didn’t, look at all your devices: one of them may be in other hands.' : 'If you didn’t, remove that one.'}</p>)}
       {there.length > 0 && <p>The name comes from the server. {one ? 'It’s yours if your device' : 'They’re yours if each of your devices'} shows the same code, in Settings under Devices.</p>}
       {there.length
-        ? <p>{one ? 'It' : 'They'} can read your chats. If you don’t know {one ? 'it' : 'one of them'}, remove it. Then change your password and choose “Someone saw my recovery key”. Both are in Settings under Account.</p>
+        ? <p>{there.every((device) => device.left_out) ? `${one ? 'It' : 'They'} could read your chats until you started over, and ${one ? 'is' : 'are'} still signed in.` : `${one ? 'It' : 'They'} can read your chats.`} If you don’t know {one ? 'it' : 'one of them'}, remove it. Then change your password and choose “Someone saw my recovery key”. Both are in Settings under Account.</p>
         : <p>{one ? 'It' : 'They'} could read your chats. If you don’t know {one ? 'it' : 'one of them'}, change your password and choose “Someone saw my recovery key”. Both are in Settings under Account.</p>}
     </Dialog>
   )
@@ -349,7 +357,7 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
   return (
     <div className="stack">
       {problem && <NotLoaded problem={problem} again={load} />}
-      <p>Remove any device you don’t know. One that isn’t approved can’t read your messages. But if it isn’t yours, someone has your password, and sees who you write with and when. They could also start over in your name.</p>
+      <p>Remove any device you don’t know. One that isn’t approved can’t read your messages. But if it isn’t yours, someone has your password, and sees who you write with and when. They could also start over in your name, and then sign out your devices, which delete their chats.</p>
       {[...list].sort((a, b) => Number(b.this) - Number(a.this)).map((device) => (
         <section className="card" key={device.id}>
           <Row
@@ -426,7 +434,7 @@ function OneField({ title, label, now = '', most, action, secret, danger, onDone
       </>
     }>
       {children}
-      {secret && <ReadAlong />}
+      {label === 'Your password' && <ReadAlong />}
       <Field label={label}>{(id) => <input id={id} type={secret ? 'password' : 'text'} value={value} maxLength={most} onChange={(event) => setValue(event.target.value)} onKeyDown={onEnter(save)} autoComplete="off" autoFocus />}</Field>
     </Dialog>
   )
@@ -625,7 +633,7 @@ function BlockedPage() {
   )
 }
 
-function AccountPage() {
+function AccountPage({ onDevices }: { onDevices?: () => void }) {
   const [asking, setAsking] = useState<null | 'proof' | 'recovery' | 'seen' | 'delete'>(null)
   const deletes = useRef(asking)
   deletes.current = asking
@@ -640,6 +648,7 @@ function AccountPage() {
   if (asking === 'recovery') return <div className="embedded"><Recovery onDone={(made) => { if (made) say('Your new recovery key is ready'); setAsking(null) }} /></div>
   return (
     <div className="stack">
+      {onDevices && <p>Change your password first. Then remove the device that isn’t yours, under <button type="button" className="link" onClick={onDevices}>Devices</button>.</p>}
       <form className="stack" onSubmit={async (event) => {
         event.preventDefault()
         // A slip in it would show only at the next sign-in, and there's no way back then.
@@ -665,6 +674,7 @@ function AccountPage() {
         }
         setBusy(false)
       }}>
+        <ReadAlong />
         <Field label="Password now" error={problem?.code === 'wrong_password' ? 'That isn’t your password.' : null}>{(id) => <input id={id} type="password" value={old} onChange={(event) => setOld(event.target.value)} autoComplete="current-password" required />}</Field>
         <Field label="New password" hint="At least 10 characters." error={problem && !['wrong_password', 'different'].includes(problem.code) ? problem.text : null}>{(id) => <input id={id} type="password" value={next} onChange={(event) => setNext(event.target.value)} autoComplete="new-password" minLength={10} maxLength={512} required />}</Field>
         <Field label="Again" error={problem?.code === 'different' ? problem.text : null}>{(id) => <input id={id} type="password" value={again} onChange={(event) => setAgain(event.target.value)} autoComplete="new-password" required />}</Field>
