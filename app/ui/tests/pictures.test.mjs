@@ -24,6 +24,15 @@ test('Each kind of picture is known by its bytes, with its size', () => {
   for (const other of ['', 'BMW and others', '<html><svg/></html>', '%PDF-1.7']) assert.equal(kindOf(Buffer.from(other)), null, other)
 })
 
+test('A moving picture whose end is missing, or with nothing between its parts, still has a size', () => {
+  const gif = bytes('gif')
+  assert.deepEqual(sizeOf(gif.slice(0, -1)), { width: 3, height: 2 })
+  assert.deepEqual(sizeOf(Uint8Array.of(...gif.slice(0, -1), 0, 0, 0x3b)), { width: 3, height: 2 })
+  assert.equal(sizeOf(Uint8Array.of(...gif.slice(0, -1), 0x77, 0x3b)), null)
+  // Sent on, it has to be whole.
+  assert.equal(cleaned(gif.slice(0, -1)), null)
+})
+
 test('A picture that claims to be huge says so before it’s drawn', () => {
   const png = bytes('png')
   new DataView(png.buffer).setUint32(16, 23_000)

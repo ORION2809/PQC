@@ -1483,6 +1483,43 @@ async fn test_edit_with_poll_start() {
     assert!(watch.is_empty());
 }
 
+#[cfg(feature = "post-quantum")]
+#[async_test]
+async fn test_a_late_answer_finds_the_words_from_before_an_edit() {
+    let mock = MatrixMockServer::new().await;
+    let client = mock.client_builder().build().await;
+    let room = mock.sync_default_joined_room(&client).await;
+    mock.mock_room_state_encryption().plain().mount().await;
+    mock.mock_room_send()
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_secs(2))
+                .set_body_json(json!({ "event_id": "$1" })),
+        )
+        .mount()
+        .await;
+
+    let q = room.send_queue();
+    let (_, mut watch) = q.subscribe().await.unwrap();
+    let handle = q.send(RoomMessageEventContent::text_plain("at fvie").into()).await.unwrap();
+    sleep(Duration::from_millis(500)).await;
+    assert!(handle.words_on_their_way().await.is_none());
+
+    // The server has the first words by now, and sends those back.
+    assert!(handle.edit(RoomMessageEventContent::text_plain("at five").into()).await.unwrap());
+    let first = handle.words_on_their_way().await.unwrap().deserialize().unwrap();
+    assert_let!(AnyMessageLikeEventContent::RoomMessage(first) = first);
+    assert_eq!(first.body(), "at fvie");
+
+    // Once it has answered, nothing is on its way with them any more.
+    loop {
+        if let RoomSendQueueUpdate::SentEvent { .. } = watch.recv().await.unwrap() {
+            break;
+        }
+    }
+    assert!(handle.words_on_their_way().await.is_none());
+}
+
 #[async_test]
 async fn test_edit_while_being_sent_and_fails() {
     let mock = MatrixMockServer::new().await;

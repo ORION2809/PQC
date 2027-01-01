@@ -47,6 +47,8 @@ function askOnce() {
   void allowNotifications().catch(() => {})
 }
 
+const unreadIn = (list: RoomSummary[]) => list.reduce((sum, room) => sum + (room.muted ? 0 : room.unread || Number(missedCall(room) !== null)), 0)
+
 /** Shows what's new while the app runs. Nothing about it leaves the device. */
 export function useNotifications(state: AppState) {
   const me = state.user_id
@@ -56,6 +58,7 @@ export function useNotifications(state: AppState) {
     const known = rooms.get()
     let before = known && new Map(known.map((room) => [room.id, room]))
     if (known && PHONE && inApp) knowOlder(known)
+    if (known) showUnread(unreadIn(known))
     for (const { id, at } of known ?? []) since.set(id, { at, seen: 0, told: false })
     const asking = [rooms, recoveryKept].map((store) => store.subscribe(askOnce))
     askOnce()
@@ -82,8 +85,7 @@ export function useNotifications(state: AppState) {
         // The caller can have written since, and then the last thing there isn't the call any more.
         else if (((one.counted && !room?.unread) || !room) && !ringing.get().some((ring) => ring.room === id)) endCall(id)
       }
-      const unread = list.reduce((sum, room) => sum + (room.muted ? 0 : room.unread || Number(missedCall(room) !== null)), 0)
-      showUnread(unread)
+      showUnread(unreadIn(list))
       // One person’s invitations make themselves heard once, until they’re answered.
       const waiting = (user?: string) => !!user && [...before!.values()].some((room) => room.invited && room.inviter?.user_id === user)
       for (const room of list) if (since.get(room.id)?.at !== room.at) since.set(room.id, { at: room.at, seen: before ? Date.now() : 0, told: false })
@@ -176,7 +178,9 @@ function follow(room: string) {
   openOrShow(room)
 }
 
-const isForNow = (room: RoomSummary, own = false) => !room.muted && (own || !room.preview?.own) && room.preview?.content.kind !== 'blocked' && !(inView() && openRoom.get() === room.id && !isCovered())
+/** A call fills the screen, and says only what is written in its own chat. */
+const behindCall = (room: RoomSummary) => call.get()?.small === false && call.get()!.room !== room.id
+const isForNow = (room: RoomSummary, own = false) => !room.muted && (own || !room.preview?.own) && room.preview?.content.kind !== 'blocked' && !(inView() && openRoom.get() === room.id && !isCovered() && !behindCall(room))
 
 /** How long a chat that was just heard keeps still. After that the newest message speaks for all that came meanwhile. */
 const PAUSE = 4000
@@ -312,7 +316,7 @@ export function endCall(room: string) {
   calls.delete(room)
 }
 
-let unreadShown = 0
+let unreadShown = -1
 /** Beside the name of the app in the taskbar too, for whoever doesn't see the window. */
 function showUnread(count: number) {
   document.title = count ? `(${count}) Nacre` : 'Nacre'

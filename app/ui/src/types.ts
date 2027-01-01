@@ -51,6 +51,8 @@ export type Content = {
   /** What keeps an undecryptable message closed, if it isn’t the key. */
   why?: string | null
   forwarded?: boolean
+  /** Whoever sent it didn’t have the chat in front of them: it was passed on, or waited for a connection. */
+  apart?: boolean
   /** Only the server says that it was deleted. */
   unproven?: boolean
   mentions?: string[]
@@ -119,6 +121,10 @@ export type RoomSummary = {
   invited: boolean
   /** Someone else took the user out of it. It can only be read. */
   over?: boolean
+  /** Some of the people in a group, if another one has its name. */
+  with?: string[]
+  /** The newest thing there is a call that nobody here took. It counts as one of the mentions. */
+  missed?: boolean
   /** The other one of a chat for two went out of it. Nothing is sent there any more. */
   left?: boolean
   /** The other one of a chat for two is blocked. Nothing is sent to them. */

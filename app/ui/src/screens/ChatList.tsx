@@ -5,7 +5,7 @@ import { run } from '../engine'
 import { gist, OVER, shortName, when } from '../format'
 import { around, direction, folded, isCalled } from '../names'
 import { missedCall } from '../notes'
-import { searched, app, attempt, connection, leftOver, ofAccount, openChat, openRoom, readReceipts, rooms, stillWaits, today, typing, useOne, useStore } from '../store'
+import { searched, app, asked, attempt, connection, followed, leftOver, ofAccount, openChat, openRoom, readReceipts, rooms, stillWaits, today, typing, useOne, useStore } from '../store'
 import type { Content, RoomSummary } from '../types'
 import { sameNames, whose, wrote } from '../whose'
 import type { Sheet } from './Home'
@@ -31,17 +31,29 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   const setQuery = searched.set
   const [menu, setMenu] = useState<{ room: RoomSummary; x: number; y: number } | null>(null)
   const openMenu = useCallback((room: RoomSummary, x: number, y: number) => setMenu({ room, x, y }), [])
+  // A chat that somebody asked for from elsewhere opens, and this is the menu of another one.
+  useEffect(() => followed.subscribe(() => setMenu(null)), [])
   const open = useStore(openRoom)
   const wanted = useDeferredValue(query.trim().toLowerCase())
   const { found, more, failed, short, slow } = useSearch(wanted)
 
+  const invitation = useStore(asked)
   const allInvites = list?.filter((room) => room.invited) ?? []
   // Nobody can fill the whole list. The next ones come up as these are answered.
   const by = new Map<string | undefined, number>()
-  const invites = allInvites.filter(({ inviter }) => by.set(inviter?.user_id, (by.get(inviter?.user_id) ?? 0) + 1).get(inviter?.user_id)! <= 3)
+  const invites = allInvites.filter(({ id, inviter }) => by.set(inviter?.user_id, (by.get(inviter?.user_id) ?? 0) + 1).get(inviter?.user_id)! <= 3 || id === invitation?.room)
   useEffect(() => {
     if (list) for (const [id, one] of declined) one.went ||= !list.some((room) => room.id === id && room.invited)
   }, [list])
+  // Somebody pressed what says that they were invited. It can stand out of sight.
+  const shownOnce = useRef<unknown>(null)
+  useEffect(() => {
+    if (!invitation || query || shownOnce.current === invitation) return
+    const row = [...pane.current?.querySelectorAll<HTMLElement>('[data-invitation]') ?? []].find((one) => one.dataset.invitation === invitation.room)
+    if (!row) return
+    row.scrollIntoView({ block: 'nearest' })
+    shownOnce.current = invitation
+  }, [invitation, query, wanted, list])
   const [blocking, setBlocking] = useState<{ user_id: string; name?: string } | null>(null)
   const hidden = list?.filter((room) => room.archived && !room.muted && isUnread(room)).length ?? 0
   const isWanted = ({ name, contact, inviter }: RoomSummary) =>
@@ -186,7 +198,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
 
 const MONTH = 30 * 86_400_000
 /** Somebody wrote their name with an @. A message can be changed to that after it was read. */
-const isNamed = (room: RoomSummary) => !room.direct && !room.muted && (room.mentions ?? 0) > 0 && room.preview?.content.kind !== 'call'
+const isNamed = (room: RoomSummary) => !room.direct && !room.muted && (room.mentions ?? 0) > Number(room.missed ?? false)
 const isUnread = (room: RoomSummary) => room.unread > 0 || room.marked_unread || isNamed(room) || missedCall(room) !== null
 
 /** `null` as long as nobody knows. Then nobody can say that nothing was found. */
@@ -333,7 +345,7 @@ function Invite({ room, onDecline }: { room: RoomSummary; onDecline: () => void 
   const [busy, setBusy] = useState<'no' | 'yes' | null>(null)
   const from = room.inviter?.name ?? shortName(room.inviter?.user_id ?? '')
   return (
-    <div className="invite" data-testid="invite">
+    <div className="invite" data-testid="invite" data-invitation={room.id}>
       <Avatar name={room.direct ? from : room.name} seed={(room.direct && room.inviter?.user_id) || room.id} />
       <div>
         <b>{room.direct ? from : room.name}</b>

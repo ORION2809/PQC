@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { letterOf, Mark } from '../parts/basics'
 import { Boundary, Failed } from '../parts/Boundary'
-import { connection, leaving, openChat, openRoom, rooms, say, usePart, useStore } from '../store'
+import { connection, leaving, openChat, openOrShow, openRoom, rooms, say, usePart, useStore } from '../store'
 import { MAC, OPEN_WINDOWS } from '../system'
 import { ChatList } from './ChatList'
 import { Conversation } from './Conversation'
@@ -87,7 +87,7 @@ export function Home() {
   useEffect(() => {
     if (!room) had.current = null
     if (again) {
-      openRoom.set(null)
+      openOrShow(here!.id)
       say(`You’re invited to ${here!.name} again.`)
     } else if (open) {
       if (!open.invited) had.current = open

@@ -965,12 +965,18 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
   // Its readers stand at the one before it then.
   const places = new Map(shown.map((item, index) => [item.id, index]))
   const readers = new Map<number, string[]>()
-  let [place, readTo] = [-1, -1]
+  let place = -1
+  /** From where up to where: whoever came later never saw what stood there before. */
+  const reads = new Map<number, number>()
+  const cameAt = new Map<string, number>()
   for (const item of items) {
     const at = places.get(item.id)
     if (at !== undefined && isBubble(item)) place = at
+    if (item.kind === 'membership' && item.person && ['Joined', 'InvitationAccepted'].includes(item.change ?? '')) cameAt.set(item.person, place)
     // What someone wrote who is blocked says nothing about what they have read.
-    if (item.read_by?.length || (item.own === false && !!item.event && !NOTES.includes(item.kind) && item.kind !== 'hidden')) readTo = Math.max(place, at ?? -1)
+    // Nor does what was passed on from another chat, or waited for a connection.
+    const wrote = item.own === false && !item.apart && !!item.event && !NOTES.includes(item.kind) && item.kind !== 'hidden'
+    for (const user of [...(item.read_by ?? []), ...(wrote ? [item.sender] : [])]) reads.set(cameAt.get(user) ?? -1, Math.max(place, at ?? -1))
     if (!item.read_by?.length || place < 0) continue
     const others = readers.get(place)
     // The same list as before, or each row would be drawn again. Nobody counts as a reader of their own words.
@@ -1050,7 +1056,7 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
                 twin={same.has(item.sender)}
                 early={item.kind === 'undecryptable' && came.some((at) => item.at > at - 3000 && item.at < at + 30_000)}
                 readBy={readers.get(index) ?? NOBODY}
-                read={index <= readTo}
+                read={[...reads].some(([from, to]) => index > from && index <= to)}
                 ended={calls.get(item.id)}
                 quoteOver={Boolean(item.reply?.expires_at && item.reply.expires_at <= now)}
                 onReply={reply}

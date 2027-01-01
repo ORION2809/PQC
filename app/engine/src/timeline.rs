@@ -240,6 +240,8 @@ fn left_long_ago(
 
 /// Inside the encrypted message: it was passed on, and isn't the sender's own words.
 const FORWARDED: &str = "io.github.orion2809.forwarded";
+/// See `shows_reading` in the SDK.
+const LATE: &str = "io.github.orion2809.late";
 
 #[derive(Deserialize)]
 struct RoomArg {
@@ -749,12 +751,13 @@ impl Engine {
             ComposerDraftType::Reply { event_id } => Some(event_id.clone()),
             _ => None,
         });
+        let named = draft.as_ref().map(named_in);
         let draft = draft.map(|draft| draft.plain_text);
         // Without what was read here and the server hasn't heard of yet.
         let mut chat = json!({ "unread": room.num_unread_messages(), "mentions": 0 });
         active.reads.take_off(&room, &mut chat);
         Ok(json!({
-            "items": items, "draft": draft, "answers": answers, "session": session,
+            "items": items, "draft": draft, "answers": answers, "named": named, "session": session,
             "unread": chat["unread"],
         }))
     }
@@ -1121,16 +1124,20 @@ impl Engine {
             /// The message that it answers.
             #[serde(default)]
             answers: Option<OwnedEventId>,
+            /// Who was picked from the list, and as whom.
+            #[serde(default)]
+            named: Named,
         }
         let Draft {
             room,
             text,
             answers,
+            named,
         } = parse(args)?;
         let active = self.active().await?;
         let room = self.room(&active, &room)?;
         let _turn = active.drafts.lock().await;
-        keep_draft(&room, text, answers).await
+        keep_draft(&room, text, answers, &named).await
     }
 
     /// Don't send what nobody could open. A server that holds back keys, or
@@ -1620,14 +1627,30 @@ pub(crate) fn says_nothing(text: &str) -> bool {
     })
 }
 
-async fn keep_draft(room: &Room, text: String, answers: Option<OwnedEventId>) -> Result<()> {
+type Named = BTreeMap<String, String>;
+
+/// Whom a draft names. Of two people with one name, the words alone don't say which one.
+fn named_in(draft: &ComposerDraft) -> Named {
+    let named = draft.html_text.as_deref();
+    named
+        .and_then(|named| serde_json::from_str(named).ok())
+        .unwrap_or_default()
+}
+
+async fn keep_draft(
+    room: &Room,
+    text: String,
+    answers: Option<OwnedEventId>,
+    named: &Named,
+) -> Result<()> {
     if text.trim().is_empty() {
         room.clear_composer_draft(None).await?;
         return Ok(());
     }
     let draft = ComposerDraft {
         plain_text: text,
-        html_text: None,
+        // A draft has no other words here. This keeps whom it names.
+        html_text: (!named.is_empty()).then(|| json!(named).to_string()),
         draft_type: match answers {
             Some(event_id) => ComposerDraftType::Reply { event_id },
             None => ComposerDraftType::NewMessage,
@@ -1647,11 +1670,12 @@ async fn take_out_of_draft(active: &Active, room: &Room, words: &str) -> Result<
     };
     match without(&draft.plain_text, words) {
         Some(rest) => {
+            let named = named_in(&draft);
             let answers = match draft.draft_type {
                 ComposerDraftType::Reply { event_id } => Some(event_id),
                 _ => None,
             };
-            keep_draft(room, rest, answers).await
+            keep_draft(room, rest, answers, &named).await
         }
         None => Ok(()),
     }
@@ -1885,6 +1909,7 @@ fn event_json(event: &EventTimelineItem, reader: &Reader) -> Value {
         ("warning", json!(warning(shield))),
         ("expires_at", json!(expires_at(event))),
         ("forwarded", json!(is_forwarded(event))),
+        ("apart", json!(is_apart(event))),
         ("detail", what_changed(event)),
     ];
     for (key, field) in extra {
@@ -1942,6 +1967,20 @@ fn is_forwarded(event: &EventTimelineItem) -> bool {
 pub(crate) fn is_passed_on<T>(event: &Raw<T>) -> bool {
     let content = event.get_field::<Value>("content").ok().flatten();
     content.is_some_and(|content| content[FORWARDED] == json!(true))
+}
+
+/// Whoever sent this didn't have the chat in front of them: it was passed on from somewhere else, or
+/// it waited for a connection and came after messages that they don't know.
+fn is_apart(event: &EventTimelineItem) -> bool {
+    let content = event
+        .original_json()
+        .and_then(|raw| raw.get_field::<Value>("content").ok());
+    let Some(Some(content)) = content else {
+        return false;
+    };
+    [FORWARDED, LATE]
+        .iter()
+        .any(|mark| content[mark] == json!(true))
 }
 
 /// What a change to the chat's settings says, so that the note about it can name it.

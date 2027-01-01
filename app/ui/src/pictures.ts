@@ -38,7 +38,7 @@ function measured(bytes: Uint8Array): Size[] {
       return letters(bytes, 12) === 'IHDR' ? [{ width: data.getUint32(16), height: data.getUint32(20) }] : []
     case 'gif': {
       // Each picture in it says where it lies. What reads them makes the whole larger if one doesn't fit.
-      const parts = gifParts(bytes)
+      const parts = gifParts(bytes, false)
       if (!parts) return []
       const inside = parts.filter((part) => part[0] === 0x2c).map((part) => view(part))
       const across = (at: number, place: number) => inside.reduce((most, part) => Math.max(most, part.getUint16(place, true) + part.getUint16(place + 4, true)), data.getUint16(at, true))
@@ -135,7 +135,8 @@ export function moves(bytes: Uint8Array): boolean {
   return kind === 'gif' || (kind === 'png' && (pngParts(bytes) ?? []).some((part) => letters(part, 4) === 'acTL'))
 }
 
-function gifParts(bytes: Uint8Array) {
+/** `whole`: as it is meant to be. Some programs leave out its end, and what shows it doesn't mind. */
+function gifParts(bytes: Uint8Array, whole = true) {
   const colors = (flags: number) => (flags & 0x80 ? 3 << ((flags & 7) + 1) : 0)
   const blocks = (at: number) => {
     while (bytes[at]) at += bytes[at] + 1
@@ -148,11 +149,12 @@ function gifParts(bytes: Uint8Array) {
     if (bytes[at] === 0x3b) return [...parts, bytes.subarray(at, at + 1)]
     if (bytes[at] === 0x2c) at = blocks(at + 11 + colors(bytes[at + 9]))
     else if (bytes[at] === 0x21) at = blocks(at + 2)
+    else if (bytes[at] === 0) { at++; continue }
     else return null
     // How long each picture stays, and how often it all repeats. The rest is comments and what programs add.
     if (bytes[start] === 0x2c || bytes[start + 1] === 0xf9 || /^(NETSCAPE2\.0|ANIMEXTS1\.0)$/.test(letters(bytes, start + 3, 11))) parts.push(bytes.subarray(start, at))
   }
-  return null
+  return whole || parts.length < 2 ? null : parts
 }
 
 const PNG_PARTS = ['IHDR', 'PLTE', 'tRNS', 'IDAT', 'IEND', 'acTL', 'fcTL', 'fdAT', 'gAMA', 'cHRM', 'sRGB', 'iCCP', 'cICP', 'sBIT', 'bKGD', 'pHYs']

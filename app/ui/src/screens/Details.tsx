@@ -1,6 +1,6 @@
 import { Ban, Camera, Crown, Hourglass, LogOut, MessageCircle, Pencil, ShieldAlert, ShieldCheck, ShieldQuestion, UserPlus, UserMinus, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { Avatar, Button, Confirm, Dialog, Empty, Field, IconButton, Menu, onEnter, Row } from '../parts/basics'
+import { Avatar, Button, Confirm, Dialog, Empty, Field, IconButton, Menu, onEnter, Row, useChooser } from '../parts/basics'
 import { call, leaveCall } from '../call'
 import { code, run } from '../engine'
 import { people, disappearChoices, keysMissing, disappearWords, shortName } from '../format'
@@ -40,6 +40,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
   }
   const [menu, setMenu] = useState<{ person: Person; x: number; y: number } | null>(null)
   const picture = useRef<HTMLInputElement>(null)
+  const [looksFor, found] = useChooser()
   /** What is on its way to the server: a new picture, or a time for messages. */
   const [sending, setSending] = useState<'picture' | number | null>(null)
   // Whoever wrote something and left can still be blocked.
@@ -105,9 +106,10 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
         <div className="details-head">
           <span className="with-camera" data-verified={Boolean(other && contact?.verified)}>
             <Avatar name={info.name} seed={room.contact ?? room.id} url={room.avatar} size={96} />
-            {!info.direct && info.can.rename && <IconButton icon={Camera} label="Change the picture" look="camera" size={16} busy={sending === 'picture'} onClick={() => picture.current?.click()} />}
+            {!info.direct && info.can.rename && <IconButton icon={Camera} label="Change the picture" look="camera" size={16} busy={sending === 'picture'} onClick={() => looksFor(picture.current)} />}
             <input ref={picture} type="file" accept="image/*" hidden onChange={async (event) => {
               const file = event.target.files?.[0]
+              found()
               // Or choosing the same one again, after it didn't work out, would say nothing.
               event.target.value = ''
               if (!file) return
@@ -137,7 +139,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
             <h4>{people(info.complete === false ? Math.max(room.people, info.people.length) : info.people.length, room.over)}</h4>
             {info.complete === false && <p className="small-print" role="status">Not everybody is shown yet. The others are still on their way.</p>}
             {info.can.invite && <Row icon={UserPlus} title="Add people" onClick={() => setAsking('invite')} />}
-            {info.people.length > MANY && <div className="search"><input type="search" value={wanted} onChange={(event) => setWanted(event.target.value)} placeholder="Name or address" aria-label="Find somebody in this group" autoCapitalize="none" /></div>}
+            {(info.people.length > MANY || wanted) && <div className="search"><input type="search" value={wanted} onChange={(event) => setWanted(event.target.value)} placeholder="Name or address" aria-label="Find somebody in this group" autoCapitalize="none" /></div>}
             {wanted.trim() && !everyone.length && <p className="small-print">Nobody here is called that.</p>}
             {everyone.slice(0, all ? undefined : MANY).map((person) => (
               <PersonRow

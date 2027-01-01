@@ -5,8 +5,8 @@ import { call, inCall } from '../call'
 import { code, run, words as problem } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
 import { hush, prepare, type Ready, VoiceRecorder } from '../media'
-import { asWritten, askedFor, byName, calledThen, direction, fileName, folded, mentionedIn } from '../names'
-import { app, attempt, draftOf, dropVoice, isGoingOut, halfChanged, handOver, inHand, keepAnswer, keepChange, keepDraft, keepVoice, leftBehind, leftChoosing, putBack, say, sendVoice, unsentFiles, unsentVoices, useOne, usePart, useStore } from '../store'
+import { asWritten, askedFor, byName, calledThen, direction, fileName, folded, hasWord, mentionedIn } from '../names'
+import { app, attempt, draftOf, dropVoice, isGoingOut, halfChanged, handOver, inHand, keepAnswer, keepChange, keepDraft, keepVoice, namedIn, leftBehind, leftChoosing, putBack, say, sendVoice, unsentFiles, unsentVoices, useOne, usePart, useStore } from '../store'
 import { CLOSED } from '../phase'
 import { closedByApp, watchDrops, whenHidden } from '../system'
 import type { Item, Person, RoomInfo, RoomSummary } from '../types'
@@ -17,11 +17,23 @@ import { EmojiPicker } from './Emoji'
 export type Editing = { kind: 'reply' | 'edit'; item: Item; quiet?: boolean } | null
 
 const nameOfItem = ({ event, transaction }: Item) => event ?? transaction ?? ''
+/** One message. It gets the name that the server gives it while somebody changes it, and until then has one of its own. */
+const isSame = (one: Item, other: Item) => (!!one.event && one.event === other.event) || (!!one.transaction && one.transaction === other.transaction)
 
 /** The text boxes on the screen, by chat. What the engine refuses later goes back into the one of its chat, also
  *  when that chat was closed and opened again meanwhile. */
 type Refused = { words: string; number: number; named: Map<string, string>; editing: Editing; lost: boolean }
 const boxes = new Map<string, { current: (refused: Refused) => void }>()
+const takers = new Map<string, { current: (files: File[]) => void }>()
+/** Chosen in the system's window after the text box had gone. */
+function lateFiles(room: RoomSummary, files: File[]) {
+  const there = takers.get(room.id)
+  if (there) return there.current(files)
+  if (!files.length || CLOSED.includes(app.get().phase)) return
+  const waiting = unsentFiles.get(room.id)
+  unsentFiles.set(room.id, { caption: '', original: false, ...waiting, files: [...(waiting?.files ?? []), ...files].slice(0, MOST_FILES) })
+  say(`${files.length === 1 ? 'The file you chose waits' : 'The files you chose wait'} in ${room.name}.`)
+}
 let written = 0
 
 const CHANGED_ELSEWHERE = 'You changed this message on another device meanwhile. Look at it there above. If you save again, your words here replace it.'
@@ -53,18 +65,23 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
   } : undefined
   useEffect(() => () => unasked.current?.(), [])
   /** Whom the person picked from the list, and as whom. */
-  const mentions = useRef(new Map<string, string>())
+  const mentions = useRef<Map<string, string>>(undefined as never)
+  mentions.current ??= namedIn(room.id)
   const box = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
   const typed = useRef(0)
   /** The system's window for choosing files is open, as far as one can tell. A press on the page says that it isn't. */
   const choosing = useRef(false)
+  const chooser = useRef<HTMLInputElement>(null)
   useEffect(() => {
     const over = () => { choosing.current = false }
     addEventListener('pointerdown', over, true)
     return () => {
       removeEventListener('pointerdown', over, true)
-      if (choosing.current && CLOSED.includes(app.get().phase)) leftChoosing()
+      if (!choosing.current) return
+      if (CLOSED.includes(app.get().phase)) return leftChoosing()
+      // The text box went while the system's window stood there: a warning took its place, or another chat.
+      chooser.current?.addEventListener('change', () => lateFiles(room, [...(chooser.current?.files ?? [])]), { once: true })
     }
   }, [])
   /** The message that somebody was changing went away under their fingers. What they type on isn't a new message until they stop for a moment. */
@@ -83,6 +100,8 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
   const keptReply = useRef<Editing>(null)
   const keptMentions = useRef(new Map<string, string>())
   const before = useRef<Editing>(null)
+  /** The same message as it stood in the chat last, also when another one has been picked since. */
+  const shown = useRef<Item>(undefined)
   /** What someone made of a message, when the change didn't go through. */
   // The microphone goes off with the view: another chat, the lock, a warning in its place. Except
   // for the lock, what was said stays.
@@ -97,6 +116,8 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
       if (recording.current) void keepVoice(room.id, recording.current, answered.current)
     }
   }, [])
+  /** A voice message that wasn't sent stands above the box, and not in its place. */
+  const beside = useRef(false)
   const starting = useRef(false)
   async function record() {
     // A headset can take a moment. Whoever presses again meanwhile would get a second one that never ends.
@@ -168,11 +189,17 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
     const was = before.current
     before.current = editing
     // Another message was picked before this change was saved.
-    if (editing && was?.kind === 'edit' && !(editing.kind === 'edit' && nameOfItem(editing.item) === nameOfItem(was.item)) && text.trim() && text !== was.item.text) {
-      keepChange(nameOfItem(was.item), room.id, text, was.item.text ?? '')
+    const again = editing?.kind === 'edit' && was?.kind === 'edit' && isSame(editing.item, was.item)
+    if (editing && was?.kind === 'edit' && !again && text.trim() && text !== was.item.text) {
+      // The server can have it since, and then it has another name.
+      keepChange(nameOfItem(shown.current && isSame(shown.current, was.item) ? shown.current : was.item), room.id, text, was.item.text ?? '', mentions.current)
       say('Your change isn’t saved yet. It waits there until you choose “Edit” again.')
     }
-    if (editing?.kind === 'edit') {
+    // “Edit” again, on the message that is being changed: what stands in the box goes on.
+    const goesOnHere = again && text !== was!.item.text && !halfChanged.has(nameOfItem(editing.item))
+    if (goesOnHere) {
+      if (editing.item.text !== was!.item.text && editing.item.text !== text) say(CHANGED_ELSEWHERE)
+    } else if (editing?.kind === 'edit') {
       if (was?.kind !== 'edit') {
         kept.current = text
         keptReply.current = was && { ...was, quiet: true }
@@ -181,13 +208,14 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
       // Whom it names already. With two people of one name, the words alone don't say it.
       const then = calledThen(editing.item.text ?? '', editing.item.mentions ?? [], (user) => [nameOf(user), shortName(user)])
       mentions.current = new Map(editing.item.mentions?.map((user) => [user, then.get(user) ?? nameOf(user)]))
-      const id = nameOfItem(editing.item)
+      const ids = [editing.item.event, editing.item.transaction].filter((id) => !!id) as string[]
       // It was changed since, on another device for example. Going on from the older words would undo that.
-      const half = halfChanged.get(id)
+      const half = ids.map((id) => halfChanged.get(id)).find(Boolean)
       const fits = half && [null, editing.item.text ?? ''].includes(half.from)
       if (half && !fits) say('This message was changed since then, so your unfinished change isn’t used.')
       setText(fits ? half.text : (editing.item.text ?? ''))
-      halfChanged.delete(id)
+      if (fits && half.named) mentions.current = new Map(half.named)
+      ids.forEach((id) => halfChanged.delete(id))
     } else if (was?.kind === 'edit') {
       setText(kept.current)
       mentions.current = keptMentions.current
@@ -196,21 +224,23 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
     }
     setAsking(null)
   }, [editing])
+  useLayoutEffect(() => { if (editing && asItIs) shown.current = asItIs }, [editing, asItIs])
   // After the menu has given the focus back to where it was.
   useEffect(() => {
     if (editing && !editing.quiet) box.current?.focus()
   }, [editing])
 
   // A draft stays with its chat, encrypted on this device.
-  const latest = useRef({ text, editing, here: true })
-  latest.current = { text, editing, here: true }
+  const latest = useRef({ text, editing, asItIs, here: true })
+  latest.current = { text, editing, asItIs, here: true }
   useEffect(() => {
     if (editing?.kind !== 'edit') keepDraft(room.id, text)
   }, [text, room.id, editing])
   useEffect(() => () => {
     latest.current.here = false
-    const { editing, text } = latest.current
-    if (editing?.kind === 'edit' && text.trim() && text !== editing.item.text) keepChange(nameOfItem(editing.item), room.id, text, editing.item.text ?? '')
+    const { editing, text, asItIs } = latest.current
+    if (editing?.kind === 'edit' && text.trim() && text !== editing.item.text) keepChange(nameOfItem(asItIs ?? editing.item), room.id, text, editing.item.text ?? '', mentions.current)
+    if (!(editing?.kind === 'edit' ? kept.current : text).trim()) namedIn(room.id).clear()
     keepDraft(room.id, latest.current.editing?.kind === 'edit' ? kept.current : latest.current.text, 0)
     if (typed.current) run('timeline.typing', { room: room.id, on: false }).catch(() => {})
   }, [room.id])
@@ -222,7 +252,7 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
   const begins = (person: Person) => Number(folded(person.name ?? shortName(person.user_id)).startsWith(folded(asking!.word)))
   const suggestions = asking && !room.direct
     // Some people are called by their last name, or by the one in their address.
-    ? people.filter((person) => ` ${folded(person.name ?? '')} ${folded(shortName(person.user_id))}`.includes(` ${folded(asking.word)}`)).sort((a, b) => begins(b) - begins(a) || byName(a.name ?? shortName(a.user_id), b.name ?? shortName(b.user_id))).slice(0, 5)
+    ? people.filter((person) => hasWord(`${person.name ?? ''} ${shortName(person.user_id)}`, asking.word)).sort((a, b) => begins(b) - begins(a) || byName(a.name ?? shortName(a.user_id), b.name ?? shortName(b.user_id))).slice(0, 5)
     : []
 
   // Without the list too: a draft doesn't remember what was picked, and some people type faster.
@@ -269,17 +299,19 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
       // word, they would undo that.
       const since = asItIs?.text
       if (since !== undefined && ![editing.item.text, words].includes(since) && words !== editing.item.text) {
-        keepChange(nameOfItem(editing.item), room.id, words, since)
+        keepChange(nameOfItem(asItIs!), room.id, words, since, mentions.current)
         say(CHANGED_ELSEWHERE)
         return onEditing({ kind: 'edit', item: asItIs! })
       }
       onEditing(null)
       if (words === editing.item.text) return
       // After a break only the newest messages are loaded, and this one can be further up. The engine knows it.
+      const named = mentions.current
+      const kept = (from: string) => keepChange(nameOfItem(asItIs ?? editing.item), room.id, words, from, named)
       const change = { room: room.id, event, transaction, text: words, mentions: mentionsOf(words), ...(!asItIs && { began: editing.item.text }) }
       const answer = await attempt(isGoingOut(run<{ newcomers?: string[]; changed?: string } | null>('timeline.edit', change)).then((answer) => answer ?? {}))
       if (answer?.changed !== undefined) {
-        keepChange(nameOfItem(editing.item), room.id, words, answer.changed)
+        kept(answer.changed)
         say(CHANGED_ELSEWHERE)
         if (latest.current.here && !latest.current.editing && !latest.current.text) onEditing({ kind: 'edit', item: { ...editing.item, text: answer.changed } })
         return
@@ -287,7 +319,7 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
       if (answer?.newcomers?.length) {
         const { newcomers } = answer
         // The words wait for the next “Edit”.
-        const keep = () => keepChange(nameOfItem(editing.item), room.id, words, editing.item.text ?? '')
+        const keep = () => kept(editing.item.text ?? '')
         const missed = (people: string[]) => {
           keep()
           notSent(people)
@@ -309,7 +341,7 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
       }
       if (answer) return
       // Whoever writes something else by now keeps the box. The words wait for the next “Edit”.
-      keepChange(nameOfItem(editing.item), room.id, words, editing.item.text ?? '')
+      kept(editing.item.text ?? '')
       if (latest.current.here && !latest.current.editing && !latest.current.text) onEditing({ ...editing })
       return
     }
@@ -422,6 +454,12 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
     if (all.length > MOST_FILES) say(`${MOST_FILES} files can go at a time, so ${all.length === MOST_FILES + 1 ? 'the last one is' : `the last ${all.length - MOST_FILES} are`} left out.`, 'error')
     setFiles((waiting.current = all.slice(0, MOST_FILES)))
   }
+  const taker = useRef((_: File[]) => {})
+  taker.current = add
+  useEffect(() => {
+    takers.set(room.id, taker)
+    return () => { if (takers.get(room.id) === taker) takers.delete(room.id) }
+  }, [room.id])
   const onPaste = (event: ClipboardEvent) => {
     const { files } = event.clipboardData
     // Tables and documents bring a picture of themselves along with their words. A file that was
@@ -466,13 +504,18 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
   const chosen = files.length > 0 && !covered && (
     <SendFiles files={files} onPaste={onPaste} mentionsOf={mentionsOf} onLeft={setFiles} onBack={(back) => setFiles((there) => [...back, ...there])} stands={() => latest.current.here} room={room} disappearing={disappearing} replyTo={editing?.kind === 'reply' ? editing.item.event : null} onClose={(sent) => { unsentFiles.delete(room.id); setFiles([]); if (sent && editing?.kind === 'reply') onEditing(null) }} />
   )
+  const question = newcomers && quiet && (
+    <Confirm key={newcomers.at} sudden title={newcomers.people.length === 1 ? `Send it to ${nameOf(newcomers.people[0])} too?` : `Send it to ${newcomers.people.length} more people?`} action="Send" onDone={newcomers.done}>
+      <p>A changed message goes out with all its words. {newcomers.people.length === 1 ? 'This person' : 'These people'} joined after you wrote it, and may not have it: {newcomers.people.slice(0, 30).map((user) => `${nameOf(user)} (${user})`).join(', ')}{newcomers.people.length > 30 ? ` and ${newcomers.people.length - 30} more` : ''}.</p>
+    </Confirm>
+  )
   if (voice) {
     return <><Recording voice={voice} onStop={() => (recording.current = null)} onEnd={(ready, thrown) => {
       setVoice(null)
       if (ready) void sendSound(ready)
       // Too short, or no sound: they try again, and it still answers the same message.
       else if (thrown && editing?.kind === 'reply') onEditing(null)
-    }} />{chosen}</>
+    }} />{chosen}{question}</>
   }
   // Its writer can have corrected it meanwhile. The answer quotes what it says now.
   const its = editing?.kind === 'reply' ? (asItIs ?? editing.item) : editing?.item
@@ -491,21 +534,27 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
     </div>
   )
   // Whoever spoke for three minutes doesn't want to say it all again.
-  if (unsent && editing?.kind !== 'edit') {
+  const notSentYet = unsent && editing?.kind !== 'edit' && (
+    <div className="composer-line recording" role="status">
+      <IconButton icon={Trash2} label="Throw away" onClick={() => {
+        dropVoice(room.id, unsent)
+        if (editing?.kind === 'reply' && editing.item.event === unsent.reply_to) onEditing(null)
+      }} />
+      <span className="recording-time">{length(unsent.duration ?? 0)}</span>
+      <span className="recording-words">Not sent</span>
+      <IconButton icon={ArrowUp} label="Send voice message" look="send" onClick={() => sendSound(unsent)} />
+    </div>
+  )
+  // It can come back while somebody writes already. The box doesn't go away under their fingers.
+  if (!unsent) beside.current = false
+  else if (text.trim()) beside.current = true
+  if (notSentYet && !beside.current) {
     return <>
       <footer className="composer" ref={measured}>
         {/* The voice message answers it, or what is written after that one is thrown away. */}
         {about}
-        <div className="composer-line recording" role="status">
-          <IconButton icon={Trash2} label="Throw away" onClick={() => {
-            dropVoice(room.id, unsent)
-            if (editing?.kind === 'reply' && editing.item.event === unsent.reply_to) onEditing(null)
-          }} />
-          <span className="recording-time">{length(unsent.duration ?? 0)}</span>
-          <span className="recording-words">Not sent</span>
-          <IconButton icon={ArrowUp} label="Send voice message" look="send" onClick={() => sendSound(unsent)} />
-        </div>
-      </footer>{chosen}
+        {notSentYet}
+      </footer>{chosen}{question}
     </>
   }
   return <>
@@ -524,9 +573,11 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
       {about}
       <span className="unseen" role="status">{suggestions.length > 0 && `${suggestions.length === 1 ? '1 person' : `${suggestions.length} people`} to mention, ${called(suggestions[choice]?.user_id ?? '', suggestions[choice]?.name)} is chosen. Enter puts the name in.`}</span>
       {Boolean(info?.disappearing) && <p className="disappears"><Hourglass size={12} aria-hidden /> Messages disappear after {disappearWords(info!.disappearing)}</p>}
+      {notSentYet}
       <div className="composer-line">
         <IconButton icon={Paperclip} label="Attach files" onClick={() => {
           choosing.current = true
+          chooser.current = picker.current
           picker.current?.addEventListener('cancel', () => { choosing.current = false }, { once: true })
           picker.current?.click()
         }} disabled={editing?.kind === 'edit'} />
@@ -545,6 +596,7 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
             aria-autocomplete={room.direct ? undefined : 'list'}
             aria-controls={suggestions.length ? 'suggestions' : undefined}
             aria-activedescendant={suggestions.length ? `suggestion-${choice}` : undefined}
+            onFocus={() => { spot.current = { text: '', at: 0 } }}
             autoFocus={!matchMedia('(pointer: coarse)').matches}
           />
           <IconButton icon={Smile} label="Emoji" onClick={() => setEmoji(!emoji)} aria-expanded={emoji} />
@@ -555,13 +607,8 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
           <IconButton key="speak" icon={Mic} label="Record a voice message" look="send soft" onClick={record} />
         )}
       </div>
-      {newcomers && quiet && (
-        <Confirm key={newcomers.at} sudden title={newcomers.people.length === 1 ? `Send it to ${nameOf(newcomers.people[0])} too?` : `Send it to ${newcomers.people.length} more people?`} action="Send" onDone={newcomers.done}>
-          <p>A changed message goes out with all its words. {newcomers.people.length === 1 ? 'This person' : 'These people'} joined after you wrote it, and may not have it: {newcomers.people.slice(0, 30).map((user) => `${nameOf(user)} (${user})`).join(', ')}{newcomers.people.length > 30 ? ` and ${newcomers.people.length - 30} more` : ''}.</p>
-        </Confirm>
-      )}
       {emoji && <EmojiPicker onClose={() => setEmoji(false)} onPick={insert} />}
-    </footer>{chosen}
+    </footer>{chosen}{question}
   </>
 }
 

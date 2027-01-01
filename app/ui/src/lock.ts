@@ -75,7 +75,7 @@ export function useAutoLock(state: AppState) {
       last = touched = Date.now()
       ran = performance.now()
     }
-    const events = ['pointerdown', 'keydown', 'wheel', 'touchstart'] as const
+    const events = ['pointerdown', 'keydown', 'wheel', 'touchstart', 'input'] as const
     events.forEach((name) => addEventListener(name, used, { passive: true, capture: true }))
     document.addEventListener('visibilitychange', check)
     // It can be opened again from the Dock at any time, by whoever sits there then.

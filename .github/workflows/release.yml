@@ -5,6 +5,8 @@
 # the spot and thrown away, and the draft goes again at the end. Without it, the project's own key
 # signs, which waits until the owner approves it. See docs/RELEASE.md.
 name: Release build
+# The commit stands in the list of runs, and beside "Approve".
+run-name: "${{ inputs.trial && 'Try the release of' || 'RELEASE' }} ${{ inputs.commit || github.sha }}"
 on:
   workflow_dispatch:
     inputs:
@@ -26,8 +28,25 @@ jobs:
     outputs: { commit: "${{ steps.read.outputs.commit }}", old: "${{ steps.read.outputs.old }}", version: "${{ steps.read.outputs.version }}", versions: "${{ steps.read.outputs.versions }}", before: "${{ steps.read.outputs.before }}" }
     env: { GH_TOKEN: "${{ github.token }}", TRIAL: "${{ inputs.trial }}", BEFORE: "${{ inputs.before }}" }
     steps:
+      # Before anything of that commit runs: one from a side branch would bring a gate of its own, and an
+      # older one of main could go out as the newest version, with gaps that are known by now.
+      - name: It stands on main, and is newer than what people have
+        if: ${{ !inputs.trial }}
+        env: { COMMIT: "${{ inputs.commit || github.sha }}" }
+        run: |
+          [ "$GITHUB_REF" = refs/heads/main ]
+          place=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$COMMIT" --jq .status)
+          echo "For main it is $place"; [ "$place" = identical ] || [ "$place" = behind ]
+          last=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '[.[]|select(.draft|not)|.tag_name|select(test("^v[0-9.]+$"))][0] // empty')
+          if [ -n "$last" ]; then
+            place=$(gh api "repos/$GITHUB_REPOSITORY/compare/$last...$COMMIT" --jq .status)
+            echo "For $last it is $place"; [ "$place" = ahead ]
+          fi
+          echo "### Commit \`$COMMIT\`" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { ref: "${{ inputs.commit || github.sha }}" }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { ref: "${{ github.sha }}", path: gate, sparse-checkout: tests/ci }
       # The first two numbers stand in the code, the last one counts the releases. So a release needs no
       # change of the code, and what was tested is what goes out.
       - name: Which version this is, and which one people have
@@ -44,7 +63,7 @@ jobs:
           { echo "commit=$commit"; echo "version=$version"; echo "old=$old"; echo "before=$BEFORE"; echo "versions=$versions"; } >> "$GITHUB_OUTPUT"
       - name: All four checks passed for exactly this commit
         run: |
-          tests/ci/ready.sh "$(git rev-parse HEAD)" || [ "$TRIAL" = true ]
+          gate/tests/ci/ready.sh "$(git rev-parse HEAD)" || [ "$TRIAL" = true ]
           [ "$TRIAL" = true ] || [ "$GITHUB_REF" = refs/heads/main ]
 
   build:
@@ -62,7 +81,7 @@ jobs:
       # Never for a real one: whatever runs on main could have put a file there, and this one gets signed.
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         id: built
-        if: inputs.trial
+        if: inputs.trial && github.repository == 'ORION2809/PQC'
         with:
           path: out
           key: release-files-5-${{ matrix.which == 'new' && needs.ready.outputs.commit || needs.ready.outputs.before }}-${{ matrix.which == 'new' && needs.ready.outputs.version || needs.ready.outputs.old }}
@@ -75,7 +94,8 @@ jobs:
           echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
           echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        if: inputs.trial && steps.built.outputs.cache-hit != 'true'
+        # A fork's tests fill these too, and nobody looked at what they left there.
+        if: inputs.trial && github.repository == 'ORION2809/PQC' && steps.built.outputs.cache-hit != 'true'
         with:
           path: |
             ~/.gradle/caches/modules-2
@@ -120,7 +140,7 @@ jobs:
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         id: built
         # As above: these run beside the file that gets signed.
-        if: inputs.trial
+        if: inputs.trial && github.repository == 'ORION2809/PQC'
         with:
           path: out
           key: release-people-2-${{ matrix.which == 'new' && needs.ready.outputs.commit || needs.ready.outputs.before }}
@@ -198,8 +218,7 @@ jobs:
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           # Checked as on a real server: this runs before the file is signed.
           python3 -m venv ~/synapse && ~/synapse/bin/pip install -q --require-hashes -r hosting/server/requirements.txt
-          curl -fsSL --retry 5 --retry-all-errors -o /tmp/livekit.tar.gz https://github.com/livekit/livekit/releases/download/v1.14.1/livekit_1.14.1_linux_amd64.tar.gz
-          echo "29343c0fec9fd0ef87e68fd339eb7aae4b8c9c22217db7b5695bb0290f91eb54  /tmp/livekit.tar.gz" | sha256sum --check --strict && sudo tar xzf /tmp/livekit.tar.gz -C /usr/local/bin livekit-server
+          tests/ci/livekit.sh
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 > /dev/null || true
           (cd app/ui && npm ci && node node_modules/electron/install.js)
           tar xf new/page.tar -C app/ui && chmod +x new/nacre-*
@@ -254,8 +273,7 @@ jobs:
       - run: |
           # Checked as on a real server: this runs before the file is signed.
           python3 -m venv ~/synapse && ~/synapse/bin/pip install -q --require-hashes -r hosting/server/requirements.txt
-          curl -fsSL --retry 5 --retry-all-errors -o /tmp/livekit.tar.gz https://github.com/livekit/livekit/releases/download/v1.14.1/livekit_1.14.1_linux_amd64.tar.gz
-          echo "29343c0fec9fd0ef87e68fd339eb7aae4b8c9c22217db7b5695bb0290f91eb54  /tmp/livekit.tar.gz" | sha256sum --check --strict && sudo tar xzf /tmp/livekit.tar.gz -C /usr/local/bin livekit-server
+          tests/ci/livekit.sh
           cc -shared -fPIC -O2 -o /tmp/shim.so tests/users/shim.c -ldl
           tests/ci/apt.sh xvfb > /dev/null
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 > /dev/null || true
@@ -352,6 +370,23 @@ jobs:
       - name: Out it goes
         if: ${{ !inputs.trial && vars.RELEASES == 'public' }}
         run: gh release edit "v$VERSION" --draft=false --latest
+
+  # Anybody can ask GitHub afterwards which commit this file was built from, and by what:
+  # gh attestation verify Nacre-android.apk --repo ORION2809/PQC
+  proven:
+    needs: [ready, sign]
+    if: ${{ !inputs.trial && !cancelled() && needs.sign.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: { actions: read, id-token: write, attestations: write }
+    steps:
+      - env: { GH_TOKEN: "${{ github.token }}", SUM: "${{ needs.sign.outputs.sum }}" }
+        run: |
+          gh run download "$GITHUB_RUN_ID" --name signed --dir in
+          [ ${#SUM} = 64 ]
+          echo "$SUM  in/Nacre-android.apk" | sha256sum --check --strict
+      - uses: actions/attest-build-provenance@96278af6caaf10aea03fd8d33a09a777ca52d62f # v3.2.0
+        with: { subject-path: in/Nacre-android.apk }
 
   desktop:
     needs: ready

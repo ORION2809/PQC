@@ -139,7 +139,7 @@ export async function attempt<T>(work: Promise<T>): Promise<T | undefined> {
 // ------------------------------------------------------------- open chats
 
 /** `sure`: the engine has said how many are new, for this visit, and `told` is that number for these items. */
-export type OpenChat = { items: Item[]; loading: boolean; sure: boolean; told?: number; atStart: boolean; draft: string; answers?: string | null; problem: string | null }
+export type OpenChat = { items: Item[]; loading: boolean; sure: boolean; told?: number; atStart: boolean; draft: string; answers?: string | null; named?: Record<string, string> | null; problem: string | null }
 const EMPTY: OpenChat = { items: [], loading: true, sure: false, atStart: false, draft: '', problem: null }
 export const chats = new Store<Record<string, OpenChat>>({})
 
@@ -151,6 +151,13 @@ const drafts = new Map<string, string>()
 export const draftOf = (room: string) => drafts.get(room) ?? chats.get()[room]?.draft ?? ''
 /** Which message these words answer. Without it they'd go out as something of their own, and mean something else. */
 const answers = new Map<string, string | null>()
+/** Whom these words name, and as whom: of two people with one name only the one who was picked from the list is meant. */
+const named = new Map<string, Map<string, string>>()
+export function namedIn(room: string) {
+  if (!named.has(room)) named.set(room, new Map(Object.entries(chats.get()[room]?.named ?? {})))
+  return named.get(room)!
+}
+const draftWith = (room: string) => ({ room, text: toKeep(room), answers: answerOf(room), named: Object.fromEntries(named.get(room) ?? Object.entries(chats.get()[room]?.named ?? {})) })
 export const answerOf = (room: string) => (answers.has(room) ? answers.get(room) : chats.get()[room]?.answers) ?? null
 export function keepAnswer(room: string, event: string | null) {
   if (CLOSED.includes(app.get().phase) || gone.has(room) || answerOf(room) === event) return
@@ -178,15 +185,19 @@ function saveDraft(room: string) {
     beingSaved.delete(room)
     if (changed && !CLOSED.includes(app.get().phase)) saveDraft(room)
   }
-  run('timeline.save_draft', { room, text: toKeep(room), answers: answerOf(room) }).then(over, over)
+  run('timeline.save_draft', draftWith(room)).then(over, over)
 }
 /** What was typed in the last moment and isn't saved yet. Whoever takes it here saves it. */
 export function unsaved() {
-  if (!saving) return undefined
+  if (!saving) {
+    // Or these came while older words were still being saved, and would have been the next.
+    const next = [...beingSaved].find(([, changed]) => changed)?.[0]
+    return next && draftWith(next)
+  }
   const { room, timer } = saving
   clearTimeout(timer)
   saving = null
-  return { room, text: toKeep(room), answers: answerOf(room) }
+  return draftWith(room)
 }
 /** Gives words to the engine, and says whether it took them. Until then they're kept on this device. */
 export async function handOver(room: string, words: string, send: () => Promise<boolean | undefined>) {
@@ -212,13 +223,13 @@ export const followed = new Store(0)
 /** Chats that this person is just leaving, so that nobody tells them. */
 export const leaving = new Set<string>()
 /** What someone made of a message that they were changing, when they went away before it was saved. */
-export const halfChanged = new Map<string, { room: string; text: string; from: string | null }>()
+export const halfChanged = new Map<string, { room: string; text: string; from: string | null; named?: Map<string, string> }>()
 /** `from`: what the message said until then. Nothing if it doesn't matter what it says by now. */
-export function keepChange(item: string, room: string, text: string, from: string | null) {
+export function keepChange(item: string, room: string, text: string, from: string | null, named?: Map<string, string>) {
   // The text box goes a moment after everything else.
   if (gone.has(room)) return
   if (CLOSED.includes(app.get().phase)) changesLeft += Number(shut())
-  else halfChanged.set(item, { room, text, from })
+  else halfChanged.set(item, { room, text, from, named: named && new Map(named) })
 }
 /** Changes that nobody saved before the app locked. They aren't written down, since the message can disappear. */
 let changesLeft = 0
@@ -401,9 +412,16 @@ app.subscribe(() => {
   if (follow()) return
   const stop = rooms.subscribe(() => { if (follow()) stop() })
 })
+/** The invitation that the list should show now. */
+export const asked = new Store<{ room: string } | null>(null)
 /** Whoever was asked to a chat finds the question in the list. There's nothing in the chat yet. */
 export function openOrShow(room: string) {
-  if (canOpen() && rooms.get()?.find((one) => one.id === room)?.invited) return openRoom.set(null)
+  if (canOpen() && rooms.get()?.find((one) => one.id === room)?.invited) {
+    // What is looked for there, and where the list stands, hides it.
+    searched.set('')
+    asked.set({ room })
+    return openRoom.set(null)
+  }
   void openChat(room)
 }
 
@@ -466,14 +484,14 @@ async function load(room: string, afresh: boolean) {
   try {
     // Changes to the new snapshot can arrive before the snapshot itself.
     if (!early.has(room)) early.set(room, [])
-    const { items, draft, answers, session, unread } = await run<{ items: Item[]; draft: string | null; answers?: string | null; session: number; unread: number }>('timeline.open', { room, afresh })
+    const { items, draft, answers, named, session, unread } = await run<{ items: Item[]; draft: string | null; answers?: string | null; named?: Record<string, string> | null; session: number; unread: number }>('timeline.open', { room, afresh })
     // Opened twice in a row: the engine goes on with the newer one, whichever answer comes first.
     if (mine !== life || session < (sessions.get(room) ?? 0)) return
     sessions.set(room, session)
     // The list of chats can be behind the messages, on a slow device by seconds. The first new one would count as read then.
     rooms.set((all) => all && all.map((one) => (one.id === room && !one.over && one.unread < unread ? { ...one, unread } : one)))
     // Someone can be writing while a long chat starts again.
-    const written = afresh ? {} : { draft: draft ?? '', answers }
+    const written = afresh ? {} : { draft: draft ?? '', answers, named }
     patch(room, { items, loading: cold, sure: true, told: unread, ...written, problem: null, atStart: items.some((item) => item.kind === 'start') })
     if (items.filter((item) => item.event).length < 25) void loadOlder(room)
   } catch (error) {
@@ -717,7 +735,7 @@ function forgetWordsOf(room: string) {
     clearTimeout(saving.timer)
     saving = null
   }
-  for (const kept of [drafts, answers, refused, unsentFiles, onItsWay, sessions, early]) kept.delete(room)
+  for (const kept of [drafts, answers, named, refused, unsentFiles, onItsWay, sessions, early]) kept.delete(room)
   voicesOf(room, [])
   halfChanged.forEach((one, item) => one.room === room && halfChanged.delete(item))
   noteLeftOver(room, '')
@@ -792,6 +810,7 @@ function forget() {
   saving = null
   drafts.clear()
   answers.clear()
+  named.clear()
   refused.clear()
   if (shut()) for (const waiting of Object.values(unsentVoices.get())) voicesLeft += waiting.length
   unsentVoices.set({})

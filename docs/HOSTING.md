@@ -47,7 +47,7 @@ What goes into your repository's settings, under *Secrets and variables → Acti
 | Variable | |
 |---|---|
 | `NACRE_LETSENCRYPT_TERMS` | `yes`, once you accept [the terms of Let's Encrypt](https://letsencrypt.org/repository/). Without it no machine is made |
-| `NACRE_SSH_KEY` | Your public SSH key, to log in as `ubuntu`. Without it nobody can type `sudo nacre-invite`, so nobody gets an account. It counts when the machine is made. A new one doesn't lock the old one out, and one can't be added later from here: change `/home/ubuntu/.ssh/authorized_keys` on the machine for that |
+| `NACRE_SSH_KEY` | Your public SSH key, to log in as `ubuntu`. Without it nobody can type `sudo nacre-invite`, so nobody gets an account. The machine takes it only when it's made: it can't be added later. A new one doesn't lock the old one out: change `/home/ubuntu/.ssh/authorized_keys` on the machine for that |
 | `NACRE_NAME`, `NACRE_TURN_NAME` | Names of your own. Set them before the first run too, its log shows the address, and then let both names lead there: the machine tries again every ten minutes until that works. Without them it takes names from sslip.io, which can never change |
 | `NACRE_DISK_GB`, `NACRE_DISK_VPUS` | 150 and 10 unless set. `NACRE_DISK_VPUS=0` is the slower disk tier, see below |
 | `NACRE_SMALL_MACHINE` | `yes`: when a run's wait for an Arm machine is over, it makes one of the small AMD machines instead, see above |
@@ -258,9 +258,9 @@ sslip.io belongs to the old address.
 3. On the old one, end the service but leave the machine on: `sudo systemctl stop nacre-update.timer caddy synapse`. Then
    `sudo systemctl start nacre-backup` makes a last copy of the database, the newest file in `/var/backups/nacre`. The one
    from the night before lacks everything since.
-4. Bring that file over, and the files that people sent, which lie in `/var/lib/synapse`. On the new machine they have to
+4. Bring `/var/lib/nacre/removed` and `/var/lib/nacre/closed` over, which say what accounts were closed, then that file,
+   and the files that people sent, which lie in `/var/lib/synapse`. On the new machine they have to
    belong to Synapse: `sudo chown -R synapse: /var/lib/synapse`. Then run `sudo nacre-restore` with the copy.
-   Bring `/var/lib/nacre/removed` and `/var/lib/nacre/closed` before that: they say which accounts were closed.
 
 When only the address of a machine changed, `NACRE_IP` is enough. `nacre-check` says when calls look for the server at
 another address than the one it has.

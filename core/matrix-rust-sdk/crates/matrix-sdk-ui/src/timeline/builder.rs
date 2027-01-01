@@ -232,6 +232,8 @@ impl TimelineBuilder {
                 .spawn_infinite_task("timeline::local_echo_listener", {
                     // Handles existing local echoes first.
                     for echo in local_echoes {
+                        #[cfg(feature = "post-quantum")]
+                        timeline_controller.learn_first_words(&echo).await;
                         timeline_controller.handle_local_echo(echo).await;
                     }
 

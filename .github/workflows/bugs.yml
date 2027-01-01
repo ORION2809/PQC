@@ -48,8 +48,8 @@ jobs:
           fail-on-cache-miss: true
       - name: Servers and interface
         run: |
-          python3 -m venv ~/synapse && ~/synapse/bin/pip install -q matrix-synapse==1.167.1
-          curl -fsSL --retry 5 --retry-all-errors https://github.com/livekit/livekit/releases/download/v1.14.1/livekit_1.14.1_linux_amd64.tar.gz | sudo tar xz -C /usr/local/bin livekit-server
+          python3 -m venv ~/synapse && ~/synapse/bin/pip install -q --require-hashes -r hosting/server/requirements.txt
+          tests/ci/livekit.sh
           cc -shared -fPIC -O2 -o /tmp/shim.so tests/users/shim.c -ldl
           "$GITHUB_WORKSPACE"/tests/ci/apt.sh xvfb > /dev/null
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 > /dev/null || true

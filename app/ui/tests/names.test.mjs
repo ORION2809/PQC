@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { around, asWritten, askedFor, byName, calledThen, direction, elsewhere, fileName, fold, folded, links, mentionedIn, pieces, plainName, steady, tidy, twins, unmarked, unpiled } from '../src/names.ts'
+import { around, asWritten, askedFor, byName, calledThen, direction, elsewhere, fileName, fold, folded, hasWord, links, mentionedIn, pieces, plainName, steady, tidy, twins, unmarked, unpiled } from '../src/names.ts'
 
 test('A file’s name is only a name', () => {
   for (const [given, wanted] of [
@@ -197,6 +197,7 @@ test('the first letter says from which side a text is written', () => {
 
 test('Names in scripts with vowel signs can be asked for and mentioned', () => {
   for (const word of ['శ్రేయ', 'प्रिया', 'เอ็ม', 'Jose\u0301', 'Ana-Li']) assert.equal(askedFor(`Hi @${word}`), word)
+  for (const word of ["O'Br", 'O’Br', 'می\u200cخ']) assert.equal(askedFor(`Hi @${word}`), word)
   assert.equal(askedFor('a@b'), undefined)
   for (const before of ['👋', '❤️', '\u200f', '(', '…']) assert.equal(askedFor(`${before}@an`), 'an')
   for (const no of ['x.@b', 'x/@b', '9@b']) assert.equal(askedFor(no), undefined)
@@ -282,4 +283,9 @@ test('Signs don’t pile up on one letter, whatever stands between them', () => 
   assert.ok(unpiled(many).length < 12, unpiled(many).length)
   assert.ok(plainName(many).length < 12)
   assert.equal(unpiled('👩‍👩‍👧 é కా'), '👩‍👩‍👧 é కా')
+})
+
+test('people are found by any word of their name, and in the middle of one where a script has no blanks', () => {
+  for (const [name, word] of [['✨Mia', 'mi'], ['김민수 kms', '민수'], ['Sean O’Brien', "o'b"], ['Anna Li', 'li'], ['Anna', ''], ['山田太郎', '太郎'], ['Jean-Luc', 'luc']]) assert.ok(hasWord(name, word), `${name} ${word}`)
+  for (const [name, word] of [['Anna', 'nna'], ['Priya', 'riya'], ['Ana1b', 'b']]) assert.ok(!hasWord(name, word), `${name} ${word}`)
 })
