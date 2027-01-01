@@ -10716,15 +10716,23 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
     },
   },
   B864: {
-    words: 'The phone never says that its sound is closed, as an iPhone can: a voice message is gone without a word when it’s sent',
+    words: 'The phone never says that the recorder has stopped or that its sound is closed, as an iPhone can: a voice message is gone without a word when it’s sent, or the app thinks that it still records',
     async run({ ann, ben, pair }) {
-      await ann.enter(pair); await ben.enter(pair); const before = await ben.page.locator('.bubble .sound').count()
-      await ann.page.evaluate(() => { const close = AudioContext.prototype.close; window.soundAsItWas = () => (AudioContext.prototype.close = close); AudioContext.prototype.close = function () { void close.call(this); return new Promise(() => {}) } })
+      await ann.enter(pair); await ben.enter(pair); const before = await ben.page.locator('.bubble .sound').count(), mine = await ann.page.locator('.bubble .sound').count()
+      await ann.page.evaluate(() => {
+        const close = AudioContext.prototype.close, hear = EventTarget.prototype.addEventListener
+        window.soundAsItWas = () => { AudioContext.prototype.close = close; EventTarget.prototype.addEventListener = hear }
+        AudioContext.prototype.close = function () { void close.call(this); return new Promise(() => {}) }
+        EventTarget.prototype.addEventListener = function (name, ...rest) { if (!(this instanceof MediaRecorder && name === 'stop')) hear.call(this, name, ...rest) }
+      })
       try {
         await ann.button('Record a voice message').click(); await until(() => ann.button('Send voice message').count(), 8000); await wait(1500)
         await ann.button('Send voice message').click()
-        const came = await until(async () => (await ben.page.locator('.bubble .sound').count()) > before, 12_000).then(() => true, () => false)
-        return { there: !came, seen: { came } }
+        const came = Boolean(await until(async () => (await ben.page.locator('.bubble .sound').count()) > before, 12_000))
+        if (!came) return { there: true, seen: { came } }
+        await until(async () => (await ann.page.locator('.bubble .sound').count()) > mine, 8000); await ann.page.locator('.bubble .sound-play').last().click(); await wait(1200)
+        const still = await ann.page.getByText('You’re recording. Finish that first.').count()
+        return { there: still > 0, seen: { came, still } }
       } finally { await ann.page.evaluate(() => window.soundAsItWas()); await ann.reload() }
     },
   },

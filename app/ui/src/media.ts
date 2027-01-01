@@ -446,7 +446,7 @@ export class VoiceRecorder {
     context.createMediaStreamSource(stream).connect(meter)
     const samples = new Float32Array(meter.fftSize)
     voice.recorder.ondataavailable = ({ data }) => voice.chunks.push(data)
-    voice.recorder.addEventListener('stop', () => { VoiceRecorder.running--; if (!VoiceRecorder.running) window.NacreScreen?.records?.(false); stayAwake('voice', VoiceRecorder.running > 0); voice.over = performance.now(); clearInterval(voice.timer) })
+    voice.recorder.addEventListener('stop', voice.isOver)
     // Somebody calls on the phone, or talks to the phone itself: another app has the microphone now, and the rest would be empty.
     if (APPLE_TOUCH) stream.getAudioTracks()[0]?.addEventListener('mute', () => { if (voice.recorder.state !== 'inactive') voice.recorder.stop() })
     voice.recorder.start(250)
@@ -466,6 +466,16 @@ export class VoiceRecorder {
   /** Nothing is recorded any more. Without `cancel` or `finish` before, the microphone is gone. */
   stopped = () => this.over > 0
 
+  /** Once for each recording. Otherwise nothing else could be played any more. */
+  private isOver = () => {
+    if (this.over) return
+    this.over = performance.now()
+    clearInterval(this.timer)
+    VoiceRecorder.running--
+    if (!VoiceRecorder.running) window.NacreScreen?.records?.(false)
+    stayAwake('voice', VoiceRecorder.running > 0)
+  }
+
   private ended: Promise<void> | null = null
   private end = () => (this.ended ??= this.stop())
   private async stop() {
@@ -474,6 +484,7 @@ export class VoiceRecorder {
     // The last piece comes just before that, also when it stopped by itself. A phone whose sound is in use elsewhere
     // may never say so, and what was spoken until then is here already.
     await Promise.race([this.isStopped, new Promise((done) => setTimeout(done, 3000))])
+    this.isOver()
     this.stream.getTracks().forEach((track) => track.stop())
     // Nothing waits for that: an iPhone can leave it open for good.
     void this.context.close().catch(() => {})
