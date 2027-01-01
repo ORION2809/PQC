@@ -185,6 +185,69 @@ impl Pictured {
     }
 }
 
+/// What the group was called, or looked like, before this user changed it. It's kept until the server has the new one.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Earlier<T> {
+    was: Option<T>,
+    #[serde(default)]
+    is_unsure: bool,
+    /// When they gave it others since then, which the server didn't have either.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    waited: Vec<u64>,
+}
+
+impl<T: Clone> Earlier<T> {
+    /// This user changes it, and the server didn't answer.
+    fn note(earlier: &mut Option<Self>, now: Option<&T>, at: Option<u64>, is_unsure: bool) {
+        match earlier {
+            Some(earlier) => earlier.waited.extend(at),
+            None => {
+                let (was, waited) = (now.cloned(), Vec::new());
+                *earlier = Some(Self {
+                    was,
+                    is_unsure,
+                    waited,
+                });
+            }
+        }
+    }
+}
+
+/// When this user gave the group the last names, and the last pictures, that the server didn't take. They were no
+/// admin any more. What their other devices, and the note in the account, still say of it doesn't count.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Refused {
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    named: BTreeSet<u64>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pictured: BTreeSet<u64>,
+}
+
+impl Refused {
+    const MOST: usize = 8;
+
+    fn is_none(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn add(&mut self, more: Self) {
+        self.named.extend(more.named);
+        self.pictured.extend(more.pictured);
+        for all in [&mut self.named, &mut self.pictured] {
+            while all.len() > Self::MOST {
+                all.pop_first();
+            }
+        }
+    }
+
+    /// Returns whether there was any.
+    fn take_out_of(&self, named: &mut Option<Named>, pictured: &mut Option<Pictured>) -> bool {
+        let is_name = named.take_if(|one| self.named.contains(&one.at)).is_some();
+        let pictured = pictured.take_if(|one| self.pictured.contains(&one.at));
+        is_name || pictured.is_some()
+    }
+}
+
 /// All that is signed.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(from = "Written", into = "Written")]
@@ -391,6 +454,16 @@ struct Book {
     pictured_here: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pictured_unsure: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    named_before: Option<Earlier<Named>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pictured_before: Option<Earlier<Pictured>>,
+    #[serde(default, skip_serializing_if = "Refused::is_none")]
+    refused: Refused,
+    /// Who belongs here only by an invitation, as long as it hasn't led into the group, or this device is new and its
+    /// user's others can know better. Nobody else hears of them until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    invited_by: Option<OwnedUserId>,
     /// The same about people who are out, with how often they had gone before that.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     out_unsure: BTreeMap<OwnedUserId, u64>,
@@ -636,6 +709,14 @@ impl Book {
             .any(|all| all.contains(user))
     }
 
+    /// Whether this device knows who belongs in the group, and this one doesn't, or not any more.
+    fn knows_better_than(&self, host: &UserId, own: &UserId) -> bool {
+        let others = self.words.inside.keys();
+        let mut others = others.filter(|user| *user != host && *user != own);
+        !self.words.has(host)
+            && (self.words.was_taken_out(host) || others.any(|user| self.words.has(user)))
+    }
+
     /// Take in what somebody says, and note by whose word that is. What the user's own devices say can
     /// rest on what others said as well, and this device's own words come back to it.
     fn take_in(&mut self, words: &Words, by: &By) {
@@ -845,6 +926,9 @@ impl Book {
     /// What this user says to the others, or to their own devices, leaves out what is only good enough for
     /// this one, and whoever was named and isn't `there`.
     fn is_sure(&mut self, there: Option<&BTreeSet<OwnedUserId>>) {
+        if let Some(host) = self.invited_by.clone() {
+            self.take_back_host(&host);
+        }
         // Nobody has seen these yet. If this device passed them on, they'd come from it and not from the one that
         // named them, also once that one is removed.
         for user in self
@@ -925,7 +1009,13 @@ impl Book {
                 self.words.at.remove(&user);
             }
         }
-        // They can have given it a name and a picture as well.
+        // They can have given it a name and a picture as well, also before this user gave it another one.
+        if let Some(before) = &mut self.named_before {
+            before.was = None;
+        }
+        if let Some(before) = &mut self.pictured_before {
+            before.was = None;
+        }
         if !self.named_here {
             self.named = None;
         }
@@ -1236,7 +1326,11 @@ impl Book {
             hosts,
             old,
             out,
+            refused,
         } = known;
+        self.refuse(refused);
+        self.refused
+            .take_out_of(&mut said.named, &mut said.pictured);
         if is_new {
             self.old.extend(old);
         } else {
@@ -1275,6 +1369,7 @@ impl Book {
             if is_news || self.named_unsure {
                 self.named = Some(named);
                 self.named_unsure = false;
+                self.named_before = None;
             }
         }
         let pictured = said.pictured;
@@ -1285,6 +1380,57 @@ impl Book {
             if is_news || self.pictured_unsure {
                 self.pictured = Some(pictured);
                 self.pictured_unsure = false;
+                self.pictured_before = None;
+            }
+        }
+    }
+
+    /// The names and the pictures from then don't count for anybody else. The one before is back, with its own time, or
+    /// whatever somebody signed meanwhile.
+    fn refuse(&mut self, refused: Refused) {
+        if (self.named.as_ref()).is_some_and(|one| refused.named.contains(&one.at)) {
+            let before = self.named_before.take();
+            (self.named, self.named_unsure) =
+                before.map_or((None, false), |one| (one.was, one.is_unsure));
+            self.named_here = false;
+            self.read.clear();
+        }
+        if (self.pictured.as_ref()).is_some_and(|one| refused.pictured.contains(&one.at)) {
+            let before = self.pictured_before.take();
+            (self.pictured, self.pictured_unsure) =
+                before.map_or((None, false), |one| (one.was, one.is_unsure));
+            self.pictured_here = false;
+            self.read.clear();
+        }
+        self.refused.add(refused);
+    }
+
+    /// They belonged here only by an invitation that nobody signed.
+    fn take_back_host(&mut self, host: &UserId) {
+        self.words.inside.remove(host);
+        self.words.at.remove(host);
+        self.hosts.remove(host);
+        self.invited_by = None;
+    }
+
+    /// Another device of this user says who belongs in the group. Whoever invited them counts only for one that knew
+    /// nothing of it. The server can hide from a new device that its user is in there, and show an invitation.
+    fn compare_hosts(&mut self, known: &mut Known, own: &UserId, is_new: bool) {
+        let words = &known.said.words;
+        if let Some(host) = self.invited_by.clone()
+            && !words.has(&host)
+            && (words.inside.keys()).any(|user| *user != host && *user != own && words.has(user))
+        {
+            self.take_back_host(&host);
+        }
+        if is_new {
+            return;
+        }
+        for host in known.hosts.clone() {
+            if known.said.words.has(&host) && self.knows_better_than(&host, own) {
+                known.said.words.inside.remove(&host);
+                known.said.words.at.remove(&host);
+                known.hosts.remove(&host);
             }
         }
     }
@@ -1527,9 +1673,15 @@ async fn note_let_in(
     Ok(())
 }
 
-/// This user gave the group its name.
-pub(crate) async fn call_it(room: &Room, name: &str) -> Result<()> {
+/// This user gave the group its name. `is_there` says whether the server has it.
+pub(crate) async fn call_it(room: &Room, name: &str, is_there: bool) -> Result<()> {
     change(room, |book| {
+        if is_there {
+            book.named_before = None;
+        } else {
+            let (now, at) = (book.named.as_ref(), book.named.as_ref().map(|one| one.at));
+            Earlier::note(&mut book.named_before, now, at, book.named_unsure);
+        }
         let last = book.named.as_ref().map_or(0, |named| named.at);
         let last = if is_to_come(last) { 0 } else { last };
         book.named = Some(Named {
@@ -1551,8 +1703,17 @@ pub(crate) async fn name(room: &Room) -> Option<String> {
 }
 
 /// This user gave the group its picture, or took it away.
-pub(crate) async fn picture_it(room: &Room, picture: Picture) -> Result<()> {
+pub(crate) async fn picture_it(room: &Room, picture: Picture, is_there: bool) -> Result<()> {
     change(room, |book| {
+        if is_there {
+            book.pictured_before = None;
+        } else {
+            let (now, at) = (
+                book.pictured.as_ref(),
+                book.pictured.as_ref().map(|one| one.at),
+            );
+            Earlier::note(&mut book.pictured_before, now, at, book.pictured_unsure);
+        }
         let last = book.pictured.as_ref().map_or(0, |known| known.at);
         let last = if is_to_come(last) { 0 } else { last };
         let at = to_sign().max(last.saturating_add(1));
@@ -1568,34 +1729,151 @@ pub(crate) async fn picture_it(room: &Room, picture: Picture) -> Result<()> {
 /// By then the news after a break are there.
 pub(crate) const NEWS: Duration = Duration::from_secs(3);
 
-/// The server didn't take a name that this user gave the group, because they aren't an admin any more, and the others
-/// don't count it either. What the server says stands until somebody signs another one.
-pub(crate) async fn not_named(room: &Room, refused: &str) -> Result<bool> {
-    if may_set(room, room.own_user_id(), StateEventType::RoomName).await
-        || name(room).await.as_deref() != Some(refused)
-    {
-        return Ok(false);
-    }
-    let now = room.name().map(|name| Named { name, at: 0 });
-    change(room, |book| {
-        (book.named, book.named_here, book.named_unsure) = (now, false, true);
-    })
-    .await?;
-    Ok(true)
+/// What of a group this user changed, and the server didn't have it yet when this device last heard.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Look {
+    Name,
+    Picture,
 }
 
-/// The same for a picture, or for none.
-pub(crate) async fn not_pictured(room: &Room, refused: Option<&str>) -> Result<bool> {
-    if may_set(room, room.own_user_id(), StateEventType::RoomAvatar).await
-        || picture(room, None).await.as_deref() != refused
-    {
-        return Ok(false);
+impl Look {
+    fn what(self) -> StateEventType {
+        match self {
+            Self::Name => StateEventType::RoomName,
+            Self::Picture => StateEventType::RoomAvatar,
+        }
     }
+}
+
+pub(crate) async fn is_waiting(room: &Room, look: Look) -> bool {
+    let book: Result<Book> = load(&room.client(), &key(room)).await;
+    book.is_ok_and(|book| match look {
+        Look::Name => book.named_before.is_some(),
+        Look::Picture => book.pictured_before.is_some(),
+    })
+}
+
+/// The name, or the address of the picture, that somebody signed.
+pub(crate) async fn says(room: &Room, look: Look) -> Option<String> {
+    let book: Book = load(&room.client(), &key(room)).await.ok()?;
+    book.says(look)
+}
+
+/// The server has it now, or the same one from somebody else. `says` is the name, or the address of the picture.
+pub(crate) async fn is_there(room: &Room, look: Look, says: Option<&str>) -> Result<()> {
     change(room, |book| {
-        (book.pictured, book.pictured_here, book.pictured_unsure) = (None, false, false);
+        if book.says(look).as_deref() == says {
+            match look {
+                Look::Name => book.named_before = None,
+                Look::Picture => book.pictured_before = None,
+            }
+        }
+    })
+    .await
+    .map(drop)
+}
+
+/// The server didn't take a name or a picture that this user gave the group, because they aren't an admin any more, and
+/// the others don't count it either. So the one before is back, and not what the server shows: nobody has signed that.
+///
+/// Returns nothing if another one counts by now, and false if this device still takes the user for an admin.
+pub(crate) async fn not_taken(
+    room: &Room,
+    look: Look,
+    refused: Option<&str>,
+) -> Result<Option<bool>> {
+    let own = room.own_user_id();
+    let may = may_set(room, own, look.what()).await;
+    if !may {
+        // Only the answer got lost. Or those who are in the group read it while this user was still an admin.
+        let book: Book = load(&room.client(), &key(room)).await?;
+        let (says, at) = (refused.unwrap_or_default(), book.time_of(look));
+        if may_have_set(room, own, look.what(), says, at.unwrap_or_default()).await
+            || was_read_in_time(room, look, at).await
+        {
+            is_there(room, look, refused).await?;
+            return Ok(None);
+        }
+    }
+    let mut is_done = None;
+    change(room, |book| {
+        let is_waiting = match look {
+            Look::Name => book.named_before.is_some(),
+            Look::Picture => book.pictured_before.is_some(),
+        };
+        if !is_waiting || book.says(look).as_deref() != refused {
+            return;
+        }
+        is_done = Some(!may);
+        if may {
+            return;
+        }
+        let waited = match look {
+            Look::Name => book.named_before.as_ref().map(|one| one.waited.clone()),
+            Look::Picture => book.pictured_before.as_ref().map(|one| one.waited.clone()),
+        };
+        let waited = waited.unwrap_or_default().into_iter();
+        let waited = waited.chain(book.time_of(look)).collect();
+        let mut all = Refused::default();
+        match look {
+            Look::Name => all.named = waited,
+            Look::Picture => all.pictured = waited,
+        }
+        book.refuse(all);
     })
     .await?;
-    Ok(true)
+    if is_done == Some(true) {
+        // Somebody can have signed a newer one than that meanwhile.
+        if let Err(error) = learn(room).await {
+            tracing::info!("What others said about a group is looked at later: {error}");
+        }
+    }
+    Ok(is_done)
+}
+
+/// Whether this user signed it for the group before somebody took the role away, by the server's clock. Whoever has
+/// read it by then goes on with it, and signs it once more if nobody else can.
+async fn was_read_in_time(room: &Room, look: Look, at: Option<u64>) -> bool {
+    let find = async |what: StateEventType, key: &str| {
+        let event = room.get_state_event(what, key).await.ok()??;
+        let RawAnySyncOrStrippedState::Sync(event) = event else {
+            return None;
+        };
+        event.deserialize_as_unchecked::<Value>().ok()
+    };
+    let own = room.own_user_id();
+    let (Some(words), Some(levels)) = (
+        find(StateEventType::from(PEOPLE), own.as_str()).await,
+        find(StateEventType::RoomPowerLevels, "").await,
+    ) else {
+        return false;
+    };
+    let when = |event: &Value| event["origin_server_ts"].as_u64();
+    let Ok(signed) = serde_json::from_value::<Signed>(words["content"].clone()) else {
+        return false;
+    };
+    let said = signed.read(room, own).await.unwrap_or_default();
+    let said = match look {
+        Look::Name => said.named.map(|one| one.at),
+        Look::Picture => said.pictured.map(|one| one.at),
+    };
+    at.is_some() && said == at && when(&words) < when(&levels)
+}
+
+impl Book {
+    fn time_of(&self, look: Look) -> Option<u64> {
+        match look {
+            Look::Name => self.named.as_ref().map(|one| one.at),
+            Look::Picture => self.pictured.as_ref().map(|one| one.at),
+        }
+    }
+
+    fn says(&self, look: Look) -> Option<String> {
+        match look {
+            Look::Name => self.named.as_ref().map(|one| one.name.clone()),
+            Look::Picture => self.pictured.as_ref()?.picture.clone().address(),
+        }
+    }
 }
 
 /// What the group looks like, if somebody in it signed that, or else as the server says.
@@ -2344,11 +2622,26 @@ async fn last_words_of(room: &Room, user: &UserId) -> Result<(Option<Signed>, bo
 
 /// This user accepted the invitation of someone, and so believes whom that person let in. What this user
 /// said before comes first: they may have been in the group when that person went the last time.
+///
+/// Nobody has signed the invitation. The server can show one into a group that this device knows, in the name of
+/// somebody who was taken out of it or never was in it. So there the host belongs in it by the word of the others,
+/// like everybody else.
 pub(crate) async fn accepted(room: &Room, host: &UserId) -> Result<()> {
     if let Err(error) = learn_from(room, BTreeMap::new(), None).await {
         tracing::warn!("What was noted about a chat isn't known: {error}");
     }
+    let own = room.own_user_id();
     change(room, |book| {
+        // The invitation that they accepted before led nowhere.
+        if let Some(other) = book.invited_by.clone().filter(|other| other != host) {
+            book.take_back_host(&other);
+        }
+        if book.knows_better_than(host, own) {
+            return;
+        }
+        if !book.words.has(host) {
+            book.invited_by = Some(host.to_owned());
+        }
         book.words.let_in(host);
         book.hosts.insert(host.to_owned());
     })
@@ -2356,8 +2649,33 @@ pub(crate) async fn accepted(room: &Room, host: &UserId) -> Result<()> {
     Ok(())
 }
 
+/// The invitation wasn't good any more. Somebody else can ask this user in later.
+pub(crate) async fn not_accepted(room: &Room, host: &UserId) -> Result<()> {
+    change(room, |book| {
+        if book.invited_by.as_deref() == Some(host) {
+            book.take_back_host(host);
+        }
+    })
+    .await?;
+    Ok(())
+}
+
+/// Whoever invited this user belongs here for good once they're in the group, and no other device of theirs can still
+/// say that it knows the group better.
+async fn settle_host(room: &Room) -> Result<()> {
+    let book: Book = load(&room.client(), &key(room)).await?;
+    if book.invited_by.is_some()
+        && room.state() == RoomState::Joined
+        && !crate::own::is_new(&room.client()).await?
+    {
+        change(room, |book| book.invited_by = None).await?;
+    }
+    Ok(())
+}
+
 /// The same once this user is in the chat, and can read there what they said themselves back then.
 pub(crate) async fn came_in(room: &Room, host: &UserId) -> Result<()> {
+    settle_host(room).await?;
     let own = room.own_user_id();
     let Some(signed) = words_of(room, own).await else {
         return Ok(());
@@ -2751,6 +3069,9 @@ async fn learn_from(
             said.named.as_ref().map(|one| one.at),
             said.pictured.as_ref().map(|one| one.at),
         ];
+        if user == own {
+            (book.refused).take_out_of(&mut said.named, &mut said.pictured);
+        }
         let now = words_until() + CLOCKS_DIFFER;
         let again = again || latest.into_iter().flatten().max() > Some(now);
         let named = match said.named {
@@ -2773,6 +3094,10 @@ async fn learn_from(
         let are_there = everyone_there(room).await?;
         book = change(room, |book| {
             if let Some((named, may)) = named {
+                // Somebody who may says it as well.
+                if may && user != own {
+                    book.refused.named.remove(&named.at);
+                }
                 // One from days to come was believed by mistake.
                 let known = book.named.as_ref().filter(|one| one.at <= now);
                 let known = known.map(Named::order);
@@ -2780,15 +3105,20 @@ async fn learn_from(
                     book.named = Some(named);
                     book.named_here = false;
                     book.named_unsure = !may;
+                    book.named_before = None;
                 }
             }
             if let Some((pictured, may)) = pictured {
+                if may && user != own {
+                    book.refused.pictured.remove(&pictured.at);
+                }
                 let known = book.pictured.as_ref().filter(|one| one.at <= now);
                 let known = known.map(Pictured::order);
                 if counts_more(known, book.pictured_unsure, pictured.order(), may) {
                     book.pictured = Some(pictured);
                     book.pictured_here = false;
                     book.pictured_unsure = !may;
+                    book.pictured_before = None;
                 }
             }
             let outside = book.words.outside.clone();
@@ -3363,6 +3693,8 @@ pub(crate) struct Known {
     /// Whom this user took out lately, on any device. The messages of each of them say so.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     out: Vec<Out>,
+    #[serde(default, skip_serializing_if = "Refused::is_none")]
+    refused: Refused,
 }
 
 impl Known {
@@ -3391,6 +3723,7 @@ const PEOPLE_AT_ONCE: usize = 100;
 /// What this device knows about a group, in parts that fit into a message. If not `all` of it, then only what
 /// the user's others haven't heard from it. With what they have heard once all of these got there.
 pub(crate) async fn known(room: &Room, all: bool) -> Result<(Vec<Known>, Told)> {
+    settle_host(room).await?;
     let mut book: Book = load(&room.client(), &key(room)).await?;
     if book.words == Words::default() {
         return Ok(Default::default());
@@ -3454,7 +3787,8 @@ impl Book {
             (user.clone(), numbers)
         });
         let out = self.out_to_say(right_now());
-        let rest = serde_json::to_vec(&(&self.named, &self.pictured, &self.hosts, &out))?;
+        let look = (&self.named, &self.pictured, &self.refused);
+        let rest = serde_json::to_vec(&(look, &self.hosts, &out))?;
         let rest = Sha256::digest(rest)[..16]
             .iter()
             .map(|byte| format!("{byte:02x}"))
@@ -3507,6 +3841,7 @@ impl Book {
             first.said.named = self.named;
             first.said.pictured = self.pictured;
             first.hosts = self.hosts;
+            first.refused = self.refused.clone();
             if !out.is_empty() {
                 parts.push(Known {
                     out,
@@ -3554,7 +3889,11 @@ pub(crate) async fn hear(
         known.without_what_was_heard();
     }
     let before: Book = load(client, &key_of(room)).await?;
+    let own = client.user_id().map(ToOwned::to_owned);
     let after = change_at(client, room, |book| {
+        if let Some(own) = own {
+            book.compare_hosts(&mut known, &own, is_new);
+        }
         book.hear(known, is_new, right_now(), words_until(), by);
     })
     .await?;
@@ -3860,6 +4199,7 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
     if !room.are_members_synced() {
         let _ = crate::error::soon(room.sync_members()).await;
     }
+    settle_host(room).await?;
     let mut book = read_with_care(room).await?;
     // The server can still say no, and then they'd be out for everybody else.
     for user in Asking::all_in(room) {
@@ -3928,7 +4268,11 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
     }
     book.words.that_fits(&book.out_here);
     let own_words = book.for_own_devices(noted.as_ref().map(|noted| &noted.words));
-    let (said, noted) = (said.unwrap_or_default(), noted.unwrap_or_default());
+    let (mut said, mut noted) = (said.unwrap_or_default(), noted.unwrap_or_default());
+    // If this user is an admin again one day, it would count for the others after all.
+    let refused = &book.refused;
+    let says_refused = refused.take_out_of(&mut said.named, &mut said.pictured);
+    let notes_refused = refused.take_out_of(&mut noted.named, &mut noted.pictured);
     let (who, without_devices) = known_as(room, &book).await?;
     change(room, |book| book.knew.extend(without_devices)).await?;
     // Without a name for their keys it would be left out below, and published again and again.
@@ -3957,6 +4301,7 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
         || book.named_here && said.named != book.named
         || book.pictured_here && said.pictured != book.pictured;
     let mut to_say = is_old(&said.who)
+        || says_refused
         || book.mine.iter().any(|user| {
             let is_there = book.words.has(user) && who.contains_key(user);
             let unheard = is_there && said.words.most(user) < book.words.most(user);
@@ -3995,6 +4340,7 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
     // they are.
     let knows_more = who.keys().any(|user| !noted.who.contains_key(user));
     let to_note = is_old(&noted.who)
+        || notes_refused
         || knows_more
         || !noted.words.covers(&own_words)
         || !noted.words.knows_when(&own_words)
@@ -4337,7 +4683,7 @@ mod tests {
 
     use super::{
         Again, Book, By, CLOCKS_DIFFER, Duration, Instant, Known, MOST, MOST_OUT, Named, Out,
-        Pictured, Said, Who, Words,
+        Pictured, Refused, Said, Who, Words,
     };
     use crate::names::Picture;
 
@@ -5375,6 +5721,120 @@ mod tests {
         book.named = known("For good", u64::MAX / 2).said.named;
         book.hear(known("Garden", now + 1), false, now, now, "");
         assert_eq!(name(&book).as_deref(), Some("Garden"));
+    }
+
+    #[test]
+    fn a_refused_name_leaves_the_one_before() {
+        let now = 1_000_000_000;
+        let named = |name: &str, at: u64| {
+            Some(Named {
+                name: name.to_owned(),
+                at,
+            })
+        };
+        let refused = || Refused {
+            named: [now].into(),
+            ..Refused::default()
+        };
+        let mut here = Book {
+            named: named("Boat", now),
+            named_here: true,
+            named_before: Some(super::Earlier {
+                was: named("Crew", 5),
+                is_unsure: false,
+                waited: Vec::new(),
+            }),
+            ..Book::default()
+        };
+        here.read.insert("@ann:x".to_owned(), "words".to_owned());
+        here.refuse(refused());
+        assert_eq!(here.named, named("Crew", 5));
+        assert!(here.named_before.is_none() && !here.named_here && here.read.is_empty());
+        // Another one that came since stays.
+        here.named = named("Garden", now + 1);
+        here.refuse(refused());
+        assert_eq!(here.named, named("Garden", now + 1));
+
+        // The user's other device heard of it, and hears that it didn't count.
+        let known = |named: Option<Named>, refused: Refused| {
+            let mut known = Known {
+                refused,
+                ..Known::default()
+            };
+            known.said.named = named;
+            known
+        };
+        let mut laptop = Book {
+            named: named("Boat", now),
+            ..Book::default()
+        };
+        laptop.hear(known(named("Crew", 5), refused()), false, now, now, "PHONE");
+        assert_eq!(laptop.named, named("Crew", 5));
+        // A third one hasn't heard that yet.
+        laptop.hear(
+            known(named("Boat", now), Refused::default()),
+            false,
+            now,
+            now,
+            "TABLET",
+        );
+        assert_eq!(laptop.named, named("Crew", 5));
+    }
+
+    #[test]
+    fn whoever_was_taken_out_invites_nobody_into_a_group_they_know() {
+        let [ann, eve, own] = ["@ann:x", "@eve:x", "@own:x"].map(|one| UserId::parse(one).unwrap());
+        let mut book = Book::default();
+        // Nothing is known of it, or only what belongs to this user.
+        assert!(!book.knows_better_than(&eve, &own));
+        book.words.let_in(&own);
+        assert!(!book.knows_better_than(&eve, &own));
+        book.words.let_in(&eve);
+        assert!(!book.knows_better_than(&eve, &own));
+        book.words.put_out(&eve);
+        assert!(book.knows_better_than(&eve, &own));
+        let mut book = Book::default();
+        book.words.let_in(&ann);
+        assert!(book.knows_better_than(&eve, &own));
+        assert!(!book.knows_better_than(&ann, &own));
+    }
+
+    /// The server hides a group from a new laptop, and shows it an invitation into it from somebody else.
+    #[test]
+    fn a_new_device_brings_nobody_into_a_group_of_the_others() {
+        let [ann, eve, own] = ["@ann:x", "@eve:x", "@own:x"].map(|one| UserId::parse(one).unwrap());
+        let known = |user: &OwnedUserId, hosts: bool| {
+            let mut known = Known::default();
+            known.said.words.let_in(user);
+            known.said.heard = Some(By::new());
+            if hosts {
+                known.hosts.insert(user.clone());
+            }
+            known
+        };
+        let mut laptop = Book {
+            invited_by: Some(eve.clone()),
+            hosts: [eve.clone()].into(),
+            ..Book::default()
+        };
+        laptop.words.let_in(&eve);
+        // It says nothing of her to others.
+        let mut said = laptop.clone();
+        said.is_sure(None);
+        assert!(!said.words.has(&eve) && said.hosts.is_empty());
+        // And the phone knows better.
+        laptop.compare_hosts(&mut known(&ann, true), &own, true);
+        assert!(!laptop.words.has(&eve) && laptop.hosts.is_empty());
+
+        let mut phone = Book::default();
+        phone.words.let_in(&ann);
+        let mut hears = known(&eve, true);
+        phone.compare_hosts(&mut hears, &own, false);
+        assert!(!hears.said.words.has(&eve) && hears.hosts.is_empty());
+        // A group that it has never heard of.
+        let mut hears = known(&eve, true);
+        Book::default().compare_hosts(&mut hears, &own, false);
+        assert!(hears.said.words.has(&eve) && hears.hosts.contains(&eve));
     }
 
     /// The laptop got its new version later, and the server had put Eve into the group by then.

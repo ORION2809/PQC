@@ -257,6 +257,8 @@ but nothing about people who were never seen in the group: a member could make u
 Each device keeps a book of who belongs in each group:
 
 - Whoever makes a group believes themselves. Whoever accepts an invitation believes the person it came from.
+  Nobody signs an invitation, so that holds only for a group of which the device knows nothing yet. In one that it
+  knows, the person belongs there by the word of the others, like everybody else.
 - From there on, everyone whom somebody in the book let in goes into the book, whatever the order is.
 - Whoever leaves or is taken out is out. Letting them in again counts one higher, so the words from
   before don't bring them back. The news that they left counts if it's from after the time in `at`, as both

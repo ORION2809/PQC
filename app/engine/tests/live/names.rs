@@ -327,6 +327,68 @@ async fn the_name_of_a_group_doesnt_get_lost() {
     says_the_name(&alices, &room, "The boat").await;
 }
 
+/// Bob gives the group a new name on a bad line, and isn't an admin any more by the time that the server hears of it.
+/// Then it has the one that Alice signed, on his other device too, and not whatever the server calls it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_that_doesnt_count_gives_way_to_the_signed_one() {
+    let Some(server) = server() else { return };
+    let line = Between::new(&server).await;
+    let ((alice, _, _), (mut bob, bob_id, recovery)) =
+        tokio::join!(register(&server, "alice"), register(&line.address, "bob"));
+    let to_laptop = Liar::new(&server).await;
+    let laptop = super::fresh::signs_in(&to_laptop.address, &bob_id, &recovery).await;
+    let room = group(&alice, &[(&bob, &bob_id)]).await;
+    let role = |on: bool| json!({ "room": room, "user": bob_id, "admin": on });
+    let has_role = |info: &Value, on: bool| {
+        let people = info["people"].as_array().unwrap();
+        let mut people = people.iter();
+        people.any(|one| one["user_id"] == *bob_id && one["admin"] == on)
+    };
+    let info = json!({ "room": room });
+    alice.run("rooms.set_role", role(true)).await;
+    bob.until("the role", "rooms.info", info.clone(), |info| {
+        has_role(info, true)
+    })
+    .await;
+    line.set(|request| {
+        let is_word = request.contains("m.room.name") || request.contains("orion2809.people");
+        (request.starts_with("PUT") && is_word).then(|| (502, json!({})))
+    });
+    let rename = json!({ "room": room, "name": "The boat" });
+    bob.run("rooms.change", rename).await;
+    let is = |list: &Value, name: &str| {
+        let mut rooms = list["rooms"].as_array().unwrap().iter();
+        rooms.any(|one| one["id"] == *room && one["name"] == name)
+    };
+    for one in [&bob, &laptop] {
+        one.until("the new name", "rooms.list", json!({}), |list| {
+            is(list, "The boat")
+        })
+        .await;
+    }
+    alice.run("rooms.set_role", role(false)).await;
+    bob.until("no role", "rooms.info", info, |info| has_role(info, false))
+        .await;
+    line.set(|_| None);
+    let said = bob.event("rooms.not_named", |_| true).await;
+    assert_eq!(said["name"], "Crew");
+    for one in [&bob, &laptop, &alice] {
+        one.until("the old name", "rooms.list", json!({}), |list| {
+            is(list, "Crew")
+        })
+        .await;
+    }
+    // And it goes on from there.
+    let rename = json!({ "room": room, "name": "Garden" });
+    alice.run("rooms.change", rename).await;
+    for one in [&bob, &laptop] {
+        one.until("the newest name", "rooms.list", json!({}), |list| {
+            is(list, "Garden")
+        })
+        .await;
+    }
+}
+
 /// The server writes words of its own into the chat, as the group's new name and as Alice's.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_server_puts_no_words_into_a_note() {

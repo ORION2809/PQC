@@ -49,7 +49,9 @@ use serde_json::{Value, json};
 use crate::{
     Active, Engine, Error, Result,
     aside::{self, What},
-    done, ended, flips, let_in, long, looks,
+    done, ended, flips,
+    let_in::{self, Look},
+    long, looks,
     names::{self, Picture},
     parse,
     timeline::{self, Reader},
@@ -283,7 +285,7 @@ impl Engine {
                 is_a_group(&room).await?;
                 let_in::let_in(&room, &people).await?;
                 let_in::is_made(client, &name, &people).await?;
-                let_in::call_it(&room, &name).await?;
+                let_in::call_it(&room, &name, true).await?;
                 // The others wait for it before they write. If it fails, it's told again later.
                 if let Err(error) = let_in::tell(&room).await {
                     tracing::warn!("Nobody knows yet who is in a new group: {error}");
@@ -291,15 +293,29 @@ impl Engine {
                 Some(json!({ "room": room.room_id() }))
             }
             "rooms.accept" => {
-                let RoomArg { room } = parse(args)?;
+                #[derive(Deserialize)]
+                struct Accept {
+                    room: OwnedRoomId,
+                    /// Whom the person saw there. Nobody, if the device didn't know yet.
+                    #[serde(default)]
+                    from: Option<OwnedUserId>,
+                    #[serde(default)]
+                    seen: bool,
+                }
+                let Accept { room, from, seen } = parse(args)?;
                 let room = self.room(&active, &room)?;
-                let user = match accept(client, &room).await {
-                    Err(error) if error.code == "invitation_over" => {
-                        self.take_away(&active, room);
-                        return Err(error);
-                    }
-                    answer => answer?,
-                };
+                let user =
+                    match accept(client, &room, (seen || from.is_some()).then_some(from)).await {
+                        Err(error) if error.code == "invitation_over" => {
+                            self.take_away(&active, room);
+                            return Err(error);
+                        }
+                        Err(error) if error.code == "invitation_changed" => {
+                            self.emit("rooms.list", room_list(&active).await?);
+                            return Err(error);
+                        }
+                        answer => answer?,
+                    };
                 active.is_back(&room).await?;
                 // They could have archived it before they were taken out.
                 self.out_of_the_archive(&active, &room).await?;
@@ -353,13 +369,17 @@ impl Engine {
                     }
                     // The other admin can have gone in the meantime, or goes at the same moment.
                     let again = async {
-                        let gone = which_admins_go(&room).await;
-                        let gone = gone.unwrap_or_else(|error| {
-                            tracing::warn!("Nobody knows if another admin goes: {error}");
-                            Vec::new()
-                        });
-                        hand_over(&room, &gone).await;
-                        step_back(&room, &gone).await;
+                        match which_admins_go(&room).await {
+                            Ok(gone) => {
+                                hand_over(&room, &gone).await;
+                                step_back(&room, &gone).await;
+                            }
+                            // If the last two admins go at once, each would leave it to the other one.
+                            Err(error) => {
+                                tracing::warn!("Nobody knows if another admin goes: {error}");
+                                hand_over(&room, &[]).await;
+                            }
+                        }
                     };
                     let _ = tokio::time::timeout(Duration::from_secs(8), again).await;
                 }
@@ -430,8 +450,9 @@ impl Engine {
                         return Err(Error::bad_request("Give the group a name."));
                     }
                     let group = other_person(&room).await.is_none();
-
-                    if let Err(error) = crate::error::soon(room.set_name(name.clone())).await {
+                    let named = crate::error::soon(room.set_name(name.clone())).await;
+                    let is_there = named.is_ok();
+                    if let Err(error) = named {
                         // The answer can have got lost, and then the server has the new name and the
                         // people in the group have the old one.
                         if !group
@@ -441,15 +462,12 @@ impl Engine {
                         {
                             return Err(error);
                         }
-                        let (engine, name) = (self.clone(), name.clone());
-                        active.spawn(engine.name_it_later(
-                            Arc::downgrade(&active),
-                            room.clone(),
-                            name,
-                        ));
                     }
                     if group {
-                        let_in::call_it(&room, &name).await?;
+                        let_in::call_it(&room, &name, is_there).await?;
+                        if !is_there {
+                            self.say_it_later(&active, &room, Look::Name, Some(name), None);
+                        }
                         if let Err(error) = let_in::tell(&room).await {
                             tracing::warn!("The others hear of the new name later: {error}");
                             let_in::tell_later(&active, &room);
@@ -465,12 +483,13 @@ impl Engine {
                 if let Some(picture) = picture {
                     use base64::{Engine as _, engine::general_purpose::STANDARD};
                     let group = other_person(&room).await.is_none();
-
+                    let is_there;
+                    let mut info = None;
                     let said = if picture.is_empty() {
                         let gone = crate::error::soon(room.remove_avatar()).await;
+                        is_there = gone.is_ok();
                         if let Err(error) = gone {
-                            self.picture_it_later(&active, &room, group, error, None)
-                                .await?;
+                            may_be_later(&room, group, error).await?;
                         }
                         Picture::none()
                     } else {
@@ -482,20 +501,24 @@ impl Engine {
                         let said = Picture::of("", &bytes);
                         let answer = client.media().upload(&mime, bytes, None);
                         let url = crate::error::soon(answer).await?.content_uri;
-                        let mut info = ImageInfo::new();
-                        info.mimetype = Some(mime.to_string());
+                        let mut about = ImageInfo::new();
+                        about.mimetype = Some(mime.to_string());
+                        info = Some(about);
                         let there =
-                            crate::error::soon(room.set_avatar_url(&url, Some(info.clone()))).await;
+                            crate::error::soon(room.set_avatar_url(&url, info.clone())).await;
+                        is_there = there.is_ok();
                         if let Err(error) = there {
-                            let said = Some((url.clone(), info));
-                            self.picture_it_later(&active, &room, group, error, said)
-                                .await?;
+                            may_be_later(&room, group, error).await?;
                         }
                         let url = url.to_string();
                         Picture { url, ..said }
                     };
                     if group {
-                        let_in::picture_it(&room, said).await?;
+                        let says = said.clone().address();
+                        let_in::picture_it(&room, said, is_there).await?;
+                        if !is_there {
+                            self.say_it_later(&active, &room, Look::Picture, says, info);
+                        }
                         if let Err(error) = let_in::tell(&room).await {
                             tracing::warn!("The others hear of the new picture later: {error}");
                             let_in::tell_later(&active, &room);
@@ -1367,7 +1390,11 @@ async fn late_chat(client: &Client, person: &OwnedUserId) -> Result<Option<Room>
 }
 
 /// With whom the chat is, if it's one for two.
-async fn accept(client: &Client, room: &Room) -> Result<Option<OwnedUserId>> {
+async fn accept(
+    client: &Client,
+    room: &Room,
+    seen: Option<Option<OwnedUserId>>,
+) -> Result<Option<OwnedUserId>> {
     let mut details = room.invite_details().await;
     // A chat shows a moment before the device has stored what the invitation says. On a busy one that
     // takes longer, and without it a chat for two would be taken for a group.
@@ -1388,6 +1415,14 @@ async fn accept(client: &Client, room: &Room) -> Result<Option<OwnedUserId>> {
     // nothing would say any more that it's one for two.
     // The server may leave out what else it knows about them.
     let host = details.map(|details| details.inviter_id);
+    // Whoever invited them says from then on who belongs in the group, and nobody has signed that. The server could put
+    // somebody else there in the moment before the press.
+    if host.is_some() && seen.is_some_and(|from| from != host) {
+        return Err(Error::new(
+            "invitation_changed",
+            "This invitation is from somebody else now. Look at it once more.",
+        ));
+    }
     if let Some(host) = host.as_ref().filter(|_| !direct) {
         let_in::accepted(room, host).await?;
     }
@@ -1401,21 +1436,21 @@ async fn accept(client: &Client, room: &Room) -> Result<Option<OwnedUserId>> {
         is_with(room, inviter).await?;
     }
     // Someone who taps twice, or taps again after a lost answer, is in already.
-    if room.state() != RoomState::Joined {
-        room.join().await.map_err(|error| {
-            // Everyone has left, or it was taken back and this device hasn't heard yet.
-            let said = error
-                .as_client_api_error()
-                .map(|said| said.status_code.as_u16());
-            if matches!(said, Some(403 | 404)) {
-                Error::new(
-                    "invitation_over",
-                    "This invitation isn’t good any more. Ask for a new one.",
-                )
-            } else {
-                error.into()
-            }
-        })?;
+    if room.state() != RoomState::Joined
+        && let Err(error) = room.join().await
+    {
+        // Everyone has left, or it was taken back and this device hasn't heard yet.
+        let said = error.as_client_api_error();
+        if !matches!(said.map(|said| said.status_code.as_u16()), Some(403 | 404)) {
+            return Err(error.into());
+        }
+        if let Some(host) = into_group {
+            let_in::not_accepted(room, &host).await?;
+        }
+        return Err(Error::new(
+            "invitation_over",
+            "This invitation isn’t good any more. Ask for a new one.",
+        ));
     }
     // Without an invitation to read, because this person is in already, nobody knows here what it is. As a
     // group, a chat for two could never be written in again.
@@ -1451,7 +1486,7 @@ async fn accept_from(active: &Active, user: &UserId) -> Option<Room> {
             // The server can make an invitation out of an old chat.
             && !crate::gone::has_messages(&room).await
             // It may be gone since. Then a new one is made.
-            && accept(&active.client, &room).await.is_ok()
+            && accept(&active.client, &room, Some(Some(user.to_owned()))).await.is_ok()
             && active.is_back(&room).await.is_ok()
         {
             return Some(room);
@@ -2471,16 +2506,20 @@ async fn name_it_as_signed(room: Room) {
             return;
         }
         if room.name().is_some_and(|there| there.trim() != name)
-            && let Err(error) = crate::error::soon(room.set_name(name)).await
+            && let Err(error) = crate::error::soon(room.set_name(name.clone())).await
         {
             tracing::info!("The server keeps another name for a group: {error}");
+            continue;
+        }
+        if let Err(error) = let_in::is_there(&room, Look::Name, Some(&name)).await {
+            tracing::warn!("A group's new name is said once more: {error}");
         }
     }
 }
 
 /// A group that was renamed without a connection, and the app was closed before the server heard of it. Those who are
 /// in the group read the right name. Whoever is asked into it would read the old one.
-pub(crate) async fn name_as_signed_everywhere(account: Weak<Active>) {
+pub(crate) async fn name_as_signed_everywhere(engine: &Engine, account: Weak<Active>) {
     let Some(rooms) = account.upgrade().map(|active| active.client.joined_rooms()) else {
         return;
     };
@@ -2488,7 +2527,17 @@ pub(crate) async fn name_as_signed_everywhere(account: Weak<Active>) {
         if account.strong_count() == 0 {
             return;
         }
-        let Some(name) = let_in::name(&room).await else {
+        let mut is_waiting = false;
+        for look in [Look::Name, Look::Picture] {
+            if let_in::is_waiting(&room, look).await
+                && let Some(active) = account.upgrade()
+            {
+                is_waiting |= look == Look::Name;
+                let says = let_in::says(&room, look).await;
+                engine.say_it_later(&active, &room, look, says, None);
+            }
+        }
+        let Some(name) = let_in::name(&room).await.filter(|_| !is_waiting) else {
             continue;
         };
         if room.name().is_some_and(|there| there.trim() == name)
@@ -2518,103 +2567,115 @@ pub(crate) async fn name_as_signed_everywhere(account: Weak<Active>) {
     }
 }
 
-impl Engine {
-    /// How long messages stay is said again until the server has it, and so is the name of a group.
-    async fn name_it_later(self, account: Weak<Active>, room: Room, name: String) {
-        for wait in [2, 5, 10, 30, 60, 300, 900] {
-            tokio::time::sleep(Duration::from_secs(wait)).await;
-            let is_newest = let_in::name(&room).await.as_ref() == Some(&name);
-            if !is_newest || room.state() != RoomState::Joined {
-                return;
-            }
-            match crate::error::soon(room.set_name(name.clone())).await {
-                Err(error) if error.is_for_now() => (),
-                // Somebody took the role away meanwhile. The others don't count this name, and here it would stand
-                // for good.
-                Err(error) if error.code == "forbidden" => {
-                    // The news of who did it, and of what else happened, comes at the same time.
-                    tokio::time::sleep(let_in::NEWS).await;
-                    match let_in::not_named(&room, &name).await {
-                        Ok(true) => (),
-                        Ok(false) => return,
-                        Err(error) => {
-                            tracing::warn!("A group has a name that only this device has: {error}");
-                            return;
-                        }
-                    }
-                    let name = crate::rooms::name(&room).await;
-                    self.emit("rooms.not_named", json!({ "name": name }));
-                    if let Some(active) = account.upgrade()
-                        && let Ok(list) = room_list(&active).await
-                    {
-                        self.emit("rooms.list", list);
-                    }
-                    return;
-                }
-                _ => return,
-            }
-        }
+/// A new picture of a group, or none, that the server didn't answer to can be said again if this user may give it one.
+async fn may_be_later(room: &Room, group: bool, error: Error) -> Result<()> {
+    let may = || let_in::may_set(room, room.own_user_id(), StateEventType::RoomAvatar);
+    if group && error.is_for_now() && may().await {
+        return Ok(());
     }
+    Err(error)
+}
 
-    /// The server didn't answer to a group's new picture, or to none. As with the name: the answer can have got lost,
-    /// and then the server has the new one and the people in the group have the old one.
-    async fn picture_it_later(
+impl Engine {
+    /// The server didn't answer to a group's new name. As with how long messages stay, it's said again until the server
+    /// has it: that answer can have got lost, and whoever is asked into the group later reads what the server has.
+    fn say_it_later(
         &self,
         active: &Arc<Active>,
         room: &Room,
-        group: bool,
-        error: Error,
-        said: Option<(matrix_sdk::ruma::OwnedMxcUri, ImageInfo)>,
-    ) -> Result<()> {
-        if !group
-            || !error.is_for_now()
-            || !let_in::may_set(room, room.own_user_id(), StateEventType::RoomAvatar).await
-        {
-            return Err(error);
-        }
+        look: Look,
+        says: Option<String>,
+        info: Option<ImageInfo>,
+    ) {
+        // Only the last one goes on for each.
+        type Turns = HashMap<(OwnedUserId, OwnedRoomId, bool), u64>;
+        static TURNS: LazyLock<std::sync::Mutex<Turns>> = LazyLock::new(Default::default);
+        let place = (
+            room.own_user_id().to_owned(),
+            room.room_id().to_owned(),
+            look == Look::Name,
+        );
+        let turn = {
+            let mut turns = TURNS.lock().expect("not poisoned");
+            let turn = turns.entry(place.clone()).or_default();
+            *turn += 1;
+            *turn
+        };
+        let is_last = move || TURNS.lock().expect("not poisoned").get(&place) == Some(&turn);
         let (engine, account, room) = (self.clone(), Arc::downgrade(active), room.clone());
         active.spawn(async move {
-            let url = said.as_ref().map(|(url, _)| url.to_string());
-            for wait in [2, 5, 10, 30, 60, 300, 900] {
+            for wait in [2, 5, 10, 30, 60, 300]
+                .into_iter()
+                .chain(std::iter::repeat(900))
+            {
                 tokio::time::sleep(Duration::from_secs(wait)).await;
-                if let_in::picture(&room, None).await != url || room.state() != RoomState::Joined {
+                if !is_last()
+                    || account.strong_count() == 0
+                    || room.state() != RoomState::Joined
+                    || !let_in::is_waiting(&room, look).await
+                    || let_in::says(&room, look).await != says
+                {
                     return;
                 }
-                let told = match &said {
-                    Some((url, info)) => {
-                        crate::error::soon(room.set_avatar_url(url, Some(info.clone()))).await
+                let told = match (look, &says) {
+                    (Look::Name, name) => {
+                        let name = name.clone().unwrap_or_default();
+                        crate::error::soon(room.set_name(name)).await.map(drop)
                     }
-                    None => crate::error::soon(room.remove_avatar()).await,
+                    (Look::Picture, Some(url)) => {
+                        let url = url.as_str().into();
+                        let told = room.set_avatar_url(url, info.clone());
+                        crate::error::soon(told).await.map(drop)
+                    }
+                    (Look::Picture, None) => {
+                        crate::error::soon(room.remove_avatar()).await.map(drop)
+                    }
                 };
-                let Err(error) = told else { return };
-                if error.code == "forbidden" {
-                    // See `name_it_later`.
-                    tokio::time::sleep(let_in::NEWS).await;
-                    match let_in::not_pictured(&room, url.as_deref()).await {
-                        Ok(true) => (),
-                        Ok(false) => return,
-                        Err(error) => {
-                            tracing::warn!(
-                                "A group has a picture that only this device has: {error}"
-                            );
-                            return;
-                        }
-                    }
-                    let name = name(&room).await;
-                    engine.emit("rooms.not_pictured", json!({ "name": name }));
-                    if let Some(active) = account.upgrade()
-                        && let Ok(list) = room_list(&active).await
-                    {
-                        engine.emit("rooms.list", list);
+                let Err(error) = told else {
+                    if let Err(error) = let_in::is_there(&room, look, says.as_deref()).await {
+                        tracing::warn!("A group's new look is said once more: {error}");
                     }
                     return;
+                };
+                if error.is_for_now() {
+                    continue;
                 }
-                if !error.is_for_now() {
+                if error.code != "forbidden" {
                     return;
                 }
+                // Somebody took the role away meanwhile. The others don't count it, and here it would stand for good.
+                // The news of who did it, and of what else happened, comes at the same time.
+                tokio::time::sleep(let_in::NEWS).await;
+                match let_in::not_taken(&room, look, says.as_deref()).await {
+                    Ok(Some(true)) => (),
+                    Ok(Some(false)) => continue,
+                    Ok(None) => return,
+                    Err(error) => {
+                        tracing::warn!("A group has a look that only this device knows: {error}");
+                        return;
+                    }
+                }
+                if let Err(error) = let_in::tell(&room).await {
+                    tracing::info!("The user's other devices hear of it later: {error}");
+                    if let Some(active) = account.upgrade() {
+                        let_in::tell_later(&active, &room);
+                    }
+                }
+                // Not what only the server calls it.
+                let name = let_in::name(&room).await;
+                let what = match look {
+                    Look::Name => "rooms.not_named",
+                    Look::Picture => "rooms.not_pictured",
+                };
+                engine.emit(what, json!({ "name": name }));
+                if let Some(active) = account.upgrade()
+                    && let Ok(list) = room_list(&active).await
+                {
+                    engine.emit("rooms.list", list);
+                }
+                return;
             }
         });
-        Ok(())
     }
 }
 
@@ -3723,12 +3784,23 @@ async fn which_admins_go(room: &Room) -> Result<Vec<OwnedUserId>> {
             user.to_string(),
         );
         ask.format = get_state_event_for_key::v3::StateEventFormat::Event;
-        let word = room.client().send(ask).await.ok()?;
-        let word: Value = serde_json::from_str(word.event_or_content.get()).ok()?;
-        Some((user, word["origin_server_ts"].as_u64()?))
+        let word = match room.client().send(ask).await {
+            Ok(word) => word,
+            // They never said so.
+            Err(error)
+                if (error.as_client_api_error())
+                    .is_some_and(|said| said.status_code.as_u16() == 404) =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(Error::from(error)),
+        };
+        let word: Value = serde_json::from_str(word.event_or_content.get())?;
+        Ok(word["origin_server_ts"].as_u64().map(|at| (user, at)))
     };
     let (mine, all) = tokio::join!(when(own.to_owned()), join_all(admins.into_iter().map(when)));
-    let mine = mine.map_or(now, |(_, at)| at);
+    let all = all.into_iter().collect::<Result<Vec<_>>>()?;
+    let mine = mine?.map_or(now, |(_, at)| at);
     // One from long ago is from somebody who has come back, or who couldn't leave.
     let goes = |(user, at): (OwnedUserId, u64)| (at.abs_diff(mine) < GOES_FOR).then_some(user);
     Ok(all.into_iter().flatten().filter_map(goes).collect())
@@ -3777,7 +3849,13 @@ async fn step_back(room: &Room, gone: &[OwnedUserId]) {
 }
 
 pub(crate) async fn step_back_later(room: &Room) {
-    let _ = tokio::time::timeout(Duration::from_secs(8), step_back(room, &[])).await;
+    let back = async {
+        if let Ok(gone) = which_admins_go(room).await {
+            hand_over(room, &gone).await;
+            step_back(room, &gone).await;
+        }
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(8), back).await;
 }
 
 /// The same for every group, before an account goes. The password has to be right already.

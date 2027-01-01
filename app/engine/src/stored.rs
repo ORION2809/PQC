@@ -233,7 +233,7 @@ impl Engine {
     /// What came while there was no connection is fetched when it's back. If the app was closed
     /// before that was done, it goes on here.
     pub(crate) fn fill_what_is_missing(&self, active: &Arc<Active>) {
-        let weak = Arc::downgrade(active);
+        let (engine, weak) = (self.clone(), Arc::downgrade(active));
         let mut state = active.sync.state();
         active.spawn(async move {
             while !matches!(state.get(), SyncState::Running) {
@@ -255,7 +255,7 @@ impl Engine {
                     tracing::warn!("Couldn't look for what is missing: {error}");
                 }
             }
-            rooms::name_as_signed_everywhere(weak.clone()).await;
+            rooms::name_as_signed_everywhere(&engine, weak.clone()).await;
             fetch_history(weak).await;
         });
     }

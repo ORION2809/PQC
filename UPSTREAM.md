@@ -67,6 +67,7 @@ Changed:
 - `crates/matrix-sdk-base/Cargo.toml`
 - `crates/matrix-sdk-base/src/client.rs`
 - `crates/matrix-sdk-base/src/event_cache/store/controlled_memory_store.rs`
+- `crates/matrix-sdk-base/src/event_cache/store/integration_tests.rs`
 - `crates/matrix-sdk-base/src/media/mod.rs`
 - `crates/matrix-sdk-base/src/media/store/integration_tests.rs`
 - `crates/matrix-sdk-base/src/media/store/traits.rs`
@@ -84,6 +85,7 @@ Changed:
 - `crates/matrix-sdk-common/src/edit_validation.rs`
 - `crates/matrix-sdk-common/src/linked_chunk/as_vector.rs`
 - `crates/matrix-sdk-common/src/linked_chunk/order_tracker.rs`
+- `crates/matrix-sdk-common/src/linked_chunk/relational.rs`
 - `crates/matrix-sdk-common/src/linked_chunk/updates.rs`
 - `crates/matrix-sdk-crypto/Cargo.toml`
 - `crates/matrix-sdk-crypto/src/backups/mod.rs`
@@ -99,6 +101,7 @@ Changed:
 - `crates/matrix-sdk-crypto/src/machine/mod.rs`
 - `crates/matrix-sdk-crypto/src/machine/tests/interactive_verification.rs`
 - `crates/matrix-sdk-crypto/src/machine/tests/mod.rs`
+- `crates/matrix-sdk-crypto/src/machine/tests/olm_encryption.rs`
 - `crates/matrix-sdk-crypto/src/olm/account.rs`
 - `crates/matrix-sdk-crypto/src/olm/group_sessions/inbound.rs`
 - `crates/matrix-sdk-crypto/src/olm/group_sessions/mod.rs`
@@ -264,6 +267,8 @@ Added:
 - `crates/matrix-sdk-crypto/src/store/remembered.rs`
 - `crates/matrix-sdk-crypto/src/verification/compared_keys.rs`
 - `crates/matrix-sdk-search/src/index/words.rs`
+- `crates/matrix-sdk-sqlite/migrations/crypto_store/020_keys_of_each_room.sql`
+- `crates/matrix-sdk-sqlite/migrations/event_cache_store/022_events_of_each_room.sql`
 - `crates/matrix-sdk-ui/tests/integration/timeline/order.rs`
 - `crates/matrix-sdk/src/encryption/checked_notes.rs`
 - `crates/matrix-sdk/src/encryption/symmetric_backup.rs`

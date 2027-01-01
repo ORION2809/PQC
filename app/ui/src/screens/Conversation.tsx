@@ -4,7 +4,7 @@ import { Avatar, Button, Dots, Empty, holdsWindow, IconButton, layers, Mark, mea
 import { Boundary } from '../parts/Boundary'
 import { Composer, type Editing } from '../parts/Composer'
 import { Busy, type Called, MessageRow, Note } from '../parts/Message'
-import { isThereToo, call, joinCall, setCamera } from '../call'
+import { isThereToo, call, joinCall, pressesCall, setCamera } from '../call'
 import { listen, run, words } from '../engine'
 import { countsAsUnread, gist, inOneLine, isBubble, people, day, keysOf, withDays, OVER, shortName, shownState, exactly, counted } from '../format'
 import { twins } from '../names'
@@ -126,9 +126,10 @@ function OpenChat({ room }: { room: RoomSummary }) {
   /** Whoever is in the call already wants to see it again, or to show themselves, and not to hang up. */
   function callHere(video: boolean) {
     if (!inThisCall) {
+      const isNewest = pressesCall()
       // Two microphones and two speakers of one call in the same room howl.
       const there = room.in_call ? run<{ members: { user: string; device: string }[] }>('calls.members', { room: room.id }) : Promise.resolve({ members: [] })
-      return void attempt(there.catch(() => ({ members: [] })).then(({ members }) => joinCall(room, video, { mic: !isThereToo(members) })))
+      return void attempt(there.catch(() => ({ members: [] })).then(({ members }) => (isNewest() ? joinCall(room, video, { mic: !isThereToo(members) }) : undefined)))
     }
     call.set((now) => now && { ...now, small: false })
     const now = call.get()

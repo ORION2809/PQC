@@ -4,7 +4,7 @@ import { people } from '../format'
 import { code, run } from '../engine'
 import { mediaUrl, sentOn, stillOf, toBase64 } from '../media'
 import { isCalled } from '../names'
-import { app, attempt, forwardLeft, isGoingOut, rooms, say, useStore } from '../store'
+import { app, attempt, forwardLeft, isGoingOut, deviceNow, rooms, say, useStore } from '../store'
 import { closedByApp } from '../system'
 import type { Item } from '../types'
 import { sameNames, whose } from '../whose'
@@ -15,6 +15,9 @@ export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => vo
   const now = useStore(rooms) ?? []
   // In the order of when it opened. Otherwise a message that arrives moves another chat under the finger.
   const [order] = useState(() => now.map((room) => room.id))
+  // The same when somebody in between takes a name that fits what was typed.
+  const [names] = useState(() => new Map(now.map((room) => [room.id, room.name])))
+  const device = useRef(deviceNow()).current
   const place = (id: string) => (order.includes(id) ? order.indexOf(id) : order.length)
   const list = [...now].sort((one, other) => place(one.id) - place(other.id))
   const same = useMemo(() => sameNames(list), [list])
@@ -41,12 +44,13 @@ export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => vo
   last.current = item
   const isGone = () => {
     const end = last.current.expires_at
-    return gone.current || Boolean(end && end <= Date.now())
+    // Somebody else can have signed in meanwhile.
+    return gone.current || device !== deviceNow() || Boolean(end && end <= Date.now())
   }
   useEffect(() => () => {
     if (isGone() && !gone.current && !closed.current && !went.current && app.get().phase === 'ready') say('That message isn’t here any more.')
   }, [])
-  const shown = list.filter((room) => !room.invited && !room.over && !room.left && !room.blocked && room.encrypted && isCalled(query, room.name, room.contact))
+  const shown = list.filter((room) => !room.invited && !room.over && !room.left && !room.blocked && room.encrypted && isCalled(query, names.get(room.id) ?? room.name, room.contact))
 
   async function send(room: string, name: string) {
     setBusy(room)
