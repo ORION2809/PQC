@@ -276,9 +276,9 @@ export async function sendVoice(room: string, voice: Voice, about: Answers & { d
 /** Files that were still going out when the app locked. How many, and nothing more: it's locked. */
 let leftByLock = 0
 let voicesLeft = 0
-/** A new password that didn't go through after its page was left. Said again after the lock, which takes messages off the screen. */
+/** What became of a new password or new keys after that page was left. Said after the lock, which takes messages off the screen. */
 let passwordWords = ''
-export function passwordStays(words: string, locks: boolean) {
+export function saidLater(words: string, locks: boolean) {
   if (app.get().phase === 'ready' && !locks) return say(words, 'error')
   passwordWords = words
 }
@@ -318,10 +318,11 @@ app.subscribe(() => {
     choosing = false
   }
 })
+const STILL_LISTED = 'This device can still be in your list. Look under Devices on another one, and remove it there.'
 /** Signing out. Without a connection the server doesn't hear of it, and the person has to know. */
 export async function signOut() {
   const answer = await attempt(run<{ still_listed?: boolean; asked?: boolean } | null>('account.logout'))
-  if (answer?.still_listed) say(answer.asked === false ? 'This device can still be in your list. Look under Devices on another one, and remove it there.' : 'The server can’t be reached, so this device is still in your list. Remove it under Devices on another one.', 'error')
+  if (answer?.still_listed) say(answer.asked === false ? STILL_LISTED : 'The server can’t be reached, so this device is still in your list. Remove it under Devices on another one.', 'error')
 }
 /** What still waits in a chat that someone left goes along to the new one with them. An answer has nothing to answer there. */
 export function waitsThere(from: string, to: string) {
@@ -450,8 +451,8 @@ const shortened = new Map<string, number>()
  *  A chat that isn't on the screen is closed, and opens like any other the next time. */
 export function shorten(room: string) {
   const items = chats.get()[room]?.items ?? []
-  if (!tooLong(items) || items.some((item) => item.state === 'sending' || item.state === 'waiting') || Date.now() - (shortened.get(room) ?? 0) < 30_000) return
-  shortened.set(room, Date.now())
+  if (!tooLong(items) || items.some((item) => item.state === 'sending' || item.state === 'waiting') || performance.now() - (shortened.get(room) ?? -30_000) < 30_000) return
+  shortened.set(room, performance.now())
   if (room === openRoom.get()) return void load(room, true)
   sessions.delete(room)
   chats.set(({ [room]: _, ...others }) => others)
@@ -666,8 +667,10 @@ export const markRead = (room: string, upTo: { event?: string; left?: number } =
 const LONG = 20_000
 let awake = Date.now()
 let slept = { from: 0, to: 0 }
+/** Milliseconds that the server's clock is ahead of this device's. It writes the times of messages. */
+let ahead = 0
 /** Whether a message is from the time that this device has just slept through. Nobody has seen it come. */
-export const cameAsleep = (at: number) => at > slept.from && at <= slept.to && Date.now() - slept.to < 120_000
+export const cameAsleep = (at: number) => at - ahead > slept.from && at - ahead <= slept.to && Date.now() - slept.to < 120_000
 /** When the last sleep was over. */
 export const lastSleep = () => slept.to
 /** Told when this device wakes up, or its line comes back. */
@@ -676,7 +679,7 @@ function wake() {
   awoke.set(Date.now())
   if (Date.now() - awake > LONG) slept = { from: awake, to: Date.now() }
   awake = Date.now()
-  if (app.get().phase === 'ready') void run('app.wake').catch(() => {})
+  if (app.get().phase === 'ready') void run<{ ahead: number }>('app.wake').then((now) => void (ahead = now?.ahead ?? 0), () => {})
 }
 addEventListener('online', wake)
 document.addEventListener('visibilitychange', () => {
@@ -797,6 +800,8 @@ listen('calls.ringing', (ring: Ringing) => ringing.set((all) => {
 }))
 /** Stays until somebody signs in: the chats that were here are gone, and nobody asked for it on this device. */
 export const signedOutByServer = kept<{ had_lock: boolean } | null>('signed-out-by-server', null)
+listen('account.is_deleted', () => say('Your account is deleted.'))
+listen('account.still_listed', () => say(STILL_LISTED, 'error'))
 listen('account.signed_out_by_server', ({ had_lock }: { had_lock?: boolean }) => signedOutByServer.set({ had_lock: Boolean(had_lock) }))
 
 /** Goes up then, so that an answer to an earlier question isn't kept. */

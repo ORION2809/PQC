@@ -111,7 +111,7 @@ if (window.NacreScreen) {
   // so it isn't asked where people write messages or their passcode.
   let fills: boolean | undefined
   const fill = () => {
-    const on = app.get().phase === 'signed_out' || secretsShown.get() > 0
+    const on = ['signed_out', 'needs_password'].includes(app.get().phase) || secretsShown.get() > 0
     if (on !== fills) screen.fills?.((fills = on))
   }
   for (const store of [app, secretsShown]) store.subscribe(fill)

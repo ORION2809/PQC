@@ -9,7 +9,7 @@ use matrix_sdk::{
     Client, Room,
     deserialized_responses::EncryptionInfo,
     ruma::{
-        EventId, RoomId, UserId,
+        EventId, OwnedUserId, RoomId, UserId,
         events::{AnySyncTimelineEvent, StateEventType},
         serde::Raw,
     },
@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use crate::{
     Result,
-    clock::{there, to_sign},
+    clock::{heard_at, to_sign},
     disappearing::LONGEST,
     rooms::DISAPPEARING,
 };
@@ -140,7 +140,7 @@ pub(crate) async fn hear(client: &Client, room: &RoomId, said_now: Said) -> Resu
     static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _turn = TURN.lock().await;
     let before = said_in(client, room).await?;
-    if !said_now.is_news(before.as_ref(), there()) {
+    if !said_now.is_news(before.as_ref(), heard_at()) {
         return Ok(false);
     }
     keep(client, room, before.into_iter().chain([said_now.clone()])).await;
@@ -231,16 +231,16 @@ pub(crate) async fn read<'a>(
             if !looked_at.contains(&said.at) {
                 looked_at.push(said.at);
                 if crate::names::is_from_them(&room.client(), info).await
-                    && may_set(room, &info.sender).await
+                    && may_say(room, &info.sender, &said).await
                 {
                     earlier.push(said);
                 }
             }
             continue;
         }
-        if said.is_news(newest.as_ref(), there())
+        if said.is_news(newest.as_ref(), heard_at())
             && crate::names::is_from_them(&room.client(), info).await
-            && may_set(room, &info.sender).await
+            && may_say(room, &info.sender, &said).await
         {
             earlier.extend(newest.replace(said));
             is_news = true;
@@ -255,6 +255,25 @@ pub(crate) async fn read<'a>(
         Some(said) => note(room, said).await,
         None => Ok(false),
     }
+}
+
+/// Somebody could set it, and isn't an admin any more by the time this device hears of it. What they set still
+/// stands at the server, which took it from them then.
+async fn may_say(room: &Room, user: &UserId, said: &Said) -> bool {
+    if may_set(room, user).await {
+        return true;
+    }
+    let setting = StateEventType::from(DISAPPEARING);
+    let Ok(Some(RawAnySyncOrStrippedState::Sync(stands))) = room.get_state_event(setting, "").await
+    else {
+        return false;
+    };
+    let by = stands.get_field::<OwnedUserId>("sender").ok().flatten();
+    let content = stands.get_field::<Value>("content").ok().flatten();
+    let seconds = content.unwrap_or_default()["seconds"].as_u64();
+    by.as_deref() == Some(user)
+        && seconds.unwrap_or(0) == said.seconds
+        && crate::let_in::belongs(room, user).await
 }
 
 /// Who has the right to it, only the server says. But whoever has it also has to belong in the chat, or

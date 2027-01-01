@@ -31,7 +31,7 @@ use tokio::sync::broadcast;
 
 use crate::{
     Active, Engine, Result,
-    clock::{there, to_sign},
+    clock::{heard_at, to_sign},
 };
 
 const NAME: &str = "io.github.orion2809.name";
@@ -216,7 +216,7 @@ async fn note(client: &Client, user: &UserId, said: Said) -> Result<bool> {
         let Some(names) = heard.get_mut(own) else {
             return Ok(false);
         };
-        let is_news = hear(names, user, said, there());
+        let is_news = hear(names, user, said, heard_at());
         // Nearly always it's what everyone knows, and the list holds all people ever heard of.
         (is_news, is_news.then(|| names.clone()))
     };
@@ -356,7 +356,7 @@ fn says_nothing_new(own: &UserId, user: &UserId, said: &Said) -> bool {
         return false;
     };
     let mut names = Names::from([(user.to_owned(), before.clone())]);
-    hear(&mut names, user, said.clone(), there());
+    hear(&mut names, user, said.clone(), heard_at());
     names.get(user).is_some_and(|now| {
         now.name == before.name
             && now.picture == before.picture

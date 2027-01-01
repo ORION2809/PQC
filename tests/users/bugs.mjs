@@ -1069,7 +1069,10 @@ const BUGS = {
       const mute = await ask(g, 'rooms.mute', { room: pair, on: true })
       const find = await ask(g, 'people.search', { query: cleo.owner.user })
       g.engine.line.set('good')
-      return { there: !both.includes('done') || again !== 'done' || !mute.includes('can’t be reached') || !find.includes('can’t be reached'), seen: { both, again, mute, find } }
+      // It holds at once, and the server hears of it later. The tests after this one need the chat as it was.
+      const muted = async () => (await g.rooms())?.find((one) => one.id === pair)?.muted, held = mute === 'done' ? await until(muted, 5000) : true
+      await wait(1500); await ask(g, 'rooms.mute', { room: pair, on: false }); const off = Boolean(await until(async () => !(await muted()), 15_000))
+      return { there: !both.includes('done') || again !== 'done' || !(mute === 'done' || mute.includes('can’t be reached')) || !held || !off || !find.includes('can’t be reached'), seen: { both, again, mute, held: Boolean(held), off, find } }
     },
   },
   B48: {
@@ -9515,7 +9518,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       await film.last().click(); await until(() => page.locator('.viewer video').count(), 10_000); await wait(700); seen.focus = await page.evaluate(() => document.activeElement?.tagName); await page.keyboard.press('Escape'); await wait(400)
       await ask(ben, 'timeline.send_file', { room, name: 'old.avi', mime: 'video/x-msvideo', data: Buffer.alloc(40_000, 7).toString('base64') }); await until(async () => await film.count() === 2, 20_000); await wait(3000); seen.pulses = await film.last().locator('.picture-wait').count(); seen.words = await film.last().innerText()
       await ben.page.getByTestId('files').setInputFiles({ name: 'long.png', mimeType: 'image/png', buffer: await ben.page.screenshot() }); await ben.page.getByRole('dialog').getByRole('button', { name: 'Send', exact: true }).click(); const photo = page.locator('.picture-button[aria-label^="Open photo"] img'); await until(() => photo.count(), 20_000)
-      await page.setViewportSize?.({ width: 700, height: 420 }).catch(() => {}); await photo.last().click(); await page.locator('.viewer-stage img').waitFor(); await wait(600); await page.keyboard.press('Enter'); await wait(300); seen.large = await page.locator('.viewer-stage').getAttribute('data-large'); seen.stays = await page.locator('.viewer').count(); await page.keyboard.press('Escape'); await ann.home()
+      const size = page.viewportSize?.(); await page.setViewportSize?.({ width: 700, height: 420 }).catch(() => {}); await photo.last().click(); await page.locator('.viewer-stage img').waitFor(); await wait(600); await page.keyboard.press('Enter'); await wait(300); seen.large = await page.locator('.viewer-stage').getAttribute('data-large'); seen.stays = await page.locator('.viewer').count(); await page.keyboard.press('Escape'); if (size) await page.setViewportSize(size); await ann.home()
       return { there: seen.focus !== 'VIDEO' || seen.pulses > 0 || !/^Video, /.test(seen.words) || !seen.stays, seen }
     },
   },
@@ -10168,8 +10171,8 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   },
   B767: {
     words: 'Somebody is mentioned in a group, and then a call starts there: the list doesn’t say any more that they’re mentioned',
-    async run({ ann, ben, cleo }, c) {
-      const room = await c.together(ann.owner, [ben.owner, cleo.owner], `Named, then called ${Date.now() % 1000}`), seen = {}, row = () => ann.page.locator(`[data-room="${room}"] .badge`).innerText({ timeout: 1000 }).catch(() => ''); await ann.home(); await wait(4500)
+    async run({ ann, ben, cleo, second }, c) {
+      const room = await c.together(ann.owner, [ben.owner, cleo.owner], `Named, then called ${Date.now() % 1000}`), seen = {}, row = () => ann.page.locator(`[data-room="${room}"] .badge`).innerText({ timeout: 1000 }).catch(() => ''); await ann.enter(second); await wait(4500)
       await ask(cleo, 'timeline.open', { room }); seen.sent = await ask(cleo, 'timeline.send', { room, text: `@${(await ask(ann, 'account.profile')).name ?? 'ann'} please`, mentions: [ann.owner.user] }); seen.row = await until(async () => (await ann.rooms()).find((one) => one.id === room)?.unread, 15_000); seen.entry = (await ann.rooms()).find((one) => one.id === room); await until(async () => (await row()).includes('@'), 15_000); seen.named = await row()
       await cleo.enter(room); await cleo.button('Voice call').first().click(); await cleo.page.locator('section.call').waitFor({ timeout: 20_000 }); await wait(3000); await cleo.button('Leave the call').first().click(); await ann.button('Decline').click({ timeout: 2000 }).catch(() => {}); await wait(2500)
       seen.kind = (await ann.rooms()).find((one) => one.id === room)?.preview?.content.kind; seen.then = await row(); await ann.enter(room); await wait(800); await ann.home()
@@ -10273,6 +10276,122 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       await page.evaluate(() => { window.spots = []; const { set, get } = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime'); Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', { configurable: true, get, set(at) { window.spots.push(at); set.call(this, at) } }) })
       await play.focus(); await page.keyboard.press('ArrowLeft'); await wait(300); seen.spots = await page.evaluate(() => window.spots); seen.shows = await shows(); await ann.reload()
       return { there: seen.spots.length ? seen.spots[0] > 0.5 : null, seen }
+    },
+  },
+  B778: {
+    words: 'The only admin leaves a group while the line is bad, and is gone once it’s back: nobody in the group has the rights of an admin any more',
+    async run({ ann, ben, cleo }, c) {
+      const room = await c.together(ann.owner, [ben.owner, cleo.owner], `Nobody in charge ${Date.now() % 1000}`), seen = {}, people = async () => (await ask(cleo, 'rooms.info', { room })).people ?? []
+      if (!await until(async () => (await people()).length === 3, 20_000)) return { there: null, seen: 'not three' }
+      await wait(1500); ann.engine.line.refuse = /m\.room\.power_levels|\/leave(\?|$)/
+      try { const leaves = ask(ann, 'rooms.leave', { room }); await wait(14_000); ann.engine.line.refuse = undefined; seen.left = (await leaves).error ?? true } finally { ann.engine.line.refuse = undefined }
+      seen.gone = Boolean(await until(async () => (await people()).length === 2, 45_000, 1000)); await wait(1500); seen.admins = (await people()).filter((one) => one.admin).length
+      return { there: seen.gone ? !seen.admins : null, seen }
+    },
+  },
+  B779: {
+    words: 'The date of somebody’s device is three days off: nobody else is in a call there, no call rings, and messages go on disappearing after an admin has switched that off',
+    async run({ ann }, c) {
+      const mia = (await c.add('mia', ['phone'])).gadgets[0], room = await c.together(ann.owner, [mia.owner]), seen = {}; await wait(9000)
+      // By then the device knows from before what time it is at the server. If its date was wrong from the first start on, it doesn’t.
+      for (const days of [-3, 3]) {
+        const one = seen[days] = {}; await ask(ann, 'rooms.change', { room, disappearing: 300 }); await wait(2500); await mia.engine.kill(); mia.engine.clock(days * 86_400)
+        // The app and its engine go by the same wrong clock.
+        await mia.page.addInitScript((off) => { const Real = window.RealDate ??= Date; window.Date = class extends Real { constructor(...rest) { rest.length ? super(...rest) : super(Real.now() + off) } static now() { return Real.now() + off } } }, days * 86_400_000)
+        await mia.engine.up(); await mia.reload(); await until(async () => (await mia.look()).heading === 'home', 60_000); await wait(1500)
+        await ask(ann, 'rooms.change', { room, disappearing: 0 }); await wait(3000); one.seconds = (await ask(mia, 'rooms.info', { room })).disappearing ?? null
+        await ann.enter(room); await ann.button('Voice call').first().click(); one.rang = Boolean(await until(() => mia.page.getByTestId('incoming').isVisible(), 12_000))
+        one.others = ((await ask(mia, 'calls.members', { room })).members ?? []).length; if (one.rang) { await mia.button('Answer').first().click(); one.talks = Boolean(await until(async () => (await ann.look()).call === 'on' && (await mia.look()).call === 'on', 20_000)) }
+        for (const g of [ann, mia]) await g.button('Leave the call').first().click({ timeout: 3000 }).catch(() => {}); await ann.home(); await wait(2000)
+      }
+      mia.engine.clock(0); return { there: Object.values(seen).some((one) => one.seconds || !one.rang || !one.others || !one.talks), seen }
+    },
+  },
+  B780: {
+    words: 'The server is there but fails each time somebody’s app asks for news: the app asks again every moment, and says “offline” and “online” in turn',
+    async run({ ann }) {
+      const seen = {}; await ann.home(); await ann.page.evaluate(() => { const ear = window.ear; let online = ear.online; window.turns = []; Object.defineProperty(ear, 'online', { configurable: true, get: () => online, set: (now) => { if (now !== online) window.turns.push(now); online = now } }) })
+      try {
+        ann.engine.line.set('nolist'); await wait(25_000); const before = ann.engine.line.counts.nolist ?? 0; await wait(30_000); seen.asked = (ann.engine.line.counts.nolist ?? 0) - before; seen.turns = await ann.page.evaluate(() => window.turns); seen.says = await ann.page.evaluate(() => window.ear.online)
+      } finally { ann.engine.line.set('good') }
+      seen.back = Boolean(await until(() => ann.page.evaluate(() => window.ear.online === 'online'), 40_000))
+      return { there: !seen.back || seen.asked > 24 || seen.turns.filter((one) => one === 'online').length > 2 || seen.says === 'online', seen }
+    },
+  },
+  B781: {
+    words: 'It rings, and the person blocks the caller on another device: this one rings on, and then speaks of a missed call',
+    async run({ ann }, c) {
+      const una = (await c.add('una', ['desktop', 'phone'])).gadgets, room = await c.together(ann.owner, [una[0].owner]), seen = {}; await una[0].home(); await ann.enter(room); await ann.button('Voice call').first().click()
+      try {
+        seen.rang = Boolean(await until(() => una[0].page.getByTestId('incoming').isVisible(), 15_000)); if (!seen.rang) return { there: null, seen }
+        await ask(una[1], 'people.block', { user: ann.owner.user, on: true }); const from = Date.now(); seen.stops = await until(async () => !(await una[0].page.getByTestId('incoming').count()), 15_000) ? Date.now() - from : null; await wait(500); seen.says = (await una[0].look()).toasts.map((one) => one.text ?? one)
+        return { there: seen.stops === null || seen.stops > 8000 || seen.says.some((one) => /Missed call/.test(one)), seen }
+      } finally { await ann.button('Leave the call').first().click({ timeout: 3000 }).catch(() => {}); await ask(una[1], 'people.block', { user: ann.owner.user, on: false }); await ann.home() }
+    },
+  },
+  B782: {
+    words: 'An admin switches the disappearing off and isn’t an admin any more: on a device that was away, messages go on disappearing',
+    async run({ ann, ben, cleo }, c) {
+      const room = await c.together(ann.owner, [ben.owner, cleo.owner], `Stays now ${Date.now() % 1000}`), seen = {}, seconds = async () => (await ask(cleo, 'rooms.info', { room })).disappearing ?? null
+      await ask(ann, 'rooms.set_role', { room, user: ben.owner.user, admin: true }); await ask(ann, 'rooms.change', { room, disappearing: 300 }); if (!await until(async () => (await seconds()) === 300, 20_000)) return { there: null, seen: 'never set' }
+      await until(async () => ((await ask(ben, 'rooms.info', { room })).people ?? []).filter((one) => one.admin).length === 2, 20_000); await cleo.engine.kill()
+      try { seen.off = (await ask(ben, 'rooms.change', { room, disappearing: 0 })).error ?? true; await wait(1500); seen.role = (await ask(ann, 'rooms.set_role', { room, user: ben.owner.user, admin: false })).error ?? true; await wait(1000) } finally { await cleo.engine.up(); await cleo.reload() }
+      await until(async () => (await cleo.look()).heading === 'home', 60_000); await until(async () => !(await seconds()), 15_000); seen.seconds = await seconds()
+      return { there: Boolean(seen.seconds), seen }
+    },
+  },
+  B783: {
+    words: 'Two admins rename a group at the same moment: in the group it has the one name, and whoever is asked into it reads the other one',
+    async run({ ann, ben, cleo }, c) {
+      const room = await c.together(ann.owner, [ben.owner], `Two names ${Date.now() % 1000}`), seen = {}, called = async (g) => (await ask(g, 'rooms.list')).rooms?.find((one) => one.id === room)?.name
+      await ask(ann, 'rooms.set_role', { room, user: ben.owner.user, admin: true }); if (!await until(async () => ((await ask(ben, 'rooms.info', { room })).people ?? []).filter((one) => one.admin).length === 2, 20_000)) return { there: null, seen: 'one admin' }
+      // The server has Ann's first, and its answer takes longer.
+      ann.engine.line.late = { path: /m\.room\.name/, ms: 4000 }
+      try { const first = ask(ann, 'rooms.change', { room, name: 'The first name' }); await wait(1200); await ask(ben, 'rooms.change', { room, name: 'The second name' }); await first } finally { ann.engine.line.late = undefined }
+      await wait(13_000); seen.ann = await called(ann); seen.ben = await called(ben); await ask(ann, 'rooms.invite', { room, user: cleo.owner.user }); await until(() => called(cleo), 20_000); seen.asked = await called(cleo); await ask(cleo, 'rooms.leave', { room })
+      return { there: seen.ann !== seen.ben || seen.asked !== seen.ann, seen }
+    },
+  },
+  B784: {
+    words: 'Somebody calls, and their own line breaks for a moment while it rings: the call ends, and the other one reads of a missed call',
+    async run({ ann, ben, pair }, c) {
+      const seen = {}; await ben.home(); await ann.enter(pair); await ann.button('Voice call').first().click()
+      try {
+        seen.rang = Boolean(await until(() => ben.page.getByTestId('incoming').isVisible(), 15_000)); if (!seen.rang) return { there: null, seen }
+        await wait(1500); await c.world.restartMedia(); await wait(12_000); seen.call = (await ann.look()).call; seen.says = (await ann.look()).toasts.map((one) => one.text ?? one); seen.rings = await ben.page.getByTestId('incoming').isVisible()
+        if (seen.rings) { await ben.button('Answer').first().click(); seen.talks = Boolean(await until(async () => (await ann.look()).call === 'on' && (await ben.look()).call === 'on', 25_000)) }
+        return { there: !seen.rings || !seen.talks, seen }
+      } finally { for (const g of [ann, ben]) await g.button('Leave the call').first().click({ timeout: 3000 }).catch(() => {}); await ann.home() }
+    },
+  },
+  B785: {
+    words: 'One gives up calling, the other one calls back within ten seconds and nobody answers: the chat hides the first call, and says of neither that it was missed',
+    async run({ ann, ben, pair }) {
+      const seen = {}; for (const g of [ann, ben]) await g.enter(pair); const calls = async (g) => (await g.page.locator('.call-note').allInnerTexts()).slice(-2), before = await ann.page.locator('.call-note').count()
+      await ann.button('Voice call').first().click(); await wait(3000); await ann.button('Leave the call').first().click(); await until(async () => !(await ben.page.getByTestId('incoming').count()), 10_000); await wait(600)
+      await ben.button('Voice call').first().click(); await wait(4000); await ben.button('Leave the call').first().click(); await wait(4000)
+      seen.more = (await ann.page.locator('.call-note').count()) - before; seen.ann = await calls(ann); seen.ben = await calls(ben); return { there: seen.more !== 2 || !/missed/i.test(seen.ann.at(-1)) || !/no answer/i.test(seen.ben.at(-1)) || !/no answer/i.test(seen.ann[0]), seen }
+    },
+  },
+  B786: {
+    words: 'The server gives no list of devices once: the page turns its wheel for good, and nothing can be pressed',
+    async run({ ann }) {
+      const seen = {}; await settings(ann, 'Notifications'); await ann.button('Back to settings').click(); const engine = await tamper(ann, { 'trust.devices': { error: { code: 'server', message: 'The server is in trouble.' } } })
+      try { await ann.page.locator('.settings button', { hasText: 'Devices' }).first().click(); await wait(1500); seen.again = await ann.button('Try again').count(); await engine.honest(); if (seen.again) await ann.button('Try again').click(); seen.list = Boolean(await until(() => ann.page.locator('.settings .card').count(), 6000)) } finally { await engine.honest(); await ann.home() }
+      return { there: !seen.list, seen }
+    },
+  },
+  B787: {
+    words: 'The line breaks while somebody makes a new recovery key: “Look at your chats until there’s a connection” does nothing',
+    async run({ ann }) {
+      const seen = {}; await ann.home(); const engine = await tamper(ann, { 'trust.create_recovery': { error: { code: 'recovery', message: 'The recovery key couldn’t be set up.' } } })
+      try {
+        await ann.button('Settings').last().click(); await wait(400); await ann.page.locator('.settings button', { hasText: 'Account' }).first().click(); await ann.page.locator('.settings button', { hasText: 'Make a new recovery key' }).click(); await wait(300)
+        const password = ann.page.getByLabel('Your password'); if (await password.count()) { await password.fill(PASSWORD); await ann.button('Go on').click() }
+        await ann.button('Create recovery key').click(); await wait(1000); ann.engine.line.set('cut'); await until(() => ann.page.evaluate(() => window.ear.online === 'offline'), 40_000); await wait(500)
+        const link = ann.button('Look at your chats until there’s a connection'); seen.link = await link.count(); if (seen.link) await link.first().click(); await wait(1000); seen.chats = await ann.page.locator('.chat-list').count(); seen.key = await ann.page.getByText('Make a recovery key.').count()
+      } finally { ann.engine.line.set('good'); await engine.honest(); await ann.reload(); await until(async () => (await ann.look()).heading === 'home', 30_000) }
+      return { there: seen.link ? !seen.chats || seen.key > 0 : null, seen }
     },
   },
 }

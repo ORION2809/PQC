@@ -215,6 +215,7 @@ class Locator {
   ask(what, ...args) { return this.page.tool(what, this.steps, ...args) }
   /** Works on the one element, as in a window. */
   async evaluate(work, arg) { await this.waitFor(); return this.page.evaluate(`([steps, arg]) => (${work})(window.nacreTools.one(steps), arg)`, [this.steps, arg]) }
+  scrollIntoViewIfNeeded() { return this.evaluate((one) => one.scrollIntoView({ block: 'nearest' })) }
   count() { return this.ask('count') }
   isVisible() { return this.ask('shows') }
   allTextContents() { return this.ask('texts') }

@@ -28,7 +28,7 @@ use std::{pin::pin, sync::Arc, time::Duration};
 
 use eyeball::{SharedObservable, Subscriber};
 use futures_util::{
-    StreamExt as _,
+    FutureExt as _, StreamExt as _,
     future::{Either, select},
 };
 use matrix_sdk::{
@@ -62,6 +62,9 @@ const OFFLINE_MODE_FIRST_ROUNDS: usize = 60;
 
 /// The longest pause between two syncs that failed at once.
 const LONGEST_PAUSE: Duration = Duration::from_secs(5);
+/// The same once it has failed so often that it won't be over soon.
+const LONGEST_PAUSE_LATER: Duration = Duration::from_secs(30);
+const MANY_FAILURES: u32 = 6;
 
 /// Current state of the application.
 ///
@@ -301,6 +304,8 @@ impl SyncTaskSupervisor {
             // sync still fail each time, on a full disk for example. Trying
             // again at once would keep the device and the server busy.
             let mut pause = Duration::ZERO;
+            // How often in a row it broke before the server had answered both.
+            let mut in_vain = 0;
 
             loop {
                 let started = Instant::now();
@@ -315,7 +320,26 @@ impl SyncTaskSupervisor {
 
                 sync_permit_guard = MaybeAcquiredPermit::Unacquired(encryption_sync_permit.clone());
 
-                let report = if let Some(report) = receiver.recv().await {
+                let report = if in_vain < 2 {
+                    receiver.recv().await
+                } else {
+                    // That the server is there doesn't say that it has news for us. It would
+                    // look like a line that comes and goes every few seconds.
+                    let client = room_list_service.client();
+                    let heard = pin!(client.heard_after(Some(started)));
+                    let report = match select(pin!(receiver.recv()), heard).await {
+                        Either::Left((report, _)) => Some(report),
+                        Either::Right(_) => None,
+                    };
+                    match report {
+                        Some(report) => report,
+                        None => {
+                            state.set(State::Running);
+                            receiver.recv().await
+                        }
+                    }
+                };
+                let report = if let Some(report) = report {
                     report
                 } else {
                     info!("internal channel has been closed?");
@@ -395,13 +419,21 @@ impl SyncTaskSupervisor {
 
                 if let Some(error) = report.error {
                     if offline_mode & !has_unknown_token {
-                        pause = match started.elapsed() < OFFLINE_MODE_SLEEP_TIME {
-                            true => (pause * 2).clamp(Duration::from_millis(100), LONGEST_PAUSE),
-                            false => Duration::ZERO,
-                        };
-                        state.set(State::Offline);
-
                         let client = room_list_service.client();
+                        // A server that fails can take its time for it.
+                        let heard = client.heard_after(Some(started)).now_or_never().is_some();
+                        in_vain = if heard { 0 } else { in_vain + 1 };
+                        let longest = match in_vain < MANY_FAILURES {
+                            true => LONGEST_PAUSE,
+                            false => LONGEST_PAUSE_LATER,
+                        };
+                        pause = match heard && started.elapsed() > OFFLINE_MODE_SLEEP_TIME {
+                            true => Duration::ZERO,
+                            false => (pause * 2).clamp(Duration::from_millis(100), longest),
+                        };
+                        if !matches!(state.get(), State::Offline) {
+                            state.set(State::Offline);
+                        }
 
                         if let Some(report) =
                             Self::offline_check(client, &mut receiver, pause).await
@@ -414,7 +446,9 @@ impl SyncTaskSupervisor {
                             break;
                         }
 
-                        state.set(State::Running);
+                        if in_vain < 2 {
+                            state.set(State::Running);
+                        }
                     } else {
                         state.set(State::Error(Arc::new(error)));
                         break;

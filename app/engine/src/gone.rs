@@ -630,6 +630,7 @@ impl Active {
                         && gone[id].next == NOT_YET
                         && (gone[id].announced || rooms::is_with_blocked(&room).await) =>
                 {
+                    rooms::hand_over_later(&room).await;
                     match self.delete_chat(&room, gone[id].announced).await {
                         Ok(()) => changed = true,
                         Err(error) => tracing::info!("A chat is left later: {error}"),

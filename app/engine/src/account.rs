@@ -247,7 +247,8 @@ impl Engine {
                 active.look_at_endings();
                 active.sync.start().await;
                 active.client.send_queue().set_enabled(true).await;
-                done()
+                // The interface compares the times of messages with when it slept.
+                Some(json!({ "ahead": crate::clock::ahead() }))
             }
             // A phone lets an app run on only for a moment once it isn't shown.
             "app.rest" => {
@@ -470,7 +471,14 @@ impl Engine {
                     }
                 }
                 result?;
-                self.password_is_settled().await?;
+                // It's changed, whatever goes wrong from here on. The app can have locked at this moment.
+                let noted = client.state_store();
+                if let Err(error) = noted.remove_custom_value(PASSWORD_BEGUN).await {
+                    tracing::warn!("It isn't noted that the password is changed: {error}");
+                }
+                if let Err(error) = self.password_is_settled().await {
+                    tracing::info!("The account was closed meanwhile: {error}");
+                }
                 // Whoever has signed in meanwhile, with the old one.
                 if sign_out_others && let Err(error) = self.sign_out_others_of(&client, &new).await
                 {
@@ -508,6 +516,7 @@ impl Engine {
                 let active = self.active().await?;
                 crate::rooms::hand_all_over(&active.client, &password).await?;
                 let auth = password_auth(&active.client, &password, None);
+                self.note_deleting();
                 // Not kept under a name of its own: it holds the account, which ends below.
                 let deleted = active
                     .client
@@ -520,6 +529,10 @@ impl Engine {
                     if error.code != "offline"
                         || !known.is_err_and(|error| error.code == "signed_out")
                     {
+                        // The server said no. Without an answer the next one says what became of it.
+                        if !error.may_have_worked() {
+                            self.isnt_deleted();
+                        }
                         return Err(error);
                     }
                 }
@@ -652,14 +665,18 @@ impl Engine {
             let leaving = self.0.switching.lock().await;
             if self.leaving().exists() && self.0.active.read().await.is_none() {
                 // The user signed out, and the app was closed before that was done.
+                let mut knows = false;
                 if !self.0.vault.has_passcode().unwrap_or(true) {
                     // The key storage can be asked for something, and that can wait for the person.
                     let engine = self.clone();
                     let key = tokio::task::spawn_blocking(move || engine.0.vault.open(None));
                     *self.0.key.write().await = key.await.expect("no panic").ok();
-                    self.tell_that_its_left().await;
+                    knows = self.tell_that_its_left().await;
                 }
                 self.wipe().await?;
+                if !knows {
+                    self.emit("account.still_listed", json!({}));
+                }
             }
             drop(leaving);
             if !self.0.vault.has_passcode()? {
@@ -748,7 +765,7 @@ impl Engine {
                 return Ok(json!({ "phase": "starting", "has_passcode": has_passcode }));
             }
             return Ok(match self.saved_session().await {
-                Some(saved) if saved.ended => json!({
+                Some(saved) if saved.ended || self.has_ended(&saved) => json!({
                     "phase": "needs_password",
                     "has_passcode": has_passcode,
                     "account": saved.session.meta.user_id,
@@ -775,6 +792,12 @@ impl Engine {
             "password_waits": active.password_waits.load(Ordering::Relaxed),
             "connection": connection_name(&active.sync.state().get()),
         }))
+    }
+
+    /// What couldn't be written down says so until the app is closed.
+    fn has_ended(&self, saved: &SavedSession) -> bool {
+        let ended = self.0.ended.lock().expect("not poisoned");
+        ended.as_deref() == Some(saved.session.meta.user_id.as_str())
     }
 
     pub(crate) fn store_dir(&self) -> std::path::PathBuf {
@@ -1247,22 +1270,46 @@ impl Engine {
         self.0.dir.join("leaving")
     }
 
+    /// It's there from the moment somebody deletes their account until the server has said what became of that.
+    fn deleting(&self) -> std::path::PathBuf {
+        self.0.dir.join("deleting")
+    }
+
+    fn note_deleting(&self) {
+        if let Err(error) = std::fs::write(self.deleting(), "") {
+            tracing::warn!(
+                "If no answer comes, it won't be said that the account is gone: {error}"
+            );
+        }
+    }
+
+    fn isnt_deleted(&self) {
+        let _ = std::fs::remove_file(self.deleting());
+    }
+
     fn note_leaving(&self) {
         if let Err(error) = std::fs::write(self.leaving(), "") {
             tracing::warn!("A sign-out that is cut short won't be noticed: {error}");
         }
     }
 
-    /// The server takes a device that nobody will use again from the list, if it can be reached.
-    async fn tell_that_its_left(&self) {
+    /// The server takes a device that nobody will use again from the list, if it can be reached. Says whether
+    /// it isn't there any more.
+    async fn tell_that_its_left(&self) -> bool {
         let Some(saved) = self.saved_session().await.filter(|saved| !saved.ended) else {
-            return;
+            return true;
         };
         let client = self.client(&saved.server, saved.homeserver.as_ref());
         let client = match tokio::time::timeout(LEAVES_IN, Box::pin(client)).await {
             Ok(Ok(client)) => client,
-            Ok(Err(error)) => return tracing::info!("The device stays in the list: {error}"),
-            Err(_) => return tracing::info!("The device stays in the list: no answer"),
+            Ok(Err(error)) => {
+                tracing::info!("The device stays in the list: {error}");
+                return false;
+            }
+            Err(_) => {
+                tracing::info!("The device stays in the list: no answer");
+                return false;
+            }
         };
         let leave = async {
             Box::pin(client.restore_session(saved.session)).await?;
@@ -1273,10 +1320,13 @@ impl Engine {
         // Also without an answer, or it would go on to hold what is cleared next.
         client.end().await;
         match left {
-            Ok(Ok(())) => (),
+            Ok(Ok(())) => return true,
+            // The server had heard it the first time.
+            Ok(Err(error)) if error.code == "signed_out" => return true,
             Ok(Err(error)) => tracing::info!("The device stays in the list: {error}"),
             Err(_) => tracing::info!("The device stays in the list: no answer"),
         }
+        false
     }
 
     async fn save_session(&self, client: &Client, server: &str) -> Result<()> {
@@ -1461,6 +1511,7 @@ impl Engine {
         active.sync.start().await;
 
         *self.0.active.write().await = Some(active);
+        *self.0.ended.lock().expect("not poisoned") = None;
         self.emit("app.state", self.state().await?);
         Ok(())
     }
@@ -1540,6 +1591,7 @@ impl Engine {
         {
             gone = Err(error.into());
         }
+        self.isnt_deleted();
         self.emit("app.state", self.state().await?);
         gone
     }
@@ -1591,8 +1643,15 @@ impl Engine {
         let _guard = self.0.switching.lock().await;
         if self.is_still(&saved).await {
             self.close().await;
-            let key = self.key().await?;
-            self.0.vault.save(&key, "session", &saved)?;
+            // The disk can be full. The app has to say all the same that the account is closed, and the
+            // server says it again at the next start.
+            let kept =
+                async { Ok::<_, Error>(self.0.vault.save(&self.key().await?, "session", &saved)?) };
+            if let Err(error) = kept.await {
+                tracing::error!("It isn't noted that the session ended: {error}");
+                let user = saved.session.meta.user_id.to_string();
+                *self.0.ended.lock().expect("not poisoned") = Some(user);
+            }
             self.emit("app.state", self.state().await?);
             self.watch_end(saved);
         }
@@ -1639,10 +1698,14 @@ impl Engine {
         }
         // Whoever signs in again here goes on without it, and wouldn't notice.
         let had_lock = self.0.vault.has_passcode().unwrap_or(false);
-        self.emit(
-            "account.signed_out_by_server",
-            json!({ "had_lock": had_lock }),
-        );
+        if self.deleting().exists() {
+            self.emit("account.is_deleted", json!({}));
+        } else {
+            self.emit(
+                "account.signed_out_by_server",
+                json!({ "had_lock": had_lock }),
+            );
+        }
         self.wipe().await
     }
 
@@ -1728,6 +1791,14 @@ impl Engine {
                     // Known before somebody sends a file, or that one would have to wait for it.
                     let asks = client.clone();
                     tokio::spawn(async move { drop(asks.load_or_fetch_max_upload_size().await) });
+                    if engine.deleting().exists() {
+                        let (engine, client) = (engine.clone(), client.clone());
+                        tokio::spawn(async move {
+                            if client.whoami().await.is_ok() {
+                                engine.isnt_deleted();
+                            }
+                        });
+                    }
                     if let Some(active) = weak.upgrade() {
                         engine.bring_history(&active);
                         let (there, account) = (engine.clone(), weak.clone());

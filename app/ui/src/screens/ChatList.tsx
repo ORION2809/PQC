@@ -206,7 +206,7 @@ function useSearch(query: string): { found: Found[] | null; more: boolean; faile
   const [answer, setAnswer] = useState<{ query: string; results: Found[]; more?: boolean; failed?: boolean }>({ query: '', results: [] })
   const [tick, again] = useState(0)
   const list = useStore(rooms)
-  /** The newest words, when the engine may be asked for them next, and whether it's still looking. */
+  /** The newest words, when the engine may be asked for them next (not by the clock, which can be set), and whether it's still looking. */
   const words = useRef({ query, due: 0, busy: false, again: false, tries: 0 })
   // On a narrow screen an open chat covers the list, and nobody sees what is found.
   const covered = useStore(openRoom) !== null && matchMedia('(max-width: 760px)').matches
@@ -219,27 +219,27 @@ function useSearch(query: string): { found: Found[] | null; more: boolean; faile
     const mine = words.current
     // One after the other: with many chats on a slow phone a search takes longer than the next message.
     if (mine.busy) return void (mine.again = true)
-    mine.due ||= Date.now() + 220
+    mine.due ||= performance.now() + 220
     // Messages come, are changed and deleted while the words still stand in the field.
     const wait = setTimeout(async () => {
       mine.busy = true
       const found = await run<{ results: Found[]; more?: boolean; behind?: boolean }>('timeline.search', { query, typed: true }).catch(() => null)
       mine.busy = false
       // Not at each message: whoever leaves a word standing in the field would keep the device at work.
-      mine.due = Date.now() + 5000
+      mine.due = performance.now() + 5000
       if (words.current !== mine) return
       // The newest messages aren't in the index yet, or after an update many. “Nothing found” would be wrong.
       const waits = Boolean(found?.behind) && ++mine.tries < 20
       if (waits) {
-        mine.due = Date.now() + 1500
+        mine.due = performance.now() + 1500
         nextRound((n) => n + 1)
         if (!found!.results.length) return void (mine.again = false)
       }
       setAnswer((before) => (found ? { query, ...found } : { ...(before.query === query ? before : { query, results: [] }), failed: true }))
-      if (!found) mine.due = Date.now() + 5000
+      if (!found) mine.due = performance.now() + 5000
       if (mine.again || !found) nextRound((n) => n + 1)
       mine.again = false
-    }, Math.max(0, mine.due - Date.now()))
+    }, Math.max(0, mine.due - performance.now()))
     return () => clearTimeout(wait)
   }, [query, short || covered ? null : list, round, covered])
   // Those that disappear go at their time, also when nothing else happens.

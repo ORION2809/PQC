@@ -243,9 +243,9 @@ function oftenInvited(user = '') {
 
 /** Whoever writes five short messages, or a device that is back after a day, makes one or two sounds and not fifty. */
 function announce(room: RoomSummary, me: string) {
-  const wait = (heard.get(room.id) ?? 0) + PAUSE - Date.now()
+  const wait = (heard.get(room.id) ?? -PAUSE) + PAUSE - performance.now()
   if (wait <= 0 || wait > PAUSE) {
-    heard.set(room.id, Date.now())
+    heard.set(room.id, performance.now())
     return show(room, me)
   }
   if (later.has(room.id)) return

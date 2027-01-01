@@ -119,7 +119,7 @@ function Screen({ phase }: { phase: string }) {
   const inSettings = useStore(recoveryInSettings)
   const later = useStore(recoveryLater)
   const offline = useStore(connection) === 'offline'
-  if (phase === 'ready' && !keptKey && !inSettings) return <Recovery key="recovery" />
+  if (phase === 'ready' && !keptKey && !inSettings && !(later && offline)) return <Recovery key="recovery" />
   switch (phase) {
     case 'starting':
       return (

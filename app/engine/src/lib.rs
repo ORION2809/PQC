@@ -106,6 +106,8 @@ struct Inner {
     backup_failed: AtomicUsize,
     /// The server is being asked whether an ended session is over for good.
     asking: AtomicBool,
+    /// The server ended the session of this account, and that couldn't be saved: the disk is full.
+    ended: std::sync::Mutex<Option<String>>,
     /// An account that may have been made, though no answer said so.
     unfinished: std::sync::Mutex<Option<account::Unfinished>>,
     code_kept: std::sync::Mutex<Option<account::Kept>>,
@@ -231,6 +233,7 @@ impl Engine {
             page_unsure: AtomicBool::new(false),
             backup_failed: AtomicUsize::new(0),
             asking: AtomicBool::new(false),
+            ended: Default::default(),
             unfinished: Default::default(),
             code_kept: Default::default(),
             signing_in: Default::default(),

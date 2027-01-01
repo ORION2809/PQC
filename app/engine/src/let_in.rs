@@ -35,7 +35,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use futures_util::{StreamExt, future::join_all};
+use futures_util::{FutureExt, StreamExt, future::join_all};
 use matrix_sdk::{
     Client, Room, RoomMemberships, RoomState,
     encryption::identities::Device,
@@ -1463,7 +1463,10 @@ pub(crate) async fn nobody_came(room: &Room, user: &UserId) {
 
 /// Whom this user took out lately. Each message says it: the server can keep one of them to itself, but
 /// then the next one says that it's missing.
-pub(crate) async fn who_is_out(room: &Room) -> Vec<Out> {
+///
+/// `up_to_date`: whether this device knows what happened in the chat until now. If not, somebody can have let
+/// them in again since, and it would put them out once more for everybody.
+pub(crate) async fn who_is_out(room: &Room, up_to_date: bool) -> Vec<Out> {
     let Ok(book) = load::<Book>(&room.client(), &key(room)).await else {
         return Vec::new();
     };
@@ -1471,7 +1474,7 @@ pub(crate) async fn who_is_out(room: &Room) -> Vec<Out> {
     let since = now.saturating_sub(SAID_FOR);
     let out = book.out_here.values();
     // Not to the second: whoever reads many messages looks at each word once.
-    let still = Some(now - now % HEARD_BY_THEN);
+    let still = up_to_date.then_some(now - now % HEARD_BY_THEN);
     out.filter(|out| out.at >= since && !book.words.has(&out.user))
         .map(|out| Out {
             still,
@@ -1631,7 +1634,8 @@ pub(crate) async fn tell_that_we_go(room: &Room, heard: &AtomicBool) {
     let at = about_now(room, &user).await;
     let often = None;
     // Nobody listens any more to somebody who is gone, and the news about these can come after that.
-    let others = who_is_out(room).await;
+    let up_to_date = room.client().heard_after(None).now_or_never().is_some();
+    let others = who_is_out(room, up_to_date).await;
     let out = Out {
         user,
         at,

@@ -13,7 +13,7 @@ use std::{
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use eyeball_im::VectorDiff;
-use futures_util::{Stream, StreamExt};
+use futures_util::{FutureExt, Stream, StreamExt};
 use matrix_sdk::{
     Room, RoomMemberships, RoomState,
     attachment::{
@@ -128,6 +128,12 @@ impl News {
             }
         }
         heard.is_ok()
+    }
+
+    /// The same, without waiting for it.
+    fn is_complete(&self, client: &matrix_sdk::Client) -> bool {
+        let break_at = *self.since.lock().expect("not poisoned");
+        client.heard_after(break_at).now_or_never().is_some()
     }
 
     /// Each message comes here a few times on its way.
@@ -436,6 +442,7 @@ impl Engine {
                 let content = RoomMessageEventContentWithoutRelation::text_plain(text)
                     .add_mentions(Mentions::with_user_ids(mentions));
                 let extra = extra_content(
+                    &active,
                     timeline.room(),
                     disappearing,
                     forwarded,
@@ -464,7 +471,7 @@ impl Engine {
                 let args: SendFile = parse(args)?;
                 let timeline = self.timeline(&active, &args.room).await?;
                 self.may_queue(timeline.room()).await?;
-                Box::pin(self.send_file(&timeline, args)).await?;
+                Box::pin(self.send_file(&active, &timeline, args)).await?;
                 done()
             }
             "timeline.edit" => {
@@ -1219,7 +1226,12 @@ impl Engine {
             .ok_or_else(|| Error::not_found("message"))
     }
 
-    async fn send_file(&self, timeline: &Timeline, mut args: SendFile) -> Result<()> {
+    async fn send_file(
+        &self,
+        active: &Active,
+        timeline: &Timeline,
+        mut args: SendFile,
+    ) -> Result<()> {
         must_fit(args.caption.as_deref().unwrap_or_default(), LONGEST / 2)?;
         let mime: mime::Mime = args.mime.parse().unwrap_or(mime::APPLICATION_OCTET_STREAM);
         let decode = |data: &str| {
@@ -1291,6 +1303,7 @@ impl Engine {
             thumbnail,
             caption: caption.map(|caption| TextMessageEventContent::plain(caption.trim())),
             extra_content: extra_content(
+                active,
                 timeline.room(),
                 args.disappearing,
                 args.forwarded,
@@ -1545,6 +1558,7 @@ async fn longest_file(client: &matrix_sdk::Client) -> Option<u64> {
 /// How long a message is kept is a setting of the chat that others can change.
 /// What counts is what its sender saw when they sent it.
 async fn extra_content(
+    active: &Active,
     room: &Room,
     shown: Option<u64>,
     forwarded: bool,
@@ -1563,7 +1577,8 @@ async fn extra_content(
     if let Some(said) = said {
         extra.insert(timer::TIMER.to_owned(), json!(said));
     }
-    let out = crate::let_in::who_is_out(room).await;
+    let up_to_date = active.news.is_complete(&room.client());
+    let out = crate::let_in::who_is_out(room, up_to_date).await;
     if !out.is_empty() {
         extra.insert(crate::let_in::OUT.to_owned(), json!(out));
     }

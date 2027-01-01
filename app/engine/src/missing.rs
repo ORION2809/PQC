@@ -289,16 +289,27 @@ pub(crate) fn who_is_out_once(events: &[TimelineEvent]) -> Vec<&TimelineEvent> {
             .get_field::<BTreeMap<String, Box<RawValue>>>("content");
         let content = content.ok().flatten()?;
         let (word, info) = (content.get(OUT)?, event.encryption_info()?);
+        let word = without_until(word.get());
         let sure = &info.verification_state;
         Some(format!(
             "{} {:?} {sure:?} {}",
-            info.sender,
-            info.sender_device,
-            word.get()
+            info.sender, info.sender_device, word
         ))
     });
     let last = last_of_each(words.collect());
     last.into_iter().map(|at| &events[at]).collect()
+}
+
+/// The word without until when its sender goes by it. That's another time in each message, and the
+/// newest one is the one that counts.
+fn without_until(word: &str) -> String {
+    let Ok(mut all) = serde_json::from_str::<serde_json::Value>(word) else {
+        return word.to_owned();
+    };
+    for one in all.as_array_mut().into_iter().flatten() {
+        one.as_object_mut().map(|one| one.remove("still"));
+    }
+    all.to_string()
 }
 
 /// Where each word stands for the last time.
@@ -356,7 +367,7 @@ mod tests {
         ruma::{OwnedEventId, device_id, event_id, serde::Raw, user_id},
     };
 
-    use super::{Absence, Blocked, LONGEST, One};
+    use super::{Absence, Blocked, LONGEST, One, without_until};
 
     fn one(place: &str, after: &str) -> One {
         let some = |text: &str| text.split_whitespace().map(ToOwned::to_owned).collect();
@@ -371,6 +382,17 @@ mod tests {
             event: Some(event_id!("$one").to_owned()),
             written: None,
         }
+    }
+
+    /// Otherwise each message of an admin who took somebody out would be looked at, for a month.
+    #[test]
+    fn a_word_is_the_same_at_another_time() {
+        let word = |still: u64, user: &str| {
+            without_until(&format!(r#"[{{"user":"{user}","at":5,"still":{still}}}]"#))
+        };
+        assert_eq!(word(600, "@eve:x"), word(1200, "@eve:x"));
+        assert_ne!(word(600, "@eve:x"), word(600, "@mia:x"));
+        assert!(word(600, "@eve:x").contains("\"at\":5"));
     }
 
     fn ruma_id(id: &str) -> OwnedEventId {

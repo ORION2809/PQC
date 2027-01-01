@@ -53,7 +53,7 @@ use url::Url;
 
 use crate::{
     Active, Engine, Error, Result,
-    clock::{here, there as now, there_at_least},
+    clock::{in_calls as now, in_calls_at_least as there_at_least, in_calls_here as here},
     done, parse,
     rooms::CALL_MEMBER,
     vault::{Secret, random_secret},
@@ -491,7 +491,13 @@ impl Engine {
                 };
                 let members = all.iter().filter(|one| Some(&one.call) == call.as_ref());
                 let members = members.map(|one| {
-                    json!({ "user": one.member.user, "device": one.member.device, "since": one.since })
+                    json!({
+                        "user": one.member.user,
+                        "device": one.member.device,
+                        "since": one.since,
+                        // The clock of the interface can be another one.
+                        "ago": now().saturating_sub(one.since),
+                    })
                 });
                 let me = active.client.device_id();
                 let mut others = all.iter().filter(|one| {
@@ -523,8 +529,15 @@ impl Engine {
                 // Another device of this person answered a moment ago. The call goes on there.
                 let answered = everyone_in_calls(&room).await.is_ok_and(|all| {
                     let own = room.own_user_id();
-                    all.iter().any(|one| one.member.user == own)
-                        && all.iter().any(|one| one.member.user != own)
+                    // They went in after the one who calls. One that lost its line in the call before can still be
+                    // listed there, and that is why the other one calls back.
+                    all.iter().filter(|one| one.member.user == own).any(|mine| {
+                        let before =
+                            |one: &&InCall| one.call == mine.call && one.since < mine.since;
+                        all.iter()
+                            .filter(|one| one.member.user != own)
+                            .any(|one| before(&one))
+                    })
                 });
                 if answered {
                     return Ok(done());
