@@ -730,7 +730,11 @@ function listOf({ rooms: list, order, comes }: List) {
   for (const { id } of rooms.get() ?? []) if (!here.has(id)) gone.add(id)
   for (const id of [...gone]) {
     if (here.has(id)) gone.delete(id)
-    else forgetWordsOf(id)
+    else {
+      const was = rooms.get()?.find((one) => one.id === id)
+      if (was) nothingGoesThere(was)
+      forgetWordsOf(id)
+    }
   }
   // Those that didn't change stay the same, so that only the others are drawn again.
   const before = new Map(rooms.get()?.map((room) => [room.id, room]))
@@ -742,13 +746,13 @@ function listOf({ rooms: list, order, comes }: List) {
   const now = rooms.get()
   if (now?.length !== all.length || all.some((room, index) => room !== now[index])) rooms.set(all)
 }
-/** Somebody was taken out of a group. What still waited there has no button any more, and the app would ask about it at each end. */
+/** Somebody was taken out of a group, or deleted the chat on another device. What still waited there has no button any more, and the app would ask about it at each end. */
 function nothingGoesThere(room: RoomSummary) {
   const voices = unsentVoices.get()[room.id]?.length ?? 0, files = unsentFiles.get(room.id)?.files.length ?? 0
   voicesOf(room.id, [])
   unsentFiles.delete(room.id)
   const what = [voices && (voices === 1 ? 'a voice message' : `${voices} voice messages`), files && (files === 1 ? 'a file' : `${files} files`)].filter(Boolean).join(' and ')
-  if (what) say(`You’re no longer in ${room.name}, so this isn’t sent: ${what}.`, 'error')
+  if (what) say(`${room.over ? 'You’re no longer in' : 'You deleted'} ${room.direct ? `the chat with ${room.name}` : room.name}, so this isn’t sent: ${what}.`, 'error')
 }
 /** What was said and written in a chat goes from the memory of this window with it. */
 function forgetWordsOf(room: string) {

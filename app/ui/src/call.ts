@@ -317,10 +317,11 @@ const PATIENCE = 30_000
  */
 function strangers(room: Room) {
   const look = whoStays(PATIENCE)
-  let before = Date.now()
+  // A clock that somebody sets meanwhile would accuse people, or hold a true warning back.
+  let before = performance.now()
   return () => {
-    const passed = Math.min(Date.now() - before, 5000)
-    before = Date.now()
+    const passed = Math.min(performance.now() - before, 5000)
+    before = performance.now()
     const there = new Set(room.state === 'connected' ? [...room.remoteParticipants.values()].filter((one) => !belongs(one)).map((one) => userOf(one.identity)) : [])
     const stays = look(there, new Set([...members].map(userOf)), passed)
     if (!stays) return

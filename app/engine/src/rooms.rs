@@ -658,14 +658,22 @@ impl Engine {
             "rooms.archive" => {
                 let Flag { room, on } = parse(args)?;
                 let room = self.room(&active, &room)?;
-                if on {
-                    room.set_tag(archived(), TagInfo::new()).await?;
-                } else {
-                    room.remove_tag(archived()).await?;
-                }
+                // What counts, on all devices. The server's tag is only for other apps, and on a bad line
+                // it takes long.
                 aside::set(&active, room.room_id(), What::Archived, on).await?;
-                // The server's news can have come before that.
                 self.emit("rooms.list", room_list(&active).await?);
+                active.spawn(async move {
+                    let told = if on {
+                        room.set_tag(archived(), TagInfo::new()).await.map(|_| ())
+                    } else {
+                        room.remove_tag(archived()).await.map(|_| ())
+                    };
+                    if let Err(error) = told {
+                        tracing::warn!(
+                            "The server doesn't know whether a chat is archived: {error}"
+                        );
+                    }
+                });
                 done()
             }
             "rooms.mute" => {

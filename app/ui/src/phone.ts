@@ -205,6 +205,7 @@ if (APPLE_TOUCH && window.visualViewport) {
     // From iOS 26 on `innerHeight` is what the keyboard leaves of it. The page stays as tall all the same.
     const hidden = Math.max(innerHeight, root.clientHeight) - view.height
     root.style.setProperty('--keyboard', hidden > 80 && view.scale === 1 ? `${hidden}px` : '0px')
+    root.toggleAttribute('data-low', hidden > 80 && view.scale === 1 && view.height < 320)
     if (hidden > 80) scrollTo(0, 0)
   }
   view.addEventListener('resize', fit)
