@@ -42,6 +42,9 @@ pub(crate) struct Heard {
     #[serde(flatten)]
     since: Since,
     by: Vec<(String, u64)>,
+    /// It's off now, and the same device said before that it was on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    was_on: bool,
 }
 
 impl Heard {
@@ -176,6 +179,7 @@ impl Book {
         let one = Heard {
             since,
             by: Vec::new(),
+            was_on: false,
         };
         let all = self.all.entry(what.to_owned()).or_default();
         // What was said before counts no more, whoever said it.
@@ -210,7 +214,8 @@ impl Book {
         if !is_new {
             return;
         }
-        all.insert(source.to_owned(), one);
+        let was_on = known.is_some_and(|known| known.since.on || known.was_on);
+        all.insert(source.to_owned(), Heard { was_on, ..one });
         while all.len() > MOST_SOURCES {
             let others = all.iter().filter(|(by, _)| *by != HERE);
             let oldest = others.min_by_key(|(by, one)| order(rather, by, one));
@@ -236,7 +241,12 @@ impl Book {
         for (what, since) in signed {
             // Also if another device has said the same, which counts more.
             let by = vec![(ACCOUNT.to_owned(), now)];
-            self.take(what, ACCOUNT, Heard { since: *since, by }, now, &mut left);
+            let one = Heard {
+                since: *since,
+                by,
+                was_on: false,
+            };
+            self.take(what, ACCOUNT, one, now, &mut left);
         }
     }
 
@@ -253,10 +263,14 @@ impl Book {
             let one = Heard {
                 since: *since,
                 by: Vec::new(),
+                was_on: false,
             };
             (what, one)
         });
-        let hearsay = hearsay.iter().map(|(what, one)| (what, one.clone()));
+        // If there are too many, rather what is on.
+        let (on, off): (Vec<_>, Vec<_>) = hearsay.iter().partition(|(_, one)| one.since.on);
+        let hearsay = on.into_iter().chain(off);
+        let hearsay = hearsay.map(|(what, one)| (what, one.clone()));
         let (mut itself, mut from_others) = (self.left(by, false), self.left(by, true));
         for (what, mut one) in first_hand.chain(hearsay.filter(|(_, one)| one.fits())) {
             one.by.push((by.to_owned(), now));
@@ -290,7 +304,9 @@ impl Book {
     pub(crate) fn confirm(&mut self, now: u64) {
         for (what, since) in self.list(now) {
             // That something is off which was never on is nobody's word. The removed one can have made up thousands.
-            let was_on = self.all[&what].values().any(|one| one.since.on);
+            let was_on = self.all[&what]
+                .values()
+                .any(|one| one.since.on || one.was_on);
             if since.on || was_on {
                 self.set(&what, since);
             }
@@ -361,6 +377,7 @@ mod tests {
         let heard = |since, by: &[&str]| Heard {
             since,
             by: by.iter().map(|by| ((*by).to_owned(), NOW)).collect(),
+            was_on: false,
         };
         let hearsay: Hearsay = (0..20)
             .map(|one| (format!("heard{one:02}"), heard(off, &["laptop"])))
@@ -384,6 +401,14 @@ mod tests {
             NOW,
         );
         assert!(laptop.is("ben", NOW));
+        // What somebody took back stays so, also if only the removed one had said both.
+        let mut new = Book::new(true, 10);
+        for (since, at) in [(on, NOW), (Since { at: NOW + 1, ..off }, NOW + 1)] {
+            let said = List::from([("carol".to_owned(), since)]);
+            new.hear("old", &said, &Hearsay::new(), &doubts, at);
+        }
+        new.confirm(NOW + 2);
+        assert_eq!(new.to_tell(NOW + 2).0["carol"].at, NOW + 1);
         // Names that no message could carry on.
         let long = "x".repeat(400);
         assert!(!heard(on, &[&long, &long, &long, &long]).fits());
@@ -450,7 +475,9 @@ mod tests {
                 // It can also say that it heard it from the phone long ago.
                 let since = said["ben"];
                 let by = vec![("phone".to_owned(), NOW)];
-                let hearsay = Hearsay::from([("carol".to_owned(), Heard { since, by })]);
+                let was_on = false;
+                let carol = Heard { since, by, was_on };
+                let hearsay = Hearsay::from([("carol".to_owned(), carol)]);
                 laptop.hear(
                     "tablet itskey",
                     &List::new(),

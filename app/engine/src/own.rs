@@ -128,7 +128,8 @@ impl AsWhom {
     /// Whether nobody can have decided it then, see `know_as`. The one that says so can be the one that is about
     /// to be removed, and nothing that the user says after that would count.
     fn is_never(&self, now: u64) -> bool {
-        const TOO_FAR: u64 = 100 * 365 * DAY;
+        // A hundred years, and a day more, as it is there.
+        const TOO_FAR: u64 = (36_525 + 1) * DAY;
         self.by_user && self.since > now.saturating_add(TOO_FAR)
     }
 
@@ -181,6 +182,9 @@ struct Known {
     /// Since when what they said counts no more, if that's earlier.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     out_since: BTreeMap<OwnedDeviceId, u64>,
+    /// Those that the user removed on this device. Of the others it only heard.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    out_here: BTreeSet<OwnedDeviceId>,
     /// The name of the key of the backup, if one of these knows it.
     #[serde(skip_serializing_if = "Option::is_none")]
     distrusted: Option<String>,
@@ -287,6 +291,7 @@ async fn known_here(client: &Client, user: &UserId) -> Result<Option<AsWhom>> {
 /// then they would go on giving them everything.
 pub(crate) async fn tell_who_is_out(client: &Client) -> Result<()> {
     let (out, since) = devices::who_is_out(client).await?;
+    let here = devices::removed_here(client).await?;
     let devices = trust::devices_to_tell(client).await?;
     if out.is_empty() || devices.is_empty() {
         return Ok(());
@@ -296,6 +301,7 @@ pub(crate) async fn tell_who_is_out(client: &Client) -> Result<()> {
     for out in in_parts(out) {
         let known = Known {
             out_since: of_these(&since, &out),
+            out_here: removed_here(&here, &out),
             out,
             distrusted: distrusted.clone(),
             ..Known::default()
@@ -303,6 +309,14 @@ pub(crate) async fn tell_who_is_out(client: &Client) -> Result<()> {
         send(client, devices.iter().collect(), &known).await?;
     }
     Ok(())
+}
+
+fn removed_here(
+    here: &BTreeSet<OwnedDeviceId>,
+    out: &BTreeMap<OwnedDeviceId, u64>,
+) -> BTreeSet<OwnedDeviceId> {
+    let here = here.iter().filter(|id| out.contains_key(*id));
+    here.cloned().collect()
 }
 
 fn of_these(
@@ -324,18 +338,21 @@ fn about(room: &RoomId, group: Vec<let_in::Known>) -> impl Iterator<Item = Known
 async fn all(client: &Client) -> Result<Vec<Known>> {
     let mut parts = Vec::new();
     let (out, since) = devices::who_is_out(client).await?;
+    let here = devices::removed_here(client).await?;
     let mut out = in_parts(out).into_iter();
     // Those that are left go together with those that were removed, so that nobody hears only the one.
     let some = out.next().unwrap_or_default();
     for out in out {
         parts.push(Known {
             out_since: of_these(&since, &out),
+            out_here: removed_here(&here, &out),
             out,
             ..Known::default()
         });
     }
     parts.push(Known {
         out_since: of_these(&since, &some),
+        out_here: removed_here(&here, &some),
         out: some,
         devices: devices::seen_here(client).await?,
         distrusted: client
@@ -1219,7 +1236,8 @@ async fn hear(active: &Active, message: ToDeviceMessage) -> Result<News> {
     // Whoever has it could say that it's out only since now. No device says that about itself.
     out.remove(by.device_id());
     if !out.is_empty() {
-        devices::are_out(active, &by_whom, out, known.out_since).await?;
+        let here = &known.out_here;
+        devices::are_out(active, &by_whom, out, known.out_since, here).await?;
     }
     if let Some(name) = &known.distrusted {
         devices::distrust_key(client, name).await?;

@@ -422,7 +422,7 @@ impl HybridIdentity {
         self.disputed = false;
         self.by_user = by_user;
         // Later than anything that was decided before, even if a clock is wrong.
-        let before = if is_never(self.since) { uint!(0) } else { self.since.0 };
+        let before = if is_never(self.since, A_DAY) { uint!(0) } else { self.since.0 };
         self.since = MilliSecondsSinceUnixEpoch::now()
             .max(MilliSecondsSinceUnixEpoch(before.saturating_add(uint!(1))));
     }
@@ -480,9 +480,9 @@ impl HybridIdentity {
             earlier: by.earlier,
         };
 
-        self.weigh(&note);
+        self.weigh(&note, A_DAY);
         if let Some(noted) = &mut self.noted {
-            noted.before.weigh(&note);
+            noted.before.weigh(&note, A_DAY);
             let known = &noted.before;
             if (known.pinned, known.checked, known.by_user)
                 == (self.pinned, self.checked, self.by_user)
@@ -528,7 +528,7 @@ impl HybridIdentity {
     /// that changed anything. See [`Self::weigh`].
     pub(crate) fn take_in(&mut self, note: &Note) -> bool {
         let mut before = self.clone();
-        if !self.weigh(note) {
+        if !self.weigh(note, 0) {
             return false;
         }
         let (before, master_key) = match before.noted.take() {
@@ -563,8 +563,8 @@ impl HybridIdentity {
     /// Would this note change what the other one says?
     pub(crate) fn is_news_for(note: &Note, other: &Note) -> bool {
         let mut known = Self::new();
-        known.weigh(other);
-        known.weigh(note)
+        known.weigh(other, A_DAY);
+        known.weigh(note, A_DAY)
     }
 
     /// Weigh what we know against what another device of ours knows, and keep
@@ -579,24 +579,28 @@ impl HybridIdentity {
     /// new one whose clock is behind would make whomever the server shows it the
     /// true one everywhere. So whoever gives way to an earlier look asks the user,
     /// whoever is shown.
-    fn weigh(&mut self, note: &Note) -> bool {
+    fn weigh(&mut self, note: &Note, more: u64) -> bool {
         let before = self.clone();
         // Also if it's from days to come: two devices whose clocks differ would never agree
         // otherwise, and whoever decides after that is later still, see `pin_as`. But there is
         // nothing later than the end of all times.
         let since = note.since;
-        if note.by_user && is_never(since) {
+        if note.by_user && is_never(since, more) {
             return false;
         }
-        let ours = if is_never(self.since) { uint!(0) } else { self.since.0 };
+        // An app from before took that in. It was nobody's decision.
+        let by_user = self.by_user && !is_never(self.since, A_DAY);
 
         if self.pinned == Some(note.fingerprint) {
             self.checked = self.checked.max(note.checked);
+            if note.by_user && !by_user {
+                self.since = since;
+            }
             self.by_user |= note.by_user;
             self.disputed &= !note.by_user;
-        } else if match (note.by_user, self.by_user && self.pinned.is_some()) {
+        } else if match (note.by_user, by_user && self.pinned.is_some()) {
             // The fingerprints are there so that two devices always agree.
-            (true, true) => (since.0, Some(note.fingerprint)) > (ours, self.pinned),
+            (true, true) => (since, Some(note.fingerprint)) > (self.since, self.pinned),
             (false, false) => match self.pinned {
                 Some(pinned) => (since, note.fingerprint) < (self.since, pinned),
                 None => !self.classical,
@@ -622,10 +626,13 @@ impl HybridIdentity {
 
 /// Whether nobody can have decided anything at that time. The limit moves with
 /// the clock, so whoever decides a moment after somebody who named the latest
-/// possible time can still be later.
-pub(crate) fn is_never(time: MilliSecondsSinceUnixEpoch) -> bool {
-    u64::from(time.0) > u64::from(MilliSecondsSinceUnixEpoch::now().0) + TOO_FAR
+/// possible time can still be later. What the user's devices say themselves may
+/// be `more` than that, so that it corrects whatever a note says.
+fn is_never(time: MilliSecondsSinceUnixEpoch, more: u64) -> bool {
+    u64::from(time.0) > u64::from(MilliSecondsSinceUnixEpoch::now().0) + TOO_FAR + more
 }
+
+const A_DAY: u64 = 24 * 60 * 60 * 1000;
 
 /// In milliseconds. No clock is ahead by a hundred years.
 const TOO_FAR: u64 = 3_155_760_000_000;
@@ -1209,7 +1216,7 @@ mod tests {
         // What an app from before had taken in.
         phone.since = MilliSecondsSinceUnixEpoch(UInt::MAX);
         phone.pin();
-        assert!(!is_never(phone.since));
+        assert!(!is_never(phone.since, 0));
     }
 
     /// This device knew Bob. A new phone was shown somebody else, and its clock

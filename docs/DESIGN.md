@@ -203,7 +203,7 @@ later one of what the server says and what stands inside the encryption. With an
 it would go before anybody has read it, and its sender's own devices would sign its deletion. A server that keeps
 deletions back can't bring anything back. If the server's clock says that it isn't over yet, or the
 device hasn't heard from the server since its own clock was set, the message is only hidden. That lasts a day, and the app has to have run for an hour in one go. A clock that is wrong for a moment would empty it for good otherwise. And if that clock is set
-back, the message goes all the same, two days after its end at the latest, by the time that the server told last. The
+back, the message goes all the same, two or three days after its end, by the time that the server told last. The
 sender's device also deletes the message for everyone, and in a two-person chat the other device
 does so an hour later if the sender's hasn't. The setting itself is a room
 setting that the server can read and write, so a message gets the time that its sender saw above the
@@ -260,7 +260,8 @@ Each device keeps a book of who belongs in each group:
   when this device heard that they went. Who that was is settled once. It brings in nobody who comes later, and is looked for
   a day at most.
 - Whoever is in the book only by the word of another device of one's own, and wasn't in the group when that came, has to be there
-  within a day. Otherwise, or if that device is removed before, they're asked about like anybody else.
+  within a day from when the whole list of who is there is here. Otherwise, or if that device is removed before, they're asked
+  about like anybody else. Until then no device passes the name on.
 - Each message of whoever took somebody out names them for a month, and says until when that device had heard nothing else
   (`still`). If that's ten minutes or more after the time at which somebody else is said to have let them in again, they're out: whoever took them out would have heard of it. Without this two
   members and the server could keep the first of them in the group, for some of it, after both were taken out.
@@ -414,7 +415,7 @@ and also when its answer doesn't come or the app is closed before it: only a pla
 user's other devices, encrypted (`io.github.orion2809.known`, 8a), and once more whenever it starts, and
 they do the same. If the server still shows the device an hour later, each of them asks the user whether
 it's theirs. If the user says so, it's one of them again, and whichever device had said that it was removed can't shut it out
-any more, only make the app ask once more. The question names that device. So whoever has a stolen device can't use
+any more, only make the app ask once more, and later once a week. The question names that device. So whoever has a stolen device can't use
 this to keep the others apart for good. Contacts go by the server's list of devices. A server that goes on showing a lost device
 keeps it in the conversation with them until its owner starts over with a new identity.
 

@@ -734,18 +734,26 @@ impl Active {
                 _ => (),
             }
         }
-        let mut never_here = BTreeSet::new();
+        let (mut never_here, mut few) = (BTreeSet::new(), 5);
         for (id, one) in all(client).await {
             let back = client.get_room(&id).is_some() || there.joined_rooms.contains(&id);
-            // Whoever deleted it took the keys out of the backup, and this device has put none there. It can be one
-            // of thousands that another device has made up, and each one would cost the server a question.
+            // This device has put no keys of it into the backup. It can be one of thousands that another device has
+            // made up, and each one costs the server a question. So only a few are looked up at a time.
             if !back
                 && one.is_news()
                 && !one.emptied
                 && client.encryption().room_keys_here(&id).await?.is_empty()
             {
+                rooms::forget_contact(client, &id).await?;
                 never_here.insert(id);
                 continue;
+            }
+            // The device that deleted it may have been lost before it did that.
+            if one.never_here && !one.unlocked {
+                if few == 0 {
+                    continue;
+                }
+                few -= 1;
             }
             if !back && let Err(error) = self.forget_keys(&id, &one).await {
                 tracing::warn!("Keys of a deleted chat stay for now: {error}");
@@ -754,7 +762,7 @@ impl Active {
         if !never_here.is_empty() {
             self.change_gone(|gone| {
                 for (_, one) in gone.iter_mut().filter(|(id, _)| never_here.contains(*id)) {
-                    (one.emptied, one.unlocked, one.never_here) = (true, true, true);
+                    (one.emptied, one.never_here) = (true, true);
                 }
             })
             .await?;
@@ -941,6 +949,8 @@ mod tests {
             unlocked: false,
             emptied: false,
             announced: false,
+            by: None,
+            never_here: false,
         };
         assert!(word(now - 200 * day, Some(now)).counts(now));
         assert!(!word(now - 200 * day, None).counts(now));

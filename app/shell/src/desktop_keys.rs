@@ -50,15 +50,26 @@ pub fn get(
 ) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error + Send + Sync>> {
     // The secret goes over the bus encrypted.
     let store = SecretService::connect(EncryptionType::Dh)?;
-    let mut all = Vec::new();
+    let (mut all, mut problem) = (Vec::new(), None);
     for item in items(&store, service, user)? {
         // The system asks the person for their password if it has to.
-        if item.is_locked()? {
-            item.unlock()?;
+        // One that can't be had doesn't matter if there is another one.
+        match read(&item) {
+            Ok(secret) => all.push(secret),
+            Err(error) => problem = Some(error),
         }
-        all.push(item.get_secret()?);
+    }
+    if let Some(problem) = problem.filter(|_| all.is_empty()) {
+        return Err(problem.into());
     }
     Ok((!all.is_empty()).then(|| each_once(&all)))
+}
+
+fn read(item: &Item<'_>) -> Result<Vec<u8>, Error> {
+    if item.is_locked()? {
+        item.unlock()?;
+    }
+    item.get_secret()
 }
 
 /// Each secret once. One of 32 bytes has its place in it, whatever stands before it.

@@ -134,10 +134,14 @@ impl Moment {
         both_known.then(|| now.there.saturating_sub(self.there))
     }
 
-    /// One that was ahead then, by years maybe, begins anew.
+    /// One that was ahead then, by years maybe, begins anew. Not if the server's time is known as well: this device's
+    /// clock can be the wrong one right now.
     pub(crate) fn not_to_come(self, now: Self) -> Self {
         Self {
-            here: self.here.min(now.here),
+            here: match self.there(now) {
+                Some(_) => self.here,
+                None => self.here.min(now.here),
+            },
             there: match (self.there, now.there) {
                 (0, there) => there,
                 (before, 0) => before,
@@ -189,10 +193,10 @@ const A_MONTH: u64 = 31 * 24 * 60 * 60 * 1000;
 /// The latest time that was known when the app started.
 static AT_START: Mutex<u64> = Mutex::new(0);
 
-/// Whether this device's clock shows a time that was over long ago. The server alone can't bring that about: it
-/// isn't believed if it says that it's later by so much.
+/// Whether this device's clock shows a time that was over long ago. The server alone can't bring that about: no
+/// time is believed that is later by so much, see [`told_for_sure`].
 fn was_set_back(now: u64, latest: u64) -> bool {
-    now.saturating_add(TOO_FAR as u64 + 60_000) < latest
+    now.saturating_add(2 * TOO_FAR as u64 + 10 * 60_000) < latest
 }
 
 fn note_latest(there: u64) -> u64 {

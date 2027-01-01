@@ -24,7 +24,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     Active, Engine, Result,
-    clock::{self, to_sign},
+    clock::{self, Moment, to_sign},
     disappearing::{internal, now},
     lists::Doubts,
     trust::own_other_devices,
@@ -74,9 +74,10 @@ const REMOVED_HERE: &[u8] = b"nacre.own_devices.removed_here";
 const SINCE: &[u8] = b"nacre.own_devices.out_since";
 /// Those that the user removed here, until this device has told the others what counts.
 const TO_CONFIRM: &[u8] = b"nacre.own_devices.to_confirm";
-/// By the name of a device: the marks of the others that said it was removed, since the user last said that it's theirs.
+/// By the name of a device: the marks of the others on which the user is said to have removed it, since they last said
+/// that it's theirs.
 const OUT_BY: &[u8] = b"nacre.own_devices.out_by";
-/// Those of them that had said so when the user said that it's theirs, and how often that was.
+/// Those of them that had said so when the user said that it's theirs, how often that was, and when it was last.
 const DENIED: &[u8] = b"nacre.own_devices.denied";
 /// All that the user ever knew, also those that signed out since.
 const EVER_CLEAR: &[u8] = b"nacre.own_devices.ever_clear";
@@ -396,7 +397,8 @@ pub(crate) async fn are_known(active: &Active, marks: &Marks) -> Result<()> {
     let mut denied: Denied = load(client, DENIED).await?.unwrap_or_default();
     for id in &ids {
         for by in out_by.remove(id).unwrap_or_default() {
-            *denied.entry(id.clone()).or_default().entry(by).or_default() += 1;
+            let (times, at) = denied.entry(id.clone()).or_default().entry(by).or_default();
+            (*times, *at) = (times.saturating_add(1), Moment::now());
         }
     }
     put(client, DENIED, &denied).await?;
@@ -736,7 +738,9 @@ async fn finish_what_was_begun(active: &Active) -> Result<()> {
 }
 
 type Removed = BTreeMap<OwnedDeviceId, u64>;
-type Denied = BTreeMap<OwnedDeviceId, BTreeMap<String, u32>>;
+type Denied = BTreeMap<OwnedDeviceId, BTreeMap<String, (u32, Moment)>>;
+/// Whoever is denied twice can make the app ask only so often.
+const ASK_ONCE_MORE: u64 = 7 * 24 * 60 * 60 * 1000;
 
 /// Those that were removed, without any that the user took back since. Another one can come under that name.
 async fn kept_out(client: &Client) -> Result<BTreeSet<OwnedDeviceId>> {
@@ -974,6 +978,12 @@ pub(crate) async fn who_is_out(client: &Client) -> Result<(Removed, Removed)> {
     Ok((out, since))
 }
 
+/// Those that the user removed on this device.
+pub(crate) async fn removed_here(client: &Client) -> Result<BTreeSet<OwnedDeviceId>> {
+    let here: Removed = load(client, REMOVED_HERE).await?.unwrap_or_default();
+    Ok(here.into_keys().collect())
+}
+
 /// What counts of it: only news, and nothing from days to come. Of too many names, only those of devices
 /// that were `seen`.
 fn believed(all: Removed, known: &Removed, seen: Option<&[OwnedDeviceId]>, latest: u64) -> Removed {
@@ -1001,6 +1011,7 @@ pub(crate) async fn are_out(
     by: &str,
     mut all: Removed,
     mut since: Removed,
+    here: &BTreeSet<OwnedDeviceId>,
 ) -> Result<()> {
     let _turn = active.own_devices.lock().await;
     let client = &active.client;
@@ -1031,7 +1042,8 @@ pub(crate) async fn are_out(
     }
     let mut out_by: BTreeMap<OwnedDeviceId, Marks> =
         load(client, OUT_BY).await?.unwrap_or_default();
-    for id in all.keys() {
+    // One that only passes it on isn't the one to look at.
+    for id in all.keys().filter(|id| here.contains(*id)) {
         out_by.entry(id.clone()).or_default().insert(by.to_owned());
     }
     put(client, OUT_BY, &out_by).await?;
@@ -1047,11 +1059,12 @@ async fn ask_once_more(client: &Client, by: &str, all: Removed) -> Result<()> {
     let Some(mut known) = saved(client).await? else {
         return Ok(());
     };
-    let is_first = |id: &OwnedDeviceId| {
-        let times = denied.get(id).and_then(|denied| denied.get(by));
-        times.is_none_or(|times| *times < 2)
+    let now = Moment::now();
+    let asks = |id: &OwnedDeviceId| {
+        let last = denied.get(id).and_then(|denied| denied.get(by));
+        last.is_none_or(|(times, at)| *times < 2 || at.at_most(now) > ASK_ONCE_MORE)
     };
-    let ids: Vec<_> = all.into_keys().filter(is_first).collect();
+    let ids: Vec<_> = all.into_keys().filter(asks).collect();
     known.ask_about(&ids, moment());
     save(client, &known).await?;
     let mut out_by: BTreeMap<OwnedDeviceId, Marks> =
