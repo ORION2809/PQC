@@ -19,6 +19,11 @@ me=$(gh api user --jq .login 2> /dev/null) || fail "Sign in first: gh auth login
 umask 077
 work=$(mktemp -d)
 trap 'rm -rf "$work"; unset password' EXIT
+# GitHub never gives the key back, so without this it would be made a second time on another Mac.
+before=$(gh variable get ANDROID_FINGERPRINT --repo "$repo" --env release 2>&1) || {
+  grep -qi 'not found\|404' <<< "$before" || fail "GitHub didn't say whether there is a key already: $before"
+  before=
+}
 if [ -e "$file" ]; then
   # It's never made a second time. But GitHub may not have all of it, if this was stopped half way.
   echo "There is a key already: $file. GitHub gets it once more."
@@ -28,9 +33,9 @@ if [ -e "$file" ]; then
   openssl pkcs12 -in "$file" -passin env:password -nokeys 2> /dev/null > "$work/cert.pem" && grep 'BEGIN CERTIFICATE' "$work/cert.pem" > /dev/null ||
     fail "That password doesn't open it. If no version of the app was ever signed with this key, move the file somewhere else and run this again."
   fingerprint=$(openssl x509 -in "$work/cert.pem" -noout -fingerprint -sha256 | cut -d= -f2)
-  before=$(gh variable get ANDROID_FINGERPRINT --repo "$repo" --env release 2> /dev/null || true)
   [ -z "$before" ] || [ "$before" = "$fingerprint" ] || fail "GitHub knows another key, $before. Nobody could update from one to the other, so nothing was changed."
 else
+  [ -z "$before" ] || fail "GitHub has the key $before already, and it isn't in $folder. Bring the file there first. With a new key nobody could update the app that they have."
   password=$(openssl rand -base64 30 | tr -d '/+=\n' | cut -c1-32)
   export password
   openssl req -x509 -newkey rsa:4096 -sha256 -days 10950 -subj "/CN=Nacre Chat" -keyout "$work/key.pem" -out "$work/cert.pem" -passout env:password 2> /dev/null

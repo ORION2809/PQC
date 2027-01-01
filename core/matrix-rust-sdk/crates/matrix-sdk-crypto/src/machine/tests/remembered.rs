@@ -509,6 +509,16 @@ async fn test_a_busy_store_is_asked_once_more() {
             _ => Ok(7),
         }
     };
-    assert_eq!(crate::machine::until_the_store_answers(ask).await, Ok(7));
+    assert_eq!(crate::machine::until_the_store_answers(ask, |_| true).await, Ok(7));
     assert_eq!(asked.into_inner(), 3);
+
+    // Something is wrong with the message itself. Whoever sent it keeps nobody waiting.
+    let asked = AtomicUsize::new(0);
+    let ask = || async {
+        asked.fetch_add(1, Ordering::SeqCst);
+        Err::<(), _>("another key")
+    };
+    let store = |error: &&str| *error == "database is locked";
+    assert!(crate::machine::until_the_store_answers(ask, store).await.is_err());
+    assert_eq!(asked.into_inner(), 1);
 }
