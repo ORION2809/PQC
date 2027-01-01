@@ -167,6 +167,9 @@ await step(['A1', 'A2', 'U1'], 'Two people create accounts and prove they kept t
       if (await T.getByText('Copied. Other apps can read it').waitFor({ timeout: 10_000 }).then(() => true, () => false)) break
       check(tries < 4, 'the app doesn’t say that the key was copied')
     }
+    // What is only on the clipboard isn't kept. The second press goes on.
+    await tomas.button('I kept it').click()
+    await T.getByText('So far it’s only on the clipboard').waitFor()
   }
   await M.getByRole('button', { name: 'I kept it' }).click()
   await M.getByLabel('Last group').fill('nope')

@@ -713,14 +713,21 @@ impl Active {
             }
             // The person was blocked without a connection, and the server heard it later. Or the two
             // have another chat, and nobody is in this one any more.
-            if rooms::is_from_blocked(&room).await || rooms::is_left_over(&room).await {
+            let joined = there.joined_rooms.iter().any(|one| one == id);
+            let is_from_blocked = rooms::is_from_blocked(&room).await;
+            if is_from_blocked && joined {
+                // They've accepted it on another device long since, and this one still shows the invitation.
+                room.joined_elsewhere().await?;
+                changed = true;
+                continue;
+            }
+            if is_from_blocked || rooms::is_left_over(&room).await {
                 match self.delete_chat(&room, false).await {
                     Ok(()) => changed = true,
                     Err(error) => tracing::info!("An invitation stays for now: {error}"),
                 }
                 continue;
             }
-            let joined = there.joined_rooms.iter().any(|one| one == id);
             match (before, gone.contains_key(id)) {
                 // It was left, and the server never heard of it, but the others did. Or it's the chat with
                 // someone who was blocked without a connection.
@@ -729,6 +736,15 @@ impl Active {
                         && gone[id].next == NOT_YET
                         && (gone[id].announced || rooms::is_with_blocked(&room).await) =>
                 {
+                    match crate::let_in::came_since(&room, gone[id].at).await {
+                        // They left on another device too, and were asked back there.
+                        Some(true) => {
+                            self.is_back(&room).await?;
+                            continue;
+                        }
+                        Some(false) => (),
+                        None => continue,
+                    }
                     rooms::hand_over_later(&room).await;
                     match self.delete_chat(&room, gone[id].announced).await {
                         Ok(()) => changed = true,

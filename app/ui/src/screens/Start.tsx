@@ -1,4 +1,4 @@
-import { ArrowRight, Check, Copy, Download, Hourglass, KeyRound, LockKeyhole, Smartphone } from 'lucide-react'
+import { ArrowRight, Check, Copy, Download, Hourglass, KeyRound, LockKeyhole, ShieldAlert, Smartphone } from 'lucide-react'
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { Button, Cancel, Confirm, Dialog, Field, Mark, useHeld } from '../parts/basics'
 import { call } from '../call'
@@ -218,6 +218,7 @@ export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
   const [typed, setTyped] = useState('')
   const [wrong, setWrong] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [onlyCopied, setOnlyCopied] = useState(false)
   useClearedCopy(copied, checking, () => setCopied(false))
   const keeps = useKeeps()
   const [waits, setWaits] = useState(false)
@@ -279,7 +280,13 @@ export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
           }}><Copy size={17} aria-hidden /> Copy</Button>
           <Button onClick={() => attempt(saveFile('nacre-recovery-key.txt', new Blob([`Nacre recovery key\n\n${key}\n`], { type: 'text/plain' }), true))}><Download size={17} aria-hidden /> Save file</Button>
         </div>
-        <Button look="main" wide onClick={() => setChecking(true)}>I kept it <ArrowRight size={17} aria-hidden /></Button>
+        {onlyCopied && <p className="notice" role="alert"><ShieldAlert size={18} aria-hidden /> So far it’s only on the clipboard, and that will be emptied. Paste it into a password manager or a note first, or write it down. Then go on.</p>}
+        <Button look="main" wide onClick={() => {
+          // Nobody has left the app since, so it can't be anywhere else yet. What is on the clipboard would pass for a copy.
+          if (copied && !onlyCopied) return setOnlyCopied(true)
+          if (copied) { void clearCopy().catch(() => clearOnReturn()); setCopied(false) }
+          setChecking(true)
+        }}>I kept it <ArrowRight size={17} aria-hidden /></Button>
         <p className="small-print">{keeps} The file isn’t locked: whoever opens it has your key.</p>
       </Frame>
     )
@@ -475,6 +482,8 @@ function OldBackup({ onClose, onOpened, onLost }: { onClose: () => void; onOpene
     return () => void (here.current = false)
   }, [])
   const onPaste = usePasted()
+  /** It may be at home in a drawer. */
+  const [without, setWithout] = useState(false)
   const failed = (why: string) => {
     // Whoever has closed the window waits for messages that don't come.
     if (!here.current) return say(`Your older messages aren’t open. ${why}`, 'error')
@@ -484,7 +493,7 @@ function OldBackup({ onClose, onOpened, onLost }: { onClose: () => void; onOpene
   return (
     <Dialog title="Open your older messages first?" onClose={onClose} footer={
       <>
-        <Button look="plain" disabled={busy} onClick={onLost}>I don’t have the key</Button>
+        <Button look="plain" disabled={busy} onClick={() => setWithout(true)}>I don’t have the key</Button>
         <Button look="main" busy={busy} disabled={!key.trim()} onClick={async () => {
           setBusy(true)
           try {
@@ -506,6 +515,11 @@ function OldBackup({ onClose, onOpened, onLost }: { onClose: () => void; onOpene
       <Field label="Recovery key" error={problem}>
         {(id) => <textarea id={id} value={key} onChange={(event) => { setKey(event.target.value); setProblem(null) }} onPaste={onPaste} rows={2} className="mono" autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false} autoFocus />}
       </Field>
+      {without && (
+        <Confirm title="Make a new key without it?" action="Make a new key" danger onDone={(yes) => { setWithout(false); if (yes) onLost() }}>
+          <p>Messages that only the server’s backup has are lost for good then, and your recovery key from before opens nothing any more. If you have it somewhere else, get it first.</p>
+        </Confirm>
+      )}
     </Dialog>
   )
 }

@@ -1351,6 +1351,13 @@ async fn their_place(room: &Room, user: &UserId) -> Option<(String, u64)> {
     Some((what.to_owned(), event["origin_server_ts"].as_u64()?))
 }
 
+/// Whether this user came into the chat after that. Nothing if the server doesn't say.
+pub(crate) async fn came_since(room: &Room, at: u64) -> Option<bool> {
+    let (what, since) = their_place(room, room.own_user_id()).await?;
+    // The times are the server's, and known here to about a second.
+    Some(what == "join" && since > at.saturating_add(10_000))
+}
+
 /// Not later than now, though this device knows the server's time only to about a second. Otherwise
 /// somebody who is let in again right away would seem to have left after that.
 async fn about_now(room: &Room, user: &UserId) -> u64 {
@@ -1756,6 +1763,17 @@ async fn finish_taking_out(active: &Arc<Active>, room: &Room) -> Result<()> {
             let Some(said) = ask_for_words(room, std::slice::from_ref(&user)).await? else {
                 return Err(Error::new("offline", "The server can’t be reached."));
             };
+            // This user did, on another device. Their own words in the group bring in nobody here, but it's reason
+            // enough not to take that person out. If nothing else is heard of it, the user is asked.
+            let own = room.own_user_id();
+            if let Some(signed) = said.get(own)
+                && let Some(mine) = signed.read(room, own).await
+                && mine.words.has(&user)
+                && mine.words.most(&user) > book.words.most(&user)
+            {
+                change(room, |book| drop(book.half_out.remove(&user))).await?;
+                continue;
+            }
             learn_from(room, said, None).await?
         } else {
             book
@@ -3602,6 +3620,14 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
             let unheard = said.words.most(user) < book.words.most(user);
             book.words.has(user) && who.contains_key(user) && (unheard || nameless)
         })
+        // Another device of this user let them in, and this one has written its words over that one's since.
+        || book.words.inside.keys().any(|user| {
+            let by_a_sibling = !book.by_themselves(user)
+                && !book.through.contains_key(user)
+                && !book.late.contains(user)
+                && !book.only_there(user);
+            by_a_sibling && who.contains_key(user) && !said.words.has(user)
+        })
         || says_it_for_them
         || book.took_out_since(&said.words)
         || book
@@ -3703,12 +3729,9 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
 
 /// Once a device of this user was removed, the others don't believe the signed words any more, so they hear it
 /// encrypted. Nor does it count what the server says that they know: whoever has the removed one could sign
-/// that everybody knows everything.
+/// that everybody knows everything. This device may not know of the removal, if it's the one that was taken back.
 async fn tell_own_devices(room: &Room) -> Result<()> {
     let client = room.client();
-    if !crate::devices::is_any_out(&client).await? {
-        return Ok(());
-    }
     if known(room, false).await?.0.is_empty() {
         return Ok(());
     }

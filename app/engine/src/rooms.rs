@@ -514,6 +514,7 @@ impl Engine {
                         }
                         active.spawn(say_how_long(room.clone(), seconds));
                     }
+                    active.spawn(time_it_as_signed(room.clone(), seconds));
                 }
                 done()
             }
@@ -789,6 +790,16 @@ impl Engine {
                             return;
                         }
                         for room in waiting {
+                            // Another device can have accepted it long since, and then it's a group that the user
+                            // is in. Without an answer it goes later, see `drop_deleted`.
+                            match accepted_elsewhere(&room).await {
+                                Ok(false) => (),
+                                Ok(true) => continue,
+                                Err(error) => {
+                                    tracing::info!("An invitation stays for now: {error}");
+                                    continue;
+                                }
+                            }
                             // On the other devices as well.
                             if let Err(error) = active.delete_chat(&room, false).await {
                                 tracing::warn!("An invitation stays: {error}");
@@ -2346,6 +2357,27 @@ async fn say_how_long(room: Room, seconds: u64) {
         match crate::error::soon(said).await {
             Err(error) if error.is_for_now() => (),
             _ => return,
+        }
+    }
+}
+
+/// Two devices can set it at the same moment. The one counts that was signed last, and the server can have got the
+/// other one last, which counts as well if it's shorter.
+async fn time_it_as_signed(room: Room, seconds: u64) {
+    for wait in [6, 30, 300] {
+        tokio::time::sleep(Duration::from_secs(wait)).await;
+        if !matches!(timer::said(&room).await, Ok(Some(said)) if said.is(seconds)) {
+            return;
+        }
+        let there = disappearing_at_the_server(&room)
+            .await
+            .and_then(|there| there.seconds);
+        if there.unwrap_or(0) != seconds {
+            let content = json!({ "seconds": seconds });
+            let said = room.send_state_event_raw(DISAPPEARING, "", content);
+            if let Err(error) = crate::error::soon(said).await {
+                tracing::info!("The server keeps another time for messages: {error}");
+            }
         }
     }
 }

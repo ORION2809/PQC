@@ -825,7 +825,7 @@ async function connect(ticket: Ticket) {
     if (track.track) track.track.mediaStreamTrack.enabled = false
     void mute(Track.Source.Microphone, room.localParticipant.setMicrophoneEnabled(false)).catch(() => {})
   })
-  room.on(RoomEvent.ParticipantDisconnected, () => void endWhenAlone(room))
+  room.on(RoomEvent.ParticipantDisconnected, () => void (call.get()?.direct ? endWhenAlone(room) : leaveWhenLeft(room)))
   // A lost server connection that comes back whole needs a look at the pictures. One that was
   // rebuilt gets a new start: the media server can mix up the old and the new connection.
   room.on(RoomEvent.Reconnecting, () => { if (live?.room === room) live.rebuilt = true })
@@ -1046,6 +1046,18 @@ async function endWhenAlone(room: Room) {
 const COMES_BACK = 120_000
 /** Also if this one's own connection is made anew in between. */
 let aloneSince: number | null = null
+
+/** Everybody else has left a group's call. Whoever put the phone down would be heard by anybody who joins later. */
+async function leaveWhenLeft(room: Room) {
+  const since = performance.now()
+  while (live?.room === room && ![...room.remoteParticipants.values()].some(belongs)) {
+    if (performance.now() - since > COMES_BACK) {
+      say('Everybody else has left the call.')
+      return leaveCall()
+    }
+    await wait(1000)
+  }
+}
 
 /** A laptop that slept comes back into a group's call that everybody has left, or left for another one. */
 async function leaveWhenOver(room: Room, words?: string) {

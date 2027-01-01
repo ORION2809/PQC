@@ -251,10 +251,13 @@ async fn has_recovery(client: &Client) -> Option<bool> {
         .account()
         .account_data::<SecretStorageDefaultKeyEventContent>()
         .await;
-    if let Ok(Some(content)) = known
-        && content.deserialize().is_ok()
-    {
-        return Some(true);
+    match known {
+        Ok(Some(content)) => match content.deserialize() {
+            Ok(content) => return Some(!opens_nothing(client, &content.key_id).await),
+            // Somebody started over, see `leave_old_identity`.
+            Err(_) => return Some(false),
+        },
+        Ok(None) | Err(_) => (),
     }
     let storage = client.encryption().secret_storage();
     let answer = storage.is_enabled();
@@ -262,6 +265,34 @@ async fn has_recovery(client: &Client) -> Option<bool> {
         Ok(Ok(enabled)) => Some(enabled),
         _ => None,
     }
+}
+
+/// Two devices that make a recovery key at the same moment can write over each other. Then the one that the account names
+/// opens none of what is there. While a device writes that's so for a moment, too.
+async fn opens_nothing(client: &Client, key: &str) -> bool {
+    static SINCE: std::sync::Mutex<Option<(String, Instant)>> = std::sync::Mutex::new(None);
+    const WRITES: Duration = Duration::from_secs(10 * 60);
+    let mut is_shut = false;
+    for name in ["master", "self_signing", "user_signing"] {
+        let kind = format!("m.cross_signing.{name}");
+        let there = client.account().account_data_raw(kind.into()).await;
+        let Ok(Some(there)) = there else { continue };
+        let there: Value = there.deserialize_as_unchecked().unwrap_or_default();
+        is_shut |= there["encrypted"].as_object().is_some_and(|all| {
+            // One that was emptied says nothing about this key.
+            !all.is_empty() && !all.contains_key(key)
+        });
+    }
+    let mut since = SINCE.lock().expect("not poisoned");
+    if !is_shut {
+        *since = None;
+        return false;
+    }
+    let (_, began) = match &*since {
+        Some(since) if since.0 == key => since.clone(),
+        _ => since.insert((key.to_owned(), Instant::now())).clone(),
+    };
+    began.elapsed() > WRITES
 }
 
 /// This person's other devices, as far as they're approved.
@@ -531,7 +562,11 @@ const FETCHED_BACKUP: &[u8] = b"nacre.backup.fetched";
 async fn can_come_back(client: &Client) -> bool {
     let own = client.encryption().get_own_device().await;
     let is_approved = matches!(own, Ok(Some(own)) if own.is_cross_signed_by_owner());
-    is_approved && matches!(waiting_keys(client).await, Ok(waiting) if waiting.is_empty())
+    // After somebody started over, the key from before would bring back what whoever has the old recovery key opens.
+    let is_over = matches!(has_recovery(client).await, Some(false));
+    is_approved
+        && !is_over
+        && matches!(waiting_keys(client).await, Ok(waiting) if waiting.is_empty())
 }
 
 /// Nothing is missing either if there's no backup, or if it was made here.
@@ -1681,6 +1716,11 @@ impl Engine {
     async fn leave_old_identity(&self, client: &Client) -> Result<()> {
         forget_waiting_keys(client).await?;
         client.encryption().symmetric_backup().delete().await?;
+        // The recovery key from before opens nothing of the new identity. Without this every other device would say that
+        // there is one, also if this one is lost before the user has made the next.
+        let nothing = Raw::new(&json!({}))?.cast_unchecked();
+        let kind = "m.secret_storage.default_key".into();
+        client.account().set_account_data_raw(kind, nothing).await?;
         self.see_own_approval(client).await
     }
 

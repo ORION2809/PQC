@@ -365,8 +365,10 @@ function OngoingCall({ room, me, many, nameOf }: { room: RoomSummary; me: string
   )
 }
 
-function Changed({ people, nameOf }: { people: ChangedPerson[]; nameOf: (user: string) => string }) {
+function Changed({ people: all, nameOf }: { people: ChangedPerson[]; nameOf: (user: string) => string }) {
   const { busy, act } = useActs()
+  // One after the other: whoever has asked the first hasn't asked the rest.
+  const people = all.slice(0, 1)
   const names = people.map(({ user }) => `${nameOf(user)} (${user})`).join(', ')
   const again = people.some((one) => one.again)
   const otherwise = !again && people.every((one) => one.otherwise)
@@ -378,7 +380,7 @@ function Changed({ people, nameOf }: { people: ChangedPerson[]; nameOf: (user: s
         <p>{again
           ? 'It isn’t the one that you were told about before. Ask them once more, or better, compare pictures.'
           : people.some((one) => one.otherwise && !one.own_device) ? 'It would look like this if someone got in between you, or if one of the others is wrong. Nothing is sent until you decide. What is written in their name still shows here, and may not be from them.'
-          : 'That happens when someone starts over with a new account identity. It would also happen if someone got in between you. Nothing is sent until you decide, and what they write now stays closed.'}</p>
+          : 'That happens when someone starts over with a new account identity. It would also happen if someone got in between you. Ask them in person or on the phone. Nothing is sent until you decide, and what they write now stays closed.'}{all.length > 1 && ` ${all.length === 2 ? 'One more person' : `${all.length - 1} more people`} changed too, and you’re asked about them next.`}</p>
         <div className="pair">
           {again
             ? <Button busy={busy === 'say'} onClick={() => act('say', people.map(({ user, identity }) => run('trust.ask_again', { user, identity })))}>I’ll ask again</Button>

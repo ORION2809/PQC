@@ -175,7 +175,9 @@ export function modal(dialog: HTMLDialogElement) {
 
 /** A dialog that keeps the keyboard inside, closes with Escape and gives the focus back. */
 /** `onAside`: what Escape, “Back” and a press beside the window do, when that isn't the same as “Close”. */
-export function Dialog({ title, onClose, onAside, children, wide, footer }: { title: string; onClose?: () => void; onAside?: () => void; children: ReactNode; wide?: boolean; footer?: ReactNode }) {
+/** `sudden`: as with `Confirm`, for all of its buttons. */
+export function Dialog({ title, onClose, onAside, children, wide, footer, sudden = false }: { title: string; onClose?: () => void; onAside?: () => void; children: ReactNode; wide?: boolean; footer?: ReactNode; sudden?: boolean }) {
+  const early = useEarly(sudden)
   const box = useRef<HTMLDialogElement>(null)
   const close = useRef(onClose)
   close.current = onAside ?? onClose
@@ -248,7 +250,7 @@ export function Dialog({ title, onClose, onAside, children, wide, footer }: { ti
           {onClose && <IconButton icon={X} label="Close" onClick={onClose} />}
         </header>
         <div className="dialog-content">{children}</div>
-        {footer && <footer>{footer}</footer>}
+        {footer && <footer aria-disabled={early || undefined} onClickCapture={(event) => { if (early) event.stopPropagation() }}>{footer}</footer>}
       </div>
     </dialog>
   )
@@ -327,13 +329,18 @@ export function Cancel({ busy, onClose }: { busy: boolean; onClose: () => void }
   return <Button look="plain" disabled={held} onClick={onClose}>{busy && !held ? 'Close, it goes on' : 'Cancel'}</Button>
 }
 
-export function Confirm({ title, children, action, danger, sudden = false, onDone }: { title: string; children: ReactNode; action: string; danger?: boolean; sudden?: boolean; onDone: (yes: boolean) => void | Promise<unknown> }) {
-  const [busy, setBusy] = useState(false)
+export function useEarly(sudden: boolean) {
   const [early, setEarly] = useState(sudden)
   useEffect(() => {
     const timer = setTimeout(() => setEarly(false), 700)
     return () => clearTimeout(timer)
   }, [])
+  return early
+}
+
+export function Confirm({ title, children, action, danger, sudden = false, onDone }: { title: string; children: ReactNode; action: string; danger?: boolean; sudden?: boolean; onDone: (yes: boolean) => void | Promise<unknown> }) {
+  const [busy, setBusy] = useState(false)
+  const early = useEarly(sudden)
   const held = useHeld(busy)
   return (
     <Dialog

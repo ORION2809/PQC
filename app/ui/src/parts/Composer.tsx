@@ -801,7 +801,7 @@ function SendFiles({ files, onPaste, mentionsOf, onLeft, onBack, stands, room, d
     )
   }
   return (
-    <Dialog title={files.length === 1 ? `Send ${FILE_WORDS[files[0].type.split('/')[0]]?.toLowerCase() ?? 'file'}` : `Send ${files.length} files`} onClose={close} onAside={aside} footer={
+    <Dialog title={files.length === 1 ? `Send ${FILE_WORDS[files[0].type.split('/')[0]]?.toLowerCase() ?? 'file'} to ${room.name}` : `Send ${files.length} files to ${room.name}`} onClose={close} onAside={aside} footer={
       <>
         <Button look="plain" onClick={close}>Cancel</Button>
         <Button look="main" busy={busy} onClick={() => send()}>Send</Button>

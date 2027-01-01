@@ -467,7 +467,13 @@ impl Engine {
                 };
                 let keys = tokio::time::timeout(Duration::from_secs(5), keys).await;
                 let keys_behind = keys.map_or(Ok(true), |behind| behind)?;
-                Some(json!({ "unsent": unsent, "keys_behind": keys_behind }))
+                let others = crate::trust::own_other_devices(&active.client).await?;
+                let own = active.client.encryption().get_own_device().await?;
+                let is_approved = own.is_some_and(|own| own.is_cross_signed_by_owner());
+                let only_device = is_approved && others.is_empty();
+                Some(json!({
+                    "unsent": unsent, "keys_behind": keys_behind, "only_device": only_device,
+                }))
             }
             "account.change_password" => {
                 let ChangePassword {

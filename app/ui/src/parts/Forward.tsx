@@ -12,7 +12,11 @@ import { Avatar, Dialog, Empty } from './basics'
 
 /** Forwarding encrypts the message again for the other chat. It says that it was forwarded, not who wrote it. */
 export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => void }) {
-  const list = useStore(rooms) ?? []
+  const now = useStore(rooms) ?? []
+  // In the order of when it opened. Otherwise a message that arrives moves another chat under the finger.
+  const [order] = useState(() => now.map((room) => room.id))
+  const place = (id: string) => (order.includes(id) ? order.indexOf(id) : order.length)
+  const list = [...now].sort((one, other) => place(one.id) - place(other.id))
   const same = useMemo(() => sameNames(list), [list])
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState<string | null>(null)

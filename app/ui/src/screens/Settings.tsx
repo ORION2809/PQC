@@ -1,6 +1,6 @@
 import { ArrowLeft, Bell, Camera, ChevronRight, Download, FileText, KeyRound, Laptop, LockKeyhole, LogOut, Palette, Shield, ShieldAlert, ShieldCheck, ShieldX, Trash2, UserRound, UserX } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Avatar, Button, Cancel, Dialog, Field, onEnter, IconButton, Row, Switch, useChooser, useHeld, useQuiet } from '../parts/basics'
+import { Avatar, Button, Cancel, Confirm, Dialog, Field, onEnter, IconButton, Row, Switch, useChooser, useHeld, useQuiet } from '../parts/basics'
 import { code, listen, run, words } from '../engine'
 import { exactly, shortName } from '../format'
 import { lockNow } from '../lock'
@@ -8,7 +8,7 @@ import { portrait } from '../media'
 import { DOWNLOAD, newer, RELEASES, version } from '../newest'
 import { LOCKS_AFTER, locksAfter } from '../phase'
 import { callsShown, allowNotifications, askSystem, permitted, SYSTEM_KEEPS_THEM } from '../notifications'
-import { app, attempt, chooseReceipts, connection, identities, lockAfter, notify, saidLater, readReceipts, say, shieldScreen, stayConnected, textSize, theme, type Theme, usePart, useStore } from '../store'
+import { app, attempt, chooseReceipts, connection, identities, lockAfter, notify, saidLater, readReceipts, recoveryKept, say, shieldScreen, stayConnected, textSize, theme, type Theme, usePart, useStore } from '../store'
 import { call } from '../call'
 import { closedByApp, ENDS_WITH_WINDOW, openLink, PHONE, REFUSES_SILENTLY, shieldScreenHere } from '../system'
 import type { Person } from '../types'
@@ -75,7 +75,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
     <Dialog title={TITLES[page]} onClose={onClose} wide>
       {page !== 'main' && <IconButton icon={ArrowLeft} label="Back to settings" look="dialog-back" onClick={() => setPage('main')} />}
       <div ref={shown} className="settings" key={page}>{pages[page]()}</div>
-      {leaving && <AskSignOut onClose={() => setLeaving(false)} />}
+      {leaving && <AskSignOut noKey={!recoveryKept.get()} onClose={() => setLeaving(false)} />}
     </Dialog>
   )
 }
@@ -239,10 +239,10 @@ export function NewDevices() {
     const only = signIns.length === 1
     const answer = (mine: boolean) => attempt(run('trust.know_sign_ins', { devices: signIns.map((one) => one.id), mine }))
     return (
-      <Dialog title="Did you sign in on another device?" footer={
+      <Dialog sudden title="Did you sign in on another device?" onClose={() => setLaterToo(signedIn)} footer={
         <>
           <Button look="plain" className="danger-text" onClick={() => { void answer(false); setPage(there ? 'devices' : 'account') }}>No</Button>
-          <Button look="main" onClick={() => answer(true)}>Yes, that was me</Button>
+          <Button onClick={() => answer(true)}>Yes, that was me</Button>
         </>
       }>
         {signIns.map((one) => <Row key={one.id} icon={Laptop} title={one.name || 'Unnamed device'} hint={`${one.gone ? 'Signed out since. Came' : 'New since'} ${exactly(one.at)} · ${one.read ? 'Was approved' : 'Not approved'}`} />)}
@@ -267,7 +267,7 @@ export function NewDevices() {
   const one = added.length === 1
   const there = added.filter((device) => !device.gone)
   if (cut.length) return (
-    <Dialog title={one ? 'This device isn’t removed yet' : 'These devices aren’t removed yet'} footer={
+    <Dialog sudden title={one ? 'This device isn’t removed yet' : 'These devices aren’t removed yet'} footer={
       <>
         <Button look="plain" onClick={() => attempt(run('trust.know_devices', { devices: added.map((device) => device.mark) }))}>Keep {one ? 'it' : 'them'}</Button>
         <Button look="main" onClick={() => setPage('devices')}>Remove {one ? 'it' : 'them'}</Button>
@@ -278,10 +278,10 @@ export function NewDevices() {
     </Dialog>
   )
   return (
-    <Dialog title={one ? 'Did you add this device?' : 'Did you add these devices?'} footer={
+    <Dialog sudden title={one ? 'Did you add this device?' : 'Did you add these devices?'} onClose={() => setLater(which)} footer={
       <>
         <Button look="plain" className="danger-text" onClick={() => setPage(there.length ? 'devices' : 'account')}>No</Button>
-        <Button look="main" onClick={() => attempt(run('trust.know_devices', { devices: added.map((device) => device.mark) }))}>{one ? 'Yes, it’s mine' : 'Yes, they’re mine'}</Button>
+        <Button onClick={() => attempt(run('trust.know_devices', { devices: added.map((device) => device.mark) }))}>{one ? 'Yes, it’s mine' : 'Yes, they’re mine'}</Button>
       </>
     }>
       {added.map((device) => <Row key={device.mark} icon={Laptop} title={device.name || 'Unnamed device'} hint={`${device.gone ? 'Signed out since. Came' : 'New since'} ${exactly(device.at)} · Code ${device.code}`} />)}
@@ -442,6 +442,8 @@ function ShieldSwitch() {
 
 const UNHEARD = 'While it’s locked, no messages or calls reach this device. When you unlock it, you get what the server still has, and see which calls you missed.'
 
+const FORGOTTEN = 'If you forget it, nobody can open these chats. You can sign in again with your recovery key then, but only the messages that the server still has come back.'
+
 function LockPage() {
   const { has_passcode: on, short_passcode: short } = useStore(app)
   const after = locksAfter(useStore(lockAfter))
@@ -451,6 +453,7 @@ function LockPage() {
     return (
       <div className="stack">
         <p>Nacre then asks for a passcode after a while without use, and encrypts what’s on this device with it. {UNHEARD}</p>
+        <p>It’s another one than the code of your phone or computer, and nobody can reset it. {FORGOTTEN}</p>
         <PasscodeForm onDone={() => say('App lock is on')} />
         <ShieldSwitch />
       </div>
@@ -458,7 +461,7 @@ function LockPage() {
   }
   return (
     <div className="stack">
-      <p>Everything on this device is encrypted with your passcode. If you forget it, nobody can open these chats. You can sign in again with your recovery key then, but only the messages that the server still has come back.</p>
+      <p>Everything on this device is encrypted with your passcode. {FORGOTTEN}</p>
       {short && <p className="notice"><ShieldAlert size={18} aria-hidden /> Your passcode is short, so it’s quickly guessed. Change it to one with at least 6 characters.</p>}
       <Field label="Lock after" hint={UNHEARD}>{(id) => (
         <select id={id} value={after} onChange={(event) => {
@@ -568,8 +571,15 @@ function LookPage() {
 function BlockedPage() {
   const [people, setPeople] = useState<string[] | null>(null)
   const [busy, setBusy] = useState<string[]>([])
+  /** The whole row is the button, and a finger that scrolls touches it. */
+  const [asking, setAsking] = useState<string | null>(null)
   const online = useStore(connection) !== 'offline'
   const [problem, setProblem] = useState<string | null>(null)
+  const unblock = async (user: string) => {
+    setBusy((all) => [...all, user])
+    if (await attempt(run('people.block', { user, on: false }).then(() => true))) setPeople((all) => all!.filter((one) => one !== user))
+    setBusy((all) => all.filter((one) => one !== user))
+  }
   const load = useCallback(() => {
     setProblem(null)
     return run<{ people: string[] }>('people.blocked').then(({ people }) => setPeople(people), (error) => setProblem(words(error)))
@@ -580,13 +590,13 @@ function BlockedPage() {
   return (
     <div className="people">
       {people.map((user) => (
-        <PersonRow key={user} person={{ user_id: user, name: null, avatar: null }} end={busy.includes(user) ? <span className="spinner" /> : <span className="link">Unblock</span>} onClick={async () => {
-          if (busy.includes(user)) return
-          setBusy((all) => [...all, user])
-          if (await attempt(run('people.block', { user, on: false }).then(() => true))) setPeople((all) => all!.filter((one) => one !== user))
-          setBusy((all) => all.filter((one) => one !== user))
-        }} />
+        <PersonRow key={user} person={{ user_id: user, name: null, avatar: null }} end={busy.includes(user) ? <span className="spinner" /> : <span className="link">Unblock</span>} onClick={() => { if (!busy.includes(user)) setAsking(user) }} />
       ))}
+      {asking && (
+        <Confirm title="Unblock?" action="Unblock" onDone={(yes) => { setAsking(null); if (yes) void unblock(asking) }}>
+          <p>{asking} can write to you and call you again. What you wrote to them meanwhile goes to them now.</p>
+        </Confirm>
+      )}
     </div>
   )
 }

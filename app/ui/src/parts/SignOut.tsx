@@ -3,7 +3,7 @@ import { run } from '../engine'
 import { app, draftOf, goingOut, leftOver, openRoom, signOut, unsentFiles, unsentVoices } from '../store'
 import { Confirm } from './basics'
 
-interface Lost { unsent: number; keys_behind: boolean }
+interface Lost { unsent: number; keys_behind: boolean; only_device?: boolean }
 
 /** Asked wherever somebody can sign out. `noKey`: nobody has kept a recovery key yet, or the old one opens nothing any more. */
 export function AskSignOut({ noKey, onClose, onBusy }: { noKey?: boolean; onClose: () => void; onBusy?: (busy: boolean) => void }) {
@@ -37,7 +37,8 @@ export function AskSignOut({ noKey, onClose, onBusy }: { noKey?: boolean; onClos
     }}>
       {noKey
         ? <p>Your chats go from this device, if it has any. You haven’t kept a recovery key yet. Without one, and without another approved device, nobody can open your messages again, and you would have to start over.</p>
-        : <p>Your chats go from this device, if it has any. When you sign in again, your recovery key or another device opens the messages that the server still has. Older ones don’t come back.</p>}
+        : <p>Your chats go from this device, if it has any. When you sign in again, your recovery key or another device opens the messages that the server still has. Older ones don’t come back. If you have neither at hand, nobody can open your messages again.</p>}
+      {lost?.only_device && <p className="warning">This is your only approved device. Have your recovery key at hand before you go on.</p>}
       {lost === undefined && <p role="status">Looking whether something you wrote still waits here…</p>}
       {lost === null && <p className="warning">Nacre couldn’t look whether something you wrote still waits here. It would be lost.</p>}
       {(Boolean(lost?.unsent) || waits) && <p className="warning">Something you wrote hasn’t been sent yet. It would be lost.</p>}
