@@ -31,6 +31,9 @@ at=$(getent ahostsv4 "$(< /etc/nacre/turn-name)" | awk 'NR == 1 { print $1 }')
 if [ -d /var/backups/nacre ] && [ -z "$(find /var/backups/nacre -name 'synapse-*.dump' -mmin -4320)" ]; then
   echo "nacre-check: there's been no new copy of the database for three days. See: journalctl -u nacre-backup"
 fi
+if systemctl is-failed -q nacre-forget 2> /dev/null; then
+  echo "nacre-check: what is over wasn't cleared last night. See: journalctl -u nacre-forget"
+fi
 sleep 5
 for one in postgresql synapse livekit nacre-ticket caddy nginx nacre-network; do
   systemctl is-active -q "$one" || wrong "$one doesn't run"

@@ -270,7 +270,15 @@ impl Engine {
         event: &OwnedEventId,
         answer: Result<()>,
     ) -> Result<()> {
-        let later = answer.as_ref().is_err_and(Error::is_for_now);
+        let mut later = answer.as_ref().is_err_and(Error::is_for_now);
+        // Somebody started over, and the server takes it again once this device is approved.
+        if answer
+            .as_ref()
+            .is_err_and(|error| error.code == "forbidden")
+        {
+            let own = active.client.encryption().get_own_device().await;
+            later |= !matches!(own, Ok(Some(own)) if own.is_cross_signed_by_owner());
+        }
         {
             let mut all = active.reads.all();
             // Otherwise more was read meanwhile.
@@ -326,7 +334,7 @@ impl Engine {
                 active.reads.save(&active.client).await;
                 continue;
             };
-            let kind = if quietly || hush {
+            let kind = if quietly || hush || crate::rooms::is_with_blocked(&room).await {
                 ReceiptType::ReadPrivate
             } else {
                 ReceiptType::Read

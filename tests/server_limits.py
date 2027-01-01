@@ -86,6 +86,33 @@ def picture():
     return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", head) + part(b"IDAT", zlib.compress(bytes(65 * 64))) + part(b"IEND", b"")
 
 
+# With Synapse's own Python, because this machine's has nothing that signs. Each line is a seed and the words.
+SIGNS = """import base64, json, sys, nacl.signing
+plain = lambda data: base64.b64encode(data).decode().rstrip("=")
+key = nacl.signing.SigningKey(base64.b64decode(sys.argv[1]))
+print(json.dumps([plain(bytes(key.verify_key)), plain(key.sign(sys.stdin.buffer.read()).signature)]))"""
+
+
+def signed(seed, words):
+    """The key that belongs to this seed, and its signature."""
+    args = ["/opt/synapse/bin/python", "-c", SIGNS, base64.b64encode(seed).decode()]
+    return json.loads(subprocess.run(args, input=words.encode(), check=True, capture_output=True).stdout)
+
+
+def signed_by(seed, user, thing, name=None):
+    plain = json.dumps(thing, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    key, signature = signed(seed, plain)
+    return thing | {"signatures": {user: {f"ed25519:{name or key}": signature}}}
+
+
+def of_device(seed, who):
+    user, device = who["user_id"], who["device_id"]
+    curve = signed(secrets.token_bytes(32), "")[0]
+    keys = {f"curve25519:{device}": curve, f"ed25519:{device}": signed(seed, "")[0]}
+    thing = {"user_id": user, "device_id": device, "algorithms": ["m.olm.v1.curve25519-aes-sha2"], "keys": keys}
+    return signed_by(seed, user, thing, device)
+
+
 def guard(**changed):
     who = pwd.getpwnam("synapse")
     words = subprocess.run(["nacre-guard"], check=True, capture_output=True, text=True, user=who.pw_uid, group=who.pw_gid, cwd="/", env=os.environ | changed)
@@ -103,7 +130,8 @@ profile = f"{CLIENT}/profile/{ben['user_id']}"
 fits(ask("GET", profile)[0] == 401, "a name and picture aren't for strangers")
 fits(ask("GET", profile, token=ann["access_token"])[0] == 403, "nor for people with an account who have nothing to do with that person")
 usual = {"events": {"org.matrix.msc3401.call.member": 0, "io.github.orion2809.people": 0, "m.room.encryption": 100}}
-_, room = ask("POST", f"{CLIENT}/createRoom", {"invite": [ben["user_id"]], "power_level_content_override": usual}, ann["access_token"])
+begins = {"initial_state": [{"type": "m.room.history_visibility", "content": {"history_visibility": "invited"}}]}
+_, room = ask("POST", f"{CLIENT}/createRoom", begins | {"invite": [ben["user_id"]], "power_level_content_override": usual}, ann["access_token"])
 here = f"{CLIENT}/rooms/{room['room_id'].replace('!', '%21')}"
 said = ask("GET", f"{here}/state/m.room.member/{ben['user_id']}", token=ann["access_token"])
 fits(said[0] == 200 and not {"displayname", "avatar_url"} & said[1].keys(), "an invitation doesn't say what they're called either", said)
@@ -120,6 +148,21 @@ for what, content in {
     fits(sets("m.room.power_levels", content) == 403, f"no admin {what}", content)
 fits(sets("m.room.join_rules", {"join_rule": "public"}) == 403, "no admin opens a group to everybody")
 fits(sets("m.room.history_visibility", {"history_visibility": "world_readable"}) == 403, "nor to be read by everybody")
+fits(sets("m.room.history_visibility", {"history_visibility": "shared"}) == 403, "nor by whoever was taken out")
+(_, cid), others = person("cid"), begins | {"invite": [ben["user_id"]], "power_level_content_override": usual}
+_, group = ask("POST", f"{CLIENT}/createRoom", others, ann["access_token"])
+there = f"{CLIENT}/rooms/{group['room_id'].replace('!', '%21')}"
+ask("POST", f"{there}/join", {}, ben["access_token"])
+invites = lambda who, token: ask("POST", f"{there}/invite", {"user_id": who}, token)
+for name, one in {"an admin": ann, "a member": ben}.items():
+    fits(invites(f"@nobody{secrets.token_hex(4)}:{NAME}", one["access_token"])[0] == 403, f"{name} invites nobody who doesn't exist")
+said = [invites(cid["user_id"], ben["access_token"])[0] for _ in range(31)]
+fits(said[0] == 200 and said[-1] == 403, "a member doesn't invite people all day", said)
+fits(invites(cid["user_id"], ann["access_token"])[0] == 200, "an admin still does", said)
+ask("POST", f"{there}/kick", {"user_id": ben["user_id"]}, ann["access_token"])
+ask("PUT", f"{there}/state/m.room.member/{ben['user_id']}", {"membership": "invite", "displayname": "any words"}, ann["access_token"])
+said = ask("GET", f"{there}/state/m.room.member/{ben['user_id']}", token=ann["access_token"])[1]
+fits(said.get("membership") == "invite" and said.get("displayname") != "any words", "an invitation says nothing in somebody else's name", said)
 fits(sets("m.room.retention", {"max_lifetime": 86400000}) == 403, "nor makes the server delete its messages early")
 fits(sets("m.room.name", {"name": "x" * 2000}) == 403, "a group has no name of 2,000 letters")
 status, sent = ask("PUT", f"{here}/state/m.room.encryption/", {"algorithm": "m.megolm.v1.aes-sha2"}, ann["access_token"])
@@ -127,7 +170,8 @@ fits(status == 200, "a chat is encrypted", sent)
 fits(ask("PUT", f"{here}/redact/{sent['event_id']}/1", {}, ann["access_token"])[0] == 403, "and nobody deletes that")
 fits(ask("POST", f"{here}/kick", {"user_id": ben["user_id"], "reason": "x" * 9000}, ann["access_token"])[0] == 413, "nobody is taken out with 9,000 words")
 fits(ask("POST", f"{here}/upgrade", {"new_version": "12"}, ann["access_token"])[0] == 404, "nobody ends a chat for all the others")
-odd = {"initial_state": [{"type": "m.room.join_rules", "content": {"join_rule": "public"}}]}
+fits(ask("POST", f"{CLIENT}/createRoom", {}, ann["access_token"])[0] == 403, "no group begins open to those who were taken out")
+odd = {"initial_state": [*begins["initial_state"], {"type": "m.room.join_rules", "content": {"join_rule": "public"}}]}
 fits(ask("POST", f"{CLIENT}/createRoom", odd, ann["access_token"])[0] == 403, "nor does a group begin open to everybody")
 fits(ask("GET", f"{CLIENT}/register/available?username=ann")[0] == 404, "nobody is told which names are taken")
 fits(ask("POST", f"{CLIENT}/knock/{room['room_id'].replace('!', '%21')}", {}, ben["access_token"])[0] == 404, "nobody knocks at a chat")
@@ -186,8 +230,92 @@ renewed = lambda: ask("POST", f"{CLIENT}/refresh", {"refresh_token": "syr_made-u
 fits(renewed(), "and nobody is signed out by it")
 news = lambda who: ask("POST", "/_matrix/client/unstable/org.matrix.simplified_msc3575/sync", {"lists": {}}, who["access_token"])[0] == 200
 fits(news(ben), "and everyone still hears what comes")
+# An app whose sign-in is over asks whether its device is still there, before it deletes its chats. It has none to show.
+there = lambda who, device: ask("POST", "/_nacre/device", {"user": who["user_id"], "device": device})
+fits(there(ben, ben["device_id"]) == (200, {"there": True}), "and an app can ask whether its device is still there", there(ben, ben["device_id"]))
 subprocess.run(["systemctl", "start", "nacre-guard"], check=True)
 fits(ask("POST", UPLOAD, picture(), ann["access_token"])[0] == 200, "with room on the disk everything goes on")
+fits(there(ben, "NEVERSEEN1") == (200, {"there": False}), "a device that was removed isn't")
+fits(ask("POST", "/_nacre/device", {"user": 1, "device": []})[0] == 400, "and what isn't a question gets no answer")
+# A copy of somebody's app would go on beside them in no list, also after they've changed the password.
+login = {"type": "m.login.password", "identifier": {"type": "m.id.user", "user": ben["user_id"]}, "password": "a long pass phrase"}
+anew = login | {"device_id": ben["device_id"]}
+phone = secrets.token_bytes(32)
+status, answer = ask("POST", f"{CLIENT}/keys/upload", {"device_keys": of_device(phone, ben)}, ben["access_token"])
+fits(status == 200, "a device says which keys it has", answer)
+fits(ask("POST", f"{CLIENT}/login", anew)[0] == 403, "whoever only knows the password can't sign in as somebody's phone")
+
+
+def with_proof(seed, at):
+    at = int(at)
+    words = "\n".join(["nacre sign-in", ben["user_id"].split(":", 1)[1], ben["user_id"], ben["device_id"], str(at)])
+    return anew | {"initial_device_display_name": f"{at}:{signed(seed, words)[1]}"}
+
+
+fits(ask("POST", f"{CLIENT}/login", with_proof(secrets.token_bytes(32), time.time()))[0] == 403, "nor with another key")
+fits(ask("POST", f"{CLIENT}/login", with_proof(phone, time.time() - 3600))[0] == 403, "nor with what it signed an hour ago")
+fits(ask("GET", f"{CLIENT}/account/whoami", token=ben["access_token"])[0] == 200, "and the phone stays signed in meanwhile")
+before, (status, ben) = ben, ask("POST", f"{CLIENT}/login", with_proof(phone, time.time()))
+fits(status == 200, "only the phone itself can", ben)
+fits(ask("GET", f"{CLIENT}/account/whoami", token=before["access_token"])[0] == 401, "whoever signs in again on a device is the only one there")
+fits(ask("GET", f"{CLIENT}/account/whoami", token=ben["access_token"])[0] == 200, "and goes on", ben)
+
+# Now Ben has an identity, and it approves the phone. Somebody else signs in with his password on a device of theirs.
+master, signs, others = (secrets.token_bytes(32) for _ in range(3))
+part = lambda seed, usage: {"user_id": ben["user_id"], "usage": [usage], "keys": {f"ed25519:{signed(seed, '')[0]}": signed(seed, "")[0]}}
+identity = {
+    "master_key": part(master, "master"),
+    "self_signing_key": signed_by(master, ben["user_id"], part(signs, "self_signing")),
+    "user_signing_key": signed_by(master, ben["user_id"], part(others, "user_signing")),
+}
+status, answer = ask("POST", f"{CLIENT}/keys/device_signing/upload", identity, ben["access_token"])
+fits(status == 200, "somebody has an identity", answer)
+_, thief = ask("POST", f"{CLIENT}/login", login)
+# The same keys as before, or it would be another device.
+own = ask("POST", f"{CLIENT}/keys/query", {"device_keys": {ben["user_id"]: []}}, ben["access_token"])[1]["device_keys"][ben["user_id"]][ben["device_id"]]
+plain = {name: own[name] for name in ("user_id", "device_id", "algorithms", "keys")}
+approval = {ben["user_id"]: {ben["device_id"]: signed_by(signs, ben["user_id"], plain)}}
+status, answer = ask("POST", f"{CLIENT}/keys/signatures/upload", approval, ben["access_token"])
+fits(status == 200 and not answer["failures"], "which approves their phone", answer)
+backup = {"algorithm": "m.megolm_backup.v1.curve25519-aes-sha2", "auth_data": {}}
+fits(ask("POST", f"{CLIENT}/room_keys/version", backup, ben["access_token"])[0] == 200, "the phone may do everything")
+# It can read which key has to sign, and say anything about its own.
+made_up = of_device(secrets.token_bytes(32), thief)
+made_up["signatures"][ben["user_id"]][f"ed25519:{signed(signs, '')[0]}"] = signed(master, "x")[1]
+fits(ask("POST", f"{CLIENT}/keys/upload", {"device_keys": made_up}, thief["access_token"])[0] == 200, "a made-up approval is taken")
+may = lambda method, path, body: ask(method, f"{CLIENT}/{path}", body, thief["access_token"])[0]
+uia = {"auth": {"type": "m.login.password", "identifier": login["identifier"], "password": login["password"]}}
+fits(may("GET", "account/whoami", None) == 200 and may("POST", "keys/query", {"device_keys": {}}) == 200, "a device that nobody approved can look")
+fits(may("POST", "delete_devices", uia | {"devices": []}) == 200, "and whether the password is right")
+fits(may("PUT", "sendToDevice/m.dummy/1", {"messages": {ben["user_id"]: {"*": {}}}}) == 200, "and ask the others to approve it")
+for method, path, body, words in [
+    ("POST", "delete_devices", uia | {"devices": [ben["device_id"]]}, "but signs out no other device"),
+    ("DELETE", f"devices/{ben['device_id']}", uia, "in no way"),
+    ("POST", "account/password", uia | {"new_password": "another pass phrase"}, "changes no password"),
+    ("POST", "account/deactivate", uia | {"erase": True}, "ends no account"),
+    ("DELETE", "room_keys/version/1", {}, "deletes no backup"),
+    ("DELETE", "room_keys/keys?version=1", {}, "nor what is in it"),
+    ("PUT", f"user/{ben['user_id']}/account_data/m.secret_storage.default_key", {"key": "x"}, "nor the way to it"),
+    ("POST", "createRoom", begins, "makes no chat"),
+    ("PUT", "sendToDevice/m.dummy/2", {"messages": {ann["user_id"]: {"*": {}}}}, "and writes to nobody else"),
+    ("POST", "keys/claim", {"one_time_keys": {ann["user_id"]: {ann["device_id"]: "signed_curve25519"}}}, "nor takes their keys"),
+]:
+    fits(may(method, path, body) == 403, words, may(method, path, body))
+fits(ask("POST", UPLOAD, picture(), thief["access_token"])[0] == 403, "nor sends files")
+fits(ask("POST", f"{CLIENT}/logout", {}, thief["access_token"])[0] == 200, "and can always sign out")
+noted = ask("GET", f"{CLIENT}/user/{ben['user_id']}/account_data/io.github.orion2809.sign_ins", token=ben["access_token"])[1]
+fits(thief["device_id"] in noted.get("all", {}) or len(noted.get("all", {})) >= 1, "but it's written down for the owner", noted)
+# A device that was approved and removed: its keys and the signature on them aren't secret.
+spare = login | {"device_id": "SPARE"}
+status, tablet = ask("POST", f"{CLIENT}/login", spare)
+fits(status == 200, "Ben has a tablet", tablet)
+whole = of_device(secrets.token_bytes(32), tablet)
+fits(ask("POST", f"{CLIENT}/keys/upload", {"device_keys": whole}, tablet["access_token"])[0] == 200, "with its keys")
+plain = {name: whole[name] for name in ("user_id", "device_id", "algorithms", "keys")}
+approval = {ben["user_id"]: {"SPARE": signed_by(signs, ben["user_id"], plain)}}
+fits(not ask("POST", f"{CLIENT}/keys/signatures/upload", approval, ben["access_token"])[1]["failures"], "which the phone approves")
+fits(ask("POST", f"{CLIENT}/delete_devices", uia | {"devices": ["SPARE"]}, ben["access_token"])[0] == 200, "and removes")
+fits(ask("POST", f"{CLIENT}/login", spare)[0] == 403, "nobody signs in under the name of a device that was removed")
 
 
 # Files have an end for each person already.
@@ -226,7 +354,7 @@ guard(NACRE_STORED_MB="8", NACRE_NEWS_MB="0")
 fits(rows(asks + " and conn_id = 'c24'") == 0 and news(ann), "and one that asked for a lot")
 guard(NACRE_STORED_MB="900")
 sql = lambda words: subprocess.run(["runuser", "-u", "synapse", "--", "psql", "-qAtX", "-d", "synapse", "-c", words], check=True, cwd="/")
-_, own = ask("POST", f"{CLIENT}/createRoom", {}, ben["access_token"])
+_, own = ask("POST", f"{CLIENT}/createRoom", begins, ben["access_token"])
 for table, columns, row in (
     ("state_groups_state", "state_group, room_id, type, state_key, event_id", f"-1, '{own['room_id']}', 'x', n, 'made up'"),
     ("device_lists_changes_in_room", "user_id, device_id, room_id, stream_id, converted_to_destinations, instance_name", f"'{ben['user_id']}', 'D', n, -n, true, 'x'"),

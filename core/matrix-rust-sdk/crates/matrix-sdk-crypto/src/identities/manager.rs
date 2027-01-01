@@ -392,11 +392,16 @@ impl IdentityManager {
             }))
         });
 
-        join_all(tasks)
-            .await
-            .into_iter()
-            .map(|result| result.expect("Checking a certificate doesn't panic"))
-            .collect()
+        let mut all = Vec::new();
+        for result in join_all(tasks).await {
+            all.push(match result {
+                Ok(checked) => checked,
+                // The app is being closed, and nobody waits for this any more.
+                Err(error) if error.is_cancelled() => std::future::pending().await,
+                Err(error) => panic!("Checking a certificate doesn't panic: {error}"),
+            });
+        }
+        all.into_iter().collect()
     }
 
     async fn update_or_create_device(

@@ -267,12 +267,15 @@ pub(crate) async fn start(client: &Client) -> Result<()> {
 
 /// The user says so. Their other devices hear of it as soon as the server does.
 pub(crate) async fn set(active: &Active, room: &RoomId, what: What, on: bool) -> Result<()> {
-    set_it(active, name(room, what), on).await
+    // A chat that only the server's rule mutes stands in no list yet, and would stay muted.
+    let room_here = active.client.get_room(room);
+    let by_rule = !on && matches!(what, What::Muted) && room_here.is_some_and(|one| is_muted(&one));
+    set_it(active, name(room, what), on, by_rule).await
 }
 
 /// Whether others see what the user has read.
 pub(crate) async fn set_receipts(active: &Active, on: bool) -> Result<()> {
-    set_it(active, RECEIPTS_OFF.to_owned(), !on).await
+    set_it(active, RECEIPTS_OFF.to_owned(), !on, false).await
 }
 
 /// Nothing if nobody has said it on any device yet.
@@ -296,11 +299,16 @@ pub(crate) async fn hear_receipts(active: &Active, by: &str, on: bool, at: u64) 
     hear(active, by, &said, &Hearsay::new()).await
 }
 
-async fn set_it(active: &Active, name: String, on: bool) -> Result<()> {
+/// What is off and stands nowhere is written down only if it `counts`.
+async fn set_it(active: &Active, name: String, on: bool, counts: bool) -> Result<()> {
     // Before it as well, should the app be closed in between.
     own::note_lists(&active.client).await?;
     change(&active.client, |book| {
-        book.say(&name, on, right_now(), clock::heard_at())
+        book.say(&name, on, right_now(), clock::heard_at());
+        if counts && !book.list(clock::heard_at()).contains_key(&name) {
+            let at = right_now();
+            book.set(&name, Since { on, at });
+        }
     })
     .await?;
     own::tell_about_lists(&active.client).await?;

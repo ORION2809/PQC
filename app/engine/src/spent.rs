@@ -8,15 +8,22 @@
 //! Losing a key that is still needed would be worse than keeping one for too long. So one goes only
 //! when nothing here has needed it for two days by the server's clock, and only from chats that are
 //! here from their first message to their newest.
+//!
+//! And a key whose messages the server has deleted goes from the backup only. It stays here as long as they do, but no
+//! other device can get them any more.
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use matrix_sdk::{
     Client, Room, RoomState,
     room::MessagesOptions,
     ruma::{
         OwnedEventId, OwnedRoomId, RoomId, events::ignored_user_list::IgnoredUserListEventContent,
-        uint,
+        serde::Raw, uint,
     },
 };
 use matrix_sdk_ui::sync_service::State;
@@ -40,6 +47,12 @@ struct Chat {
     /// Since when a key wasn't needed.
     keys: BTreeMap<String, u64>,
     needed_by: Needs,
+    /// Those that were taken out of the backup, because the server has none of their messages any more.
+    #[serde(default)]
+    left_out: BTreeSet<String>,
+    /// The name of that backup. Another device that doesn't know better can have put them into a new one.
+    #[serde(default)]
+    left_out_of: Option<String>,
 }
 
 /// A message for each key that still needs it. As long as that one is there, nothing else has to be looked at.
@@ -53,6 +66,23 @@ struct Spent {
     keys: BTreeMap<OwnedRoomId, BTreeMap<String, u64>>,
     #[serde(default, skip_serializing)]
     needed_by: BTreeMap<OwnedRoomId, Needs>,
+}
+
+const DAY: u64 = 24 * 60 * 60 * 1000;
+/// So many go from the backup each time that it's looked at, twice a day. It takes a few questions to the server for each.
+const LEFT_OUT_AT_ONCE: usize = 500;
+
+/// Whether the server has deleted all that a key opens, if that was last needed for a message from then.
+///
+/// Whoever sends uses a key for one day at most, and the server deletes once a day. A server that says less than a
+/// month isn't taken at its word: this can't be undone, and it may say something else tomorrow.
+fn is_gone_there(newest: u64, now: u64, days: u32) -> bool {
+    // So that a test doesn't take a month.
+    #[cfg(debug_assertions)]
+    if let Ok(short) = std::env::var("NACRE_LEAVE_OUT_KEYS") {
+        return now.saturating_sub(newest) > short.parse().unwrap_or(u64::MAX);
+    }
+    now.saturating_sub(newest) > (u64::from(days.max(30)) + 3) * DAY
 }
 
 /// How long a key stays, and how long to wait before the first look and between two of them.
@@ -106,6 +136,7 @@ async fn divide(client: &Client, mut all: Spent) -> Result<Spent> {
             looked: 0,
             keys: all.keys.remove(id).unwrap_or_default(),
             needed_by: all.needed_by.remove(id).unwrap_or_default(),
+            ..Chat::default()
         };
         if !one.keys.is_empty() || !one.needed_by.is_empty() {
             save(client, &key(id), &one).await?;
@@ -115,29 +146,50 @@ async fn divide(client: &Client, mut all: Spent) -> Result<Spent> {
     Ok(all)
 }
 
-/// The keys of a chat that no message on this device needs. Nothing if that can't be said, because
-/// messages may be missing here.
+/// Whether somebody could still want to open this.
+///
+/// The app closes more with the key than messages: that somebody has another name, that messages disappear from now on,
+/// who was taken out, that it rings, and reactions. Nobody reads these here once more, and another device of this user
+/// only gets them as long as the server has them. Otherwise one of them would keep the key of everything that
+/// disappeared beside it for ever.
+fn needs_its_key<T>(event: &Raw<T>, is_gone_there: impl Fn(u64) -> bool) -> bool {
+    let kind = event.get_field::<String>("type").ok().flatten();
+    let kind = kind.unwrap_or_default();
+    let is_deleted = disappearing::is_deleted(event);
+    let is_beside = kind.starts_with("io.github.orion2809.") || kind.contains("rtc.");
+    if is_beside || kind == "m.reaction" && is_deleted {
+        let at = event.get_field::<u64>("origin_server_ts").ok().flatten();
+        return !is_gone_there(at.unwrap_or(0));
+    }
+    !is_deleted
+}
+
+/// The keys of a chat that no message on this device needs, none if that can't be said, because messages may be
+/// missing here. And when the newest message is from that each of the others opens.
 async fn unneeded(
     room: &Room,
     before: &Needs,
     needed_by: &mut Needs,
-) -> Result<Option<Vec<String>>> {
+    is_gone_there: impl Fn(u64) -> bool,
+) -> Result<(Vec<String>, BTreeMap<String, u64>)> {
     let client = room.client();
     let keys = client.encryption().room_keys_here(room.room_id()).await?;
     let Some(cache) = client.event_cache().filter(|_| !keys.is_empty()) else {
-        return Ok(None);
+        return Ok(Default::default());
     };
     let has_gaps = cache.has_gaps(room.room_id()).await;
-    if has_gaps.map_err(disappearing::internal)? || has_blocked(room).await? {
-        return Ok(None);
-    }
-    let mut unneeded = Vec::new();
+    let is_sure = !has_gaps.map_err(disappearing::internal)? && !has_blocked(room).await?;
+    let (mut unneeded, mut newest) = (Vec::new(), BTreeMap::new());
+    let when = |event: &matrix_sdk::deserialized_responses::TimelineEvent| {
+        event.timestamp().map(|at| u64::from(at.get()))
+    };
     for key in keys {
         let id = room.room_id();
         if let Some(needs) = before.get(&key)
             && let Some(event) = disappearing::on_this_device(room, needs).await
-            && !disappearing::is_deleted(event.raw())
+            && needs_its_key(event.raw(), &is_gone_there)
         {
+            newest.extend(when(&event).map(|at| (key.clone(), at)));
             needed_by.insert(key, needs.clone());
             continue;
         }
@@ -146,20 +198,22 @@ async fn unneeded(
         // The newest one stays the longest.
         let needs = events
             .iter()
-            .filter(|event| !disappearing::is_deleted(event.raw()))
+            .filter(|event| needs_its_key(event.raw(), &is_gone_there))
             .max_by_key(|event| event.timestamp());
         match needs {
             Some(event) => {
+                newest.extend(when(event).map(|at| (key.clone(), at)));
                 if let Some(event) = event.event_id() {
                     needed_by.insert(key, event.to_owned());
                 }
             }
-            None => unneeded.push(key),
+            None if is_sure => unneeded.push(key),
+            None => (),
         }
         // It's in no hurry, and a phone has other things to do.
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    Ok(Some(unneeded))
+    Ok((unneeded, newest))
 }
 
 /// Whether the newest event that the server has is here, too.
@@ -192,7 +246,8 @@ async fn has_blocked(room: &Room) -> Result<bool> {
 }
 
 impl Active {
-    async fn drop_spent_keys(&self, spare: u64, every: Duration) -> Result<()> {
+    /// `kept` is for how many days the server keeps messages, if it deletes them.
+    async fn drop_spent_keys(&self, spare: u64, every: Duration, kept: Option<u32>) -> Result<()> {
         // Only the server's clock counts. One that is set by hand could end two days at once.
         let Some(now) = crate::clock::there_for_sure() else {
             return Ok(());
@@ -210,6 +265,8 @@ impl Active {
             return Ok(());
         }
         let mut all = divide(&self.client, all).await?;
+        let backup = encryption.symmetric_backup().version().await?;
+        let mut left = LEFT_OUT_AT_ONCE;
         for room in self.client.rooms() {
             // One that this user left, or that somebody else ended, can still be read here.
             let is_over = matches!(room.state(), RoomState::Left | RoomState::Banned);
@@ -223,21 +280,38 @@ impl Active {
             }
             let mut spent = Chat {
                 looked: now,
+                left_out_of: backup.clone(),
                 ..Chat::default()
             };
-            let unneeded = match unneeded(&room, &before.needed_by, &mut spent.needed_by).await {
-                Ok(Some(unneeded)) => unneeded,
-                Ok(None) if before.keys.is_empty() => continue,
-                Ok(None) => {
-                    // The two days begin anew once it can be said again.
-                    spent.needed_by = before.needed_by;
-                    vec![]
-                }
+            // A server that doesn't say for how long it keeps messages keeps them for a month, like most.
+            let gone = |at| is_gone_there(at, now, kept.unwrap_or(0));
+            let looked = unneeded(&room, &before.needed_by, &mut spent.needed_by, gone).await;
+            let (unneeded, newest) = match looked {
+                Ok(unneeded) => unneeded,
                 Err(error) => {
                     tracing::warn!("Couldn't look for keys that open nothing: {error}");
                     continue;
                 }
             };
+            let mut left_out = before.left_out;
+            left_out.retain(|key| before.left_out_of == backup && newest.contains_key(key));
+            for (key, newest) in &newest {
+                if left == 0 || left_out.contains(key) {
+                    continue;
+                }
+                if kept.is_some_and(|days| is_gone_there(*newest, now, days)) {
+                    left -= 1;
+                    let _turn = self.backup.lock().await;
+                    match encryption.symmetric_backup().leave_out(id, key).await {
+                        Ok(()) => drop(left_out.insert(key.clone())),
+                        Err(error) => {
+                            tracing::info!("An old key stays in the backup for now: {error}");
+                            left = 0;
+                        }
+                    }
+                }
+            }
+            spent.left_out = left_out;
             // Nothing more comes there.
             let mut up_to_date = is_over.then_some(true);
             for key in unneeded {
@@ -273,6 +347,7 @@ impl Active {
 impl Engine {
     pub(crate) fn watch_spent_keys(&self, active: &Arc<Active>) {
         let weak = Arc::downgrade(active);
+        let engine = self.clone();
         let mut state = active.sync.state();
         active.spawn(async move {
             let (spare, first, every) = times();
@@ -290,11 +365,57 @@ impl Engine {
                     continue;
                 }
                 let Some(active) = weak.upgrade() else { return };
-                if let Err(error) = active.drop_spent_keys(spare, every).await {
+                let kept = engine.server_kept(&active).await;
+                if let Err(error) = active.drop_spent_keys(spare, every, kept).await {
                     tracing::warn!("Keys that open nothing stay for now: {error}");
                 }
                 wait = every;
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use matrix_sdk::ruma::serde::Raw;
+    use serde_json::{Value, json};
+
+    use super::{DAY, is_gone_there, needs_its_key};
+
+    #[test]
+    fn what_stands_beside_the_messages_keeps_no_key_for_ever() {
+        let now = 1000 * DAY;
+        let needs = |kind: &str, at: u64, content: Value| {
+            let event = json!({ "type": kind, "origin_server_ts": at, "content": content });
+            let event: Raw<Value> = Raw::new(&event).unwrap();
+            needs_its_key(&event, |at| is_gone_there(at, now, 30))
+        };
+        let (gone, there) = (json!({}), json!({ "body": "Yes" }));
+        let (new, old) = (now - DAY, now - 40 * DAY);
+        for kind in ["m.room.message", "m.room.encrypted", "m.reaction"] {
+            assert!(needs(kind, old, there.clone()), "{kind}");
+        }
+        assert!(!needs("m.room.message", new, gone.clone()));
+        assert!(needs("m.reaction", new, gone.clone()));
+        assert!(!needs("m.reaction", old, gone));
+        for kind in [
+            "io.github.orion2809.new_timer",
+            "org.matrix.msc4075.rtc.notification",
+        ] {
+            assert!(needs(kind, new, there.clone()), "{kind}");
+            assert!(!needs(kind, old, there.clone()), "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_key_stays_in_the_backup_while_the_server_has_a_message_for_it() {
+        let now = 1000 * DAY;
+        assert!(!is_gone_there(now - 30 * DAY, now, 30));
+        assert!(!is_gone_there(now - 33 * DAY, now, 30));
+        assert!(is_gone_there(now - 33 * DAY - 1, now, 30));
+        assert!(!is_gone_there(now + DAY, now, 30));
+        // A server that says one day, and a month again tomorrow.
+        assert!(!is_gone_there(now - 20 * DAY, now, 1));
+        assert!(!is_gone_there(now - 300 * DAY, now, 365));
     }
 }

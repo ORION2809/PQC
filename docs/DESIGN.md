@@ -149,7 +149,8 @@ passed on. A quoted message is held to the same rules as the message itself.
 
 One random 32-byte key per account, made on the device and kept in secret storage, which the
 recovery key opens. Making a new recovery key removes what the old one opened and makes a new backup
-key: everything on the device is uploaded again, and then the old backup is deleted. The user's other
+key: everything on the device that another one could still need is uploaded again, and then the old
+backup is deleted. The user's other
 approved devices get the new key in an encrypted message. So does a device that was approved with pictures
 and not with the recovery key: otherwise it couldn't open anything from before. One that its owner was
 asked about and hasn't confirmed, after another one was removed, gets nothing. A server that kept an old copy could still
@@ -204,8 +205,9 @@ it would go before anybody has read it, and its sender's own devices would sign 
 deletions back can't bring anything back. If the server's clock says that it isn't over yet, or the
 device hasn't heard from the server since its own clock was set, the message is only hidden. That lasts a day, and the app has to have run for an hour in one go. A clock that is wrong for a moment would empty it for good otherwise. And if that clock is set
 back, the message goes all the same, two days after its end at the latest, by the time that the server told last. Whoever sets it back again each day can still put that off. The
-sender's device also deletes the message for everyone, and in a two-person chat the other device
-does so an hour later if the sender's hasn't. The setting itself is a room
+sender's device also deletes the message for everyone. Nobody else's does: whoever wrote it would see when
+that device is online, and could ask for it with a message that the app doesn't even show. If the sender's device
+stays away, the server drops the sealed text with everything else from that day. The setting itself is a room
 setting that the server can read and write, so a message gets the time that its sender saw above the
 text box when they sent it. Synapse keeps the ciphertext of deleted events for a day, and
 files until their 30 days are over, both without any key. Someone can always take a picture of a screen.
@@ -213,10 +215,18 @@ files until their 30 days are over, both without any key. Someone can always tak
 One key of a group session opens up to a hundred messages, so it stays on the devices and in the backup when
 one of them goes. It goes two days after the last of them did, by the server's clock, and only when the
 chat is on the device from its first message to its newest: a device that lacks a part of it can't say
-what the key still opens. Until then, whoever kept the sealed messages from the server and later gets
+what the key still opens. What the app itself says with the same key, for example that somebody has another name, and
+reactions keep it for 33 days at most. Until then, whoever kept the sealed messages from the server and later gets
 hold of a device with its passcode, or of the recovery key, can open what those keys open, also messages
 that are deleted or have disappeared. When someone deletes a whole chat, its keys go at once, from all
 their devices and from the backup.
+
+If the server says for how many days it keeps messages, a key also leaves the backup three days after the
+newest message that it opens was deleted there, though never in the first 33 days, and isn't put into
+a later one either. It stays on the devices, with the
+messages. No new device could get these messages any more, so the key would only help whoever kept the sealed ones and
+later finds the recovery key. Without that the backup of somebody who writes a lot would also grow by a hundred
+thousand keys a year, and a new phone would have to fetch all of them at once.
 
 ## 6c. Who belongs in a group
 
@@ -376,7 +386,8 @@ Calls, two people included, go through LiveKit with its frame encryption on.
   whether someone speaks or not, and the loudness that WebRTC writes beside each is left out. So nobody
   on the way sees who speaks when. Each device hears that for itself.
 - The media link itself (DTLS-SRTP) stays classical. It only wraps frames that are already
-  encrypted, so breaking it later reveals call metadata, not content.
+  encrypted, so breaking it later reveals call metadata, not content. The same holds for the connection on which the web
+  view speaks to LiveKit, on systems whose web view has no post-quantum TLS yet.
 - LiveKit needs a ticket per user. `app/call-token` is a small service of our own: it checks a proof
   from the chat server and never sees a key. A ticket opens the door for one minute, and LiveKit
   learns a hash instead of the room's name.
@@ -449,6 +460,10 @@ who sent them, here and in the next backup; a copy that comes another way does. 
 device still has the keys that seal them. So a device that knows of a removal takes in no more of them, and takes back what they
 have said since; what the others know they say themselves, encrypted. And a device that was there before this one gets
 the key of a new backup only once a device that speaks to this one knows it.
+A copy of the app's folder is the same device twice. Both have the same sign-in, and once that is renewed, which happens every
+few minutes, only one of them has it. Whoever knows the password signs in once more there and ends the other's. But the other one still has
+the same keys, and can open what is sent to that device if it gets hold of it. So the app says that there may be a copy, and
+what ends it: a new password, signing out and in again, which makes another device, and new keys.
 Only a new identity ends all of this for good. That a device was once compared with pictures ends with the identity, too: a
 device counts by itself only from the comparison until its owner has another identity, and gets none of the new private keys. A backup key that another device sent is thrown away then, too, if it still waits.
 

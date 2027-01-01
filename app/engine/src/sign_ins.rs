@@ -1,0 +1,298 @@
+//! Somebody who knows the password can sign in, on a device that nobody approves. They read no message, but
+//! they see who writes with whom and when. So the user hears of each of them.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use matrix_sdk::{Client, ruma::OwnedDeviceId};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::{Active, Engine, Result, clock, trust::own_other_devices};
+
+const KEY: &[u8] = b"nacre.sign_ins";
+const SIGN_INS: &str = "io.github.orion2809.sign_ins";
+/// Whoever signs in on their own new device approves it meanwhile, and there's nothing to ask.
+const LATER: u64 = 10 * 60 * 1000;
+/// Nobody signs in that often.
+const MOST: usize = 50;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Seen {
+    /// The user knows these, or was asked about them as approved devices. And when they signed in, as far as the
+    /// server says.
+    known: BTreeMap<OwnedDeviceId, u64>,
+    /// Since when the others are there, and what the server calls them.
+    unclear: BTreeMap<OwnedDeviceId, One>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct One {
+    at: u64,
+    name: Option<String>,
+    /// It signed out again. It still was there.
+    #[serde(default)]
+    gone: bool,
+    /// The user said that it wasn't them. They're asked again only as long as it's there.
+    #[serde(default)]
+    denied: bool,
+}
+
+/// What the server lists, with the names, and when somebody signed in, also if they're gone again.
+#[derive(Default)]
+struct There {
+    listed: BTreeMap<OwnedDeviceId, Option<String>>,
+    signed_in: BTreeMap<OwnedDeviceId, u64>,
+}
+
+impl There {
+    fn all(&self) -> BTreeMap<OwnedDeviceId, u64> {
+        let listed = self.listed.keys().map(|id| (id.clone(), 0));
+        let signed_in = self.signed_in.iter().map(|(id, at)| (id.clone(), *at));
+        // The later ones win.
+        listed.chain(signed_in).collect()
+    }
+}
+
+impl Seen {
+    /// What was there when this device began to look stands in the list of devices.
+    fn first(there: &There) -> Self {
+        Self {
+            known: there.all(),
+            unclear: BTreeMap::new(),
+        }
+    }
+
+    fn look(&mut self, there: &There, approved: &BTreeSet<OwnedDeviceId>, now: u64) {
+        let all = there.all();
+        // One that signs out and comes back is news again.
+        self.known
+            .retain(|id, _| all.contains_key(id) || approved.contains(id));
+        // About an approved one the user is asked another way, see `devices`.
+        for id in approved {
+            let at = all.get(id).copied().unwrap_or(0);
+            self.known.insert(id.clone(), at);
+        }
+        self.unclear.retain(|id, one| {
+            one.gone = !there.listed.contains_key(id);
+            let is_over = one.gone && one.denied;
+            if is_over {
+                self.known
+                    .insert(id.clone(), all.get(id).copied().unwrap_or(0));
+            }
+            !approved.contains(id) && !is_over
+        });
+        for (id, signed_in) in all {
+            let is_known = self.known.get(&id).is_some_and(|at| signed_in <= *at);
+            if is_known || self.unclear.contains_key(&id) || self.unclear.len() >= MOST {
+                continue;
+            }
+            self.known.remove(&id);
+            let listed = there.listed.get(&id);
+            let one = One {
+                at: if signed_in == 0 { now } else { signed_in },
+                name: listed.cloned().flatten(),
+                gone: listed.is_none(),
+                denied: false,
+            };
+            self.unclear.insert(id, one);
+        }
+    }
+
+    fn to_ask_about(&self, now: u64) -> impl Iterator<Item = (&OwnedDeviceId, &One)> {
+        // The clock can have been set back.
+        let waited = move |at: u64| now < at || now - at >= LATER;
+        self.unclear.iter().filter(move |(_, one)| waited(one.at))
+    }
+
+    fn answer(&mut self, ids: &BTreeSet<OwnedDeviceId>, mine: bool) {
+        for id in ids {
+            if let Some(one) = self.unclear.get_mut(id).filter(|one| !mine && !one.gone) {
+                one.denied = true;
+            } else if let Some(one) = self.unclear.remove(id) {
+                self.known.insert(id.clone(), one.at);
+            }
+        }
+    }
+}
+
+async fn load(client: &Client) -> Result<Option<Seen>> {
+    let saved = client.state_store().get_custom_value(KEY).await?;
+    Ok(saved
+        .map(|saved| serde_json::from_slice(&saved))
+        .transpose()?)
+}
+
+async fn save(client: &Client, seen: &Seen) -> Result<()> {
+    let seen = serde_json::to_vec(seen)?;
+    client.state_store().set_custom_value(KEY, seen).await?;
+    Ok(())
+}
+
+pub(crate) async fn to_ask_about(client: &Client) -> Result<Vec<Value>> {
+    let mut seen = load(client).await?.unwrap_or_default();
+    if !seen.unclear.is_empty() {
+        // It can have been approved a moment ago.
+        for device in own_other_devices(client).await? {
+            seen.unclear.remove(device.device_id());
+        }
+    }
+    Ok(seen
+        .to_ask_about(clock::heard_at())
+        .map(|(id, one)| json!({ "id": id, "name": one.name, "at": one.at, "gone": one.gone }))
+        .collect())
+}
+
+/// By the server module, see `note_sign_in` in nacre_events.py. Another server doesn't say it.
+async fn signed_in(client: &Client) -> Result<BTreeMap<OwnedDeviceId, u64>> {
+    let Some(said) = client.account().account_data_raw(SIGN_INS.into()).await? else {
+        return Ok(BTreeMap::new());
+    };
+    let said: Value = said.deserialize_as_unchecked().unwrap_or_default();
+    let all = said["all"].as_object().cloned().unwrap_or_default();
+    Ok(all
+        .into_iter()
+        .filter_map(|(id, at)| Some((id.into(), at.as_u64()?)))
+        .take(MOST)
+        .collect())
+}
+
+pub(crate) async fn answer(
+    active: &Active,
+    ids: &BTreeSet<OwnedDeviceId>,
+    mine: bool,
+) -> Result<()> {
+    let _turn = active.own_devices.lock().await;
+    let mut seen = load(&active.client).await?.unwrap_or_default();
+    seen.answer(ids, mine);
+    save(&active.client, &seen).await
+}
+
+impl Engine {
+    /// Now and then. The server tells nobody of a device that has no keys.
+    pub(crate) async fn look_who_signed_in(&self, active: &Active) {
+        if let Err(error) = self.look_who_signed_in_now(active).await {
+            tracing::info!("It isn't known who else is signed in: {error}");
+        }
+    }
+
+    async fn look_who_signed_in_now(&self, active: &Active) -> Result<()> {
+        let client = &active.client;
+        // A device that isn't approved itself has nobody to warn.
+        let own = client.encryption().get_own_device().await?;
+        if !own.is_some_and(|own| own.is_cross_signed_by_owner()) {
+            return Ok(());
+        }
+        let listed = crate::error::soon(client.devices()).await?.devices;
+        let there = listed
+            .into_iter()
+            .filter(|one| Some(&*one.device_id) != client.device_id());
+        let name = |name: Option<String>| name.as_deref().map(crate::trust::tidy);
+        let mut signed_in = signed_in(client).await?;
+        signed_in.retain(|id, _| Some(&**id) != client.device_id());
+        let there = There {
+            listed: there
+                .map(|one| (one.device_id, name(one.display_name)))
+                .collect(),
+            signed_in,
+        };
+        let approved = own_other_devices(client).await?;
+        let approved = approved
+            .iter()
+            .map(|device| device.device_id().to_owned())
+            .collect();
+        let now = clock::heard_at();
+        {
+            let _turn = active.own_devices.lock().await;
+            let before = load(client).await?;
+            let mut seen = before.clone().unwrap_or_else(|| Seen::first(&there));
+            seen.look(&there, &approved, now);
+            if before.as_ref() != Some(&seen) {
+                save(client, &seen).await?;
+            }
+            if seen.to_ask_about(now).next().is_none() {
+                return Ok(());
+            }
+        }
+        self.emit("app.state", self.state().await?);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn there<const N: usize>(ids: [&str; N]) -> There {
+        There {
+            listed: ids.map(|id| (id.into(), Some(id.to_owned()))).into(),
+            signed_in: BTreeMap::new(),
+        }
+    }
+
+    fn ids<const N: usize>(ids: [&str; N]) -> BTreeSet<OwnedDeviceId> {
+        ids.map(Into::into).into()
+    }
+
+    fn asked(seen: &Seen, now: u64) -> Vec<(&str, bool)> {
+        seen.to_ask_about(now)
+            .map(|(id, one)| (id.as_str(), one.gone))
+            .collect()
+    }
+
+    #[test]
+    fn the_user_hears_of_a_sign_in_that_nobody_approved() {
+        let old = there(["PHONE", "OLD"]);
+        let mut seen = Seen::first(&old);
+        seen.look(&old, &ids(["PHONE"]), 0);
+        assert!(asked(&seen, LATER * 9).is_empty());
+
+        // The user's own new one is approved within minutes, the other isn't.
+        let now = there(["PHONE", "OLD", "TABLET", "THIEF"]);
+        seen.look(&now, &ids(["PHONE"]), 1_000);
+        assert!(asked(&seen, LATER).is_empty());
+        seen.look(&now, &ids(["PHONE", "TABLET"]), 60_000);
+        assert_eq!(asked(&seen, LATER + 1_000), [("THIEF", false)]);
+
+        // With a clock that was set back, rather at once.
+        assert_eq!(asked(&seen, 0), [("THIEF", false)]);
+
+        // Whoever has looked around signs out again, and was there all the same.
+        let without = there(["PHONE", "OLD", "TABLET"]);
+        seen.look(&without, &ids(["PHONE", "TABLET"]), 90_000);
+        assert_eq!(asked(&seen, LATER + 1_000), [("THIEF", true)]);
+        seen.answer(&ids(["THIEF", "NOBODY"]), true);
+        assert!(asked(&seen, LATER * 9).is_empty());
+
+        // The next time is another one.
+        seen.look(&without, &ids(["PHONE", "TABLET"]), LATER * 9);
+        seen.look(&now, &ids(["PHONE", "TABLET"]), LATER * 9);
+        assert_eq!(asked(&seen, LATER * 10), [("THIEF", false)]);
+        // It wasn't the user, and once it's removed there's nothing more to ask.
+        seen.answer(&ids(["THIEF"]), false);
+        assert_eq!(asked(&seen, LATER * 10), [("THIEF", false)]);
+        seen.look(&without, &ids(["PHONE", "TABLET"]), LATER * 11);
+        assert!(asked(&seen, LATER * 20).is_empty());
+    }
+
+    /// No app was online meanwhile, but the server wrote it down.
+    #[test]
+    fn whoever_only_looked_around_was_there() {
+        let mut now = there(["PHONE"]);
+        now.signed_in = [("PHONE".into(), 5), ("BEFORE".into(), 5)].into();
+        let mut seen = Seen::first(&now);
+        seen.look(&now, &ids(["PHONE"]), 10);
+        assert!(asked(&seen, LATER * 9).is_empty());
+        now.signed_in.insert("THIEF".into(), 20);
+        for _ in 0..2 {
+            seen.look(&now, &ids(["PHONE"]), 30);
+            assert_eq!(asked(&seen, LATER * 9), [("THIEF", true)]);
+        }
+        seen.answer(&ids(["THIEF"]), true);
+        seen.look(&now, &ids(["PHONE"]), 40);
+        assert!(asked(&seen, LATER * 9).is_empty());
+        // And once more.
+        now.signed_in.insert("THIEF".into(), 50);
+        seen.look(&now, &ids(["PHONE"]), 60);
+        assert_eq!(asked(&seen, LATER * 9), [("THIEF", true)]);
+    }
+}

@@ -23,6 +23,8 @@ export type AppState = {
   user_id?: string
   /** Whose password is needed, with `needs_password`. */
   account?: string
+  /** The server still has this device, and somebody else used its sign-in. */
+  copied?: boolean
   device_id?: string
   server?: string
   /** With `needs_recovery`: one was made, and the app was closed before anybody said that they kept it. */
@@ -33,7 +35,13 @@ export type AppState = {
   /** With `damaged`: only the key is missing here. */
   key_gone?: boolean
   connection?: 'online' | 'connecting' | 'offline'
+  /** The user lets something on the way to the server open the connection. */
+  read_along?: boolean
   /** Approved an hour ago or earlier, and the user hasn't said yet that they know them. */
+  /** This device was approved before, and somebody has made new keys since. */
+  replaced?: boolean
+  /** Somebody signed in with the password, and nobody approved that device. */
+  sign_ins?: { id: string; name: string | null; at: number; gone?: boolean }[]
   /** After starting over: whom this person had blocked, as only the server says. */
   blocked_before?: string[]
   /** The app was closed while the password was being changed. */
@@ -167,7 +175,6 @@ export type Person = {
 export type RoomInfo = {
   id: string
   name: string
-  topic: string | null
   direct: boolean
   encrypted: boolean
   disappearing: number | null

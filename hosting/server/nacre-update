@@ -94,10 +94,21 @@ unsaid() {
 # Whoever still looks into one of them would hold that up.
 let_go() { sql -c "select pg_terminate_backend(pid) from pg_stat_activity where datname in ('synapse', 'synapse_before', 'synapse_failed', 'synapse_copy')" > /dev/null || true; }
 swap() { let_go; sql -1 -c "alter database synapse rename to $1" -c "alter database $2 rename to synapse"; }
+# What a broken-into Synapse left in there must not keep the way back closed, so this has an end.
+nobody_is_signed_in() {
+  local tables='access_tokens refresh_tokens open_id_tokens ui_auth_sessions registration_tokens' one all=() names=''
+  for one in $tables; do
+    all+=(-c "alter table public.$one disable trigger user")
+    names+="${names:+, }public.$one"
+  done
+  PGOPTIONS='-c search_path=pg_catalog -c lock_timeout=20s -c statement_timeout=5min' \
+    as_synapse timeout 10m psql -qX -v ON_ERROR_STOP=1 -d "$1" "${all[@]}" -c "truncate $names cascade"
+}
 # The database as it was before the update. The one that went wrong is kept beside it until the next
 # night, and comes back if it wasn't the reason. Only once for each update.
 turn_back_database() {
-  sql -c 'drop database if exists synapse_before' || return
+  # One that was cut short can still be at it.
+  sql -c 'drop database if exists synapse_before with (force)' || return
   if [ "$(sql -At -c "select pg_database_size('synapse') / 1000000")" -gt "$(df --output=avail -BMB /var/lib/postgresql | tail -1 | tr -dc 0-9)" ]; then
     say "There's no room for the database from before beside this one"
     return 1
@@ -108,10 +119,16 @@ turn_back_database() {
     as_synapse timeout 2h pg_restore --exit-on-error --no-owner --no-privileges -d synapse_before < "$copy" ||
     { let_go; sql -c 'drop database if exists synapse_before'; return 1; }
   systemctl stop synapse
+  let_go
+  sql -c 'alter role synapse reset all' || true
   # It can be from hours ago. The version before may not know these words.
   nacre-person note synapse 9>&- > /dev/null 2>&1 || true
   nacre-person shut synapse_before 9>&- > /dev/null 2>&1 ||
     say "Somebody whose account was closed since the copy may be able to sign in again. After this: sudo nacre-person again"
+  # A device that was removed since then would be there again with its sign-in, and the others would write to it.
+  # So everybody signs in once more, as after nacre-restore.
+  nobody_is_signed_in synapse_before ||
+    say "Devices that were removed since the copy may be signed in again. Look into Settings, Devices"
   forgot || return
   sql -c 'drop database if exists synapse_failed' || { unsaid synapse_before; return 1; }
   touch "$state/turned"
@@ -128,28 +145,47 @@ turn_back_database() {
   }
 }
 
-dump() { nacre-copy "$1.part" 2> "$1.said" 9>&-; }
+# dump FILE HOW-LONG
+dump() {
+  # Half a copy from before would count as room that isn't there.
+  rm -f "$1.part"
+  timeout -k 10 "$2" nacre-copy "$1.part" 2> "$1.said" 9>&-
+}
+# Whether the copy ended because it took nearly all that was free. What pg_dump says and how it ends proves nothing:
+# it runs as Synapse, and names what Synapse named.
+was_full() {
+  local part left
+  part=$(($(stat -c %s "$1.part" 2> /dev/null || echo 0) / 1024))
+  left=$(df --output=avail -k "$(dirname "$1")" | tail -1)
+  [ $((part * 10)) -ge $(((part + left) * 8)) ]
+}
 # A copy of the database goes into $1, or nothing. The disk isn't filled to the last bit for it: that
-# would stop everything for everyone.
+# would stop everything for everyone. 2 means that people couldn't write meanwhile, so it isn't tried again soon.
 copy_database() {
-  local code=0
-  dump "$1" || code=$?
-  if [ $code != 0 ] && grep -qiE 'lock|row-level security|permission denied|too many connections' "$1.said"; then
-    # Somebody holds a table for longer than any work takes, and could hold every update off with that. Whoever
-    # writes waits for a few minutes, and nobody holds anything any more.
-    say "Something in the database doesn't let go. Synapse stops for the copy"
+  local code=0 stopped=''
+  dump "$1" 20m || code=$?
+  if [ $code != 0 ] && ! was_full "$1"; then
+    # Somebody holds a table for longer than any work takes, or ends the copy each time: a broken-into Synapse may
+    # do both, and could hold every update off with that. Whoever writes waits for a few minutes, and nobody is in
+    # the way any more.
+    say "The copy of the database didn't work. Synapse stops for another one"
+    stopped=yes
+    # Also if this is ended from outside.
+    later 360
     trap keep_running EXIT
     systemctl stop synapse
     let_go
     code=0
-    dump "$1" || code=$?
+    dump "$1" 40m || code=$?
   fi
   if [ $code != 0 ]; then
     cat "$1.said" >&2
     rm -f "$1.part" "$1.said"
     say "There's no copy of the database, and so no update. The reason is in what it said above. Often the disk is full"
+    [ -z "$stopped" ] || return 2
     return 1
   fi
+  [ -z "$stopped" ] || later 0
   rm -f "$1.said"
   mv "$1.part" "$1"
 }
@@ -225,7 +261,7 @@ newest_app() {
 # something here, and until when to wait.
 later() { echo "$want $broke $(($(date +%s) + $1 * 60))" > "$state/tries"; }
 
-# Something has kept the lock for hours. What runs at night takes minutes, and an update less than one hour.
+# Something has kept the lock for hours. What runs at night takes minutes, and an update hardly ever more than two.
 is_held() { [ -n "$(find "$state/held" -mmin +180 2> /dev/null)" ]; }
 held() { say "No update since $(date -r "$state/held" '+%F %H:%M'), because something else holds the lock. 'sudo fuser -v /run/nacre-update.lock' names it"; }
 
@@ -318,7 +354,7 @@ main() {
     # While the version before runs with it and people write, though, it's good, and newer than the copy.
     if { [ -z "$stuck" ] && [ ! -e "$state/putting" ]; } || [ ! -s "$copy" ] ||
       { [ "$(cat "$state/chats" 2> /dev/null)" = "$have" ] && chats_run; }; then
-      copy_database "$copy" || { later 10; return 1; }
+      copy_database "$copy" || { [ $? = 2 ] && keep_running || later 10; return 1; }
     fi
     rm -f "$state/turned"
     touch "$state/putting"

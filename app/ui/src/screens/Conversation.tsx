@@ -91,8 +91,8 @@ function useChanged(room: string, seen: number) {
 
 /** People in a group whom nobody let in who belongs there. Only the server says that they’re in it. */
 function useStrangers(room: string, seen: number, newest?: string) {
-  const [strangers, setStrangers] = useState<{ people: string[]; out: string[] }>({ people: [], out: [] })
-  const ask = useAsking(() => run<{ people: string[]; out?: string[] }>('rooms.strangers', { room }), ({ people, out = [] }) => setStrangers({ people, out }))
+  const [strangers, setStrangers] = useState<{ people: string[]; out: string[]; by: Record<string, string> }>({ people: [], out: [], by: {} })
+  const ask = useAsking(() => run<{ people: string[]; out?: string[]; by?: Record<string, string> }>('rooms.strangers', { room }), ({ people, out = [], by = {} }) => setStrangers({ people, out, by }))
   useEffect(() => void ask(), [room, seen, newest, ask])
   return strangers
 }
@@ -181,7 +181,7 @@ function OpenChat({ room }: { room: RoomSummary }) {
   // and a chat that was accepted a moment ago isn't known as one for two yet.
   // Who goes in or out of a call changes nothing there.
   const memberEvents = newestNote(chat?.items)
-  const { people: strangers, out: takenOut } = useStrangers(room.id, seen, memberEvents)
+  const { people: strangers, out: takenOut, by: invitedBy } = useStrangers(room.id, seen, memberEvents)
   /** Whether the text box is there, and not one of the lines that stand in its place below. */
   const writable = !room.over && !(room.contact && (room.blocked || room.left)) && !changed.length && !strangers.length && room.encrypted && !keys.nobody
   useEffect(() => void reload(), [memberEvents, room.direct, room.people, room.name, room.avatar, details, reload])
@@ -229,7 +229,7 @@ function OpenChat({ room }: { room: RoomSummary }) {
         ) : changed.length > 0 ? (
           <Changed people={changed} nameOf={nameOf} />
         ) : strangers.length > 0 ? (
-          <Strangers room={room.id} people={strangers} out={takenOut} nameOf={nameOf} mayRemove={!!info?.can.remove} />
+          <Strangers room={room.id} people={strangers} out={takenOut} by={invitedBy} nameOf={nameOf} mayRemove={!!info?.can.remove} />
         ) : !room.encrypted ? (
           <p ref={measured} className="blocked">This chat isn’t encrypted, so Nacre doesn’t send anything to it.</p>
         ) : keys.nobody ? (
@@ -402,18 +402,20 @@ function useActs() {
   return { busy, act }
 }
 
-function Strangers({ room, people, out, nameOf, mayRemove }: { room: string; people: string[]; out: string[]; nameOf: (user: string) => string; mayRemove: boolean }) {
+function Strangers({ room, people, out, by, nameOf, mayRemove }: { room: string; people: string[]; out: string[]; by: Record<string, string>; nameOf: (user: string) => string; mayRemove: boolean }) {
   const { busy, act } = useActs()
   const names = people.map((user) => `${nameOf(user)} (${user})`).join(', ')
   const one = people.length === 1
   // They were in it, and somebody whom the group trusts took them out, or they left. That's no question for the group.
   const wereIn = people.every((user) => out.includes(user))
+  // Anybody in a group can hold it up with people whom only their app invites.
+  const hosts = [...new Set(people.flatMap((user) => by[user] ?? []))].map((user) => `${nameOf(user)} (${user})`).join(', ')
   return (
     <section ref={measured} className="changed" role="alert" data-testid="strangers">
       <ShieldAlert size={22} aria-hidden />
       <div>
         <b>{wereIn ? `${names} ${one ? 'isn’t' : 'aren’t'} in this group any more.` : `Nobody you know let ${names} into this group.`}</b>
-        {wereIn ? <p>{one ? 'They were' : 'They were all'} taken out or left, but the server still shows them here. That can be over in a moment. Nothing is sent until it is, or until you decide. Only say that they belong here if someone from the group told you so in person or on the phone.</p> : <p>The server says that {one ? 'they’re' : 'they are all'} in it, but no member’s app confirms it, or their own app said that they left. It would also look like this if the server had put someone in. Nothing is sent until you decide. Ask someone from the group in person or on the phone.</p>}
+        {wereIn ? <p>{one ? 'They were' : 'They were all'} taken out or left, but the server still shows them here. That can be over in a moment. Nothing is sent until it is, or until you decide. Only say that they belong here if someone from the group told you so in person or on the phone.</p> : <p>The server says that {one ? 'they’re' : 'they are all'} in it, but no member’s app confirms it, or their own app said that they left. It would also look like this if the server had put someone in. {hosts && `The server says that ${hosts} invited them. `}Nothing is sent until you decide. Ask someone from the group in person or on the phone.</p>}
         <div className="pair">
           <Button busy={busy === 'say'} onClick={() => act('say', [run('rooms.they_belong', { room, people })])}>I asked, {one ? 'they belong' : 'they all belong'} here</Button>
           {mayRemove && <Button look="main" busy={busy === 'do'} onClick={() => act('do', people.map((user) => run('rooms.remove', { room, user })))}>Remove {one ? 'them' : 'them all'}</Button>}
@@ -519,7 +521,17 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
   /** Nobody has been taken anywhere yet, neither to that message nor to the new ones. */
   const [fresh, setFresh] = useState(sought && begin >= 0)
   const wanted = useStore(wantedEvent)
+  const began = useRef<{ event: string; at: number } | null>(null)
   const [newFrom, setNewFrom] = useState<string | undefined>(shown[begin] && keyOf(shown[begin]))
+  const newAt = useRef(0)
+  /** The first of the new ones can go, when its time is over. Then the next one is where they begin. */
+  const newLine = useMemo(() => {
+    const one = newFrom && shown.find((item) => keyOf(item) === newFrom)
+    if (one) newAt.current = one.at
+    if (one || !newFrom || !newAt.current) return newFrom
+    const next = shown.find((item) => item.event && !item.own && item.at >= newAt.current)
+    return next && keyOf(next)
+  }, [shown, newFrom])
   // Everything that was loaded stays loaded, but only a part of a long chat is drawn: the newest
   // messages, or for someone who scrolled back, all from `top` on. Each new message would take
   // longer to show otherwise.
@@ -886,7 +898,7 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
     jumping.current?.abort()
     setUnsure(false)
     // Whoever went to an older message first hasn't seen where the new ones begin.
-    const line = shown.findIndex((item) => keyOf(item) === newFrom)
+    const line = shown.findIndex((item) => keyOf(item) === newLine)
     const row = line < 0 ? null : box.current!.querySelector(`[data-event="${CSS.escape(shown[line].event ?? '')}"]`)
     const further = !row || row.getBoundingClientRect().top > box.current!.getBoundingClientRect().bottom
     if (further && line > placeOf(shown, gotTo.current) && shown[line].event && waiting(line - 1) > 1) return jump(shown[line].event)
@@ -930,7 +942,7 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
   }, [wanted, fresh])
   const [looked, setLooked] = useState(0)
   useEffect(() => {
-    if (!wanted) return
+    if (!wanted) return void (began.current = null)
     const quietly = back.current?.event === wanted
     const at = shown.findIndex((item) => item.event === wanted)
     if (at >= 0) {
@@ -948,10 +960,12 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
       if (!quietly) say('That message isn’t shown any more.')
     } else if (atStart) {
       // That this is the beginning can be known before the messages that came with it are here.
+      // In a lively chat something changes all the time, and each time this begins anew.
+      if (began.current?.event !== wanted) began.current = { event: wanted, at: performance.now() }
       const wait = setTimeout(() => {
         wantedEvent.set(null)
         if (!quietly) say('That message isn’t on this device.')
-      }, 6000)
+      }, began.current.at + 6000 - performance.now())
       return () => clearTimeout(wait)
     } else {
       // Look again afterwards. The messages can come before the loading is over, and then nothing
@@ -1049,7 +1063,7 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
             const before = shown[index - 1]
             const after = shown[index + 1]
             const together = (other?: Item) => Boolean(other && other.sender === item.sender && isBubble(other) && Math.abs(other.at - item.at) < 300_000)
-            const begins = keyOf(item) === newFrom
+            const begins = keyOf(item) === newLine
             const itsTime = late.find(({ event }) => event === item.event)
             const itsPlace = !itsTime && item.event && moved.includes(item.event)
             const leftOut = gaps.get(index) ?? []

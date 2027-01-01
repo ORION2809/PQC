@@ -178,6 +178,8 @@ if (APPLE_TOUCH) {
   let page: HTMLElement | null = null
   const slide = (by: number) => page?.style.setProperty('translate', by ? `${by}px` : '')
   addEventListener('touchstart', ({ touches }) => {
+    // A second finger, while the chat is on its way with the first one.
+    if (start) slide(0)
     start = touches.length === 1 && touches[0].clientX < 24 ? touches[0] : null
     page = document.querySelector(`${OPEN_WINDOWS}, .menu, .call, .details`) ? null : document.querySelector('.conversation')
   }, { passive: true })

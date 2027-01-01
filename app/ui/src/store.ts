@@ -286,6 +286,7 @@ export async function sendVoice(room: string, voice: Voice, about: Answers & { d
 /** Files that were still going out when the app locked. How many, and nothing more: it's locked. */
 let leftByLock = 0
 let voicesLeft = 0
+let savesLeft: string[] = []
 /** What became of a new password or new keys after that page was left. Said after the lock, which takes messages off the screen. */
 let passwordWords = ''
 export function saidLater(words: string, locks: boolean) {
@@ -307,23 +308,31 @@ let choosing = false
 /** The app locked while somebody looked for files in the system's own window. What they choose there reaches nobody any more. */
 export const leftChoosing = () => { choosing = true }
 export const forwardLeft = () => void forwardsLeft++
+/** The files that are on their way to be saved. Once they're here they have no name: no lock stops them any more. */
+export const saves = new Map<string, { name: string }>()
 export const leftBehind = (count: number) => void (leftByLock += count)
 let phaseBefore = app.get().phase
 app.subscribe(() => {
   const { phase } = app.get()
   // They name people, and stay for some seconds.
   if (phase === 'locked' && phaseBefore !== 'locked') toasts.set([])
+  if (shut()) {
+    savesLeft = [...savesLeft, ...[...saves.values()].map(({ name }) => name).filter(Boolean)]
+    saves.clear()
+  }
   if (shut()) shutBy = phase === 'locked' ? 'the app locked' : 'the server ended your session'
   phaseBefore = phase
   if (phase === 'ready' && leftByLock) say(`${leftByLock === 1 ? 'One file wasn’t' : `${leftByLock} files weren’t`} sent, because ${shutBy}. Choose ${leftByLock === 1 ? 'it' : 'them'} again.`, 'error')
   if (phase === 'ready' && voicesLeft) say(voicesLeft === 1 ? `A voice message wasn’t sent, because ${shutBy}.` : `${voicesLeft} voice messages weren’t sent, because ${shutBy}.`, 'error')
   if (phase === 'ready' && changesLeft) say(`A message still says what it said before: ${shutBy} before your change was saved.`, 'error')
   if (phase === 'ready' && forwardsLeft) say(`${forwardsLeft === 1 ? 'A message wasn’t' : `${forwardsLeft} messages weren’t`} forwarded, because ${shutBy}.`, 'error')
+  if (phase === 'ready' && savesLeft.length) say(savesLeft.length === 1 ? `“${savesLeft[0]}” wasn’t saved, because ${shutBy}. Save it again.` : `${savesLeft.length} files weren’t saved, because ${shutBy}. Save them again.`, 'error')
   if (phase === 'ready' && choosing) say(`Files that you chose weren’t taken over, because ${shutBy}. Choose them again.`, 'error')
   if (phase === 'ready' && passwordWords) say(passwordWords, 'error')
   if (phase === 'ready') sayTried()
   if (phase === 'ready' || phase === 'signed_out') {
     leftByLock = voicesLeft = changesLeft = forwardsLeft = 0
+    savesLeft = []
     passwordWords = ''
     choosing = false
   }
@@ -419,7 +428,8 @@ app.subscribe(() => {
   const still = stillWaits()
   const follow = () => {
     if (!rooms.get()) return false
-    if (still()) openOrShow(room)
+    // It can be deleted on another device since.
+    if (still() && rooms.get()!.some(({ id }) => id === room)) openOrShow(room)
     return true
   }
   if (follow()) return
@@ -632,6 +642,11 @@ listen('app.state', (state: AppState) => {
   isSignedOut(state, before)
 })
 listen('app.connection', connection.set)
+/** Something on the way to this server opens the connection, and the user hasn't said yet what then. */
+export const readAlong = new Store<string | null>(null)
+/** Who said no isn't asked again until the next start, or until they sign in there. */
+export const refusedToday = new Set<string>()
+listen('app.read_along', (server: string) => { if (!refusedToday.has(server)) readAlong.set(server) })
 listen('account.absences', absences.set)
 listen('account.receipts', ({ on }: { on: boolean }) => receiptsAre(on))
 /** This device came later, and has asked them for a while. It comes again until somebody was there to read it. */
@@ -824,10 +839,15 @@ listen('calls.ringing', (ring: Ringing) => ringing.set((all) => {
   return others.some((one) => one.room === ring.room) ? [ring, ...others] : [...others, ring]
 }))
 /** Stays until somebody signs in: the chats that were here are gone, and nobody asked for it on this device. */
-export const signedOutByServer = kept<{ had_lock: boolean; server?: string } | null>('signed-out-by-server', null)
-listen('account.is_deleted', () => say('Your account is deleted.'))
+export const signedOutByServer = kept<{ had_lock: boolean; was_deleting?: boolean; server?: string } | null>('signed-out-by-server', null)
+/** It comes every minute until somebody was there to read it. */
+listen('account.went_back', () => {
+  if (document.hidden || !document.hasFocus() || app.get().phase !== 'ready') return
+  say('This app was put back to an older state, or a second copy of it is in use. If you copied or restored nothing, somebody may have your chats: change your password, sign out here, sign in again as a new device, and get new keys with “Someone saw my recovery key” in the settings.', 'error')
+  run('account.heard_it_went_back').catch(() => {})
+})
 listen('account.still_listed', () => say(STILL_LISTED, 'error'))
-listen('account.signed_out_by_server', ({ had_lock }: { had_lock?: boolean }) => signedOutByServer.set({ had_lock: Boolean(had_lock), server: app.get().server }))
+listen('account.signed_out_by_server', ({ had_lock, was_deleting }: { had_lock?: boolean; was_deleting?: boolean }) => signedOutByServer.set({ had_lock: Boolean(had_lock), was_deleting: Boolean(was_deleting), server: app.get().server }))
 
 /** Goes up then, so that an answer to an earlier question isn't kept. */
 let life = 0

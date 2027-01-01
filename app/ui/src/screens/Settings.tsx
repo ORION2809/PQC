@@ -161,7 +161,7 @@ function ProtectionPage() {
     [state.has_passcode, 'App lock is on', 'Nacre asks for your passcode, and makes whoever guesses wait. Against someone who copies the device, only a long one helps.'],
     // Only when it goes wrong. There's nothing to turn on.
     ...(protection.certificate_shown === false ? [[false, 'Others can see your security keys', 'Your server doesn’t show your security keys to others. New contacts can’t write to you until it does.'] as [boolean, string, string]] : []),
-    [https, 'The way to the server is encrypted', 'The network sees that you use this server and when, and not who you talk to. Messages are encrypted on top of it.'],
+    [https && !state.read_along, 'The way to the server is encrypted', state.read_along ? 'Something on the way opens the connection, and you let it. It sees what the server sees, also your password when you type it, but not what you write. Once you sign out, Nacre asks again.' : 'The network sees that you use this server and when. Who you talk to it can only guess if it watches the other person’s line too. Messages are encrypted on top of it.'],
   ]
   const on = checks.filter(([yes]) => yes).length
   return (
@@ -210,7 +210,7 @@ type Device = { id: string; name: string | null; last_seen: number | null; this:
 
 /** Whoever adds a device to someone's account reads everything from then on. So its owner is asked. */
 export function NewDevices() {
-  const { new_devices: all = [], phase, password_waits: waits } = useStore(app)
+  const { new_devices: all = [], sign_ins: signIns = [], phase, password_waits: waits } = useStore(app)
   // One that was about to be removed comes first: everybody still writes to it.
   const cut = all.filter((device) => device.cut)
   const added = cut.length ? cut : all
@@ -218,20 +218,39 @@ export function NewDevices() {
   const [page, setPage] = useState<'devices' | 'account' | null>(null)
   /** Looked at, but not answered. The next start asks again, and another device does at once. */
   const [later, setLater] = useState('')
-  const [quiet] = useQuiet(phase === 'ready' && (which || waits) ? which || 'password' : null)
+  const signedIn = signIns.map((one) => one.id).join()
+  const [laterToo, setLaterToo] = useState('')
+  const [quiet] = useQuiet(phase === 'ready' && (which || waits || signedIn) ? which || signedIn || 'password' : null)
   const calling = usePart(call, (now) => now?.small === false)
   // A window that went because the account did would open again for the next one.
   useEffect(() => { if (phase !== 'ready' && phase !== 'locked') setPage(null) }, [phase])
   if (phase !== 'ready') return null
   if (page) {
     return (
-      <Dialog key={page} title={TITLES[page]} onClose={() => { setPage(null); if (!closedByApp()) setLater(which) }} wide>
+      <Dialog key={page} title={TITLES[page]} onClose={() => { setPage(null); if (!closedByApp()) { setLater(which); setLaterToo(signedIn) } }} wide>
         {page === 'devices' ? <DevicesPage onAccount={() => setPage('account')} /> : <AccountPage />}
       </Dialog>
     )
   }
   // Over a call nobody could hang up or mute any more. It's asked afterwards.
   if (!quiet || calling) return null
+  if (signedIn && laterToo !== signedIn && (!which || later === which)) {
+    const there = signIns.some((one) => !one.gone)
+    const only = signIns.length === 1
+    const answer = (mine: boolean) => attempt(run('trust.know_sign_ins', { devices: signIns.map((one) => one.id), mine }))
+    return (
+      <Dialog title="Did you sign in on another device?" footer={
+        <>
+          <Button look="plain" className="danger-text" onClick={() => { void answer(false); setPage(there ? 'devices' : 'account') }}>No</Button>
+          <Button look="main" onClick={() => answer(true)}>Yes, that was me</Button>
+        </>
+      }>
+        {signIns.map((one) => <Row key={one.id} icon={Laptop} title={one.name || 'Unnamed device'} hint={`${one.gone ? 'Signed out since. Came' : 'New since'} ${exactly(one.at)} · Not approved`} />)}
+        <p>Somebody signed in with your password. {only ? 'That device' : 'Those devices'} can’t read your messages, but {only ? 'it sees' : 'they see'} who you write with and when.</p>
+        <p>If it wasn’t you, {there ? `remove ${only ? 'it' : 'them'}, and then change your password` : 'change your password'}. {there ? 'Both are' : 'That’s'} in the settings, under {there ? 'Devices and Account' : 'Account'}.</p>
+      </Dialog>
+    )
+  }
   if (waits && (!which || later === which)) return (
     <Dialog title="Is your password changed?" footer={
       <>
@@ -625,7 +644,7 @@ function AccountPage() {
           setAgain('')
           setProblem(null)
         } catch (error) {
-          const unknown = !(code(error) === 'offline' && cut) && ['offline', 'locked', 'signed_out'].includes(code(error)) && 'The server didn’t say whether your password is changed. Try both at the next sign-in, or change it once more.'
+          const unknown = !(code(error) === 'offline' && cut) && ['offline', 'server', 'internal', 'locked', 'signed_out'].includes(code(error)) && 'The server didn’t say whether your password is changed. Try both at the next sign-in, or change it once more.'
           setProblem({ code: code(error), text: unknown || words(error) })
           // Whoever has left this page would take the new one for theirs.
           if (!here.current) saidLater(unknown || (code(error) === 'others_out' ? words(error) : `Your password isn’t changed. ${words(error)}`), code(error) === 'locked')
@@ -652,7 +671,7 @@ function AccountPage() {
           say('Your account is deleted.')
           setAsking(null)
         }}>
-          <p>Your account and your backup go, and your chats on all your devices. Others keep what you sent them. This can’t be undone, and nobody can use the address again.</p>
+          <p>Your account and your backup go, and your chats on this device. Your other devices delete theirs once they’re online. Others keep what you sent them. This can’t be undone, and nobody can use the address again.</p>
         </OneField>
       )}
     </div>

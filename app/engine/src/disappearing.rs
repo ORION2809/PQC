@@ -1,9 +1,10 @@
 //! Messages that delete themselves.
 //!
 //! Every message carries its own time inside the encryption. When it's over,
-//! the device that sent the message deletes it for everyone. If that device
-//! stays offline, someone else who may delete it does so an hour later. All
-//! devices stop showing it on time by themselves.
+//! the device that sent the message deletes it for everyone. All devices stop
+//! showing it on time by themselves. If the sender's stays offline, what the
+//! server has goes with its other old messages: nobody else deletes it there,
+//! because that would tell the sender when they're online.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -30,10 +31,12 @@ use crate::{Active, Engine, Error, Result, endings::Kept};
 pub(crate) const EXPIRES_IN: &str = "io.github.orion2809.expires_in";
 /// Nobody waits longer than a year, and sums with it can't overflow.
 pub(crate) const LONGEST: u64 = 366 * 24 * 60 * 60;
-/// How long the sender's own device has before others step in.
+/// An hour, for clocks that nobody is sure of.
 const GRACE: u64 = 60 * 60 * 1000;
 const DAY: u64 = 24 * 60 * 60 * 1000;
 const TRY_AGAIN: Duration = Duration::from_secs(30);
+const TOLD_NOBODY: &str = "told_nobody";
+const NOT_SOON: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Ending {
@@ -62,6 +65,9 @@ pub(crate) struct Ending {
     /// This device's clock was wrong by days when this was worked out, so both ends are.
     #[serde(default)]
     unclear: bool,
+    /// The server has done its part. Only the others have to hear of it.
+    #[serde(default)]
+    untold: bool,
 }
 
 impl Ending {
@@ -281,6 +287,26 @@ pub(crate) async fn edits_of(room: &Room, event: &EventId) -> Result<Vec<OwnedEv
         .collect())
 }
 
+/// The reactions to this message that are here. What somebody answered with says something about it.
+pub(crate) async fn reactions_to(room: &Room, event: &EventId) -> Result<Vec<OwnedEventId>> {
+    let client = room.client();
+    let cache = client.event_cache();
+    let cache = cache.ok_or_else(|| internal("There’s no event cache"))?;
+    let (cache, _guard) = cache.room(room.room_id()).await.map_err(internal)?;
+    let related = cache
+        .find_event_with_relations(event, Some(vec![RelationType::Annotation]))
+        .await
+        .map_err(internal)?;
+    let all = related.map(|(_, all)| all).unwrap_or_default();
+    // Of one that isn't open yet only the server says what it belongs to, and it would be gone for good.
+    let all = all
+        .into_iter()
+        .filter(|one| one.encryption_info().is_some() && !is_deleted(one.raw()));
+    Ok(all
+        .filter_map(|one| one.event_id().map(ToOwned::to_owned))
+        .collect())
+}
+
 /// No server forgets a message sooner than this.
 const SURELY_KEPT: u64 = 30_000;
 
@@ -316,15 +342,19 @@ async fn delete_on_the_server(
             "Approve this device first.",
         ));
     }
+    let mut nobody_heard = false;
     // On a second try the message itself may be gone already.
     if !is_gone {
         let answer = room.redact(event, None, None).await.map_err(Error::from);
         let told = match &answer {
             Err(error) if error.code != "not_found" => false,
             _ => {
-                by_hand
-                    && is_old(room, event).await
-                    && room.tell_deletion_if_forgotten(event).await?
+                let told = match by_hand && is_old(room, event).await {
+                    true => room.tell_deletion_if_forgotten(event).await,
+                    false => Ok(false),
+                };
+                nobody_heard = told.as_ref().is_err_and(crate::timeline::is_refused);
+                nobody_heard || told?
             }
         };
         if !told {
@@ -339,6 +369,12 @@ async fn delete_on_the_server(
             tracing::info!("An earlier version couldn't be deleted yet: {error}");
             all = false;
         }
+    }
+    if nobody_heard {
+        return Err(Error::new(
+            TOLD_NOBODY,
+            "It’s gone from this device. The others hear of it once something can be sent to this chat again.",
+        ));
     }
     Ok(all)
 }
@@ -532,45 +568,37 @@ impl Engine {
                 return Some(TRY_AGAIN);
             }
         }
+        // What others wrote is their device's to delete there, or the server's own after its days. If this one did
+        // it, they'd see when it's online: a message that nobody sees here is enough to ask for that.
         if !ending.own {
-            let due = ending.at.saturating_add(GRACE);
-            if due > now() {
-                return Some(Duration::from_millis(due - now()));
-            }
-            match self.may_step_in(room, id).await {
-                Ok(true) => (),
-                Ok(false) => return None,
-                Err(error) => return (!is_final(&error)).then_some(TRY_AGAIN),
-            }
+            return None;
         }
-        // Somebody can change a message thousands of times and leave it to others to delete all of that. The
-        // server forgets the rest by itself.
-        let edits = match ending.own {
-            true => &ending.edits[..],
-            false => &ending.edits[..ending.edits.len().min(20)],
-        };
-        match delete_on_the_server(room, id, false, edits, ending.taken_back).await {
+        if ending.untold {
+            // Each try would leave another deletion at the server otherwise.
+            return match room.tell_deletion_if_forgotten(id).await {
+                Ok(_) => None,
+                Err(error) if crate::timeline::is_refused(&error) => {
+                    (now().saturating_sub(ending.at) < 30 * DAY).then_some(NOT_SOON)
+                }
+                Err(_) => Some(TRY_AGAIN),
+            };
+        }
+        match delete_on_the_server(room, id, false, &ending.edits, ending.taken_back).await {
             Ok(true) => None,
             Err(error) if is_final(&error) => None,
             Ok(false) => Some(TRY_AGAIN),
+            // This user has something to settle there first, and maybe never does.
+            Err(error) if error.code == TOLD_NOBODY => {
+                ending.untold = true;
+                let at = ending.at;
+                active.put_ending(id, Some(ending)).await;
+                (now().saturating_sub(at) < 30 * DAY).then_some(NOT_SOON)
+            }
             Err(error) => {
                 tracing::info!("A message couldn't be deleted yet: {error}");
                 Some(TRY_AGAIN)
             }
         }
-    }
-
-    /// Someone else's message that its own device hasn't deleted.
-    async fn may_step_in(&self, room: &Room, id: &EventId) -> Result<bool> {
-        let Ok(Some(me)) = room.get_member_no_sync(room.own_user_id()).await else {
-            return Ok(false);
-        };
-        if !me.can_redact_other() {
-            return Ok(false);
-        }
-        // The copy here is empty either way.
-        let event = room.event(id, None).await.map_err(Error::from)?;
-        Ok(!is_deleted(event.raw()))
     }
 }
 
@@ -614,6 +642,7 @@ impl Active {
             }
         }
         let mut events = ending.edits.clone();
+        events.extend(reactions_to(room, id).await?);
         events.push(id.to_owned());
         self.empty_copies(room, &events).await?;
         ending.emptied = are_gone;
@@ -669,6 +698,7 @@ impl Active {
             there: Some(there),
             doubt: None,
             unclear: crate::clock::is_far_off(),
+            untold: false,
         };
         self.put_ending(edit, Some(ending)).await;
         self.endings.changed.notify_one();
@@ -698,6 +728,7 @@ impl Active {
             there: Some(there + seconds * 1000),
             doubt: None,
             unclear: crate::clock::is_far_off(),
+            untold: false,
         };
         crate::ended::remember(&self.client, id, ending.at).await;
         crate::ended::remember_newest(&self.client, &ending.room, there, ending.at).await;
@@ -720,6 +751,7 @@ impl Active {
             there: None,
             doubt: None,
             unclear: false,
+            untold: false,
         };
         let at_work = AtWork::on(&self.endings, id);
         rest.edits = edits_of(room, id).await?;
@@ -747,6 +779,15 @@ impl Active {
             Ok(false) => {
                 self.forget_files_of(id).await;
             }
+            Err(error) if error.code == TOLD_NOBODY => {
+                self.forget_files_of(id).await;
+                if let Err(error) = self.empty_here(room, id, &mut rest).await {
+                    tracing::warn!("A deleted message is still here: {error}");
+                }
+                // It goes on from there, also with what didn't work here.
+                rest.untold = true;
+                self.put_ending(id, Some(rest)).await;
+            }
             // An answer that didn't get here says nothing about what the server did.
             Err(error) if error.may_have_worked() && before.is_none() => {
                 rest.if_begun = true;
@@ -773,6 +814,7 @@ impl Active {
             there: None,
             doubt: None,
             unclear: false,
+            untold: false,
         };
         self.put_ending(id, Some(late)).await;
         self.endings.changed.notify_one();
@@ -875,6 +917,7 @@ mod tests {
             there: Some(end),
             doubt: None,
             unclear: false,
+            untold: false,
         };
         // Both clocks agree.
         assert!(

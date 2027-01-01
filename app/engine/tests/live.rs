@@ -399,8 +399,10 @@ impl ByHand {
             token: String::new(),
             device: String::new(),
         };
+        // The server lets nobody else do by hand what an app that isn't approved never does.
+        let id = u64::from_be_bytes(random_secret()[..8].try_into().unwrap());
         let login = json!({
-            "type": "m.login.password", "password": PASSWORD,
+            "type": "m.login.password", "password": PASSWORD, "device_id": format!("BYHAND{id}"),
             "identifier": { "type": "m.id.user", "user": user },
         });
         let answer = one.ask("POST", "login", login).await;
@@ -409,7 +411,18 @@ impl ByHand {
         one
     }
 
-    async fn ask(&self, method: &str, path: &str, body: Value) -> Value {
+    async fn ask(&self, method: &str, path: &str, mut body: Value) -> Value {
+        // The server makes no chat that doesn't say who can read what was written before they came.
+        if path == "createRoom" {
+            let state = body["initial_state"].take();
+            let mut state = state.as_array().cloned().unwrap_or_default();
+            let kind = "m.room.history_visibility";
+            if !state.iter().any(|one| one["type"] == kind) {
+                let content = json!({ "history_visibility": "joined" });
+                state.push(json!({ "type": kind, "state_key": "", "content": content }));
+            }
+            body["initial_state"] = state.into();
+        }
         let url = format!("{}/_matrix/client/v3/{path}", self.server);
         let mut ask = matrix_sdk::reqwest::Client::new()
             .request(method.parse().unwrap(), url)
@@ -1870,6 +1883,14 @@ fn ended(soft_logout: bool) -> Option<(u16, Value)> {
     Some((401, answer))
 }
 
+/// The same, and the server doesn't have the device any more either.
+fn removed(request: &str) -> Option<(u16, Value)> {
+    if request.contains("/_nacre/device") {
+        return Some((200, json!({ "there": false })));
+    }
+    ended(false)
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_that_ends_for_now_keeps_what_the_device_holds() {
     let Some(server) = server() else { return };
@@ -1945,7 +1966,7 @@ async fn a_session_that_ends_for_now_keeps_what_the_device_holds() {
         .await;
     // Now it's sure.
     // The file that would say that the server was put back from a copy is simply not there.
-    between.set(|request| ended(false).filter(|_| !request.contains("/nacre/restored")));
+    between.set(|request| removed(request).filter(|_| !request.contains("/nacre/restored")));
     alice.run("app.start", json!({})).await;
     alice.event("account.signed_out_by_server", |_| true).await;
     alice
@@ -1979,7 +2000,7 @@ async fn a_server_that_was_put_back_clears_no_device() {
                 return restored.clone();
             }
             (!request.ends_with("/login"))
-                .then(|| ended(false))
+                .then(|| removed(request))
                 .flatten()
         }
     };

@@ -7,7 +7,7 @@ import { callWords, setting } from '../notes'
 import { DRAWN_SMALL, hold as keep, mediaUrl, playUrl, plays, askedLast, quietSince, useSame, silence, useNotHere, VoiceRecorder } from '../media'
 import { shownName } from '../pictures'
 import { calledThen, direction, elsewhere, fileName, links, pieces, plainName, steady, unpiled } from '../names'
-import { attempt, notToBeSent, say, today, useStore } from '../store'
+import { attempt, notToBeSent, saves, say, today, useStore } from '../store'
 import { APPLE_TOUCH, openLink, saveFile } from '../system'
 import type { FileInfo, Item, Quote } from '../types'
 import { Avatar, Confirm, IconButton, Menu, modal, spot, useHold, useNear } from './basics'
@@ -391,24 +391,29 @@ function SavedAs({ file, sent, shown }: { file: FileInfo; sent: boolean; shown?:
 }
 
 /** Large files take a while on a slow line, and nobody would know that something happens. */
-const beingSaved = new Set<string>()
 export async function save(file: FileInfo, shown = false) {
   const key = JSON.stringify(file.source)
   const words = `Loading “${fileName(file.name)}”. That can take a moment.`
-  if (beingSaved.has(key)) return say(words)
-  beingSaved.add(key)
+  if (saves.has(key)) return say(words)
+  const mine = { name: fileName(file.name) }
+  saves.set(key, mine)
+  // Not any more when the app locked meanwhile. Whoever unlocks it hears of that.
+  const isOn = () => saves.get(key) === mine
   const slow = setTimeout(() => say(words), 1500)
-  const url = await attempt(mediaUrl(file.source, file.info?.mimetype, file.info?.size))
+  const url = await attempt(mediaUrl(file.source, file.info?.mimetype, file.info?.size).catch((error) => {
+    if (isOn()) throw error
+  }))
   clearTimeout(slow)
-  if (url) await attempt((async () => {
+  if (url && isOn()) await attempt((async () => {
     const bytes = await (await fetch(url)).blob()
+    mine.name = ''
     const name = shown ? shownName(file.name, new Uint8Array(await bytes.slice(0, 1024).arrayBuffer())) : file.name
     let writes: ReturnType<typeof setTimeout> | undefined
     // Whoever closes the app in the middle has half a film.
     const begins = () => { writes = setTimeout(() => say(`Saving “${fileName(file.name)}”. That can take a moment.`), 1500) }
     if (await saveFile(name, bytes, false, begins).finally(() => clearTimeout(writes))) say(APPLE_TOUCH ? 'Saved in Files.' : 'Saved.')
   })())
-  beingSaved.delete(key)
+  if (isOn()) saves.delete(key)
 }
 
 /** What plays aloud would be in the recording. */

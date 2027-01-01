@@ -1281,10 +1281,8 @@ async fn hear(active: &Active, message: ToDeviceMessage) -> Result<News> {
                 keep_for_later(client, room, deletions).await?;
                 continue;
             };
-            for deletion in deletions {
-                let heard = cache.hear_of_deletion(&room, deletion).await;
-                heard.map_err(internal)?;
-            }
+            let heard = cache.hear_of_deletions(&room, deletions).await;
+            heard.map_err(internal)?;
         }
     }
     if let Some(round) = known.round {
@@ -1336,10 +1334,9 @@ async fn hear_early_deletions(client: &Client) -> Result<()> {
         return Ok(());
     }
     for room in here {
-        for deletion in early.remove(room.room_id()).unwrap_or_default() {
-            let heard = cache.hear_of_deletion(&room, deletion).await;
-            heard.map_err(internal)?;
-        }
+        let deletions = early.remove(room.room_id()).unwrap_or_default();
+        let heard = cache.hear_of_deletions(&room, deletions).await;
+        heard.map_err(internal)?;
     }
     if early.is_empty() {
         store.remove_custom_value(EARLY).await?;
@@ -1392,6 +1389,29 @@ mod tests {
     use matrix_sdk::ruma::UserId;
 
     use super::*;
+
+    /// The device that says so can be in the wrong hands.
+    #[test]
+    fn another_device_cant_fill_this_one_with_people() {
+        let as_whom = |name: &str, earlier: usize| AsWhom {
+            name: name.to_owned(),
+            by_user: false,
+            since: 1,
+            checked: false,
+            earlier: vec!["before".to_owned(); earlier],
+        };
+        let user = |one: usize| UserId::parse(format!("@somebody{one}:x")).unwrap();
+        let mut all = People::new();
+        let odd = [
+            (user(1), as_whom(&"x".repeat(101), 0)),
+            (user(2), as_whom("Ben", 11)),
+        ];
+        take_in_people(&mut all, odd.into(), 10);
+        assert!(all.is_empty());
+        let many = (0..MOST_PEOPLE + 5).map(|one| (user(one), as_whom("Ben", 10)));
+        take_in_people(&mut all, many.collect(), 10);
+        assert_eq!(all.len(), MOST_PEOPLE);
+    }
 
     #[test]
     fn a_second_absence_is_asked_about_too() {

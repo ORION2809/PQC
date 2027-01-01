@@ -4093,6 +4093,7 @@ dependencies = [
  "futures-util",
  "hkdf",
  "httpdate",
+ "libc",
  "matrix-sdk",
  "matrix-sdk-base",
  "matrix-sdk-ui",

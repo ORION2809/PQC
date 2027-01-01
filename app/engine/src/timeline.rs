@@ -608,6 +608,8 @@ impl Engine {
                     left,
                 } = parse(args)?;
                 let timeline = self.timeline(&active, &room).await?;
+                // Somebody who is blocked would see when the chat was opened, as often as they change their name there.
+                let quietly = quietly || crate::rooms::is_with_blocked(timeline.room()).await;
                 // Without read receipts nobody else hears of it. The person's own devices have to,
                 // or what was read would count as unread for ever.
                 let kind = if quietly {
@@ -653,7 +655,11 @@ impl Engine {
                     on: bool,
                 }
                 let Typing { room, on } = parse(args)?;
-                self.room(&active, &room)?.typing_notice(on).await?;
+                let room = self.room(&active, &room)?;
+                // Nor does anybody see it whom nothing is sent to.
+                if !on || self.may_queue(&room).await.is_ok() {
+                    room.typing_notice(on).await?;
+                }
                 done()
             }
             // What someone began to write in each chat, for the list of chats.
@@ -986,10 +992,12 @@ impl Engine {
         client.set_send_guard(Box::new(move |room, belongs_to| {
             let engine = engine.clone();
             Box::pin(async move {
+                // The account is only being opened, or was just closed. Nobody has heard yet who went meanwhile.
+                let Ok(active) = engine.active().await else {
+                    return Err(matrix_sdk::send_queue::TRY_AGAIN.to_owned());
+                };
                 let mut has_news = true;
-                if let Ok(active) = engine.active().await
-                    && !active.news.wait(&active.client).await
-                {
+                if !active.news.wait(&active.client).await {
                     has_news = false;
                     // The news can take longer than the message. Then the server is asked who is in
                     // this chat, and with what devices, because these couldn't open it otherwise.
@@ -1835,6 +1843,12 @@ fn item_json(item: &TimelineItem, reader: &Reader) -> Value {
 
 fn event_json(event: &EventTimelineItem, reader: &Reader) -> Value {
     let mut value = content(event.content(), reader);
+    // Whoever invites or removes somebody can write any words there as their name.
+    if let TimelineItemContent::MembershipChange(change) = event.content()
+        && change.user_id() != event.sender()
+    {
+        value["person_name"] = json!(names::heard_by(&reader.own, change.user_id()));
+    }
     // Whoever goes out of a call leaves an entry with nothing in it.
     if value["kind"] == "state"
         && let Some(raw) = event.original_json()
@@ -2085,21 +2099,32 @@ fn expires_at(event: &EventTimelineItem) -> Option<u64> {
 
 /// What a message of this person's says after all changes that are here.
 async fn words_now(room: &Room, message: &EventId) -> Option<String> {
-    let mut newest = disappearing::on_this_device(room, message).await?;
-    let mut words = newest.raw().get_field::<Value>("content").ok().flatten()?["body"].clone();
-    let mut first = true;
+    let first = disappearing::on_this_device(room, message).await?;
+    let mut edits = Vec::new();
     for edit in disappearing::edits_of(room, message).await.ok()? {
-        let Some(edit) = disappearing::on_this_device(room, &edit).await else {
-            continue;
-        };
-        if !first && edit.timestamp() < newest.timestamp() {
-            continue;
-        }
-        let content = edit.raw().get_field::<Value>("content").ok().flatten()?;
-        words = content["m.new_content"]["body"].clone();
-        (newest, first) = (edit, false);
+        edits.extend(disappearing::on_this_device(room, &edit).await);
     }
+    // The same one that the chat shows.
+    let newest = matrix_sdk_base::crypto::olm::newest_of(edits.iter().map(|edit| edit.raw()));
+    let content = |event: &matrix_sdk::deserialized_responses::TimelineEvent| {
+        event.raw().get_field::<Value>("content").ok().flatten()
+    };
+    let words = match newest {
+        Some(newest) => content(&edits[newest])?
+            .pointer("/m.new_content/body")
+            .cloned()?,
+        None => content(&first)?.get("body").cloned()?,
+    };
     words.as_str().map(ToOwned::to_owned)
+}
+
+/// As its sender's device said inside the encryption. The server could give an older change a later time.
+fn written(event: &matrix_sdk::deserialized_responses::TimelineEvent) -> u64 {
+    let said = event
+        .raw()
+        .get_field::<u64>(matrix_sdk_base::crypto::olm::WRITTEN);
+    let there = || event.timestamp().map_or(0, |at| at.get().into());
+    disappearing::sane(said.ok().flatten().unwrap_or_else(there))
 }
 
 /// A change can wait for the line for days. If this person changed the message again meanwhile, on
@@ -2132,10 +2157,7 @@ async fn nothing_newer_elsewhere(room: &Room, message: &EventId) -> Result<()> {
                     .as_deref()
                     .is_some_and(|one| Some(one) != this_device)
         });
-        let sent = edit
-            .timestamp()
-            .map_or(0, |at| disappearing::sane(at.get().into()));
-        if elsewhere && sent > written {
+        if elsewhere && self::written(&edit) > written {
             return Err(Error::new(
                 sent::NEWER,
                 "It was changed again on another device.",
@@ -2157,6 +2179,11 @@ pub(crate) const REFUSED: [&str; 9] = [
     "keys_incomplete",
     matrix_sdk::send_queue::NO_KEYS,
 ];
+
+/// Whether the guard held this back, for a reason that doesn't go by itself.
+pub(crate) fn is_refused(error: &matrix_sdk::Error) -> bool {
+    REFUSED.contains(&problem(error))
+}
 
 fn problem(error: &matrix_sdk::Error) -> &'static str {
     use matrix_sdk::QueueWedgeError as Wedge;

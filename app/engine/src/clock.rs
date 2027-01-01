@@ -348,6 +348,24 @@ mod tests {
     }
 
     #[test]
+    fn what_cant_be_taken_back_goes_by_the_clock_that_says_less() {
+        let (then, now) = (
+            Moment {
+                here: 100,
+                there: 100,
+            },
+            Moment {
+                here: 1_100,
+                there: 600,
+            },
+        );
+        assert_eq!((then.at_most(now), then.at_least(now)), (1_000, 500));
+        let gap = TOO_FAR as u64 + 60 * 60_000;
+        assert!(was_set_back(1_000, 1_000 + gap + 1));
+        assert!(!was_set_back(1_000, 1_000 + gap));
+    }
+
+    #[test]
     fn a_server_that_is_years_ahead_doesnt_know_the_time() {
         assert_eq!(surely(Some(1_200)), Some(1_200));
         assert_eq!(surely(Some(-TOO_FAR * 30)), Some(-TOO_FAR * 30));

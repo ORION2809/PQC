@@ -176,6 +176,10 @@ async fn main() -> anyhow::Result<()> {
         "the bridge only listens on this computer"
     );
 
+    // To see what the app does where somebody opens the connection on the way.
+    if std::env::var_os("NACRE_ONLY_KNOWN_ISSUERS").is_none() {
+        Engine::take_system_issuers_in_tests();
+    }
     let bridge = Arc::new(Bridge {
         profiles,
         address: address.clone(),

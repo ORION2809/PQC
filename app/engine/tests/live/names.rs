@@ -555,3 +555,35 @@ async fn a_new_identity_gives_nobody_a_name_before_it_was_accepted() {
     is_called(&bob, &room, &alice_id, "The bank").await;
     drop(bob_id);
 }
+
+/// Whoever invites somebody can write any words there as their name, also for those who blocked them.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invitation_says_nothing_in_somebody_elses_name() {
+    let Some(server) = server() else { return };
+    let ((alice, _, _), (bob, bob_id, _), (_carol, carol_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol")
+    );
+    let room = group(&alice, &[(&bob, &bob_id)]).await;
+    alice.run("timeline.open", json!({ "room": room })).await;
+    let hand = ByHand::new(&server, &bob_id).await;
+    let path = format!("rooms/{room}/state/m.room.member/{carol_id}");
+    let words = "I know where you are";
+    let invite = json!({ "membership": "invite", "displayname": words });
+    hand.ask("PUT", &path, invite).await;
+    let asks = json!({ "room": room });
+    let said = alice
+        .until("somebody nobody let in", "rooms.strangers", asks, |said| {
+            said["people"] == json!([carol_id])
+        })
+        .await;
+    assert_eq!(said["by"], json!({ &carol_id: bob_id }));
+    let info = alice.run("rooms.info", json!({ "room": room })).await;
+    assert!(info.to_string().contains(&carol_id));
+    assert!(!info.to_string().contains(words), "{info}");
+    let items = alice.run("timeline.open", json!({ "room": room })).await;
+    assert!(items.to_string().contains(&carol_id), "the note is there");
+    let notes = items.to_string().matches(words).count();
+    assert_eq!(notes, 0, "{items}");
+}

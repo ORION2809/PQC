@@ -872,6 +872,18 @@ impl SymmetricBackup {
         Ok(())
     }
 
+    /// This key stays on this device, and goes from the backup for good. To be
+    /// called once the server has deleted the newest message that it opens: no
+    /// other device can get one of them any more. Whoever finds the recovery
+    /// key later opens less, and a backup doesn't grow for ever.
+    pub async fn leave_out(&self, room_id: &RoomId, session_id: &str) -> Result<()> {
+        let olm = self.client.olm_machine().await;
+        let store = olm.as_ref().ok_or(crate::Error::NoOlmMachine)?.store();
+        // First, or the next upload would take it along. None may be under way.
+        store.leave_inbound_group_sessions_out_of_backups(&[(room_id, session_id)]).await?;
+        self.forget_session(room_id, session_id).await
+    }
+
     /// These keys go from this device for good. The server is asked to take them
     /// out of the backup as well. If it keeps them, and hands the messages out
     /// again, the backup would open what somebody deleted.

@@ -372,7 +372,15 @@ async fn test_a_later_message_of_our_own_shows_that_the_store_went_back() {
 async fn test_a_message_of_this_device_without_its_key_shows_it_once() {
     let bob = user_id!("@bob:localhost");
     let later = person(bob).await;
-    let machine = OlmMachine::new(bob, later.device_id()).await;
+    let store = Arc::new(MemoryStore::new());
+    let start = async || {
+        OlmMachineBuilder::new(bob, later.device_id())
+            .with_crypto_store(store.clone())
+            .build()
+            .await
+            .unwrap()
+    };
+    let machine = start().await;
     let content = encrypt(&later, "later").await;
 
     // From someone else, and from another device.
@@ -392,6 +400,17 @@ async fn test_a_message_of_this_device_without_its_key_shows_it_once() {
     machine.goes_on().await.unwrap();
     assert_matches!(read(&machine, &ours).await, Err(MegolmError::MissingRoomKey(_)));
     assert!(!machine.went_back().await.unwrap());
+
+    // Nor whenever somebody reads what this device wrote in the lost time. But what
+    // it writes from then on shows that somebody else has the same keys.
+    let machine = start().await;
+    assert_matches!(read(&machine, &ours).await, Err(MegolmError::MissingRoomKey(_)));
+    assert!(!machine.went_back().await.unwrap());
+    let mut newer = ours.clone();
+    let in_an_hour = u64::from(MilliSecondsSinceUnixEpoch::now().get()) + 60 * 60 * 1000;
+    newer["origin_server_ts"] = json!(in_an_hour);
+    assert_matches!(read(&machine, &newer).await, Err(MegolmError::MissingRoomKey(_)));
+    assert!(machine.went_back().await.unwrap());
 }
 
 /// The answer to a message can get lost. Nobody knows then which of its tries

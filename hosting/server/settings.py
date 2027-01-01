@@ -89,6 +89,8 @@ write(
             "limit_profile_requests_to_users_who_share_rooms": True,
             # And an invitation would do the same: it would say in the inviter's chat what the invited person is called.
             "include_profile_data_on_invite": False,
+            # Or whoever invites or removes somebody could write any words in the chat as that person's name.
+            "allow_per_room_profiles": False,
             # For new passwords. The app asks for as many. Older ones go on working.
             "password_config": {"policy": {"enabled": True, "minimum_length": 10}},
             "encryption_enabled_by_default_for_room_type": "all",
@@ -102,6 +104,8 @@ write(
             # Two hundred in a row, and then one every two seconds. Everyone in the chat has to fetch and
             # keep what somebody writes, on a phone too.
             "rc_message": {"per_second": 0.5, "burst_count": 200},
+            # What an admin deletes of others doesn't use up what they may write themselves.
+            "rc_admin_redaction": {"per_second": 1, "burst_count": 200},
             "rc_joins": {"local": {"per_second": 0.5, "burst_count": 20}},
             # Whoever is new starts a chat with each of their colleagues. After ten, Synapse makes them wait a minute for each.
             "rc_room_creation": {"per_second": 0.05, "burst_count": 30},

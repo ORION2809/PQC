@@ -363,6 +363,16 @@ mod tests {
     use super::{AtTheServer, Said, held_in, what_counts};
 
     #[test]
+    fn a_time_from_days_to_come_doesnt_stay() {
+        let now = 1_000_000_000;
+        let said = |at| Said { seconds: 60, at };
+        let to_come = said(now + 48 * 3_600_000);
+        assert!(!to_come.is_news(None, now));
+        assert!(said(now).is_news(Some(&to_come), now));
+        assert!(!said(now).is_news(Some(&said(now + 1)), now));
+    }
+
+    #[test]
     fn an_old_message_went_after_the_time_of_then() {
         let all = [(20, 100), (0, 200), (604_800, 300)];
         let all = all.map(|(seconds, at)| Said { seconds, at });

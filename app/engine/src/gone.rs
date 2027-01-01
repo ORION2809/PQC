@@ -461,6 +461,21 @@ impl Active {
     /// someone asks this person back while the server does that, it forgets the invitation as well,
     /// for good, and no device ever hears of it.
     async fn clear(&self, room: &Room, first: bool) -> Result<()> {
+        // First what nobody comes back to once the chat is gone: the app can end right after that.
+        let until = all(&self.client)
+            .await
+            .get(room.room_id())
+            .map(|one| one.at);
+        if let Some(until) = until {
+            self.remember_until(room, until).await?;
+        }
+        {
+            let _turn = self.drafts.lock().await;
+            // On a full disk the files have to go first. It's tried once more below.
+            if let Err(error) = room.clear_composer_draft(None).await {
+                tracing::info!("The draft of a deleted chat goes later: {error}");
+            }
+        }
         self.timelines.lock().await.remove(room.room_id().as_str());
         crate::let_in::forget(room).await;
         crate::timer::forget(room).await;
@@ -482,7 +497,7 @@ impl Active {
         if !first || room.state() == RoomState::Joined || room.forget().await.is_err() {
             room.forget_here().await?;
         }
-        // Last, because the text box is still there when the chat goes. Otherwise the words would
+        // And last, because the text box is still there when the chat goes. Otherwise the words would
         // stand there again if someone asks this person back.
         let _turn = self.drafts.lock().await;
         room.clear_composer_draft(None).await?;

@@ -38,7 +38,7 @@ use ruma::{
 use tracing::{debug, error, instrument, trace};
 
 #[cfg(feature = "post-quantum")]
-use super::super::super::known_events::keep_known_events;
+use super::super::super::known_events::{keep_known_events, keep_what_changed};
 #[cfg(feature = "e2e-encryption")]
 use super::super::super::redecryptor::MaybeResolvedEvent;
 use super::{
@@ -416,9 +416,11 @@ impl<'a> StateLockWriteGuard<'a, ThreadEventCacheState> {
     #[must_use = "Propagate `VectorDiff` updates via `TimelineVectorDiffs`"]
     pub async fn handle_sync(
         &mut self,
-        timeline: Timeline,
+        #[cfg_attr(not(feature = "post-quantum"), allow(unused_mut))] mut timeline: Timeline,
         read_receipts: &MaybeReceiptEventContent,
     ) -> Result<(bool, Vec<VectorDiff<Event>>)> {
+        #[cfg(feature = "post-quantum")]
+        keep_what_changed(&self.state.room_id, &self.store, &mut timeline.events).await?;
         let prev_batch_token = &timeline.prev_batch;
 
         let DeduplicationOutcome {

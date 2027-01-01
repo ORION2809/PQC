@@ -14,7 +14,7 @@ use matrix_sdk::{
     deserialized_responses::TimelineEvent,
     event_cache::History,
     ruma::{
-        EventId, OwnedEventId, OwnedRoomId,
+        EventId, OwnedEventId, OwnedRoomId, RoomId,
         events::room::{message::OriginalSyncRoomMessageEvent, redaction::SyncRoomRedactionEvent},
     },
 };
@@ -24,11 +24,18 @@ use tokio::sync::broadcast::error::RecvError;
 
 use crate::{
     Active, Engine,
-    disappearing::{edits_of, is_deleted, is_deleted_here, is_over, on_this_device},
+    disappearing::{edits_of, is_deleted, is_deleted_here, is_over, on_this_device, reactions_to},
 };
 
 /// Whether everything that was stored before this existed was looked at.
-const LOOKED: &[u8] = b"nacre.stored.looked";
+///
+/// Once more since reactions go with their message: only what is empty lets its key go.
+const LOOKED: &[u8] = b"nacre.stored.looked.2";
+
+/// The same for one chat, until all of them were looked at.
+fn looked_at(room: &RoomId) -> Vec<u8> {
+    [LOOKED, b"/", room.as_bytes()].concat()
+}
 
 /// So long until it's looked at again whether older messages are missing, when some still are and when
 /// none are.
@@ -130,9 +137,14 @@ impl Engine {
                 let mut unseen = cache.rooms_with_unseen_events().await;
                 let store = active.client.state_store();
                 if matches!(store.get_custom_value(LOOKED).await, Ok(None)) {
-                    if engine.look_at_everything(&active).await {
+                    let left = engine.look_at_everything(&active, &unseen).await;
+                    if left.is_empty() {
                         let _ = store.set_custom_value(LOOKED, vec![1]).await;
+                        for room in active.client.rooms() {
+                            let _ = store.remove_custom_value(&looked_at(room.room_id())).await;
+                        }
                     }
+                    unseen.retain(|id| !left.contains(id));
                 } else {
                     let mut read = Vec::new();
                     for id in unseen {
@@ -148,7 +160,7 @@ impl Engine {
                 }
                 // Otherwise the next start looks at them again.
                 if active.save_endings().await {
-                    for room in &unseen {
+                    for room in unseen.iter().filter(|room| active.is_done_with(room)) {
                         cache.has_seen_stored_events(room).await;
                     }
                 }
@@ -170,15 +182,20 @@ impl Engine {
                                 deleted.extend(engine.look_at(&active, &room, event).await);
                             }
                             // Without that the next start looks at it again.
-                            if !active.save_endings().await {
+                            if !active.save_endings().await || !active.is_done_with(&id) {
                                 continue;
                             }
                             if !deleted.is_empty() {
                                 let (cache, strong) = (cache.clone(), active);
                                 let active = weak.clone();
                                 strong.spawn(async move {
-                                    forget_once_deleted(active, room, deleted).await;
-                                    cache.has_seen_stored_events(&id).await;
+                                    forget_once_deleted(active.clone(), room, deleted).await;
+                                    if active
+                                        .upgrade()
+                                        .is_some_and(|active| active.is_done_with(&id))
+                                    {
+                                        cache.has_seen_stored_events(&id).await;
+                                    }
                                 });
                                 continue;
                             }
@@ -200,7 +217,8 @@ impl Engine {
                             read.push((id, batches));
                         }
                         if active.save_endings().await {
-                            for (id, batches) in read {
+                            let read = read.into_iter();
+                            for (id, batches) in read.filter(|(id, _)| active.is_done_with(id)) {
                                 cache.has_seen_batches(&id, batches).await;
                             }
                         }
@@ -317,12 +335,31 @@ impl Engine {
     }
 
     /// What was stored by earlier versions, or while there was too much at once.
-    async fn look_at_everything(&self, active: &Arc<Active>) -> bool {
-        let mut all = true;
+    ///
+    /// It takes a while with many chats, and the app can be closed meanwhile. The next start goes on with
+    /// those that are left, and with those where something came since. Returns what couldn't be done.
+    async fn look_at_everything(
+        &self,
+        active: &Arc<Active>,
+        unseen: &[OwnedRoomId],
+    ) -> Vec<OwnedRoomId> {
+        let store = active.client.state_store();
+        let mut left = Vec::new();
         for room in active.client.rooms() {
-            all &= self.look_at_all_of(active, &room).await;
+            let id = room.room_id();
+            let key = looked_at(id);
+            let is_done = matches!(store.get_custom_value(&key).await, Ok(Some(_)));
+            if is_done && !unseen.iter().any(|room| room == id) {
+                continue;
+            }
+            let is_read = self.look_at_all_of(active, &room).await;
+            if is_read && active.save_endings().await && active.is_done_with(id) {
+                let _ = store.set_custom_value(&key, vec![1]).await;
+            } else {
+                left.push(id.to_owned());
+            }
         }
-        all
+        left
     }
 }
 
@@ -362,6 +399,16 @@ impl Active {
         // An edit has no time of its own, and can get here after the message ended.
         let content = event.raw().get_field::<Value>("content").ok().flatten();
         let relation = &content.unwrap_or_default()["m.relates_to"];
+        // A reaction, too.
+        if relation["rel_type"] == "m.annotation"
+            && let Some(first) = relation["event_id"].as_str()
+            && let Ok(first) = EventId::parse(first)
+            && is_deleted_here(room, &first).await
+            && let Err(error) = self.empty_copies(room, &[id.to_owned()]).await
+        {
+            tracing::warn!("A reaction to a message that is gone is still here: {error}");
+            self.is_not_done_with(room);
+        }
         if relation["rel_type"] == "m.replace"
             && let Some(first) = relation["event_id"].as_str()
             && let Ok(first) = EventId::parse(first)
@@ -385,6 +432,7 @@ impl Active {
             }
             if let Err(error) = self.empty_copies(room, &[id.to_owned()]).await {
                 tracing::warn!("The edit of a message that is gone is still here: {error}");
+                self.is_not_done_with(room);
             }
         }
     }
@@ -395,14 +443,26 @@ impl Active {
         self.forget_files_of(message).await;
         self.drop_what_waits_for(room, message).await;
         let emptied = async {
-            let edits = edits_of(room, message).await?;
-            if edits.is_empty() {
+            let mut rest = edits_of(room, message).await?;
+            rest.extend(reactions_to(room, message).await?);
+            if rest.is_empty() {
                 return Ok(());
             }
-            self.empty_copies(room, &edits).await
+            self.empty_copies(room, &rest).await
         };
         if let Err(error) = emptied.await {
-            tracing::warn!("The edits of a deleted message are still here: {error}");
+            tracing::warn!("What belongs to a deleted message is still here: {error}");
+            self.is_not_done_with(room);
         }
+    }
+
+    /// The disk was full, for example. The next start looks at this chat once more.
+    fn is_not_done_with(&self, room: &Room) {
+        let mut all = self.not_done.lock().expect("not poisoned");
+        all.insert(room.room_id().to_owned());
+    }
+
+    fn is_done_with(&self, room: &matrix_sdk::ruma::RoomId) -> bool {
+        !self.not_done.lock().expect("not poisoned").remove(room)
     }
 }

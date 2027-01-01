@@ -113,6 +113,18 @@ impl Book {
         self.asked = true;
     }
 
+    /// Whom the account says that the user blocked later than what is known here.
+    fn ask_about_newer(&mut self, signed: &List, now: u64) {
+        let known = self.list();
+        let is_newer = |(user, there): &(&String, &Since)| {
+            let here = known.get(*user);
+            there.on && there.at <= now && here.is_none_or(|here| !here.on && here.at < there.at)
+        };
+        let newer = signed.iter().filter(is_newer).take(MOST_ASKED);
+        let newer = newer.filter_map(|(user, _)| UserId::parse(user.as_str()).ok());
+        self.said_by_server.extend(newer);
+    }
+
     /// Whoever was blocked, and nobody is left who says so, is asked about, too.
     fn doubt(&mut self, doubts: &Doubts) {
         let unclear = self.heard.doubt(doubts, clock::heard_at()).into_iter();
@@ -290,8 +302,8 @@ async fn settle(client: &Client, is_removing: bool) -> Result<Done> {
     let is_any_out = crate::devices::is_any_out(client).await?
         || !is_removing && !crate::devices::on_their_way_out(client).await?.is_empty();
     // The others say by themselves what they know, if there are any.
-    let is_new = crate::own::is_being_told(client).await?
-        && !crate::trust::devices_to_tell(client).await?.is_empty();
+    let is_alone = crate::trust::devices_to_tell(client).await?.is_empty();
+    let is_new = crate::own::is_being_told(client).await? && !is_alone;
     let is_unclear = there.signed.is_none() || is_any_out;
     let heard_at = clock::heard_at();
     let book = change(client, |book| {
@@ -302,6 +314,11 @@ async fn settle(client: &Client, is_removing: bool) -> Result<Done> {
         }
         if !is_unclear || !is_new {
             book.ask_about(&there.people);
+        }
+        // Nobody else is there to say it, and this app may have been put back to an older state. Otherwise this one
+        // would let somebody write again whom the user blocked since.
+        if let Some(signed) = there.signed.as_ref().filter(|_| is_any_out && is_alone) {
+            book.ask_about_newer(signed, heard_at);
         }
     })
     .await?;
@@ -483,6 +500,35 @@ mod tests {
     use matrix_sdk::ruma::user_id;
 
     use super::*;
+
+    /// The list at the server can be newer than an app that was put back.
+    #[test]
+    fn whom_the_user_blocked_since_is_asked_about() {
+        let mut book = Book::default();
+        for user in ["@ann:x", "@ben:x"] {
+            book.heard.say(user, true, 30, 50);
+            book.heard.say(user, false, 50, 50);
+        }
+        book.heard.say("@carol:x", true, 50, 50);
+        let on = |at| Since { on: true, at };
+        let signed = [
+            ("@ann:x", on(40)),
+            ("@ben:x", on(60)),
+            ("@carol:x", on(60)),
+            ("@dora:x", on(60)),
+            ("@eve:x", on(2_000)),
+            ("@zoe:x", Since { on: false, at: 60 }),
+        ];
+        let signed = signed.map(|(user, since)| (user.to_owned(), since));
+        book.ask_about_newer(&signed.into(), 1_000);
+        let asked = ["@ben:x", "@dora:x"].map(|user| UserId::parse(user).unwrap());
+        assert_eq!(book.said_by_server, asked.into());
+
+        let many = (0..300).map(|one| (format!("@somebody{one}:x"), on(60)));
+        let mut book = Book::default();
+        book.ask_about_newer(&many.collect(), 1_000);
+        assert_eq!(book.said_by_server.len(), MOST_ASKED);
+    }
 
     #[test]
     fn whom_only_the_server_calls_blocked_is_asked_about() {

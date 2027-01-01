@@ -64,7 +64,7 @@ async fn an_app_that_was_put_back_uses_no_key_twice() {
     alice.says(&room, "before the copy").await;
     bob.sees(&room, "before the copy").await;
 
-    let alice = alice
+    let mut alice = alice
         .goes_back(async |alice| {
             alice.run("timeline.open", json!({ "room": room })).await;
             for text in ["later 1", "later 2", "later 3"] {
@@ -88,6 +88,100 @@ async fn an_app_that_was_put_back_uses_no_key_twice() {
     }
     bob.says(&room, "and back").await;
     alice.sees(&room, "and back").await;
+    // And she hears of it, since somebody else can have the other copy. It's looked at now and then.
+    let heard = async {
+        while !alice
+            .events
+            .recv()
+            .await
+            .is_ok_and(|event| event.event == "account.went_back")
+        {}
+    };
+    let heard = tokio::time::timeout(Duration::from_secs(150), heard).await;
+    heard.expect("it's said that the app was put back");
+}
+
+/// Somebody copied the folder and the key to it, and goes on with that on a second machine. Both renew the same
+/// sign-in, and only one of them can.
+#[tokio::test(flavor = "multi_thread")]
+async fn of_two_copies_only_the_one_with_the_password_stays() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _)) = tokio::join!(
+        register(&between.address, "alice"),
+        register(&server, "bob")
+    );
+    let room = chat(&alice, &bob, &bob_id).await;
+    alice.says(&room, "only here").await;
+    let passcode = json!({ "passcode": "2718281" });
+    alice.run("app.set_passcode", passcode.clone()).await;
+    alice.run("app.lock", json!({})).await;
+    let kept = tempfile::tempdir().unwrap();
+    copy(alice._dir.path(), kept.path());
+    let engine = Engine::new(kept.path(), alice.secret.clone()).unwrap();
+    let twin = Device {
+        events: engine.events(),
+        engine,
+        secret: alice.secret.clone(),
+        _dir: kept,
+    };
+    twin.run("app.start", json!({})).await;
+    for one in [&alice, &twin] {
+        one.run("app.unlock", passcode.clone()).await;
+        one.run("account.profile", json!({})).await;
+    }
+    // Their sessions run out, as they do every half an hour.
+    between.set(|request| {
+        let asks = ["/refresh", "/login", "/whoami", "/nacre", "/_nacre"];
+        let goes_on = asks.iter().any(|one| request.contains(one));
+        (!goes_on).then(|| ended(true)).flatten()
+    });
+    for one in [&alice, &twin] {
+        let asks = one.engine.dispatch("account.profile", json!({}));
+        let _ = tokio::time::timeout(Duration::from_secs(5), asks).await;
+    }
+    // Both have their own new one now, and the server takes only the last of them.
+    between.set(|_| None);
+    for one in [&alice, &twin] {
+        let asks = one.engine.dispatch("account.profile", json!({}));
+        let _ = tokio::time::timeout(Duration::from_secs(5), asks).await;
+    }
+    let is_out = async |one: &Device| {
+        let state = one.run("app.state", json!({})).await;
+        state["phase"] == "needs_password" && state["copied"] == true
+    };
+    let mut out = None;
+    for _ in 0..60 {
+        for (at, one) in [&alice, &twin].into_iter().enumerate() {
+            if is_out(one).await {
+                out = Some(at);
+            }
+        }
+        if out.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    // Nobody removed it, so it keeps what it holds.
+    let (owner, other) = match out.expect("one of them is out") {
+        0 => (&alice, &twin),
+        _ => (&twin, &alice),
+    };
+    let state = owner
+        .run("account.sign_in_again", json!({ "password": PASSWORD }))
+        .await;
+    assert_eq!(state["phase"], "ready");
+    owner.sees(&room, "only here").await;
+    // And from then on it's the only one. The other one may be waiting for news just then.
+    for _ in 0..150 {
+        if is_out(other).await {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert!(is_out(other).await, "the other copy is still in");
+    owner.says(&room, "goes on").await;
+    bob.sees(&room, "goes on").await;
 }
 
 /// An older copy, so that the password is asked for. The server has one-time keys that this copy

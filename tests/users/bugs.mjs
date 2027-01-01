@@ -10711,6 +10711,90 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: seen.held ? !/Ben/.test(seen.call ?? '') : null, seen }
     },
   },
+  B818: {
+    words: 'The backup of older messages comes slowly: a new device stands on “Approve this device” for two minutes, and then asks for all of it again',
+    async run({ ben }, c) {
+      const { gadgets: [first], key, user } = await c.add('vlad', ['desktop'])
+      const room = await c.together(ben.owner, [first.owner], 'Long ago'); await many(ben, room, 1, 'before'); await wait(6000)
+      const other = await c.another(first.owner, 'phone', `vlad-slowly-${Date.now() % 1000}`, false), line = other.engine.line
+      const field = other.page.getByLabel('Recovery key', { exact: true })
+      if (!key || !(await until(async () => field.count(), 20_000))) return { there: null, seen: { user, key: Boolean(key), look: (await other.look()).heading } }
+      let asked = 0; line.late = { path: /\/room_keys\/keys(\?|$)/, ms: 45_000 }; line.heard = (request) => { if (/\/room_keys\/keys(\?|$)/.test(request.url) && request.method === 'GET') asked++ }
+      try {
+        const began = Date.now(); await field.fill(key); await other.button('Approve with the key').click()
+        const home = await until(async () => (await other.look()).heading === 'home', 60_000), took = Date.now() - began
+        const opened = await until(async () => (await ask(other, 'timeline.open', { room })).items?.at(-1)?.text === 'before 1', 60_000, 1000)
+        await wait(Math.max(0, 75_000 - (Date.now() - began)))
+        return { there: !home || took > 25_000 || !opened || asked > 1, seen: { home: Boolean(home), took, opened: Boolean(opened), asked } }
+      } finally { line.late = null; line.heard = null }
+    },
+  },
+  B819: {
+    words: 'Somebody presses an old notification while the app is locked, and that chat was deleted on another device: after unlocking, the search in the list says “Searching your messages…” for ever',
+    async run({ ben }, c) {
+      const { gadgets: [phone, desk] } = await c.add('wilma', ['phone', 'desktop']), code = '271828', seen = {}
+      const room = await c.together(ben.owner, [phone.owner], 'Gone by then'); await until(async () => (await phone.rooms())?.some((one) => one.id === room) && (await desk.rooms())?.some((one) => one.id === room), 30_000); await phone.home()
+      await phone.page.evaluate(() => {
+        window.notes = []
+        window.Notification = class { static permission = 'granted'; static requestPermission = async () => 'granted'; constructor(title, { body }) { Object.assign(this, { body }); window.notes.push(this) } close() {} }
+        document.hasFocus = () => false
+      })
+      await ask(ben, 'timeline.open', { room }); await ask(ben, 'timeline.send', { room, text: 'for the notification', mentions: [] })
+      const came = await until(async () => phone.page.evaluate(() => window.notes.length), 45_000); await phone.page.evaluate(() => { document.hasFocus = () => true })
+      if (!came) return { there: null, seen: 'no notification' }
+      await ask(desk, 'rooms.leave', { room }); seen.still = !await until(async () => { const all = await phone.rooms(); return all && !all.some((one) => one.id === room) }, 60_000)
+      await ask(phone, 'app.set_passcode', { passcode: code }); await ask(phone, 'app.lock'); await phone.page.getByRole('heading', { name: 'Locked.' }).waitFor()
+      await phone.page.evaluate(() => window.notes.at(-1).onclick()); await wait(500); await unlock(phone, code)
+      await until(async () => (await phone.look()).heading === 'home', 15_000)
+      await phone.page.getByLabel('Search chats and messages').fill('zebra crossing'); await wait(8000)
+      seen.waits = await phone.page.getByText('Searching your messages…').count(); seen.look = (await phone.look()).title
+      return { there: seen.still ? null : seen.waits > 0, seen }
+    },
+  },
+  B820: {
+    words: 'Somebody presses “Save” on a large file, and the app locks before it’s here: after unlocking there is no file, and nothing says so',
+    async run({ ben }, c) {
+      const { gadgets: [g] } = await c.add('xaver', ['desktop']), code = '271828', name = `plan${Date.now() % 10_000}.bin`, seen = {}
+      const room = await c.together(ben.owner, [g.owner], 'Large files'); await until(async () => (await g.rooms())?.some((one) => one.id === room), 30_000)
+      await ask(g, 'app.set_passcode', { passcode: code }); g.engine.line.late = { path: /\/media\/.*download/, ms: 20_000 }
+      try {
+        await ask(ben, 'timeline.open', { room }); await ask(ben, 'timeline.send_file', { room, name, mime: 'application/octet-stream', data: Buffer.alloc(3000, 7).toString('base64') })
+        await g.enter(room); const row = g.page.locator('.file', { hasText: name }); if (!await until(async () => row.count(), 20_000)) return { there: null, seen: 'it didn’t come' }
+        await row.click(); await wait(2500); seen.first = (await g.look()).toasts.map((one) => one.text)
+        await ask(g, 'app.lock'); await g.page.getByRole('heading', { name: 'Locked.' }).waitFor(); await wait(20_000); g.engine.line.late = null
+        const said = new Set(); await unlock(g, code)
+        await until(async () => { for (const one of (await g.look()).toasts) said.add(one.text); return [...said].some((one) => /wasn’t saved/.test(one)) }, 8000); seen.said = [...said]
+        return { there: seen.first.some((one) => /^Loading/.test(one)) ? !seen.said.some((one) => /wasn’t saved/.test(one)) : null, seen }
+      } finally { g.engine.line.late = null }
+    },
+  },
+  B821: {
+    words: 'The first of the new messages disappears while the others are still there: the line “New” goes with it, and nothing shows any more where the new ones begin',
+    async run({ ann, ben, pair }, c) {
+      const room = await c.together(ben.owner, [ann.owner], `New line ${Date.now() % 1000}`), seen = {}
+      await ann.enter(room); await ask(ben, 'rooms.change', { room, disappearing: 30 }); await until(async () => (await ann.page.locator('.disappears').count()) > 0, 15_000); await ann.enter(pair)
+      const post = (text) => ask(ben, 'timeline.send', { room, text, mentions: [] }); await ask(ben, 'timeline.open', { room })
+      await post('first new'); await wait(14_000); await post('second new'); await post('third new'); await until(async () => (await ann.rooms())?.find((one) => one.id === room)?.preview?.content.text === 'third new', 8000); seen.unread = (await ann.rooms())?.find((one) => one.id === room)?.unread
+      await ann.enter(room); const line = async () => ann.page.evaluate(() => { const one = document.querySelector('.new-line'); return one ? one.getBoundingClientRect().top : null })
+      const before = await until(async () => (await line()) !== null, 5000), gone = await until(async () => { const shown = await texts(ann); return !shown.includes('first new') && shown.includes('second new') }, 30_000, 200)
+      await wait(300); seen.after = await line(); seen.shown = await texts(ann); seen.before = Boolean(before); seen.gone = Boolean(gone)
+      return { there: before && gone ? seen.after === null : null, seen }
+    },
+  },
+  B822: {
+    words: 'In a lively group somebody presses a quote of a message from before they joined: the app looks for it for ever',
+    async run({ ann, ben, cleo }, c) {
+      const room = await c.together(ben.owner, [ann.owner], `Lively ${Date.now() % 1000}`), seen = {}
+      await ask(ben, 'timeline.open', { room }); await ask(ben, 'timeline.send', { room, text: 'long before', mentions: [] }); const old = await until(async () => (await ask(ben, 'timeline.open', { room })).items?.find((one) => one.text === 'long before' && one.event)?.event, 10_000)
+      await ask(ben, 'rooms.invite', { room, users: [cleo.owner.user], user: cleo.owner.user }); await until(async () => (await cleo.rooms())?.some((one) => one.id === room), 20_000); if ((await cleo.rooms()).find((one) => one.id === room)?.invited) await ask(cleo, 'rooms.accept', { room })
+      await wait(4000); await ask(ben, 'timeline.send', { room, text: 'the answer', reply_to: old, mentions: [] }); await cleo.enter(room); const quoted = cleo.page.locator('.message', { hasText: 'the answer' }).locator('.quoted')
+      if (!old || !await until(async () => quoted.count(), 20_000)) return { there: null, seen: { old, shown: await texts(cleo) } }
+      let on = true; const talk = (async () => { for (let n = 1; on; n++) { await ask(ben, 'timeline.send', { room, text: `and ${n}`, mentions: [] }); await wait(1500) } })(); await wait(2000)
+      const said = new Set(), began = Date.now(); await quoted.click()
+      const ended = await until(async () => { for (const one of (await cleo.look()).toasts) said.add(one.text); return [...said].some((one) => /isn’t on this device|can’t be loaded|isn’t shown/.test(one)) }, 22_000, 300); on = false; await talk; seen.took = Date.now() - began; seen.said = [...said]
+      return { there: !ended || seen.took > 16_000, seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

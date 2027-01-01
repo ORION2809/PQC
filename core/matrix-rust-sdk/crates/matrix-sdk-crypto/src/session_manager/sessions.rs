@@ -138,6 +138,28 @@ impl SessionManager {
         Ok(())
     }
 
+    /// Not part of the upstream SDK: whose sessions are broken and get new ones
+    /// next.
+    #[cfg(feature = "post-quantum")]
+    pub fn users_to_unwedge(&self) -> Vec<OwnedUserId> {
+        let wedged = self.wedged_devices.read().clone();
+        let claims = self.users_for_key_claim.read();
+        let is_next = |user: &OwnedUserId, devices: &BTreeSet<OwnedDeviceId>| {
+            claims.get(user).is_some_and(|claims| !claims.is_disjoint(devices))
+        };
+        wedged.into_iter().filter(|(user, all)| is_next(user, all)).map(|(user, _)| user).collect()
+    }
+
+    /// Not part of the upstream SDK: these people's sessions stay broken until
+    /// this device has something to send to them.
+    #[cfg(feature = "post-quantum")]
+    pub fn leave_wedged(&self, user: &UserId) {
+        let devices = self.wedged_devices.read().get(user).cloned().unwrap_or_default();
+        if let Some(claims) = self.users_for_key_claim.write().get_mut(user) {
+            claims.retain(|device| !devices.contains(device));
+        }
+    }
+
     #[allow(dead_code)]
     pub fn is_device_wedged(&self, device: &DeviceData) -> bool {
         self.wedged_devices
@@ -211,6 +233,19 @@ impl SessionManager {
         let mut timed_out_devices_by_user: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
 
         let unfailed_users = users.filter(|u| !self.failures.contains(u.server_name()));
+        #[cfg(feature = "post-quantum")]
+        let unfailed_users = {
+            let users = unfailed_users.collect::<Vec<_>>();
+            // Those that were left, see `leave_wedged`.
+            let wedged = self.wedged_devices.read().clone();
+            let mut claims = self.users_for_key_claim.write();
+            for user in &users {
+                if let Some(devices) = wedged.get(*user).filter(|devices| !devices.is_empty()) {
+                    claims.entry((*user).to_owned()).or_default().extend(devices.iter().cloned());
+                }
+            }
+            users.into_iter()
+        };
 
         // Get the current list of devices for each user.
         let devices_by_user = Box::pin(

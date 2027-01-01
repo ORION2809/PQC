@@ -351,6 +351,14 @@ impl SqliteStoreConfig {
     }
 
     /// Returns the runtime configuration.
+    /// Keys must never go back to an earlier state: they'd be used once more.
+    #[cfg(feature = "crypto-store")]
+    pub(crate) fn with_full_sync(&self) -> Self {
+        let mut config = self.clone();
+        config.runtime_config.full_sync = true;
+        config
+    }
+
     pub(crate) fn runtime_config(&self) -> RuntimeConfig {
         self.runtime_config
     }
@@ -432,6 +440,13 @@ pub(crate) struct RuntimeConfig {
     /// If `true`, [`vacuum::convert_to_incremental_auto_vacuum`] converts
     /// existing databases when a store is opened.
     convert_to_incremental_auto_vacuum: bool,
+
+    /// Not part of the upstream SDK: what is written has left the drive's own
+    /// memory too. On Apple's systems `synchronous` doesn't see to that, and the
+    /// last steps of a database can be lost in a power cut. Nothing happens
+    /// elsewhere.
+    #[cfg(feature = "crypto-store")]
+    pub(crate) full_sync: bool,
 }
 
 impl RuntimeConfig {
@@ -442,8 +457,13 @@ impl RuntimeConfig {
         // `cache_size` is expressed in bytes.
         let cache_size_in_kib = self.cache_size / 1024;
 
+        #[cfg(feature = "crypto-store")]
+        let full_sync = if self.full_sync { "PRAGMA fullfsync = ON; " } else { "" };
+        #[cfg(not(feature = "crypto-store"))]
+        let full_sync = "";
+
         format!(
-            "PRAGMA synchronous = {}; \
+            "{full_sync}PRAGMA synchronous = {}; \
              PRAGMA cache_size = -{cache_size_in_kib}; \
              PRAGMA secure_delete = ON; \
              PRAGMA journal_size_limit = {};",
@@ -465,6 +485,8 @@ impl Default for RuntimeConfig {
             synchronous: Synchronous::default(),
             // Converting existing databases is costly, it is opt-in.
             convert_to_incremental_auto_vacuum: false,
+            #[cfg(feature = "crypto-store")]
+            full_sync: false,
         }
     }
 }

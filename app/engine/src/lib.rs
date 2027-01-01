@@ -38,7 +38,9 @@ mod reactions;
 mod reads;
 mod rooms;
 mod sent;
+mod sign_ins;
 mod spent;
+mod steady;
 mod stored;
 mod timeline;
 mod timer;
@@ -105,7 +107,7 @@ struct Inner {
     /// How often in a row the newest keys couldn't be put into the backup.
     backup_failed: AtomicUsize,
     /// The server is being asked whether an ended session is over for good.
-    asking: AtomicBool,
+    asking: AtomicU64,
     /// The server ended the session of this account, and that couldn't be saved: the disk is full.
     ended: std::sync::Mutex<Option<String>>,
     /// An account that may have been made, though no answer said so.
@@ -135,6 +137,8 @@ pub(crate) struct Active {
     /// When a check of people's keys last took too long.
     pub key_check: std::sync::Mutex<Option<Instant>>,
     pub endings: Arc<disappearing::Endings>,
+    /// The chats in which something should have gone from here, and it didn't work.
+    pub not_done: std::sync::Mutex<std::collections::BTreeSet<OwnedRoomId>>,
     /// Whoever changes the backup or uploads to it takes turns.
     pub backup: Mutex<()>,
     /// Something of the backup didn't work out, and `watch_trust` goes on with it.
@@ -209,6 +213,11 @@ impl Engine {
         Self::with_storage(dir, vec![device_secret], None)
     }
 
+    /// For tests, whose servers have certificates from nobody that browsers know.
+    pub fn take_system_issuers_in_tests() {
+        http::take_system_issuers_in_tests();
+    }
+
     /// The same, with a key storage that takes a new secret when the passcode changes, see [`vault`].
     pub fn with_storage(
         dir: &Path,
@@ -216,6 +225,7 @@ impl Engine {
         storage: Option<Box<dyn vault::KeyStorage>>,
     ) -> Result<Self> {
         memory::give_back();
+        http::recall_choice(dir);
         let vault = Vault::with_storage(dir, secrets, storage)?;
         Ok(Self(Arc::new(Inner {
             dir: dir.to_owned(),
@@ -232,7 +242,7 @@ impl Engine {
             identity_asked: AtomicBool::new(false),
             page_unsure: AtomicBool::new(false),
             backup_failed: AtomicUsize::new(0),
-            asking: AtomicBool::new(false),
+            asking: AtomicU64::new(0),
             ended: Default::default(),
             unfinished: Default::default(),
             code_kept: Default::default(),

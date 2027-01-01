@@ -12,7 +12,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     sync::{
         Arc, LazyLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -81,6 +81,18 @@ const NEW_VISIT_EVERY: Duration = Duration::from_secs(5);
 const LOOK_EVERY: Duration = Duration::from_secs(10);
 /// The server takes a device out of the call when it wasn't heard for this long.
 const GONE_AFTER: Duration = Duration::from_secs(30);
+/// How long a call goes on with the same key while the chat can't be reached and only the call can. Whoever runs the
+/// network could make it so, and somebody who was removed would go on listening.
+const CUT_OFF: Duration = Duration::from_secs(5 * 60);
+
+fn cut_off() -> Duration {
+    // So that a test doesn't take five minutes.
+    #[cfg(debug_assertions)]
+    if let Ok(short) = std::env::var("NACRE_CUT_OFF") {
+        return Duration::from_millis(short.parse().unwrap_or(1000));
+    }
+    CUT_OFF
+}
 /// A call that is over must not hold up the next one.
 const LEAVE_WITHIN: Duration = Duration::from_secs(5);
 /// Whoever answers finds the call within this time, or it's over.
@@ -209,6 +221,9 @@ pub(crate) struct OpenCall {
     look: Arc<Notify>,
     /// To see at once whether the server still has this device in it.
     back: Arc<Notify>,
+    /// The chat can't be reached for so long that nobody knows who is still in it. Until it says so, nobody is
+    /// given a key.
+    is_cut_off: AtomicBool,
 }
 
 /// Which visit each device in the call is there for, as the chat says. The server could write something
@@ -624,6 +639,7 @@ impl Engine {
             rings: Default::default(),
             look: Default::default(),
             back: Default::default(),
+            is_cut_off: Default::default(),
         });
         still()?;
         *active.call.lock().await = Some(open.clone());
@@ -783,10 +799,29 @@ impl Engine {
         let mut delay_id = goodbye;
         let client = active.client.clone();
         let kept = open.goodbye.clone();
-        let keep = move |id: &str| *kept.lock().expect("not poisoned") = Some(id.to_owned());
+        let note = move |id: &str| *kept.lock().expect("not poisoned") = Some(id.to_owned());
         let (room, me) = (open.room.clone(), open.me.clone());
         let (call, back) = (Arc::downgrade(open), open.back.clone());
         let mut said = Instant::now();
+        let engine = self.clone();
+        // Once the chat has said what happened meanwhile. It comes over another connection, and can take longer.
+        let active_client = active.client.clone();
+        let is_back = move |open: &Arc<OpenCall>| {
+            if !open.is_cut_off.load(Ordering::SeqCst) {
+                return;
+            }
+            let (client, now) = (active_client.clone(), Instant::now());
+            let again = Arc::downgrade(open);
+            let task = tokio::spawn(async move {
+                client.heard_after(Some(now)).await;
+                if let Some(open) = again.upgrade() {
+                    open.is_cut_off.store(false, Ordering::SeqCst);
+                    open.look.notify_one();
+                }
+            });
+            keep(open, task.abort_handle());
+        };
+        let mut reached = Instant::now();
         let task = tokio::spawn(async move {
             loop {
                 let _ = tokio::time::timeout(GONE_AFTER / 3, back.notified()).await;
@@ -801,6 +836,9 @@ impl Engine {
                 let Some(open) = call.upgrade() else { return };
                 let key = state_key(&me);
                 if refreshed {
+                    // Without a goodbye nobody can tell here.
+                    reached = Instant::now();
+                    is_back(&open);
                     // An older goodbye, made on a bad connection, can have taken us out. Or someone
                     // wrote over our entry, which those who come later would go by. And in a long call
                     // it gets too old for the others, who then send this device no key any more.
@@ -819,10 +857,23 @@ impl Engine {
                     .send_state_event_raw(CALL_MEMBER, &key, json!({}))
                     .into_delayed(GONE_AFTER);
                 if let Ok(again) = again.await {
-                    keep(&again.delay_id);
+                    note(&again.delay_id);
                     delay_id = Some(again.delay_id);
                     let content = membership(&open);
                     let _ = room.send_state_event_raw(CALL_MEMBER, &key, content).await;
+                    reached = Instant::now();
+                    is_back(&open);
+                } else if reached.elapsed() > cut_off()
+                    && !open.is_cut_off.swap(true, Ordering::SeqCst)
+                {
+                    // Somebody can have been taken out of the chat meanwhile. Those who stay get this key once
+                    // the chat can be reached.
+                    let mut state = open.state.lock().await;
+                    state.renew();
+                    state.missed = true;
+                    engine.switch_later(&open, state.now.clone(), Duration::ZERO);
+                    drop(state);
+                    engine.emit("calls.cut_off", json!({ "call": open.call }));
                 }
             }
         });
@@ -999,6 +1050,9 @@ impl Engine {
             if visits == state.shared_with && !state.missed {
                 return;
             }
+        }
+        if open.is_cut_off.load(Ordering::SeqCst) {
+            return;
         }
         // Someone came or went: a new key for all that are there now.
         let own = {
@@ -1604,6 +1658,8 @@ impl Engine {
             over.iter()
                 .any(|(event, by)| *event == ring.event && ends_it(by))
         };
+        // And the user can have blocked them on another device.
+        let is_over = is_over || room.client().is_user_ignored(&caller.user).await;
         if is_over || ring.until <= there_at_least() {
             tracing::info!("It rang, and that is over");
             return;

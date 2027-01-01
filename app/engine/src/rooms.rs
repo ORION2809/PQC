@@ -562,7 +562,16 @@ impl Engine {
                 members(&room).await?;
                 let people = let_in::strangers_to_ask_about(&room).await?;
                 let out = let_in::were_taken_out(&room, &people).await?;
-                Some(json!({ "people": people, "out": out }))
+                // Anybody in a group can stop it for everybody with somebody they made up. So it says who did.
+                let mut by = BTreeMap::new();
+                for user in &people {
+                    if let Some(member) = room.get_member_no_sync(user).await?
+                        && *member.membership() == MembershipState::Invite
+                    {
+                        by.insert(user, member.event().sender().to_owned());
+                    }
+                }
+                Some(json!({ "people": people, "out": out, "by": by }))
             }
             "rooms.they_belong" => {
                 #[derive(Deserialize)]
@@ -890,14 +899,15 @@ impl Engine {
                         None => room.clear_user_defined_notification_mode(),
                     }
                     let muted = aside::is(&room, What::Muted);
-                    if muted == (mode == Some(RoomNotificationMode::Mute)) {
+                    let by_rule = mode == Some(RoomNotificationMode::Mute);
+                    // A rule from an app that had no lists stays until the user says something else.
+                    if muted == by_rule || by_rule && !aside::rule_is_wrong(&room) {
                         wrong.remove(id);
                         continue;
                     }
                     // Another device can have said both just now, and one of them comes first.
                     let since = *wrong.entry(id.to_owned()).or_insert_with(Instant::now);
                     if since.elapsed() >= RULE_FOLLOWS
-                        && (muted || aside::rule_is_wrong(&room))
                         && let Err(error) = mute_at_the_server(&settings, &room, muted).await
                     {
                         tracing::warn!("A chat's rule still says something else: {error}");
@@ -1815,7 +1825,7 @@ async fn tell_apart(client: &Client, rooms: &mut [Value]) {
         people.retain(|member| member.user_id() != room.own_user_id());
         people.sort_by(|one, other| one.user_id().cmp(other.user_id()));
         let names = people.iter().take(3).map(|member| {
-            names::of(&room, member.user_id(), member.display_name())
+            names::of(&room, member.user_id(), own_name(member))
                 .unwrap_or_else(|| member.user_id().localpart().to_owned())
         });
         rooms[at]["with"] = names.collect::<Vec<_>>().into();
@@ -2088,11 +2098,19 @@ async fn summary(room: &Room) -> Value {
         .flatten()
         .unwrap_or_default();
     let is_dm = long("whether a chat is for two", is_direct(room)).await;
-    let contact = if is_dm {
-        long("the other person", other_person(room)).await
-    } else {
-        None
+    let whom = long("the other person", other_person(room)).await;
+    let blocked = match &whom {
+        Some(whom) => {
+            long("whether someone is blocked", async {
+                room.client().is_user_ignored(whom).await
+            })
+            .await
+        }
+        None => false,
     };
+    // Whoever is blocked can still bring somebody else in, and it would look like a group to write to.
+    let is_dm = is_dm || blocked;
+    let contact = whom.filter(|_| is_dm);
     let inviter = if invited {
         room.invite_details().await.ok().map(|details| {
             json!({
@@ -2112,15 +2130,6 @@ async fn summary(room: &Room) -> Value {
     };
     let muted = aside::is_muted(room);
 
-    let blocked = match &contact {
-        Some(contact) => {
-            long("whether someone is blocked", async {
-                room.client().is_user_ignored(contact).await
-            })
-            .await
-        }
-        None => false,
-    };
     let left = match &contact {
         Some(contact) if !invited && !over => {
             long("whether someone has left", has_left(room, contact)).await
@@ -2128,8 +2137,10 @@ async fn summary(room: &Room) -> Value {
         _ => false,
     };
 
-    let missed = !over && is_missed_call(room, &preview, at).await;
-    let mentions = if over {
+    // Nobody is called to a chat that they've blocked.
+    let silent = over || blocked;
+    let missed = !silent && is_missed_call(room, &preview, at).await;
+    let mentions = if silent {
         0
     } else {
         room.num_unread_mentions() + u64::from(missed)
@@ -2159,7 +2170,7 @@ async fn summary(room: &Room) -> Value {
         "inviter": inviter,
         "encrypted": room.encryption_state().is_encrypted(),
         // The server takes no word any more on what was read in a chat that is over.
-        "unread": if over { 0 } else { room.num_unread_messages() },
+        "unread": if silent { 0 } else { room.num_unread_messages() },
         "mentions": mentions,
         // That one counts as a mention, and isn't one.
         "missed": missed,
@@ -2167,7 +2178,7 @@ async fn summary(room: &Room) -> Value {
         "pinned": tags.contains_key(&TagName::Favorite),
         "archived": aside::is(room, What::Archived),
         "muted": muted,
-        "in_call": !over && long("who is in a call", crate::calls::goes_on(room)).await,
+        "in_call": !silent && long("who is in a call", crate::calls::goes_on(room)).await,
         "people": room.active_members_count(),
         "preview": preview,
         "at": at.map(crate::disappearing::sane),
@@ -2208,14 +2219,14 @@ async fn whole_name(room: &Room) -> String {
     // A chat for two has the name of the other person. The app gives it no other, and one that stands on
     // the server could be somebody else's.
     if let Some(contact) = other_person(room).await
-        && is_for_two(room).await
+        && (is_for_two(room).await || room.client().is_user_ignored(&contact).await)
     {
         if let Some(name) = names::of(room, &contact, None) {
             return name;
         }
         if room.name().is_some_and(|name| !name.is_empty()) {
             let member = room.get_member_no_sync(&contact).await.ok().flatten();
-            let name = member.and_then(|member| member.display_name().map(ToOwned::to_owned));
+            let name = member.as_ref().and_then(own_name).map(ToOwned::to_owned);
             return name.unwrap_or_else(|| contact.to_string());
         }
     }
@@ -2724,10 +2735,16 @@ async fn has_ended(room: &Room) -> bool {
     end.is_some_and(|end| end <= crate::disappearing::now())
 }
 
+/// What the server says that somebody is called. Whoever invites or removes them can write any words there.
+pub(crate) fn own_name(member: &RoomMember) -> Option<&str> {
+    let is_theirs = member.event().sender() == member.user_id();
+    member.display_name().filter(|_| is_theirs)
+}
+
 /// What somebody in a chat is called, and whether somebody else there is called the same.
 pub(crate) async fn called(room: &Room, user: &UserId) -> (Option<String>, bool) {
     let member = room.get_member_no_sync(user).await.ok().flatten();
-    let of_server = member.as_ref().and_then(|member| member.display_name());
+    let of_server = member.as_ref().and_then(own_name);
     let name = names::of(room, user, of_server);
     let twin = user != room.own_user_id() && has_a_twin(room, user, name.as_deref()).await;
     (name, twin)
@@ -2747,7 +2764,7 @@ async fn has_a_twin(room: &Room, user: &UserId, name: Option<&str>) -> bool {
     let name = looks::fold(name);
     let people = room.members_no_sync(RoomMemberships::ACTIVE).await;
     people.unwrap_or_default().iter().any(|member| {
-        let theirs = names::of(room, member.user_id(), member.display_name());
+        let theirs = names::of(room, member.user_id(), own_name(member));
         member.user_id() != user && theirs.is_some_and(|theirs| looks::fold(&theirs) == name)
     })
 }
@@ -3210,7 +3227,8 @@ fn as_it_should_be(mut list: Value, mine: Option<i64>, gone: &[OwnedUserId]) -> 
 fn is_as_it_should_be(kind: &StateEventType, content: &Value) -> bool {
     match kind {
         StateEventType::RoomJoinRules => content["join_rule"] == "invite",
-        StateEventType::RoomHistoryVisibility => ["invited", "joined", "shared"]
+        // With "shared", whoever was taken out goes on seeing who writes.
+        StateEventType::RoomHistoryVisibility => ["invited", "joined"]
             .iter()
             .any(|one| content["history_visibility"] == *one),
         StateEventType::RoomEncryption => content["algorithm"].is_string(),
@@ -3446,7 +3464,8 @@ async fn info(room: &Room) -> Result<Value> {
                 .flatten();
             json!({
                 "user_id": member.user_id(),
-                "name": names::of(room, member.user_id(), Some(member.name())),
+                "name": names::of(room, member.user_id(), own_name(member))
+                    .unwrap_or_else(|| member.user_id().localpart().to_owned()),
                 "avatar": names::picture_of(
                     room.own_user_id(),
                     member.user_id(),
@@ -3470,7 +3489,6 @@ async fn info(room: &Room) -> Result<Value> {
         "name": name(room).await,
         // Otherwise some of the people are still missing here.
         "complete": room.are_members_synced() || room.state() != RoomState::Joined,
-        "topic": room.topic(),
         "direct": is_direct(room).await,
         "encrypted": room.encryption_state().is_encrypted(),
         "disappearing": disappearing(room).await,

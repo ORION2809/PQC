@@ -4,7 +4,7 @@ import { Button, Cancel, Confirm, Dialog, Field, Mark, useHeld } from '../parts/
 import { call } from '../call'
 import { code, run, words } from '../engine'
 import { unlock } from '../lock'
-import { app, attempt, connection, kept, newRecovery, recoveryInSettings, recoveryKept, recoveryLater, refresh, rooms, say, saidLater, signedOutByServer, signOut, usePart, useSecretOnScreen, useStore } from '../store'
+import { app, attempt, connection, kept, newRecovery, readAlong, recoveryInSettings, recoveryKept, recoveryLater, refresh, rooms, say, saidLater, signedOutByServer, signOut, usePart, useSecretOnScreen, useStore } from '../store'
 import { shortName, counted } from '../format'
 import { AskSignOut } from '../parts/SignOut'
 import type { AppState } from '../types'
@@ -116,12 +116,14 @@ export function Welcome() {
       setAgain('')
     } catch (error) {
       if (code(error) === 'needs_invite_code') setNeedsInvite(true)
+      // Once that is answered, they press the button again.
+      if (code(error) === 'read_along') readAlong.set(address.trim())
       setProblem({ code: code(error), text: words(error) })
       setBusy(false)
     }
   }
 
-  const known = ['different', 'bad_server', 'name_taken', 'bad_name', 'weak_password', 'wrong_password', 'needs_invite_code']
+  const known = ['different', 'bad_server', 'read_along', 'name_taken', 'bad_name', 'weak_password', 'wrong_password', 'needs_invite_code']
   return (
     <Frame
       title={creating ? <>Private today, and <em>built to stay private.</em></> : 'Welcome back.'}
@@ -129,11 +131,13 @@ export function Welcome() {
     >
       {out && (
         <p className="warning" role="alert">
-          The server signed this device out, so its chats were deleted here. Sign in again to get back what the server still has{out.had_lock ? ', and turn the app lock on again in Settings' : ''}. If you didn’t do that on another device, change your password. If you deleted your account, there’s nothing more to do.
+          {out.was_deleting
+            ? 'You asked to delete your account, and the server no longer knows this device. It never said that the account is gone: if you can still sign in, delete it once more, and change your password if you can’t explain that.'
+            : <>The server signed this device out, so its chats were deleted here. Sign in again to get back what the server still has{out.had_lock ? ', and turn the app lock on again in Settings' : ''}. If you didn’t do that on another device, change your password. If you deleted your account, there’s nothing more to do.</>}
         </p>
       )}
       <form onSubmit={submit} className="stack">
-        <Field label="Server" hint="Where your account lives. Ask whoever runs it for the address." error={wrong(['bad_server'])}>
+        <Field label="Server" hint="Where your account lives. Ask whoever runs it for the address." error={wrong(['bad_server', 'read_along'])}>
           {(id) => <input id={id} value={address} onChange={(e) => { setAddress(e.target.value); setNeedsInvite(false) }} placeholder="chat.example.org" autoCapitalize="none" autoCorrect="off" spellCheck={false} required />}
         </Field>
         {creating && (
@@ -403,18 +407,19 @@ export function Approve() {
   if (state.protection && !state.protection.identity) return <NoIdentity />
   return (
     <Frame
-      title="Approve this device."
-      lead={<>You’re signed in as {shortName(state.user_id ?? '')}. Until this device is approved, it can’t read or send anything. Whoever only has your password can’t read your messages either, but could start over in your name. Your contacts would be told.</>}
+      title={state.replaced ? 'Your security keys were replaced.' : 'Approve this device.'}
+      lead={state.replaced ? <>Somebody started over in the name of {shortName(state.user_id ?? '')}. If that was you, on another device, approve this one with that device or with the new recovery key. If it wasn’t, somebody knows your password. They can’t read your messages, and those on this device are still here. Choose “It wasn’t me”, and then change your password and sign out your other devices, in the settings under Account.</> : <>You’re signed in as {shortName(state.user_id ?? '')}. Until this device is approved, it can’t read or send anything. Whoever only has your password can’t read your messages either, but could start over in your name. Your contacts would be told.</>}
     >
       <form className="stack" onSubmit={async (event) => {
         event.preventDefault()
         setBusy(true)
         setProblem(null)
         try {
-          const { restored, locked, came, backup, whole } = await run<Unlocked>('trust.unlock_recovery', { recovery_key: key })
+          const { restored, locked, came, on_its_way, backup, whole } = await run<Unlocked>('trust.unlock_recovery', { recovery_key: key })
           if (whole === false) say('Approved, but the server kept back the key with which you compare pictures and make a new recovery key. Another of your devices can give it to this one. If you have none, ask whoever runs the server.', 'error')
           if (locked) say('Approved, but the server’s backup doesn’t open with this key. Older messages stay closed here.', 'error')
           else if (backup === false) say('Approved. The server has no backup of older messages, so they stay closed here.', 'error')
+          else if (on_its_way) say('Approved. Your older messages are still on their way, and come in by themselves.')
           else if (came === false) say('Approved, but your older messages aren’t here yet: the server didn’t hand over their backup. Nacre goes on asking for it while it’s open.', 'error')
           else say(restored ? 'Approved. The messages that the server still has are back.' : 'Approved.')
         } catch (error) {
@@ -436,7 +441,7 @@ export function Approve() {
         setTimeout(() => setWaiting(false), 4000)
       }}><Smartphone size={18} aria-hidden /> Use another device</Button>
       <div className="pair links">
-        <button type="button" className="link" disabled={busy} onClick={() => setLost(true)}>I have neither</button>
+        <button type="button" className="link" disabled={busy} onClick={() => setLost(true)}>{state.replaced ? 'It wasn’t me' : 'I have neither'}</button>
         <SignOut />
       </div>
       {lost && <StartOver lost doubt={doubt} onClose={() => setLost(false)} />}
@@ -457,7 +462,7 @@ function SignOut({ noKey }: { noKey?: boolean }) {
 }
 
 /** `locked`: the server has a backup that this key doesn’t open. `came`: false if the server had none now, or didn’t hand it over. `whole`: false if it kept one of the account’s keys to itself. */
-interface Unlocked { restored: number; locked: boolean; came?: boolean; backup?: boolean; whole?: boolean }
+interface Unlocked { restored: number; locked: boolean; came?: boolean; on_its_way?: boolean; backup?: boolean; whole?: boolean }
 
 /** This device was approved but never got the key of the backup. A new recovery key would lock what's in there for good. */
 function OldBackup({ onClose, onOpened, onLost }: { onClose: () => void; onOpened: () => void; onLost: () => void }) {
@@ -484,9 +489,10 @@ function OldBackup({ onClose, onOpened, onLost }: { onClose: () => void; onOpene
         <Button look="main" busy={busy} disabled={!key.trim()} onClick={async () => {
           setBusy(true)
           try {
-            const { locked, came } = await run<Unlocked>('trust.unlock_recovery', { recovery_key: key })
+            const { locked, came, on_its_way } = await run<Unlocked>('trust.unlock_recovery', { recovery_key: key })
             if (!locked) {
-              if (came === false) say('That’s the right key, but the server didn’t hand over the backup yet. Nacre goes on asking for it while it’s open.', 'error')
+              if (on_its_way) say('That’s the right key. Your older messages are on their way, and come in by themselves.')
+              else if (came === false) say('That’s the right key, but the server didn’t hand over the backup yet. Nacre goes on asking for it while it’s open.', 'error')
               else say('Your older messages are back.')
               return onOpened()
             }
@@ -568,7 +574,7 @@ export function StartOver({ seen, lost, doubt, onClose }: { seen?: boolean; lost
       </>
     }>
       {doubt && <p>Your recovery key is whole, and yet the server shows nothing that it opens. A server that wants you to start over can do that. Ask whoever runs it first, or try the key again later.</p>}
-      {seen
+      {seen || app.get().replaced
         ? <p>Your messages stay on this device, and a new backup is made with a new key. Your other devices have to be approved again with the new recovery key.</p>
         : <p>You keep your account and your chats, but nobody can bring back the messages from before. Your backup is deleted, and your other devices have to be approved again. Chats that were muted or archived aren’t any more.</p>}
       {calling && <p>Your call ends.</p>}
@@ -622,13 +628,15 @@ export function Damaged() {
 
 /** The server ended the session. Everything is still on this device, and closed. */
 export function SignInAgain() {
-  const account = useStore(app).account ?? ''
+  const { account = '', copied } = useStore(app)
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const [leaving, setLeaving] = useState(false)
   return (
-    <Frame title="Sign in again." lead={<>The server ended the session of {shortName(account)}. Your chats are still on this device. They open with your password.</>}>
+    <Frame title="Sign in again." lead={copied
+      ? <>A second copy of this app used the sign-in of {shortName(account)}, or this one was put back to an older state. Your password opens your chats here, and signs the other copy out. If you copied or restored nothing, somebody may have your chats. Sign in here first then, change your password, sign out, sign in again as a new device, and get new keys with “Someone saw my recovery key” in the settings.</>
+      : <>The server ended the session of {shortName(account)}. Your chats are still on this device. They open with your password.</>}>
       <form className="stack" onSubmit={async (event) => {
         event.preventDefault()
         setBusy(true)
@@ -636,6 +644,7 @@ export function SignInAgain() {
         try {
           await run('account.sign_in_again', { password })
         } catch (error) {
+          if (code(error) === 'read_along') readAlong.set(account.slice(account.indexOf(':') + 1))
           setProblem(code(error) === 'wrong_password' ? 'That password isn’t right.' : words(error))
           setBusy(false)
         }

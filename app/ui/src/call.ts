@@ -245,6 +245,9 @@ listen('calls.declined', ({ room, event, by, me }: { room: string; event: string
     })
   }
 })
+listen('calls.cut_off', ({ call: cut }: { call: string }) => {
+  if (call.get()?.call === cut) say('Nacre can’t reach the chat, so nobody can hear you until it can.', 'error')
+})
 listen('calls.removed', ({ room }: { room: string }) => {
   if (call.get()?.room !== room) return
   say('The call ended: you aren’t in this chat any more.')
@@ -1083,7 +1086,7 @@ async function seeWhetherOver(room: Room, words = 'The call ended while you were
     const { others, running, there } = await run<{ others: number; running: string | null; there: string[] }>('calls.members', { room: now.room }).catch(() => ({ others: 1, running: null, there: [] }))
     if (others && Date.now() < listed) times = -1
     if (live?.room !== room || others) continue
-    if (running && running !== now.call && there.some(wasIn)) return void attempt(joinCall({ ...now, id: now.room }, wanted.camera, { mic: wanted.mic, rings: false, moves: true }))
+    if (running && running !== now.call && there.some(wasIn)) return void attempt(joinCall({ ...now, id: now.room }, wanted.camera, { mic: wanted.mic, rings: false, into: running, moves: true }))
     if (times < 3) continue
     say(words)
     const ring = refused

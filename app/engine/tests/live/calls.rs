@@ -239,3 +239,39 @@ async fn a_call_that_is_over_rings_nobody() {
     let mut all = std::iter::from_fn(|| heard.try_recv().ok());
     assert!(all.all(|event| event.event != "calls.ringing"));
 }
+
+/// Whoever runs Alice's network lets only the call through. Somebody can have been taken out of the chat since, and
+/// she'd never hear of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_without_its_chat_goes_on_with_another_key() {
+    let Some(server) = server() else { return };
+    if std::env::var("NACRE_CALL_SERVICE").is_err() {
+        eprintln!("NACRE_CALL_SERVICE isn't set, so this test is skipped");
+        return;
+    }
+    // In place of five minutes. SAFETY: the tests run one after the other.
+    unsafe { std::env::set_var("NACRE_CUT_OFF", "3000") };
+    let line = Between::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _)) =
+        tokio::join!(register(&line.address, "alice"), register(&server, "bob"));
+    let room = group(&alice, &[(&bob, &bob_id)]).await;
+    let join = json!({ "room": room });
+    let (mut heard, mut by_bob) = (alice.engine.events(), bob.engine.events());
+    let own = alice.run("calls.join", join.clone()).await["identity"].clone();
+    bob.run("calls.join", join.clone()).await;
+    alice
+        .until("both", "calls.members", join.clone(), |call| {
+            call["members"].as_array().unwrap().len() == 2
+        })
+        .await;
+    let before = keys(&mut heard, &own, 8).await;
+    keys(&mut by_bob, &own, 1).await;
+    line.set(|_| Some((502, json!({}))));
+    let new = keys(&mut heard, &own, 25).await;
+    assert!(!new.is_empty(), "she goes on with the key that Bob has");
+    assert_ne!(new.last(), before.last());
+    line.set(|_| None);
+    let came = keys(&mut by_bob, &own, 30).await;
+    unsafe { std::env::remove_var("NACRE_CUT_OFF") };
+    assert!(!came.is_empty(), "Bob hears her again");
+}

@@ -53,7 +53,7 @@ with whom and how it ended, and IP addresses for as long as the server's setting
 blocked, or had blocked once, and when, which chats are for two and with whom, which they muted, pinned, archived or marked unread,
 whether they switched read receipts off, and what they type to find a person. The server can't mute or block anybody in someone's name: these lists are signed. But it
 could say that a message was read on another device, and then this one shows no notification for it. In the same way it could
-say that somebody has read what it never gave them: “Read” is the server's word, and only an answer proves more. And for each device its kind of system, when it was used last, and with which other
+say that somebody has read what it never gave them: “Read” is the server's word, and only an answer proves more. And for each device its kind of system, when it signed in, when it was used last, and with which other
 devices it exchanged keys.
 
 The names of someone's devices can be read by everyone with an account on the same server. From the keys that such a device gives out, they can
@@ -64,8 +64,8 @@ one name after the other for long enough, can find out which names are taken.
 
 A server set up with [hosting/](../hosting) deletes messages and files 30 days after they were sent,
 whether everyone has them or not. The devices keep theirs until they're signed out, except for large files that nobody opened in that time. What somebody deletes, or what
-disappears, goes from the devices at once. Its locked text goes from the server about a day later, and a locked
-file after the 30 days. The nightly copies of the database are two
+disappears, goes from the devices at once. Its locked text goes from the server about a day later, once the device that
+wrote it has been online, and after the 30 days at the latest, as a locked file does. The nightly copies of the database are two
 days old at most, and the one from before an update three days. Keys that waited, locked, for a device that was away
 stay a day or two longer than messages. So after 36 days nothing that anyone sent is left, in any copy. If no new copy can be made, because the disk
 is full for example, the newest one stays until there is one, and two weeks at most.
@@ -76,8 +76,9 @@ the messages of that time.
 What stays until the account or the chat goes: accounts and their public keys, who is and was in which chat,
 a chat's name, description and picture, when each device was last in a call there, how far each
 person has read, when the newest message of a chat was sent and
-by whom (without what it said), the sealed keys of old messages, which open nothing any more, and in
-each account one sealed note for every person whose keys a device has seen, without their name.
+by whom (without what it said), and in each account one sealed note for every person whose keys a device has
+seen, without their name. The sealed keys of messages go some days after the messages, once one of the
+person's devices that has these messages is online for a while. Others stay, and open nothing any more.
 IP addresses go after a week, also the last one of a device that isn't used any more. Error messages of the
 services, which can name a person or an address, go after two weeks.
 
@@ -96,8 +97,16 @@ It learns a hash in place of the chat's name.
 
 Whoever runs the Wi-Fi or the line sees the server's name, when the app is connected, how much goes back and forth, and
 when there is a call and for how long. Somebody who watches the lines of two people can see from that who calls
-whom. They see neither accounts nor chats. The name of the server is looked up as for every website. Under a free
-name of sslip.io, that service can learn that somebody looked for it.
+whom, and with messages guess it. They see neither accounts nor chats. That doesn't hold where something on the way opens
+the connection with a certificate that somebody put on the device, as some companies and virus scanners do. The app
+doesn't connect there before it has asked. Whoever says yes lets them see what the server sees, and the password. Only the
+connection of a call goes by what the system accepts, so there they can learn who is in it, and nothing of what is said. The name of the server is looked up as for every website. Under a free
+name of sslip.io, that service can learn that somebody looked for it. Whoever runs that service, or the line to the
+server, could also get a certificate in the server's name and stand in between. They'd see what the server sees and no
+message. A name of one's own with a CAA record makes that much harder, see [HOSTING.md](HOSTING.md).
+
+The app connects by itself and ignores a proxy that's set on a computer. Only a VPN for the whole device hides the
+server's name from the network.
 
 ## Not there at all
 

@@ -5,7 +5,7 @@ import { call, leaveCall } from '../call'
 import { code, run } from '../engine'
 import { people, disappearChoices, keysMissing, disappearWords, shortName } from '../format'
 import { portrait } from '../media'
-import { byName, folded, pieces } from '../names'
+import { byName, folded } from '../names'
 import { attempt, identities, leaving, openChat, openRoom, say, underWay, stillWaits, useStore } from '../store'
 import type { Keys, Person, RoomInfo, RoomSummary } from '../types'
 import { NobodyYet, PersonRow, Said, usePeople } from './NewChat'
@@ -124,7 +124,6 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
           {!info.direct && info.can.rename && room.avatar && <button type="button" className="link" disabled={sending === 'picture'} onClick={async () => { setSending('picture'); await change({ picture: '' }); setSending(null) }}>Remove the picture</button>}
           <h3>{info.name}{!info.direct && info.can.rename && <IconButton icon={Pencil} label="Rename" size={15} onClick={() => setAsking('rename')} />}</h3>
           {other && <p className="mono">{other.user_id}</p>}
-          {info.topic && <p>{pieces(info.topic)}</p>}
         </div>
 
         {other && (
@@ -193,7 +192,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
           else over()
         }}>
           <p>You won’t see messages or invitations from them, and they can’t call you. This chat goes from your devices, and it doesn’t come back when you unblock them in Settings.</p>
-          <p>They aren’t told that you blocked them, but they see that you left this chat. In groups that you’re both in, they still see what you write, and in calls there they hear and see you.</p>
+          <p>They aren’t told that you blocked them, but they see that you left this chat. In groups that you’re both in, they still see what you write and what you’ve read, and in calls there they hear and see you. If they’re an admin there, you still see what they call the group and the picture they give it.</p>
         </Confirm>
       )}
       {asking && typeof asking === 'object' && 'steps' in asking && (
@@ -213,7 +212,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
           over()
         }}>
           <p>You won’t see messages or invitations from <span className="mono">{asking.blocks.user_id}</span>, here or anywhere else, and they can’t call you. You can unblock them here or in Settings. What they write until then doesn’t come later.</p>
-          <p>They aren’t told that you blocked them. They stay in the group, still see what you write in it, and hear and see you in its calls.</p>
+          <p>They aren’t told that you blocked them. They stay in the group, still see what you write in it and what you’ve read, and hear and see you in its calls. A chat that you two have alone stays in your list until you leave it.</p>
         </Confirm>
       )}
       {asking && typeof asking === 'object' && 'user_id' in asking && (
