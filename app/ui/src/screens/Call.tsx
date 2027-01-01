@@ -1,4 +1,4 @@
-import { ChevronDown, LayoutGrid, Maximize2, MessageCircle, Mic, MicOff, MonitorUp, MonitorX, PhoneOff, Phone, Settings2, ShieldCheck, SwitchCamera, UserRound, Video, VideoOff, Volume1, Volume2, WifiOff } from 'lucide-react'
+import { ChevronDown, LayoutGrid, Maximize2, MessageCircle, Mic, MicOff, MonitorUp, MonitorX, PhoneOff, Phone, Settings2, ShieldAlert, ShieldCheck, SwitchCamera, UserRound, Video, VideoOff, Volume1, Volume2, WifiOff } from 'lucide-react'
 import { type Track, TrackEvent } from 'livekit-client'
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Avatar, Button, Dialog, holdsWindow, layers, letterOf } from '../parts/basics'
@@ -357,7 +357,7 @@ function FullCall({ now }: { now: Call }) {
           <b>{now.name}</b>
           <small>{now.status === 'reconnecting' && <WifiOff size={13} aria-hidden />}<span role="status">{statusWords(now)}</span>{!statusWords(now) && <span role="timer">{clock}</span>}</small>
         </div>
-        {allOpen && <span className="call-protected" data-testid="call-protected"><ShieldCheck size={14} aria-hidden /> Encrypted end to end</span>}
+        {now.unseen ? <span className="call-protected" role="alert"><ShieldAlert size={14} aria-hidden /> Somebody unseen may be listening</span> : allOpen && <span className="call-protected" data-testid="call-protected"><ShieldCheck size={14} aria-hidden /> Encrypted end to end</span>}
         {others.length > 1 && !sharing && (
           <button type="button" className="call-small" onClick={() => setSpeakerView(!speakerView)} aria-label={speakerView ? 'Show everyone' : 'Show who speaks'}>
             {speakerView ? <LayoutGrid size={20} aria-hidden /> : <UserRound size={20} aria-hidden />}

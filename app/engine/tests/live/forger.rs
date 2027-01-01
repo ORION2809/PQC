@@ -40,6 +40,8 @@ pub(crate) struct Liar {
     pub(crate) address: String,
     lie: Arc<Mutex<Lie>>,
     sent: Arc<Mutex<Vec<(String, Value)>>>,
+    /// The answers to questions with this in their path come so much later.
+    pub(crate) late: Arc<Mutex<Option<(&'static str, Duration)>>>,
 }
 /// Gets the path that was asked for, and the answer.
 type Lie = Box<dyn FnMut(&str, &mut Value) + Send>;
@@ -52,12 +54,14 @@ impl Liar {
             address: format!("http://{}", listener.local_addr().unwrap()),
             lie: Arc::new(Mutex::new(Box::new(|_, _| ()))),
             sent: Arc::default(),
+            late: Arc::default(),
         };
-        let (lie, sent) = (liar.lie.clone(), liar.sent.clone());
+        let (lie, sent, late) = (liar.lie.clone(), liar.sent.clone(), liar.late.clone());
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let (server, lie, sent) = (server.clone(), lie.clone(), sent.clone());
-                tokio::spawn(async move { Self::pass(stream, &server, &lie, &sent).await });
+                let late = *late.lock().unwrap();
+                tokio::spawn(async move { Self::pass(stream, &server, &lie, &sent, late).await });
             }
         });
         liar
@@ -77,6 +81,7 @@ impl Liar {
         server: &str,
         lie: &Mutex<Lie>,
         sent: &Mutex<Vec<(String, Value)>>,
+        late: Option<(&str, Duration)>,
     ) -> std::io::Result<()> {
         let (head, body) = read(&mut stream, true).await?;
         let mut lines: Vec<_> = head.trim_end().split("\r\n").collect();
@@ -99,6 +104,9 @@ impl Liar {
         if let Ok(mut answer) = serde_json::from_slice::<Value>(&body) {
             lie.lock().unwrap()(&path, &mut answer);
             body = answer.to_string().into_bytes();
+        }
+        if let Some((_, long)) = late.filter(|(part, _)| path.contains(part)) {
+            tokio::time::sleep(long).await;
         }
         let head: Vec<_> = head
             .trim_end()
@@ -869,6 +877,78 @@ async fn a_one_time_key_needs_both_signatures() {
     assert_eq!(other.addressed(), phone);
 }
 
+/// Whoever shares a chat with somebody can send them keys of chats that there never were. They would stay for good, here
+/// and in the backup.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_of_a_chat_that_never_was_doesnt_stay() {
+    let Some(server) = server() else { return };
+    // In place of half a day and of a month. SAFETY: the tests run one after the other.
+    unsafe {
+        std::env::set_var("NACRE_SPARE_KEYS", "3000");
+        std::env::set_var("NACRE_UNKNOWN_KEYS", "9000");
+    }
+    let (alice, alice_id, _) = register(&server, "alice").await;
+    unsafe { std::env::remove_var("NACRE_SPARE_KEYS") };
+    let (bob, bob_id, _) = register(&server, "bob").await;
+    tokio::join!(
+        has_certificate(&server, &alice_id),
+        has_certificate(&server, &bob_id)
+    );
+    let room = chat(&alice, &bob, &bob_id).await;
+    let (from, to) = tokio::join!(Victim::new(&bob, &bob_id), Victim::new(&alice, &alice_id));
+    let (hand, hers) = tokio::join!(
+        ByHand::new(&server, &bob_id),
+        ByHand::new(&server, &alice_id)
+    );
+    let own = Forger::with_seeds(&from);
+    let claim = json!({ "one_time_keys": { &alice_id: { &to.device: SIGNED_ONE_TIME_KEY } } });
+    let answer = hand.ask("POST", "keys/claim", claim).await;
+    let keys = answer["one_time_keys"][&alice_id][&to.device].as_object();
+    let key = keys.unwrap().values().next().unwrap();
+    let curve25519 = Curve25519PublicKey::from_base64(key["key"].as_str().unwrap()).unwrap();
+    let pre_key: HybridPreKey = serde_json::from_value(json!({
+        "curve25519": curve25519, "ml_kem": key["kem_key"],
+    }))
+    .unwrap();
+    let nowhere = "!nowhere:localhost";
+    let group = megolm::GroupSession::new(Default::default());
+    let room_key = json!({
+        "algorithm": "m.megolm.v1.aes-sha2", "room_id": nowhere,
+        "session_id": group.session_id(), "session_key": group.session_key().to_base64(),
+    });
+    let message = from.write(&to, &pre_key, "m.room_key", room_key, Some(&own.device));
+    let message = json!({ "messages": { &alice_id: { &to.device: message } } });
+    hand.ask("PUT", "sendToDevice/m.room.encrypted/nowhere", message)
+        .await;
+
+    let comes_to = async |wanted: bool| {
+        for _ in 0..80 {
+            let version = hers.ask("GET", "room_keys/version", Value::Null).await;
+            let version = version["version"].as_str().unwrap();
+            let path = format!("room_keys/keys?version={version}");
+            let all = hers.ask("GET", &path, Value::Null).await;
+            if all["rooms"][nowhere].is_null() != wanted {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        false
+    };
+    assert!(
+        comes_to(true).await,
+        "first it waits for the chat, in the backup too"
+    );
+    assert!(comes_to(false).await, "and then it goes");
+    unsafe { std::env::remove_var("NACRE_UNKNOWN_KEYS") };
+    // What belongs to a chat stays.
+    bob.run(
+        "timeline.send",
+        json!({ "room": room, "text": "still here" }),
+    )
+    .await;
+    alice.sees(&room, "still here").await;
+}
+
 /// Speaking as someone takes more than their X25519 key.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_needs_the_signature_of_its_device() {
@@ -994,7 +1074,11 @@ async fn pictures_differ_as_soon_as_a_key_does() {
         .await;
     assert_eq!(end["update"], false);
     for (one, other) in [(&alice, &bob_id), (&bob, &alice_id)] {
-        assert_eq!(contact(one, other).await["verified"], false);
+        let seen = contact(one, other).await;
+        assert_eq!(
+            (&seen["verified"], &seen["different"]),
+            (&json!(false), &json!(true))
+        );
     }
 
     // The real keys are another identity.
@@ -1007,6 +1091,36 @@ async fn pictures_differ_as_soon_as_a_key_does() {
             |c| c["changed"] == true && c["verified"] == false,
         )
         .await;
+}
+
+/// Who was verified once doesn't count as that any more after the pictures were different, until they're the same again.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_stays_verified_whose_pictures_were_different() {
+    let Some(server) = server() else { return };
+    let ((mut alice, alice_id, _), (mut bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    tokio::join!(
+        has_certificate(&server, &alice_id),
+        has_certificate(&server, &bob_id)
+    );
+    chat(&alice, &bob, &bob_id).await;
+    for is_same in [true, false, true] {
+        let [ours, theirs] = pictures(&mut alice, &mut bob, &bob_id).await;
+        let what = if is_same {
+            "trust.verify_match"
+        } else {
+            "trust.verify_mismatch"
+        };
+        alice.run(what, json!({ "flow": ours["flow"] })).await;
+        if is_same {
+            bob.run(what, json!({ "flow": theirs["flow"] })).await;
+        }
+        for (one, other) in [(&alice, &bob_id), (&bob, &alice_id)] {
+            let fits = |seen: &Value| seen["verified"] == is_same && seen["different"] == !is_same;
+            one.until("it", "trust.contact", json!({ "user": other }), fits)
+                .await;
+        }
+    }
 }
 
 /// The pictures are the same, but the server keeps to itself what Alice signs after that. Then her app

@@ -983,11 +983,21 @@ impl Engine {
         room: &Room,
         members: impl Future<Output = Result<Vec<RoomMember>>>,
     ) -> Result<()> {
-        let fine = async { self.is_as_it_should_be(room, members.await?).await };
+        let members = members.await?;
+        // The server hears that something is about to be sent when it's asked for keys, and it can put somebody else
+        // into the place of this person before it answers.
+        let shown = rooms::other_person(room).await;
+        let fine = self.is_as_it_should_be(room, members);
         let (fine, keys) = tokio::join!(fine, self.must_have_keys(room));
         fine?;
         keys?;
-        rooms::remember_contact(room).await
+        if rooms::other_person(room).await != shown {
+            return Err(Error::new(
+                "other_contact",
+                "Who this chat is with has just changed. Look who it is, and send it again.",
+            ));
+        }
+        rooms::remember_contact(room, shown).await
     }
 
     /// A message can wait for a connection, and the chat can change meanwhile.

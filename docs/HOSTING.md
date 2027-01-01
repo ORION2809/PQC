@@ -227,8 +227,8 @@ In LiveKit, leave recording (egress) out. It would only record noise.
 
 Back up PostgreSQL for as long as messages may live, and keep `/etc/nacre` safe. Someone who
 takes all of it gets who, when and how much. They get no message, file, call or key that opens one.
-Whoever controls the server can also refuse service, or add a device to someone's account, which the
-app refuses to send to until that person approves it.
+Whoever controls the server can also refuse service, have every app delete its chats by signing it out, or add a
+device to someone's account, which the app refuses to send to until that person approves it.
 
 ### Going back to a copy
 

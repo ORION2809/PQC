@@ -168,6 +168,8 @@ export type Person = {
   invited?: boolean
   me?: boolean
   verified?: boolean
+  /** The pictures weren't the same the last time. */
+  different?: boolean
   blocked?: boolean
   keys?: Keys | null
 }

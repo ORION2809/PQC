@@ -132,6 +132,7 @@ const HOUR: Duration = Duration::from_secs(60 * 60);
 /// Followed by a person: the changed identity that this device told its user about first. What they
 /// ask that person counts for this one, and not for another that the server shows afterwards.
 const TOLD: &str = "nacre.told.";
+const DIFFERENT: &[u8] = b"nacre.different";
 
 /// A device that has just signed in can ask before the server has its keys. So the server is asked for them
 /// after these pauses.
@@ -406,10 +407,28 @@ async fn forget_waiting_keys(client: &Client) -> Result<()> {
     Ok(())
 }
 
-async fn own_fingerprint(client: &Client) -> Result<Option<String>> {
+pub(crate) async fn own_fingerprint(client: &Client) -> Result<Option<String>> {
     let user = client.user_id().expect("signed in");
     let identity = client.encryption().get_user_identity(user).await?;
     Ok(identity.and_then(|identity| identity.fingerprint()))
+}
+
+/// The user has got a new identity since this device was approved for the first time.
+const OTHER_IDENTITY: &[u8] = b"nacre.identity.other";
+
+/// Whether the user has started over, as far as this device knows by itself.
+pub(crate) async fn has_started_over(client: &Client) -> Result<bool> {
+    let store = client.state_store();
+    Ok(store.get_custom_value(LEFT_FOR).await?.is_some()
+        || store.get_custom_value(OTHER_IDENTITY).await?.is_some())
+}
+
+pub(crate) async fn note_other_identity(client: &Client) -> Result<()> {
+    let store = client.state_store();
+    Ok(store
+        .set_custom_value(OTHER_IDENTITY, vec![1])
+        .await
+        .map(drop)?)
 }
 
 /// Those that it didn't reach.
@@ -1169,12 +1188,15 @@ impl Engine {
                 let UserArg { user } = parse(args)?;
                 let identity = newest_identity(client, &user).await?;
                 let keys = Keys::of(client, &user).await?;
-                let verified = identity.as_ref().is_some_and(UserIdentity::is_verified);
+                let different = differs(client, &user).await;
+                let verified =
+                    identity.as_ref().is_some_and(UserIdentity::is_verified) && !different;
                 Some(json!({
                     "user_id": user,
                     "known": identity.is_some(),
                     "keys": keys,
                     "verified": verified && !keys.is_some_and(Keys::stop_sending),
+                    "different": different,
                     "compared_before": identity
                         .as_ref()
                         .is_some_and(UserIdentity::was_verified_without_ml_dsa),
@@ -1402,7 +1424,10 @@ impl Engine {
                 let Flow::Sas(sas) = self.flow(&active, &flow).await? else {
                     return Err(Error::not_found("check"));
                 };
+                // Whether the other one hears of it or not.
+                let noted = self.they_differ(client, sas.other_user_id()).await;
                 sas.mismatch().await?;
+                noted?;
                 done()
             }
             "trust.verify_cancel" => {
@@ -2232,6 +2257,10 @@ impl Engine {
                             tracing::warn!("The other devices may not hear of this: {error}");
                         }
                         forget_told(&active.client, sas.other_user_id()).await;
+                        let noted = note_different(&active.client, sas.other_user_id(), false);
+                        if let Err(error) = noted.await {
+                            tracing::error!("It isn't noted what a comparison said: {error}");
+                        }
                         let (engine, user) = (self.clone(), sas.other_user_id().to_owned());
                         let account = account.clone();
                         // Asking the server who is in those chats can take a while on a bad line.
@@ -2253,6 +2282,15 @@ impl Engine {
                     return;
                 }
                 SasState::Cancelled(info) => {
+                    // The other one said so.
+                    if *info.cancel_code() == CancelCode::MismatchedSas
+                        && let Some(active) = account.upgrade()
+                    {
+                        let noted = self.they_differ(&active.client, sas.other_user_id());
+                        if let Err(error) = noted.await {
+                            tracing::error!("It isn't noted what a comparison said: {error}");
+                        }
+                    }
                     return tell(
                         "cancelled",
                         cancelled(
@@ -2267,6 +2305,18 @@ impl Engine {
             }
             state = states.next().await;
         }
+    }
+
+    /// Somebody may be in between. Once the window with the pictures is closed, nothing else would say so.
+    async fn they_differ(&self, client: &Client, user: &UserId) -> Result<()> {
+        if Some(user) == client.user_id() || !note_different(client, user, true).await? {
+            return Ok(());
+        }
+        self.emit("trust.identities", json!({ "people": [user] }));
+        if let Err(error) = crate::own::tell_about(client, user).await {
+            tracing::info!("The other devices hear later that pictures were different: {error}");
+        }
+        Ok(())
     }
 
     pub(crate) fn watch_trust(&self, active: &Arc<Active>) {
@@ -2710,6 +2760,75 @@ async fn remember_told(client: &Client, user: &UserId, identity: &str) -> Result
         .set_custom_value(key.as_bytes(), identity.into())
         .await?;
     Ok(())
+}
+
+/// Whether the pictures were different the last time that the user compared them with somebody, and when that was. Only
+/// of those with whom they ever were.
+pub(crate) type Different = BTreeMap<OwnedUserId, (bool, u64)>;
+
+pub(crate) async fn all_different(client: &Client) -> Different {
+    let saved = client.state_store().get_custom_value(DIFFERENT).await;
+    let saved = saved.ok().flatten();
+    saved
+        .and_then(|saved| serde_json::from_slice(&saved).ok())
+        .unwrap_or_default()
+}
+
+/// Whether somebody may be in between, until a comparison says otherwise. An older one doesn't count any more.
+pub(crate) async fn differs(client: &Client, user: &UserId) -> bool {
+    let all = all_different(client).await;
+    all.get(user).is_some_and(|(different, _)| *different)
+}
+
+async fn note_different(client: &Client, user: &UserId, different: bool) -> Result<bool> {
+    if differs(client, user).await == different {
+        return Ok(false);
+    }
+    let word = (different, crate::clock::heard_at());
+    let changed = take_in_different(client, [(user.to_owned(), word)].into()).await?;
+    if !changed.is_empty()
+        && let Err(error) = crate::own::note_about(client, user).await
+    {
+        tracing::warn!("The other devices may not hear of this: {error}");
+    }
+    Ok(!changed.is_empty())
+}
+
+/// Another device of this user says so. Its clock can have been ahead, and then nothing later would count.
+pub(crate) async fn hear_who_is_different(
+    client: &Client,
+    mut all: Different,
+) -> Result<Vec<OwnedUserId>> {
+    let now = crate::clock::heard_at();
+    all.values_mut().for_each(|(_, at)| *at = (*at).min(now));
+    take_in_different(client, all).await
+}
+
+/// The later word counts. Returns with whom that changes something.
+async fn take_in_different(client: &Client, more: Different) -> Result<Vec<OwnedUserId>> {
+    /// More than anybody compares.
+    const MOST: usize = 1000;
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    if more.is_empty() {
+        return Ok(Vec::new());
+    }
+    let _turn = TURN.lock().await;
+    let (mut all, mut changed) = (all_different(client).await, Vec::new());
+    for (user, (different, at)) in more {
+        let before = all.get(&user).copied();
+        if before.is_some_and(|(_, before)| at <= before) || all.len() >= MOST && before.is_none() {
+            continue;
+        }
+        if before.is_some_and(|(before, _)| before) != different {
+            changed.push(user.clone());
+        }
+        all.insert(user, (different, at));
+    }
+    let store = client.state_store();
+    store
+        .set_custom_value(DIFFERENT, serde_json::to_vec(&all)?)
+        .await?;
+    Ok(changed)
 }
 
 async fn forget_told(client: &Client, user: &UserId) {

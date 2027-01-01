@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use matrix_sdk::Client;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 
@@ -65,11 +66,15 @@ fn long_ago(before: Option<(u64, u64)>, now: (u64, u64)) -> Option<u64> {
 impl Active {
     /// For so long the server has the files of a message, in milliseconds, as far as this device knows.
     pub(crate) async fn files_last(&self) -> u64 {
-        let store = self.client.state_store();
-        let known = store.get_custom_value(KEEPS).await.ok().flatten();
-        let days = known.and_then(|days| serde_json::from_slice::<Option<u32>>(&days).ok());
-        days.flatten().map_or(USUAL, u64::from) * DAY
+        files_last(&self.client).await
     }
+}
+
+pub(crate) async fn files_last(client: &Client) -> u64 {
+    let store = client.state_store();
+    let known = store.get_custom_value(KEEPS).await.ok().flatten();
+    let days = known.and_then(|days| serde_json::from_slice::<Option<u32>>(&days).ok());
+    days.flatten().map_or(USUAL, u64::from) * DAY
 }
 
 impl Engine {

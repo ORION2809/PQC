@@ -429,6 +429,9 @@ struct Book {
     /// Those whom this user let in. The others in the chat have to hear of it.
     #[serde(default)]
     mine: BTreeSet<OwnedUserId>,
+    /// This user's own words there could be read since they have this identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    own_words_of: Option<String>,
     /// Those whose invitation this user accepted. They also say who is out.
     #[serde(default)]
     hosts: BTreeSet<OwnedUserId>,
@@ -1556,8 +1559,12 @@ async fn about_now(room: &Room, user: &UserId) -> u64 {
 }
 
 async fn let_in_at(room: &Room, user: &UserId) -> u64 {
+    all_let_in_at(room).await.get(user).copied().unwrap_or(0)
+}
+
+pub(crate) async fn all_let_in_at(room: &Room) -> BTreeMap<OwnedUserId, u64> {
     let book = load::<Book>(&room.client(), &key(room)).await;
-    book.map_or(0, |book| book.words.at.get(user).copied().unwrap_or(0))
+    book.map(|book| book.words.at).unwrap_or_default()
 }
 
 /// When this user took them out. The server has just written it down, and whoever lets them in again
@@ -4255,6 +4262,12 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
         Some(said) => said.read(room, own).await,
         None => None,
     };
+    if said.is_some()
+        && let fingerprint @ Some(_) = crate::trust::own_fingerprint(&room.client()).await?
+        && book.own_words_of != fingerprint
+    {
+        change(room, |book| book.own_words_of = fingerprint).await?;
+    }
     let (mut names_it, mut pictures_it) = (book.named_here, book.pictured_here);
     book.named_here |= name_is_lost;
     book.pictured_here |= picture_is_lost;
@@ -4655,7 +4668,14 @@ impl Engine {
         let words = all_words(room).await?;
         let own = room.own_user_id();
         let is_lost = match words.get(own) {
-            Some(words) => words.read(room, own).await.is_none(),
+            // Without that the server has put something else there, and this user's yes would count for everybody.
+            Some(words) => {
+                let book: Book = load(&room.client(), &key(room)).await?;
+                let now = crate::trust::own_fingerprint(&room.client()).await?;
+                words.read(room, own).await.is_none()
+                    && (book.own_words_of.is_none() || book.own_words_of != now)
+                    && crate::trust::has_started_over(&room.client()).await?
+            }
             None => false,
         };
         change(room, |book| {

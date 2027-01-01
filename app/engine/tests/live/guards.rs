@@ -871,6 +871,61 @@ async fn an_invitation_that_is_over_takes_no_messages_along() {
     bob.sees(&room, "Kept for years").await;
 }
 
+/// The server shows Bob's new laptop an invitation from Carol in place of a chat that he has on his phone. He turns it
+/// down, and nothing that was said in the chat goes by that.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_declines_a_false_invitation_keeps_the_chat() {
+    let Some(server) = server() else { return };
+    let to_laptop = Liar::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, recovery), (_carol, carol_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol")
+    );
+    let room = group(&alice, &[(&bob, &bob_id)]).await;
+    let send = json!({ "room": room, "text": "Kept for years" });
+    alice.run("timeline.send", send).await;
+    bob.sees(&room, "Kept for years").await;
+    sleep(ARRIVED * 2).await;
+    let (place, from, to) = (room.clone(), carol_id.clone(), bob_id.clone());
+    to_laptop.tell(move |_, answer| {
+        if let Some(Value::Array(joined)) = answer.get_mut("joined_rooms") {
+            joined.retain(|one| *one != *place);
+        }
+        let Some(Value::Object(rooms)) = answer.get_mut("rooms") else {
+            return;
+        };
+        let member = |user: &str, name: &str| json!({ "type": "m.room.member", "state_key": user, "sender": from, "content": { "membership": name } });
+        if rooms.contains_key(&place) {
+            let state = [member(&to, "invite"), member(&from, "join")];
+            rooms.insert(place.clone(), json!({ "invite_state": state }));
+        }
+    });
+    let laptop = super::fresh::signs_in(&to_laptop.address, &bob_id, &recovery).await;
+    let is_asked = |list: &Value| {
+        let mut all = list["rooms"].as_array().unwrap().iter();
+        all.any(|one| one["id"] == *room && one["invited"] == true)
+    };
+    laptop
+        .until("the invitation", "rooms.list", json!({}), is_asked)
+        .await;
+    laptop.run("rooms.leave", json!({ "room": room })).await;
+    sleep(ARRIVED * 3).await;
+    bob.sees_whatever_is_missing(&room, "Kept for years").await;
+    // And its key is still in the backup.
+    to_laptop.be_honest();
+    let tablet = super::fresh::signs_in(&server, &bob_id, &recovery).await;
+    let invite = json!({ "room": room, "user": bob_id });
+    alice.run("rooms.invite", invite).await;
+    tablet
+        .until("the next one", "rooms.list", json!({}), is_asked)
+        .await;
+    tablet.run("rooms.accept", json!({ "room": room })).await;
+    tablet
+        .sees_whatever_is_missing(&room, "Kept for years")
+        .await;
+}
+
 /// Alice took Carol out of the group. The server shows Bob an invitation into it from her, although he's in it, and
 /// Carol as somebody who is there again. By accepting it he gets his group back, and not her.
 #[tokio::test(flavor = "multi_thread")]

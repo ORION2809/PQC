@@ -160,6 +160,10 @@ MOST_CLAIMS, MOST_CLAIMED = 20, 10_000
 MOST_FIRST_CLAIMS = 60
 # Somebody starts over. In a day, with the password. All of them stay, and are looked through for a device from before.
 LONGEST_IDENTITY, MOST_IDENTITIES, IDENTITIES_LOOKED_AT = 16 * 1024, 20, 500
+# What a device says of itself goes to everybody who shares a chat with its owner, each time it changes, and they can't
+# write there before they have it. With its certificate that's 22 KB, and a key for one chat is 7.
+UPLOAD = re.compile(r"/_matrix/client/[^/]+/keys/upload(/.*)?")
+LONGEST_DEVICE, LONGEST_KEY, MOST_DEVICES = 64 * 1024, 16 * 1024, 100
 # The app has nothing that reports, and Synapse keeps whatever anybody writes there, of any length.
 REPORT = re.compile(r"/_matrix/client/[^/]+/(rooms|users)/[^/]+/report(/.*)?")
 # The password is asked for once more there.
@@ -253,6 +257,8 @@ class Events:
         self.add_later, self.later.add = self.later.add, self.only_goodbyes
         self.devices = api._hs.get_device_handler()
         self.delete_devices, self.devices.delete_devices = self.devices.delete_devices, self.with_proofs
+        store = api._store
+        self.set_keys, store.set_e2e_device_keys = store.set_e2e_device_keys, self.since_the_first
 
     async def only_one(self, user, device, name, where_from, provider=None):
         """Whoever signs in once more on a device is the only one there from then on. Synapse would let a copy of the app's
@@ -382,6 +388,8 @@ class Events:
             raise SynapseError(404, "Not here", Codes.UNRECOGNIZED)
         if REPORT.fullmatch(path):
             raise SynapseError(404, "Not here", Codes.UNRECOGNIZED)
+        if UPLOAD.fullmatch(path):
+            await self.is_short(request, user, device)
         starts_over = user if IDENTITY.fullmatch(path) else None
         # Whoever has the password can start over, and then the owner's own devices are those that nobody approved.
         if WITH_PASSWORD.fullmatch(path) and device and await self.was_ever_approved(user, device):
@@ -394,6 +402,46 @@ class Events:
         if await self.is_about_itself(path, request, user, device):
             return starts_over
         raise SynapseError(403, "Approve this device first", NOT_APPROVED)
+
+    async def is_short(self, request, user, device):
+        """Synapse takes keys of any length, with anything else beside them, for any number of devices."""
+        kinds = ("device_keys", "one_time_keys", "fallback_keys", "org.matrix.msc2732.fallback_keys")
+        try:
+            asked = json.loads(request.content.read())
+            of_device, *keys = (asked.get(kind) or {} for kind in kinds)
+        except (AttributeError, ValueError):
+            # Synapse says what is wrong with it.
+            return
+        finally:
+            request.content.seek(0)
+        # Synapse doesn't look at all of them, and takes the others.
+        if not all(isinstance(one, dict) for one in (of_device, *keys)):
+            raise SynapseError(400, "Those aren't keys", Codes.BAD_JSON)
+        # As it's handed out again. Six letters can stand for one here.
+        is_long = len(json.dumps(of_device)) > LONGEST_DEVICE
+        is_long = is_long or any(len(name) + len(json.dumps(key)) > LONGEST_KEY for some in keys for name, key in some.items())
+        if is_long:
+            raise SynapseError(413, "Keys aren't that long", Codes.TOO_LARGE)
+        if of_device and not await self.keys_of(user, device):
+            await self.make_room(user)
+
+    async def since_the_first(self, user_id, device_id, time_now, device_keys):
+        """Synapse notes when a device changed its keys last. Somebody could make all of theirs younger than the owner's
+        new phone with that, see `make_room`."""
+        of_device = {"user_id": user_id, "device_id": device_id}
+        first = await self.api._store.db_pool.simple_select_one_onecol("e2e_device_keys_json", of_device, "ts_added_ms", True, "nacre_first_keys")
+        return await self.set_keys(user_id, device_id, time_now if first is None else first, device_keys)
+
+    async def make_room(self, user):
+        """Whoever knows only the password could sign in until nobody else gets in. So the oldest one that nobody ever
+        approved goes."""
+        rows = await self.api._store.db_pool.simple_select_list("e2e_device_keys_json", {"user_id": user}, ("ts_added_ms", "device_id"), "nacre_devices")
+        if len(rows) < MOST_DEVICES:
+            return
+        for _, device in sorted(rows):
+            if not await self.was_ever_approved(user, device):
+                return await self.devices.delete_devices(user, [device])
+        raise SynapseError(403, "This account has too many devices. Remove some of them", Codes.RESOURCE_LIMIT_EXCEEDED)
 
     def leave_some(self, request, user):
         """Takes those devices out of the question from which this person has had enough keys. The app says then that

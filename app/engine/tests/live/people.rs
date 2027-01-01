@@ -38,6 +38,11 @@ pub(super) async fn comes(person: &Device, room: &str) {
 
 async fn are_there(who: &[&Device], room: &str, people: usize) {
     for one in who {
+        one.until("the chat", "rooms.list", json!({}), |list| {
+            let all = list["rooms"].as_array().unwrap();
+            all.iter().any(|one| one["id"] == *room)
+        })
+        .await;
         let there = json!({ "room": room });
         one.until("everyone", "rooms.info", there, |info| {
             let all = info["people"].as_array().unwrap();

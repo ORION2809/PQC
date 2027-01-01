@@ -101,6 +101,10 @@ struct Gone {
     /// This device never had that chat. Maybe there is none of that name.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     never_here: bool,
+    /// It went as an invitation, or as a chat in which nothing was said. Nobody deleted any messages by that, and the
+    /// server can make one device believe it of any chat. So nothing of it goes anywhere else.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    had_nothing: bool,
 }
 
 impl Gone {
@@ -122,6 +126,9 @@ struct Word {
     room: OwnedRoomId,
     /// When it was deleted, in milliseconds since 1970. What was said later is from another time.
     at: u64,
+    /// See [`Gone::had_nothing`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    had_nothing: bool,
 }
 
 type All = BTreeMap<OwnedRoomId, Gone>;
@@ -193,7 +200,7 @@ fn came_at(event: &TimelineEvent) -> Option<u64> {
 
 /// When a message was written stands inside the encryption. The server could give one from before the chat was
 /// deleted a later time, and it would stay. Or new ones an earlier time, and they would go.
-fn written_at(event: &TimelineEvent) -> Option<u64> {
+pub(crate) fn written_at(event: &TimelineEvent) -> Option<u64> {
     let is_opened = event.encryption_info().is_some();
     let written = is_opened.then(|| written_in(event.raw())).flatten();
     written.or_else(|| came_at(event))
@@ -225,17 +232,34 @@ pub(crate) async fn since(client: &Client, since: u64) -> Result<BTreeMap<OwnedR
             .await?
             .into_iter()
             // Whoever knows of those says it itself.
-            .filter(|(_, one)| !one.never_here)
+            .filter(|(_, one)| !one.never_here && !one.had_nothing)
             .map(|(id, one)| (id, one.at)),
     );
     gone.retain(|_, at| *at >= since);
     Ok(gone)
 }
 
+/// The invitations that are over since then, see [`Gone::had_nothing`].
+pub(crate) async fn declined_since(
+    client: &Client,
+    since: u64,
+) -> Result<BTreeMap<OwnedRoomId, u64>> {
+    let gone = for_sure(client).await?.into_iter();
+    let gone = gone.filter(|(_, one)| one.had_nothing && !one.never_here && one.at >= since);
+    Ok(gone.map(|(id, one)| (id, one.at)).collect())
+}
+
 impl Active {
     /// Those that this person deleted lately, here or on another device.
     pub(crate) async fn deleted_chats(&self) -> BTreeSet<OwnedRoomId> {
         all(&self.client).await.into_keys().collect()
+    }
+
+    /// The same without the invitations.
+    pub(crate) async fn chats_whose_keys_go(&self) -> BTreeSet<OwnedRoomId> {
+        let gone = all(&self.client).await.into_iter();
+        let gone = gone.filter(|(_, one)| !one.had_nothing);
+        gone.map(|(id, _)| id).collect()
     }
 
     async fn change_gone(&self, change: impl FnOnce(&mut All)) -> Result<()> {
@@ -261,6 +285,7 @@ impl Active {
             // It was deleted on another device, and this one hears of it only now. What was said
             // until then goes here too, although the chat goes on.
             if gone.is_news()
+                && !gone.had_nothing
                 && let Err(error) = self.forget_until(room, gone.at).await
             {
                 // It's looked at again, as long as the word is there.
@@ -308,11 +333,18 @@ impl Active {
         let _turn = TURN.lock().await;
         let backup = self.client.encryption().symmetric_backup();
         for (room, keys) in self.keys_left().await? {
-            for key in keys {
-                backup.forget_session(&room, &key).await?;
+            for key in &keys {
+                // None may be on its way up.
+                let _turn = self.backup.lock().await;
+                backup.forget_session(&room, key).await?;
             }
             let mut left = self.keys_left().await?;
-            left.remove(&room);
+            if let Some(now) = left.get_mut(&room) {
+                now.retain(|key| !keys.contains(key));
+                if now.is_empty() {
+                    left.remove(&room);
+                }
+            }
             self.save_keys_left(&left).await?;
         }
         Ok(())
@@ -347,7 +379,39 @@ impl Active {
             announced,
             by: None,
             never_here: false,
+            had_nothing: room.state() == RoomState::Invited,
         }
+    }
+
+    /// An invitation goes that nobody has to answer any more, or a chat of which this device has nothing. The user
+    /// didn't ask for it. Or the user declines. Returns whether that changed anything.
+    pub(crate) async fn drop_empty(&self, room: &Room) -> Result<bool> {
+        // The user deleted the chat before they were asked back, and not all of that is done. So that word stands.
+        let before = all(&self.client).await.remove(room.room_id());
+        let is_open = |one: Gone| !one.had_nothing && (one.tell.is_some() || !one.unlocked);
+        if before.is_some_and(is_open) && room.state() == RoomState::Invited {
+            room.leave().await?;
+            return Ok(true);
+        }
+        if has_messages(room).await {
+            // Somebody who was taken out kept the chat to read, and was asked back. It stays as it was before that.
+            if room.state() != RoomState::Invited || rooms::accepted_elsewhere(room).await? {
+                return Ok(false);
+            }
+            room.leave().await?;
+            return Ok(true);
+        }
+        let mut word = self.word(room, false).await;
+        word.had_nothing = true;
+        self.delete_by(room, word).await?;
+        Ok(true)
+    }
+
+    /// Another device took a chat for an invitation that is over, and here it isn't one.
+    async fn is_more_than_that(&self, room: &Room, one: &Gone) -> Result<bool> {
+        Ok(one.had_nothing
+            && (has_messages(room).await
+                || one.tell.is_none() && crate::let_in::knows_people(room).await?))
     }
 
     /// Delete a chat here, with everything that belongs to it, and let the other devices know.
@@ -388,6 +452,7 @@ impl Active {
         rooms::step_back_later(room).await;
         let mut word = self.word(room, before.announced).await;
         word.since = since;
+        word.had_nothing = before.had_nothing;
         self.delete_by(room, word).await?;
         Ok(true)
     }
@@ -478,7 +543,7 @@ impl Active {
                 if one.next == NOT_YET {
                     one.next = 0;
                 }
-                until = Some(one.at);
+                until = Some(one.at).filter(|_| !one.had_nothing);
             }
         })
         .await?;
@@ -490,6 +555,9 @@ impl Active {
 
     /// Everything that was said in a chat until then goes from this device, with its files, its
     /// words in the search and its keys. What came later stays.
+    ///
+    /// The keys go from the backup in `forget_keys_left`. Their names are written down first: once they're gone here,
+    /// nothing else knows them.
     async fn forget_until(&self, room: &Room, at: u64) -> Result<()> {
         let Some(cache) = self.client.event_cache() else {
             return Ok(());
@@ -508,6 +576,13 @@ impl Active {
         }
         // First, because an open chat hides what goes by that.
         self.remember_until(room, at).await?;
+        if !keys.is_empty() {
+            let mut left = self.keys_left().await?;
+            left.entry(id.to_owned())
+                .or_default()
+                .extend(keys.iter().cloned());
+            self.save_keys_left(&left).await?;
+        }
         // Before the messages, because the server may just be handing them out once more.
         for key in &keys {
             encryption.forget_room_key(id, key).await?;
@@ -527,12 +602,7 @@ impl Active {
             self.empty_copies(room, &old).await?;
         }
         for key in keys {
-            // The other device took them out of the backup, unless it was from before that.
-            let backup = encryption.symmetric_backup();
-            if let Err(error) = backup.forget_session(id, &key).await {
-                tracing::info!("A key stays in the backup for now: {error}");
-            }
-            // It can have come back from there meanwhile.
+            // It can have come back from the backup meanwhile.
             encryption.forget_room_key(id, &key).await?;
         }
         Ok(())
@@ -566,9 +636,21 @@ impl Active {
         let until = all(&self.client)
             .await
             .get(room.room_id())
+            .filter(|one| !one.had_nothing)
             .map(|one| one.at);
         if let Some(until) = until {
             self.remember_until(room, until).await?;
+            // They go from here with the chat, and until they're gone from the backup somebody has to know them.
+            let keys = self.client.encryption();
+            let keys = keys.every_room_key_here(room.room_id()).await?;
+            self.change_gone(|gone| {
+                if let Some(one) = gone.get_mut(room.room_id()).filter(|one| !one.unlocked) {
+                    one.keys.extend(keys);
+                    one.keys.sort_unstable();
+                    one.keys.dedup();
+                }
+            })
+            .await?;
         }
         {
             let _turn = self.drafts.lock().await;
@@ -640,6 +722,7 @@ impl Active {
             let word = Word {
                 room: room.clone(),
                 at: one.at,
+                had_nothing: one.had_nothing,
             };
             let content: Raw<AnyToDeviceEventContent> = Raw::new(&word)?.cast_unchecked();
             let devices = trust::devices_to_tell(&self.client).await?;
@@ -689,12 +772,38 @@ impl Active {
         let Some(by) = trust::own_device_of(&self.client, &message).await else {
             return Err(Error::bad_request("It isn’t from an approved device."));
         };
-        let Word { room, at } = message
+        let Word {
+            room,
+            at,
+            had_nothing,
+        } = message
             .raw
             .get_field("content")?
             .ok_or_else(|| Error::bad_request("It’s empty."))?;
         let by = crate::devices::mark(&by);
-        self.note_what_is_gone(&by, [(room, at)]).await
+        if had_nothing {
+            return self.note_what_is_declined(&by, [(room, at)]).await;
+        }
+        self.note_gone(&by, [(room, at)], false).await
+    }
+
+    pub(crate) async fn note_what_is_declined(
+        &self,
+        by: &str,
+        all: impl IntoIterator<Item = (OwnedRoomId, u64)>,
+    ) -> Result<()> {
+        let mut over = Vec::new();
+        for (room, at) in all {
+            if let Some(here) = self.client.get_room(&room) {
+                // The server showed it there as an invitation, or as empty. Here it isn't.
+                if has_messages(&here).await || crate::let_in::knows_people(&here).await? {
+                    tracing::warn!("Another device took a chat for an invitation that is over");
+                    continue;
+                }
+            }
+            over.push((room, at));
+        }
+        self.note_gone(by, over, true).await
     }
 
     /// To be called with what another device of this person said, and `look_for_deleted` after it.
@@ -703,13 +812,24 @@ impl Active {
         by: &str,
         all: impl IntoIterator<Item = (OwnedRoomId, u64)>,
     ) -> Result<()> {
+        self.note_gone(by, all, false).await
+    }
+
+    async fn note_gone(
+        &self,
+        by: &str,
+        all: impl IntoIterator<Item = (OwnedRoomId, u64)>,
+        had_nothing: bool,
+    ) -> Result<()> {
         let here = self.client.rooms().into_iter();
         let here: BTreeSet<_> = here.map(|room| room.room_id().to_owned()).collect();
         self.change_gone(|gone| {
             let of_this = gone.values().filter(|one| one.by.as_deref() == Some(by));
             let mut left = MOST_GONE.saturating_sub(of_this.count());
             for (room, at) in all {
-                if gone.contains_key(&room) {
+                // An invitation that is over says nothing about a chat that was deleted after that.
+                let is_known = |one: &Gone| had_nothing || !one.had_nothing;
+                if gone.get(&room).is_some_and(is_known) {
                     continue;
                 }
                 // More than anybody deletes. But one that makes them up doesn't keep out what the others say, and
@@ -718,7 +838,7 @@ impl Active {
                     continue;
                 }
                 left = left.saturating_sub(1);
-                gone.entry(room).or_insert(Gone {
+                let word = Gone {
                     // A clock that is ahead doesn't reach into the future.
                     at: at.min(words_until()),
                     since: 0,
@@ -733,7 +853,9 @@ impl Active {
                     announced: false,
                     by: Some(by.to_owned()),
                     never_here: false,
-                });
+                    had_nothing,
+                };
+                gone.insert(room, word);
             }
         })
         .await
@@ -744,7 +866,7 @@ impl Active {
     async fn drop_deleted(&self, lost: &mut Vec<Lost>) -> Result<bool> {
         let client = &self.client;
         // Looked up first, so that nothing that happens meanwhile is judged by an older answer.
-        let gone = all(client).await;
+        let mut gone = all(client).await;
         let here: Vec<_> = client
             .rooms()
             .into_iter()
@@ -771,11 +893,18 @@ impl Active {
                 continue;
             }
             if is_from_blocked || rooms::is_left_over(&room).await {
-                match self.delete_chat(&room, false).await {
-                    Ok(()) => changed = true,
+                match self.drop_empty(&room).await {
+                    Ok(went) => changed |= went,
                     Err(error) => tracing::info!("An invitation stays for now: {error}"),
                 }
                 continue;
+            }
+            // Its messages can have come only after that word.
+            if let Some(one) = gone.get(id)
+                && self.is_more_than_that(&room, one).await?
+            {
+                self.is_back(&room).await?;
+                gone.remove(id);
             }
             match (before, gone.contains_key(id)) {
                 // It was left, and the server never heard of it, but the others did. Or it's the chat with
@@ -913,14 +1042,33 @@ impl Active {
     /// The server had the messages of a chat, sealed, and may have kept them. What opens them goes
     /// with the chat, from here and from the backup.
     async fn forget_keys(&self, room: &OwnedRoomId, one: &Gone) -> Result<()> {
+        if one.had_nothing && !(one.emptied && one.unlocked) {
+            // Another device can have the chat. So they go from here and from the backup only if this one hasn't
+            // heard of it for weeks.
+            crate::spent::note_unknown(&self.client, [room.to_owned()].into()).await?;
+            rooms::forget_contact(&self.client, room).await?;
+            return self
+                .change_gone(|gone| {
+                    if let Some(one) = gone.get_mut(room) {
+                        (one.emptied, one.unlocked) = (true, true);
+                    }
+                })
+                .await;
+        }
+        if one.had_nothing {
+            return Ok(());
+        }
         if one.emptied {
+            // That takes them out of the backup as well.
             self.forget_late_keys(room).await?;
         } else {
             let keys = self.client.encryption().every_room_key_here(room).await?;
             if !one.unlocked && !keys.is_empty() {
                 self.change_gone(|gone| {
                     if let Some(one) = gone.get_mut(room) {
-                        one.keys = keys;
+                        one.keys.extend(keys);
+                        one.keys.sort_unstable();
+                        one.keys.dedup();
                     }
                 })
                 .await?;
@@ -937,6 +1085,7 @@ impl Active {
             .await?;
         }
         if !one.unlocked {
+            let _turn = self.backup.lock().await;
             let backup = self.client.encryption().symmetric_backup();
             backup.forget_room(room).await?;
             self.change_gone(|gone| {
@@ -1098,6 +1247,7 @@ mod tests {
             announced: false,
             by: None,
             never_here: false,
+            had_nothing: false,
         };
         assert!(word(now - 200 * day, Some(now)).counts(now));
         assert!(!word(now - 200 * day, None).counts(now));

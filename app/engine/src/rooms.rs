@@ -150,7 +150,7 @@ impl Engine {
             if room.state() != RoomState::Invited || crate::gone::has_messages(&room).await {
                 return;
             }
-            if let Err(error) = active.delete_chat(&room, false).await {
+            if let Err(error) = active.drop_empty(&room).await {
                 tracing::warn!("An invitation that is over stays: {error}");
             }
             if let Ok(list) = room_list(&active).await {
@@ -232,6 +232,11 @@ impl Engine {
                         // The server made it, and never heard that it's one for two.
                         let unmarked = made.as_ref().is_ok_and(|(_, marked)| !marked);
                         let made = made.map(|(room, _)| room);
+                        // First, or nothing would say so if the app is closed in between.
+                        let noted = match &made {
+                            Ok(room) => is_with(room, &user).await,
+                            Err(_) => Ok(()),
+                        };
                         if unmarked || made.as_ref().is_err_and(|error| error.code == "offline") {
                             let state = active.sync.state();
                             active.spawn(mark_begun_chats(client.clone(), move || state.get()));
@@ -239,7 +244,7 @@ impl Engine {
                             change_begun(client, |all| all.retain(|one| *one != user)).await;
                         }
                         let made = made?;
-                        is_with(&made, &user).await?;
+                        noted?;
                         *last = Some((user, made.room_id().to_owned(), Instant::now()));
                         made
                     }
@@ -338,7 +343,11 @@ impl Engine {
             "rooms.leave" => {
                 let RoomArg { room } = parse(args)?;
                 let room = self.room(&active, &room)?;
-                if room.state() == RoomState::Invited && accepted_elsewhere(&room).await? {
+                let was_invited = room.state() == RoomState::Invited;
+                // The server hears of it with this question, and can make a chat of the invitation before it answers.
+                if was_invited
+                    && (accepted_elsewhere(&room).await? || room.state() == RoomState::Joined)
+                {
                     // This device didn't hear of it. "Decline" would leave the chat, and delete it
                     // on the other devices as well.
                     active.is_back(&room).await?;
@@ -352,7 +361,7 @@ impl Engine {
                 hand_over_later(&room).await;
                 let heard = AtomicBool::default();
                 let _leaving = Leaving::begin(&active, &room);
-                if room.state() == RoomState::Joined {
+                if !was_invited && room.state() == RoomState::Joined {
                     // Whoever closes the app right after this has left all the same. The others would hear
                     // that this person goes, and wait for it for good.
                     if other_person(&room).await.is_none() {
@@ -386,9 +395,13 @@ impl Engine {
                 // The others have heard it, and write no more until somebody who has said this is
                 // out. So a break in the middle must not leave this person in.
                 let began = Instant::now();
-                let mut left = active
-                    .delete_chat(&room, heard.load(Ordering::Relaxed))
-                    .await;
+                let mut left = match was_invited {
+                    true => active.drop_empty(&room).await.map(drop),
+                    false => {
+                        let heard = heard.load(Ordering::Relaxed);
+                        active.delete_chat(&room, heard).await
+                    }
+                };
                 while heard.load(Ordering::Relaxed)
                     && left.as_ref().is_err_and(Error::is_for_now)
                     && began.elapsed() < LEAVES_FOR
@@ -850,7 +863,7 @@ impl Engine {
                                 }
                             }
                             // On the other devices as well.
-                            if let Err(error) = active.delete_chat(&room, false).await {
+                            if let Err(error) = active.drop_empty(&room).await {
                                 tracing::warn!("An invitation stays: {error}");
                             }
                         }
@@ -1349,6 +1362,9 @@ async fn begun_with(client: &Client, person: &UserId) -> Result<Option<Room>> {
             && other_person(&room).await.is_none_or(|with| with == person)
             && room.name().is_none_or(|name| name.is_empty())
             && room.active_members_count() <= 2
+            // It can say that a group has no name, and only two people.
+            && !matches!(remembered(&room).await?, Some(Known::Group))
+            && !let_in::knows_people(&room).await?
             // The server names the members of a new room only when it's asked.
             && crate::error::soon(room.get_member(person)).await?.is_some()
         {
@@ -1534,8 +1550,8 @@ async fn take_back_own(active: &Active, kept: &Room, user: &UserId) -> bool {
         {
             continue;
         }
-        match active.delete_chat(&room, false).await {
-            Ok(()) => changed = true,
+        match active.drop_empty(&room).await {
+            Ok(went) => changed |= went,
             Err(error) => tracing::warn!("A second chat with the same person stays: {error}"),
         }
     }
@@ -1727,7 +1743,7 @@ impl Engine {
             for error in join_all(back).await.into_iter().filter_map(Result::err) {
                 tracing::warn!("An invitation to the first try of a group stays: {error}");
             }
-            if let Err(error) = active.delete_chat(&room, false).await {
+            if let Err(error) = active.drop_empty(&room).await {
                 tracing::warn!("The first try of a group stays: {error}");
             }
         }
@@ -2139,7 +2155,7 @@ pub(crate) async fn is_shut_out(room: &Room) -> bool {
 
 /// Whether an invitation that still stands here was accepted on another device. Then it's a chat here
 /// too from now on. An answer to it can't be undone, so the server has to say it.
-async fn accepted_elsewhere(room: &Room) -> Result<bool> {
+pub(crate) async fn accepted_elsewhere(room: &Room) -> Result<bool> {
     let there = room
         .client()
         .send(joined_rooms::v3::Request::new())
@@ -2686,8 +2702,10 @@ const SHOWN: &str = "~";
 
 /// Remember whom this chat is with, now that something is sent to it. Later
 /// the server can't make a group of it, or put someone else in their place.
-pub(crate) async fn remember_contact(room: &Room) -> Result<()> {
-    match (remembered(room).await?, other_person(room).await) {
+///
+/// `shown` is who it was when everything was looked at. By now the server may say something else.
+pub(crate) async fn remember_contact(room: &Room, shown: Option<OwnedUserId>) -> Result<()> {
+    match (remembered(room).await?, shown) {
         (Some(_), _) => Ok(()),
         // Only the server's list said so.
         (None, Some(contact)) => remember(room, &format!("{SHOWN}{contact}")).await,
@@ -2883,6 +2901,19 @@ pub(crate) async fn came_after(
         true => members_soon(room).await?,
         false => members(room).await?,
     };
+    // All these times and the order of the chat are the server's. Whoever let somebody in signed when that was.
+    let written = crate::gone::written_at(&message).unwrap_or(sent);
+    let let_in = let_in::all_let_in_at(room).await;
+    let mut signed = BTreeSet::new();
+    for member in people
+        .iter()
+        .filter(|one| one.user_id() != room.own_user_id())
+    {
+        let at = let_in.get(member.user_id()).copied().unwrap_or(0);
+        if at > written.saturating_add(CLOCKS_DIFFER) {
+            signed.insert(member.user_id().to_owned());
+        }
+    }
     let people = people.into_iter();
     let newer: BTreeMap<OwnedUserId, u64> = people
         .filter(|member| member.user_id() != room.own_user_id())
@@ -2894,7 +2925,7 @@ pub(crate) async fn came_after(
         .collect();
     let client = room.client();
     let Some(cache) = client.event_cache().filter(|_| !newer.is_empty()) else {
-        return Ok(vec![]);
+        return Ok(signed.into_iter().collect());
     };
     let mut came = Vec::new();
     // The list of people is newer than the chat for a moment, when both just came.
@@ -2923,7 +2954,8 @@ pub(crate) async fn came_after(
             break;
         }
     }
-    Ok(came)
+    signed.extend(came);
+    Ok(signed.into_iter().collect())
 }
 
 /// More than this isn't between the clock of this device and the server's, in milliseconds. It's known
@@ -3891,6 +3923,7 @@ async fn info(room: &Room) -> Result<Value> {
                 .await
                 .ok()
                 .flatten();
+            let different = crate::trust::differs(&client, member.user_id()).await;
             json!({
                 "user_id": member.user_id(),
                 "name": names::of(room, member.user_id(), own_name(member))
@@ -3905,7 +3938,9 @@ async fn info(room: &Room) -> Result<Value> {
                 "invited": *member.membership() == MembershipState::Invite,
                 "me": member.user_id() == own,
                 "keys": keys.filter(|_| member.user_id() != own),
-                "verified": identity.is_some_and(|identity| identity.is_verified())
+                "different": different,
+                "verified": !different
+                    && identity.is_some_and(|identity| identity.is_verified())
                     && !keys.is_some_and(Keys::stop_sending),
                 "blocked": member.user_id() != own && client.is_user_ignored(member.user_id()).await,
             })

@@ -1387,6 +1387,14 @@ impl Engine {
             let people =
                 identities.map(|now| now.new.contains_key(&own) || now.changed.contains_key(&own));
             let mut changes = pin!(futures_util::stream::select(devices, people));
+            // Before the server is asked anything: it could take its time with the answer.
+            if let Some(active) = account.upgrade() {
+                let turn = active.own_devices.lock().await;
+                if let Err(error) = finish_what_was_begun(&active).await {
+                    tracing::warn!("A device isn't removed yet: {error}");
+                }
+                drop(turn);
+            }
             if let Some(active) = account.upgrade()
                 && let Err(error) = crate::own::tell_who_is_out(&active.client).await
             {

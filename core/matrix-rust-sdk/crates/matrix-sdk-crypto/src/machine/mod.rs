@@ -2426,6 +2426,8 @@ impl OlmMachine {
         decryption_settings: &DecryptionSettings,
         is_missing_count_zero: bool,
     ) -> OlmResult<(Vec<ProcessedToDeviceEvent>, Vec<RoomKeyInfo>)> {
+        #[cfg(feature = "post-quantum")]
+        self.load_kept().await?;
         let mut store_transaction = self.inner.store.transaction().await;
 
         // What waited came before everything else.
@@ -2458,6 +2460,10 @@ impl OlmMachine {
         store_transaction.commit().await?;
         #[cfg(feature = "post-quantum")]
         self.forget_opened_messages(waiting).await;
+        #[cfg(feature = "post-quantum")]
+        if let Err(error) = self.save_kept().await {
+            warn!(?error, "How much others may still send isn't written down yet");
+        }
 
         Ok((events, room_key_updates))
     }

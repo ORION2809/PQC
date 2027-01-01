@@ -890,11 +890,14 @@ impl Engine {
             });
         };
         let client = &active.client;
+        let identity = crate::trust::own_fingerprint(client).await?;
         let protection = self.protection(client).await?;
-        let was_approved = self.was_approved(client, protection.phase()).await?;
+        let replaced = self
+            .is_replaced(client, protection.phase(), identity)
+            .await?;
         Ok(json!({
             "phase": protection.phase(),
-            "replaced": was_approved && protection.phase() == "needs_approval",
+            "replaced": replaced,
             "has_passcode": has_passcode,
             // From before six characters were asked for.
             "short_passcode": has_passcode && self.0.short_passcode.load(Ordering::SeqCst),
@@ -912,18 +915,35 @@ impl Engine {
         }))
     }
 
-    /// Whether this device was approved at any time, now included. If it isn't any more, somebody has started over.
-    async fn was_approved(&self, client: &Client, phase: &str) -> Result<bool> {
+    /// Whether this device was approved once, and the user has another identity now: somebody has started over. With the
+    /// same identity only this device lost its keys. The server can do that by showing another one for a moment.
+    async fn is_replaced(
+        &self,
+        client: &Client,
+        phase: &str,
+        // Before it was looked whether this device is approved.
+        looked_at: Option<String>,
+    ) -> Result<bool> {
         const WAS_APPROVED: &[u8] = b"nacre.was_approved";
         let store = client.state_store();
-        if store.get_custom_value(WAS_APPROVED).await?.is_some() {
-            return Ok(true);
+        let before = store.get_custom_value(WAS_APPROVED).await?;
+        let now = crate::trust::own_fingerprint(client).await?;
+        if now != looked_at {
+            // It came in between. The next look knows more.
+            return Ok(false);
         }
-        let is_approved = phase != "needs_approval";
-        if is_approved {
-            store.set_custom_value(WAS_APPROVED, vec![1]).await?;
+        let now = now.map(String::into_bytes);
+        if phase != "needs_approval" {
+            if let Some(now) = now.filter(|now| before.as_ref() != Some(now)) {
+                if before.is_some_and(|before| before != [1]) {
+                    crate::trust::note_other_identity(client).await?;
+                }
+                store.set_custom_value(WAS_APPROVED, now).await?;
+            }
+            return Ok(false);
         }
-        Ok(is_approved)
+        // An earlier version only noted that it was.
+        Ok(before.is_some_and(|before| before == [1] || now.is_some_and(|now| now != before)))
     }
 
     /// What couldn't be written down says so until the app is closed.
@@ -1783,6 +1803,7 @@ impl Engine {
         }));
         self.watch_gone(&active);
         self.watch_spent_keys(&active);
+        self.watch_unknown_keys(&active);
         self.watch_trust(&active);
         self.watch_people(&active);
         self.watch_blocked(&active);

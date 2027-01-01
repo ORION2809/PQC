@@ -170,8 +170,9 @@ function ProtectionPage() {
     [protection.backup && !protection.backup_shared && !protection.backup_late, 'Your message keys are backed up', protection.backup && protection.backup_shared
       ? 'A device that you removed knows the key of your backup. Make a new recovery key under Account, and it’s locked with another one. If that device was lost or stolen, choose “Someone saw my recovery key” there instead.'
       : protection.backup && protection.backup_late ? 'The server doesn’t take the newest ones right now. Nacre tries again every minute.' : 'It holds the keys, not the messages, and is locked with a key that only your devices and your recovery key hold.'],
-    [state.has_passcode, 'App lock is on', 'Nacre asks for your passcode, and makes whoever guesses wait. Against someone who copies the device, only a long one helps.'],
+    [state.has_passcode && !state.short_passcode, 'App lock is on', state.short_passcode ? 'Your passcode is shorter than six characters. Choose a longer one under App lock.' : 'Nacre asks for your passcode, and makes whoever guesses wait. Against someone who copies the device, only a long one helps.'],
     // Only when it goes wrong. There's nothing to turn on.
+    ...(state.new_devices?.length || state.sign_ins?.length ? [[false, 'You know all your devices', 'One is waiting for your answer. Look under Devices.'] as [boolean, string, string]] : []),
     ...(protection.certificate_shown === false ? [[false, 'Others can see your security keys', 'Your server doesn’t show your security keys to others. New contacts can’t write to you until it does.'] as [boolean, string, string]] : []),
     [https && !state.read_along, 'The way to the server is encrypted', state.read_along ? 'Something on the way opens the connection, and you let it. It sees what the server sees, also your password when you type it, but not what you write. Once you sign out, Nacre asks again.' : 'The network sees that you use this server and when. Who you talk to it can only guess if it watches the other person’s line too. Messages are encrypted on top of it.'],
   ]
@@ -694,7 +695,7 @@ function AccountPage({ onDevices }: { onDevices?: () => void }) {
       </form>
       <section className="card">
         <Row icon={KeyRound} title="Make a new recovery key" hint="The old one stops working. If someone may have seen it, choose the next one instead." onClick={() => setAsking('proof')} />
-        <Row icon={KeyRound} title="Someone saw my recovery key" hint="Get a new security identity as well. Your contacts are told." onClick={() => setAsking('seen')} />
+        <Row icon={KeyRound} title="Someone saw my recovery key" hint="Get a new security identity as well, and tell your contacts." onClick={() => setAsking('seen')} />
         <Row icon={Trash2} title="Delete account" danger onClick={() => setAsking('delete')} />
       </section>
       {asking === 'proof' && <Prove title="Make a new recovery key" action="Go on" onDone={(proven) => setAsking(proven ? 'recovery' : null)}><p>The old one stops working. Have somewhere safe ready for the new one.</p></Prove>}

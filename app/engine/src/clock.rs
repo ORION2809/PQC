@@ -31,6 +31,43 @@ fn believed(ahead: Option<i64>) -> i64 {
         .unwrap_or(0)
 }
 
+/// The difference that has stood for a while, for what can't be undone. The server can change it from one answer to the
+/// next.
+pub(crate) fn usually_ahead() -> i64 {
+    let usual = *USUAL.lock().expect("not poisoned");
+    usual.map_or_else(ahead, |(usual, _)| {
+        if usual.abs_diff(ahead()) > A_LOT {
+            usual
+        } else {
+            ahead()
+        }
+    })
+}
+
+/// That, and since when another one is told, if that's so.
+static USUAL: Mutex<Option<(i64, Option<Instant>)>> = Mutex::new(None);
+const A_LOT: u64 = 60 * 60 * 1000;
+const A_WHILE: Duration = Duration::from_secs(60 * 60);
+
+/// Called every few seconds with what the server says, and by how much the clock here was set back.
+fn usual(
+    before: Option<(i64, Option<Instant>)>,
+    told: i64,
+    set_back: i64,
+) -> (i64, Option<Instant>) {
+    let Some((usual, since)) = before else {
+        return (told, None);
+    };
+    let usual = usual.saturating_add(set_back);
+    if usual.abs_diff(told) <= A_LOT {
+        return (told, None);
+    }
+    match since {
+        Some(since) if since.elapsed() >= A_WHILE => (told, None),
+        since => (usual, since.or_else(|| Some(Instant::now()))),
+    }
+}
+
 /// The time now by the server's clock, in milliseconds since 1970.
 pub(crate) fn there() -> u64 {
     now().saturating_add_signed(ahead())
@@ -263,12 +300,14 @@ pub(crate) fn at_the_server(here: u64) -> u64 {
 pub(crate) async fn start(client: &Client) {
     // That was another server's.
     *LATEST.lock().expect("not poisoned") = None;
+    *USUAL.lock().expect("not poisoned") = None;
     *AT_START.lock().expect("not poisoned") = 0;
     let saved = client.state_store().get_custom_value(STORE_KEY).await;
     if let Ok(Some(saved)) = saved
         && let Ok(saved) = serde_json::from_slice(&saved)
     {
         server_clock::start_with(saved);
+        *USUAL.lock().expect("not poisoned") = Some((saved, None));
     }
     let latest = client.state_store().get_custom_value(LATEST_KEY).await;
     if let Ok(Some(latest)) = latest
@@ -293,8 +332,12 @@ pub(crate) fn watch(active: &Arc<Active>) {
         let mut used = ahead();
         let mut told = server_clock::ahead();
         let mut latest_saved = 0;
+        let mut before = (crate::disappearing::now(), Instant::now());
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
+            let after = (crate::disappearing::now(), Instant::now());
+            let set_back = set_back(before.0, after.0, after.1.duration_since(before.1));
+            before = after;
             if server_clock::last_told().is_some()
                 && let Some(latest) = told_for_sure().map(note_latest)
                 && latest.saturating_sub(latest_saved) >= LATEST_EVERY
@@ -307,14 +350,18 @@ pub(crate) fn watch(active: &Arc<Active>) {
                 }
             }
             let now = believed(server_clock::ahead());
+            if server_clock::ahead().is_some() {
+                let mut all = USUAL.lock().expect("not poisoned");
+                *all = Some(usual(*all, now, set_back));
+            }
             // One that is off by days isn't used, but the times on the screen are other ones once it's right.
             let was = std::mem::replace(&mut told, server_clock::ahead());
             let corrected = was.unwrap_or(0).abs_diff(told.unwrap_or(0)) >= A_LITTLE as u64;
-            if corrected || (used - now).abs() >= A_LITTLE {
+            if corrected || (used - now).abs() >= A_LITTLE || set_back > 0 {
                 used = now;
                 // What ends was reckoned with the other difference.
                 if let Some(active) = weak.upgrade() {
-                    active.reckon_endings_anew().await;
+                    active.reckon_endings_anew(set_back).await;
                 }
                 let _ = SET.send(());
             }
@@ -333,6 +380,13 @@ pub(crate) fn watch(active: &Arc<Active>) {
             }
         }
     });
+}
+
+/// By how much the clock here was set back in that time. If it's ahead, the device may just have slept.
+fn set_back(before: u64, after: u64, ran: Duration) -> i64 {
+    let should = before.saturating_add(ran.as_millis() as u64);
+    let by = should.saturating_sub(after) as i64;
+    if by >= A_LITTLE { by } else { 0 }
 }
 
 #[cfg(test)]
@@ -386,6 +440,29 @@ mod tests {
         // A server that begins with a time from long ago.
         assert_eq!(earlier(5 * day, Some(5 * day), real), 5 * day);
         assert_eq!(earlier(real, Some(real - 30 * day), real), real);
+    }
+
+    #[test]
+    fn a_server_cant_change_the_time_from_one_answer_to_the_next() {
+        let hour = 3_600_000;
+        assert_eq!(usual(None, 5 * hour, 0), (5 * hour, None));
+        assert_eq!(usual(Some((0, None)), 70_000, 0), (70_000, None));
+        let (stays, since) = usual(Some((0, None)), 20 * hour, 0);
+        assert!(stays == 0 && since.is_some());
+        let long_ago = Instant::now().checked_sub(A_WHILE);
+        if long_ago.is_some() {
+            assert_eq!(usual(Some((0, long_ago)), 20 * hour, 0), (20 * hour, None));
+        }
+        // The user set the clock here back by five hours.
+        assert_eq!(usual(Some((0, None)), 5 * hour, 5 * hour), (5 * hour, None));
+    }
+
+    #[test]
+    fn a_device_that_slept_didnt_set_its_clock() {
+        let ran = Duration::from_secs(5);
+        assert_eq!(set_back(100_000, 105_200, ran), 0);
+        assert_eq!(set_back(100_000, 9_000_000, ran), 0);
+        assert_eq!(set_back(9_000_000, 4_005_000, ran), 5_000_000);
     }
 
     #[test]

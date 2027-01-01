@@ -18,6 +18,7 @@ use std::{
     time::Duration,
 };
 
+use futures_util::StreamExt;
 use matrix_sdk::{
     Client, Room, RoomState,
     room::MessagesOptions,
@@ -83,6 +84,41 @@ fn is_gone_there(newest: u64, now: u64, days: u32) -> bool {
         return now.saturating_sub(newest) > short.parse().unwrap_or(u64::MAX);
     }
     now.saturating_sub(newest) > (u64::from(days.max(30)) + 3) * DAY
+}
+
+/// Keys of chats that aren't here, and since when, by [`crate::clock::written_down`]. They come before the invitation
+/// does. But anybody can send keys of chats that there never were, and each of them would stay for good, here and in
+/// the backup.
+const UNKNOWN_KEY: &[u8] = b"nacre.unknown_rooms";
+/// By then the server has deleted what they open.
+const UNKNOWN_FOR: u64 = 33 * DAY;
+fn unknown_for() -> u64 {
+    // So that a test doesn't take a month.
+    #[cfg(debug_assertions)]
+    if let Ok(short) = std::env::var("NACRE_UNKNOWN_KEYS") {
+        return short.parse().unwrap_or(UNKNOWN_FOR);
+    }
+    UNKNOWN_FOR
+}
+
+const MOST_UNKNOWN: usize = 20_000;
+static UNKNOWN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+type Unknown = BTreeMap<OwnedRoomId, u64>;
+
+pub(crate) async fn note_unknown(client: &Client, rooms: BTreeSet<OwnedRoomId>) -> Result<()> {
+    let _turn = UNKNOWN.lock().await;
+    let mut all: Unknown = saved(client, UNKNOWN_KEY).await;
+    let (before, now) = (all.len(), crate::clock::written_down());
+    for room in rooms {
+        if all.len() < MOST_UNKNOWN {
+            all.entry(room).or_insert(now);
+        }
+    }
+    if all.len() > before {
+        save(client, UNKNOWN_KEY, &all).await?;
+    }
+    Ok(())
 }
 
 /// How long a key stays, and how long to wait before the first look and between two of them.
@@ -246,6 +282,44 @@ async fn has_blocked(room: &Room) -> Result<bool> {
 }
 
 impl Active {
+    async fn drop_unknown_keys(&self, now: u64) -> Result<()> {
+        let all: Unknown = saved(&self.client, UNKNOWN_KEY).await;
+        // Those go in another way.
+        let deleted = self.chats_whose_keys_go().await;
+        let encryption = self.client.encryption();
+        let (mut done, mut left) = (BTreeSet::new(), LEFT_OUT_AT_ONCE);
+        for (room, since) in all {
+            if self.client.get_room(&room).is_some() || deleted.contains(&room) {
+                done.insert(room);
+                continue;
+            }
+            if now.saturating_sub(since) <= unknown_for() || left == 0 {
+                continue;
+            }
+            // What this device got from the backup may be of a chat that the server keeps to itself.
+            let keys = encryption.room_keys_sent_here(&room).await?;
+            let some = keys.len().min(left);
+            for key in &keys[..some] {
+                let _turn = self.backup.lock().await;
+                let backup = encryption.symmetric_backup();
+                backup.forget_session(&room, key).await?;
+                encryption.forget_room_key(&room, key).await?;
+            }
+            left -= some;
+            if some == keys.len() {
+                done.insert(room);
+            }
+        }
+        if !done.is_empty() {
+            // Others can have come meanwhile. That took its time.
+            let _turn = UNKNOWN.lock().await;
+            let mut all: Unknown = saved(&self.client, UNKNOWN_KEY).await;
+            all.retain(|room, _| !done.contains(room));
+            save(&self.client, UNKNOWN_KEY, &all).await?;
+        }
+        Ok(())
+    }
+
     /// `kept` is for how many days the server keeps messages, if it deletes them.
     async fn drop_spent_keys(&self, spare: u64, every: Duration, kept: Option<u32>) -> Result<()> {
         // Only the server's clock counts. One that is set by hand could end two days at once.
@@ -263,6 +337,9 @@ impl Active {
         // A phone breaks its connection many times a day, and there can be thousands of keys.
         if is_done(all.looked) {
             return Ok(());
+        }
+        if let Err(error) = self.drop_unknown_keys(now).await {
+            tracing::info!("Keys of chats that aren't here stay for now: {error}");
         }
         let mut all = divide(&self.client, all).await?;
         let backup = encryption.symmetric_backup().version().await?;
@@ -323,6 +400,7 @@ impl Active {
                     }
                     if up_to_date == Some(true) {
                         // From the backup first. It's found again as long as it's here.
+                        let _turn = self.backup.lock().await;
                         let backup = encryption.symmetric_backup();
                         match backup.forget_session(id, &key).await {
                             Ok(()) => {
@@ -345,6 +423,29 @@ impl Active {
 }
 
 impl Engine {
+    pub(crate) fn watch_unknown_keys(&self, active: &Arc<Active>) {
+        let client = active.client.clone();
+        active.spawn(async move {
+            let Some(keys) = client.encryption().room_keys_received_stream().await else {
+                return;
+            };
+            let mut keys = std::pin::pin!(keys);
+            while let Some(came) = keys.next().await {
+                // Too many at once: the next ones of these chats are noted.
+                let Ok(came) = came else { continue };
+                let unknown: BTreeSet<_> = (came.into_iter())
+                    .filter(|key| client.get_room(&key.room_id).is_none())
+                    .map(|key| key.room_id)
+                    .collect();
+                if !unknown.is_empty()
+                    && let Err(error) = note_unknown(&client, unknown).await
+                {
+                    tracing::info!("It isn't noted that a key has no chat: {error}");
+                }
+            }
+        });
+    }
+
     pub(crate) fn watch_spent_keys(&self, active: &Arc<Active>) {
         let weak = Arc::downgrade(active);
         let engine = self.clone();

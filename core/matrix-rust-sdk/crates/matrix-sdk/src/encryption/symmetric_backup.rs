@@ -1002,11 +1002,12 @@ impl SymmetricBackup {
             }
             // One that was made here can be put on the server again.
             state => {
-                let same = state.filter(|state| state.key == *key.to_base64());
-                let made = same.as_ref().is_some_and(|state| state.made_here);
-                // Those from before still have to go, whoever can open them.
-                let old = same.map(|state| [&state.old[..], &[state.version.clone()]].concat());
-                let mut old = old.unwrap_or_default();
+                let is_same = state.as_ref().is_some_and(|state| state.key == *key.to_base64());
+                let made = is_same && state.as_ref().is_some_and(|state| state.made_here);
+                // Those from before still have to go, whoever can open them. If another
+                // device made this one, it knows only the last of them.
+                let mut old = state.as_ref().map(|state| state.old.clone()).unwrap_or_default();
+                old.extend(state.filter(|_| is_same).map(|state| state.version.clone()));
                 old.retain(|one| *one != version);
                 self.start_version(key, version, old, made).await
             }

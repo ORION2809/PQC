@@ -217,7 +217,7 @@ function OpenChat({ room }: { room: RoomSummary }) {
 
   const status = writing.length
     ? writing.length === 1 ? `${!room.direct ? `${called(writing[0])} is ` : room.contact && (room.twin || same.has(room.contact)) ? `${room.contact} · ` : ''}typing` : `${writing.length} people are typing`
-    : room.direct ? `${contact?.verified ? 'Verified · ' : ''}${contact?.user_id ?? room.contact ?? ''}` : people(!info ? room.people : info.complete === false ? Math.max(room.people, info.people.length) : info.people.length, room.over)
+    : room.direct ? `${contact?.different ? 'Not verified · ' : contact?.verified ? 'Verified · ' : ''}${contact?.user_id ?? room.contact ?? ''}` : people(!info ? room.people : info.complete === false ? Math.max(room.people, info.people.length) : info.people.length, room.over)
   const tone = wary ? 'wary' : writing.length ? 'writing' : contact?.verified ? 'safe' : ''
 
   return (
