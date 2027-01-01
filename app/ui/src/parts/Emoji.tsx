@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { kept, useStore } from '../store'
+import { ofAccount, Store, useStore } from '../store'
 
-const recent = kept<string[]>('recent-emoji', [], true)
+/** Only until the app ends: what the page keeps isn't encrypted, and these were put into messages. */
+const recent = new Store<string[]>([])
+localStorage.removeItem('recent-emoji')
+ofAccount.push(() => recent.set([]))
 
 const GROUPS: [string, string][] = [
   ['Faces', '😀😃😄😁😆😅🤣😂🙂🙃😉😊😇🥰😍🤩😘😗😚😋😛😜🤪😝🤗🤭🤫🤔🤐🤨😐😑😶😏😒🙄😬😌😔😪🤤😴😷🤒🤕🤢🤮🤧🥵🥶🥴😵🤯🤠🥳😎🤓🧐😕😟🙁😮😯😲😳🥺😦😧😨😰😥😢😭😱😖😣😞😓😩😫🥱😤😡😠🤬😈💀💩🤡👻👽🤖'],

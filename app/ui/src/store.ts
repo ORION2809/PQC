@@ -77,7 +77,8 @@ export const absences = new Store<Absence[]>([])
 export type Theme = 'system' | 'light' | 'dark'
 export const theme = kept<Theme>('theme', 'system')
 /** The day it is. Whoever says “Today” somewhere looks at it, because the app can stay open for weeks. */
-export const today = new Store(new Date().toDateString())
+export const dayIs = (trips = 0) => `${new Date().toDateString()} ${trips}`
+export const today = new Store(dayIs())
 export const textSize = kept<number>('text-size', 1)
 export const notify = kept<{ on: boolean; show_content: boolean }>('notifications', { on: true, show_content: false }, true)
 /** Android: keep a connection to the server while another app is in front. */
@@ -174,8 +175,9 @@ export function keepAnswer(room: string, event: string | null) {
 }
 /** The same for the list of chats, as of when each chat was left. */
 export const leftOver = new Store<Record<string, string>>({})
+// That nothing is left is noted too: what the engine knew at the start can come later.
 const noteLeftOver = (room: string, text: string) =>
-  (leftOver.get()[room] ?? '') !== text && leftOver.set((all) => ({ ...all, [room]: text }))
+  leftOver.get()[room] !== text && leftOver.set((all) => ({ ...all, [room]: text }))
 let saving: { room: string; timer: number } | null = null
 /** What was sent, but the engine doesn't have yet. It's saved in front of the draft, for whoever closes the app at that moment. */
 const onItsWay = new Map<string, string[]>()
@@ -484,6 +486,10 @@ app.subscribe(() => {
   const room = tapped
   if (!room || !canOpen()) return
   tapped = null
+  openOnceListed(room)
+})
+/** Without the list nobody can say whether it's an invitation, or is there at all. */
+function openOnceListed(room: string) {
   const still = stillWaits()
   const follow = () => {
     if (!rooms.get()) return false
@@ -493,11 +499,12 @@ app.subscribe(() => {
   }
   if (follow()) return
   const stop = rooms.subscribe(() => { if (follow()) stop() })
-})
+}
 /** The invitation that the list should show now. */
 export const asked = new Store<{ room: string } | null>(null)
 /** Whoever was asked to a chat finds the question in the list. There's nothing in the chat yet. */
 export function openOrShow(room: string) {
+  if (canOpen() && !rooms.get()) return openOnceListed(room)
   if (canOpen() && rooms.get()?.find((one) => one.id === room)?.invited) {
     // What is looked for there, and where the list stands, hides it.
     searched.set('')
@@ -920,6 +927,8 @@ verification.subscribe(() => {
   asksNext = null
   verification.set(next)
 })
+/** A question that nobody had answered yet was taken back a moment ago. */
+let takenBack: { flow: string; at: number } | null = null
 listen('trust.verification', (next: Verification) => {
   const now = verification.get()
   const over = (one: Verification) => ['done', 'unsigned', 'cancelled'].includes(one.step)
@@ -929,6 +938,16 @@ listen('trust.verification', (next: Verification) => {
     if (next.step === 'asked') asksNext = next
     else if (asksNext?.flow === next.flow) asksNext = null
     return
+  }
+  // What came of the last comparison stays until it was read. The next request comes after it.
+  // Both asked at the same moment, and only one question stays. That it's the other one's can be heard of a little
+  // later than that this one's is gone. Or somebody's app was closed, and they ask once more.
+  const crossed = now?.step === 'cancelled' && takenBack?.flow === now.flow && performance.now() - takenBack.at < 5000 && now.user === next.user
+  if (now && now.flow !== next.flow && next.step === 'asked' && !crossed) return void (asksNext = next)
+  // Taken back before anybody saw it. If it stood here unseen, nothing could come after it, and a warning stays.
+  if (next.step === 'cancelled' && next.incoming && now?.flow !== next.flow) {
+    if (asksNext?.flow === next.flow) asksNext = null
+    return void putAway.delete(next.flow)
   }
   if (over(next) && asksNext?.flow === next.flow) asksNext = null
   // The one that waits comes as soon as nothing stands there any more.
@@ -940,6 +959,7 @@ listen('trust.verification', (next: Verification) => {
     if (now?.flow !== next.flow) return
     if (now.step === 'asked') return verification.set(null)
   }
+  if (next.step === 'cancelled') takenBack = now?.flow === next.flow && (now.step === 'waiting' || now.step === 'asked') ? { flow: next.flow, at: performance.now() } : null
   verification.set(next)
 })
 listen('trust.identities', ({ people }: { people?: string[] }) => {

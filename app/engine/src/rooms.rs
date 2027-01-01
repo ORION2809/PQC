@@ -719,7 +719,7 @@ impl Engine {
                 let Role { room, user, admin } = parse(args)?;
                 let room = self.room(&active, &room)?;
                 // The others can have given it up meanwhile.
-                if !admin && user == room.own_user_id() && heir_now(&room, &[]).await.is_some() {
+                if !admin && user == room.own_user_id() && leaves_nobody(&room).await {
                     return Err(Error::new(
                         "only_admin",
                         "You’re the only admin now. Make somebody else one first.",
@@ -791,10 +791,9 @@ impl Engine {
                 // A keyboard for Chinese or Japanese has wide signs. And many write it like a mail address.
                 let query = query.trim().replace('＠', "@").replace('：', ":");
                 let own = client.user_id().map(|own| own.server_name().to_string());
-                let like_mail = query.split_once('@').filter(|(name, server)| {
-                    !name.is_empty() && own.as_deref() == Some(&*server.to_lowercase())
-                });
-                let like_mail = like_mail.map(|(name, server)| format!("@{name}:{server}"));
+                let (like_mail, alone) = own
+                    .as_deref()
+                    .map_or((None, None), |own| in_short(&query, own));
                 let query = like_mail.as_deref().unwrap_or(&query);
                 let mut people: Vec<Value> = Vec::new();
                 let mut more = false;
@@ -850,6 +849,13 @@ impl Engine {
                                 "avatar": user.avatar_url,
                             }));
                         }
+                    }
+                    // The server tells only of those who share a chat with this person. Whether there is
+                    // somebody shows when a chat with them starts.
+                    if people.is_empty()
+                        && let Some(user) = alone.filter(|user| client.user_id() != Some(&**user))
+                    {
+                        people.push(json!({ "user_id": user, "guess": true }));
                     }
                 }
                 Some(json!({ "people": people, "more": more }))
@@ -1357,6 +1363,39 @@ fn is_unseen(one: char) -> bool {
     timeline::says_nothing(one.encode_utf8(&mut [0; 4])) && !one.is_whitespace()
 }
 
+/// A word without what stands around it in a sentence.
+fn bare(word: &str) -> &str {
+    word.trim()
+        .trim_start_matches(['<', '(', '[', '"', '“', '‘', '\''])
+        .trim_end_matches([
+            '.', ',', ';', ':', '!', '?', '>', ')', ']', '"', '”', '’', '\'',
+        ])
+}
+
+/// The address of somebody on this server that is written as one of a mail, and the one of a name that stands
+/// alone: “ann@example.org” and “@ann”.
+fn in_short(typed: &str, own: &str) -> (Option<String>, Option<OwnedUserId>) {
+    let typed: String = typed.chars().filter(|one| !is_unseen(*one)).collect();
+    let words: Vec<_> = typed
+        .split_whitespace()
+        .map(bare)
+        .filter(|word| word.contains('@') && !word.contains(':'))
+        .collect();
+    let [word] = words[..] else {
+        return (None, None);
+    };
+    match word.split_once('@') {
+        Some(("", name)) if !name.is_empty() && !name.contains('@') => {
+            let user = UserId::parse(format!("@{name}:{own}").to_lowercase());
+            (None, user.ok())
+        }
+        Some((name, server)) if !name.is_empty() && server.to_lowercase() == own => {
+            (Some(format!("@{name}:{own}")), None)
+        }
+        _ => (None, None),
+    }
+}
+
 /// The address that someone typed or pasted. A phone begins a line with a capital letter, though
 /// addresses have none, other apps pass them on as a link, and the @ is easily left out.
 fn address(typed: &str) -> Option<OwnedUserId> {
@@ -1371,12 +1410,7 @@ fn address(typed: &str) -> Option<OwnedUserId> {
         1 => words().next()?.to_owned(),
         _ => typed,
     };
-    let typed = typed
-        .trim()
-        .trim_start_matches(['<', '(', '[', '"', '“', '‘', '\''])
-        .trim_end_matches([
-            '.', ',', ';', ':', '!', '?', '>', ')', ']', '"', '”', '’', '\'',
-        ]);
+    let typed = bare(&typed);
     let typed = typed.strip_prefix("https://matrix.to/#/").unwrap_or(typed);
     let typed = typed
         .split('?')
@@ -2164,6 +2198,9 @@ async fn look_or(room: &Room, (then, before): &([u64; 2], Value)) -> (Value, Opt
     as_it_was()
 }
 
+/// How many chats are looked at together, when all are looked at once more.
+const LOOKS_AT_ONCE: usize = 4;
+
 /// How each chat stood in the list last, with the number of the look at it. Nothing stands there for
 /// one that the list leaves out.
 pub(crate) type Listed = BTreeMap<OwnedRoomId, ([u64; 2], Value)>;
@@ -2206,7 +2243,18 @@ pub(crate) async fn list(
             None => (Box::pin(look_at(room)).await, None),
         }
     });
-    let (mut chats, late): (Vec<_>, Vec<_>) = join_all(looks).await.into_iter().unzip();
+    // Each look reads a lot, and only so many reads go on at once. What somebody opens meanwhile would stand
+    // behind hundreds of them, so a look at all goes through them a few at a time. Only the first one has to be quick.
+    let at_once = if before.is_empty() {
+        usize::MAX
+    } else {
+        LOOKS_AT_ONCE
+    };
+    let looks: Vec<_> = looks.collect();
+    let (mut chats, late): (Vec<_>, Vec<_>) = futures_util::stream::iter(looks)
+        .buffered(at_once.min(rooms.len().max(1)))
+        .unzip()
+        .await;
     let newest = {
         let mut listed = active.listed.lock().expect("not poisoned");
         for ((room, chat), late) in rooms.iter().zip(&mut chats).zip(late) {
@@ -2498,6 +2546,8 @@ async fn summary(room: &Room) -> Value {
 /// Whether the last thing in a chat is a call that nobody here has seen. It isn't one of the unread
 /// messages.
 async fn is_missed_call(room: &Room, preview: &Value, at: Option<u64>) -> bool {
+    // The chat can stand further up than the call, because of something that has disappeared since.
+    let at = preview["said"].as_u64().or(at);
     let declined = preview["content"]["declined_by"].as_array();
     preview["content"]["kind"] == "call"
         && preview["own"] != true
@@ -3486,6 +3536,11 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
     if let Some(sent) = ended::last_that_ended(room).await
         && at.is_none_or(|at| at < sent)
     {
+        // A call that nobody took isn't over because of what was written after it.
+        if is_missed_call(room, &value, at).await {
+            value["said"] = json!(at);
+            return (value, Some(sent));
+        }
         let gone = json!({ "own": false, "content": { "kind": "disappeared" } });
         return (gone, Some(sent));
     }
@@ -3621,6 +3676,22 @@ async fn heir_now(room: &Room, gone: &[OwnedUserId]) -> Option<OwnedUserId> {
     match after_this_one(room, gone).await {
         After::Nobody | After::AnotherAdmin => None,
         After::Heir(user) => Some(user),
+    }
+}
+
+/// Whether a group would be without an admin if this one gives the role up. Another one can leave at the same
+/// moment: they say so first, and whoever gives the role up says it too. So one of the two sees the other.
+async fn leaves_nobody(room: &Room) -> bool {
+    let gone = tokio::time::timeout(Duration::from_secs(8), Box::pin(which_admins_go(room)));
+    let gone = match gone.await {
+        Ok(Ok(gone)) => gone,
+        _ => Vec::new(),
+    };
+    match Box::pin(after_this_one(room, &gone)).await {
+        After::AnotherAdmin => false,
+        After::Heir(_) => true,
+        // Only the two of them, and the other one goes.
+        After::Nobody => !gone.is_empty(),
     }
 }
 
@@ -4271,15 +4342,27 @@ pub(crate) async fn step_back_later(room: &Room) {
 /// The same for every group, before an account goes. The password has to be right already.
 pub(crate) async fn hand_all_over(client: &Client, password: &str) -> Result<()> {
     let rooms = client.joined_rooms();
-    let heirs = join_all(rooms.iter().map(|room| heir_now(room, &[]))).await;
-    let left_alone = rooms.iter().zip(heirs);
-    let left_alone: Vec<_> = left_alone
-        .filter_map(|(room, heir)| heir.map(|_| room))
-        .collect();
-    if !left_alone.is_empty() {
-        crate::account::check_password(client, password).await?;
-        join_all(left_alone.into_iter().map(|room| hand_over(room, &[]))).await;
+    let after = join_all(rooms.iter().map(|room| after_this_one(room, &[]))).await;
+    let (mut left_alone, mut shared) = (Vec::new(), Vec::new());
+    for (room, after) in rooms.iter().zip(after) {
+        match after {
+            After::Heir(_) => left_alone.push(room),
+            After::AnotherAdmin => shared.push(room),
+            After::Nobody => (),
+        }
     }
+    if left_alone.is_empty() && shared.is_empty() {
+        return Ok(());
+    }
+    crate::account::check_password(client, password).await?;
+    join_all(left_alone.into_iter().map(|room| hand_over(room, &[]))).await;
+    // The other admin can go at the same moment, and then each would leave the group to the other.
+    let shared = join_all(shared.into_iter().map(async |room| {
+        if let Ok(gone) = Box::pin(which_admins_go(room)).await {
+            hand_over(room, &gone).await;
+        }
+    }));
+    let _ = tokio::time::timeout(Duration::from_secs(8), shared).await;
     Ok(())
 }
 
@@ -4306,9 +4389,15 @@ async fn info(room: &Room) -> Result<Value> {
     let me = members.iter().find(|member| member.user_id() == own);
     let can = |check: fn(&matrix_sdk::room::RoomMember) -> bool| me.is_some_and(check);
     let client = room.client();
+    // Read once for all of them. Without it nobody counts as verified.
+    let differs = crate::trust::all_different(&client).await.ok();
+    let differs = |user: &UserId| {
+        (differs.as_ref()).is_none_or(|all| all.get(user).is_some_and(|(different, _)| *different))
+    };
 
     let people = join_all(members.iter().map(|member| {
         let client = client.clone();
+        let different = differs(member.user_id());
         async move {
             let keys = Keys::of(&client, member.user_id()).await.ok().flatten();
             let identity = client
@@ -4317,7 +4406,6 @@ async fn info(room: &Room) -> Result<Value> {
                 .await
                 .ok()
                 .flatten();
-            let different = crate::trust::differs(&client, member.user_id()).await.unwrap_or(true);
             json!({
                 "user_id": member.user_id(),
                 "name": names::of(room, member.user_id(), own_name(member))
@@ -4613,7 +4701,7 @@ mod tests {
         ));
     }
 
-    use super::{address, all_at_once, may_change_roles, with_level};
+    use super::{address, all_at_once, in_short, may_change_roles, with_level};
     use crate::Error;
 
     #[test]
@@ -4675,6 +4763,28 @@ mod tests {
             "https://example.org",
         ] {
             assert_eq!(address(typed), None, "{typed}");
+        }
+        for typed in [
+            "zara@example.org",
+            " Write to me: zara@Example.org.",
+            "(zara@example.org)",
+            "\u{200b}zara@example.org",
+        ] {
+            let (found, _) = in_short(typed, "example.org");
+            assert_eq!(found.as_deref(), Some("@zara:example.org"), "{typed}");
+        }
+        for typed in ["@zara", "@Zara.", "I’m @zara there"] {
+            let (_, alone) = in_short(typed, "example.org");
+            assert_eq!(alone.unwrap(), "@zara:example.org", "{typed}");
+        }
+        for typed in [
+            "zara",
+            "@",
+            "zara@mail.example",
+            "@zara or @ben",
+            "@zara:example.org",
+        ] {
+            assert_eq!(in_short(typed, "example.org"), (None, None), "{typed}");
         }
     }
 }

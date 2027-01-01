@@ -37,6 +37,13 @@ test('“off” waits for “on”, and nothing waits for another chat', () => {
   assert.notEqual(queueOf('people.block', { user: '@a:b' }), queueOf('people.block', { user: '@c:b' }))
 })
 
+test('“writes …” is over before the next one, and holds up no message', () => {
+  assert.equal(queueOf('timeline.typing', { room: '!a' }), queueOf('timeline.typing', { room: '!a' }))
+  assert.notEqual(queueOf('timeline.typing', { room: '!a' }), null)
+  assert.notEqual(queueOf('timeline.typing', { room: '!a' }), queueOf('timeline.typing', { room: '!b' }))
+  assert.notEqual(queueOf('timeline.typing', { room: '!a' }), queueOf('timeline.send', { room: '!a' }))
+})
+
 test('a draft doesn’t wait for the messages of its chat, and what only asks waits for nothing', () => {
   assert.equal(queueOf('timeline.send', { room: '!a' }), queueOf('timeline.edit', { room: '!a' }))
   assert.notEqual(queueOf('timeline.save_draft', { room: '!a' }), queueOf('timeline.send', { room: '!a' }))

@@ -91,6 +91,11 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   // On a busy device the list follows a moment after the typing. A chat that is about to leave it
   // would take the focus along, or the wrong one would open. Messages take longer than chats.
   const upToDate = wanted === query.trim().toLowerCase() && (shown.length > 0 || found !== null)
+  const matching = allInvites.filter(isWanted).length
+  const counted = (many: number, one: string) => `${many} ${one}${many === 1 ? '' : 's'}`
+  const hits = shown.length + (found?.length ?? 0) + matching
+    ? [...(matching ? [counted(matching, 'invitation')] : []), counted(shown.length, 'chat'), ...(short ? [] : [counted(found?.length ?? 0, 'message')])].join(', ')
+    : failed ? 'The search doesn’t work right now' : short ? 'No chat has that in its name. Type one more letter, and the messages are searched too' : behind || coming ? 'Nothing found yet' : 'Nothing found'
   const goal = useRef<'focus' | 'click' | null>(null)
   const pane = useRef<HTMLElement>(null)
   const toFirst = (what: 'focus' | 'click' | null = goal.current) => {
@@ -152,7 +157,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
       {online === 'offline' && (
         <Offline />
       )}
-      <span className="unseen" role="status">{wanted && upToDate && found ? (shown.length + found.length ? `${shown.length} ${shown.length === 1 ? 'chat' : 'chats'}, ${found.length} ${found.length === 1 ? 'message' : 'messages'}` : 'No hits') : ''}</span>
+      <span className="unseen" role="status">{wanted && upToDate && found ? hits : ''}</span>
       <div className="list-scroll" onKeyDown={moveInList} onFocus={(event) => { had.current = { one: event.target, at: rowsOf(pane.current).indexOf(event.target) } }}>
         {(wanted ? allInvites.filter(isWanted) : invites).map((room) => <Invite key={`${room.id} ${room.inviter?.user_id}`} room={room} onDecline={() => {
           const { user_id, name } = room.inviter ?? {}
@@ -223,7 +228,8 @@ function useSearch(query: string): { found: Found[] | null; more: boolean; comin
   /** The newest words, when the engine may be asked for them next (not by the clock, which can be set), and whether it's still looking. */
   const words = useRef({ query, due: 0, busy: false, again: false, tries: 0 })
   // On a narrow screen an open chat covers the list, and nobody sees what is found.
-  const covered = useStore(openRoom) !== null && matchMedia('(max-width: 760px)').matches
+  const opened = useStore(openRoom)
+  const covered = opened !== null && (!list || list.some(({ id }) => id === opened)) && matchMedia('(max-width: 760px)').matches
   if (words.current.query !== query) words.current = { query, due: 0, busy: false, again: false, tries: 0 }
   const [round, nextRound] = useState(0)
   // One letter finds everything, but one Chinese character is a word, and so is an emoji.
@@ -268,7 +274,9 @@ function useSearch(query: string): { found: Found[] | null; more: boolean; comin
   }, [query, short || covered ? null : list, round, covered, news])
   // Those that disappear go at their time, also when nothing else happens.
   const now = Date.now()
-  const results = useMemo(() => answer.results.filter(({ expires_at }) => !expires_at || expires_at > now), [answer, tick])
+  // And those of a chat that was deleted go with it.
+  const here = useMemo(() => new Set(list?.map(({ id }) => id)), [list])
+  const results = useMemo(() => answer.results.filter(({ room, expires_at }) => here.has(room) && (!expires_at || expires_at > now)), [answer, tick, here])
   const next = Math.min(...results.map(({ expires_at }) => expires_at || Infinity))
   useEffect(() => {
     if (next === Infinity) return

@@ -27,10 +27,14 @@ mod desktop_keys;
 mod driver;
 #[cfg(target_os = "linux")]
 mod dropped;
+#[cfg(target_os = "macos")]
+mod mac;
 #[cfg(target_os = "linux")]
 mod memory;
 #[cfg(any(windows, target_os = "macos", test))]
 mod outside;
+#[cfg(desktop)]
+mod place;
 mod saving;
 mod secret;
 #[cfg(all(feature = "test-driver", target_os = "android"))]
@@ -172,12 +176,7 @@ fn copy_secret(window: tauri::WebviewWindow, text: String) -> Result<bool, Strin
         went.then_some(true)
             .ok_or_else(|| "another program holds the clipboard".to_owned())
     }
-    #[cfg(not(any(
-        windows,
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "linux"
-    )))]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "ios", target_os = "linux")))]
     {
         let _ = (window, text);
         Ok(false)
@@ -266,6 +265,18 @@ fn allow_test_servers<R: tauri::Runtime>(mut context: tauri::Context<R>) -> taur
 #[cfg(desktop)]
 fn to_front(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
+        // While a window is minimized, Tauri only asks for it to come back there, and forgets that it's wanted in front.
+        #[cfg(target_os = "linux")]
+        {
+            use gtk::prelude::GtkWindowExt;
+            let there = window.clone();
+            let _ = window.run_on_main_thread(move || {
+                if let Ok(window) = there.gtk_window() {
+                    window.deiconify();
+                    window.present();
+                }
+            });
+        }
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
@@ -279,6 +290,7 @@ fn page_comes_back(app: &AppHandle) {
     use webview2_com::{
         Microsoft::Web::WebView2::Win32::{
             COREWEBVIEW2_PROCESS_FAILED_KIND,
+            COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
             COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
         },
         ProcessFailedEventHandler,
@@ -287,7 +299,7 @@ fn page_comes_back(app: &AppHandle) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
-    let again = window.clone();
+    let (again, app, began) = (window.clone(), app.clone(), Instant::now());
     let _ = window.with_webview(move |window| {
         let last = Cell::new(None::<Instant>);
         let gone = ProcessFailedEventHandler::create(Box::new(move |view, said| {
@@ -300,6 +312,13 @@ fn page_comes_back(app: &AppHandle) {
             let is_over = last
                 .get()
                 .is_none_or(|last: Instant| last.elapsed().as_secs() > 15);
+            // Then the whole web view is gone, and only a new start helps. One that goes right after that would do so
+            // for ever.
+            if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
+                && began.elapsed().as_secs() > 60
+            {
+                app.request_restart();
+            }
             if kind != COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
                 return Ok(());
             }
@@ -501,7 +520,9 @@ pub fn run() {
     #[cfg(desktop)]
     let builder = builder
         .manage(closing::InCall::default())
-        .on_window_event(closing::on_window_event);
+        .on_window_event(closing::on_window_event)
+        .manage(place::Now::default())
+        .on_window_event(place::on_window_event);
     #[cfg(target_os = "linux")]
     let builder = builder
         .manage(dropped::Dropped::default())
@@ -536,6 +557,18 @@ pub fn run() {
                 && let Err(error) = closing::quit_asks_first(_app)
             {
                 eprintln!("“Quit” in the menu doesn't ask first: {error}");
+            }
+            #[cfg(target_os = "macos")]
+            if matches!(_event, tauri::RunEvent::Ready)
+                && let Err(error) = mac::install(_app)
+            {
+                eprintln!("Notifications or “Quit” don't work as they should: {error}");
+            }
+            #[cfg(desktop)]
+            match _event {
+                tauri::RunEvent::Ready => place::back(_app),
+                tauri::RunEvent::Exit => place::keep(_app),
+                _ => (),
             }
             // Nobody comes back here to have it taken away.
             #[cfg(any(windows, target_os = "macos"))]

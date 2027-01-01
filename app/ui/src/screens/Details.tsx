@@ -132,7 +132,7 @@ export function Details({ room, info, problem, onChange, onClose }: { room: Room
 
         {other && (
           <section className="card">
-            <Checked contact={contact} verified={other.verified} name={other.name ?? shortName(other.user_id)} asked={asked} compare={async () => { setAsked(true); await attempt(run('trust.verify', { user: other.user_id })); setAsked(false) }} />
+            <Checked contact={contact} verified={other.verified} different={other.different} name={other.name ?? shortName(other.user_id)} asked={asked} compare={async () => { setAsked(true); await attempt(run('trust.verify', { user: other.user_id })); setAsked(false) }} />
           </section>
         )}
         <section className="card">
@@ -186,7 +186,7 @@ export function Details({ room, info, problem, onChange, onClose }: { room: Room
       )}
       {asking === 'leave' && (
         <Confirm title={gone ? 'Delete this chat?' : 'Leave this group?'} action={gone ? 'Delete' : 'Leave'} danger onDone={(yes) => (yes ? leave() : setAsking(null))}>
-          <p>{room.over ? 'It goes from your devices.' : info.direct ? info.people.some((one) => one.invited) ? 'It goes from your devices. The other person hasn’t accepted yet, and the invitation goes too.' : 'It goes from your devices. The other person keeps their copy, sees that you left, and can’t write to you there any more.' : `You won’t get new messages from it, and it goes from your devices.${info.people.length > 1 && info.people.every((one) => one.me || one.invited) ? ' Nobody else has accepted yet, and the invitations go too.' : ''}`}{heir && ` You’re its only admin, so ${heir.name ? `${heir.name} (${heir.user_id})` : heir.user_id} becomes one.`}</p>
+          <p>{room.over || (info.direct && room.left) ? 'It goes from your devices.' : info.direct ? info.people.some((one) => one.invited) ? 'It goes from your devices. The other person hasn’t accepted yet, and the invitation goes too.' : 'It goes from your devices. The other person keeps their copy, sees that you left, and can’t write to you there any more.' : `You won’t get new messages from it, and it goes from your devices.${info.people.length > 1 && info.people.every((one) => one.me || one.invited) ? ' Nobody else has accepted yet, and the invitations go too.' : ''}`}{heir && ` You’re its only admin, so ${heir.name ? `${heir.name} (${heir.user_id})` : heir.user_id} becomes one.`}</p>
         </Confirm>
       )}
       {asking === 'block' && other && (
@@ -220,7 +220,11 @@ export function Details({ room, info, problem, onChange, onClose }: { room: Room
           <p>They aren’t told that you blocked them. They stay in the group, still see what you write in it and what you’ve read, and hear and see you in its calls. A chat that you two have alone stays in your list until you leave it.</p>
         </Confirm>
       )}
-      {asking && typeof asking === 'object' && 'user_id' in asking && (
+      {asking && typeof asking === 'object' && 'user_id' in asking && asking.invited && !(info.people.find((one) => one.user_id === asking.user_id)?.invited ?? true) ? (
+        <Confirm title={`${asking.name ?? shortName(asking.user_id)} is in the group now`} action="OK" onDone={over}>
+          <p>They accepted the invitation a moment ago. You can still remove them in the list of people.</p>
+        </Confirm>
+      ) : asking && typeof asking === 'object' && 'user_id' in asking && (
         <Confirm title={asking.invited ? `Take back the invitation to ${asking.name ?? shortName(asking.user_id)}?` : `Remove ${asking.name ?? shortName(asking.user_id)}?`} action={asking.invited ? 'Take it back' : 'Remove'} danger onDone={async (yes) => {
           if (yes) {
             await attempt(run('rooms.remove', { room: room.id, user: asking.user_id }).catch((error) => {
@@ -258,14 +262,14 @@ export function Details({ room, info, problem, onChange, onClose }: { room: Room
 }
 
 /** Whether the user compared pictures with this person, and whether they can. */
-function Checked({ contact, verified, name, asked, compare }: { contact: ReturnType<typeof useContact>; verified?: boolean; name: string; asked: boolean; compare: () => void }) {
+function Checked({ contact, verified, different, name, asked, compare }: { contact: ReturnType<typeof useContact>; verified?: boolean; different?: boolean; name: string; asked: boolean; compare: () => void }) {
   // The server can take some seconds. What this device knows already doesn't wait for it.
   if (!contact && verified) return <Row icon={ShieldCheck} title="Verified" hint="You compared pictures with this person." />
   const keys = contact?.keys
   if (keys === 'needs_update' || keys === 'incomplete') {
     return <Row icon={ShieldAlert} title={keys === 'incomplete' ? 'Security keys incomplete' : 'Needs the new version'} hint={keysMissing(keys, [name], true)} />
   }
-  if (contact?.different) {
+  if (contact?.different ?? different) {
     return <Row icon={ShieldAlert} title="Not verified: the pictures were different" hint="Somebody may be in between. Share nothing private, and compare again in person." end={<Button busy={asked} onClick={compare}>Compare again</Button>} />
   }
   if (contact?.verified) {
@@ -346,7 +350,7 @@ function Invite({ room, already, onClose }: { room: string; already: Person[]; o
   return (
     <Dialog title="Add people" onClose={onClose}>
       <p>They see what is written from now on, not what was said before.</p>
-      <div className="search"><input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Name or @name:server" aria-label="Find people" autoFocus autoCapitalize="none" /></div>
+      <div className="search"><input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Name or @name:server" aria-label="Find people" autoFocus autoCapitalize="none" autoCorrect="off" spellCheck={false} /></div>
       {/* Only the answer got lost, and they were added after all. */}
       {Object.entries(refused).filter(([user]) => !already.some((one) => one.user_id === user)).map(([user, { name, why }]) => <p key={user} className="field-error" role="alert">{name} wasn’t added. {why}</p>)}
       <Said people={people ?? null} lost={lost} query={query} more={more} />
@@ -356,8 +360,8 @@ function Invite({ room, already, onClose }: { room: string; already: Person[]; o
         ))}
         {more && !!people?.length && <p className="small-print">There are more. Type more of the name to see them.</p>}
         <NobodyYet people={found} lost={lost} />
-        {people?.length === 0 && !lost && query.trim() && <Empty title="Nobody found">Check the spelling, or paste the full address. Whoever is in the group already doesn’t show here.</Empty>}
-        {people?.length === 0 && !query.trim() && <Empty title="Whom do you want to add?">Type a name, or paste an address. It looks like @name:server.</Empty>}
+        {people?.length === 0 && !lost && query.trim() && <Empty title="Nobody found">Only people you share a chat with are found by name. For anybody else, type @ and their username. Whoever is in the group already doesn’t show here.</Empty>}
+        {people?.length === 0 && !query.trim() && <Empty title="Whom do you want to add?">Type @ and their username, or paste an address. It looks like @name:server.</Empty>}
       </div>
     </Dialog>
   )

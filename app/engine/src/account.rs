@@ -2360,6 +2360,8 @@ impl Engine {
         });
         let client = active.client.clone();
         active.spawn(async move {
+            // Without a connection, and when the server last said how large a file can be.
+            let (mut minutes, mut asked) = (0, None);
             loop {
                 let mut now = state.get();
                 if matches!(now, SyncState::Idle) {
@@ -2371,7 +2373,18 @@ impl Engine {
                     client.send_queue().set_enabled(true).await;
                     // Known before somebody sends a file, or that one would have to wait for it.
                     let asks = client.clone();
-                    tokio::spawn(async move { drop(asks.load_or_fetch_max_upload_size().await) });
+                    // Whoever runs the server can change it, and some apps run for weeks.
+                    let is_old = asked.is_none_or(|at: Instant| at.elapsed() > ASKS_LIMIT);
+                    if is_old {
+                        asked = Some(Instant::now());
+                    }
+                    minutes = 0;
+                    tokio::spawn(async move {
+                        if is_old && asks.refresh_max_upload_size().await.is_ok() {
+                            return;
+                        }
+                        drop(asks.load_or_fetch_max_upload_size().await);
+                    });
                     if engine.deleting().exists() {
                         let (engine, client) = (engine.clone(), client.clone());
                         tokio::spawn(async move {
@@ -2448,6 +2461,13 @@ impl Engine {
                     else {
                         return;
                     };
+                    // It can have moved while the app runs, and then the next start goes there.
+                    if minutes % 60 == 5
+                        && let Some(saved) = engine.saved_session().await
+                    {
+                        engine.watch_address(&saved.server).await;
+                    }
+                    minutes += 1;
                     let look = async {
                         if crate::http::is_read_along(&server).await {
                             engine.emit("app.read_along", server.host_str().unwrap_or_default());
@@ -2468,6 +2488,9 @@ impl Engine {
         });
     }
 }
+
+/// How long it's taken for granted how large a file can be.
+const ASKS_LIMIT: Duration = Duration::from_secs(6 * 3600);
 
 /// No answer came. When the server answers that it's in trouble, the connection isn't broken.
 fn is_a_break(error: &matrix_sdk::Error) -> bool {

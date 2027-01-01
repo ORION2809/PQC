@@ -4610,7 +4610,24 @@ impl Client {
         if let Some(data) = max_upload_size_lock.get() {
             return Ok(data.to_owned());
         }
+        let upload_size = self.fetch_max_upload_size().await?;
+        match max_upload_size_lock.set(upload_size) {
+            Ok(_) => Ok(upload_size),
+            Err(error) => {
+                Err(Error::Media(MediaError::FetchMaxUploadSizeFailed(error.to_string())))
+            }
+        }
+    }
 
+    /// Asks the homeserver for its `max_upload_size` once more, because it can
+    /// change while the app runs. The one that is known stays if that fails.
+    pub async fn refresh_max_upload_size(&self) -> Result<UInt> {
+        let upload_size = self.fetch_max_upload_size().await?;
+        *self.inner.server_max_upload_size.lock().await = OnceCell::new_with(Some(upload_size));
+        Ok(upload_size)
+    }
+
+    async fn fetch_max_upload_size(&self) -> Result<UInt> {
         // Use the authenticated endpoint when the server supports it.
         let supported_versions = self.supported_versions().await?;
         let use_auth = authenticated_media::get_media_config::v1::Request::PATH_BUILDER
@@ -4625,18 +4642,11 @@ impl Client {
             self.send(media::get_media_config::v3::Request::default()).await?.upload_size
         };
 
-        let Some(upload_size) = upload_size else {
-            return Err(Error::Media(MediaError::FetchMaxUploadSizeFailed(
+        upload_size.ok_or_else(|| {
+            Error::Media(MediaError::FetchMaxUploadSizeFailed(
                 "the homeserver does not advertise `m.upload.size`".to_owned(),
-            )));
-        };
-
-        match max_upload_size_lock.set(upload_size) {
-            Ok(_) => Ok(upload_size),
-            Err(error) => {
-                Err(Error::Media(MediaError::FetchMaxUploadSizeFailed(error.to_string())))
-            }
-        }
+            ))
+        })
     }
 
     /// The settings to use for decrypting events.
@@ -6823,6 +6833,22 @@ pub(crate) mod tests {
         client.load_or_fetch_max_upload_size().await.unwrap();
 
         assert_eq!(*client.inner.server_max_upload_size.lock().await.get().unwrap(), uint!(2));
+    }
+
+    #[async_test]
+    async fn test_a_new_max_upload_size_is_learned() {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+
+        server.mock_authenticated_media_config().ok(uint!(1)).mock_once().mount().await;
+        assert_eq!(client.load_or_fetch_max_upload_size().await.unwrap(), uint!(1));
+        server.mock_authenticated_media_config().ok(uint!(2)).mock_once().mount().await;
+        assert_eq!(client.load_or_fetch_max_upload_size().await.unwrap(), uint!(1));
+        assert_eq!(client.refresh_max_upload_size().await.unwrap(), uint!(2));
+        assert_eq!(client.load_or_fetch_max_upload_size().await.unwrap(), uint!(2));
+        // The server doesn't answer, and what it said last still holds.
+        assert!(client.refresh_max_upload_size().await.is_err());
+        assert_eq!(client.load_or_fetch_max_upload_size().await.unwrap(), uint!(2));
     }
 
     #[async_test]

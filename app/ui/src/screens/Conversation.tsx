@@ -216,7 +216,9 @@ function OpenChat({ room }: { room: RoomSummary }) {
   const { people: strangers, out: takenOut, by: invitedBy } = useStrangers(room.id, seen, memberEvents)
   /** Whether the text box is there, and not one of the lines that stand in its place below. */
   const writable = !room.over && !(room.contact && (room.blocked || room.left)) && !changed.length && !strangers.length && room.encrypted && !keys.nobody
-  useEffect(() => void reload(), [memberEvents, room.direct, room.people, room.name, room.avatar, details, reload])
+  const begun = useRef(false)
+  // What the chat begins with is asked for already.
+  useEffect(() => void (begun.current ? reload() : (begun.current = true)), [memberEvents, room.direct, room.people, room.name, room.avatar, details, reload])
 
   const status = writing.length
     ? writing.length === 1 ? `${!room.direct ? `${called(writing[0])} is ` : room.contact && (room.twin || same.has(room.contact)) ? `${room.contact} · ` : ''}typing` : `${writing.length} people are typing`
@@ -248,7 +250,7 @@ function OpenChat({ room }: { room: RoomSummary }) {
         {!chat || chat.loading ? (
           <div className="timeline loading"><span className="spinner" aria-label="Loading messages" /></div>
         ) : chat.problem ? (
-          <div className="timeline"><Empty title="This chat didn’t open" action={<Button onClick={() => void openChat(room.id)}>Try again</Button>}>{chat.problem}</Empty></div>
+          <div className="timeline" role="alert"><Empty title="This chat didn’t open" action={<Button onClick={() => void openChat(room.id)}>Try again</Button>}>{chat.problem}</Empty></div>
         ) : (
           <Timeline room={room} details={details} items={chat.items} sure={chat.sure} told={chat.told ?? 0} atStart={chat.atStart || Boolean(chat.refused)} refused={chat.refused} writable={writable} me={me} nameOf={nameOf} called={called} same={same} timer={info?.disappearing} onEdit={setEditing} />
         )}
@@ -894,6 +896,7 @@ function AllOfIt({ room, details, items, sure, told, atStart, refused, writable,
   useEffect(() => () => clearTimeout(rests.current), [])
   const newestBefore = useRef(markOf(arrived))
   const lastBefore = useRef(last && keyOf(last))
+  const saidLast = useRef<string | null | undefined>('')
   const away = useRef(false)
   /** What came meanwhile wasn't on the screen either. */
   const unseen = useRef(false)
@@ -908,7 +911,10 @@ function AllOfIt({ room, details, items, sure, told, atStart, refused, writable,
     // When the last one has disappeared, an older one of theirs can be the last now. One that isn't sent yet has the time of this device.
     const wrote = last?.own && keyOf(last) !== lastBefore.current && (last.state !== 'sent' || last.at >= (newestBefore.current?.at ?? 0))
     if (wrote) {
-      setNewFrom(undefined)
+      // Whoever answers the first of many still finds the line above the ones they haven't got to.
+      // It gets another name once the server has it, and is the same message all the same.
+      if (last.transaction !== saidLast.current && !waiting(placeOf(shown, gotTo.current))) setNewFrom(undefined)
+      saidLast.current = last.transaction
       setUnsure(false)
     }
     else if (newestBefore.current && news.length && !away.current && (!inView() || !isHere() || covered || (cameAsleep(news[0].at) && slept.current !== lastSleep()))) {
@@ -919,6 +925,8 @@ function AllOfIt({ room, details, items, sure, told, atStart, refused, writable,
       slept.current = lastSleep()
       setNewFrom(keyOf(news[0]))
     }
+    // They came while someone reads further up, and the arrow goes to the first of them.
+    else if (!atEnd && newestBefore.current && news.length && !missed) setNewFrom(keyOf(news[0]))
     newestBefore.current = markOf(arrived)
     lastBefore.current = last && keyOf(last)
     if (atEnd) return

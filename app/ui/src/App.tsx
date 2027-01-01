@@ -11,7 +11,7 @@ import { Button, Confirm, Dialog, Mark, Toasts } from './parts/basics'
 import { Boundary, Failed } from './parts/Boundary'
 import { useAutoLock } from './lock'
 import { useNotifications } from './notifications'
-import { app, attempt, beingWritten, connection, readAlong, refusedToday, recoveryInSettings, recoveryKept, recoveryLater, recoveryRefused, refresh, say, textSize, theme, today, usePart, useStore, wentBack, wouldLose } from './store'
+import { app, attempt, beingWritten, connection, dayIs, readAlong, refusedToday, recoveryInSettings, recoveryKept, recoveryLater, recoveryRefused, refresh, say, textSize, theme, today, usePart, useStore, wentBack, wouldLose } from './store'
 import { ENDS_WITH_WINDOW, inShell, whenClosed } from './system'
 
 /** In a new day and in another time zone, whatever shows a time is written anew. Nobody loses what they're filling in. */
@@ -20,7 +20,7 @@ function useTimes() {
   useEffect(() => {
     const look = () => {
       if (travelled()) trips++
-      const day = `${new Date().toDateString()} ${trips}`
+      const day = dayIs(trips)
       if (day !== today.get()) today.set(day)
     }
     const timer = setInterval(look, 5000)
@@ -115,16 +115,18 @@ function Closing() {
   const on = calls || holds || writes
   // With app lock on, closing the window locks a Mac's too, and then a voice message or files are lost.
   const locks = useStore(app).has_passcode
-  const [asked, setAsked] = useState(false)
-  useEffect(() => void inShell('in_call', { on: ENDS_WITH_WINDOW ? on : calls || Boolean(holds && locks), holds: on, asked }), [on, calls, holds, locks, asked])
-  useEffect(() => whenClosed(() => setAsked(true)), [])
+  const [asked, setAsked] = useState<'window' | 'app' | null>(null)
+  useEffect(() => void inShell('in_call', { on: ENDS_WITH_WINDOW ? on : calls || Boolean(holds && locks), holds: on, asked: Boolean(asked) }), [on, calls, holds, locks, asked])
+  useEffect(() => whenClosed(setAsked), [])
   // The question was about a call that is over, or files that have gone out.
-  useEffect(() => { if (!on) setAsked(false) }, [on])
+  useEffect(() => { if (!on) setAsked(null) }, [on])
   if (!asked || !on) return null
+  // There only the window goes, and the app stays.
+  const onlyWindow = asked === 'window' && !ENDS_WITH_WINDOW
   if (!calls && !holds) return (
     <Confirm title="Close Nacre while it saves a file?" action="Close" danger onDone={async (yes) => {
       if (yes) await inShell('close_app')
-      setAsked(false)
+      setAsked(null)
     }}>
       <p>The file is only complete once Nacre says “Saved.” Otherwise you can save it again from the chat later.</p>
     </Confirm>
@@ -132,20 +134,20 @@ function Closing() {
   if (!calls) return (
     <Confirm title="Close Nacre without sending?" action="Close" danger onDone={async (yes) => {
       if (yes) await inShell('close_app')
-      setAsked(false)
+      setAsked(null)
     }}>
       <p>There are files or a voice message that haven’t been sent yet. They’re gone when Nacre closes.</p>
     </Confirm>
   )
   return (
-    <Confirm title="Leave the call and close Nacre?" action="Close" danger onDone={async (yes) => {
+    <Confirm title={onlyWindow ? 'Leave the call and close the window?' : 'Leave the call and close Nacre?'} action="Close" danger onDone={async (yes) => {
       if (yes) {
         await Promise.race([leaveCall(), new Promise((then) => setTimeout(then, 3000))]).catch(() => {})
         await inShell('close_app')
       }
-      setAsked(false)
+      setAsked(null)
     }}>
-      <p>Messages and calls reach you only while it’s open. You can make the window small instead.</p>
+      <p>{!onlyWindow ? 'Messages and calls reach you only while it’s open.' : locks ? 'Nacre locks then, and messages and calls reach you once you’ve unlocked it.' : 'Messages and calls still reach you then.'} You can make the window small instead.</p>
     </Confirm>
   )
 }

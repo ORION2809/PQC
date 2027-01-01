@@ -31,6 +31,8 @@ export function Home() {
       }
       // What somebody wrote or picked in a window would go with it.
       const free = !document.querySelector(OPEN_WINDOWS)
+      // Nobody sees which chat is open behind a call that fills the window.
+      const behind = Boolean(document.querySelector('.call'))
       if (command && key === 'n') {
         event.preventDefault()
         if (free) setSheet('new')
@@ -41,6 +43,7 @@ export function Home() {
       }
       if (command && key === 'k') {
         event.preventDefault()
+        if (behind) return
         const field = () => document.querySelector<HTMLInputElement>('.chat-list input[type=search]')
         // In a narrow window the open chat covers the list. Without this the name would go out as a message.
         if (openRoom.get() && !field()?.getClientRects().length && !document.querySelector(OPEN_WINDOWS)) {
@@ -55,7 +58,7 @@ export function Home() {
         }
         field()?.focus()
       }
-      if (event.altKey && !writes && (event.key === 'ArrowDown' || event.key === 'ArrowUp') && !document.querySelector(OPEN_WINDOWS)) {
+      if (event.altKey && !writes && !behind && (event.key === 'ArrowDown' || event.key === 'ArrowUp') && !document.querySelector(OPEN_WINDOWS)) {
         // As they stand in the list: pinned ones first, and only those of the chosen kind.
         const all = [...document.querySelectorAll<HTMLElement>('.chat-list [data-room]')]
         const at = all.findIndex((one) => one.dataset.room === openRoom.get())
@@ -83,7 +86,13 @@ export function Home() {
   // On a phone, or enlarged, the list takes the place of the chat. Whoever goes by the keyboard goes on where they were.
   const last = useRef<string | null>(null)
   useEffect(() => {
-    if (room) return void (last.current = room)
+    if (room) {
+      last.current = room
+      // There the row that was tapped is gone, and a screen reader would say nothing of the chat that came instead.
+      const at = document.activeElement
+      if (matchMedia('(max-width: 760px)').matches && (!at || at === document.body || at.closest('.chat-list'))) document.querySelector<HTMLElement>('.conversation-title')?.focus({ preventScroll: true })
+      return
+    }
     const at = last.current
     last.current = null
     if (at && (document.activeElement === document.body || !document.activeElement)) document.querySelector<HTMLElement>(`.chat-list [data-room="${CSS.escape(at)}"]`)?.focus({ preventScroll: true })

@@ -4,9 +4,9 @@ import { flushSync } from 'react-dom'
 import { code, run } from '../engine'
 import { clock, exactly, FILE_WORDS, gist, isOnlyEmoji, length, letters, machine, membership, membershipOfMany, profileChange, size, thumbnail, shortName, counted } from '../format'
 import { callWords, setting } from '../notes'
-import { COMES_BY_ITSELF, DRAWN_SMALL, hold as keep, mediaUrl, playUrl, plays, askedLast, quietSince, useSame, silence, useDeletedThere, useNotHere, VoiceRecorder, letGo } from '../media'
+import { COMES_BY_ITSELF, DRAWN_SMALL, heardUntil, hold as keep, mediaUrl, playUrl, plays, askedLast, quietSince, useSame, silence, useDeletedThere, useNotHere, VoiceRecorder, letGo } from '../media'
 import { shownName } from '../pictures'
-import { calledThen, direction, elsewhere, fileName, links, pieces, plainName, steady, unpiled } from '../names'
+import { calledThen, direction, elsewhere, fileName, INDIC, links, pieces, plainName, steady, unpiled } from '../names'
 import { attempt, beingWritten, isGoneFor, notToBeSent, saves, say, today, useStore } from '../store'
 import { APPLE_TOUCH, openLink, saveFile } from '../system'
 import type { FileInfo, Item, Quote } from '../types'
@@ -183,7 +183,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, w
           )}
           {canAct && (
             <span className="message-tools">
-              <IconButton icon={SmilePlus} label="React" aria-haspopup="menu" aria-description="Also forward, copy, edit and delete" size={17} onClick={(event) => setMenu(spot(event))} />
+              <IconButton icon={SmilePlus} label="React" aria-haspopup="menu" aria-description="Also forward, copy, edit and delete" size={17} onMouseDown={(event) => event.preventDefault()} onClick={(event) => setMenu(spot(event))} />
               {writable && <IconButton icon={CornerUpLeft} label="Reply" size={17} onClick={() => onReply(item)} />}
             </span>
           )}
@@ -250,10 +250,11 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, w
   )
 })
 
+/** With a mouse, the keyboard stays where it was. Whoever writes on would take the reaction back with the next space. */
 function Reaction({ sign, mine, names, count, over, onPress, onWho }: { sign: string; mine: boolean; names: string[]; count: number; over: boolean; onPress: () => void; onWho: (at: { x: number; y: number }) => void }) {
   const hold = useHold(onWho)
   return (
-    <button type="button" aria-pressed={mine} onClick={onPress} disabled={over} title={names.join(', ')} aria-label={`${sign}, ${names.map((one) => (one === 'You' ? 'you' : one)).join(', ')}`} {...hold} onContextMenu={(event) => { event.preventDefault(); onWho(spot(event)) }}>
+    <button type="button" aria-pressed={mine} onMouseDown={(event) => event.preventDefault()} onClick={onPress} disabled={over} title={names.join(', ')} aria-label={`${sign}, ${names.map((one) => (one === 'You' ? 'you' : one)).join(', ')}`} {...hold} onContextMenu={(event) => { event.preventDefault(); onWho(spot(event)) }}>
       {sign}{count > 1 && <small>{count}</small>}
     </button>
   )
@@ -328,8 +329,8 @@ function linked(text: string, mentions: string[] | undefined, nameOf: (user: str
   const then = users.length ? calledThen(text, users, (user) => [nameOf(user), shortName(user)], answered) : null
   const names = users.flatMap((user) => [`@${nameOf(user)}`, `@${shortName(user)}`, `@${then!.get(user) ?? ''}`]).filter((name) => name.length > 1).sort((a, b) => b.length - a.length)
   const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  // “@Jonas” isn't Jo, also when Jonas isn't in the chat. In the east, words stand right behind a name.
-  const named = names.length ? new RegExp(`(${names.map((name) => escape(name).replace(/^@/, '[@＠]')).join('|')})(?!(?![\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}])[\\p{L}\\p{M}\\p{N}])`, 'giu') : null
+  // “@Jonas” isn't Jo, also when Jonas isn't in the chat. In the east, words stand right behind a name, and in India endings do.
+  const named = names.length ? new RegExp(`(${names.map((name) => escape(name).replace(/^@/, '[@＠]')).join('|')})(?!(?![\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}${INDIC}])[\\p{L}\\p{M}\\p{N}])`, 'giu') : null
   const marked = (part: string, key: number): ReactNode[] =>
     named && parts.length <= MOST_PARTS && part.split(named).length <= MOST_PARTS ? part.split(named).map((one, index) => (index % 2 ? <span key={`${key} ${index}`} className="mention">{one}</span> : pieces(one))).flat() : pieces(part)
   const whole = unpiled(steady(text))
@@ -587,7 +588,9 @@ function Sound({ file, voice, sent }: { file: FileInfo; voice: boolean; sent: bo
   const audio = useRef<HTMLAudioElement | null>(null)
   const [playing, setPlaying] = useState(false)
   useStays(playing)
-  const [at, setAt] = useState(0)
+  // Without its key: this can be written down once more while the app locks.
+  const place = 'file' in file.source ? file.source.file.url : file.source.url
+  const [at, setAt] = useState(() => heardUntil.get(place) ?? 0)
   /** Files from elsewhere don't say how long they are. */
   const [found, setFound] = useState(0)
   const total = file.info?.duration || found
@@ -601,7 +604,14 @@ function Sound({ file, voice, sent }: { file: FileInfo; voice: boolean; sent: bo
   const [waits, setWaits] = useState(false)
   useEffect(() => {
     here.current = true
-    return () => { here.current = false; audio.current?.pause(); release.current() }
+    return () => {
+      here.current = false
+      const player = audio.current
+      player?.pause()
+      if (player && !finished.current && player.currentTime > 1) heardUntil.set(place, player.currentTime * 1000)
+      else if (player) heardUntil.delete(place)
+      release.current()
+    }
   }, [])
   async function toggle() {
     // Whoever taps again because it takes a while would hear it twice.
@@ -617,6 +627,9 @@ function Sound({ file, voice, sent }: { file: FileInfo; voice: boolean; sent: bo
       if (!url || !here.current || interrupted() || !last()) return
       release.current = keep(file.source)
       const player = (audio.current = new Audio(url))
+      // They looked into another chat, and go on where they were.
+      const from = (heardUntil.get(place) ?? 0) / 1000
+      if (from) player.currentTime = from
       player.ontimeupdate = () => setAt(player.currentTime * 1000)
       player.onplay = () => {
         finished.current = false

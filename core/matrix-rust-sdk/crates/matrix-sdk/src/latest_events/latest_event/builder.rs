@@ -682,6 +682,20 @@ impl BufferOfValuesForLocalEvents {
         }
     }
 
+    /// Not part of the upstream SDK: whether this is about something in the
+    /// send queue that isn't known here. The app can have been closed right
+    /// after it was written, before the store heard that it's the latest one.
+    pub fn misses(&self, update: &RoomSendQueueUpdate) -> bool {
+        match update {
+            RoomSendQueueUpdate::SendError { transaction_id, .. }
+            | RoomSendQueueUpdate::RetryEvent { transaction_id }
+            | RoomSendQueueUpdate::ReplacedLocalEvent { transaction_id, .. } => {
+                self.position(transaction_id).is_none()
+            }
+            _ => false,
+        }
+    }
+
     /// Get the last [`LatestEventValue`].
     fn last(&self) -> Option<&(OwnedTransactionId, LatestEventValue)> {
         self.buffer.last()

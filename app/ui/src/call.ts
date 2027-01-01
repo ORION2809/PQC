@@ -835,7 +835,11 @@ async function connect(ticket: Ticket) {
   const speaker = audiooutput && (await devices('audiooutput')).some((one) => one.deviceId === audiooutput)
   if (turn !== mine) throw { code: 'left', message: 'You hung up.' }
   const keys = new Keys()
-  const worker = new MediaWorker()
+  const worker = await opener()
+  if (turn !== mine) {
+    worker.terminate()
+    throw { code: 'left', message: 'You hung up.' }
+  }
   if (heardBefore?.call === ticket.call && heardBefore.all) worker.postMessage({ kind: 'heard before', data: heardBefore.all })
   const room = new Room({
     encryption: { keyProvider: keys, worker },
@@ -967,6 +971,12 @@ async function connect(ticket: Ticket) {
   })
   room.on(RoomEvent.TrackUnsubscribed, (track) => takeOff(track))
   room.on(RoomEvent.EncryptionError, (error, participant) => {
+    if (!error) {
+      // Not one frame, but the whole part that opens them has broken. Without it nobody hears anything.
+      if (broke.call !== ticket.call) broke = { call: ticket.call, times: 0 }
+      if (live?.room === room && broke.times++ < 3) void recover(false)
+      return
+    }
     console.warn('A frame couldn’t be opened', participant?.identity, error.message)
     if (participant && !participant.isLocal) {
       live?.undecodable.add(participant.identity)
@@ -1015,13 +1025,35 @@ let repairs = 0
  *  would wait for that. */
 const lineIsBack = () => void run('app.wake').catch(() => {})
 
-async function recover() {
+/** How often what opens the frames has broken in one call. */
+let broke = { call: '', times: 0 }
+/** What locks and opens the frames, in a thread of its own. If that doesn't start, the call would go on without a sound. */
+async function opener() {
+  for (let times = 0; times < 3; times++) {
+    const worker = new MediaWorker()
+    const runs = await new Promise<boolean>((done) => {
+      worker.addEventListener('message', () => done(true), { once: true })
+      worker.addEventListener('error', ({ message, lineno }) => {
+        console.warn('What opens the call has broken', message, lineno)
+        done(false)
+      })
+      setTimeout(() => done(false), 10_000)
+      worker.postMessage({ kind: 'heard' })
+    })
+    if (runs) return worker
+    worker.terminate()
+  }
+  throw new Error('The call couldn’t be protected. Try again.')
+}
+
+/** `hears`: with a connection that still works the call goes on until there's a ticket for the new one. */
+async function recover(hears = true) {
   const now = call.get()
   if (recovering || !now || !live || now.status === 'connecting') return
   recovering = true
   const mine = turn
   try {
-    await joinAgain()
+    await joinAgain(hears)
   } finally {
     // Hanging up has ended it already, and the next call can be under repair by now.
     if (turn === mine) {
@@ -1031,19 +1063,27 @@ async function recover() {
   }
 }
 
-async function joinAgain() {
+const works = () => live?.room.state === ConnectionState.Connected
+
+async function joinAgain(hears: boolean) {
   // Someone can hang up at any moment here, and begin another call.
   const mine = turn
   const over = () => turn !== mine
   const wasAlone = alone && !unsure
   unsure = !wasAlone
   for (const pause of [0, 1000, 3000, 6000, 10_000]) {
-    call.set((value) => value && { ...value, status: 'reconnecting', seats: [] })
+    const goesOn = hears && works()
+    if (!goesOn) call.set((value) => value && { ...value, status: 'reconnecting', seats: [] })
     await wait(pause)
     if (over()) return
-    await drop()
     try {
-      const ticket = await run<Ticket>('calls.ticket')
+      // The chat server can be away for a moment while people hear each other very well.
+      const early = goesOn ? await run<Ticket>('calls.ticket') : null
+      if (over()) return
+      call.set((value) => value && { ...value, status: 'reconnecting', seats: [] })
+      await drop()
+      if (over()) return
+      const ticket = early ?? (await run<Ticket>('calls.ticket'))
       if (over()) return
       // It ends by itself when someone hangs up from here on.
       await connect(ticket)
@@ -1077,6 +1117,11 @@ async function joinAgain() {
     }
   }
   if (over()) return
+  if (hears && works()) {
+    const { room } = live!
+    void wait(30_000).then(() => { if (live?.room === room && works()) void recover() })
+    return
+  }
   say('The call was cut off.', 'error')
   await leaveCall()
 }
@@ -1122,9 +1167,18 @@ async function pictures(room: Room) {
 const switchedOff = (room: Room, person: string) =>
   [...(room.remoteParticipants.get(person)?.videoTrackPublications.values() ?? [])].some(({ source, isMuted }) => source === Track.Source.Camera && isMuted)
 
+/** One picture, from the beginning. */
+async function fetchAnew(room: Room, person: string) {
+  const pictures = [...(room.remoteParticipants.get(person)?.videoTrackPublications.values() ?? [])].filter(({ source, isMuted }) => source === Track.Source.Camera && !isMuted)
+  for (const one of pictures) one.setSubscribed(false)
+  await wait(300)
+  for (const one of pictures) one.setSubscribed(true)
+}
+
 /** After a break the media server sometimes stays silent. Then only a new connection helps. */
 async function checkPictures(room: Room, before: string[]) {
   let last = await pictures(room)
+  const fetched = new Set<string>()
   const still = new Map<string, number>()
   for (let look = 0; look < 10; look++) {
     await wait(2000)
@@ -1137,7 +1191,11 @@ async function checkPictures(room: Room, before: string[]) {
         : room.remoteParticipants.has(person) && !switchedOff(room, person)
       still.set(person, stands ? (still.get(person) ?? 0) + 1 : 0)
     }
-    if ([...still.values()].some((times) => times >= 3)) {
+    const stuck = [...still].filter(([, times]) => times >= 3).map(([person]) => person)
+    // While others move, this line is fine, and it's the line of that one person, or only this one picture.
+    if (stuck.length && [...now].some(([person, frames]) => frames > (last.get(person) ?? 0))) {
+      for (const person of stuck) if (!fetched.has(person)) { fetched.add(person); still.set(person, 0); void fetchAnew(room, person) }
+    } else if (stuck.length) {
       if (repairs++ < 3) await recover()
       return
     }

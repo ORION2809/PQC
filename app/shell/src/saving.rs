@@ -43,7 +43,7 @@ pub async fn save_begin(
     secret: Option<bool>,
 ) -> Result<Option<u32>, String> {
     static NUMBER: AtomicU32 = AtomicU32::new(0);
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", windows))]
     let ending = name
         .rsplit_once('.')
         .map(|(_, ending)| ending.to_lowercase());
@@ -54,6 +54,19 @@ pub async fn save_begin(
     let asks = match &ending {
         Some(ending) => asks.add_filter("", &[ending.as_str()]),
         None => asks,
+    };
+    // Windows takes the name as somebody types it. Without a kind, “holiday” for a photo is a file that nothing opens.
+    #[cfg(windows)]
+    let asks = match &ending {
+        Some(ending)
+            if ending.len() <= 5 && ending.chars().all(|one| one.is_ascii_alphanumeric()) =>
+        {
+            asks.add_filter(
+                format!("{} file", ending.to_uppercase()),
+                &[ending.as_str()],
+            )
+        }
+        _ => asks,
     };
     #[cfg(desktop)]
     let asks = asks.set_parent(&window);

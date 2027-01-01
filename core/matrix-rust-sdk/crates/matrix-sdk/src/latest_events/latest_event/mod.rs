@@ -199,6 +199,10 @@ impl LatestEvent {
         power_levels: Option<&RoomPowerLevels>,
     ) {
         self.look_into_send_queue().await;
+        if self.buffer_of_values_for_local_events.misses(send_queue_update) {
+            self.ask_send_queue_again();
+            self.look_into_send_queue().await;
+        }
 
         let current_event = self.current_value.get().await;
         let new_value = Builder::new_local(
@@ -996,6 +1000,49 @@ mod tests_latest_event {
         let mut latest_event = With::inner(LatestEvent::new(&weak_room, None));
         latest_event.update_with_event_cache(&cache, me, None).await;
         shows(&latest_event).await;
+    }
+
+    /// The app was closed right after somebody wrote something, before the store
+    /// heard that it's the latest. After the start it can't be sent.
+    #[async_test]
+    async fn test_what_was_written_right_before_the_end_shows_that_it_failed() {
+        use ruma::events::{AnyMessageLikeEventContent, room::message::RoomMessageEventContent};
+
+        let room_id = room_id!("!r0");
+        let me = user_id!("@me:localhost");
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let f = EventFactory::new().room(room_id).sender(me);
+        let said = f.text_msg("before").event_id(event_id!("$before"));
+        let room = server
+            .sync_room(&client, JoinedRoomBuilder::new(room_id).add_timeline_event(said))
+            .await;
+        let (cache, _drop_handles) = client.event_cache().unwrap().room(room_id).await.unwrap();
+        let queue = room.send_queue();
+        queue.set_enabled(false);
+        let (_, mut updates) = queue.subscribe().await.unwrap();
+        let text = RoomMessageEventContent::text_plain("too late");
+        queue.send(AnyMessageLikeEventContent::RoomMessage(text)).await.unwrap();
+        let RoomSendQueueUpdate::NewLocalEvent(echo) = updates.recv().await.unwrap() else {
+            panic!("it was written just now")
+        };
+
+        // The app starts again, and what it kept says nothing of the message.
+        let weak_room = WeakRoom::new(client.downgrade(), room_id.to_owned());
+        let mut latest_event = With::inner(LatestEvent::new(&weak_room, None));
+        latest_event.update_with_event_cache(&cache, me, None).await;
+        let failed = RoomSendQueueUpdate::SendError {
+            transaction_id: echo.transaction_id,
+            error: std::sync::Arc::new(crate::Error::UnknownError("no".to_owned().into())),
+            is_recoverable: false,
+        };
+        latest_event.update_with_send_queue(&failed, &cache, me, None).await;
+        assert_matches!(latest_event.current_value.get().await, LatestEventValue::LocalCannotBeSent(value) => {
+            let content = value.content.deserialize().unwrap();
+            assert_matches!(content, AnyMessageLikeEventContent::RoomMessage(message) => {
+                assert_eq!(message.body(), "too late");
+            });
+        });
     }
 
     /// A message was sent, and more was said at once than the channel holds.

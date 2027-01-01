@@ -26,9 +26,10 @@ pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
     let (window, paths) = (window.clone(), paths.clone());
     // A file on another computer can take a while.
     std::thread::spawn(move || {
+        let (links, paths) = links_in(paths);
         let all = paths.len();
         let mut files = only_files(paths);
-        // Folders, and links from a browser.
+        // Folders, for example.
         let left_out = all - files.len();
         let more = files.len().saturating_sub(MOST_FILES);
         files.truncate(MOST_FILES);
@@ -37,7 +38,7 @@ pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
         *dropped.0.lock().unwrap() = files.into_iter().map(Some).collect();
         drop(window.emit(
             "dropped",
-            serde_json::json!({ "names": names, "left_out": left_out, "more": more }),
+            serde_json::json!({ "names": names, "left_out": left_out, "more": more, "links": links }),
         ));
     });
 }
@@ -54,6 +55,17 @@ pub async fn read_dropped(index: usize, dropped: State<'_, Dropped>) -> Result<R
         Ok(Ok(bytes)) => Ok(Response::new(bytes)),
         _ => Err("That file can’t be read.".to_owned()),
     }
+}
+
+/// A link that somebody drags out of a browser comes as if it were a file.
+fn links_in(paths: Vec<PathBuf>) -> (Vec<String>, Vec<PathBuf>) {
+    let is_link = |path: &PathBuf| {
+        let words = path.to_string_lossy();
+        words.starts_with("https://") || words.starts_with("http://")
+    };
+    let (links, paths): (Vec<_>, Vec<_>) = paths.into_iter().partition(is_link);
+    let links = links.iter().map(|one| one.to_string_lossy().into_owned());
+    (links.collect(), paths)
 }
 
 fn only_files(paths: Vec<PathBuf>) -> Vec<PathBuf> {
@@ -94,6 +106,9 @@ mod tests {
 
         let device = PathBuf::from("/dev/zero");
         let paths = vec![photo.clone(), folder.clone(), device, folder.join("none")];
+        let (links, paths) = links_in([vec!["https://example.org/a?b=c".into()], paths].concat());
+        assert_eq!(links, ["https://example.org/a?b=c"]);
+        assert_eq!(paths.len(), 4);
         let files = only_files(paths);
         assert_eq!(files, [photo.clone()]);
         assert_eq!(name_of(&photo), "photo.jpg");

@@ -58,7 +58,7 @@ export function useNotifications(state: AppState) {
   useEffect(() => {
     if (!me) return
     // The list can be here before this is, and then the next one has news already.
-    const known = rooms.get()
+    const known = rooms.get(), started = Date.now()
     let before = known && new Map(known.map((room) => [room.id, room]))
     if (known && PHONE && inApp) knowOlder(known)
     if (known) showUnread(unreadIn(known))
@@ -104,6 +104,9 @@ export function useNotifications(state: AppState) {
       // One person’s invitations make themselves heard once, until they’re answered.
       const waiting = (user?: string) => !!user && [...before!.values()].some((room) => room.invited && room.inviter?.user_id === user)
       for (const room of list) if (since.get(room.id)?.at !== room.at) since.set(room.id, { at: room.at, seen: before ? Date.now() : 0, told: false })
+      // What came after the start, and before the first list, is news too. With a clock that is far behind, nothing tells it apart.
+      const isFresh = ({ invited, unread, at }: RoomSummary) => !invited && unread > 0 && (at ?? 0) > started && at! < Date.now() + 60_000
+      if (!before && !(PHONE && inApp)) before = new Map(list.map((room) => [room.id, isFresh(room) ? { ...room, unread: 0, at: null } : room]))
       for (const room of before ? list : []) {
         const old = before!.get(room.id)
         // The number alone isn't enough: reading one message and getting the next can arrive as one change.

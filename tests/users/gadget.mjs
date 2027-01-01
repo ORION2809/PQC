@@ -342,7 +342,8 @@ export class Gadget {
       if (now.dialogs.some((one) => one.startsWith('Send it to '))) return 'asked'
       quiet = now.waiting?.some((one) => one.command === 'timeline.edit') ? 0 : quiet + 1
       return quiet > 5
-    }, 5000, 100)
+      // Without a connection the engine asks the server for a while who is in the chat.
+    }, 40_000, 100)
     if (asked === 'asked') await this.button('Send').last().click()
   }
 

@@ -439,6 +439,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: nacre-${{ matrix.os }}-unsigned
+          retention-days: 1
           path: |
             app/target/release/bundle/**/*.deb
             app/target/release/bundle/**/*.AppImage
