@@ -191,7 +191,12 @@ export function around(text: string, query: string): string {
   const typed = folded(query.trim().split(/\s+/)[0] ?? '')
   let word = typed.replace(/^[\p{P}\p{S}]+/u, '').replace(/[\p{P}\p{S}]+$/u, '') || typed
   const parts = text.split(/(\s+)/)
-  const find = () => (word ? parts.findIndex((part) => folded(part).includes(word)) : -1)
+  // The search goes by how a word begins. The same letters can stand in the middle of another one before it.
+  const find = () => {
+    if (!word) return -1
+    const at = parts.findIndex((part) => hasWord(part, word))
+    return at < 0 ? parts.findIndex((part) => folded(part).includes(word)) : at
+  }
   let at = find()
   // “follow-up” finds “follow up” too.
   if (at < 0) {

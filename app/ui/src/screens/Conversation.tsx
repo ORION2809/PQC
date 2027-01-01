@@ -9,7 +9,7 @@ import { listen, run, words } from '../engine'
 import { countsAsUnread, gist, inOneLine, isBubble, people, day, keysOf, withDays, OVER, shortName, shownState, exactly, counted } from '../format'
 import { twins } from '../names'
 import { goesInOrOut, howCallsEnded } from '../ended'
-import { inView, isCovered, isHere, OPEN_WINDOWS, RETURNED } from '../system'
+import { inView, isCovered, isHere, OPEN_WINDOWS, PHONE, RETURNED } from '../system'
 import { type Absence, absences, heardOf, keepHeard, lifeNow, answerOf, answersNothing, app, attempt, cameAsleep, chats, connection, draftOf, followed, identities, keepAnswer, keyNews, keepDraft, lastSleep, leftOver, loadOlder, markedHere, markRead, NEW_AT_MOST, notToBeSent, openChat, openRoom, say, shorten, stillWaits, today, typing, useOne, usePart, useStore, waitingVoice, waitsThere, wantedEvent, rooms } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
@@ -217,7 +217,7 @@ function OpenChat({ room }: { room: RoomSummary }) {
 
   const status = writing.length
     ? writing.length === 1 ? `${!room.direct ? `${called(writing[0])} is ` : room.contact && (room.twin || same.has(room.contact)) ? `${room.contact} · ` : ''}typing` : `${writing.length} people are typing`
-    : room.direct ? `${contact?.different ? 'Not verified · ' : contact?.verified ? 'Verified · ' : contact?.invited ? 'Hasn’t accepted yet · ' : ''}${contact?.user_id ?? room.contact ?? ''}` : people(!info ? room.people : info.complete === false ? Math.max(room.people, info.people.length) : info.people.length, room.over)
+    : room.direct ? `${contact?.different ? 'Not verified · ' : contact?.invited ? 'Hasn’t accepted yet · ' : contact?.verified ? 'Verified · ' : ''}${contact?.user_id ?? room.contact ?? ''}` : people(!info ? room.people : info.complete === false ? Math.max(room.people, info.people.length) : info.people.length, room.over)
   const tone = wary ? 'wary' : writing.length ? 'writing' : contact?.verified ? 'safe' : ''
 
   return (
@@ -783,6 +783,11 @@ function Timeline({ room, details, items, sure, told, atStart, refused, writable
     }
   }, [items, atStart, start, connected, room.id, asked, pauses])
 
+  // What came can begin with the same day, and that line stands where it stood: nothing moves, and nobody can scroll up at the top.
+  useEffect(() => {
+    if (start > 0 && !atEnd && !stays.current && box.current!.scrollTop < 1) setTop(markOf(shown[above(start, MORE)]))
+  }, [items, start, atEnd])
+
   useEffect(() => {
     if (!atEnd) return
     setBottom(undefined)
@@ -829,6 +834,11 @@ function Timeline({ room, details, items, sure, told, atStart, refused, writable
   const newestBefore = useRef(markOf(arrived))
   const lastBefore = useRef(last && keyOf(last))
   const away = useRef(false)
+  /** What came meanwhile wasn't on the screen either. */
+  const unseen = useRef(false)
+  /** About to be taken to the line. The window tells of its return more than once. */
+  const goes = useRef(false)
+  useEffect(() => void (goes.current = false), [comes])
   const slept = useRef(0)
   useEffect(() => {
     // Several can come at once, after the connection was away.
@@ -842,6 +852,8 @@ function Timeline({ room, details, items, sure, told, atStart, refused, writable
     }
     else if (newestBefore.current && news.length && !away.current && (!inView() || !isHere() || covered || (cameAsleep(news[0].at) && slept.current !== lastSleep()))) {
       away.current = true
+      // In a window beside another one they can have seen it all the same.
+      unseen.current ||= covered || PHONE || document.visibilityState === 'hidden' || cameAsleep(news[0].at)
       // What came meanwhile can arrive in parts, and the first one has the line.
       slept.current = lastSleep()
       setNewFrom(keyOf(news[0]))
@@ -895,9 +907,21 @@ function Timeline({ room, details, items, sure, told, atStart, refused, writable
       if (covered) return
       if (!inView() || !isHere()) return
       // They want to see an older message, and are about to be taken there.
-      if (wanted || fresh) return
+      if (wanted || fresh || goes.current) return
       away.current = false
+      const cameUnseen = unseen.current
+      unseen.current = false
       if (!atEnd) return readHere.current()
+      // More than fits on the screen: they go on where the line stands, and the rest waits further down.
+      const line = newLine ? shown.findIndex((item) => keyOf(item) === newLine) : -1
+      const drawnLine = box.current!.querySelector('.new-line')
+      if (cameUnseen && line >= 0 && (!drawnLine || drawnLine.getBoundingClientRect().top < box.current!.getBoundingClientRect().top)) {
+        gotTo.current = markOf(shown[line - 1]) ?? { key: '', at: 0 }
+        setTop(markOf(shown[above(line, MORE)]))
+        setAtEnd(false)
+        goes.current = true
+        return setComes((n) => n + 1)
+      }
       gotTo.current = markOf(arrived)
       saidRead.current = both
       marked.current = false
@@ -1125,7 +1149,7 @@ function Timeline({ room, details, items, sure, told, atStart, refused, writable
   for (const item of items) {
     const at = places.get(item.id)
     if (at !== undefined && isBubble(item)) place = at
-    if (item.kind === 'membership' && item.person && ['Joined', 'InvitationAccepted'].includes(item.change ?? '')) cameAt.set(item.person, place)
+    if (item.kind === 'membership' && item.person && ['Joined', 'Invited'].includes(item.change ?? '')) cameAt.set(item.person, place)
     // What someone wrote who is blocked says nothing about what they have read.
     // Nor does what was passed on from another chat, or waited for a connection.
     const wrote = item.own === false && !item.apart && !!item.event && !NOTES.includes(item.kind) && item.kind !== 'hidden'

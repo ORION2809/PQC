@@ -1176,6 +1176,14 @@ impl Engine {
         };
 
         self.save_session(&client, &args.server).await?;
+        // The app can be closed before the server has heard it, and nobody would type it once more.
+        let typed = args.name.as_deref().map(str::trim);
+        if let Some(name) = typed.filter(|name| !name.is_empty()) {
+            let store = client.state_store();
+            if let Err(error) = store.set_custom_value(FIRST_NAME, name.into()).await {
+                tracing::warn!("The name isn't kept: {error}");
+            }
+        }
         let user = client.user_id().expect("signed in").to_owned();
         let encryption = client.encryption();
         if !there {
@@ -1211,6 +1219,8 @@ impl Engine {
                 tracing::warn!("The name wasn't set: {}", error.message);
             } else if let Err(error) = crate::names::call_oneself(&client, name, true).await {
                 tracing::warn!("The own name wasn't noted: {error}");
+            } else if let Err(error) = client.state_store().remove_custom_value(FIRST_NAME).await {
+                tracing::warn!("The name is set once more: {error}");
             }
         }
         Box::pin(self.open(client)).await
@@ -2258,6 +2268,9 @@ impl Engine {
                                 active.reads.is_back();
                                 engine.tell_flips(&active);
                                 engine.tell_what_was_read(&active).await;
+                                if let Err(error) = set_first_name(&active.client).await {
+                                    tracing::info!("The name is set later: {error}");
+                                }
                                 let wish = Wish::load(&active.client).await;
                                 if wish.is_ok_and(|wish| !wish.is_none()) {
                                     let _ = ask_profile(&active.client).await;
@@ -2451,6 +2464,29 @@ impl Engine {
         let answer = tokio::time::timeout(PROFILE_WAIT, in_time).await;
         Ok(answer.ok().and_then(Result::ok).unwrap_or(known))
     }
+}
+
+/// What somebody typed as their name when they made the account, until the server has it.
+const FIRST_NAME: &[u8] = b"nacre.first_name";
+
+/// The app was closed while the account was being made, or the line broke then.
+async fn set_first_name(client: &Client) -> Result<()> {
+    let store = client.state_store();
+    let Some(name) = store.get_custom_value(FIRST_NAME).await? else {
+        return Ok(());
+    };
+    let name = String::from_utf8_lossy(&name).into_owned();
+    let profile = client.account().fetch_user_profile().await?;
+    let has = profile.get("displayname").and_then(Value::as_str);
+    // A new account is called like its address. Another name was chosen since.
+    if has.is_none_or(|has| {
+        has.is_empty() || client.user_id().is_some_and(|own| own.localpart() == has)
+    }) {
+        client.account().set_display_name(Some(&name)).await?;
+        crate::names::call_oneself(client, &name, true).await?;
+    }
+    store.remove_custom_value(FIRST_NAME).await?;
+    Ok(())
 }
 
 /// What the server says of this person's own name and picture.

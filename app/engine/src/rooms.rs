@@ -212,7 +212,7 @@ impl Engine {
                     && !invitations_of(&active, &user).await.is_empty()
                     && !crate::gone::has_messages(&ours).await
                     && is_only_invited(&ours, &user).await
-                    && let Some(theirs) = accept_from(&active, &user).await
+                    && let Some(theirs) = accept_from(&active, &user).await?
                 {
                     take_back_own(&active, &theirs, &user).await;
                     existing = Some(theirs);
@@ -223,7 +223,7 @@ impl Engine {
                 }
                 if existing.is_none() {
                     self.must_be_reachable(&active, &user).await?;
-                    existing = accept_from(&active, &user).await;
+                    existing = accept_from(&active, &user).await?;
                 }
                 let room = match existing {
                     Some(room) => {
@@ -242,7 +242,7 @@ impl Engine {
                             Ok(room) => is_with(room, &user).await,
                             Err(_) => Ok(()),
                         };
-                        if unmarked || made.as_ref().is_err_and(|error| error.code == "offline") {
+                        if unmarked || made.as_ref().is_err_and(Error::may_have_worked) {
                             let state = active.sync.state();
                             active.spawn(mark_begun_chats(client.clone(), move || state.get()));
                         } else {
@@ -1320,6 +1320,15 @@ fn is_unseen(one: char) -> bool {
 fn address(typed: &str) -> Option<OwnedUserId> {
     // Out of a sentence it can come with what stood around it.
     let typed: String = typed.chars().filter(|one| !is_unseen(*one)).collect();
+    let words = || {
+        typed
+            .split_whitespace()
+            .filter(|word| word.contains('@') && word.contains(':'))
+    };
+    let typed = match words().count() {
+        1 => words().next()?.to_owned(),
+        _ => typed,
+    };
     let typed = typed
         .trim()
         .trim_start_matches(['<', '(', '[', '"', '“', '‘', '\''])
@@ -1564,20 +1573,27 @@ async fn invitations_of(active: &Active, user: &UserId) -> Vec<Room> {
 
 /// Whoever starts a chat with someone who has just invited them to one gets into that chat. With a
 /// second one, each would write in their own.
-async fn accept_from(active: &Active, user: &UserId) -> Option<Room> {
+///
+/// Only one that is gone is passed by. On a bad line a second chat would be made beside the one that this person is
+/// being asked to, and they can be in that already.
+async fn accept_from(active: &Active, user: &UserId) -> Result<Option<Room>> {
     for room in invitations_of(active, user).await {
         if room.is_direct().await.unwrap_or(false)
             && room.encryption_state().is_encrypted()
             // The server can make an invitation out of an old chat.
             && !crate::gone::has_messages(&room).await
-            // It may be gone since. Then a new one is made.
-            && accept(&active.client, &room, Some(Some(user.to_owned()))).await.is_ok()
-            && active.is_back(&room).await.is_ok()
         {
-            return Some(room);
+            match accept(&active.client, &room, Some(Some(user.to_owned()))).await {
+                Ok(_) => (),
+                Err(_) if room.state() == RoomState::Joined => (),
+                Err(error) if error.code == "invitation_over" => continue,
+                Err(error) => return Err(error),
+            }
+            active.is_back(&room).await?;
+            return Ok(Some(room));
         }
     }
-    None
+    Ok(None)
 }
 
 fn is_here(client: &Client, user: &UserId) -> bool {
@@ -1705,7 +1721,8 @@ async fn create(
         Ok(made) => return Ok(made),
         Err(error) => Error::from(error),
     };
-    if error.code != "offline" {
+    // A server in trouble can have made it too, and said no after that.
+    if !error.may_have_worked() {
         return Err(error);
     }
     let lost = Lost {
@@ -1715,7 +1732,7 @@ async fn create(
         before,
         at: Instant::now(),
     };
-    for _ in 0..40 {
+    for _ in 0..if error.code == "offline" { 40 } else { 12 } {
         tokio::time::sleep(Duration::from_millis(250)).await;
         let Some(room) = lost.is_here(client) else {
             continue;
@@ -2011,24 +2028,10 @@ async fn tell_apart(client: &Client, rooms: &mut [Value]) {
     }
 }
 
-/// An invitation into a chat for two that nobody is in any more, from someone whom this user has another
-/// one with: both had started one, and they went over to this user's.
+/// An invitation into a chat for two that nobody is in any more: whoever asked has deleted it since, or both had
+/// started one, and they went over to this user's. Nobody can take it back, and it leads nowhere.
 pub(crate) async fn is_left_over(room: &Room) -> bool {
     if room.state() != RoomState::Invited || !is_direct(room).await {
-        return false;
-    }
-    let Ok(invite) = room.invite_details().await else {
-        return false;
-    };
-    let with = |other: Room| {
-        let user = invite.inviter_id.clone();
-        async move {
-            other_person(&other).await.as_deref() == Some(&*user)
-                && !is_only_invited(&other, &user).await
-        }
-    };
-    let others = room.client().joined_rooms();
-    if !join_all(others.into_iter().map(with)).await.contains(&true) {
         return false;
     }
     let ask = get_summary::v1::Request::new(room.room_id().to_owned().into(), Vec::new());
@@ -4397,6 +4400,7 @@ mod tests {
             "zara:example.org",
             "https://matrix.to/#/@zara:example.org",
             "https://matrix.to/#/%40zara%3Aexample.org?via=example.org",
+            "My address is @zara:example.org, write to me",
         ] {
             assert_eq!(address(typed).unwrap(), "@zara:example.org", "{typed}");
         }
@@ -4424,6 +4428,7 @@ mod tests {
             "zara:",
             ":example.org",
             "Zara: hello there",
+            "@zara:example.org or @ben:example.org",
             "https://example.org",
         ] {
             assert_eq!(address(typed), None, "{typed}");

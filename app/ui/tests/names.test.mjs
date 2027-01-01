@@ -264,6 +264,8 @@ test('A message that was found shows the word that was looked for', () => {
   assert.equal(around(text, 'jose'), '…the ferry, José said')
   assert.equal(around(text, 'nothing'), text)
   assert.equal(around(text, '(ferry'), '…take the ferry, José said')
+  // The letters stand in the middle of an earlier word too.
+  assert.equal(around('Happy birthday my dear friend and all the best, install the app now', 'app'), '…install the app now')
   const chinese = `${'我们明天下午在图书馆门口见面然后一起坐车过去好吗'.repeat(3)}晚上去吃饭吧`
   assert.match(around(chinese, '吃饭'), /^….{2,12}吃饭吧$/)
 })

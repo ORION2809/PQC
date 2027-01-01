@@ -186,7 +186,7 @@ export function Details({ room, info, problem, onChange, onClose }: { room: Room
       )}
       {asking === 'leave' && (
         <Confirm title={gone ? 'Delete this chat?' : 'Leave this group?'} action={gone ? 'Delete' : 'Leave'} danger onDone={(yes) => (yes ? leave() : setAsking(null))}>
-          <p>{room.over ? 'It goes from your devices.' : info.direct ? 'It goes from your devices. The other person keeps their copy, sees that you left, and can’t write to you there any more.' : 'You won’t get new messages from it, and it goes from your devices.'}{heir && ` You’re its only admin, so ${heir.name ? `${heir.name} (${heir.user_id})` : heir.user_id} becomes one.`}</p>
+          <p>{room.over ? 'It goes from your devices.' : info.direct ? info.people.some((one) => one.invited) ? 'It goes from your devices. The other person hasn’t accepted yet, and the invitation goes too.' : 'It goes from your devices. The other person keeps their copy, sees that you left, and can’t write to you there any more.' : 'You won’t get new messages from it, and it goes from your devices.'}{heir && ` You’re its only admin, so ${heir.name ? `${heir.name} (${heir.user_id})` : heir.user_id} becomes one.`}</p>
         </Confirm>
       )}
       {asking === 'block' && other && (
