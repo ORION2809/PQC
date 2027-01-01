@@ -40,6 +40,12 @@ const outside = process.env.NACRE_TEST_OUTSIDE
 const results = []
 let meddler
 const people = {}
+/** A server with its rules on lets a password alone do nothing. Only the one of these tests plays along. */
+function isRefused({ errcode }) {
+  const refused = errcode === 'M_NACRE_NOT_APPROVED'
+  check(!process.env.NACRE_TEST_REAL_SERVER || refused, 'the server did it for somebody who has only the password')
+  return refused
+}
 async function step(items, name, work) {
   // WebKit on Linux comes without calls.
   if (process.env.NACRE_PHONE === 'desktop' && /call|screen'|media room|Sharing/i.test(name) && items.some((item) => /^[VP]/.test(item)) && !/removed/.test(name)) return
@@ -1134,6 +1140,7 @@ await step(['C7', 'P5'], 'Someone whom the server puts into a group gets nothing
   const put = await api(`rooms/${encodeURIComponent(room)}/invite`, { user_id: address('tomas') }, token)
   // Before anything else: the list of devices is looked at later.
   await api('logout', {}, token)
+  if (isRefused(put)) return
   check(!put.errcode, `the server didn’t do it: ${JSON.stringify(put)} ${room}`)
   for (const page of [M, I]) {
     await page.getByTestId('strangers').waitFor()
@@ -1527,7 +1534,7 @@ await step(['P5', 'C2'], 'Someone whom the server slips into a chat for two is s
   const { access_token: token } = await api('login', { type: 'm.login.password', identifier: { type: 'm.id.user', user: `mira${id}` }, password: PASS, device_id: 'BYHAND1' })
   const direct = await (await fetch(`${FRONT}/_matrix/client/v3/user/${encodeURIComponent(address('mira'))}/account_data/m.direct`, { headers: { authorization: `Bearer ${token}` } })).json()
   const [room] = direct[address('tomas')]
-  await api(`rooms/${encodeURIComponent(room)}/invite`, { user_id: address('ines') }, token)
+  if (isRefused(await api(`rooms/${encodeURIComponent(room)}/invite`, { user_id: address('ines') }, token))) return void await api('logout', {}, token)
   await M.locator('.conversation-title', { hasText: '3 people' }).waitFor()
   await mira.say('Only for Tomás')
   await M.locator('.toast', { hasText: 'this chat is for two' }).waitFor()

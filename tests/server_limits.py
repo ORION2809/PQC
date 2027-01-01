@@ -343,7 +343,7 @@ ben, signs_2, master_2 = carl, secrets.token_bytes(32), secrets.token_bytes(32)
 whole_identity = lambda master, signs: {
     "master_key": part(master, "master"),
     "self_signing_key": signed_by(master, ben["user_id"], part(signs, "self_signing")),
-    "user_signing_key": signed_by(master, ben["user_id"], part(others, "user_signing")),
+    "user_signing_key": signed_by(master, ben["user_id"], part(secrets.token_bytes(32), "user_signing")),
 }
 by_password = {"type": "m.login.password", "identifier": {"type": "m.id.user", "user": carl["user_id"]}, "password": "a long pass phrase"}
 
