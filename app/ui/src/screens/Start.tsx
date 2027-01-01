@@ -703,7 +703,7 @@ export function SignInAgain() {
           await run('account.sign_in_again', { password })
         } catch (error) {
           if (code(error) === 'read_along') readAlong.set(account.slice(account.indexOf(':') + 1))
-          setProblem(code(error) === 'wrong_password' ? 'That password isn’t right.' : words(error))
+          setProblem(code(error) === 'wrong_password' ? 'That password isn’t right. If whoever runs the server put it back to an older copy, try the password that you had before, or ask them: an account that is newer than the copy is gone.' : words(error))
           setBusy(false)
         }
       }}>
