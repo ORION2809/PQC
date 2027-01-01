@@ -520,7 +520,8 @@ impl Anyone {
         encryption.wait_for_e2ee_initialization_tasks().await;
         let syncing = client.clone();
         tokio::spawn(async move { syncing.sync(Default::default()).await });
-        let store = encryption.secret_storage().open_secret_store(recovery);
+        let secrets = encryption.secret_storage();
+        let store = secrets.open_secret_store(recovery);
         store.await.unwrap().import_secrets().await.unwrap();
         let user = user.to_owned();
         Self { client, user }
