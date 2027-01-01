@@ -3956,7 +3956,10 @@ mod tests {
     use matrix_sdk::ruma::{OwnedUserId, UserId, user_id};
     use serde_json::json;
 
-    use super::{Book, By, CLOCKS_DIFFER, Known, MOST, Named, Said, Who, Words};
+    use super::{
+        Book, By, CLOCKS_DIFFER, Known, MOST, MOST_OUT, Named, Out, Pictured, Said, Who, Words,
+    };
+    use crate::names::Picture;
 
     #[test]
     fn whoever_went_is_out_until_somebody_lets_them_in_again() {
@@ -4510,6 +4513,55 @@ mod tests {
         assert!(parts.iter().all(|part| !part.said.words.has(&eve)));
     }
 
+    /// Another device of the user can have been removed a moment ago, or believe the wrong Bob.
+    #[test]
+    fn what_another_own_device_says_has_its_limits() {
+        let eve = user_id!("@eve:x").to_owned();
+        let now = 1_000_000;
+        let out = |user: &OwnedUserId, at| Out {
+            user: user.clone(),
+            at,
+            often: None,
+            still: None,
+        };
+        let somebody = |one| UserId::parse(format!("@somebody{one}:x")).unwrap();
+        let many = (0..MOST_OUT + 5).map(|one| out(&somebody(one), 1));
+        let known = Known {
+            out: [out(&eve, u64::MAX)].into_iter().chain(many).collect(),
+            ..Known::default()
+        };
+        let mut book = Book::default();
+        book.hear(known, false, now, now, "");
+        assert_eq!(book.out_here[&eve].at, now);
+        assert!(book.out_here.len() <= MOST_OUT);
+
+        // It went by somebody else's word. Nothing of that counts but whom it knows itself.
+        let mut known = Known {
+            hosts: [eve.clone()].into(),
+            out: vec![out(&eve, 1)],
+            ..Known::default()
+        };
+        known.said.words.let_in(&eve);
+        known.said.words.outside.insert(somebody(1), 3);
+        known.said.words.gone.insert(somebody(1), 3);
+        known.said.named = Some(Named {
+            name: "Theirs".to_owned(),
+            at: 1,
+        });
+        known.said.pictured = Some(Pictured {
+            picture: Picture::none(),
+            at: 1,
+        });
+        known.without_what_was_heard();
+        let Known {
+            said, hosts, out, ..
+        } = known;
+        assert!(said.words.has(&eve));
+        assert!(said.words.outside.is_empty() && said.words.gone.is_empty());
+        assert!(hosts.is_empty() && out.is_empty());
+        assert!(said.named.is_none() && said.pictured.is_none());
+    }
+
     /// What is written down says of each person whether the user knows them only by the word of others.
     #[test]
     fn own_words_say_who_is_only_heard_of() {
@@ -4575,7 +4627,20 @@ mod tests {
         assert!(fine.unlearn(&wrong, |_, _| true));
         assert!([&dora, &eve, &zoe].iter().all(|user| fine.words.has(user)));
 
+        // What they said besides goes too, and what others say is read again.
+        book.named = Some(Named {
+            name: "Theirs".to_owned(),
+            at: 1,
+        });
+        book.pictured = Some(Pictured {
+            picture: Picture::none(),
+            at: 1,
+        });
+        book.read.insert("carol".to_owned(), "a hash".to_owned());
+        book.partly.insert("carol".to_owned(), "a hash".to_owned());
         assert!(book.unlearn(&wrong, |_, _| false));
+        assert!(book.named.is_none() && book.pictured.is_none());
+        assert!(book.read.is_empty() && book.partly.is_empty());
         assert!(
             book.words.has(&bob) && book.words.has(&dora),
             "Carol says so as well"

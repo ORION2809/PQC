@@ -172,6 +172,10 @@ struct Prove {
 
 /// How long the owner has after that.
 const PROOF_LASTS: Duration = Duration::from_secs(5 * 60);
+
+fn is_fresh(age: Duration) -> bool {
+    age < PROOF_LASTS
+}
 /// How long the logs of the databases may keep what was deleted.
 const LOGS_LAST: Duration = Duration::from_secs(60);
 
@@ -702,7 +706,7 @@ impl Engine {
     pub(crate) fn must_be_proven(&self) -> Result<()> {
         let proven = *self.0.proven.lock().expect("not poisoned");
         match proven {
-            Some(at) if at.elapsed() < PROOF_LASTS => Ok(()),
+            Some(at) if is_fresh(at.elapsed()) => Ok(()),
             _ => Err(not_proven()),
         }
     }
@@ -2539,6 +2543,12 @@ fn new_name(typed: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_proof_lasts_five_minutes() {
+        assert!(is_fresh(Duration::from_secs(4 * 60 + 59)));
+        assert!(!is_fresh(Duration::from_secs(5 * 60)));
+    }
 
     #[test]
     fn a_username_is_understood_as_people_type_it() {

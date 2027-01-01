@@ -376,7 +376,19 @@ pub(crate) async fn is_from_them(client: &Client, info: &EncryptionInfo) -> bool
     let Some(device) = &info.sender_device else {
         return true;
     };
-    !crate::devices::is_out(client, &info.sender, device).await
+    if crate::devices::is_out(client, &info.sender, device).await {
+        return false;
+    }
+    // While one of the user's own devices was removed, whoever has that one can approve another. What such a one says
+    // counts once the user says that it's theirs, and then it tells this device all of it again.
+    if Some(&*info.sender) != client.user_id() || Some(&**device) == client.device_id() {
+        return true;
+    }
+    let Ok(Some(device)) = encryption.get_device(&info.sender, device).await else {
+        return false;
+    };
+    let unclear = crate::devices::unclear(client).await;
+    unclear.is_ok_and(|unclear| !unclear(&crate::devices::mark(&device)))
 }
 
 /// Look at what a message says about its sender.
@@ -540,6 +552,32 @@ mod tests {
             name_at: None,
             picture_at: None,
         }
+    }
+
+    /// Whoever has somebody's device could say a name that nobody ever gets rid of.
+    #[test]
+    fn a_name_from_days_to_come_doesnt_stay() {
+        let (ann, now) = (user_id!("@ann:x"), 100_000_000);
+        let mut names = Names::new();
+        let wrong = Said {
+            name_at: Some(u64::MAX),
+            picture_at: Some(u64::MAX),
+            picture: Some(Picture::none()),
+            ..said("Eve", 1000)
+        };
+        assert!(hear(&mut names, ann, wrong, now));
+        let face = Picture::of("mxc://x/face", b"a face");
+        let right = Said {
+            picture: Some(face.clone()),
+            ..said("Anna", 3000)
+        };
+        assert!(hear(&mut names, ann, right, now));
+        assert_eq!(names[ann].name, "Anna");
+        assert_eq!(names[ann].picture, Some(face));
+        assert!(!hear(&mut names, ann, said("Eve", u64::MAX), now));
+        // One that was believed with a wrong clock.
+        names.insert(ann.to_owned(), said("Eve", u64::MAX));
+        assert!(hear(&mut names, ann, said("Anna", 3000), now));
     }
 
     /// The phone has a new name, and the laptop, which hasn't heard of it, a new picture.

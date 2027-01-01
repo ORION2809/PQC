@@ -344,6 +344,15 @@ async fn is_signed(
 /// Beside something encrypted the server can write what it likes. So a message
 /// that isn't open says nothing about its time.
 fn is_over(event: &Event) -> bool {
+    // The homeserver says what time it is now, and this device has a clock too.
+    is_over_at(event, crate::server_clock::there(), MilliSecondsSinceUnixEpoch::now())
+}
+
+fn is_over_at(
+    event: &Event,
+    there: MilliSecondsSinceUnixEpoch,
+    here: MilliSecondsSinceUnixEpoch,
+) -> bool {
     if event.kind.is_utd() {
         return false;
     }
@@ -351,14 +360,12 @@ fn is_over(event: &Event) -> bool {
     let seconds = content.and_then(|content| content.get(EXPIRES_IN)?.as_u64());
     let seconds = seconds.filter(|seconds| *seconds > 0);
     let Some((seconds, sent)) = seconds.zip(event.timestamp()) else { return false };
-    // The homeserver says when it was sent, and what time it is now. The sender
-    // wrote the first inside the encryption, and this device has a clock too.
+    // The homeserver says when it was sent, and the sender wrote it inside the
+    // encryption.
     let written = event.raw().get_field::<u64>(WRITTEN).ok().flatten();
     let sent = u64::from(sent.get()).max(written.unwrap_or(0));
     let end = sent.saturating_add(seconds.saturating_mul(1000));
-    let now = crate::server_clock::there().min(MilliSecondsSinceUnixEpoch::now());
-
-    end <= u64::from(now.get())
+    end <= u64::from(there.min(here).get())
 }
 
 /// Redactions that may be right, though we can't say so yet.
@@ -1398,6 +1405,17 @@ pub(super) mod tests {
         ] {
             state.store.save_event(room.room_id(), event).await.unwrap();
         }
+        // A homeserver that is a year ahead ends nothing, nor does this device's clock
+        // alone.
+        let at = |seconds: u32| MilliSecondsSinceUnixEpoch((seconds * 1000).into());
+        let (early, late) = (at(20), at(90));
+        let over = message("$some", true, Some(30));
+        for (there, here, is_over) in
+            [(early, late, false), (late, early, false), (late, late, true), (early, early, false)]
+        {
+            assert_eq!(super::is_over_at(&over, there, here), is_over);
+        }
+
         // The homeserver says that it's from long ago, and its sender wrote it now.
         let now = u64::from(MilliSecondsSinceUnixEpoch::now().get());
         let new = decrypted(

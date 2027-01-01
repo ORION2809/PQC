@@ -241,6 +241,10 @@ mod tests {
         assert_eq!(newest_of([&older(300), &change("b:0", 200)]), Some(0));
         assert_eq!(newest_of([&change("b:0", 200), &older(100)]), Some(0));
 
+        // Whoever has somebody's device says something from the year 3000.
+        let now = u64::from(super::MilliSecondsSinceUnixEpoch::now().get());
+        assert_eq!(newest_of([&change("a:0", u64::MAX), &change("b:0", now)]), Some(1));
+
         // From an older version, or not encrypted.
         let old = || Raw::new(&json!({})).unwrap().cast_unchecked::<Value>();
         assert_eq!(newest_of([&old(), &old()]), Some(1));

@@ -598,6 +598,28 @@ mod tests {
         assert!(!dir.path().join("vault.tmp").exists());
     }
 
+    /// Whoever can write into the folder can't put one sealed file in the place of another one.
+    #[test]
+    fn a_sealed_file_opens_only_under_its_own_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::new(dir.path(), random_secret()).unwrap();
+        let key = vault.open(None).unwrap();
+        let files = || {
+            let files = fs::read_dir(dir.path()).unwrap();
+            files
+                .map(|one| one.unwrap().path())
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        let before = files();
+        vault.save(&key, "one", &"some words").unwrap();
+        let one = files().difference(&before).next().unwrap().clone();
+        let name = one.file_name().unwrap().to_str().unwrap();
+        fs::copy(&one, one.with_file_name(name.replace("one", "two"))).unwrap();
+        let read = |name| vault.load::<String>(&key, name);
+        assert_eq!(read("one").unwrap().unwrap(), "some words");
+        assert!(matches!(read("two"), Err(VaultError::Damaged)));
+    }
+
     #[cfg(unix)]
     #[test]
     fn nobody_else_on_the_computer_can_look_into_the_folder() {

@@ -136,6 +136,16 @@ async fn of_two_copies_only_the_one_with_the_password_stays() {
         let goes_on = asks.iter().any(|one| request.contains(one));
         (!goes_on).then(|| ended(true)).flatten()
     });
+    for one in [&alice, &twin] {
+        let asks = one.engine.dispatch("account.profile", json!({}));
+        let _ = tokio::time::timeout(Duration::from_secs(5), asks).await;
+    }
+    // Both have their own new one now, and the server takes only the last of them.
+    between.set(|_| None);
+    for one in [&alice, &twin] {
+        let asks = one.engine.dispatch("account.profile", json!({}));
+        let _ = tokio::time::timeout(Duration::from_secs(5), asks).await;
+    }
     let is_out = async |one: &Device| {
         let state = one.run("app.state", json!({})).await;
         state["phase"] == "needs_password" && state["copied"] == true
@@ -152,7 +162,6 @@ async fn of_two_copies_only_the_one_with_the_password_stays() {
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
-    between.set(|_| None);
     // Nobody removed it, so it keeps what it holds.
     let (owner, other) = match out.expect("one of them is out") {
         0 => (&alice, &twin),

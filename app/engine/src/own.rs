@@ -1390,6 +1390,29 @@ mod tests {
 
     use super::*;
 
+    /// The device that says so can be in the wrong hands.
+    #[test]
+    fn another_device_cant_fill_this_one_with_people() {
+        let as_whom = |name: &str, earlier: usize| AsWhom {
+            name: name.to_owned(),
+            by_user: false,
+            since: 1,
+            checked: false,
+            earlier: vec!["before".to_owned(); earlier],
+        };
+        let user = |one: usize| UserId::parse(format!("@somebody{one}:x")).unwrap();
+        let mut all = People::new();
+        let odd = [
+            (user(1), as_whom(&"x".repeat(101), 0)),
+            (user(2), as_whom("Ben", 11)),
+        ];
+        take_in_people(&mut all, odd.into(), 10);
+        assert!(all.is_empty());
+        let many = (0..MOST_PEOPLE + 5).map(|one| (user(one), as_whom("Ben", 10)));
+        take_in_people(&mut all, many.collect(), 10);
+        assert_eq!(all.len(), MOST_PEOPLE);
+    }
+
     #[test]
     fn a_second_absence_is_asked_about_too() {
         let asked = |asked: &[&str]| asked.iter().map(ToString::to_string).collect();

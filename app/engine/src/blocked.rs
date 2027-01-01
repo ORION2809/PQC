@@ -501,6 +501,35 @@ mod tests {
 
     use super::*;
 
+    /// The list at the server can be newer than an app that was put back.
+    #[test]
+    fn whom_the_user_blocked_since_is_asked_about() {
+        let mut book = Book::default();
+        for user in ["@ann:x", "@ben:x"] {
+            book.heard.say(user, true, 30, 50);
+            book.heard.say(user, false, 50, 50);
+        }
+        book.heard.say("@carol:x", true, 50, 50);
+        let on = |at| Since { on: true, at };
+        let signed = [
+            ("@ann:x", on(40)),
+            ("@ben:x", on(60)),
+            ("@carol:x", on(60)),
+            ("@dora:x", on(60)),
+            ("@eve:x", on(2_000)),
+            ("@zoe:x", Since { on: false, at: 60 }),
+        ];
+        let signed = signed.map(|(user, since)| (user.to_owned(), since));
+        book.ask_about_newer(&signed.into(), 1_000);
+        let asked = ["@ben:x", "@dora:x"].map(|user| UserId::parse(user).unwrap());
+        assert_eq!(book.said_by_server, asked.into());
+
+        let many = (0..300).map(|one| (format!("@somebody{one}:x"), on(60)));
+        let mut book = Book::default();
+        book.ask_about_newer(&many.collect(), 1_000);
+        assert_eq!(book.said_by_server.len(), MOST_ASKED);
+    }
+
     #[test]
     fn whom_only_the_server_calls_blocked_is_asked_about() {
         let (ann, ben) = (user_id!("@ann:x"), user_id!("@ben:x"));
