@@ -1,5 +1,5 @@
 // One device in someone's hand: the real interface in a window, with an ear on what it asks the engine.
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { closeSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { REPO } from './stack.mjs'
@@ -237,22 +237,46 @@ export class Gadget {
     await this.reload().catch(() => {})
     return events
   }
+  /**
+   * The lines of the engine's log that fit. A piece cut out of a text keeps the whole text in memory, and with a log of a
+   * hundred megabytes a few findings filled all there was. So each line is a text of its own, and only a part is read at once.
+   */
+  lines(fits) {
+    const found = [], file = openSync(this.engine.log, 'r'), part = Buffer.alloc(4_000_000)
+    try {
+      for (let rest = Buffer.alloc(0), size; (size = readSync(file, part)) > 0 || rest.length;) {
+        const all = Buffer.concat([rest, part.subarray(0, size)]), end = size > 0 ? all.lastIndexOf(10) + 1 : all.length
+        for (const line of all.toString('utf8', 0, size ? Math.max(0, end - 1) : end).replace(/\u001b\[\d+m/g, '').split('\n')) if (fits(line)) found.push(Buffer.from(line).toString())
+        if (!size) break
+        rest = Buffer.from(all.subarray(end))
+      }
+    } finally { closeSync(file) }
+    return found
+  }
   /** What the engine wrote down about messages that it couldn't send. */
   unsent() { return this.said(/when sending request/) }
   said(pattern) {
-    try { return readFileSync(this.engine.log, 'utf8').replace(/\u001b\[\d+m/g, '').split('\n').filter((line) => pattern.test(line)).slice(-4).map((line) => line.replace(/access_token=[^&\s]+/g, '…').slice(0, 500)) } catch { return [] }
+    try { return this.lines((line) => pattern.test(line)).slice(-4).map((line) => line.replace(/access_token=[^&\s]+/g, '…').slice(0, 500)) } catch { return [] }
+  }
+  /** Where the engine broke off, each with the line of words that follows it. */
+  panics() {
+    let next = false
+    try {
+      const lines = this.lines((line) => { const it = next || line.includes(' panicked at '); next = line.includes(' panicked at '); return it })
+      return lines.flatMap((line, at) => (line.includes(' panicked at ') ? [`${line} ${lines[at + 1] ?? ''}`.slice(0, 600)] : []))
+    } catch { return [] }
   }
   /** What the engine wrote down around a time, for a message that is nowhere. */
   about(at) {
     try {
       const near = (line) => { const then = Date.parse(line.slice(0, 27)); return then > at - 3000 && then < at + 30_000 }
-      return readFileSync(this.engine.log, 'utf8').replace(/\u001b\[\d+m/g, '').split('\n').filter((line) => /^\d{4}-/.test(line) && near(line)).slice(0, 40).map((line) => line.replace(/access_token=[^&\s]+/g, 'access_token=…').slice(11, 260))
+      return this.lines((line) => /^\d{4}-/.test(line) && near(line)).slice(0, 40).map((line) => line.replace(/access_token=[^&\s]+/g, 'access_token=…').slice(11, 260))
     } catch { return [] }
   }
   /** What the server told this device about a chat before and after a time, and in which order. */
   news(room, at) {
     try {
-      const told = readFileSync(this.engine.log, 'utf8').replace(/\u001b\[\d+m/g, '').split('\n').filter((line) => line.includes('matrix_sdk::news') && line.includes(room))
+      const told = this.lines((line) => line.includes('matrix_sdk::news') && line.includes(room))
       const from = told.findIndex((line) => Date.parse(line.slice(0, 27)) > at - 2000)
       return from < 0 ? [] : told.slice(Math.max(0, from - 8), from + 44).map((line) => `${line.slice(11, 23)} ${/limited=(true)/.test(line) ? 'with a gap ' : ''}${line.replace(/.*matrix_sdk::news: /, '').replace(/ room_id=.*/, '').slice(0, 360)}`)
     } catch { return [] }
@@ -260,7 +284,7 @@ export class Gadget {
   /** What the engine wrote down about one key: when it was given to somebody, with the message that carried it, and when it came. */
   keyStory(session, user) {
     try {
-      const lines = readFileSync(this.engine.log, 'utf8').replace(/\u001b\[\d+m/g, '').split('\n').filter((line) => line.includes(session))
+      const lines = this.lines((line) => line.includes(session))
       const given = lines.filter((line) => line.includes('Created batch')).map((line) => [line.slice(11, 23), ...[...line.matchAll(/\("(\w+)", "([^"]+)", "(\w+)"\)/g)].filter((one) => one[2] === user).map((one) => `${one[3]} by ${one[1]}`)])
       return { given: given.slice(0, 8), missed: lines.filter((line) => /Can't find the room key/.test(line)).map((line) => line.slice(11, 19)).filter((at, k, all) => !k || k === all.length - 1), came: lines.filter((line) => /handle_key|m\.room_key/.test(line) && !/Can't find the room key/.test(line)).slice(0, 5).map((line) => [line.slice(11, 23), /message_index=\d+/.exec(line)?.[0], line.split('}: ').at(-1).slice(0, 90)]) }
     } catch { return null }
@@ -268,14 +292,14 @@ export class Gadget {
   /** What this device wrote down about a message from another device that carried a key. */
   carried(message) {
     try {
-      return readFileSync(this.engine.log, 'utf8').replace(/\u001b\[\d+m/g, '').split('\n').filter((line) => message && line.includes(message)).slice(0, 3).map((line) => `${line.slice(11, 23)} ${line.replace(/.*matrix_sdk/, 'matrix_sdk').slice(0, 260)}`)
+      return this.lines((line) => message && line.includes(message)).slice(0, 3).map((line) => `${line.slice(11, 23)} ${line.replace(/.*matrix_sdk/, 'matrix_sdk').slice(0, 260)}`)
     } catch { return [] }
   }
   /** What the engine wrote down about keys around a time, for a message that can't be opened. */
   aboutKeys(at) {
     try {
       const near = (line) => { const then = Date.parse(line.slice(0, 27)); return then > at - 90_000 && then < at + 20_000 }
-      return readFileSync(this.engine.log, 'utf8').replace(/\u001b\[\d+m/g, '').split('\n').filter((line) => /^\d{4}-/.test(line) && near(line) && /sendToDevice|to-device|claim|session|room key|withheld|been deleted|one-time/i.test(line)).slice(-6).map((line) => line.replace(/access_token=[^&\s]+/g, '…').replace(/one_time_key: .*?\}, (?=\w+:)/, '').slice(0, 320))
+      return this.lines((line) => /^\d{4}-/.test(line) && near(line) && /sendToDevice|to-device|claim|session|room key|withheld|been deleted|one-time/i.test(line)).slice(-6).map((line) => line.replace(/access_token=[^&\s]+/g, '…').replace(/one_time_key: .*?\}, (?=\w+:)/, '').slice(0, 320))
     } catch { return [] }
   }
   /** Asks the engine itself for older messages, and tells what it says and how long that takes. */

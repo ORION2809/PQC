@@ -272,6 +272,9 @@ export async function check({ world, book, people, note, shots }) {
   }
   for (const g of gadgets) {
     const now = await g.look()
+    // Something in the engine broke off in the middle. The app goes on without that part, and nobody is told.
+    const broke = (g.panics?.() ?? []).filter((line) => !(g.broke ??= new Set()).has(line))
+    for (const line of broke) { g.broke.add(line); add('engine-panic', `Something in the engine broke off: ${line.replace(/.*panicked at /, '').slice(0, 160)}`, { device: g.name, seen: { line } }) }
     if (now.spinners.length) add('spinner', `Something goes on spinning: ${now.spinners[0]}`, { device: g.name, seen: now.spinners })
     for (const one of g.problems.splice(0)) {
       // Tracks that couldn't be published again are published by the app itself a moment later (call.ts, lost).
