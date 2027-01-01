@@ -66,10 +66,17 @@ pub fn set_server_ahead(milliseconds: i64) {
     SERVER_AHEAD.store(milliseconds, Ordering::Relaxed);
 }
 
+/// No time zone explains more than that.
+const TOO_FAR: u64 = 26 * 60 * 60 * 1000;
+
+/// Whether the server's clock says about the same as ours.
+pub(crate) fn is_clock_right() -> bool {
+    SERVER_AHEAD.load(Ordering::Relaxed).unsigned_abs() <= TOO_FAR
+}
+
 /// The time at the server, as far as we know. A difference that no time zone
 /// explains isn't believed.
 pub(super) fn server_now() -> MilliSecondsSinceUnixEpoch {
-    const TOO_FAR: u64 = 26 * 60 * 60 * 1000;
     let now = MilliSecondsSinceUnixEpoch::now();
     let ahead = SERVER_AHEAD.load(Ordering::Relaxed);
     if ahead.unsigned_abs() > TOO_FAR {

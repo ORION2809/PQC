@@ -1498,12 +1498,13 @@ impl Engine {
         self.fill_what_is_missing(&active);
         self.watch_sent(&active);
         self.empty_logs_now_and_then(&active);
-        let queues = client.send_queue();
-        queues.respawn_tasks_for_rooms_with_unsent_requests().await;
-        queues.respawn_tasks_for_rooms_with_waiting_changes().await;
         active.sync.start().await;
 
         *self.0.active.write().await = Some(active);
+        // What waits asks the open account whether it may go, and that one waits for the news first.
+        let queues = client.send_queue();
+        queues.respawn_tasks_for_rooms_with_unsent_requests().await;
+        queues.respawn_tasks_for_rooms_with_waiting_changes().await;
         self.emit("app.state", self.state().await?);
         Ok(())
     }

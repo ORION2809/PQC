@@ -3393,7 +3393,6 @@ async fn info(room: &Room) -> Result<Value> {
         "name": name(room).await,
         // Otherwise some of the people are still missing here.
         "complete": room.are_members_synced() || room.state() != RoomState::Joined,
-        "topic": room.topic(),
         "direct": is_direct(room).await,
         "encrypted": room.encryption_state().is_encrypted(),
         "disappearing": disappearing(room).await,

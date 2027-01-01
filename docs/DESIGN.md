@@ -215,7 +215,8 @@ files until their 30 days are over, both without any key. Someone can always tak
 One key of a group session opens up to a hundred messages, so it stays on the devices and in the backup when
 one of them goes. It goes two days after the last of them did, by the server's clock, and only when the
 chat is on the device from its first message to its newest: a device that lacks a part of it can't say
-what the key still opens. Until then, whoever kept the sealed messages from the server and later gets
+what the key still opens. What the app itself says with the same key, for example that somebody has another name, and
+reactions keep it for 33 days at most. Until then, whoever kept the sealed messages from the server and later gets
 hold of a device with its passcode, or of the recovery key, can open what those keys open, also messages
 that are deleted or have disappeared. When someone deletes a whole chat, its keys go at once, from all
 their devices and from the backup.

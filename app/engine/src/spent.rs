@@ -22,7 +22,8 @@ use matrix_sdk::{
     Client, Room, RoomState,
     room::MessagesOptions,
     ruma::{
-        OwnedEventId, OwnedRoomId, events::ignored_user_list::IgnoredUserListEventContent, uint,
+        OwnedEventId, OwnedRoomId, events::ignored_user_list::IgnoredUserListEventContent,
+        serde::Raw, uint,
     },
 };
 use matrix_sdk_ui::sync_service::State;
@@ -95,12 +96,31 @@ async fn saved(client: &Client) -> Spent {
         .unwrap_or_default()
 }
 
+/// Whether somebody could still want to open this.
+///
+/// The app closes more with the key than messages: that somebody has another name, that messages disappear from now on,
+/// who was taken out, that it rings, and reactions. Nobody reads these here once more, and another device of this user
+/// only gets them as long as the server has them. Otherwise one of them would keep the key of everything that
+/// disappeared beside it for ever.
+fn needs_its_key<T>(event: &Raw<T>, is_gone_there: impl Fn(u64) -> bool) -> bool {
+    let kind = event.get_field::<String>("type").ok().flatten();
+    let kind = kind.unwrap_or_default();
+    let is_deleted = disappearing::is_deleted(event);
+    let is_beside = kind.starts_with("io.github.orion2809.") || kind.contains("rtc.");
+    if is_beside || kind == "m.reaction" && is_deleted {
+        let at = event.get_field::<u64>("origin_server_ts").ok().flatten();
+        return !is_gone_there(at.unwrap_or(0));
+    }
+    !is_deleted
+}
+
 /// The keys of a chat that no message on this device needs, none if that can't be said, because messages may be
 /// missing here. And when the newest message is from that each of the others opens.
 async fn unneeded(
     room: &Room,
     before: &Needs,
     needed_by: &mut Needs,
+    is_gone_there: impl Fn(u64) -> bool,
 ) -> Result<(Vec<String>, BTreeMap<String, u64>)> {
     let client = room.client();
     let keys = client.encryption().room_keys_here(room.room_id()).await?;
@@ -117,7 +137,7 @@ async fn unneeded(
         let id = room.room_id();
         if let Some(needs) = before.get(id).and_then(|keys| keys.get(&key))
             && let Some(event) = disappearing::on_this_device(room, needs).await
-            && !disappearing::is_deleted(event.raw())
+            && needs_its_key(event.raw(), &is_gone_there)
         {
             newest.extend(when(&event).map(|at| (key.clone(), at)));
             let all = needed_by.entry(id.to_owned()).or_default();
@@ -129,7 +149,7 @@ async fn unneeded(
         // The newest one stays the longest.
         let needs = events
             .iter()
-            .filter(|event| !disappearing::is_deleted(event.raw()))
+            .filter(|event| needs_its_key(event.raw(), &is_gone_there))
             .max_by_key(|event| event.timestamp());
         match needs {
             Some(event) => {
@@ -208,14 +228,16 @@ impl Active {
                 continue;
             }
             let id = room.room_id();
-            let (unneeded, newest) =
-                match unneeded(&room, &before.needed_by, &mut spent.needed_by).await {
-                    Ok(unneeded) => unneeded,
-                    Err(error) => {
-                        tracing::warn!("Couldn't look for keys that open nothing: {error}");
-                        continue;
-                    }
-                };
+            // A server that doesn't say for how long it keeps messages keeps them for a month, like most.
+            let gone = |at| is_gone_there(at, now, kept.unwrap_or(0));
+            let looked = unneeded(&room, &before.needed_by, &mut spent.needed_by, gone).await;
+            let (unneeded, newest) = match looked {
+                Ok(unneeded) => unneeded,
+                Err(error) => {
+                    tracing::warn!("Couldn't look for keys that open nothing: {error}");
+                    continue;
+                }
+            };
             let mut left_out = before.left_out.get(id).cloned().unwrap_or_default();
             left_out.retain(|key| is_same_backup && newest.contains_key(key));
             for (key, newest) in &newest {
@@ -309,7 +331,35 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
-    use super::{DAY, is_gone_there};
+    use matrix_sdk::ruma::serde::Raw;
+    use serde_json::{Value, json};
+
+    use super::{DAY, is_gone_there, needs_its_key};
+
+    #[test]
+    fn what_stands_beside_the_messages_keeps_no_key_for_ever() {
+        let now = 1000 * DAY;
+        let needs = |kind: &str, at: u64, content: Value| {
+            let event = json!({ "type": kind, "origin_server_ts": at, "content": content });
+            let event: Raw<Value> = Raw::new(&event).unwrap();
+            needs_its_key(&event, |at| is_gone_there(at, now, 30))
+        };
+        let (gone, there) = (json!({}), json!({ "body": "Yes" }));
+        let (new, old) = (now - DAY, now - 40 * DAY);
+        for kind in ["m.room.message", "m.room.encrypted", "m.reaction"] {
+            assert!(needs(kind, old, there.clone()), "{kind}");
+        }
+        assert!(!needs("m.room.message", new, gone.clone()));
+        assert!(needs("m.reaction", new, gone.clone()));
+        assert!(!needs("m.reaction", old, gone));
+        for kind in [
+            "io.github.orion2809.new_timer",
+            "org.matrix.msc4075.rtc.notification",
+        ] {
+            assert!(needs(kind, new, there.clone()), "{kind}");
+            assert!(!needs(kind, old, there.clone()), "{kind}");
+        }
+    }
 
     #[test]
     fn a_key_stays_in_the_backup_while_the_server_has_a_message_for_it() {

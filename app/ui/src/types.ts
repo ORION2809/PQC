@@ -169,7 +169,6 @@ export type Person = {
 export type RoomInfo = {
   id: string
   name: string
-  topic: string | null
   direct: boolean
   encrypted: boolean
   disappearing: number | null

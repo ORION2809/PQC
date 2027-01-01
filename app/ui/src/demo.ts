@@ -133,11 +133,11 @@ const ROOMS: Record<string, RoomSummary> = {
 }
 
 const INFO: Record<string, RoomInfo> = {
-  '!tomas': { id: '!tomas', name: 'Tomás Reyes', topic: null, direct: true, encrypted: true, disappearing: 86_400, people: [who('mira'), who('tomas')], can: { rename: false, invite: false, remove: false, set_roles: false, set_disappearing: true } },
-  '!club': { id: '!club', name: 'Boat club', topic: 'Saturdays at the slip. Paint, coffee, and the occasional sail.', direct: false, encrypted: true, disappearing: null, people: [who('mira'), who('ines'), who('tomas'), who('olaf'), who('amara'), who('priya')], can: { rename: true, invite: true, remove: true, set_roles: true, set_disappearing: true } },
+  '!tomas': { id: '!tomas', name: 'Tomás Reyes', direct: true, encrypted: true, disappearing: 86_400, people: [who('mira'), who('tomas')], can: { rename: false, invite: false, remove: false, set_roles: false, set_disappearing: true } },
+  '!club': { id: '!club', name: 'Boat club', direct: false, encrypted: true, disappearing: null, people: [who('mira'), who('ines'), who('tomas'), who('olaf'), who('amara'), who('priya')], can: { rename: true, invite: true, remove: true, set_roles: true, set_disappearing: true } },
 }
 const keysOfPeople = () => new URLSearchParams(location.search).get('keys') as Keys | null
-const info = (room: string): RoomInfo => INFO[room] ?? { id: room, name: ROOMS[room.slice(1)]?.name ?? 'Chat', topic: null, direct: true, encrypted: true, disappearing: null, people: [who('mira'), who(room.slice(1)) ?? who('olaf')], can: { rename: false, invite: false, remove: false, set_roles: false, set_disappearing: true } }
+const info = (room: string): RoomInfo => INFO[room] ?? { id: room, name: ROOMS[room.slice(1)]?.name ?? 'Chat', direct: true, encrypted: true, disappearing: null, people: [who('mira'), who(room.slice(1)) ?? who('olaf')], can: { rename: false, invite: false, remove: false, set_roles: false, set_disappearing: true } }
 
 const EMOJI: [string, string][] = [['🐴', 'Horse'], ['🔨', 'Hammer'], ['🍎', 'Apple'], ['🌵', 'Cactus'], ['🐰', 'Rabbit'], ['✂️', 'Scissors'], ['🐶', 'Dog']]
 

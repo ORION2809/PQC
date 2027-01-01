@@ -24,7 +24,7 @@ use tokio::sync::broadcast::error::RecvError;
 
 use crate::{
     Active, Engine,
-    disappearing::{edits_of, is_deleted, is_deleted_here, is_over, on_this_device},
+    disappearing::{edits_of, is_deleted, is_deleted_here, is_over, on_this_device, reactions_to},
 };
 
 /// The server has no files of older messages.
@@ -351,6 +351,15 @@ impl Active {
         // An edit has no time of its own, and can get here after the message ended.
         let content = event.raw().get_field::<Value>("content").ok().flatten();
         let relation = &content.unwrap_or_default()["m.relates_to"];
+        // A reaction, too.
+        if relation["rel_type"] == "m.annotation"
+            && let Some(first) = relation["event_id"].as_str()
+            && let Ok(first) = EventId::parse(first)
+            && is_deleted_here(room, &first).await
+            && let Err(error) = self.empty_copies(room, &[id.to_owned()]).await
+        {
+            tracing::warn!("A reaction to a message that is gone is still here: {error}");
+        }
         if relation["rel_type"] == "m.replace"
             && let Some(first) = relation["event_id"].as_str()
             && let Ok(first) = EventId::parse(first)
@@ -384,14 +393,15 @@ impl Active {
         self.forget_files_of(message).await;
         self.drop_what_waits_for(room, message).await;
         let emptied = async {
-            let edits = edits_of(room, message).await?;
-            if edits.is_empty() {
+            let mut rest = edits_of(room, message).await?;
+            rest.extend(reactions_to(room, message).await?);
+            if rest.is_empty() {
                 return Ok(());
             }
-            self.empty_copies(room, &edits).await
+            self.empty_copies(room, &rest).await
         };
         if let Err(error) = emptied.await {
-            tracing::warn!("The edits of a deleted message are still here: {error}");
+            tracing::warn!("What belongs to a deleted message is still here: {error}");
         }
     }
 }

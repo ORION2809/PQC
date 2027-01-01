@@ -35,6 +35,7 @@ pub(crate) const LONGEST: u64 = 366 * 24 * 60 * 60;
 const GRACE: u64 = 60 * 60 * 1000;
 const DAY: u64 = 24 * 60 * 60 * 1000;
 const TRY_AGAIN: Duration = Duration::from_secs(30);
+const TOLD_NOBODY: &str = "told_nobody";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Ending {
@@ -282,6 +283,23 @@ pub(crate) async fn edits_of(room: &Room, event: &EventId) -> Result<Vec<OwnedEv
         .collect())
 }
 
+/// The reactions to this message that are here. What somebody answered with says something about it.
+pub(crate) async fn reactions_to(room: &Room, event: &EventId) -> Result<Vec<OwnedEventId>> {
+    let client = room.client();
+    let cache = client.event_cache();
+    let cache = cache.ok_or_else(|| internal("There’s no event cache"))?;
+    let (cache, _guard) = cache.room(room.room_id()).await.map_err(internal)?;
+    let related = cache
+        .find_event_with_relations(event, Some(vec![RelationType::Annotation]))
+        .await
+        .map_err(internal)?;
+    let all = related.map(|(_, all)| all).unwrap_or_default();
+    let all = all.into_iter().filter(|one| !is_deleted(one.raw()));
+    Ok(all
+        .filter_map(|one| one.event_id().map(ToOwned::to_owned))
+        .collect())
+}
+
 /// No server forgets a message sooner than this.
 const SURELY_KEPT: u64 = 30_000;
 
@@ -323,9 +341,17 @@ async fn delete_on_the_server(
         let told = match &answer {
             Err(error) if error.code != "not_found" => false,
             _ => {
-                by_hand
-                    && is_old(room, event).await
-                    && room.tell_deletion_if_forgotten(event).await?
+                let told = match by_hand && is_old(room, event).await {
+                    true => room.tell_deletion_if_forgotten(event).await,
+                    false => Ok(false),
+                };
+                if told.as_ref().is_err_and(crate::timeline::is_refused) {
+                    return Err(Error::new(
+                        TOLD_NOBODY,
+                        "It’s gone from this device. The others keep it: right now nothing is sent to this chat.",
+                    ));
+                }
+                told?
             }
         };
         if !told {
@@ -591,6 +617,7 @@ impl Active {
             }
         }
         let mut events = ending.edits.clone();
+        events.extend(reactions_to(room, id).await?);
         events.push(id.to_owned());
         self.empty_copies(room, &events).await?;
         ending.emptied = are_gone;
@@ -723,6 +750,13 @@ impl Active {
             }
             Ok(false) => {
                 self.forget_files_of(id).await;
+            }
+            Err(error) if error.code == TOLD_NOBODY => {
+                self.forget_files_of(id).await;
+                if let Err(error) = self.empty_here(room, id, &mut rest).await {
+                    tracing::warn!("A deleted message is still here: {error}");
+                }
+                self.put_ending(id, before).await;
             }
             // An answer that didn't get here says nothing about what the server did.
             Err(error) if error.may_have_worked() && before.is_none() => {

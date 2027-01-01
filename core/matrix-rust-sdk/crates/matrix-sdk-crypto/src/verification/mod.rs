@@ -29,6 +29,7 @@ use as_variant::as_variant;
 use compared_keys::ComparedKeys;
 use event_enums::OutgoingContent;
 use machine::server_now;
+pub(crate) use machine::is_clock_right;
 pub use machine::{VerificationMachine, set_server_ahead};
 #[cfg(feature = "qrcode")]
 pub use qrcode::{QrVerification, QrVerificationState, ScanError};

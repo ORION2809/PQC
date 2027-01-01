@@ -37,6 +37,7 @@ use crate::{
     identities::certificate,
     store::{Result as StoreResult, caches::StoreCache},
     types::events::room::encrypted::{EncryptedToDeviceEvent, ToDeviceEncryptedEventContent},
+    verification::is_clock_right,
 };
 
 /// Where they are in the store.
@@ -133,6 +134,11 @@ impl WaitingMessage {
     }
 
     fn is_too_old(&self) -> bool {
+        // A clock that jumps ahead for a moment would throw all of them away, and
+        // they come only once.
+        if !is_clock_right() {
+            return false;
+        }
         let age = self.since.to_system_time().and_then(|since| since.elapsed().ok());
         age.is_some_and(|age| age > Duration::from_secs(DAYS * 24 * 60 * 60))
     }
@@ -377,6 +383,28 @@ mod tests {
         let mut rest = vec![];
         assert!((0..200).all(|number| take_in(&mut rest, message(number, false))));
         assert_eq!(numbers(&rest), (100..200).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn test_a_clock_that_jumped_throws_nothing_away() {
+        const DAY: u64 = 24 * 60 * 60;
+        let now = MilliSecondsSinceUnixEpoch::now().as_secs();
+        let message = WaitingMessage {
+            sender: UserId::parse("@bob:localhost").unwrap(),
+            sender_key: Curve25519PublicKey::from_bytes([1; 32]),
+            since: MilliSecondsSinceUnixEpoch::from_system_time(
+                std::time::UNIX_EPOCH + Duration::from_secs(u64::from(now) - (DAYS + 1) * DAY),
+            )
+            .unwrap(),
+            event: Raw::new(&0).unwrap().cast_unchecked(),
+            from_a_stranger: false,
+        };
+        assert!(message.is_too_old());
+        // The server says that it's still the day on which the message came.
+        crate::verification::set_server_ahead(-(((DAYS + 1) * DAY * 1000) as i64));
+        let is_too_old = message.is_too_old();
+        crate::verification::set_server_ahead(0);
+        assert!(!is_too_old);
     }
 
     #[test]

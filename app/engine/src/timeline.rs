@@ -642,7 +642,11 @@ impl Engine {
                     on: bool,
                 }
                 let Typing { room, on } = parse(args)?;
-                self.room(&active, &room)?.typing_notice(on).await?;
+                let room = self.room(&active, &room)?;
+                // Nor does anybody see it whom nothing is sent to.
+                if !on || self.may_queue(&room).await.is_ok() {
+                    room.typing_notice(on).await?;
+                }
                 done()
             }
             // What someone began to write in each chat, for the list of chats.
@@ -975,10 +979,12 @@ impl Engine {
         client.set_send_guard(Box::new(move |room, belongs_to| {
             let engine = engine.clone();
             Box::pin(async move {
+                // The account is only being opened, or was just closed. Nobody has heard yet who went meanwhile.
+                let Ok(active) = engine.active().await else {
+                    return Err(matrix_sdk::send_queue::TRY_AGAIN.to_owned());
+                };
                 let mut has_news = true;
-                if let Ok(active) = engine.active().await
-                    && !active.news.wait(&active.client).await
-                {
+                if !active.news.wait(&active.client).await {
                     has_news = false;
                     // The news can take longer than the message. Then the server is asked who is in
                     // this chat, and with what devices, because these couldn't open it otherwise.
@@ -2063,7 +2069,7 @@ async fn words_now(room: &Room, message: &EventId) -> Option<String> {
         let Some(edit) = disappearing::on_this_device(room, &edit).await else {
             continue;
         };
-        if !first && edit.timestamp() < newest.timestamp() {
+        if !first && written(&edit) < written(&newest) {
             continue;
         }
         let content = edit.raw().get_field::<Value>("content").ok().flatten()?;
@@ -2071,6 +2077,15 @@ async fn words_now(room: &Room, message: &EventId) -> Option<String> {
         (newest, first) = (edit, false);
     }
     words.as_str().map(ToOwned::to_owned)
+}
+
+/// As its sender's device said inside the encryption. The server could give an older change a later time.
+fn written(event: &matrix_sdk::deserialized_responses::TimelineEvent) -> u64 {
+    let said = event
+        .raw()
+        .get_field::<u64>(matrix_sdk_base::crypto::olm::WRITTEN);
+    let there = || event.timestamp().map_or(0, |at| at.get().into());
+    disappearing::sane(said.ok().flatten().unwrap_or_else(there))
 }
 
 /// A change can wait for the line for days. If this person changed the message again meanwhile, on
@@ -2103,10 +2118,7 @@ async fn nothing_newer_elsewhere(room: &Room, message: &EventId) -> Result<()> {
                     .as_deref()
                     .is_some_and(|one| Some(one) != this_device)
         });
-        let sent = edit
-            .timestamp()
-            .map_or(0, |at| disappearing::sane(at.get().into()));
-        if elsewhere && sent > written {
+        if elsewhere && self::written(&edit) > written {
             return Err(Error::new(
                 sent::NEWER,
                 "It was changed again on another device.",
@@ -2128,6 +2140,11 @@ pub(crate) const REFUSED: [&str; 9] = [
     "keys_incomplete",
     matrix_sdk::send_queue::NO_KEYS,
 ];
+
+/// Whether the guard held this back, for a reason that doesn't go by itself.
+pub(crate) fn is_refused(error: &matrix_sdk::Error) -> bool {
+    REFUSED.contains(&problem(error))
+}
 
 fn problem(error: &matrix_sdk::Error) -> &'static str {
     use matrix_sdk::QueueWedgeError as Wedge;

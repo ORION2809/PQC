@@ -149,6 +149,8 @@ nacre-update
 is "$(version)" "$fine" "with the version that waited"
 next=$fine
 
+has() { (cd / && runuser -u synapse -- psql -qAtX -d synapse -c "select count(*) from registration_tokens where token = '$1'"); }
+
 # What a broken-into Synapse leaves in its database runs with the rights of whoever puts it back.
 as_synapse() { (cd / && runuser -u synapse -- psql -qAtX -v ON_ERROR_STOP=1 -d synapse "$@"); }
 as_synapse -c 'create table public.witness (who text)' \
@@ -159,7 +161,8 @@ echo "$worse" >> /srv/passed
 nacre-update && exit 1
 is "$(version)" "$next" "a version that breaks the database is taken back"
 nacre-check
-is "$(cd / && runuser -u synapse -- psql -qAtX -d synapse -c "select count(*) from registration_tokens where token = '$code'")" 1 "the data from before is there"
+is "$(cd / && runuser -u synapse -- psql -qAtX -d synapse -c "select count(*) > 0 from public.witness") $(has "$code")" "t 0" "the data from before is there, and no invite code that somebody can have used since"
+code=$(nacre-invite 5 1)
 restored() { curl -fsS --resolve "$name:443:127.0.0.1" "https://$name/.well-known/nacre/restored"; }
 is "$(as_synapse -c 'select distinct who from public.witness')" synapse "and nothing in it ran as postgres"
 as_synapse -c 'drop table public.trap, public.witness' -c 'drop function public.look'
@@ -217,7 +220,6 @@ runuser -u postgres -- psql -qX -c 'alter role synapse set search_path = nowhere
 as_synapse -c 'select pg_sleep(3600)' > /dev/null 2>&1 &
 nacre-restore | tee /tmp/said
 nacre-check
-has() { (cd / && runuser -u synapse -- psql -qAtX -d synapse -c "select count(*) from registration_tokens where token = '$1'"); }
 is "$(as_synapse -c 'select one from public.mark')" "before the copy" "nacre-restore goes back to the newest copy"
 is "$(has "$code")" 0 "with no invite code that somebody has used since"
 is "$(as_synapse -c "select deactivated, password_hash is null from users where name = '@back:$name'")" "1|t" "and nobody who was removed since"

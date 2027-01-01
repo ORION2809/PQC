@@ -5,7 +5,7 @@ import { call, leaveCall } from '../call'
 import { code, run } from '../engine'
 import { people, disappearChoices, keysMissing, disappearWords, shortName } from '../format'
 import { portrait } from '../media'
-import { byName, folded, pieces } from '../names'
+import { byName, folded } from '../names'
 import { attempt, identities, leaving, openChat, openRoom, say, underWay, stillWaits, useStore } from '../store'
 import type { Keys, Person, RoomInfo, RoomSummary } from '../types'
 import { NobodyYet, PersonRow, Said, usePeople } from './NewChat'
@@ -122,7 +122,6 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
           {!info.direct && info.can.rename && room.avatar && <button type="button" className="link" disabled={sending === 'picture'} onClick={async () => { setSending('picture'); await change({ picture: '' }); setSending(null) }}>Remove the picture</button>}
           <h3>{info.name}{!info.direct && info.can.rename && <IconButton icon={Pencil} label="Rename" size={15} onClick={() => setAsking('rename')} />}</h3>
           {other && <p className="mono">{other.user_id}</p>}
-          {info.topic && <p>{pieces(info.topic)}</p>}
         </div>
 
         {other && (

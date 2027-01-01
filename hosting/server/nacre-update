@@ -112,6 +112,11 @@ turn_back_database() {
   nacre-person note synapse 9>&- > /dev/null 2>&1 || true
   nacre-person shut synapse_before 9>&- > /dev/null 2>&1 ||
     say "Somebody whose account was closed since the copy may be able to sign in again. After this: sudo nacre-person again"
+  # A device that was removed since then would be there again with its sign-in, and the others would write to it.
+  # So everybody signs in once more, as after nacre-restore.
+  as_synapse psql -qX -v ON_ERROR_STOP=1 -d synapse_before \
+    -c 'truncate public.access_tokens, public.refresh_tokens, public.open_id_tokens, public.ui_auth_sessions cascade' \
+    -c 'delete from public.registration_tokens' || { let_go; sql -c 'drop database if exists synapse_before'; return 1; }
   forgot || return
   sql -c 'drop database if exists synapse_failed' || { unsaid synapse_before; return 1; }
   touch "$state/turned"
@@ -128,16 +133,18 @@ turn_back_database() {
   }
 }
 
-dump() { nacre-copy "$1.part" 2> "$1.said" 9>&-; }
+dump() { timeout -k 10 20m nacre-copy "$1.part" 2> "$1.said" 9>&-; }
 # A copy of the database goes into $1, or nothing. The disk isn't filled to the last bit for it: that
 # would stop everything for everyone.
 copy_database() {
   local code=0
   dump "$1" || code=$?
-  if [ $code != 0 ] && grep -qiE 'lock|row-level security|permission denied|too many connections' "$1.said"; then
-    # Somebody holds a table for longer than any work takes, and could hold every update off with that. Whoever
-    # writes waits for a few minutes, and nobody holds anything any more.
-    say "Something in the database doesn't let go. Synapse stops for the copy"
+  # 153: it came to the limit that leaves some room on the disk.
+  if [ $code != 0 ] && [ $code != 153 ] && ! grep -qiE 'no space|file size|file too large' "$1.said"; then
+    # Somebody holds a table for longer than any work takes, or ends the copy each time: a broken-into Synapse may
+    # do both, and could hold every update off with that. Whoever writes waits for a few minutes, and nobody is in
+    # the way any more.
+    say "The copy of the database didn't work. Synapse stops for another one"
     trap keep_running EXIT
     systemctl stop synapse
     let_go
