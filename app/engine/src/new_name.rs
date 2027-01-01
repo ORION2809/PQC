@@ -110,7 +110,7 @@ impl Engine {
 }
 
 /// Waits for the connection. False once the account is closed.
-async fn is_online(account: &Weak<Active>) -> bool {
+pub(crate) async fn is_online(account: &Weak<Active>) -> bool {
     let Some(mut state) = account.upgrade().map(|active| active.sync.state()) else {
         return false;
     };

@@ -21,12 +21,20 @@ use std::{
     collections::{BTreeMap, BTreeSet},
 };
 
-use ruma::{EventId, MilliSecondsSinceUnixEpoch, RoomId, TransactionId, UserId};
+use ruma::{
+    DeviceId, DeviceKeyAlgorithm, EventId, MilliSecondsSinceUnixEpoch, OwnedRoomId, RoomId,
+    TransactionId, UserId,
+};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use vodozemac::base64_encode;
+use tracing::warn;
+use vodozemac::{Curve25519PublicKey, base64_encode};
 
 use super::{Result, Store};
-use crate::olm::{InboundGroupSession, PickledInboundGroupSession};
+use crate::{
+    olm::{FromBackup, InboundGroupSession, PickledInboundGroupSession, SenderData},
+    types::{SigningKeys, deserialize_curve_key, serialize_curve_key},
+};
 
 /// How many messages of a session are remembered in one place.
 const MESSAGES_PER_ENTRY: u32 = 128;
@@ -65,6 +73,22 @@ fn copies_key(room_id: &RoomId, session_id: &str) -> String {
 }
 
 const DOUBTED_BACKUPS: &str = "io.github.orion2809.doubted_backups";
+
+/// Who sent a room key, see [`Store::senders_of`].
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SenderOf {
+    room_id: OwnedRoomId,
+    session_id: String,
+    #[serde(deserialize_with = "deserialize_curve_key", serialize_with = "serialize_curve_key")]
+    sender_key: Curve25519PublicKey,
+    signing_keys: SigningKeys<DeviceKeyAlgorithm>,
+    sender_data: SenderData,
+}
+
+/// In place of the name of a backup's key.
+fn source_of(who: &DeviceId) -> String {
+    format!("device {who}")
+}
 
 /// By the names of their keys.
 type DoubtedBackups = BTreeMap<String, MilliSecondsSinceUnixEpoch>;
@@ -284,6 +308,79 @@ impl Store {
         }
 
         Ok(Some(session))
+    }
+
+    /// The room keys that don't say who sent them, or that could say what they
+    /// like about it, see [`Self::import_from_doubted_backup`].
+    pub async fn sessions_without_sender(&self) -> Result<Vec<(OwnedRoomId, String)>> {
+        let sessions = self.get_inbound_group_sessions().await?;
+        let doubted = sessions.iter().filter(|session| session.is_doubted());
+        Ok(doubted.map(|one| (one.room_id().to_owned(), one.session_id().to_owned())).collect())
+    }
+
+    /// Who sent these, for another device of this user. Only of those that came
+    /// here from the sender, and that nobody else has passed on as theirs.
+    pub async fn senders_of(&self, sessions: &[(OwnedRoomId, String)]) -> Result<Vec<SenderOf>> {
+        let mut known = Vec::new();
+        for (room_id, session_id) in sessions {
+            let Some(session) = self.get_inbound_group_session(room_id, session_id).await? else {
+                continue;
+            };
+            let is_first_hand = !session.has_been_imported()
+                && session.from_backup().is_none()
+                && session.forwarder_data.is_none()
+                && !session.sender_data.should_recalculate();
+            if is_first_hand && self.copies(&copies_key(room_id, session_id)).await?.is_empty() {
+                known.push(SenderOf {
+                    room_id: room_id.clone(),
+                    session_id: session_id.clone(),
+                    sender_key: session.creator_info.curve25519_key,
+                    signing_keys: (*session.creator_info.signing_keys).clone(),
+                    sender_data: session.sender_data.clone(),
+                });
+            }
+        }
+
+        Ok(known)
+    }
+
+    /// Another device of this user, `who`, says who sent these. The messages
+    /// are signed with the key that a session is called by, so there's nothing
+    /// else to be unsure of. Returns how many of them nobody knew here.
+    ///
+    /// To take that back see [`Self::doubt_senders_from_device`].
+    pub async fn take_senders_from(&self, who: &DeviceId, all: Vec<SenderOf>) -> Result<usize> {
+        let from = FromBackup { key: source_of(who), at: MilliSecondsSinceUnixEpoch::now() };
+        let mut sessions = Vec::new();
+        for one in all {
+            let session = self.get_inbound_group_session(&one.room_id, &one.session_id).await?;
+            let Some(mut session) = session.filter(InboundGroupSession::is_doubted) else {
+                continue;
+            };
+            let is_the_same = session.creator_info.curve25519_key == one.sender_key
+                && *session.creator_info.signing_keys == one.signing_keys;
+            if !is_the_same || one.sender_data.should_recalculate() {
+                warn!(session_id = one.session_id, "A room key here isn't the one that was sent");
+                continue;
+            }
+            session.sender_data = one.sender_data;
+            session.came_from_backup(from.clone());
+            sessions.push(session);
+        }
+        let many = sessions.len();
+        // What is open already hears of it that way.
+        self.crypto_store().save_inbound_group_sessions(sessions, None).await?;
+
+        Ok(many)
+    }
+
+    /// That device was in other hands since then.
+    pub async fn doubt_senders_from_device(
+        &self,
+        who: &DeviceId,
+        since: MilliSecondsSinceUnixEpoch,
+    ) -> Result<usize> {
+        self.doubt_senders_from_backup(&source_of(who), since).await
     }
 
     /// The backups that somebody else could write to, and since when. See

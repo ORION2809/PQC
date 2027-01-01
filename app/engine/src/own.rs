@@ -1227,7 +1227,7 @@ async fn send(client: &Client, devices: Vec<&Device>, known: &Known) -> Result<V
     send_as(client, devices, KIND, known).await
 }
 
-async fn send_as(
+pub(crate) async fn send_as(
     client: &Client,
     devices: Vec<&Device>,
     kind: &str,
@@ -1761,6 +1761,9 @@ async fn hear(active: &Active, message: ToDeviceMessage) -> Result<News> {
     if let Some(round) = known.round {
         let last = (known.parts, known.since);
         note_part(client, &devices::mark(&by), round, last).await?;
+        if known.parts.is_some() {
+            crate::senders::ask_again(client, &devices::mark(&by)).await?;
+        }
     }
     news.people = people;
     Ok(news)

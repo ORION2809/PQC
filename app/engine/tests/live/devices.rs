@@ -713,6 +713,47 @@ async fn nothing_is_taken_from_a_backup_that_a_removed_device_can_write_to() {
         .await;
 }
 
+/// A phone was lost and removed. Whoever has it could write into the backup, so what the new one gets from there
+/// says nothing about who wrote a message. The laptop was there all the time, and says it.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_lost_phone_the_laptop_says_who_wrote_the_older_messages() {
+    let Some(server) = server() else { return };
+    let ((laptop, alice_id, recovery), (bob, _, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let mine = async |id: &str| {
+        let mark = |list: &Value| {
+            let mut all = list["devices"].as_array().unwrap().iter();
+            all.find(|one| one["id"] == id)
+                .map(|one| one["mark"].clone())
+        };
+        let is_there = |list: &Value| mark(list).is_some_and(|mark| mark.is_string());
+        let list = laptop.until("the other one", "trust.devices", json!({}), is_there);
+        let known = json!({ "devices": [mark(&list.await).unwrap()] });
+        laptop.run("trust.know_devices", known).await;
+    };
+    let (lost, lost_id) = signs_in(&server, &alice_id, &recovery).await;
+    mine(&lost_id).await;
+    let room = crate::chat(&bob, &laptop, &alice_id).await;
+    let send = json!({ "room": room, "text": "From before" });
+    bob.run("timeline.send", send).await;
+    laptop.sees(&room, "From before").await;
+    lost.sees(&room, "From before").await;
+    has_backup(&laptop, true).await;
+    tokio::time::sleep(crate::Duration::from_secs(5)).await;
+    let remove = json!({ "device": lost_id, "password": PASSWORD });
+    laptop.run("trust.remove_device", remove).await;
+
+    let (phone, phone_id) = signs_in(&server, &alice_id, &recovery).await;
+    mine(&phone_id).await;
+    let open = json!({ "room": room });
+    phone
+        .until("who wrote it", "timeline.open", open, |all| {
+            let items = all["items"].as_array().unwrap();
+            crate::find(items, "From before").is_some_and(|one| one["warning"].is_null())
+        })
+        .await;
+}
+
 /// The tablet hears of the new key, and the server goes on showing the old backup, or calls the new one like the
 /// old one. Nothing more may be closed with the old key.
 #[tokio::test(flavor = "multi_thread")]

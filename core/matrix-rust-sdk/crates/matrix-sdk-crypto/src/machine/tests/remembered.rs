@@ -30,8 +30,8 @@ use vodozemac::Ed25519Keypair;
 use crate::{
     DecryptionSettings, MegolmError, OlmMachine, OlmMachineBuilder, RoomEventDecryptionResult,
     TrustRequirement,
-    olm::{InboundGroupSession, OutboundGroupSession, SenderData},
-    store::{MemoryStore, types::Changes},
+    olm::{InboundGroupSession, OutboundGroupSession, SenderData, SenderDataType},
+    store::{MemoryStore, SenderOf, types::Changes},
     types::{EventEncryptionAlgorithm, events::room::encrypted::RoomEncryptedEventContent},
     utilities::json_convert,
 };
@@ -470,6 +470,60 @@ async fn test_a_copy_from_a_doubted_backup_says_nothing_about_its_owner() {
     store.doubt_senders_from_backup("key", long_ago).await.unwrap();
     assert!(read(&machine, &as_bob).await.is_err());
     assert!(read(&machine, &event(&content, eve.user_id(), "$two")).await.is_ok());
+}
+
+/// A phone was lost and removed, and the user has a new one. The laptop was there
+/// all the time, and says who sent what the new one got from the backup.
+#[async_test]
+async fn test_another_device_says_who_sent_what_came_from_a_doubted_backup() {
+    let bob = person(user_id!("@bob:localhost")).await;
+    let eve = person(user_id!("@eve:localhost")).await;
+    let laptop = OlmMachine::new(alice(), device_id!("LAPTOP")).await;
+    let phone = OlmMachine::new(alice(), device_id!("PHONE")).await;
+    let content = encrypt(&bob, "Hello").await;
+    receive(&laptop, session_sent_by(&bob, &bob, false).await).await;
+    let restored = vec![session_sent_by(&bob, &bob, true).await];
+    phone.store().import_from_doubted_backup(restored, "1", "key").await.unwrap();
+
+    let who = async |machine: &OlmMachine| {
+        let content: Value = serde_json::to_value(&content).unwrap();
+        let id = content["session_id"].as_str().unwrap();
+        let session = machine.store().get_inbound_group_session(room(), id).await.unwrap();
+        session.unwrap().sender_data.to_type()
+    };
+    assert_eq!(who(&phone).await, SenderDataType::UnknownDevice);
+    let asked = phone.store().sessions_without_sender().await.unwrap();
+    assert_eq!(asked.len(), 1);
+    assert!(laptop.store().sessions_without_sender().await.unwrap().is_empty());
+    // One that doesn't know it either says nothing.
+    assert!(phone.store().senders_of(&asked).await.unwrap().is_empty());
+    let known = laptop.store().senders_of(&asked).await.unwrap();
+    assert_eq!(known.len(), 1);
+    let written = serde_json::to_string(&known).unwrap();
+    let known: Vec<SenderOf> = serde_json::from_str(&written).unwrap();
+    let says = device_id!("LAPTOP");
+    assert_eq!(phone.store().take_senders_from(says, known.clone()).await.unwrap(), 1);
+    assert_eq!(who(&phone).await, who(&laptop).await);
+    assert_eq!(phone.store().take_senders_from(says, known.clone()).await.unwrap(), 0);
+    assert!(phone.store().sessions_without_sender().await.unwrap().is_empty());
+    // What another device said isn't passed on as its own.
+    assert!(phone.store().senders_of(&asked).await.unwrap().is_empty());
+
+    // It turns out that the laptop was in other hands by then.
+    let later = MilliSecondsSinceUnixEpoch(MilliSecondsSinceUnixEpoch::now().0 + uint!(60_000));
+    assert_eq!(phone.store().doubt_senders_from_device(says, later).await.unwrap(), 0);
+    let long_ago = MilliSecondsSinceUnixEpoch(uint!(1));
+    assert_eq!(phone.store().doubt_senders_from_device(says, long_ago).await.unwrap(), 1);
+    assert_eq!(who(&phone).await, SenderDataType::UnknownDevice);
+
+    // The server wrote somebody else's key into the backup under that name.
+    let mut false_one: Value = serde_json::from_str(&written).unwrap();
+    false_one[0]["sender_key"] = json!(eve.identity_keys().curve25519.to_base64());
+    let false_one = serde_json::from_value(false_one).unwrap();
+    assert_eq!(phone.store().take_senders_from(says, false_one).await.unwrap(), 0);
+    // And if somebody else has passed it on as theirs, nobody says anything.
+    receive(&laptop, session_sent_by(&bob, &eve, false).await).await;
+    assert!(laptop.store().senders_of(&asked).await.unwrap().is_empty());
 }
 
 /// The copies of a session's key open the same messages.

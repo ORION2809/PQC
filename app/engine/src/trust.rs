@@ -636,6 +636,7 @@ async fn whole_backup(client: &Client) -> Result<usize, BackupError> {
     };
     // If a device was removed that had it, what comes from there says nothing about who wrote a message.
     let count = backup.restore_whatever_it_is().await?;
+    crate::senders::look();
     if is_half {
         return Ok(count);
     }

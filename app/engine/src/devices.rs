@@ -1009,6 +1009,7 @@ async fn doubt_what_they_wrote(client: &Client) -> Result<()> {
         }
     }
     crate::own::doubt(client, &out_there(client).await?).await?;
+    crate::senders::doubt(client, &when).await?;
     let backup = client.encryption().symmetric_backup();
     let doubted = backup.doubt_what_they_wrote(&when).await?;
     if doubted > 0 {

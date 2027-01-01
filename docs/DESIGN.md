@@ -629,7 +629,15 @@ Any approved device can say who somebody is, also one that turns out later to ha
 device keeps what it knows itself apart from what the others say, and with each word the device it's from, those that
 it came through, and when each of them said it. Once one of them is removed, what came from it since it was in other hands
 goes, here and wherever it was passed on, and everything else stays. What the user decides on a device is that
-device's own, and a stranger's “compared” doesn't come in with it. What stays: until an older
+device's own, and a stranger's “compared” doesn't come in with it.
+
+A backup that somebody else could write to doesn't say who sent a room key. So a device that has such keys asks the user's
+others, encrypted (`io.github.orion2809.senders_ask`: the sessions by their rooms), each once about the same ones. They
+answer (`io.github.orion2809.senders`) with the sender of each session that came to them from its sender, and that nobody else
+has passed on as theirs. The messages are signed with the key that a session is called by, so the name of the session and
+its sender are all that it takes. What a device said goes again if it's removed, back to the time since when it was in other hands.
+
+What stays: until an older
 device has been online once more, and for whoever has only one, the server's word is all there is.
 
 The app stores the result of the check and not the certificate, which would be read for each message.
