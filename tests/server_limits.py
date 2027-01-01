@@ -328,6 +328,11 @@ for method, path, body, words in [
     ("POST", f"user/{ben['user_id']}/filter", {"room": {"rooms": ["x"]}}, "nor leaves anything that nobody can delete"),
 ]:
     fits(may(method, path, body) == 403, words, may(method, path, body))
+few = {f"signed_curve25519:AAAC{i}": {"key": f"few{i}", "signatures": {ann["user_id"]: {"ed25519:x": "x"}}} for i in range(3)}
+ask("POST", f"{CLIENT}/keys/upload", {"one_time_keys": few}, ann["access_token"])
+take = {"one_time_keys": {ann["user_id"]: {ann["device_id"]: "signed_curve25519", "x" * 5000: "signed_curve25519"}}}
+fits({may("POST", "keys/claim", take) for _ in range(25)} == {403}, "nor takes them when it goes on asking")
+fits(ask("POST", f"{CLIENT}/keys/claim", take, ben["access_token"])[1]["one_time_keys"], "and uses up nothing that the owner may take")
 fits(ask("POST", UPLOAD, picture(), thief["access_token"])[0] == 403, "nor sends files")
 fits(may("PUT", f"sendToDevice/{'x' * 400}/1", {"messages": {ben["user_id"]: {"*": {}}}}) == 403, "nor something with an endless name")
 long = "x" * 400_000

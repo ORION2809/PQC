@@ -42,7 +42,7 @@ pub(crate) struct Liar {
     sent: Arc<Mutex<Vec<(String, Value)>>>,
 }
 /// Gets the path that was asked for, and the answer.
-type Lie = Box<dyn Fn(&str, &mut Value) + Send>;
+type Lie = Box<dyn FnMut(&str, &mut Value) + Send>;
 
 impl Liar {
     pub(crate) async fn new(server: &str) -> Self {
@@ -63,7 +63,7 @@ impl Liar {
         liar
     }
 
-    pub(crate) fn tell(&self, lie: impl Fn(&str, &mut Value) + Send + 'static) {
+    pub(crate) fn tell(&self, lie: impl FnMut(&str, &mut Value) + Send + 'static) {
         *self.lie.lock().unwrap() = Box::new(lie);
     }
 
@@ -1260,7 +1260,7 @@ async fn without_the_right_note_nobody_is_compared() {
         ),
         ("as it is", Box::new(|_, _| ())),
     ];
-    for (what, lie) in lies {
+    for (what, mut lie) in lies {
         let liar = Liar::new(&server).await;
         // The phone would say it itself. This is about the notes alone.
         liar.tell(move |path, answer| {

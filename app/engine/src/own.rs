@@ -581,7 +581,7 @@ async fn all(client: &Client) -> Result<Vec<Known>> {
     for people in in_parts(contacts(client).await?) {
         parts.push(Known {
             people,
-            said: Some(crate::clock::at_the_server(now())),
+            said: Some(crate::clock::heard_at()),
             ..Known::default()
         });
     }
@@ -1423,7 +1423,7 @@ pub(crate) async fn tell_what_is_unheard(client: &Client) -> Result<()> {
     for people in in_parts(people) {
         parts.push(Known {
             people,
-            said: Some(crate::clock::at_the_server(now())),
+            said: Some(crate::clock::heard_at()),
             ..Known::default()
         });
     }
@@ -1714,7 +1714,7 @@ async fn hear(active: &Active, message: ToDeviceMessage) -> Result<News> {
     let people: Vec<_> = known.people.keys().cloned().collect();
     if !people.is_empty() {
         let (from, said) = (by.device_id().as_str(), known.said.unwrap_or_default());
-        let there = crate::clock::at_the_server(now());
+        let there = crate::clock::heard_at();
         // A clock that was ahead once would keep everything else from there out until then.
         let said = said.min(there);
         let change = |all: &mut Told| take_in_people(all, from, said, known.people, there);

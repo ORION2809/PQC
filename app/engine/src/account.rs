@@ -403,7 +403,7 @@ impl Engine {
                 let Ok(active) = self.active().await else {
                     // The server ended the session before. What's left goes.
                     self.key().await?;
-                    let was_there = self.saved_session().await.is_some();
+                    let was_there = self.has_session().await.unwrap_or(true);
                     self.wipe().await?;
                     // Pressed once more, while signing out took long: it's done by now.
                     if !was_there {
@@ -617,7 +617,7 @@ impl Engine {
                 let WithPassword { password } = parse(args)?;
                 let _guard = self.0.switching.lock().await;
                 // Pressed once more, while it took long: the account is gone by now.
-                if self.active().await.is_err() && self.saved_session().await.is_none() {
+                if self.active().await.is_err() && !self.has_session().await? {
                     return Ok(done());
                 }
                 let active = self.active().await?;
@@ -2035,6 +2035,13 @@ impl Engine {
             json!({ "had_lock": had_lock, "was_deleting": was_deleting }),
         );
         self.wipe().await
+    }
+
+    /// An app that is locked, or a file that can't be read, doesn't say that there is none.
+    async fn has_session(&self) -> Result<bool> {
+        let key = self.key().await?;
+        let session: Option<SavedSession> = self.0.vault.load(&key, "session")?;
+        Ok(session.is_some())
     }
 
     async fn saved_session(&self) -> Option<SavedSession> {
