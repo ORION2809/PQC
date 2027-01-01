@@ -100,6 +100,13 @@ impl Reads {
         }
     }
 
+    /// Whether it was this device that read up to where the server says.
+    pub(crate) fn is_from_here(&self, room: &Room) -> bool {
+        let all = self.all();
+        let read = all.get(room.room_id()).map(|read| &read.event);
+        read.is_some() && read == known(room).as_ref()
+    }
+
     /// Also when the server's word on it isn't here yet.
     pub(crate) fn is_marked(&self, room: &Room) -> bool {
         let flags = self.flags.lock().expect("not poisoned");
@@ -371,7 +378,8 @@ impl Engine {
             return;
         }
         // Another device can have switched the receipts off meanwhile, and that comes with the first answers.
-        if waiting.values().any(|read| !read.quietly) {
+        // So does a mark that was made there after this.
+        if waiting.values().any(|read| !read.quietly || read.marked) {
             tokio::time::sleep(FIRST_NEWS).await;
         }
         let hush = crate::aside::receipts(&active.client).await;
@@ -382,6 +390,7 @@ impl Engine {
                 event,
                 quietly,
                 marked,
+                before,
                 ..
             } = read;
             let Some(room) = active.client.get_room(&id) else {
@@ -394,6 +403,9 @@ impl Engine {
             } else {
                 ReceiptType::Read
             };
+            // Read further on another device meanwhile, and marked there after that.
+            let now = known(&room);
+            let marked = marked && (now == before || now.as_ref() == Some(&event));
             let answer = async {
                 room.send_late_receipt(kind, event.clone()).await?;
                 // A mark that was set since then, on another device as well, counts.

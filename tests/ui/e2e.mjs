@@ -633,6 +633,19 @@ await step(['V1', 'V3', 'P5'], 'A voice call rings, is answered, becomes a video
   await T.getByTestId('call-protected').waitFor()
   await wait(600)
   await picture('tomas', '10-voice-call')
+  if (phone === 'android') {
+    // By itself Android takes the loud speaker, and everybody around would hear the call.
+    const labels = await T.evaluate(async () => (await navigator.mediaDevices.enumerateDevices()).filter((one) => one.kind === 'audioinput').map((one) => one.label))
+    console.log(`   microphones and speakers: ${labels.join(', ')}`)
+    if (labels.some((one) => /earpiece/i.test(one)) && labels.some((one) => /speakerphone/i.test(one))) {
+      await until(() => tomas.button('Turn the speaker on').count(), 'the call isn’t at the ear')
+      await tomas.button('Turn the speaker on').click()
+      await until(() => tomas.button('Turn the speaker off').count(), 'the speaker doesn’t go on')
+      await tomas.button('Turn the speaker off').click()
+      await until(() => tomas.button('Turn the speaker on').count(), 'the speaker stays on')
+      check(await tomas.button('Mute').count(), 'the microphone went off with the speaker')
+    }
+  }
   // Left to itself, the media server sends each call to Twilio and Google for a look at its own address.
   const asked = await M.evaluate(() => new RTCPeerConnection({ iceServers: [{ urls: ['stun:one.example', 'turn:two.example'], username: 'a', credential: 'b' }] }).getConfiguration().iceServers.flatMap((one) => one.urls))
   check(asked.join() === 'turn:two.example', `a call also asks ${asked}`)
@@ -1752,12 +1765,12 @@ await step(['A1'], 'Change the password, sign out, sign in with it, delete the a
   await turn(ines, 'Sign out')
   await I.getByText('Older ones don’t come back.').waitFor()
   await ines.button('Sign out').last().click()
-  await ines.button('Create account').waitFor()
+  await ines.button('Sign in').waitFor()
   check((await I.getByLabel('Server').inputValue()) === '' && await I.evaluate(() => !localStorage['recent-emoji']), 'something of the account stays after signing out')
   await ines.signIn(`ines${id}`, 'another long phrase')
   await ines.button('Sign out').click(); await wait(400)
   await ines.button('Sign out').last().click()
-  await ines.button('Create account').waitFor()
+  await ines.button('Sign in').waitFor()
   await settings(tomas, 'Account')
   await T.locator('.row', { hasText: 'Delete account' }).click()
   await T.getByLabel('Your password').fill(PASS)

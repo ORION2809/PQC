@@ -379,6 +379,11 @@ impl Active {
             self.is_back(room).await?;
             return Ok(false);
         }
+        // Somebody was blocked on a device without a connection, and written with on another one for days after that.
+        if !before.announced && self.wrote_there_after(room, since).await {
+            self.is_back(room).await?;
+            return Ok(false);
+        }
         rooms::hand_over_later(room).await;
         rooms::step_back_later(room).await;
         let mut word = self.word(room, before.announced).await;
@@ -441,6 +446,16 @@ impl Active {
             Some(came_at(event)?.min(written))
         };
         self.newest(room, sure).await > at.saturating_add(A_LITTLE)
+    }
+
+    /// Whether this person has written there after that time. What the others wrote doesn't count.
+    async fn wrote_there_after(&self, room: &Room, at: u64) -> bool {
+        const A_LITTLE: u64 = 10 * 60 * 1000;
+        let own = room.own_user_id();
+        let mine = |event: &TimelineEvent| {
+            written_at(event).filter(|_| event.sender().as_deref() == Some(own))
+        };
+        self.newest(room, mine).await > at.saturating_add(A_LITTLE)
     }
 
     /// When the newest message that this device could read was sent.

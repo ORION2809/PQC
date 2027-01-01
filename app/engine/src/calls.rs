@@ -413,6 +413,15 @@ struct RoomArg {
     room: OwnedRoomId,
 }
 
+async fn say_declined(room: &Room, ring: &matrix_sdk::ruma::EventId) -> Result<()> {
+    let content = room
+        .make_decline_call_event(ring)
+        .await
+        .map_err(|error| Error::new("internal", error.to_string()))?;
+    crate::error::soon(room.send(content)).await?;
+    Ok(())
+}
+
 impl Engine {
     pub(crate) async fn calls_command(&self, command: &str, args: Value) -> Result<Option<Value>> {
         let active = self.active().await?;
@@ -576,21 +585,44 @@ impl Engine {
                 };
                 self.tell_devices(&active, &room, DECLINE_EVENT, &message)
                     .await;
-                let declined = match room.make_decline_call_event(&message.event).await {
-                    Ok(content) => room
-                        .send(content)
-                        .await
-                        .err()
-                        .map(|error| error.to_string()),
-                    Err(error) => Some(error.to_string()),
-                };
-                if let Some(error) = declined {
+                if let Err(error) = say_declined(&room, &message.event).await {
                     tracing::warn!("The chat doesn't say that the call was declined: {error}");
+                    if error.is_for_now() {
+                        active.spawn(self.clone().decline_later(
+                            Arc::downgrade(&active),
+                            room,
+                            message,
+                        ));
+                    }
                 }
                 done()
             }
             _ => None,
         })
+    }
+
+    /// Somebody declined without a connection. Their other devices would go on ringing, and the chat would say on
+    /// all of them that the call was missed.
+    async fn decline_later(self, account: std::sync::Weak<Active>, room: Room, message: Declined) {
+        let began = Instant::now();
+        for wait in [3, 4, 5, 6, 8, 10, 12, 30, 60, 300, 900] {
+            tokio::time::sleep(Duration::from_secs(wait)).await;
+            let Some(active) = account.upgrade() else {
+                return;
+            };
+            if let Err(error) = say_declined(&room, &message.event).await {
+                if error.is_for_now() {
+                    continue;
+                }
+                return tracing::warn!("The chat never says that a call was declined: {error}");
+            }
+            // By then it rings nowhere any more.
+            if began.elapsed() < Duration::from_secs(50) {
+                self.tell_devices(&active, &room, DECLINE_EVENT, &message)
+                    .await;
+            }
+            return;
+        }
     }
 
     async fn join_call(

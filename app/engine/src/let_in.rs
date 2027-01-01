@@ -1673,20 +1673,40 @@ async fn note_let_in(
     Ok(())
 }
 
+/// When somebody pressed “Save”, and what was the newest by then. On a slow line the server's answer comes much later, and
+/// another device can have given the group another name meanwhile.
+pub(crate) struct Press {
+    at: u64,
+    named: u64,
+    pictured: u64,
+}
+
+pub(crate) async fn press(room: &Room) -> Press {
+    let book: Book = load(&room.client(), &key(room)).await.unwrap_or_default();
+    Press {
+        at: to_sign(),
+        named: book.named.map_or(0, |named| named.at),
+        pictured: book.pictured.map_or(0, |known| known.at),
+    }
+}
+
 /// This user gave the group its name. `is_there` says whether the server has it.
-pub(crate) async fn call_it(room: &Room, name: &str, is_there: bool) -> Result<()> {
+pub(crate) async fn call_it(room: &Room, name: &str, is_there: bool, press: &Press) -> Result<()> {
     change(room, |book| {
+        let last = book.named.as_ref().map_or(0, |named| named.at);
+        if last > press.at && last != press.named && !is_to_come(last) {
+            return;
+        }
         if is_there {
             book.named_before = None;
         } else {
             let (now, at) = (book.named.as_ref(), book.named.as_ref().map(|one| one.at));
             Earlier::note(&mut book.named_before, now, at, book.named_unsure);
         }
-        let last = book.named.as_ref().map_or(0, |named| named.at);
         let last = if is_to_come(last) { 0 } else { last };
         book.named = Some(Named {
             name: name.trim().chars().take(LONGEST_NAME).collect(),
-            at: to_sign().max(last.saturating_add(1)),
+            at: press.at.max(last.saturating_add(1)),
         });
         book.named_here = true;
         book.named_unsure = false;
@@ -1703,8 +1723,17 @@ pub(crate) async fn name(room: &Room) -> Option<String> {
 }
 
 /// This user gave the group its picture, or took it away.
-pub(crate) async fn picture_it(room: &Room, picture: Picture, is_there: bool) -> Result<()> {
+pub(crate) async fn picture_it(
+    room: &Room,
+    picture: Picture,
+    is_there: bool,
+    press: &Press,
+) -> Result<()> {
     change(room, |book| {
+        let last = book.pictured.as_ref().map_or(0, |known| known.at);
+        if last > press.at && last != press.pictured && !is_to_come(last) {
+            return;
+        }
         if is_there {
             book.pictured_before = None;
         } else {
@@ -1714,9 +1743,8 @@ pub(crate) async fn picture_it(room: &Room, picture: Picture, is_there: bool) ->
             );
             Earlier::note(&mut book.pictured_before, now, at, book.pictured_unsure);
         }
-        let last = book.pictured.as_ref().map_or(0, |known| known.at);
         let last = if is_to_come(last) { 0 } else { last };
-        let at = to_sign().max(last.saturating_add(1));
+        let at = press.at.max(last.saturating_add(1));
         book.pictured = Some(Pictured { picture, at });
         book.pictured_here = true;
         book.pictured_unsure = false;

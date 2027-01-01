@@ -2828,8 +2828,10 @@ fn not_unlocked(error: SecretStorageError, typed: &str) -> Error {
         }
         _ if !is_whole => said(
             "wrong_recovery_key",
-            "That isn’t a whole recovery key. Look for a letter that’s missing or wrong.",
+            "That isn’t a whole recovery key. Look for a letter that’s missing or wrong. Capital and small letters count, and there’s no 0, no capital O or I and no small l in it.",
         ),
+        // This device is full, or its files are damaged.
+        SecretStorageError::Storage(error) => matrix_sdk::Error::from(error).into(),
         // Whoever switches it off leaves something empty there.
         SecretStorageError::MissingKeyInfo { .. } | SecretStorageError::Json(_) => said(
             "no_recovery_key",
@@ -2863,14 +2865,17 @@ fn secret_storage(error: impl std::fmt::Display) -> Error {
 
 /// The recovery key without the title of the file that the app saves it in, for whoever pastes all of it.
 fn only_the_key(typed: &str) -> String {
-    let title = "nacre recovery key";
-    let lines = typed.lines().map(str::trim);
-    lines
-        .filter(|line| line.to_lowercase() != title)
-        .collect::<Vec<_>>()
-        .join(" ")
-        .trim()
-        .to_owned()
+    let words: Vec<_> = typed.split_whitespace().collect();
+    let titles: [&[&str]; 2] = [&["nacre", "recovery", "key"], &["recovery", "key"]];
+    let is_title = |title: &&[&str]| {
+        words.len() > title.len()
+            && words
+                .iter()
+                .zip(*title)
+                .all(|(word, part)| word.trim_end_matches(':').eq_ignore_ascii_case(part))
+    };
+    let title = titles.iter().find(|title| is_title(title));
+    words[title.map_or(0, |title| title.len())..].join(" ")
 }
 
 #[cfg(test)]
@@ -2915,6 +2920,8 @@ mod tests {
             " EsTc 7hKq\n",
             "Nacre recovery key\n\nEsTc 7hKq\n",
             "Nacre recovery key\r\n\r\nEsTc 7hKq\r\n",
+            "Nacre recovery key  EsTc 7hKq ",
+            "Recovery key: EsTc 7hKq",
         ] {
             assert_eq!(only_the_key(typed), "EsTc 7hKq");
         }

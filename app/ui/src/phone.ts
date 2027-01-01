@@ -1,6 +1,6 @@
 /** What a phone does around the page: its bars, its keyboard and its back button. */
 import { stayAwake } from './awake'
-import { call } from './call'
+import { call, onlyVoices } from './call'
 import { app, connection, notify, openRoom, say, searched, secretsShown, shieldScreen, stayConnected } from './store'
 import { APPLE_TOUCH, shieldScreenHere, OPEN_WINDOWS } from './system'
 
@@ -13,6 +13,10 @@ declare global {
     /** A press that didn't count, because another app shows something over this one. */
     nacreCovered?: () => void
     nacreHeadset?: () => void
+    /** Earphones or a headset came or went during a call. */
+    nacreDevices?: () => void
+    /** A call of the phone's own begins or ends during one of the app's. */
+    nacrePhoneCall?: (on: boolean) => void
   }
 }
 
@@ -83,7 +87,7 @@ window.nacreBack = () => {
 /** Nobody looks at anything in such a call, and a cheek presses what it touches. */
 const isAtEar = () => {
   const now = call.get()
-  return !!now && now.status !== 'connecting' && !now.camera && !now.seats.some((seat) => seat.camera || seat.screen)
+  return !!now && now.status !== 'connecting' && !now.loud && onlyVoices(now)
 }
 
 if (window.NacreScreen) {

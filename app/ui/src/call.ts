@@ -59,6 +59,8 @@ export type Call = {
   calls: boolean
   /** No device of theirs could be told of it. */
   nowhere?: boolean
+  /** On an Android phone: whether its speaker is on. Nothing where there's no choice. */
+  loud?: boolean
   call: string
   status: 'connecting' | 'waiting' | 'on' | 'reconnecting'
   since: number | null
@@ -861,6 +863,7 @@ async function connect(ticket: Ticket) {
       paused = false
     })
   })
+  room.on(RoomEvent.LocalTrackPublished, ({ source }) => { if (source === Track.Source.Microphone) void route() })
   // A headset that was put away and taken out again. LiveKit has gone to the system's own by then.
   room.on(RoomEvent.MediaDevicesChanged, async () => {
     for (const kind of ['audioinput', 'audiooutput'] as const) {
@@ -868,6 +871,7 @@ async function connect(ticket: Ticket) {
       if (!id || room.getActiveDevice(kind) === id) continue
       if ((await devices(kind)).some((one) => one.deviceId === id) && live?.room === room) await room.switchActiveDevice(kind, id).catch(() => {})
     }
+    await route()
   })
   room.on(RoomEvent.LocalTrackPublished, (track) => {
     const unmute = track.unmute.bind(track)
@@ -1339,6 +1343,65 @@ async function letGo(room: Room, kind: MediaDeviceKind) {
 /** Whether another device of this person is in the call there. This one can still be listed for a moment after hanging up. */
 export const isThereToo = (members: { user: string; device: string }[]) => members.some(({ user, device }) => user === app.get().user_id && device !== app.get().device_id)
 export const chosen = (kind: MediaDeviceKind) => (live ? live.room.getActiveDevice(kind) : picked.get()[kind])
+
+/** Nobody looks at anything in such a call. */
+export const onlyVoices = (now: Call) => !now.camera && !now.seats.some((seat) => seat.camera || seat.screen)
+/** What the person pressed in this call, until a headset comes or goes. */
+let speaker: { room?: Room; loud?: boolean; headsets: string } = { headsets: '' }
+/**
+ * An Android phone lists its speaker and the one at the ear as microphones, and by itself takes the loud one:
+ * everybody around would hear the call. So a call without pictures begins at the ear, as the phone's own do.
+ * With a headset the system decides.
+ */
+async function route() {
+  const room = live?.room
+  if (!window.NacreScreen || !room?.localParticipant.getTrackPublication(Track.Source.Microphone)?.track) return
+  const all = await devices('audioinput')
+  const now = call.get()
+  if (live?.room !== room || !now) return
+  if (speaker.room !== room) speaker = { room, headsets: '' }
+  const ear = all.find(({ label }) => /earpiece/i.test(label))?.deviceId
+  const loud = all.find(({ label }) => /speakerphone/i.test(label))?.deviceId
+  if (!ear || !loud) return void (now.loud !== undefined && call.set({ ...now, loud: undefined }))
+  const headsets = all.map((one) => one.deviceId).filter((id) => ![ear, loud, 'default'].includes(id)).sort().join()
+  if (headsets !== speaker.headsets) speaker = { room, headsets }
+  const mine = picked.get().audioinput
+  // Chosen in the window with the devices.
+  const byHand = speaker.loud === undefined && mine && mine !== 'default' && all.some((one) => one.deviceId === mine)
+  const next = byHand ? mine : speaker.loud ? loud : headsets ? 'default' : speaker.loud === false || onlyVoices(now) ? ear : loud
+  if (room.getActiveDevice('audioinput') !== next) await whileSwitching(room.switchActiveDevice('audioinput', next)).catch(() => {})
+  if (live?.room === room) call.set((now) => now && { ...now, loud: room.getActiveDevice('audioinput') === loud })
+}
+export async function setLoud(loud: boolean) {
+  speaker.loud = loud
+  await route()
+}
+if (window.NacreScreen) {
+  let voices = true
+  call.subscribe(() => {
+    const now = call.get()
+    if (!now || voices === onlyVoices(now)) return
+    voices = !voices
+    void route()
+  })
+  // Earbuds that are put in during the call. Until the person allows it, the page doesn't see them.
+  window.nacreDevices = () => void headsetAllowed().then(route)
+  let held: Room | undefined
+  /** The phone's own calls take the microphone, and nobody in this one would know why it's quiet. */
+  window.nacrePhoneCall = (on) => {
+    const room = live?.room
+    if (!room) return
+    for (const person of room.remoteParticipants.values()) person.setVolume(on ? 0 : 1)
+    if (on && wanted.mic) {
+      held = room
+      void setMic(false)
+      say('You’re on a phone call, so this one is muted until that ends.')
+    } else if (!on && held === room) {
+      held = undefined
+      if (!wanted.mic) void setMic(true).then(() => say('Your microphone is on again.'))
+    }
+  }
+}
 export async function choose(kind: MediaDeviceKind, id: string) {
   const refused = (error: unknown) => {
     say(kind === 'audiooutput' ? 'This speaker can’t be used right now.' : whyNot(kind === 'audioinput' ? 'microphone' : 'camera', error), 'error')
@@ -1360,5 +1423,9 @@ export async function choose(kind: MediaDeviceKind, id: string) {
   const camera = kind === 'videoinput' && room.localParticipant.getTrackPublication(source)?.track
   if (camera) darkIfOff(camera)
   picked.set({ ...picked.get(), [kind]: id })
+  if (kind === 'audioinput') {
+    speaker.loud = undefined
+    void route()
+  }
   if (kind === 'videoinput') facing = undefined
 }

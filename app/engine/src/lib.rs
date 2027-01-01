@@ -315,6 +315,12 @@ impl Engine {
             }
             tokio::time::sleep(tries * Duration::from_millis(600)).await;
         };
+        if answer
+            .as_ref()
+            .is_err_and(|error| error.code == "bad_request")
+        {
+            tracing::warn!("{command} was called in a way that it can't be");
+        }
         // Two commands can wait for the same answer of the server. If it can't be saved, only the first
         // one hears why, and for the other one it looks as if the server had said nothing.
         let answer = match answer {

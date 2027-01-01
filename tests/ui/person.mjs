@@ -77,7 +77,9 @@ export function words({ app, page, problems, server, back = () => page.evaluate(
       await page.getByRole('heading', { name: 'Chats' }).waitFor()
     },
     async signIn(username, password) {
-      await button('I already have an account').click()
+      // After signing out the page begins with the right form.
+      await button('I already have an account').or(button('Create a new account')).waitFor()
+      if (await button('I already have an account').count()) await button('I already have an account').click()
       await page.getByLabel('Server').fill(server)
       await page.getByLabel('Username').fill(username)
       await page.getByLabel('Password').fill(password)

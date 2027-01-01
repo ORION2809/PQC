@@ -528,7 +528,7 @@ function Viewer({ kind, file, onClose: over }: { kind: string; file: FileInfo; o
         if (!turns || !image) return
         event.preventDefault()
         if (!event.repeat) look(image)
-      }}><img src={url} alt={file.name} onClick={closer} onError={() => setUnknown(true)} style={wide ? { width: wide } : undefined} /></div> : <video src={url} controls autoPlay={!interrupted.current()} playsInline onPlay={silence} onError={() => setUnknown(true)} /> : failed || unknown ? <p role="status">{NOT_SHOWN[why ?? ''] ?? 'Nacre can’t show this file. You can still save it.'}</p> : <span className="spinner" />}
+      }}><img src={url} alt={file.name} onClick={closer} onError={() => setUnknown(true)} style={wide ? { width: wide } : undefined} /></div> : <video src={url} controls controlsList={window.NacreScreen ? 'nofullscreen' : undefined} autoPlay={!interrupted.current()} playsInline onPlay={silence} onError={() => setUnknown(true)} /> : failed || unknown ? <p role="status">{NOT_SHOWN[why ?? ''] ?? 'Nacre can’t show this file. You can still save it.'}</p> : <span className="spinner" />}
     </dialog>
   )
 }

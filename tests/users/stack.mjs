@@ -8,6 +8,7 @@ import http from 'node:http'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
+import { gunzipSync } from 'node:zlib'
 import { Dice, until, wait } from './dice.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -181,7 +182,7 @@ keys: {${livekit.key}: ${livekit.secret}}
 async function line(ports, seed, port = 0) {
   const dice = new Dice(`line ${seed}`)
   const sockets = new Set()
-  const me = { mode: 'good', listening: new Set(), counts: { asked: 0, lost: 0, unanswered: 0, refused: 0 } }
+  const me = { told: [], mode: 'good', listening: new Set(), counts: { asked: 0, lost: 0, unanswered: 0, refused: 0 } }
   const server = http.createServer((request, answer) => {
     me.counts.asked++
     if (/\/sync(\?|$)/.test(request.url)) { me.listening.add(request.socket); answer.on('close', () => me.listening.delete(request.socket)) }
@@ -270,17 +271,19 @@ async function line(ports, seed, port = 0) {
     let asked = ''
     setTimeout(() => {
       const forward = http.request({ host: '127.0.0.1', port, path: request.url, method: request.method, headers: request.headers }, (from) => {
-        if (mute) { me.counts.unanswered++; from.resume(); return answer.destroy() }
+        // Only once it flows, or the device gets only the rest.
+        const news = () => { if (/\/sync(\?|$)/.test(request.url) && from.statusCode === 200) takeDown(request, from, answer) }
+        if (mute) { news(); me.counts.unanswered++; from.resume(); return answer.destroy() }
         if (from.statusCode === 200 && /\/device_signing\/upload/.test(request.url)) me.counts.newKeys = (me.counts.newKeys ?? 0) + 1
         if (what && from.statusCode === 200 && (['deaf', 'halfway'].includes(me.mode) || !(me.unheard ??= new Set()).has(what))) { me.unheard?.add(what); me.counts.unheard = (me.counts.unheard ?? 0) + 1; from.resume(); return answer.destroy() }
         // 'code': the server took the invitation code, and its answer to that gets lost once.
         if (me.mode === 'code' && /\/register(\?|$)/.test(request.url) && (me.counts.codes = (me.counts.codes ?? 0) + 1) === 2) { from.resume(); return answer.destroy() }
-        if (answer.destroyed) return
-        if (request.socket.stale) return void from.resume()
+        if (answer.destroyed) return void news()
+        if (request.socket.stale) { news(); return void from.resume() }
         // 'late': what the server says to such a question is on its way for a long time.
         setTimeout(() => {
-          if (answer.destroyed) return void from.resume()
-          answer.writeHead(from.statusCode, from.headers); from.pipe(answer)
+          if (answer.destroyed) { news(); return void from.resume() }
+          answer.writeHead(from.statusCode, from.headers); from.pipe(answer); news()
           // For whoever wants to see what the server said. Not before, or the device gets only the rest.
           if (me.heard) { const parts = []; from.on('data', (part) => parts.push(part)); from.on('end', () => me.heard?.(request, from, Buffer.concat(parts))) }
         }, me.late?.path.test(request.url) && (me.late.body?.test(asked) ?? true) ? me.late.ms : 0)
@@ -297,6 +300,21 @@ async function line(ports, seed, port = 0) {
       request.on('end', () => forward.end())
     }, slow)
   })
+  // Which messages the server told of in which answer, and whether that got there. Without it nobody can say who lost one.
+  const takeDown = (request, from, answer) => {
+    const parts = [], began = Date.now(); from.on('data', (part) => parts.push(part))
+    from.on('end', () => {
+      const end = (arrived) => {
+        try {
+          const all = Buffer.concat(parts), news = JSON.parse(from.headers['content-encoding'] === 'gzip' ? gunzipSync(all) : all), pos = (url) => new URL(url, 'http://line').searchParams.get('pos')
+          for (const [room, { timeline = [], limited, initial }] of Object.entries(news.rooms ?? {})) if (timeline.length) me.told.push({ at: began, pos: pos(request.url), next: news.pos, room, limited, initial, arrived, events: timeline.map((one) => one.event_id) })
+          me.told.splice(0, me.told.length - 4000)
+        } catch {}
+      }
+      // Whether the last byte went out shows a moment later.
+      setTimeout(() => end(answer.writableFinished), 300)
+    })
+  }
   server.keepAliveTimeout = 60_000
   server.on('connection', (socket) => {
     sockets.add(socket)

@@ -285,7 +285,7 @@ impl Engine {
                 is_a_group(&room).await?;
                 let_in::let_in(&room, &people).await?;
                 let_in::is_made(client, &name, &people).await?;
-                let_in::call_it(&room, &name, true).await?;
+                let_in::call_it(&room, &name, true, &let_in::press(&room).await).await?;
                 // The others wait for it before they write. If it fails, it's told again later.
                 if let Err(error) = let_in::tell(&room).await {
                     tracing::warn!("Nobody knows yet who is in a new group: {error}");
@@ -444,6 +444,7 @@ impl Engine {
                     disappearing,
                 } = parse(args)?;
                 let room = self.room(&active, &room)?;
+                let press = let_in::press(&room).await;
                 if let Some(name) = name {
                     let name = name.trim().to_owned();
                     if !name.is_empty() && timeline::says_nothing(&name) {
@@ -464,7 +465,7 @@ impl Engine {
                         }
                     }
                     if group {
-                        let_in::call_it(&room, &name, is_there).await?;
+                        let_in::call_it(&room, &name, is_there, &press).await?;
                         if !is_there {
                             self.say_it_later(&active, &room, Look::Name, Some(name), None);
                         }
@@ -515,7 +516,7 @@ impl Engine {
                     };
                     if group {
                         let says = said.clone().address();
-                        let_in::picture_it(&room, said, is_there).await?;
+                        let_in::picture_it(&room, said, is_there, &press).await?;
                         if !is_there {
                             self.say_it_later(&active, &room, Look::Picture, says, info);
                         }
