@@ -471,7 +471,10 @@ impl Active {
         }
         {
             let _turn = self.drafts.lock().await;
-            room.clear_composer_draft(None).await?;
+            // On a full disk the files have to go first. It's tried once more below.
+            if let Err(error) = room.clear_composer_draft(None).await {
+                tracing::info!("The draft of a deleted chat goes later: {error}");
+            }
         }
         self.timelines.lock().await.remove(room.room_id().as_str());
         crate::let_in::forget(room).await;

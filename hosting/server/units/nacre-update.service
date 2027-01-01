@@ -7,6 +7,6 @@ Wants=network-online.target
 Type=oneshot
 ExecStart=/usr/local/bin/nacre-update
 # A copy of a large database takes its time, and sometimes a second one.
-TimeoutStartSec=100min
+TimeoutStartSec=4h
 # An update puts this file in place too, and must not end itself with that.
 KillMode=process

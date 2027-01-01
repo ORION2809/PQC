@@ -107,7 +107,8 @@ nobody_is_signed_in() {
 # The database as it was before the update. The one that went wrong is kept beside it until the next
 # night, and comes back if it wasn't the reason. Only once for each update.
 turn_back_database() {
-  sql -c 'drop database if exists synapse_before' || return
+  # One that was cut short can still be at it.
+  sql -c 'drop database if exists synapse_before with (force)' || return
   if [ "$(sql -At -c "select pg_database_size('synapse') / 1000000")" -gt "$(df --output=avail -BMB /var/lib/postgresql | tail -1 | tr -dc 0-9)" ]; then
     say "There's no room for the database from before beside this one"
     return 1
@@ -260,7 +261,7 @@ newest_app() {
 # something here, and until when to wait.
 later() { echo "$want $broke $(($(date +%s) + $1 * 60))" > "$state/tries"; }
 
-# Something has kept the lock for hours. What runs at night takes minutes, and an update less than two hours.
+# Something has kept the lock for hours. What runs at night takes minutes, and an update hardly ever more than two.
 is_held() { [ -n "$(find "$state/held" -mmin +180 2> /dev/null)" ]; }
 held() { say "No update since $(date -r "$state/held" '+%F %H:%M'), because something else holds the lock. 'sudo fuser -v /run/nacre-update.lock' names it"; }
 

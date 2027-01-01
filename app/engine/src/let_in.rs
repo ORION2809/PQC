@@ -510,6 +510,15 @@ impl Book {
         said.map(|(_, out)| out.clone()).collect()
     }
 
+    /// Another device of this user took somebody out.
+    fn say_out_too(&mut self, out: Out) {
+        let known = self.out_here.get(&out.user);
+        if !self.words.has(&out.user) && known.is_none_or(|known| known.at < out.at) {
+            self.out_here.insert(out.user.clone(), out);
+            self.only_newest_out();
+        }
+    }
+
     /// The newest ones are enough, and a message shouldn't get long.
     fn only_newest_out(&mut self) {
         while self.out_here.len() > MOST_OUT {
@@ -590,13 +599,13 @@ impl Book {
         words
     }
 
-    /// This user knows of them without anybody's word.
     /// What somebody said until then brings in nobody any more.
     fn went_long_ago(&self, user: &UserId) -> bool {
         let went = self.words.gone.get(user).filter(|_| !self.words.has(user));
         went.is_some_and(|went| crate::clock::there_at_least() >= went.saturating_add(A_GOODBYE))
     }
 
+    /// This user knows of them without anybody's word.
     fn by_themselves(&self, user: &UserId) -> bool {
         [&self.mine, &self.hosts, &self.old]
             .iter()
@@ -611,8 +620,12 @@ impl Book {
         for (user, often) in &words.inside {
             let is_news = self.words.inside.get(user) > before.inside.get(user);
             let Some(by) = by.get(user) else {
-                // Not if that was about an earlier time, and somebody else let them in again since.
-                if self.words.inside.get(user) == Some(often) {
+                // Not if that was about an earlier time, and somebody else let them in again since. Nor if it's only what
+                // this device said itself: of those whom the user let in once, its note doesn't say by whose word
+                // they're back.
+                if self.words.inside.get(user) == Some(often)
+                    && (is_news || !self.by_themselves(user))
+                {
                     self.through.remove(user);
                 }
                 continue;
@@ -1208,15 +1221,14 @@ impl Book {
         let before = self.words.clone();
         self.take_in(&said.words.clone().until(now), &heard);
         self.settle();
-        for mut out in out.into_iter().take(MOST_OUT) {
-            out.at = out.at.min(now);
-            out.still = None;
-            let known = self.out_here.get(&out.user);
-            if !self.words.has(&out.user) && known.is_none_or(|known| known.at < out.at) {
-                self.out_here.insert(out.user.clone(), out);
-            }
+        for out in out.into_iter().take(MOST_OUT) {
+            let at = out.at.min(now);
+            self.say_out_too(Out {
+                at,
+                still: None,
+                ..out
+            });
         }
-        self.only_newest_out();
         self.note_trust(said.words.inside.keys().chain(&hosts), &before, by);
         self.hosts.extend(hosts);
         let counts = |at: u64| at <= there + CLOCKS_DIFFER;
@@ -1666,6 +1678,10 @@ pub(crate) async fn who_is_out(room: &Room) -> Vec<Out> {
     let heard = heard_until(&room.client());
     let mut all = Vec::new();
     for mut out in book.out_to_say(right_now()) {
+        // A stolen device could have put that there, and each message would be a goodbye.
+        if out.user == room.own_user_id() {
+            continue;
+        }
         // The server says that they're here again. Who let them in can be among what this device hasn't got yet.
         let is_here = room.get_member_no_sync(&out.user).await;
         let is_here =
@@ -2024,6 +2040,7 @@ async fn note_who_is_out(
             } else {
                 book.stay.remove(user);
             }
+            let is_own = sender == room.own_user_id() && user != sender;
             // Whoever goes doesn't know how often others say that they came.
             let often = often.filter(|_| user != sender);
             let says_so = |words: &mut Words| {
@@ -2039,6 +2056,15 @@ async fn note_who_is_out(
                 book.is_sure_if(user, says_so);
                 if let Some(still) = still.filter(|_| user != sender) {
                     book.is_still_out(user, still.min(until));
+                }
+                // This user took them out on another device, and may write only here from now on.
+                if is_own {
+                    book.say_out_too(Out {
+                        user: user.clone(),
+                        at: (*at).min(until),
+                        often,
+                        still: None,
+                    });
                 }
             } else {
                 book.is_unsure(user, before);
@@ -4705,6 +4731,11 @@ mod tests {
         // Once, but it's Max's newer word by which they're here now.
         let mut once = book.clone();
         once.mine.insert(mia.clone());
+        // Also once its own note about that came back to it.
+        let (parts, _) = once.clone().in_parts(&super::Fine::new(), None).unwrap();
+        for part in parts {
+            once.hear(part, false, now * 2, now * 2, super::NOTE);
+        }
         once.is_still_out(&mia, soon + 1);
         assert!(!once.words.has(&mia));
 

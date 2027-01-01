@@ -2073,8 +2073,10 @@ async fn words_now(room: &Room, message: &EventId) -> Option<String> {
         event.raw().get_field::<Value>("content").ok().flatten()
     };
     let words = match newest {
-        Some(newest) => content(&edits[newest])?["m.new_content"]["body"].take(),
-        None => content(&first)?["body"].take(),
+        Some(newest) => content(&edits[newest])?
+            .pointer("/m.new_content/body")
+            .cloned()?,
+        None => content(&first)?.get("body").cloned()?,
     };
     words.as_str().map(ToOwned::to_owned)
 }

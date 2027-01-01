@@ -139,8 +139,9 @@ impl WaitingMessage {
         if !is_clock_right() {
             return false;
         }
-        let age = self.since.to_system_time().and_then(|since| since.elapsed().ok());
-        age.is_some_and(|age| age > Duration::from_secs(DAYS * 24 * 60 * 60))
+        let now = u64::from(MilliSecondsSinceUnixEpoch::now().get());
+        // Far ahead it's from when the server said so for a moment, and would never end.
+        now.abs_diff(self.since.get().into()) > DAYS * 24 * 60 * 60 * 1000
     }
 }
 

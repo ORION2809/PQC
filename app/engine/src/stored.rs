@@ -134,7 +134,9 @@ impl Engine {
                 let unseen = cache.rooms_with_unseen_events().await;
                 let store = active.client.state_store();
                 if matches!(store.get_custom_value(LOOKED).await, Ok(None)) {
-                    if engine.look_at_everything(&active).await {
+                    let all_seen = engine.look_at_everything(&active).await;
+                    let is_done = active.not_done.lock().expect("not poisoned").is_empty();
+                    if all_seen && is_done {
                         let _ = store.set_custom_value(LOOKED, vec![1]).await;
                     }
                 } else {
