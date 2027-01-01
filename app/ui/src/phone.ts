@@ -87,7 +87,7 @@ window.nacreBack = () => {
 /** Nobody looks at anything in such a call, and a cheek presses what it touches. */
 const isAtEar = () => {
   const now = call.get()
-  return !!now && now.status !== 'connecting' && !now.loud && onlyVoices(now)
+  return !!now && now.status !== 'connecting' && !now.loud && !now.headset && onlyVoices(now)
 }
 
 if (window.NacreScreen) {

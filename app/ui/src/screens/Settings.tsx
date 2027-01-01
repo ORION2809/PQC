@@ -12,7 +12,7 @@ import { app, attempt, chooseReceipts, connection, identities, lockAfter, notify
 import { call } from '../call'
 import { closedByApp, ENDS_WITH_WINDOW, openLink, PHONE, REFUSES_SILENTLY, shieldScreenHere } from '../system'
 import type { Person } from '../types'
-import { AskSignOut } from '../parts/SignOut'
+import { AskSignOut, StillWaits } from '../parts/SignOut'
 import { PersonRow } from './NewChat'
 import { Prove, ReadAlong, Recovery, StartOver } from './Start'
 
@@ -751,6 +751,7 @@ function AccountPage({ onDevices }: { onDevices?: () => void }) {
           setAsking(null)
         }}>
           {calling && <p>Your call ends.</p>}
+          <StillWaits />
           <p>Your account and your backup go, and your chats on this device. Your other devices delete theirs once Nacre is opened there with a connection. Others keep what you sent them. This can’t be undone, and nobody can use the address again.</p>
         </OneField>
       )}

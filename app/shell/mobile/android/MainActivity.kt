@@ -13,6 +13,8 @@ import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.AudioRecordingConfiguration
+import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -201,6 +203,14 @@ class MainActivity : TauriActivity() {
         .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
         .build()
 
+    /** The same for a call. Whoever takes it away is mostly another call. */
+    private val talks by lazy {
+        AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            .setOnAudioFocusChangeListener({ }, Handler(Looper.getMainLooper()))
+            .build()
+    }
+
     private val near by lazy {
         val power = getSystemService(PowerManager::class.java)
         val level = PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK
@@ -242,9 +252,16 @@ class MainActivity : TauriActivity() {
         }
         audio.registerAudioDeviceCallback(devices, Handler(Looper.getMainLooper()))
         var silence = {}
+        // Otherwise the music that stopped for the ring goes on into the call.
+        audio.requestAudioFocus(talks)
         var onPhone = false
+        // A call in another app gets the microphone, and this one only silence without a word. Each app's recording is
+        // in the list, but not whose it is. One that was there before this call is somebody else's.
+        val began = SystemClock.elapsedRealtime()
+        var silent = false
+        var before = false
         val look = { mode: Int ->
-            if (onPhone != (mode == AudioManager.MODE_IN_CALL)) {
+            if (onPhone != (mode == AudioManager.MODE_IN_CALL || silent)) {
                 onPhone = !onPhone
                 web?.evaluateJavascript("window.nacrePhoneCall && window.nacrePhoneCall($onPhone)", null)
             }
@@ -265,11 +282,24 @@ class MainActivity : TauriActivity() {
             clock.postDelayed(again, 1000)
             silence = { clock.removeCallbacks(again) }
         }
+        val records = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) null else object : AudioManager.AudioRecordingCallback() {
+            override fun onRecordingConfigChanged(all: MutableList<AudioRecordingConfiguration>) {
+                val voices = all.filter { it.clientAudioSource == MediaRecorder.AudioSource.VOICE_COMMUNICATION }
+                val some = voices.size > 1 && voices.any { it.isClientSilenced }
+                if (SystemClock.elapsedRealtime() - began < 10_000) before = some else if (!some) before = false
+                silent = some && !before
+                look(audio.mode)
+            }
+        }
+        if (records != null) audio.registerAudioRecordingCallback(records, Handler(Looper.getMainLooper()))
         // One that goes on already isn't told, and neither is the end of one after this call.
         look(audio.mode)
         stopListening = {
             audio.unregisterAudioDeviceCallback(devices)
+            if (records != null) audio.unregisterAudioRecordingCallback(records)
+            audio.abandonAudioFocusRequest(talks)
             silence()
+            silent = false
             look(AudioManager.MODE_NORMAL)
         }
     }

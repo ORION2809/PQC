@@ -9,7 +9,7 @@ import { portrait } from '../media'
 import { byName, folded } from '../names'
 import { app, attempt, identities, inviteLeft, isGoingOut, isOfTheLock, leaving, openChat, openRoom, say, underWay, stillWaits, useStore } from '../store'
 import type { Keys, Person, RoomInfo, RoomSummary } from '../types'
-import { NobodyYet, PersonRow, Said, usePeople } from './NewChat'
+import { NobodyYet, PersonRow, Said, SomebodyElse, usePeople } from './NewChat'
 
 /** Each brings its picture along, and in a group of two thousand that's a day's worth of data. */
 const MANY = 60
@@ -321,7 +321,7 @@ function Invite({ room, already, onClose }: { room: string; already: Person[]; o
   const open = useRef(true)
   useEffect(() => { open.current = true; return () => { open.current = false } }, [])
   const last = useRef(Promise.resolve())
-  const { people: found, lost, more } = usePeople(query, already)
+  const { people: found, lost, more, other } = usePeople(query, already)
   const people = found?.filter((person) => added.includes(person.user_id) || !already.some((one) => one.user_id === person.user_id))
   const invite = (person: Person) => {
     const { user_id: user } = person
@@ -359,6 +359,7 @@ function Invite({ room, already, onClose }: { room: string; already: Person[]; o
           <PersonRow key={person.user_id} person={person} end={busy.includes(person.user_id) ? <span className="spinner" /> : added.includes(person.user_id) && <span className="person-tags"><small>Invited</small></span>} onClick={() => invite(person)} />
         ))}
         {more && !!people?.length && <p className="small-print">There are more. Type more of the name to see them.</p>}
+        <SomebodyElse user={other} />
         <NobodyYet people={found} lost={lost} />
         {people?.length === 0 && !lost && query.trim() && <Empty title="Nobody found">Only people you share a chat with are found by name. For anybody else, type @ and their username. Whoever is in the group already doesn’t show here.</Empty>}
         {people?.length === 0 && !query.trim() && <Empty title="Whom do you want to add?">Type @ and their username, or paste an address. It looks like @name:server.</Empty>}

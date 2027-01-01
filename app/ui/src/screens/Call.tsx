@@ -356,7 +356,7 @@ function FullCall({ now }: { now: Call }) {
   const [picked, setPicked] = useState(view.picked)
   useEffect(() => void (view.picked = picked), [picked])
   // Whoever stops has to be picked again the next time. Somebody whose line broke is only away for a moment.
-  const isOver = now.seats.some((seat) => seat.identity === picked && !seat.away && !seat.screen)
+  const isOver = now.seats.some((seat) => seat.identity === picked && !seat.away && !seat.screen && !seat.shares)
   useEffect(() => { if (isOver) setPicked(null) }, [isOver])
   const screens = now.seats.filter((seat) => seat.screen)
   const known = view.order.filter((one) => screens.some((seat) => seat.identity === one))
@@ -532,7 +532,7 @@ function SmallCall({ now }: { now: Call }) {
       {/* Its words change every second, and a screen reader would say them each time. */}
       <button type="button" className="small-call-main" aria-label={`Open the call with ${now.name}${sends || only}`} onClick={() => call.set({ ...now, small: false })}>
         {picture ? <Picture key={`${picture.identity} ${Boolean(picture.screen)}`} track={(picture.screen ?? picture.camera)!} contain={Boolean(picture.screen)} /> : <Avatar name={now.name} seed={now.contact ?? now.room} url={now.avatar} size={38} />}
-        <span><b>{now.name}</b><small>{statusWords(now) || clock}{sends || only}</small></span>
+        <span><b>{now.name}</b><small aria-hidden>{statusWords(now) || clock}{sends || only}</small></span>
         <Maximize2 size={16} aria-hidden />
       </button>
       <span className="unseen" role="status">{statusWords(now)}</span>

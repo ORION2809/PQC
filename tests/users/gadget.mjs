@@ -141,7 +141,12 @@ function look() {
   const text = (one) => (one?.innerText ?? one?.textContent ?? '').trim()
   const rows = [...document.querySelectorAll('.chat-list .chat-row')]
   const open = document.querySelector('.home')?.dataset.open === 'true'
-  const dialogs = [...document.querySelectorAll('dialog[open]:not(.incoming)')].map((one) => one.getAttribute('aria-label') ?? '')
+  const windows = [...document.querySelectorAll('dialog[open]:not(.incoming)')]
+  // The one on top is the one that opened last, wherever it stands in the page. Only that one can be pressed.
+  const { left, top, width, height } = windows.at(-1)?.getBoundingClientRect() ?? {}
+  const above = windows.length > 1 ? document.elementFromPoint(left + width / 2, top + height / 2)?.closest('dialog') : null
+  if (windows.includes(above)) windows.push(...windows.splice(windows.indexOf(above), 1))
+  const dialogs = windows.map((one) => one.getAttribute('aria-label') ?? '')
   const field = document.querySelector('.composer textarea')
   return {
     heading: text(document.querySelector('.start h1')) || (document.querySelector('.home') ? 'home' : document.querySelector('.splash') ? 'splash' : ''),

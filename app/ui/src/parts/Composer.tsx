@@ -6,7 +6,7 @@ import { code, run, words as problem } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
 import { hush, prepare, type Ready, VoiceRecorder } from '../media'
 import { asWritten, askedFor, byName, calledThen, direction, fileName, folded, hasWord, mentionedIn } from '../names'
-import { answerOf, app, attempt, captionsOnTheirWay, chats, draftOf, dropVoice, elsewhere, isGoingOut, halfChanged, handOver, inHand, keepAnswer, keepChange, keepDraft, keepVoice, namedIn, leftBehind, leftChoosing, deviceNow, putBack, rooms, say, sendVoice, unsentFiles, unsentVoices, useOne, usePart, useStore, openRoom } from '../store'
+import { answerOf, app, attempt, captionsOnTheirWay, changing, chats, draftOf, dropVoice, elsewhere, isGoingOut, halfChanged, handOver, inHand, keepAnswer, keepChange, keepDraft, keepVoice, namedIn, leftBehind, leftChoosing, deviceNow, putBack, rooms, say, sendVoice, unsentFiles, unsentVoices, useOne, usePart, useStore, openRoom } from '../store'
 import { CLOSED } from '../phase'
 import { closedByApp, PHONE, pastedPicture, watchDrops, whenHidden } from '../system'
 import type { Item, Person, RoomInfo, RoomSummary } from '../types'
@@ -164,6 +164,13 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
     inHand.add(here)
     return () => void inHand.delete(here)
   }, [busy])
+  const changes = editing?.kind === 'edit' && Boolean(text.trim()) && text !== editing.item.text
+  useEffect(() => {
+    if (!changes) return
+    const here = {}
+    changing.add(here)
+    return () => void changing.delete(here)
+  }, [changes])
   const waits = (leaves = false) => {
     if (leaves) left.current++
     const voice = recording.current

@@ -586,6 +586,12 @@ impl Caches {
         Ok(state.store.get_room_events(self.room.room_id(), None, None).await?)
     }
 
+    /// Not part of the upstream SDK: the saved events of this type.
+    pub async fn stored_events_of_type(&self, event_type: &str) -> Result<Vec<Event>> {
+        let state = self.internals.state.read().await?;
+        Ok(state.store.get_room_events(self.room.room_id(), Some(event_type), None).await?)
+    }
+
     /// Not part of the upstream SDK: the saved events that need this room key.
     pub async fn stored_events_of_session(&self, session_id: &str) -> Result<Vec<Event>> {
         let state = self.internals.state.read().await?;

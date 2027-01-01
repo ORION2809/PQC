@@ -17,6 +17,8 @@ export function usePeople(query: string, without: Person[] = []) {
   const [again, setAgain] = useState(0)
   const online = useStore(connection)
   const [more, setMore] = useState(false)
+  /** Who else “@ann” can be, next to an Anna who stands there. */
+  const [other, setOther] = useState<string | null>(null)
   const known = useStore(rooms)
   const wanted = asWritten(query.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, ''))
   /** People there's a chat with already. Whoever has two chats with someone still knows one person. */
@@ -43,6 +45,7 @@ export function usePeople(query: string, without: Person[] = []) {
   }, [online, lost])
   useEffect(() => {
     setLost(null)
+    setOther(null)
     setAsks(!!wanted)
     if (!wanted) return
     let current = true
@@ -57,7 +60,12 @@ export function usePeople(query: string, without: Person[] = []) {
         // The server only knows how a name begins, and tells accents apart.
         if (current) setMore(!!more)
         // “@zo” can be the beginning of somebody who stands there already, and then nobody guesses who else it is.
-        if (current) setPeople([...sought, ...people.filter(({ user_id, guess }) => !(guess && sought.length) && !sought.some((one) => one.user_id === user_id))])
+        // Whoever is in the group already doesn't count: only the guess is left then.
+        const stands = [...sought, ...people.filter(({ user_id, guess }) => !guess && !sought.some((one) => one.user_id === user_id))]
+        const guess = people.find((one) => one.guess && !sought.some(({ user_id }) => user_id === one.user_id))
+        const others = stands.some(({ user_id }) => !without.some((one) => one.user_id === user_id))
+        if (current) setPeople(guess && !others ? [...stands, guess] : stands)
+        if (current) setOther(guess && others ? guess.user_id : null)
         if (current) setAsks(false)
       } catch (error) {
         // Without an answer nobody can say that nobody was found.
@@ -71,8 +79,11 @@ export function usePeople(query: string, without: Person[] = []) {
       clearTimeout(wait)
     }
   }, [wanted, again])
-  return { people, lost, asks, more: more && !!wanted }
+  return { people, lost, asks, more: more && !!wanted, other: wanted ? other : null }
 }
+
+/** Nobody has to find out that only the whole address leads to somebody whose name begins like another one. */
+export const SomebodyElse = ({ user }: { user: string | null }) => user && <p className="small-print">Somebody else? Type the whole address: {user}</p>
 
 /** In the place of the people, while none are there. */
 export function NobodyYet({ people, lost }: { people: Person[] | null; lost: string | null }) {
@@ -99,6 +110,12 @@ export function PersonRow({ person, end, disabled, onClick }: { person: Person; 
   return onClick ? <button type="button" className="person" disabled={disabled} onClick={onClick}>{row}</button> : <div className="person">{row}</div>
 }
 
+/** Whether the one who was found is the one who was typed, and not somebody whose name begins the same. */
+const isMeant = (query: string, people: Person[] | null) => {
+  const [, name] = /^[@＠]([^\s:@＠]+)$/.exec(query.trim()) ?? []
+  return !name || people?.[0]?.user_id.startsWith(`@${name.toLowerCase()}:`) === true
+}
+
 /** A group that somebody was putting together when the window went, and nobody had said that it's over. */
 let unfinished: { group: Person[]; name: string } | null = null
 // It names people, and nothing of them stays here while the app is locked.
@@ -111,7 +128,7 @@ export function NewChat({ onClose }: { onClose: () => void }) {
   const [name, setName] = useState(unfinished?.name ?? '')
   const [busy, setBusy] = useState<string | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
-  const { people, lost, asks, more } = usePeople(query)
+  const { people, lost, asks, more, other } = usePeople(query)
   const me = useStore(app).user_id
   const server = useStore(app).user_id?.split(':').slice(1).join(':')
 
@@ -162,13 +179,14 @@ export function NewChat({ onClose }: { onClose: () => void }) {
   /** With the keyboard, when it's clear who is meant. */
   const only = () => {
     // Whoever pastes an address and presses Enter at once doesn't wait for the answer.
-    early.current = asks && !people?.length ? query : null
+    // A name can bring up somebody else, and they'd be written to without having stood there.
+    early.current = asks && !people?.length && /[@＠:]/.test(query) ? query : null
     if (!query.trim() || busy || lost || more || people?.length !== 1) return
     const [person] = people
     void (group ? toggle(person) : go(person.user_id, 'rooms.start_chat', { user: person.user_id }))
   }
   const early = useRef<string | null>(null)
-  useEffect(() => { if (!asks && early.current !== null) (early.current === query ? only() : (early.current = null)) }, [asks, query])
+  useEffect(() => { if (!asks && early.current !== null) (early.current === query && isMeant(query, people) ? only() : (early.current = null)) }, [asks, query])
   const create = () => name.trim() && !busy && go('group', 'rooms.start_group', { name, people: group!.map((one) => one.user_id) })
 
   if (group && naming) {
@@ -222,6 +240,7 @@ export function NewChat({ onClose }: { onClose: () => void }) {
           />
         ))}
         {more && !!people?.length && <p className="small-print">There are more. Type more of the name to see them.</p>}
+        <SomebodyElse user={other} />
         <NobodyYet people={people} lost={lost} />
         {people?.length === 0 && !lost && (query.trim() ? <Empty title="Nobody found">Only people you share a chat with are found by name. For anybody else, type @ and their username, or paste the full address.</Empty> : <Empty title="Who do you want to write to?">Type @ and their username, or paste an address like @name:{server}. Names only find people you already share a chat with.</Empty>)}
       </div>

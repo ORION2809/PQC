@@ -852,9 +852,11 @@ impl Engine {
                     }
                     // The server tells only of those who share a chat with this person. Whether there is
                     // somebody shows when a chat with them starts.
-                    if people.is_empty()
-                        && let Some(user) = alone.filter(|user| client.user_id() != Some(&**user))
-                    {
+                    // That counts next to others as well: “@ann” isn't Anna.
+                    if let Some(user) = alone.filter(|user| {
+                        client.user_id() != Some(&**user)
+                            && !people.iter().any(|one| one["user_id"] == user.as_str())
+                    }) {
                         people.push(json!({ "user_id": user, "guess": true }));
                     }
                 }
@@ -3169,7 +3171,10 @@ pub(crate) async fn came_after(
             .position(|event| event.event_id() == message.event_id());
         if place.is_none() {
             // And these aren't. A message this old didn't come at the same moment as somebody.
-            let all = cache.stored_events(room.room_id()).await;
+            // Only the news about people count, and a large group has far more than those.
+            let all = cache
+                .stored_events_of_type(room.room_id(), "m.room.member")
+                .await;
             events = all.map_err(crate::disappearing::internal)?;
             events.sort_by_key(|event| event.timestamp());
         }
