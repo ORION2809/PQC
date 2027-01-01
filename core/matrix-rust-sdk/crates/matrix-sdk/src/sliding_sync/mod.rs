@@ -834,9 +834,13 @@ impl SlidingSync {
         let mut heard = self.inner.client.inner.heard.lock().unwrap();
         if about_rooms {
             heard.0 = at;
-            let mut steady = self.inner.client.inner.steady.lock().unwrap();
-            let shown = ruma::time::SystemTime::now();
-            *steady = at.map(|now| crate::client::Steady::after(*steady, now, shown));
+            #[cfg(feature = "post-quantum")]
+            if let Some(now) = at {
+                let there = crate::server_clock::there_for_sure().map(|there| there.get().into());
+                let mut steady = self.inner.client.inner.steady.lock().unwrap();
+                let shown = ruma::time::SystemTime::now();
+                *steady = Some(crate::client::Steady::after(*steady, now, shown, there));
+            }
         }
         if self.is_e2ee_enabled() {
             heard.1 = at;
@@ -3156,24 +3160,34 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "post-quantum")]
     #[test]
-    fn test_a_device_that_slept_hasnt_heard_without_a_break() {
+    fn test_a_device_that_comes_back_hasnt_heard_everything_yet() {
         use ruma::time::{Instant, SystemTime};
 
         use crate::client::Steady;
 
-        let (now, shown) = (Instant::now(), SystemTime::now());
-        let second = Duration::from_secs(1);
-        let first = Steady::after(None, now, shown);
-        let next = Steady::after(Some(first), now + 60 * second, shown + 61 * second);
-        assert_eq!(next.since, now);
+        /// What it has heard until when, if the answers come after so many seconds.
+        /// In the second row is what the clock that a person sees showed then.
+        fn until(answers: &[(u64, i64)]) -> Option<u64> {
+            let (start, shown) = (Instant::now(), SystemTime::now() - Duration::from_secs(9999));
+            let mut steady = None;
+            for (at, seen) in answers {
+                let now = start + Duration::from_secs(*at);
+                let shown = shown + Duration::from_secs(u64::try_from(seen + 5000).unwrap());
+                steady = Some(Steady::after(steady, now, shown, Some(*at)));
+            }
+            steady.unwrap().until()
+        }
 
-        // Hours have passed, and only one of the clocks knows.
-        let later = now + 61 * second;
-        let slept = Steady::after(Some(next), later, shown + 7200 * second);
-        assert_eq!(slept.since, later);
-        // Or somebody has set it back.
-        assert_eq!(Steady::after(Some(next), later, shown - 7200 * second).since, later);
+        assert_eq!(until(&[(0, 0), (30, 30)]), None);
+        assert_eq!(until(&[(0, 0), (30, 30), (60, 60)]), Some(60));
+        // It has been offline for hours, and what it says ends before that.
+        assert_eq!(until(&[(0, 0), (60, 60), (7000, 7000)]), Some(60));
+        assert_eq!(until(&[(0, 0), (60, 60), (7000, 7000), (7061, 7061)]), Some(7061));
+        // It slept, and only one of the clocks knows. Or somebody has set that one back.
+        assert_eq!(until(&[(0, 0), (60, 60), (70, 4000)]), Some(60));
+        assert_eq!(until(&[(0, 0), (60, 60), (70, -4000)]), Some(60));
     }
 
     #[async_test]
@@ -3208,9 +3222,6 @@ mod tests {
         keys.sync_once().await?;
         client.heard_after(Some(between)).await;
 
-        let (since, until) = client.heard_without_a_break().unwrap();
-        assert!(since < between && until > between);
-
         // That was before the next break.
         let later = ruma::time::Instant::now();
         assert!(tokio::time::timeout(wait, client.heard_after(Some(later))).await.is_err());
@@ -3218,10 +3229,6 @@ mod tests {
         // Without another break nobody waits. A connection that breaks says so by itself.
         client.heard_after(None).await;
         drop(_mock_guard);
-        let mut stream = pin!(rooms.sync());
-        assert!(stream.next().await.unwrap().is_err());
-        assert!(client.heard_without_a_break().is_none());
-        drop(stream);
         let mut stream = pin!(keys.sync());
         assert!(stream.next().await.unwrap().is_err());
         assert!(tokio::time::timeout(wait, client.heard_after(None)).await.is_err());

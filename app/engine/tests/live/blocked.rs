@@ -393,6 +393,29 @@ async fn the_server_mutes_no_chat() {
         .await;
 }
 
+/// Her laptop has an app from before the lists, and only the rules say what is muted there. She signs in on a phone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_device_leaves_the_rules_of_the_others() {
+    let Some(server) = server() else { return };
+    let ((alice, alice_id, _), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let room = chat(&alice, &bob, &bob_id).await;
+    drop(alice);
+    let hand = ByHand::new(&server, &alice_id).await;
+    let mute = json!({
+        "actions": [],
+        "conditions": [{ "kind": "event_match", "key": "room_id", "pattern": room }],
+    });
+    let rule = format!("pushrules/global/override/{room}");
+    hand.ask("PUT", &rule, mute).await;
+    let phone = Device::new().await;
+    let sign_in = json!({ "server": server, "username": alice_id, "password": PASSWORD });
+    phone.run("account.login", sign_in).await;
+    tokio::time::sleep(Duration::from_secs(40)).await;
+    let there = hand.ask("GET", &rule, json!(null)).await;
+    assert_eq!(there["rule_id"], json!(room), "{there:#}");
+}
+
 /// The app can't look at what she signed right now, and the server's own list says something else.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_servers_list_counts_at_no_time() {

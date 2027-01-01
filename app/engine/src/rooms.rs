@@ -879,6 +879,7 @@ impl Engine {
                     // Another device can have said both just now, and one of them comes first.
                     let since = *wrong.entry(id.to_owned()).or_insert_with(Instant::now);
                     if since.elapsed() >= RULE_FOLLOWS
+                        && (muted || aside::may_unmute(&room).await)
                         && let Err(error) = mute_at_the_server(&settings, &room, muted).await
                     {
                         tracing::warn!("A chat's rule still says something else: {error}");

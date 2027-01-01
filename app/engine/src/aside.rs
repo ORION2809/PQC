@@ -105,6 +105,28 @@ pub(crate) fn is(room: &Room, what: What) -> bool {
     mark.is_some_and(|mark| mark.on)
 }
 
+/// Whether the server's rule for a chat that isn't muted can go. Devices with an app from before these lists have only
+/// the rules, and one that has just signed in would take all of theirs away.
+pub(crate) async fn may_unmute(room: &Room) -> bool {
+    let client = room.client();
+    let Some(account) = account(&client) else {
+        return false;
+    };
+    let is_said = {
+        let held = HELD.read().expect("not poisoned");
+        let marks = held.get(&account);
+        marks.is_some_and(|marks| marks.contains_key(&name(room.room_id(), What::Muted)))
+    };
+    let ours = client.state_store().get_custom_value(RULES_ARE_OURS).await;
+    is_said || ours.is_ok_and(|ours| ours.as_deref() == Some(YES))
+}
+
+/// Whether all that the rules say was in these lists when this device came to them, so that no other rule is the
+/// user's.
+const RULES_ARE_OURS: &[u8] = b"nacre.aside.rules";
+const YES: &[u8] = b"yes";
+const NO: &[u8] = b"no";
+
 async fn load(client: &Client) -> Result<Option<Book>> {
     let store = client.state_store();
     if let Some(book) = store.get_custom_value(HEARD).await? {
@@ -150,7 +172,12 @@ pub(crate) async fn start(client: &Client) -> Result<()> {
         // From before this was signed. A device that has just signed in has no chats yet.
         // The rules themselves: what is noted with each chat can be from before the last change.
         let rules = client.notification_settings().await;
-        for room in client.joined_rooms() {
+        let rooms = client.joined_rooms();
+        if !rooms.is_empty() {
+            let store = client.state_store();
+            store.set_custom_value(RULES_ARE_OURS, YES.to_vec()).await?;
+        }
+        for room in rooms {
             let tags = room.tags().await?.unwrap_or_default();
             let mode = rules.get_user_defined_room_notification_mode(room.room_id());
             let mode = mode.await;
@@ -341,6 +368,17 @@ async fn settle(client: &Client) -> Result<(Done, News)> {
         || !crate::devices::on_their_way_out(client).await?.is_empty();
     let device = client.encryption().get_own_device().await?;
     let is_approved = device.is_some_and(|device| device.is_cross_signed_by_owner());
+    let store = client.state_store();
+    if is_approved && store.get_custom_value(RULES_ARE_OURS).await?.is_none() {
+        let is_only_one = crate::trust::own_other_devices(client).await?.is_empty();
+        let ours = match signed.is_some() || is_only_one {
+            true => YES,
+            false => NO,
+        };
+        store
+            .set_custom_value(RULES_ARE_OURS, ours.to_vec())
+            .await?;
+    }
     let heard_at = clock::heard_at();
     // The old identity is gone, and with it whoever could say that this was the user's choice. The server can
     // only make others see less with it.
@@ -383,6 +421,13 @@ async fn settle(client: &Client) -> Result<(Done, News)> {
     let kind = GlobalAccountDataEventType::from(KIND);
     client.account().set_account_data_raw(kind, content).await?;
     Ok((Done::Sent, is_news))
+}
+
+/// Before a device is removed: what it signed doesn't count any more then, nor what any other one did.
+pub(crate) async fn take_in_note(client: &Client) {
+    if let Err(error) = settle(client).await {
+        tracing::warn!("The list in the account wasn't read before a device was removed: {error}");
+    }
 }
 
 impl Engine {

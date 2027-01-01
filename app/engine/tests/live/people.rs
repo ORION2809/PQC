@@ -1122,3 +1122,35 @@ async fn whoever_starts_over_keeps_whom_they_let_in() {
         assert_eq!(strangers(one, &room).await, json!([]));
     }
 }
+
+/// Her phone was stolen. She signs in on a new one, and removes the other before anything else. What that one noted
+/// counts for nothing any more then, and nobody else can tell the new one who is in her groups.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_removes_a_lost_phone_at_once_still_knows_her_groups() {
+    let Some(server) = server() else { return };
+    let ((alice, alice_id, recovery), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol")
+    );
+    let mut rooms = Vec::new();
+    for _ in 0..6 {
+        rooms.push(group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await);
+    }
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let lost = alice.run("app.state", json!({})).await["device_id"].clone();
+    drop(alice);
+
+    let phone = Device::new().await;
+    let sign_in = json!({ "server": server, "username": alice_id, "password": PASSWORD });
+    phone.run("account.login", sign_in).await;
+    phone
+        .run("trust.unlock_recovery", json!({ "recovery_key": recovery }))
+        .await;
+    let remove = json!({ "device": lost, "password": PASSWORD });
+    phone.run("trust.remove_device", remove).await;
+    for room in &rooms {
+        all_belong(&phone, room).await;
+        assert_eq!(says(&phone, room, "It's a new phone").await, "fine");
+    }
+}

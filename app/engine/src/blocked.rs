@@ -325,6 +325,13 @@ async fn settle(client: &Client) -> Result<Done> {
     })
 }
 
+/// Before a device is removed: what it signed doesn't count any more then, nor what any other one did.
+pub(crate) async fn take_in_note(client: &Client) {
+    if let Err(error) = settle(client).await {
+        tracing::warn!("The list in the account wasn't read before a device was removed: {error}");
+    }
+}
+
 /// This user blocks somebody, or lets them write again. The server hears of it as soon as it can.
 pub(crate) async fn block(active: &Active, user: &UserId, on: bool) -> Result<()> {
     // Before it as well, should the app be closed in between.

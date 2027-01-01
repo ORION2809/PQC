@@ -512,6 +512,9 @@ pub(crate) async fn are_gone(active: &Active, devices: &[Device]) -> Result<()> 
     save(&active.client, &known).await
 }
 
+/// So long a removal waits for what the others noted.
+const NOTES: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Removes devices from the account with `remove`. From then on they get nothing from here, whatever
 /// the server says about them: the news of it takes a moment, and the server could keep it back. It
 /// could also hide one just while it's removed, so they count by name.
@@ -523,6 +526,16 @@ pub(crate) async fn remove(
     ids: &[OwnedDeviceId],
     remove: impl Future<Output = Result<()>>,
 ) -> Result<()> {
+    // What stands in the account counts for nothing once a device was removed. Somebody can have signed in just now
+    // to do that.
+    let notes = async {
+        crate::blocked::take_in_note(&active.client).await;
+        crate::aside::take_in_note(&active.client).await;
+        crate::let_in::take_in_notes(&active.client).await;
+    };
+    if !is_any_out(&active.client).await? && tokio::time::timeout(NOTES, notes).await.is_err() {
+        tracing::warn!("A device is removed before everything was read that the account says");
+    }
     let now = Now::begin(active, ids);
     // The app can be closed before the answer comes, and the server decides when it does.
     let began = crate::disappearing::now();
