@@ -927,6 +927,8 @@ verification.subscribe(() => {
   asksNext = null
   verification.set(next)
 })
+/** A question that nobody had answered yet was taken back a moment ago. */
+let takenBack: { flow: string; at: number } | null = null
 listen('trust.verification', (next: Verification) => {
   const now = verification.get()
   const over = (one: Verification) => ['done', 'unsigned', 'cancelled'].includes(one.step)
@@ -938,7 +940,10 @@ listen('trust.verification', (next: Verification) => {
     return
   }
   // What came of the last comparison stays until it was read. The next request comes after it.
-  if (now && now.flow !== next.flow && next.step === 'asked') return void (asksNext = next)
+  // Both asked at the same moment, and only one question stays. That it's the other one's can be heard of a little
+  // later than that this one's is gone. Or somebody's app was closed, and they ask once more.
+  const crossed = now?.step === 'cancelled' && takenBack?.flow === now.flow && performance.now() - takenBack.at < 5000 && now.user === next.user
+  if (now && now.flow !== next.flow && next.step === 'asked' && !crossed) return void (asksNext = next)
   if (over(next) && asksNext?.flow === next.flow) asksNext = null
   // The one that waits comes as soon as nothing stands there any more.
   if (next.step === 'cancelled' && putAway.delete(next.flow)) return now && now.flow !== next.flow ? undefined : verification.set(null)
@@ -949,6 +954,7 @@ listen('trust.verification', (next: Verification) => {
     if (now?.flow !== next.flow) return
     if (now.step === 'asked') return verification.set(null)
   }
+  if (next.step === 'cancelled') takenBack = now?.flow === next.flow && (now.step === 'waiting' || now.step === 'asked') ? { flow: next.flow, at: performance.now() } : null
   verification.set(next)
 })
 listen('trust.identities', ({ people }: { people?: string[] }) => {

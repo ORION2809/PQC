@@ -12770,6 +12770,17 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { for (const g of all) await leave(g) }
     },
   },
+  B989: {
+    words: 'Two people press “Verify” at the same moment, and one of them reads that the check was stopped, while the other waits for them',
+    async run({ ann, ben }) {
+      const seen = {}, page = await tamper(ann, {}), { user } = ben.owner, flow = (name) => ({ flow: `${user} ${name}`, user, own_device: false }), says = () => ann.page.getByRole('dialog').first().innerText({ timeout: 1500 }).then((all) => all.replace(/\s+/g, ' ').slice(0, 160), () => '')
+      // On a slow device word of the own question's end comes before word of theirs.
+      try { await page.say('trust.verification', { ...flow('mine'), incoming: false, step: 'waiting' }); await wait(400); seen.waits = await says(); await page.say('trust.verification', { ...flow('mine'), incoming: false, step: 'cancelled' }); await wait(200); await page.say('trust.verification', { ...flow('theirs'), incoming: true, step: 'asked' }); await wait(600); seen.then = await says()
+        // Their app was closed, and they ask once more.
+        await page.say('trust.verification', { ...flow('theirs'), incoming: true, step: 'cancelled' }); await wait(200); await page.say('trust.verification', { ...flow('again'), incoming: true, step: 'asked' }); await wait(600); seen.again = await says() } finally { await ann.reload() }
+      return { there: !seen.waits ? null : [seen.then, seen.again].some((one) => /stopped/.test(one) || !/Start/.test(one)), seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

@@ -1045,3 +1045,5 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 1042 | On Linux a link that is dragged into a chat goes into the text box | It was called a file that can't be read |
 | 1043 | The emoji used last are forgotten when the app ends | They went into messages, and what the page keeps isn't encrypted |
 | 1044 | A proxy in the variable `HTTPS_PROXY` is used, one in the system's settings isn't, and both are said in PRIVACY.md | It said that every proxy is ignored. Whoever sets the variable wants it |
+| 1045 | When an error comes for a message that the list of chats doesn't know, it asks the queue for what waits there | The app was closed right after the message was written, and the list never said that it couldn't be sent |
+| 1046 | When a question to compare pictures is taken back and the same person's other one comes within five seconds, that one shows at once | Two people who asked at the same moment, or somebody whose app was closed, read “The check was stopped”, and the real question stood behind it |
