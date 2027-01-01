@@ -251,7 +251,12 @@ class MainActivity : TauriActivity() {
                 }
             }
             audio.addOnModeChangedListener(mainExecutor, listener)
-            silence = { audio.removeOnModeChangedListener(listener) }
+            // One that goes on already isn't told, and neither is the end of one after this call.
+            listener.onModeChanged(audio.mode)
+            silence = {
+                audio.removeOnModeChangedListener(listener)
+                if (onPhone) web?.evaluateJavascript("window.nacrePhoneCall && window.nacrePhoneCall(false)", null)
+            }
         }
         stopListening = {
             audio.unregisterAudioDeviceCallback(devices)

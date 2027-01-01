@@ -120,6 +120,11 @@ test('Two people who call each other at the same moment had one call', () => {
     const now = howCallsEnded(both(mine, !mine).slice(0, 4), me, true, true)
     assert.deepEqual([...now], [['one', 'met']])
   }
+  // As the engine writes it: whoever calls goes in a moment before the note of it, the first one before both notes.
+  for (const mine of [true, false]) {
+    const written = [move(mine ? me : ben, 0), call('one', mine, 100), move(mine ? ben : me, 900), call('two', !mine, 1000), { ...move(me, 20 * minute), empty: true }, { ...move(ben, 20 * minute + 100), empty: true }]
+    assert.deepEqual([...howCallsEnded(written, me, false, true)].sort(), [['one', 'met'], ['two', '20']])
+  }
   // Ann gives up after four seconds, and Ben calls back right away. Nobody was talking.
   const back = howCallsEnded([call('one', true, 0), move(me, 100), { ...move(me, 4000), empty: true }, call('two', false, 8000), move(ben, 8100), { ...move(ben, 30_000), empty: true }], me, false, true)
   assert.deepEqual([...back].sort(), [['one', 'unanswered'], ['two', 'missed']])

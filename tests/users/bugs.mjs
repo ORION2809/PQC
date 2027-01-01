@@ -177,6 +177,26 @@ const lines = async (g) => {
   return { open: () => g.page.evaluate(() => window.media.filter((one) => one.readyState <= 1).length), fail: (times) => g.page.evaluate((times) => { window.broken = times }, times), back: () => g.page.evaluate(() => { window.WebSocket = window.WebSocket.real ?? window.WebSocket }) }
 }
 
+/** The others write to a group while this one isn't connected, and then somebody whom this one blocked. */
+async function afterBlocked(ann, ben, cleo, second, c, many) {
+  const seen = {}, room = await c.together(ann.owner, [ben.owner, cleo.owner], `Night ${Date.now() % 10_000}`), { line } = ann.engine; await ann.enter(second)
+  const mine = async () => (await ann.rooms())?.find((one) => one.id === room)
+  const say = (g, text) => ask(g, 'timeline.send', { room, text, mentions: [] })
+  for (const g of [ben, cleo]) await ask(g, 'timeline.open', { room })
+  // Somebody writes while everybody is there, so that the chat goes on in the list as it does on a normal day.
+  await say(cleo, 'good evening'); await until(async () => (await mine())?.unread === 1, 20_000); await ask(ann, 'people.block', { user: ben.owner.user, on: true }); await wait(2000)
+  try {
+    line.set('cut'); await wait(1000); for (const text of ['the door is open', 'bring the key', 'at eight']) await say(cleo, text)
+    const there = () => Number(c.world.ask(`select count(*) n from events where room_id = '${room}' and type = 'm.room.encrypted' and sender = '${ben.owner.user}'`)[0].n)
+    await until(async () => c.world.ask(`select count(*) n from events where room_id = '${room}' and type = 'm.room.encrypted' and sender = '${cleo.owner.user}'`)[0].n >= 4, 20_000)
+    for (let i = 0; i < many; i++) await say(ben, `who is there ${i}`)
+    seen.written = Boolean(await until(async () => there() >= many, 60_000)); line.set('good')
+    seen.hears = Boolean(await until(async () => (await mine())?.unread === 4, 25_000)); seen.unread = (await mine())?.unread
+    await ann.enter(room); await wait(4000); seen.shows = (await ann.messages()).map((one) => one.text)
+  } finally { line.set('good'); await ask(ann, 'people.block', { user: ben.owner.user, on: false }) }
+  return { there: !seen.written ? null : !seen.hears || !['the door is open', 'bring the key', 'at eight'].every((text) => seen.shows.includes(text)), seen }
+}
+
 const BUGS = {
   B1: {
     words: 'A half-written message is gone after a look into another chat',
@@ -10503,7 +10523,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       if (!await until(async () => /^Meanwhile/.test((await ann.rooms())?.find((one) => one.id === room)?.preview?.content.text ?? ''), 45_000)) return { there: null, seen: 'no news' }
       await wait(3000); seen.stands = await menu.count()
       // What is picked there still goes to that message.
-      if (seen.stands) { const pressed = Date.now(), has = async (g) => (await wholeChat(g, room)).some((one) => one.text === before.text && JSON.stringify(one.reactions ?? '').includes('👍')); await menu.getByRole('menuitem', { name: 'React with 👍' }).click()
+      if (seen.stands) { const pressed = Date.now(), has = async (g) => { const all = await wholeChat(g, room), it = all.find((one) => one.text === before.text); seen.read = [...(seen.read ?? []), `${g.name} ${all.length} ${it ? JSON.stringify(it.reactions ?? '') : 'not among them'}`].slice(-6); return JSON.stringify(it?.reactions ?? '').includes('👍') }; await menu.getByRole('menuitem', { name: 'React with 👍' }).click(); await wait(1500); seen.said = (await ann.look()).toasts; seen.at = before.text; seen.own = (await ann.messages()).find((one) => one.text === before.text)?.reactions ?? null
         // Each look reads the whole chat, and that alone takes seconds on a slow machine.
         seen.came = Boolean(await until(() => has(ben), 45_000)); seen.after = Date.now() - pressed; if (!seen.came) { seen.mine = await has(ann); seen.toasts = (await ann.look()).toasts }
       }
@@ -11803,7 +11823,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
     async run({ ann, ben }, c) {
       const seen = {}, room = await c.together(ann.owner, [ben.owner], `Film ${Date.now() % 1000}`), { line } = ann.engine, { page } = ann; await ann.enter(room); await ben.enter(room)
       const send = async (one) => { await page.getByTestId('files').setInputFiles(one); await page.getByRole('dialog').getByRole('button', { name: /^Send/ }).click(); await until(async () => !(await ann.look()).dialogs.length, 20_000) }
-      const there = async () => (await ben.messages()).map((one) => one.text || one.file?.name || one.kind)
+      const there = async () => (await ben.messages()).map((one) => one.file || one.text)
       try {
         line.uploads = 120_000; await send({ name: 'film.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(4_000_000, 7) }); const began = Date.now(); await wait(1500)
         await ann.field.fill('call me'); await ann.button('Send').click(); seen.text = Boolean(await until(async () => (await there()).some((one) => one === 'call me'), 60_000)); seen.after = Math.round((Date.now() - began) / 1000)
@@ -11815,6 +11835,14 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { line.uploads = null }
       return { there: !seen.text || seen.before || seen.after > 20 || !seen.second || !seen.film || seen.order[0] < 0 || seen.order[0] > seen.order[1] || seen.waiting > 0, seen }
     },
+  },
+  B909: {
+    words: 'Someone who is blocked writes last in a group: what the others wrote just before never comes to a device that wasn’t connected',
+    run: ({ ann, ben, cleo, second }, c) => afterBlocked(ann, ben, cleo, second, c, 1),
+  },
+  B910: {
+    words: 'Someone who is blocked writes thirty messages in a group at night: what the others wrote before that never comes',
+    run: ({ ann, ben, cleo, second }, c) => afterBlocked(ann, ben, cleo, second, c, 30),
   },
 }
 

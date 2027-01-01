@@ -57,6 +57,10 @@ const CALL_ENDS: Duration = Duration::from_secs(5);
 const LEAVES_IN: Duration = Duration::from_secs(8);
 /// The copies of a server are made at night, and the one before last can be the one that is put back.
 const COPY_IS_FROM: u64 = 2 * 24 * 60 * 60 * 1000;
+/// So many of the newest events the server tells of each chat. With one alone, Synapse leaves a chat out if that one
+/// is from somebody blocked, and what others wrote before it never comes. Fewer than for an open chat, so that
+/// opening one still brings the newest once more.
+const NEWEST_TOLD: u32 = 10;
 /// How long signing out waits for keys that are on their way.
 const KEYS_ON_THE_WAY: Duration = Duration::from_secs(5);
 
@@ -1727,6 +1731,7 @@ impl Engine {
         }
         let sync = SyncService::builder(client.clone())
             .with_offline_mode()
+            .with_room_list_timeline_limit(NEWEST_TOLD)
             .build()
             .await?;
         let active = Arc::new(Active {

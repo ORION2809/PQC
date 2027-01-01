@@ -679,13 +679,13 @@ export const MOVES = {
           const shown = window.ear.rooms.filter((one) => !one.invited && !one.archived).toSorted((a, b) => Number(b.pinned) - Number(a.pinned))
           const row = document.querySelector('.chat-list .list-scroll > ul')?.querySelectorAll('.chat-row')[shown.findIndex((one) => one.id === id)]
           // On a small screen the open chat covers the list.
-          if (row?.checkVisibility()) { row.click(); last = row.querySelector('b')?.textContent ?? last }
+          if (row?.checkVisibility()) { row.click(); last = [id, row.querySelector('b')?.textContent ?? null] }
           await new Promise((next) => setTimeout(next, pause))
         }
         return last
       }, [rooms, pause])
       if (!pressed) throw new Skip('no chat in sight')
-      const right = await until(async () => { const now = await g.look(); return now.open && now.title === pressed }, 6000)
+      const right = await until(async () => { const now = await g.look(); return now.open && (now.title === pressed[1] || now.title === (await g.rooms())?.find((one) => one.id === pressed[0])?.name) }, 6000)
       if (!right) { const now = await g.look(); return { finding: 'wrong-chat-opens', words: 'After pressing several chats quickly, another one than the last is open', seen: { pressed, title: now.title, open: now.open } } }
     },
   },

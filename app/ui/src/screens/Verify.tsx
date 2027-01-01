@@ -15,8 +15,8 @@ export function VerificationDialog() {
   /** What is on its way, and for which comparison: the steps and the next one don't wait for a lost answer. */
   const [busy, setBusy] = useState('')
   // Only then can the pictures have been different.
-  const compared = useRef<string | null>(null)
-  if (flow?.step === 'compare') compared.current = flow.flow
+  const compared = useRef(new Set<string>())
+  if (flow?.step === 'compare') compared.current.add(flow.flow)
   // The recovery key can have approved this device since it was asked. It's still the other one that asks.
   const stood = useRef('')
   if (flow?.own_device && flow.incoming && protection?.device_approved === false) stood.current = flow.flow
@@ -99,7 +99,12 @@ export function VerificationDialog() {
             </div>
           </>
         )}
-        {flow.step === 'confirmed' && <p className="waiting"><span className="spinner" aria-hidden /> Waiting for {other} to confirm.</p>}
+        {flow.step === 'confirmed' && (
+          <>
+            <p className="waiting"><span className="spinner" aria-hidden /> Waiting for {other} to confirm.</p>
+            <Button onClick={() => { putAway.add(flow.flow); void run('trust.verify_cancel', { flow: flow.flow }).catch(() => {}); verification.set(null) }}>Stop</Button>
+          </>
+        )}
         {flow.step === 'done' && (
           <div className="verdict good" role="alert">
             <ShieldCheck size={44} strokeWidth={1.6} aria-hidden />
@@ -116,21 +121,21 @@ export function VerificationDialog() {
             <Button look="main" onClick={close}>Close</Button>
           </div>
         )}
-        {flow.step === 'cancelled' && compared.current !== flow.flow && (
+        {flow.step === 'cancelled' && !compared.current.has(flow.flow) && (
           <div className="verdict" role="alert">
             <h3>{flow.update ? 'Update both apps first, then compare' : 'The check was stopped'}</h3>
             <p>No pictures were compared, so nothing has changed. {flow.update ? 'One of you has an older version, which compares fewer keys.' : 'You can start again at any time.'}</p>
             <Button look="main" onClick={close}>Close</Button>
           </div>
         )}
-        {flow.step === 'cancelled' && compared.current === flow.flow && (flow.late || flow.unsent) && (
+        {flow.step === 'cancelled' && compared.current.has(flow.flow) && (flow.late || flow.unsent) && (
           <div className="verdict" role="alert">
             <h3>{flow.unsent ? 'Your answer didn’t get out' : 'It took too long'}</h3>
             <p>{flow.unsent ? 'The connection broke at that moment, so nothing has changed. Start again when it’s back.' : 'You didn’t both say within five minutes that the pictures match, so nothing has changed. You can start again at any time.'}</p>
             <Button look="main" onClick={close}>Close</Button>
           </div>
         )}
-        {flow.step === 'cancelled' && compared.current === flow.flow && !flow.late && !flow.unsent && (
+        {flow.step === 'cancelled' && compared.current.has(flow.flow) && !flow.late && !flow.unsent && (
           <div className="verdict bad" role="alert">
             <ShieldX size={44} strokeWidth={1.6} aria-hidden />
             <h3>Not confirmed</h3>

@@ -348,7 +348,17 @@ impl VerificationRequest {
 
     /// Not part of the upstream SDK: this side asked, and nobody has said anything yet.
     pub(super) fn waits_for_an_answer(&self) -> bool {
-        matches!(*self.inner.read(), InnerRequest::Created(_))
+        match &*self.inner.read() {
+            InnerRequest::Created(_) => true,
+            // Everything was said on this side, and they ask anew: their app was closed
+            // in between.
+            InnerRequest::Transitioned(now) => matches!(
+                &now.state.verification,
+                Verification::SasV1(sas)
+                    if sas.have_we_confirmed() && !sas.is_done() && !sas.is_cancelled()
+            ),
+            _ => false,
+        }
     }
 
     #[cfg(test)]

@@ -28,7 +28,7 @@ use std::{
     future::Future,
     pin::{Pin, pin},
     sync::{
-        Arc, RwLock as StdRwLock,
+        Arc, Mutex as StdMutex, RwLock as StdRwLock,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -87,6 +87,10 @@ pub(super) struct SlidingSyncInner {
     /// The next request is the first one after a break. Without a list it's
     /// answered at once then, see [`Client::heard_after()`].
     asks_at_once: AtomicBool,
+
+    /// Not part of the upstream SDK: when the last answer came, by the clock that
+    /// goes on while a device sleeps.
+    answered: StdMutex<Option<ruma::time::SystemTime>>,
 
     /// The storage key to keep this cache at and load it from.
     storage_key: String,
@@ -813,9 +817,25 @@ impl SlidingSync {
     #[instrument(skip_all, fields(conn_id = self.inner.id, pos, timeout))]
     pub async fn sync_once(&self) -> Result<UpdateSummary> {
         let (request, request_config, position_guard) = self.generate_sync_request().await?;
+        // Not part of the upstream SDK: see `EventCache::look_behind_ignored_users`.
+        let was_away = self.inner.answered.lock().unwrap().is_none_or(|last| {
+            last.elapsed().map_or(true, |since| since > Duration::from_secs(3))
+        });
 
         // Send the request.
         let summaries = self.send_sync_request(request, request_config, position_guard).await?;
+
+        *self.inner.answered.lock().unwrap() = Some(ruma::time::SystemTime::now());
+        if was_away && !self.inner.lists.read().await.is_empty() {
+            let client = self.inner.client.clone();
+            spawn(async move {
+                // The first answers bring only some of the rooms.
+                matrix_sdk_common::sleep::sleep(Duration::from_secs(3)).await;
+                if let Some(cache) = client.event_cache() {
+                    cache.look_behind_ignored_users().await;
+                }
+            });
+        }
 
         self.inner.asks_at_once.store(false, Ordering::Relaxed);
         self.note_heard(Some(ruma::time::Instant::now())).await;

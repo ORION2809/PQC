@@ -1253,7 +1253,7 @@ impl BaseClient {
     ///
     /// Retrieves the ignored users from the state store, returning an empty
     /// list if no ignored user list has been stored.
-    async fn get_ignore_user_list(&self) -> Result<Vec<OwnedUserId>> {
+    pub async fn get_ignore_user_list(&self) -> Result<Vec<OwnedUserId>> {
         let Some(raw) =
             self.state_store.get_account_data_event_static::<IgnoredUserListEventContent>().await?
         else {
