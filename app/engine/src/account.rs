@@ -610,18 +610,20 @@ impl Engine {
             "account.prove" => {
                 let Prove { password } = parse(args)?;
                 let password = password.ok_or_else(not_proven)?;
+                let begins = self.closed_so_far();
                 let client = self.active().await?.client.clone();
                 check_password(&client, &password).await?;
-                self.set_proven(true);
+                self.was_proven(begins);
                 done()
             }
             "account.delete" => {
                 let WithPassword { password } = parse(args)?;
-                let _guard = self.0.switching.lock().await;
+                let _deleting = self.0.deleting.lock().await;
                 // Pressed once more, while it took long: the account is gone by now.
                 if self.active().await.is_err() && !self.has_session().await? {
                     return Ok(done());
                 }
+                let begins = self.closed_so_far();
                 let active = self.active().await?;
                 crate::rooms::hand_all_over(&active.client, &password).await?;
                 let auth = password_auth(&active.client, &password, None);
@@ -633,6 +635,13 @@ impl Engine {
                     .deactivate(None, Some(auth), true)
                     .await;
                 if let Err(error) = deleted.map_err(wrong_password) {
+                    // The app was locked, or the server ended this session while it was still at it. That ended the
+                    // question, and there's nobody left to ask another one for.
+                    if self.closed_so_far() != begins {
+                        drop(active);
+                        let is_gone = !self.has_session().await.unwrap_or(true);
+                        return if is_gone { Ok(done()) } else { Err(error) };
+                    }
                     // The answer can get lost. With the account, its session is gone too.
                     let known = patiently!(active.client.whoami());
                     if error.code != "offline"
@@ -645,10 +654,19 @@ impl Engine {
                         return Err(error);
                     }
                 }
-                self.note_leaving();
-                active.sync.stop().await;
-                drop(active);
-                self.wipe().await?;
+                // Not before: the server can take its time, and the app has to be able to lock.
+                let _guard = self.0.switching.lock().await;
+                let is_same = self
+                    .active()
+                    .await
+                    .is_ok_and(|now| Arc::ptr_eq(&now, &active));
+                if is_same {
+                    self.note_leaving();
+                    active.sync.stop().await;
+                    drop(active);
+                    self.wipe().await?;
+                }
+                // Once it's unlocked it hears that the account is gone, see `note_deleting`.
                 done()
             }
             "account.profile" => Some(self.own_profile(&self.active().await?.client).await?),
@@ -747,8 +765,21 @@ impl Engine {
         }
     }
 
-    pub(crate) fn set_proven(&self, now: bool) {
-        *self.0.proven.lock().expect("not poisoned") = now.then(Instant::now);
+    pub(crate) fn not_proven_any_more(&self) {
+        *self.0.proven.lock().expect("not poisoned") = None;
+    }
+
+    /// How often the app was closed or locked. For [`Self::was_proven`], before the server is asked.
+    pub(crate) fn closed_so_far(&self) -> u64 {
+        self.0.closed.load(Ordering::SeqCst)
+    }
+
+    /// The password was right. If the app was locked while the server answered, that counts for nothing any more.
+    pub(crate) fn was_proven(&self, begins: u64) {
+        let mut proven = self.0.proven.lock().expect("not poisoned");
+        if self.closed_so_far() == begins {
+            *proven = Some(Instant::now());
+        }
     }
 
     /// Nothing happens without a passcode.
@@ -1841,9 +1872,11 @@ impl Engine {
     }
 
     async fn close(&self) {
-        self.set_proven(false);
+        self.not_proven_any_more();
         let active = self.0.active.write().await.take();
         self.0.closed.fetch_add(1, Ordering::SeqCst);
+        // An answer can have come just before that.
+        self.not_proven_any_more();
         if let Some(active) = active {
             // Else the question stays on the other device, and the next one would be refused.
             let _ = tokio::time::timeout(CHECKS_END, crate::trust::stop_checks(&active)).await;
@@ -1977,6 +2010,9 @@ impl Engine {
     async fn session_ended(&self, for_now: bool) -> Result<()> {
         // The server can say so while the account is still being opened. That comes only once.
         drop(self.0.switching.lock().await);
+        // The server ends the sessions of an account that is being deleted first, and answers at the very end.
+        let deleted = self.0.deleting.lock();
+        drop(tokio::time::timeout(Duration::from_secs(60), deleted).await);
         let active = self.active().await?;
         let Some(mut saved) = self.saved_session().await else {
             return Ok(());

@@ -155,24 +155,25 @@ async fn pasted_picture(app: tauri::AppHandle) -> tauri::ipc::Response {
 }
 
 /// Copies the recovery key so that the system neither keeps it nor passes it on. False where it can't be told, and the
-/// page copies it by itself then.
+/// page copies it by itself then. An error where it can: another program can hold the clipboard for a moment, and
+/// without its marks the key would stand in the history of what was copied.
 #[tauri::command]
-fn copy_secret(window: tauri::WebviewWindow, text: String) -> bool {
+fn copy_secret(window: tauri::WebviewWindow, text: String) -> Result<bool, String> {
     #[cfg(windows)]
-    match window
-        .hwnd()
-        .map(|own| clipboard::copy_secret(own.0, &text))
     {
-        Ok(Ok(())) => return true,
-        problem => tracing::warn!("The clipboard doesn't take the marks: {problem:?}"),
+        let own = window.hwnd().map_err(|error| error.to_string())?;
+        clipboard::copy_secret(own.0, &text).map_err(|error| error.to_string())?;
+        return Ok(true);
     }
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
     if clipboard::copy_secret(&text) {
-        return true;
+        return Ok(true);
     }
     #[cfg(not(windows))]
-    let _ = (window, text);
-    false
+    {
+        let _ = (window, text);
+        Ok(false)
+    }
 }
 
 /// The number of unread messages, for whoever doesn't see the window. The title of the page alone

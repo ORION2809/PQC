@@ -105,9 +105,9 @@ impl Kept {
 
     /// Write what changed. Whatever couldn't be written is tried again the next time.
     pub(crate) async fn save(&mut self, client: &Client) -> bool {
-        for part in std::mem::take(&mut self.unsaved) {
+        // Each one stays in there until it's written: the app can be locked in the middle of this.
+        for part in self.unsaved.clone() {
             if self.unread.contains(&part) {
-                self.unsaved.insert(part);
                 continue;
             }
             let store = client.state_store();
@@ -120,7 +120,8 @@ impl Kept {
             };
             if let Err(error) = written {
                 tracing::error!("What disappears couldn't be saved: {error}");
-                self.unsaved.insert(part);
+            } else {
+                self.unsaved.remove(&part);
             }
         }
         self.unsaved.is_empty()

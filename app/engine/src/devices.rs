@@ -613,13 +613,15 @@ pub(crate) async fn remove(
     if let Err(error) = &done
         && !error.may_have_worked()
     {
-        // An earlier try can still wait for its answer, and may have worked.
-        drop(now);
+        // An earlier try can still wait for its answer, and may have worked. This one counts until nothing says any
+        // more that it was begun, or it would pass for cut short right now.
         change_removing(&active.client, |all| {
             let tries = active.tries.lock().expect("not poisoned");
-            all.retain(|id, _| !ids.contains(id) || tries.contains_key(id));
+            let others = |id: &OwnedDeviceId| tries.get(id).is_some_and(|times| *times > 1);
+            all.retain(|id, _| !ids.contains(id) || others(id));
         })
         .await?;
+        drop(now);
         crate::calls::look_again(active).await;
         return done;
     }
@@ -789,9 +791,13 @@ async fn change_removing(client: &Client, change: impl FnOnce(&mut Begun)) -> Re
 /// What was begun and not finished, because the app was closed or the disk was full.
 async fn finish_what_was_begun(active: &Active) -> Result<()> {
     let client = &active.client;
+    // One that began just now can still end with a wrong password. It takes its own note away before it ends.
+    let is_any_under_way = || active.removing.load(Ordering::SeqCst) > 0;
+    if is_any_under_way() {
+        return Ok(());
+    }
     let begun = begun(client).await?;
-    // One that began just now can still end with a wrong password.
-    if active.removing.load(Ordering::SeqCst) > 0 {
+    if is_any_under_way() {
         return Ok(());
     }
     if !begun.is_empty() {

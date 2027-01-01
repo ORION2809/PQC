@@ -35,10 +35,7 @@ declare -A caddy_sum=(
   [arm64]=9e5e76d7888542924de2c25353ae87c5f77e2a22c5b1198633cae13688922282e05383d142599205c88d8d80eee5e967d291214d7abce4835329a191b20dd6e0
 )
 
-# What is put in place has been fetched and built before. So on a full disk the answers can still be changed, and a
-# version that didn't work taken back.
 needs=${NACRE_ROOM:-1500}
-[ "$only" != put ] || needs=100
 if [ "$(df --output=avail -m /var | tail -1)" -lt "$needs" ]; then
   say "There's too little room on the disk. It needs $needs MB"
   exit 75

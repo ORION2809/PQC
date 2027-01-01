@@ -38,6 +38,9 @@ fi
 if systemctl is-failed -q nacre-forget 2> /dev/null; then
   echo "nacre-check: what is over wasn't cleared last night. See: journalctl -u nacre-forget"
 fi
+if systemctl is-failed -q nacre-guard 2> /dev/null || [ -e /run/nacre/uncounted ]; then
+  echo "nacre-check: nobody looks whether the disk runs full. See: journalctl -u nacre-guard"
+fi
 sleep 5
 for one in postgresql synapse livekit nacre-ticket caddy nginx nacre-network; do
   systemctl is-active -q "$one" || wrong "$one doesn't run"

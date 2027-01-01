@@ -591,7 +591,7 @@ async fn all(client: &Client) -> Result<Vec<Known>> {
             ..Known::default()
         });
     }
-    for different in in_parts(trust::all_different(client).await) {
+    for different in in_parts(those_who_are_different(client).await) {
         parts.push(Known {
             different,
             ..Known::default()
@@ -1289,6 +1289,15 @@ pub(crate) async fn send_as(
     Ok(missed.chain(not).collect())
 }
 
+/// What can't be read right now keeps nothing else from the other devices.
+async fn those_who_are_different(client: &Client) -> trust::Different {
+    let all = trust::all_different(client).await;
+    all.unwrap_or_else(|error| {
+        tracing::error!("With whom pictures were different can't be read: {error}");
+        Default::default()
+    })
+}
+
 /// The user went on with somebody's new identity here, so all their devices do.
 pub(crate) async fn tell_about(client: &Client, user: &UserId) -> Result<()> {
     note_about(client, user).await?;
@@ -1445,7 +1454,7 @@ pub(crate) async fn tell_what_is_unheard(client: &Client) -> Result<()> {
             ..Known::default()
         });
     }
-    let mut different = trust::all_different(client).await;
+    let mut different = those_who_are_different(client).await;
     different.retain(|user, _| all.people.contains_key(user));
     for different in in_parts(different) {
         parts.push(Known {
@@ -1728,7 +1737,12 @@ async fn hear(active: &Active, message: ToDeviceMessage) -> Result<News> {
     let mut known = known;
     // First: nobody says it a second time.
     let different = std::mem::take(&mut known.different);
-    let different = trust::hear_who_is_different(client, different).await?;
+    let different = trust::hear_who_is_different(client, different).await;
+    let different = different.unwrap_or_else(|error| {
+        // It counts here all the same, until it can be written down. The rest is as important.
+        tracing::error!("It isn't noted what another device said of a comparison: {error}");
+        Vec::new()
+    });
     if known.people.values().any(|one| !one.through.is_empty()) {
         // The one that says it may not have heard yet that one of them was removed. And what it has from
         // here alone is nothing new.
@@ -1835,13 +1849,22 @@ async fn keep_for_later(
     let early = store.get_custom_value(EARLY).await?;
     let early = early.and_then(|early| serde_json::from_slice::<Early>(&early).ok());
     let mut early = early.unwrap_or_default();
-    if early.values().map(Vec::len).sum::<usize>() + deletions.len() > MOST_EARLY {
+    early.entry(room).or_default().extend(deletions);
+    let mut too_many = early.values().map(Vec::len).sum::<usize>();
+    while too_many > MOST_EARLY {
         tracing::warn!(
             "Another device knows of too many deleted messages in chats that aren't here"
         );
-        return Ok(());
+        // The oldest of them go.
+        let mut times: Vec<_> = early.values().flatten().map(|one| one.at).collect();
+        times.sort_unstable();
+        let until = times[too_many - MOST_EARLY - 1];
+        early
+            .values_mut()
+            .for_each(|all| all.retain(|one| one.at > until));
+        early.retain(|_, all| !all.is_empty());
+        too_many = early.values().map(Vec::len).sum();
     }
-    early.entry(room).or_default().extend(deletions);
     store
         .set_custom_value(EARLY, serde_json::to_vec(&early)?)
         .await?;

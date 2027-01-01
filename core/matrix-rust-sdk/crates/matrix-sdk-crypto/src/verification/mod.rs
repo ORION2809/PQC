@@ -603,6 +603,9 @@ impl IdentitiesBeingVerified {
         verified_devices: Option<&[DeviceData]>,
         verified_identities: Option<&[UserIdentityData]>,
     ) -> Result<VerificationResult, CryptoStoreError> {
+        // From reading them until they're saved: an answer about their keys that comes
+        // at the same time would write over what was compared.
+        let _guard = self.store.inner.identities_lock.lock().await;
         let device = self.mark_device_as_verified(verified_devices).await?;
         let (identity, should_request_secrets) =
             self.mark_identity_as_verified(verified_identities).await?;

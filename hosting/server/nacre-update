@@ -50,6 +50,9 @@ unpack() {
 }
 
 # apply VERSION get, or put: see the top of install.sh. 75 means that the machine is in the way.
+# The version that runs, once more. It has been fetched and built, so it needs little room: on a full disk the answers
+# can still be changed, and a version that didn't work taken back.
+apply_again() { NACRE_ROOM=100 apply "$have" put; }
 apply() {
   unpack "$1" || return 75
   NACRE_VERSION=$1 "$state/releases/$1/hosting/server/install.sh" "$2"
@@ -133,7 +136,7 @@ turn_back_database() {
   sql -c 'drop database if exists synapse_failed' || { unsaid synapse_before; return 1; }
   touch "$state/turned"
   swap synapse_failed synapse_before || { unsaid synapse_before; return 1; }
-  apply "$have" put || {
+  apply_again || {
     # With this one people can write again, so it stays, whatever else is broken.
     ! chats_run || return 1
     systemctl stop synapse
@@ -195,7 +198,7 @@ go_back() {
   local code=0
   trap keep_running EXIT
   touch "$state/mend"
-  apply "$have" put || code=$?
+  apply_again || code=$?
   # Going back to the copy of the database costs what was written since. So only when the version
   # before doesn't run with this one, and not because the disk is full or something else is slow.
   if [ $code != 0 ] && [ $code != 75 ] && [ -s "$copy" ] && [ ! -e "$state/turned" ] && ! chats_run; then
@@ -220,7 +223,7 @@ heed_answers() {
   [ "${1:-}" = again ] || [ "$now" != "$(cat "$state/answers")" ] || return 0
   say "$have once more, with the answers as they are now"
   trap keep_running EXIT
-  apply "$have" put || code=$?
+  apply_again || code=$?
   [ $code != 75 ] || { say "The machine can't do it right now"; return 1; }
   echo "$now" > "$state/answers"
   [ $code = 0 ] || { say "That didn't work. Look at /etc/nacre/answers, then: nacre-update again"; return 1; }

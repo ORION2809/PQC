@@ -729,6 +729,24 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 725 | Whom a chat for two is with is looked up once before everything else when something is sent, and that is what the device remembers. If it’s somebody else by the end, nothing goes out (see 170, 242) | On a new phone the server hears of the first message when it’s asked for keys, and could put somebody else there before it answers |
 | 726 | A backup that still has to be deleted isn’t forgotten when another device of the user has made a newer one | It stayed on the server under a key that the user had given up |
 | 727 | The names of a deleted chat’s keys are written down before the keys go from the device, until they’re gone from the backup as well | If the app was closed in between, or the user was asked back, nobody knew them any more |
+| 728 | A call key goes to a device only after one more look at whose it is, once the server has shown that device | The answer that brings a new device can bring another identity with it |
+| 729 | When the time for a look at a call's members is over, what this device knows by itself decides whether their sound plays | One member whose keys the server holds back used up the time for all others |
+| 730 | Removing somebody waits for an earlier try for the same person | A late no to the first one would have said that somebody belongs there whom the second one has put out |
+| 731 | Whoever is taken out lets nobody in any more with words that this device could only read in part, and what the server was asked in between counts for that, too | The server could hold the list of members back until after the removal |
+| 732 | The app can be locked while its account is being deleted | The server decides how long that takes. Once it's unlocked it says that the account is gone |
+| 733 | A right password counts for nothing if the app was locked before the answer came | The server could have held it back until somebody else has the device |
+| 734 | That pictures were different counts at once, also if it can't be written down, and is written as soon as that works. What can't be read isn't taken for nobody | Somebody would show as verified again |
+| 735 | A device that was named in a removal with a mistyped password stays what it was: the note goes before the try ends | Another look could take the try for one that was cut short |
+| 736 | A deletion that can't name its message inside isn't sent, unless the server has no such message | The others don't believe it, and here the message would be gone |
+| 737 | Deletions that wait, and whose changes were missed while they were blocked, are kept in memory until the disk takes them | Nobody says them a second time |
+| 738 | The result of comparing pictures is saved in one go with the look at whose keys they were | News about the same keys at the same moment wrote over it |
+| 739 | Whoever is asked back into a deleted chat keeps the new keys in the backup | The deletion could come after them, when an upload held it up |
+| 740 | A warning about a chat's people goes by the members that are known here if the server refuses the list. Sending still waits for it | A server could keep the warning away with an error |
+| 741 | Where the app can mark the recovery key as secret in the clipboard and another program is in the way, nothing is copied | It would stand in the history of what was copied, and the app would say nothing |
+| 742 | `nacre-restore` asks before it begins, and `nacre-person remove` names the groups that would be left without an admin | Neither can be taken back |
+| 743 | On a full disk the answers of a server can still be changed, and a version that didn't work is taken back | Both need little room, and can be what makes some |
+| 744 | `nacre-check` says when nobody counts who keeps how much any more | That's what keeps the disk from running full |
+| 745 | Sending a file opens the chat in the engine if it's closed | It can be closed between the look and the file |
 | 800 | Which files are still to come is written at most every two seconds, and told to the page at most once a second | On the first day of a new phone it was half a megabyte, three times for each photo. Whoever closes the app hard in these two seconds has the file when they open it |
 | 801 | Photos in a chat are read from the disk two screens or so before they come into view, and let go when they're far away again | The oldest of a hundred came first, and the ones on the screen last |
 | 802 | A group's call that rang and that others are in is said to go on, and isn't called missed. “Answer” takes part in it, also after whoever rang has left | Nobody has missed what they can still join |

@@ -98,6 +98,8 @@ struct Inner {
     opening: AtomicBool,
     /// How often the account was closed since the app started.
     closed: AtomicU64,
+    /// The account is being deleted. The app can be locked meanwhile.
+    deleting: tokio::sync::Mutex<()>,
     short_passcode: AtomicBool,
     /// When the user last gave their password for something that only they may do.
     proven: std::sync::Mutex<Option<Instant>>,
@@ -155,7 +157,7 @@ pub(crate) struct Active {
     /// changed.
     pub password_waits: AtomicBool,
     /// Whom the user is taking out of which chat right now.
-    pub taking_out: std::sync::Mutex<HashSet<(OwnedRoomId, OwnedUserId)>>,
+    pub taking_out: std::sync::Mutex<Vec<(OwnedRoomId, OwnedUserId)>>,
     /// The other devices are being told what this one knows.
     pub telling: Mutex<()>,
     /// The chats in which somebody has to look at who belongs there.
@@ -245,6 +247,7 @@ impl Engine {
             active: RwLock::new(None),
             opening: AtomicBool::new(false),
             closed: AtomicU64::new(0),
+            deleting: tokio::sync::Mutex::new(()),
             short_passcode: AtomicBool::new(false),
             proven: std::sync::Mutex::new(None),
             identity_refused: AtomicBool::new(false),

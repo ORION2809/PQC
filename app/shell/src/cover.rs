@@ -9,9 +9,8 @@ use block2::RcBlock;
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSNotificationName};
 use objc2_ui_kit::{
-    UIApplication, UIApplicationDidEnterBackgroundNotification,
-    UIApplicationState, UIApplicationWillEnterForegroundNotification, UIBackgroundTaskIdentifier,
-    UIColor, UIDevice,
+    UIApplication, UIApplicationDidEnterBackgroundNotification, UIApplicationState,
+    UIApplicationWillEnterForegroundNotification, UIBackgroundTaskIdentifier, UIColor, UIDevice,
     UIStatusBarStyle, UIView, UIViewAutoresizing,
 };
 

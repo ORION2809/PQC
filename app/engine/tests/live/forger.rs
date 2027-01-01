@@ -1572,3 +1572,60 @@ async fn the_app_says_so_if_its_certificate_is_held_back() {
         .await;
     news.abort();
 }
+
+/// Bob takes part in the call from a device that Alice hasn't seen yet. When she asks about it, the server shows
+/// somebody else in his place, who approved it. That device gets no key of hers.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_call_key_goes_to_whoever_the_server_shows_in_the_middle_of_a_call() {
+    let Some(server) = server() else { return };
+    if std::env::var("NACRE_CALL_SERVICE").is_err() {
+        eprintln!("NACRE_CALL_SERVICE isn't set, so this test is skipped");
+        return;
+    }
+    let liar = Liar::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, recovery)) =
+        tokio::join!(register_at(&liar, "alice"), register(&server, "bob"));
+    has_certificate(&server, &bob_id).await;
+    let room = chat(&alice, &bob, &bob_id).await;
+    let join = json!({ "room": room });
+    let there = async |how_many: usize| {
+        alice
+            .until("the others", "calls.members", join.clone(), |call| {
+                call["members"].as_array().unwrap().len() == how_many
+            })
+            .await
+    };
+    alice.run("calls.join", join.clone()).await;
+    bob.run("calls.join", join.clone()).await;
+    there(2).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    let (victim, forger) = (Victim::new(&bob, &bob_id).await, Forger::new());
+    let forge = devices(&bob_id, move |devices| {
+        for device in devices.values_mut() {
+            victim.certify(device, &forger, forger.device.public_key());
+        }
+    });
+    // Nor does it say that his devices changed.
+    liar.tell(move |path, answer| {
+        if path.contains("/sync") {
+            answer["extensions"]["e2ee"]["device_lists"] = json!({});
+        }
+        forge(path, answer);
+    });
+    let laptop = Device::new().await;
+    let sign_in = json!({ "server": server, "username": bob_id, "password": PASSWORD });
+    laptop.run("account.login", sign_in).await;
+    let unlock = json!({ "recovery_key": recovery });
+    laptop.run("trust.unlock_recovery", unlock).await;
+    let state = laptop.run("app.state", json!({})).await;
+    let name = format!("{bob_id}/{}", state["device_id"].as_str().unwrap());
+    liar.addressed();
+    laptop.run("calls.join", join.clone()).await;
+    there(3).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let asked = liar.take(|path| path.contains("/keys/query"));
+    assert!(!asked.is_empty(), "she never asked who that is");
+    let got = liar.addressed();
+    assert!(!got.contains(&name), "{name} got something: {got:?}");
+}

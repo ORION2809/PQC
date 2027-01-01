@@ -1399,7 +1399,7 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         let client = room.client();
         /// With each message in a busy group that nobody reads, up to twenty pieces
         /// of its history would be loaded again, and go out of memory again.
-        const ASKS_AGAIN: std::time::Duration = std::time::Duration::from_secs(60);
+        const ASKS_AGAIN: Duration = Duration::from_secs(60);
 
         let may_ask = {
             let just_asked =

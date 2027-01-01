@@ -46,7 +46,13 @@ pub fn quit_asks_first(app: &tauri::AppHandle) -> tauri::Result<()> {
         return Ok(());
     }
     first.remove_at(entries.len() - 1)?;
-    first.append(&MenuItem::with_id(app, "quit", "Quit Nacre", true, Some("Cmd+Q"))?)?;
+    first.append(&MenuItem::with_id(
+        app,
+        "quit",
+        "Quit Nacre",
+        true,
+        Some("Cmd+Q"),
+    )?)?;
     app.set_menu(menu)?;
     app.on_menu_event(|app, event| {
         if event.id() == "quit" {

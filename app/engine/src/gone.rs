@@ -294,11 +294,11 @@ impl Active {
             }
             // The keys from before went from here, and they're still in the backup.
             if !gone.unlocked && !gone.keys.is_empty() {
-                let mut left = self.keys_left().await?;
-                left.entry(room.room_id().to_owned())
-                    .or_default()
-                    .extend(gone.keys);
-                self.save_keys_left(&left).await?;
+                self.change_keys_left(|left| {
+                    let left = left.entry(room.room_id().to_owned());
+                    left.or_default().extend(gone.keys);
+                })
+                .await?;
             }
             self.change_gone(|gone| drop(gone.remove(room.room_id())))
                 .await?;
@@ -316,12 +316,19 @@ impl Active {
         Ok(left.unwrap_or_default())
     }
 
-    async fn save_keys_left(&self, left: &BTreeMap<OwnedRoomId, BTreeSet<String>>) -> Result<()> {
+    async fn change_keys_left(
+        &self,
+        change: impl FnOnce(&mut BTreeMap<OwnedRoomId, BTreeSet<String>>),
+    ) -> Result<()> {
+        static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let _turn = TURN.lock().await;
+        let mut left = self.keys_left().await?;
+        change(&mut left);
         let store = self.client.state_store();
         if left.is_empty() {
             store.remove_custom_value(KEYS_LEFT).await?;
         } else {
-            let left = serde_json::to_vec(left)?;
+            let left = serde_json::to_vec(&left)?;
             store.set_custom_value(KEYS_LEFT, left).await?;
         }
         Ok(())
@@ -338,14 +345,15 @@ impl Active {
                 let _turn = self.backup.lock().await;
                 backup.forget_session(&room, key).await?;
             }
-            let mut left = self.keys_left().await?;
-            if let Some(now) = left.get_mut(&room) {
-                now.retain(|key| !keys.contains(key));
-                if now.is_empty() {
-                    left.remove(&room);
+            self.change_keys_left(|left| {
+                if let Some(now) = left.get_mut(&room) {
+                    now.retain(|key| !keys.contains(key));
+                    if now.is_empty() {
+                        left.remove(&room);
+                    }
                 }
-            }
-            self.save_keys_left(&left).await?;
+            })
+            .await?;
         }
         Ok(())
     }
@@ -577,11 +585,11 @@ impl Active {
         // First, because an open chat hides what goes by that.
         self.remember_until(room, at).await?;
         if !keys.is_empty() {
-            let mut left = self.keys_left().await?;
-            left.entry(id.to_owned())
-                .or_default()
-                .extend(keys.iter().cloned());
-            self.save_keys_left(&left).await?;
+            self.change_keys_left(|left| {
+                let left = left.entry(id.to_owned()).or_default();
+                left.extend(keys.iter().cloned());
+            })
+            .await?;
         }
         // Before the messages, because the server may just be handing them out once more.
         for key in &keys {
@@ -1086,6 +1094,11 @@ impl Active {
         }
         if !one.unlocked {
             let _turn = self.backup.lock().await;
+            // An upload can hold that for minutes. Whoever was asked back meanwhile has new keys in there, and the
+            // old ones go by their names.
+            if self.client.get_room(room).is_some() {
+                return Ok(());
+            }
             let backup = self.client.encryption().symmetric_backup();
             backup.forget_room(room).await?;
             self.change_gone(|gone| {

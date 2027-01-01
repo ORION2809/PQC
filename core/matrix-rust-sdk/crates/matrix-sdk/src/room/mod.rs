@@ -3804,7 +3804,7 @@ impl Room {
             Some(reason) => Some(reason.to_owned()),
             // The post-quantum mode proves to the others that it was us.
             #[cfg(feature = "post-quantum")]
-            None => self.sign_deletion(event_id).await,
+            None => self.sign_deletion(event_id).await?,
             #[cfg(not(feature = "post-quantum"))]
             None => None,
         };
@@ -3819,7 +3819,7 @@ impl Room {
     /// The reason of a deletion, which proves that it was us who deleted the
     /// message that this device has under this ID.
     #[cfg(feature = "post-quantum")]
-    async fn sign_deletion(&self, event_id: &EventId) -> Option<String> {
+    async fn sign_deletion(&self, event_id: &EventId) -> HttpResult<Option<String>> {
         let here = match self.client.event_cache() {
             Some(cache) => match cache.room(self.room_id()).await {
                 Ok((cache, _drop_handles)) => cache.find_event(event_id).await.ok().flatten(),
@@ -3830,10 +3830,26 @@ impl Room {
         let here = match here {
             Some(here) => Some(here),
             // What was sent just now isn't there if nobody looked at the chat since the start.
-            None => self.event(event_id, None).await.ok(),
+            None => match self.event(event_id, None).await {
+                Ok(here) => Some(here),
+                // Without what it's called inside, nobody believes the deletion of a new
+                // message. So it's tried again later, unless there is no such message.
+                Err(Error::Http(error))
+                    if error
+                        .as_client_api_error()
+                        .is_none_or(|error| error.status_code != StatusCode::NOT_FOUND) =>
+                {
+                    return Err(*error);
+                }
+                Err(Error::Http(_)) => None,
+                Err(error) => {
+                    warn!("The server gives something else for what is to be deleted: {error}");
+                    return Err(crate::HttpError::Ended);
+                }
+            },
         };
         let names = here.as_ref().map(crate::event_cache::names_here);
-        self.sign_deletion_with(event_id, names.unwrap_or_default()).await
+        Ok(self.sign_deletion_with(event_id, names.unwrap_or_default()).await)
     }
 
     /// The same for an event that we know already.
@@ -3873,7 +3889,7 @@ impl Room {
         } else {
             return Ok(false);
         }
-        let Some(reason) = self.sign_deletion(event_id).await else { return Ok(false) };
+        let Some(reason) = self.sign_deletion(event_id).await? else { return Ok(false) };
         let content = serde_json::json!({ "event_id": event_id, "reason": reason });
         self.send_raw(crate::event_cache::TOLD_DELETION, content).await?;
         Ok(true)

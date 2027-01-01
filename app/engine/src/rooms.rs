@@ -618,7 +618,7 @@ impl Engine {
             "rooms.strangers" => {
                 let RoomArg { room } = parse(args)?;
                 let room = self.room(&active, &room)?;
-                members(&room).await?;
+                members_to_look_at(&room).await?;
                 let people = let_in::strangers_to_ask_about(&room).await?;
                 let out = let_in::were_taken_out(&room, &people).await?;
                 // Anybody in a group can stop it for everybody with somebody they made up. So it says who did.
@@ -648,8 +648,12 @@ impl Engine {
                 let room = self.room(&active, &room)?;
                 // First: the server decides when its answer comes, and the app can end before that. The
                 // others have to hear of it all the same.
+                let (asking, again) = let_in::Asking::begin(&room, &user).await;
+                // The button was pressed once more while the first try went on, and that one got through.
+                if again && let_in::is_out(&room, &user).await {
+                    return Ok(done());
+                }
                 let going = let_in::Going::begin(&active, &room, &user);
-                let asking = let_in::Asking::begin(&room, &user);
                 let before = let_in::put_out(&room, &user).await?;
                 self.look_at_call(&active, &room).await;
                 let mut removed = room.kick_user(&user, None).await.map_err(Error::from);
@@ -2464,6 +2468,17 @@ pub(crate) async fn members(room: &Room) -> Result<Vec<RoomMember>> {
     members_within(room, Duration::from_secs(10)).await
 }
 
+/// The same for whoever only looks. A server that refuses the list could keep a warning away with that.
+pub(crate) async fn members_to_look_at(room: &Room) -> Result<Vec<RoomMember>> {
+    match members(room).await {
+        Ok(all) => Ok(all),
+        Err(error) => {
+            tracing::warn!("The server doesn't say who is in a chat: {error}");
+            Ok(room.members_no_sync(RoomMemberships::ACTIVE).await?)
+        }
+    }
+}
+
 /// The same with less patience. The list is asked for all the same, for the next look.
 pub(crate) async fn members_soon(room: &Room) -> Result<Vec<RoomMember>> {
     let late = |at: &Instant| at.elapsed() < LATE_AGAIN;
@@ -2806,6 +2821,7 @@ pub(crate) async fn hear_with(client: &Client, room: &RoomId, with: &str) -> Res
     if !with.is_empty() && UserId::parse(with).is_err() {
         return Ok(());
     }
+    let _turn = WITH_TURN.lock().await;
     if matches!(
         remembered_of(client, room).await?,
         None | Some(Known::Shown(_))
@@ -2824,7 +2840,11 @@ async fn write_down(client: &Client, room: &RoomId, with: &str) -> Result<()> {
     Ok(())
 }
 
+/// From the look at what is known to the new word, or the worse one of two could be the last.
+static WITH_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn remember(room: &Room, with: &str) -> Result<()> {
+    let _turn = WITH_TURN.lock().await;
     match remembered(room).await? {
         None => write_down(&room.client(), room.room_id(), with).await,
         // It's known here by itself from now on.
@@ -3975,7 +3995,7 @@ async fn roles_are_here(room: &Room) {
 
 async fn info(room: &Room) -> Result<Value> {
     roles_are_here(room).await;
-    let members = members(room).await?;
+    let members = members_to_look_at(room).await?;
     let own = room.own_user_id();
     let me = members.iter().find(|member| member.user_id() == own);
     let can = |check: fn(&matrix_sdk::room::RoomMember) -> bool| me.is_some_and(check);
@@ -3991,7 +4011,7 @@ async fn info(room: &Room) -> Result<Value> {
                 .await
                 .ok()
                 .flatten();
-            let different = crate::trust::differs(&client, member.user_id()).await;
+            let different = crate::trust::differs(&client, member.user_id()).await.unwrap_or(true);
             json!({
                 "user_id": member.user_id(),
                 "name": names::of(room, member.user_id(), own_name(member))
