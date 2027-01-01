@@ -10,6 +10,7 @@ use matrix_sdk::{
     Client, QueueWedgeError,
     ruma::{EventId, OwnedEventId, OwnedTransactionId, OwnedUserId, UserId},
     send_queue::{LocalEchoContent, RoomSendQueueUpdate},
+    store::{QueuedRequest, QueuedRequestKind},
 };
 use matrix_sdk_ui::timeline::{EditError, Error as TimelineError, Timeline, TimelineEventItemId};
 use serde_json::{Value, json};
@@ -213,8 +214,19 @@ impl Engine {
             let Some(room) = active.client.get_room(&id) else {
                 continue;
             };
-            if !waiting.is_ok_and(|all| all.iter().any(|one| one.is_wedged())) {
+            let waiting = waiting.unwrap_or_default();
+            if !waiting.iter().any(|one| one.is_wedged()) {
                 continue;
+            }
+            // Somebody pressed “Don't send” when the server may have had it already.
+            let is_back = |one: &QueuedRequest| {
+                one.is_wedged() && matches!(one.kind, QueuedRequestKind::TakeBack { .. })
+            };
+            if waiting.iter().any(is_back)
+                && let Ok(members) = rooms::members(&room).await
+                && self.is_as_it_should_be(&room, members).await.is_ok()
+            {
+                room.send_queue().take_back_again().await;
             }
             let Ok((echoes, _)) = room.send_queue().subscribe().await else {
                 continue;

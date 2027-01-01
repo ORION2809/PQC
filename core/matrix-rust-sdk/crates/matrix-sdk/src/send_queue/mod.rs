@@ -578,6 +578,13 @@ pub const NO_KEYS: &str = "no_keys";
 /// Which wedged requests are meant.
 type Kind<'a> = &'a (dyn Fn(&QueueWedgeError) -> bool + Send + Sync);
 
+/// Why an event that was cancelled couldn't be taken back yet.
+const NOT_TAKEN_BACK: &str = "not_taken_back";
+
+fn is_not_taken_back(error: &QueueWedgeError) -> bool {
+    matches!(error, QueueWedgeError::GenericApiError { msg } if msg == NOT_TAKEN_BACK)
+}
+
 fn is_expired_token(error: &QueueWedgeError) -> bool {
     matches!(error, QueueWedgeError::ExpiredAccessToken)
 }
@@ -1028,6 +1035,19 @@ impl RoomSendQueue {
 
             if let QueuedRequestKind::TakeBack { content, reason } = &queued_request.kind {
                 let result = Self::take_back(&room, &txn_id, content, reason.as_deref()).await;
+
+                // The send guard lets nothing go to this room now, not even the
+                // empty event. People stopped this one, so it waits for that.
+                if matches!(&result, Err(err @ crate::Error::SendQueueWedgeError(_)) if !is_recoverable(err))
+                {
+                    let reason = QueueWedgeError::GenericApiError { msg: NOT_TAKEN_BACK.to_owned() };
+                    if let Err(err) = queue.mark_as_wedged(&txn_id, reason).await {
+                        error!("couldn't keep a cancelled event, disabling the queue: {err}");
+                        locally_enabled.store(false, Ordering::SeqCst);
+                    }
+                    continue;
+                }
+
                 queue.mark_as_not_being_sent(&txn_id).await;
 
                 match result {
@@ -1117,7 +1137,7 @@ impl RoomSendQueue {
                                 &update_sender,
                                 room_id,
                                 RoomSendQueueUpdate::SentEvent {
-                                    transaction_id: txn_id,
+                                    transaction_id: txn_id.clone(),
                                     event_id: event_id.clone(),
                                 },
                             );
@@ -1160,6 +1180,14 @@ impl RoomSendQueue {
                                     &event_type,
                                     event.into_json(),
                                 );
+                                // As the server says it to this device. Without it, the timeline
+                                // can't tell which local echo this is before it hears of the
+                                // answer, and shows the message twice, or with the words from
+                                // before it was rewritten.
+                                #[cfg(feature = "post-quantum")]
+                                {
+                                    event["unsigned"]["transaction_id"] = txn_id.as_str().into();
+                                }
                                 // As it stands in what the others get.
                                 #[cfg(feature = "post-quantum")]
                                 if encryption_info.is_some()
@@ -1704,6 +1732,12 @@ impl RoomSendQueue {
             .inner
             .global_update_sender
             .send(SendQueueUpdate { room_id: self.inner.room.room_id().to_owned(), update });
+    }
+
+    /// Events that were cancelled when the server may have had them already, and
+    /// that the send guard didn't let this device ask for: try once more.
+    pub async fn take_back_again(&self) {
+        self.unwedge_requests(&is_not_taken_back).await;
     }
 
     /// Clear the wedged status of every request that was wedged for one kind of
