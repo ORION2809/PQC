@@ -149,7 +149,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
           {(['all', 'unread', 'groups', 'archived'] as const).map((one) => (
             <button key={one} type="button" role="tab" aria-selected={filter === one} className="chip" onClick={() => setFilter(one)}>
               {{ all: 'All', unread: 'Unread', groups: 'Groups', archived: 'Archived' }[one]}
-              {one === 'archived' && hidden > 0 && <span className="badge" aria-label={`${hidden} with new messages`}>{hidden}</span>}
+              {one === 'archived' && hidden > 0 && <span className="badge" aria-label={`${hidden} unread`}>{hidden}</span>}
             </button>
           ))}
         </div>
@@ -363,7 +363,7 @@ const ChatRow = memo(function ChatRow({ room, twin, me, index, onMenu }: { room:
             {room.in_call && <Phone size={14} className="in-call" aria-label="Call going on" />}
             {room.muted && <BellOff size={14} aria-label="Muted" />}
             {room.pinned && <Pin size={14} aria-label="Pinned" />}
-            {unread && <span className={`badge ${room.muted ? 'quiet' : ''}`} aria-label={`${room.unread || 1} unread${named ? ', you’re mentioned' : ''}`}>{named && '@ '}{room.unread > 99 ? '99+' : room.unread || ''}</span>}
+            {unread && <span className={`badge ${room.muted ? 'quiet' : ''}`} aria-label={`${room.unread ? `${room.unread} unread` : 'Unread'}${named ? ', you’re mentioned' : ''}`}>{named && '@ '}{room.unread > 99 ? '99+' : room.unread || ''}</span>}
           </span>
         </span>
       </button>

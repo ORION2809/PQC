@@ -27,6 +27,8 @@ fn builder(system_issuers: bool) -> ClientBuilder {
         .user_agent("Nacre")
         .tls_version_min(tls::Version::TLS_1_2)
         .timeout(Duration::from_secs(30))
+        // In a tunnel nothing answers at all, and when it ends, this one would still wait.
+        .connect_timeout(Duration::from_secs(15))
         .redirect(redirect::Policy::custom(|to| {
             if to.previous().len() > 10 {
                 to.error("too many redirects")

@@ -313,6 +313,30 @@ impl SendQueue {
         .await;
     }
 
+    /// Not part of the upstream SDK: the user has signed in again on this device.
+    /// That makes another client, which hears of no refreshed token.
+    pub async fn try_again_as_signed_in(&self) {
+        self.unwedge_requests(&is_expired_token).await;
+    }
+
+    /// Not part of the upstream SDK: the connection is back. What waits for a
+    /// sent message, to change it or to take it back, doesn't wait any longer.
+    pub fn look_at_changes_now(&self) {
+        for room in self.data().rooms.read().unwrap().values() {
+            *room.inner.queue.changes_wait.lock() = None;
+            room.inner.notifier.notify_one();
+        }
+    }
+
+    /// Not part of the upstream SDK: since when the server can have this message,
+    /// because its answer to the first try got lost. In milliseconds since 1970,
+    /// by the clock of this device, or zero if that isn't known.
+    pub async fn tried_at(&self, message: &TransactionId) -> Option<u64> {
+        let store = self.client.state_store();
+        let at = store.get_custom_value(&tried_key(message)).await.ok().flatten()?;
+        Some(std::str::from_utf8(&at).ok().and_then(|at| at.parse().ok()).unwrap_or(0))
+    }
+
     /// Unwedge every request that was wedged for one kind of reason, in every
     /// room that has unsent requests.
     async fn unwedge_requests(&self, kind: Kind<'_>) {
@@ -578,6 +602,16 @@ pub const NO_KEYS: &str = "no_keys";
 /// Which wedged requests are meant.
 type Kind<'a> = &'a (dyn Fn(&QueueWedgeError) -> bool + Send + Sync);
 
+/// What the send guard says, with the name of the event behind it, when the
+/// server took the message long ago and only its answer got lost.
+pub const IS_THERE: &str = "is_there ";
+
+fn is_there_as(error: &crate::Error) -> Option<OwnedEventId> {
+    let crate::Error::SendQueueWedgeError(error) = error else { return None };
+    let QueueWedgeError::GenericApiError { msg } = &**error else { return None };
+    msg.strip_prefix(IS_THERE)?.try_into().ok()
+}
+
 /// Why an event that was cancelled couldn't be taken back yet.
 const NOT_TAKEN_BACK: &str = "not_taken_back";
 
@@ -786,7 +820,14 @@ async fn note_try(
     }
     let key = tried_key(transaction_id);
     let before = if tried {
-        store.set_custom_value(&key, vec![1]).await
+        match store.get_custom_value(&key).await {
+            // The first one counts.
+            Ok(None) => {
+                let now: u64 = MilliSecondsSinceUnixEpoch::now().get().into();
+                store.set_custom_value(&key, now.to_string().into_bytes()).await
+            }
+            before => before,
+        }
     } else {
         store.remove_custom_value(&key).await
     };
@@ -1721,7 +1762,16 @@ impl RoomSendQueue {
                     None => future,
                 };
 
-                let result = future.await?;
+                let result = match future.await {
+                    Ok(result) => result,
+                    Err(error) => match is_there_as(&error) {
+                        Some(event_id) => {
+                            let sent = SentRequestKey::Event { event_id, event, event_type };
+                            return Ok((Some(sent), None, None));
+                        }
+                        None => return Err(error),
+                    },
+                };
 
                 trace!(txn_id = %request.transaction_id, event_id = %result.response.event_id, "event successfully sent");
 

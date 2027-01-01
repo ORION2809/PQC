@@ -67,7 +67,7 @@ const ONLY_ENCRYPTED: bool = cfg!(all(feature = "post-quantum", not(test)));
 /// Marker file, in the search index directory, telling that the events saved in
 /// the event cache store have been indexed. Bump it when the index format
 /// changes, so the events get indexed again.
-pub(crate) const REINDEX_MARKER: &str = "reindexed-v2";
+pub(crate) const REINDEX_MARKER: &str = "reindexed-v3";
 
 /// Type of location to store [`RoomIndex`]
 #[derive(Clone, Debug)]

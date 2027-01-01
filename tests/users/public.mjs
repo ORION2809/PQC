@@ -42,13 +42,14 @@ for (const line of read('findings.jsonl').split('\n').filter(Boolean)) {
 const stuck = read('findings.jsonl').split('\n').filter(Boolean).map((line) => JSON.parse(line)).filter((one) => /^(endless-wait|stands-still|unread-stays|search-misses|stranger|missing|stays-offline|history-won’t-load|unreadable|never-leaves|order|text-differs|failed-stays|lost|deleted-shows|reactions-differ|picture-stays|not-at-home)$/.test(one.check) && !one.private)
 for (const device of new Set(stuck.flatMap((one) => [one.device, one.whose]).filter(Boolean))) {
   const said = new Map()
+  let all = 0
   // eslint-disable-next-line no-control-regex
   for (const line of read(`world/logs/engine-${device}.log`).replace(/\x1b\[[0-9;]*m/g, '').split(/\n(?=\d{4}-\d\d-\d\dT)/)) {
     const found = /^\S+T(\S+?)\.\d+Z\s+(WARN|ERROR)\s+([^]*)/.exec(line)
     if (!found) continue
     // What surrounds it can be longer than what it says. Two different things would look the same.
     const whole = found[3].replace(/\s+/g, ' '), at = whole.search(/: (nacre|matrix|tantivy|eyeball|livekit)\w*(::\w+)*: /), inner = at > 60 ? `${whole.slice(at + 2, at + 260)} IN ${whole.slice(0, 200)}` : whole
-    const what = inner.slice(0, 460), same = what.replace(/[\d$!][\w:.-]*/g, '').slice(0, 90)
+    const what = inner.slice(0, 460), same = /known_events/.test(what) && all++ < 25 ? what : what.replace(/[\d$!][\w:.-]*/g, '').slice(0, 160)
     const one = said.get(same)
     said.set(same, one ? { ...one, times: one.times + 1, last: found[1] } : { first: found[1], times: 1, what })
   }

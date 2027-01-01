@@ -194,6 +194,9 @@ async function line(ports, seed, port = 0) {
     // 'unsent': everything works but messages. 'noticket': everything but joining calls. 'nonews': everything but what others do.
     if (me.mode === 'cut' || (me.mode === 'unsent' && /\/send\/m\.room\./.test(request.url)) || (me.mode === 'noticket' && request.url.startsWith('/_nacre/call/')) || (['nonews', 'halfway'].includes(me.mode) && /\/sync(\?|$)/.test(request.url))) return request.destroy()
     // 'nokeys': the server says that it took a key for someone, and throws it away.
+    // The server has ended the session, and the device may keep what it has.
+    if (me.mode === 'ended' && request.headers.authorization) { request.resume(); return void answer.writeHead(401, { 'content-type': 'application/json' }).end('{"errcode":"M_UNKNOWN_TOKEN","error":"Access token has expired","soft_logout":true}') }
+    if (me.mode === 'ended' && /\/refresh(\?|$)/.test(request.url)) { request.resume(); return void answer.writeHead(401, { 'content-type': 'application/json' }).end('{"errcode":"M_UNKNOWN_TOKEN","error":"Unknown refresh token","soft_logout":true}') }
     if (me.mode === 'nokeys' && request.url.includes('/sendToDevice/')) { me.counts.lost++; request.resume(); return void answer.writeHead(200, { 'content-type': 'application/json' }).end('{}') }
     // Only what a test names never arrives.
     if (me.refuse?.test(request.url)) { me.counts.lost++; return request.destroy() }

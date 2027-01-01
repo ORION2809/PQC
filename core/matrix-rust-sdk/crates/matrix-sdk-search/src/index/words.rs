@@ -78,6 +78,21 @@ impl Tokenizer for Cutter {
             }
         }
         finish(&mut word);
+        if self.fold {
+            let whole: Vec<_> = numbers(text, &all)
+                .into_iter()
+                .filter(|(of, _)| of.len() > 1)
+                .map(|(of, text)| Token {
+                    offset_from: all[of.start].offset_from,
+                    offset_to: all[of.end - 1].offset_to,
+                    text,
+                    ..Token::default()
+                })
+                .collect();
+            for token in whole {
+                all.push(Token { position: all.len(), ..token });
+            }
+        }
 
         Words { all, next: 0 }
     }
@@ -161,8 +176,48 @@ fn folded(letter: char) -> Option<char> {
         'أ' | 'إ' | 'آ' | 'ٱ' => 'ا',
         'ى' => 'ي',
         'ة' => 'ه',
-        _ => letter,
+        // Persian and Urdu have keys of their own for these two.
+        'ی' => 'ي',
+        'ک' => 'ك',
+        _ => digit(letter).unwrap_or(letter),
     })
+}
+
+/// The digits of other scripts, which keyboards for Arabic, Persian and the languages of India have.
+fn digit(letter: char) -> Option<char> {
+    const ZEROS: [u32; 18] = [
+        0x0660, 0x06F0, 0x0966, 0x09E6, 0x0A66, 0x0AE6, 0x0B66, 0x0BE6, 0x0C66, 0x0CE6, 0x0D66,
+        0x0DE6, 0x0E50, 0x0ED0, 0x1040, 0x17E0, 0x1810, 0xFF10,
+    ];
+    let zero = ZEROS.iter().find(|zero| (**zero..**zero + 10).contains(&u32::from(letter)))?;
+    char::from_digit(u32::from(letter) - zero, 10)
+}
+
+/// What can be the number of a phone: which of the words it is made of, and all its digits. People
+/// write one and the same with spaces, hyphens and brackets, or without any.
+fn numbers(text: &str, words: &[Token]) -> Vec<(std::ops::Range<usize>, String)> {
+    let mut all: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    for (nth, word) in words.iter().enumerate() {
+        let digits: String = word.text.chars().filter_map(folded).collect();
+        if digits.is_empty() || !digits.bytes().all(|one| one.is_ascii_digit()) {
+            continue;
+        }
+        if let Some((of, before)) = all.last_mut()
+            && of.end == nth
+            && text.get(words[nth - 1].offset_to..word.offset_from).is_some_and(|between| {
+                between.chars().count() <= 2
+                    && between.chars().all(|sign| matches!(sign, ' ' | '\u{a0}' | '\u{202f}' | '-' | '.' | '/' | '(' | ')'))
+            })
+        {
+            of.end = nth + 1;
+            before.push_str(&digits);
+        } else {
+            all.push((nth..nth + 1, digits));
+        }
+    }
+    // The longest have fifteen with the one of the country. A table of numbers is none.
+    all.retain(|(_, digits)| (7..=20).contains(&digits.len()));
+    all
 }
 
 /// Some letters of Hindi, Bengali, Punjabi and Odia have a dot, and keyboards write them as one
@@ -256,6 +311,8 @@ fn all_words(
         let mut between = typed.get(one.offset_to..next.offset_from)?.chars();
         between.next().filter(|sign| !sign.is_whitespace() && between.next().is_none())
     };
+    let numbers = numbers(typed, &tokens);
+    let mut whole = numbers.iter().peekable();
     let mut all: Vec<Box<dyn Query>> = Vec::new();
     for (nth, token) in tokens.iter().enumerate() {
         // Whoever pastes a page into the search still gets an answer.
@@ -284,6 +341,17 @@ fn all_words(
             for field in fields {
                 any.push(Box::new(RegexQuery::from_pattern(&format!("{front}{form}{rest}"), *field)?));
             }
+        }
+        all.push(Box::new(BooleanQuery::union(any)));
+        let Some((of, digits)) = whole.next_if(|(of, _)| of.end == nth + 1) else {
+            continue;
+        };
+        // Some write the code of the country in front, and others a zero in its place.
+        let end = &digits[digits.len().saturating_sub(9)..];
+        let parts = all.split_off(all.len() - of.len());
+        let mut any: Vec<Box<dyn Query>> = vec![Box::new(BooleanQuery::intersection(parts))];
+        for field in fields {
+            any.push(Box::new(RegexQuery::from_pattern(&format!(".*{end}.*"), *field)?));
         }
         all.push(Box::new(BooleanQuery::union(any)));
     }

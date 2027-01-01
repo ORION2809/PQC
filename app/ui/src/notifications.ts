@@ -79,12 +79,16 @@ export function useNotifications(state: AppState) {
           continue
         }
         // The newest was deleted, and the one before it still waits to be read.
-        const older = room && !room.invited && room.unread > 0 && (room.at ?? 0) < one.at && room.preview?.content.kind === 'message' && isForNow(room)
+        const ended = room?.preview?.content.kind === 'disappeared'
+        // Its time was over, and what was written before it, with more time or without an end, isn't read yet.
+        if (ended && one.ended && room.unread > 0) continue
+        const older = room && !room.invited && room.unread > 0 && (ended || ((room.at ?? 0) < one.at && room.preview?.content.kind === 'message')) && isForNow(room, false, ended)
         // The new one takes its place.
         // On a phone it would make itself heard, also when the person has just wiped the other one away.
         if (!older || PHONE) takeBack(id)
         else if (notify.get().show_content && !SYSTEM_KEEPS_THEM) show(room, me, true)
         else one.at = room.at ?? 0
+        if (ended && shown.has(id)) shown.get(id)!.ended = true
       }
       for (const [id, one] of calls) {
         const room = list.find((room) => room.id === id)
@@ -245,7 +249,7 @@ function follow(room: string) {
 const behindCall = (room: RoomSummary) => call.get()?.small === false && call.get()!.room !== room.id
 /** A message that is over already says nothing. But others can wait to be read before it. */
 const isOver = (room: RoomSummary) => room.preview?.content.kind === 'blocked' || (room.preview?.content.kind === 'disappeared' && room.unread < 2)
-const isForNow = (room: RoomSummary, own = false) => !room.muted && (own || !room.preview?.own) && !isOver(room) && !(inView() && isHere() && openRoom.get() === room.id && !isCovered() && !behindCall(room))
+const isForNow = (room: RoomSummary, own = false, ended = false) => !room.muted && (own || !room.preview?.own) && (ended || !isOver(room)) && !(inView() && isHere() && openRoom.get() === room.id && !isCovered() && !behindCall(room))
 
 /** How long a chat that was just heard keeps still. After that the newest message speaks for all that came meanwhile. */
 const PAUSE = 4000
@@ -345,13 +349,15 @@ function show(room: RoomSummary, me: string, quiet = false) {
 }
 
 /** The last notification of each chat, and when what it says was written. */
-const shown = new Map<string, { at: number; changed?: number; event?: string; older?: boolean; close: () => void }>()
+const shown = new Map<string, { at: number; changed?: number; event?: string; older?: boolean; /** It says that there's something, and not what. */ ended?: boolean; close: () => void }>()
 
 function takeBack(room: string) {
   shown.get(room)!.close()
   shown.delete(room)
 }
 
+/** What the service shows, and that the app was closed, see CallService.kt. */
+const OF_THE_SERVICE = [1, 2]
 /** What the app showed before it was closed still stands there on a phone. It goes like the others, once it's read or taken back. */
 function knowOlder(list: RoomSummary[]) {
   const passed = list.filter((room) => !shown.has(room.id) && hasPassed(0, room)).map((room) => room.id)
@@ -360,6 +366,13 @@ function knowOlder(list: RoomSummary[]) {
   const seen = list.filter((room) => !calls.has(room.id) && !room.mentions && !room.unread && !ringing.get().some((ring) => ring.room === room.id))
   if (seen.length) void remove(seen.map((room) => `call ${room.id}`))
   for (const room of list) if (!calls.has(room.id) && (room.mentions || room.unread)) calls.set(room.id, { close: () => {}, counted: true, room, body: 'Missed call', older: true })
+  // Nothing in the list tells of a chat that went meanwhile. What its notification says would stand there for weeks.
+  if (/Android/.test(navigator.userAgent)) void import('@tauri-apps/api/core').then(async ({ invoke }) => {
+    const stay = new Set([...OF_THE_SERVICE, number(SIGNED_IN), ...list.flatMap(({ id }) => [number(id), number(`call ${id}`)])])
+    const there = await invoke<{ id: number }[]>('plugin:notification|get_active')
+    const notifications = there.filter(({ id }) => !stay.has(id)).map(({ id }) => ({ id }))
+    if (notifications.length) await invoke('plugin:notification|remove_active', { notifications })
+  }).catch(() => {})
   for (const { id, at } of list) if (!shown.has(id) && !passed.includes(id)) shown.set(id, { at: at ?? 0, older: true, close: () => void remove([id]) })
 }
 

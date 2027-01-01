@@ -13,7 +13,7 @@ use matrix_sdk::{
     store::{QueuedRequest, QueuedRequestKind},
 };
 use matrix_sdk_ui::timeline::{EditError, Error as TimelineError, Timeline, TimelineEventItemId};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::{Active, Engine, rooms};
@@ -191,6 +191,44 @@ pub(crate) async fn is_there_already(room: &Room, message: &TransactionId) -> bo
                 && one.sender().as_deref() == Some(room.own_user_id())
         })
     })
+}
+
+/// The server knows for a day what it was asked to send. This is a little less.
+pub(crate) const FORGOTTEN: u64 = 20 * 60 * 60 * 1000;
+
+/// The same message of ours, if the server took it since it was written: only its answer got lost, and that is too
+/// long ago for the server to say which one it was.
+pub(crate) async fn is_there_since(
+    room: &Room,
+    event: &matrix_sdk::store::SerializableEventContent,
+    written: u64,
+) -> Option<OwnedEventId> {
+    // The clocks can differ by a little.
+    let since = written.saturating_sub(10_000);
+    let ours = event.raw().0.deserialize_as_unchecked::<Value>().ok()?;
+    let ours = ours.as_object()?;
+    let client = room.client();
+    let all = client
+        .event_cache()?
+        .stored_events(room.room_id())
+        .await
+        .ok()?;
+    let found = all.iter().find(|one| {
+        let content = one.raw().get_field::<Map<String, Value>>("content");
+        // What the app adds can be another thing in each try.
+        let mut words = ours
+            .iter()
+            .filter(|(key, _)| !key.starts_with("io.github.orion2809."));
+        one.sender().as_deref() == Some(room.own_user_id())
+            && one
+                .timestamp()
+                .is_some_and(|at| u64::from(at.get()) >= since)
+            && content.ok().flatten().is_some_and(|there| {
+                there.contains_key("msgtype")
+                    && words.all(|(key, value)| there.get(key) == Some(value))
+            })
+    })?;
+    found.event_id().map(ToOwned::to_owned)
 }
 
 /// Was it only that the message got its other name just then?

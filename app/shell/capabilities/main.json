@@ -15,6 +15,7 @@
     "notification:allow-register-listener",
     "notification:allow-remove-listener",
     "notification:allow-remove-active",
+    "notification:allow-get-active",
     { "identifier": "opener:allow-open-url", "allow": [{ "url": "https://*" }, { "url": "http://*" }] }
   ]
 }

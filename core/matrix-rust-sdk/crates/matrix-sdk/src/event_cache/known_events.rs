@@ -157,9 +157,15 @@ pub(super) async fn keep_known_events(
                 None => false,
             };
             if !counts {
-                warn!(event_id = ?event.event_id(), ?target_id, "Ignoring an unsigned redaction");
                 let is_closed = target.is_none_or(|target| target.kind.is_utd());
-                if is_closed || event.sender() == target_sender {
+                // Which of the reasons it was shows only here.
+                let has_signature = reason_of(event).is_some();
+                let is_own = event.sender() == target_sender;
+                warn!(
+                    event_id = ?event.event_id(), ?target_id, is_closed, has_signature, is_own,
+                    "Ignoring an unsigned redaction"
+                );
+                if is_closed || is_own {
                     wait.extend(waiting::Waiting::new(room, event, target_id, is_closed));
                 }
                 continue;

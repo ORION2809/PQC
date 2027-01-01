@@ -1607,7 +1607,12 @@ impl Engine {
         if encryption.get_user_identity(&user).await?.is_none() {
             patiently!(encryption.request_user_identity(&user))?;
         }
-        Box::pin(self.open(client)).await
+        Box::pin(self.open(client)).await?;
+        // What was written while the session ended says “Not sent.”
+        if let Ok(active) = self.active().await {
+            active.client.send_queue().try_again_as_signed_in().await;
+        }
+        Ok(())
     }
 
     /// A server that was put back to a copy doesn't know this device, and calls it by what only proves which one it is.
@@ -2519,6 +2524,27 @@ impl Engine {
                 // It stays offline without a word, also when somebody goes from no network into one that opens
                 // the connection.
                 let next = loop {
+                    if matches!(now, SyncState::Running) {
+                        // It says so before the first answer. On a line that takes everything and brings nothing,
+                        // it goes on saying so for minutes.
+                        // What was heard over the connections before is forgotten as the new ones begin.
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        let heard = client.is_answered();
+                        tokio::pin!(heard);
+                        let is_late = tokio::select! {
+                            next = state.next() => break next,
+                            () = &mut heard => false,
+                            () = tokio::time::sleep(SAYS_SOMETHING) => true,
+                        };
+                        if is_late {
+                            engine.emit("app.connection", "offline");
+                            tokio::select! {
+                                next = state.next() => break next,
+                                () = heard => engine.emit("app.connection", connection_name(&now)),
+                            }
+                        }
+                        client.send_queue().look_at_changes_now();
+                    }
                     if !is_off {
                         break state.next().await;
                     }
@@ -2553,6 +2579,9 @@ impl Engine {
         });
     }
 }
+
+/// How long the server can take for its first answer on a new connection before it counts as out of reach.
+const SAYS_SOMETHING: Duration = Duration::from_secs(12);
 
 /// How long it's taken for granted how large a file can be.
 const ASKS_LIMIT: Duration = Duration::from_secs(6 * 3600);

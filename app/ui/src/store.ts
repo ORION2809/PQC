@@ -256,7 +256,18 @@ export function keepChange(item: string, room: string, text: string, from: strin
   // The text box goes a moment after everything else.
   if (gone.has(room)) return
   if (CLOSED.includes(app.get().phase)) changesLeft += Number(shut())
-  else halfChanged.set(item, { room, text, from, named: named && new Map(named) })
+  else {
+    halfChanged.set(item, { room, text, from, named: named && new Map(named) })
+    looksForThem ||= window.setInterval(forgetThose, 10_000)
+  }
+}
+let looksForThem = 0
+/** Nobody can go on changing a message that has gone, and the app would ask about it at each end. */
+async function forgetThose() {
+  for (const [item, half] of [...halfChanged]) if (await isGoneFor(half.room, item) && halfChanged.get(item) === half) halfChanged.delete(item)
+  if (halfChanged.size) return
+  clearInterval(looksForThem)
+  looksForThem = 0
 }
 /** Once a waiting message is sent it has another name, and nobody would find them under the old one. */
 function renameChanges(before: Item[], items: Item[]) {
@@ -296,6 +307,13 @@ export function answersNothing(room: string, event: string) {
   const files = unsentFiles.get(room)
   if (files?.reply_to === event) unsentFiles.set(room, { ...files, reply_to: null })
 }
+/** What waited can answer a message that went away while nobody looked at its chat. */
+export async function stillAnswers(room: string, event?: string | null): Promise<string | undefined> {
+  if (!event) return undefined
+  if (!(await isGoneFor(room, event))) return event
+  answersNothing(room, event)
+  say('The message that you answer isn’t here any more. What you send goes without it.')
+}
 /** Chats that were marked as unread on this device. Another device's mark is a new one for whoever comes back to the chat. */
 export const markedHere = new Set<string>()
 /** Files that are on their way to the engine. */
@@ -325,7 +343,7 @@ export async function sendVoice(room: string, voice: Voice, about: Answers & { d
   dropVoice(room, voice)
   const ready = { ...voice, reply_to: about.reply_to ?? voice.reply_to }
   // A long chat that nobody looks at is closed in the engine.
-  const send = run('timeline.need', { room }).then(() => run('timeline.send_file', { room, ...about, ...ready })).then(() => true, (error) => { throw elsewhere(room, 'Your voice message', error) })
+  const send = run('timeline.need', { room }).then(async () => run('timeline.send_file', { room, ...about, ...ready, reply_to: await stillAnswers(room, ready.reply_to) })).then(() => true, (error) => { throw elsewhere(room, 'Your voice message', error) })
   const sent = await attempt(isGoingOut(send))
   if (!sent && life === now) letWait(room, ready)
   // The app locked at that moment, and may be open again by now.
