@@ -8404,7 +8404,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
     async run(_, c) {
       const mona = (await c.add('alone608', ['desktop'])).gadgets[0], seen = {}; const began = Date.now(), said = await ask(mona, 'trust.verify', {}); seen.said = said.error ?? 'waits'; seen.after = Date.now() - began
       if (!said.error) await ask(mona, 'trust.verify_cancel', { flow: said.flow })
-      return { there: !/signed in\. Use your recovery key/.test(seen.said), seen }
+      return { there: !/approved device of yours\. Use your recovery key/.test(seen.said), seen }
     },
   },
   B609: {

@@ -1430,6 +1430,33 @@ pub(crate) async fn may_set(room: &Room, user: &UserId, what: StateEventType) ->
     levels.is_none_or(|levels| levels.user_can_send_state(user, what))
 }
 
+/// The same, or the name or picture that the server shows now is theirs and the same one. Whoever gave it can have
+/// stopped being an admin since, while this device was away.
+async fn may_have_set(room: &Room, user: &UserId, what: StateEventType, says: &str) -> bool {
+    if may_set(room, user, what.clone()).await {
+        return true;
+    }
+    let field = match what {
+        StateEventType::RoomName => "name",
+        _ => "url",
+    };
+    let there = room.get_state_event(what, "").await.ok().flatten();
+    let Some(RawAnySyncOrStrippedState::Sync(there)) = there else {
+        return false;
+    };
+    is_theirs(
+        &there.deserialize_as_unchecked().unwrap_or_default(),
+        user,
+        field,
+        says,
+    )
+}
+
+fn is_theirs(there: &Value, user: &UserId, field: &str, says: &str) -> bool {
+    let shows = there["content"][field].as_str().unwrap_or_default();
+    there["sender"] == user.as_str() && shows.trim() == says
+}
+
 /// This user took them out.
 ///
 /// Returns what [`take_back`] needs if the server doesn't do it.
@@ -2462,14 +2489,15 @@ async fn learn_from(
         let again = again || latest.into_iter().flatten().max() > Some(now);
         let named = match said.named {
             Some(named) if named.at <= now && named.is_fine() => {
-                let may = may_set(room, &user, StateEventType::RoomName).await;
+                let may = may_have_set(room, &user, StateEventType::RoomName, &named.name).await;
                 (may || book.hosts.contains(&user)).then_some((named, may))
             }
             _ => None,
         };
         let pictured = match said.pictured {
             Some(one) if one.at <= now && one.picture.is_fine() => {
-                let may = may_set(room, &user, StateEventType::RoomAvatar).await;
+                let shows = one.picture.clone().address().unwrap_or_default();
+                let may = may_have_set(room, &user, StateEventType::RoomAvatar, &shows).await;
                 (may || book.hosts.contains(&user)).then_some((one, may))
             }
             _ => None,
@@ -4406,6 +4434,17 @@ mod tests {
         assert!(parts[0].said.words.inside.keys().eq([eve]));
     }
 
+    /// An admin gave the group a name, and isn't one any more when somebody comes back who was away.
+    #[test]
+    fn a_name_that_still_stands_is_from_whoever_gave_it() {
+        let [ann, ben] = ["@ann:x", "@ben:x"].map(|id| UserId::parse(id).unwrap());
+        let there = json!({ "sender": ann, "content": { "name": "Allotment" } });
+        assert!(super::is_theirs(&there, &ann, "name", "Allotment"));
+        assert!(!super::is_theirs(&there, &ann, "name", "Something else"));
+        assert!(!super::is_theirs(&there, &ben, "name", "Allotment"));
+        assert!(!super::is_theirs(&json!(null), &ann, "name", ""));
+    }
+
     /// One who helps the server says that somebody false is right, and Ann knows better.
     #[test]
     fn one_word_doesnt_outweigh_the_others() {
@@ -4420,7 +4459,11 @@ mod tests {
         // One of many has been away since then, and who asks has only just come.
         assert!(!agree(&[&wrong, &right, &right], &right, &[]));
         assert!(agree(&[&right, &wrong, &right, &right], &right, &[]));
-        assert!(!agree(&[&right, &wrong, &right, &right, &wrong], &right, &[]));
+        assert!(!agree(
+            &[&right, &wrong, &right, &right, &wrong],
+            &right,
+            &[]
+        ));
     }
 
     /// Mia and Max were taken out. Max let Mia in again just before that, and only some have heard of it.
