@@ -14,7 +14,7 @@ use matrix_sdk::{
     deserialized_responses::TimelineEvent,
     event_cache::History,
     ruma::{
-        EventId, OwnedEventId, OwnedRoomId,
+        EventId, OwnedEventId, OwnedRoomId, RoomId,
         events::room::{message::OriginalSyncRoomMessageEvent, redaction::SyncRoomRedactionEvent},
     },
 };
@@ -27,12 +27,15 @@ use crate::{
     disappearing::{edits_of, is_deleted, is_deleted_here, is_over, on_this_device, reactions_to},
 };
 
-/// The server has no files of older messages.
-pub(crate) const FILES_LAST: u64 = 30 * 24 * 60 * 60 * 1000;
 /// Whether everything that was stored before this existed was looked at.
 ///
 /// Once more since reactions go with their message: only what is empty lets its key go.
 const LOOKED: &[u8] = b"nacre.stored.looked.2";
+
+/// The same for one chat, until all of them were looked at.
+fn looked_at(room: &RoomId) -> Vec<u8> {
+    [LOOKED, b"/", room.as_bytes()].concat()
+}
 
 /// So long until it's looked at again whether older messages are missing, when some still are and when
 /// none are.
@@ -131,18 +134,29 @@ impl Engine {
             {
                 let Some(active) = weak.upgrade() else { return };
                 // The app ended before it was done with these.
-                let unseen = cache.rooms_with_unseen_events().await;
+                let mut unseen = cache.rooms_with_unseen_events().await;
                 let store = active.client.state_store();
                 if matches!(store.get_custom_value(LOOKED).await, Ok(None)) {
-                    let all_seen = engine.look_at_everything(&active).await;
-                    let is_done = active.not_done.lock().expect("not poisoned").is_empty();
-                    if all_seen && is_done {
+                    let left = engine.look_at_everything(&active, &unseen).await;
+                    if left.is_empty() {
                         let _ = store.set_custom_value(LOOKED, vec![1]).await;
+                        for room in active.client.rooms() {
+                            let _ = store.remove_custom_value(&looked_at(room.room_id())).await;
+                        }
                     }
+                    unseen.retain(|id| !left.contains(id));
                 } else {
-                    for room in unseen.iter().filter_map(|id| active.client.get_room(id)) {
-                        engine.look_at_all_of(&active, &room).await;
+                    let mut read = Vec::new();
+                    for id in unseen {
+                        let room = active.client.get_room(&id);
+                        if let Some(room) = room
+                            && !engine.look_at_all_of(&active, &room).await
+                        {
+                            continue;
+                        }
+                        read.push(id);
                     }
+                    unseen = read;
                 }
                 // Otherwise the next start looks at them again.
                 if active.save_endings().await {
@@ -192,15 +206,19 @@ impl Engine {
                     // the chats that it belongs to are known.
                     Err(RecvError::Lagged(_)) => {
                         stored = cache.subscribe_to_stored_events();
-                        let rooms = cache.rooms_not_seen_yet().await;
-                        for (id, _) in &rooms {
-                            if let Some(room) = active.client.get_room(id) {
-                                engine.look_at_all_of(&active, &room).await;
+                        let mut read = Vec::new();
+                        for (id, batches) in cache.rooms_not_seen_yet().await {
+                            // What couldn't be read is looked at again after the next start.
+                            if let Some(room) = active.client.get_room(&id)
+                                && !engine.look_at_all_of(&active, &room).await
+                            {
+                                continue;
                             }
+                            read.push((id, batches));
                         }
                         if active.save_endings().await {
-                            let rooms = rooms.into_iter();
-                            for (id, batches) in rooms.filter(|(id, _)| active.is_done_with(id)) {
+                            let read = read.into_iter();
+                            for (id, batches) in read.filter(|(id, _)| active.is_done_with(id)) {
                                 cache.has_seen_batches(&id, batches).await;
                             }
                         }
@@ -263,8 +281,9 @@ impl Engine {
         if event.encryption_info().is_some()
             && !is_over(raw)
             && let Ok(message) = raw.deserialize_as_unchecked::<OriginalSyncRoomMessageEvent>()
+            // The server has no files of older messages.
             && crate::clock::surely_now().saturating_sub(message.origin_server_ts.get().into())
-                < FILES_LAST
+                < active.files_last().await
         {
             self.keep_files_of(active, &message, room).await;
         }
@@ -316,12 +335,31 @@ impl Engine {
     }
 
     /// What was stored by earlier versions, or while there was too much at once.
-    async fn look_at_everything(&self, active: &Arc<Active>) -> bool {
-        let mut all = true;
+    ///
+    /// It takes a while with many chats, and the app can be closed meanwhile. The next start goes on with
+    /// those that are left, and with those where something came since. Returns what couldn't be done.
+    async fn look_at_everything(
+        &self,
+        active: &Arc<Active>,
+        unseen: &[OwnedRoomId],
+    ) -> Vec<OwnedRoomId> {
+        let store = active.client.state_store();
+        let mut left = Vec::new();
         for room in active.client.rooms() {
-            all &= self.look_at_all_of(active, &room).await;
+            let id = room.room_id();
+            let key = looked_at(id);
+            let is_done = matches!(store.get_custom_value(&key).await, Ok(Some(_)));
+            if is_done && !unseen.iter().any(|room| room == id) {
+                continue;
+            }
+            let is_read = self.look_at_all_of(active, &room).await;
+            if is_read && active.save_endings().await && active.is_done_with(id) {
+                let _ = store.set_custom_value(&key, vec![1]).await;
+            } else {
+                left.push(id.to_owned());
+            }
         }
-        all
+        left
     }
 }
 

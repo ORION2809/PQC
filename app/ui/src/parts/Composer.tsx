@@ -6,7 +6,7 @@ import { code, run, words as problem } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
 import { hush, prepare, type Ready, VoiceRecorder } from '../media'
 import { asWritten, askedFor, byName, calledThen, direction, fileName, folded, hasWord, mentionedIn } from '../names'
-import { app, attempt, draftOf, dropVoice, isGoingOut, halfChanged, handOver, inHand, keepAnswer, keepChange, keepDraft, keepVoice, namedIn, leftBehind, leftChoosing, putBack, say, sendVoice, unsentFiles, unsentVoices, useOne, usePart, useStore } from '../store'
+import { app, attempt, draftOf, dropVoice, isGoingOut, halfChanged, handOver, inHand, keepAnswer, keepChange, keepDraft, keepVoice, namedIn, leftBehind, leftChoosing, putBack, rooms, say, sendVoice, unsentFiles, unsentVoices, useOne, usePart, useStore } from '../store'
 import { CLOSED } from '../phase'
 import { closedByApp, PHONE, watchDrops, whenHidden } from '../system'
 import type { Item, Person, RoomInfo, RoomSummary } from '../types'
@@ -30,6 +30,7 @@ function lateFiles(room: RoomSummary, files: File[]) {
   const there = takers.get(room.id)
   if (there) return there.current(files)
   if (!files.length || CLOSED.includes(app.get().phase)) return
+  if (rooms.get()?.find((one) => one.id === room.id)?.over) return say(`${files.length === 1 ? 'The file you chose isn’t' : 'The files you chose aren’t'} sent, because nothing can be sent to ${room.name} any more.`, 'error')
   const waiting = unsentFiles.get(room.id)
   unsentFiles.set(room.id, { caption: '', original: false, ...waiting, files: [...(waiting?.files ?? []), ...files].slice(0, MOST_FILES) })
   say(`${files.length === 1 ? 'The file you chose waits' : 'The files you chose wait'} in ${room.name}.`)
@@ -61,7 +62,8 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
   unasked.current = newcomers ? () => {
     if (decided.current) return
     newcomers.keep()
-    notSent(newcomers.people)
+    // That names somebody, and the lock screen shows it to everyone. It's said after the lock, without a name.
+    if (!CLOSED.includes(app.get().phase)) notSent(newcomers.people)
   } : undefined
   useEffect(() => () => unasked.current?.(), [])
   /** Whom the person picked from the list, and as whom. */
@@ -330,6 +332,8 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
         if (!latest.current.here) return missed(newcomers)
         const ask = (people: string[]): void => setNewcomers({ people, at: Date.now(), keep, done: async (yes): Promise<void> => {
           decided.current = true
+          // A call or a notification took the question away. Nobody has answered it.
+          const byApp = closedByApp()
           const answer = yes ? await attempt(run<{ newcomers?: string[] } | null>('timeline.edit', { ...change, also_to: people }).then((answer) => answer ?? {})) : undefined
           // Someone else came while the question stood there.
           if (answer?.newcomers?.length) {
@@ -337,9 +341,12 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
             return latest.current.here ? ask(answer.newcomers) : missed(answer.newcomers)
           }
           if (!answer) keep()
+          if (byApp) notSent(people)
           decided.current = false
           setNewcomers(null)
         } })
+        // Another change still waits for its answer. There's room for one question.
+        unasked.current?.()
         return ask(newcomers)
       }
       if (answer) return
@@ -674,6 +681,16 @@ function SendFiles({ files, onPaste, mentionsOf, onLeft, onBack, stands, room, d
 
   const sending = useRef(false)
   const answers = useRef(replyTo ?? unsentFiles.get(room.id)?.reply_to)
+  // What they answer went away behind this window. The text box says so.
+  const answered = useRef(replyTo)
+  useEffect(() => {
+    if (answered.current && !replyTo && !sending.current) {
+      answers.current = null
+      const waiting = unsentFiles.get(room.id)
+      if (waiting) unsentFiles.set(room.id, { ...waiting, reply_to: null })
+    }
+    answered.current = replyTo
+  }, [replyTo])
   // The whole page can be drawn anew, for example in another time zone. They stand there again then.
   useEffect(() => { if (!sending.current) unsentFiles.set(room.id, { files, caption, original, reply_to: answers.current }) }, [files, caption, original])
   /** Another one can come while the first ones go out. */

@@ -1,4 +1,6 @@
-# A second review, 24 December 2026: what is still open
+# A second review, 24 December 2026
+
+This is what stood open on that day. The two points of medium weight and several of the small ones have been fixed since.
 
 Five separate passes over the whole code, each against what [DESIGN.md](DESIGN.md), [REVIEW.md](REVIEW.md)
 and [DECISIONS.md](DECISIONS.md) promise: the vodozemac fork, the matrix-rust-sdk fork (both diffed

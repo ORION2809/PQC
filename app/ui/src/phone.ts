@@ -178,6 +178,8 @@ if (APPLE_TOUCH) {
   let page: HTMLElement | null = null
   const slide = (by: number) => page?.style.setProperty('translate', by ? `${by}px` : '')
   addEventListener('touchstart', ({ touches }) => {
+    // A second finger, while the chat is on its way with the first one.
+    if (start) slide(0)
     start = touches.length === 1 && touches[0].clientX < 24 ? touches[0] : null
     page = document.querySelector(`${OPEN_WINDOWS}, .menu, .call, .details`) ? null : document.querySelector('.conversation')
   }, { passive: true })
@@ -205,6 +207,7 @@ if (APPLE_TOUCH && window.visualViewport) {
     // From iOS 26 on `innerHeight` is what the keyboard leaves of it. The page stays as tall all the same.
     const hidden = Math.max(innerHeight, root.clientHeight) - view.height
     root.style.setProperty('--keyboard', hidden > 80 && view.scale === 1 ? `${hidden}px` : '0px')
+    root.toggleAttribute('data-low', hidden > 80 && view.scale === 1 && view.height < 320)
     if (hidden > 80) scrollTo(0, 0)
   }
   view.addEventListener('resize', fit)

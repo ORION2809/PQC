@@ -53,7 +53,8 @@ What goes into your repository's settings, under *Secrets and variables → Acti
 | `NACRE_SMALL_MACHINE` | `yes`: when a run's wait for an Arm machine is over, it makes one of the small AMD machines instead, see above |
 
 Then *Actions → Oracle → Run workflow*: with *plan* ticked it only says what it would do with your
-account; without, it does it. From then on it runs every half hour by itself. The address goes into
+account; without, it does it. From then on it runs every half hour by itself. GitHub may switch that off when nothing
+was committed to your repository for 60 days, and tells you by mail: switch it on again under *Actions* then. The address goes into
 `hosting/address`, which the workflow [Live](../.github/workflows/live.yml) reads; push `main` to
 `deployment` as usual to carry it there. The machine itself takes the branch `deployment` only once
 the workflow Server passed for it, like every later update.
@@ -98,8 +99,8 @@ starts `nacre-update`, which does the first setup the same way as every later up
   `/etc/nacre/answers` changes the time.
 - **Answers:** what `/etc/nacre/answers` says counts two minutes after it was changed. If it doesn't work,
   `journalctl -u nacre-update` says why; `sudo nacre-update again` tries once more.
-- **The disk:** each person can send files up to a fiftieth of the disk in a day, and a tenth of it in
-  30 days. Everything else that someone keeps on
+- **The disk:** each person can send files up to a fiftieth of the disk in a day (at least 1 GB), and a tenth of it
+  (at least 3 GB) in the time that files stay. Everything else that someone keeps on
   the server, like messages and settings, may take a fiftieth of it, or 1 GB if that's more; whoever is
   over it can only read and take things away until there's less (`NACRE_STORED_MB`). `nacre-guard` looks every minute: with the disk 90% full nobody can send files any more, at
   96% nobody can write, and it goes on by itself once there's room. `NACRE_NO_FILES_AT` and

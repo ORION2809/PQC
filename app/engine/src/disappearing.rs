@@ -65,6 +65,9 @@ pub(crate) struct Ending {
     /// This device's clock was wrong by days when this was worked out, so both ends are.
     #[serde(default)]
     unclear: bool,
+    /// The server has done its part. Only the others have to hear of it.
+    #[serde(default)]
+    untold: bool,
 }
 
 impl Ending {
@@ -570,14 +573,26 @@ impl Engine {
         if !ending.own {
             return None;
         }
-        let edits = &ending.edits;
-        match delete_on_the_server(room, id, false, edits, ending.taken_back).await {
+        if ending.untold {
+            // Each try would leave another deletion at the server otherwise.
+            return match room.tell_deletion_if_forgotten(id).await {
+                Ok(_) => None,
+                Err(error) if crate::timeline::is_refused(&error) => {
+                    (now().saturating_sub(ending.at) < 30 * DAY).then_some(NOT_SOON)
+                }
+                Err(_) => Some(TRY_AGAIN),
+            };
+        }
+        match delete_on_the_server(room, id, false, &ending.edits, ending.taken_back).await {
             Ok(true) => None,
             Err(error) if is_final(&error) => None,
             Ok(false) => Some(TRY_AGAIN),
             // This user has something to settle there first, and maybe never does.
             Err(error) if error.code == TOLD_NOBODY => {
-                (now().saturating_sub(ending.at) < 30 * DAY).then_some(NOT_SOON)
+                ending.untold = true;
+                let at = ending.at;
+                active.put_ending(id, Some(ending)).await;
+                (now().saturating_sub(at) < 30 * DAY).then_some(NOT_SOON)
             }
             Err(error) => {
                 tracing::info!("A message couldn't be deleted yet: {error}");
@@ -683,6 +698,7 @@ impl Active {
             there: Some(there),
             doubt: None,
             unclear: crate::clock::is_far_off(),
+            untold: false,
         };
         self.put_ending(edit, Some(ending)).await;
         self.endings.changed.notify_one();
@@ -712,6 +728,7 @@ impl Active {
             there: Some(there + seconds * 1000),
             doubt: None,
             unclear: crate::clock::is_far_off(),
+            untold: false,
         };
         crate::ended::remember(&self.client, id, ending.at).await;
         crate::ended::remember_newest(&self.client, &ending.room, there, ending.at).await;
@@ -734,6 +751,7 @@ impl Active {
             there: None,
             doubt: None,
             unclear: false,
+            untold: false,
         };
         let at_work = AtWork::on(&self.endings, id);
         rest.edits = edits_of(room, id).await?;
@@ -767,6 +785,7 @@ impl Active {
                     tracing::warn!("A deleted message is still here: {error}");
                 }
                 // It goes on from there, also with what didn't work here.
+                rest.untold = true;
                 self.put_ending(id, Some(rest)).await;
             }
             // An answer that didn't get here says nothing about what the server did.
@@ -795,6 +814,7 @@ impl Active {
             there: None,
             doubt: None,
             unclear: false,
+            untold: false,
         };
         self.put_ending(id, Some(late)).await;
         self.endings.changed.notify_one();
@@ -897,6 +917,7 @@ mod tests {
             there: Some(end),
             doubt: None,
             unclear: false,
+            untold: false,
         };
         // Both clocks agree.
         assert!(

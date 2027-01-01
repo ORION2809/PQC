@@ -40,7 +40,7 @@ use tokio::{
     sync::{Mutex, Notify, Semaphore},
 };
 
-use crate::{Active, Engine, Error, Result, disappearing::now, stored::FILES_LAST};
+use crate::{Active, Engine, Error, Result, disappearing::now};
 
 /// How long a file may take without a single new byte. A whole file has no limit, since nobody
 /// knows how big it is or how slow the line. But a connection can die without a word, and then a
@@ -543,8 +543,9 @@ impl Engine {
                 // The server doesn't have them any more.
                 // By the server's clock. One here that was wrong by a month would give up all of them.
                 let today = crate::clock::there_for_sure().map(|there| there.min(now()));
+                let last = active.files_last().await;
                 let too_old = |one: &Waiting| {
-                    !one.gone && today.is_some_and(|now| now.saturating_sub(one.since) > FILES_LAST)
+                    !one.gone && today.is_some_and(|now| now.saturating_sub(one.since) > last)
                 };
                 if active.any_waits(too_old).await {
                     active

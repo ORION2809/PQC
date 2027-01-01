@@ -163,9 +163,9 @@ The full story: [design](docs/DESIGN.md) · [decisions and reasons](docs/DECISIO
 | Messages, reactions, and which message someone answers | Who has an account, their name and picture |
 | Photos, files and voice messages | Who is in which chat, and the chat's name and picture |
 | Sound and picture of calls | Who writes to or calls whom, when, and how much |
-| The keys, the recovery key and the encrypted backup of old messages | IP addresses, device names, how far someone has read, and whom they blocked |
+| The keys, the recovery key, and the backup of the keys to your messages | IP addresses, device names, how far someone has read, and whom they blocked |
 
-A server set up as below deletes messages and files after 30 days. The devices keep theirs until they're signed out. There is no
+A server set up as below deletes messages and files after 30 days. The devices keep theirs until they're signed out, except for large files (over 25 MB on a phone, 100 MB on a computer) that nobody opened in that time. There is no
 other copy: whoever loses their only phone loses what was older. More in [docs/PRIVACY.md](docs/PRIVACY.md).
 
 ## The parts
@@ -316,7 +316,7 @@ their invite code. The recovery key that it shows then opens the account on a ne
 
 ### Good to know
 
-- **Updates come from this repository.** Your server looks every two minutes for a new version on the branch `deployment`, and installs it once its tests have passed. So whoever maintains this project decides what runs on your server. To decide yourself, make a fork with its own `deployment` branch, turn its Actions on, and put its name in place of `ORION2809/PQC` in [`oracle-setup.sh`](hosting/oracle-setup.sh), [`nacre-update`](hosting/server/nacre-update) and [`server.yml`](.github/workflows/server.yml). The last two also hold this repository's number, `1508565800`: put your fork's there, which is the first `id` at `https://api.github.com/repos/YOU/YOUR-FORK`. Without it your server takes nothing. In `nacre-update`, leave the name inside `newest_app` as it is: from there your people hear of new versions of the app. **Nobody has tried that yet**, so try it before anyone uses the server.
+- **Updates come from this repository.** Your server looks every two minutes for a new version on the branch `deployment`, and installs it once its tests have passed. So whoever maintains this project decides what runs on your server. To decide yourself, make a fork with its own `deployment` branch, turn its Actions on, and put its name in place of `ORION2809/PQC` in [`oracle-setup.sh`](hosting/oracle-setup.sh), [`nacre-update`](hosting/server/nacre-update) and [`server.yml`](.github/workflows/server.yml). The last two also hold this repository's number, `1508565800`: put your fork's there, which is the first `id` at `https://api.github.com/repos/YOU/YOUR-FORK`. Without it your server takes nothing. In `nacre-update`, leave the name inside `newest_app` as it is: from there your people hear of new versions of the app. If you sign the app with a key of your own, put your fork's name there too, and into `DOWNLOAD` and `RELEASES` in [`newest.ts`](app/ui/src/newest.ts), and publish your file there as `Nacre-android.apk`. Otherwise your people are offered an app that Android won't install over yours, and whoever removes yours for it loses their chats. **Nobody has tried that yet**, so try it before anyone uses the server.
 - **What was tried.** GitHub runs this setup on a clean machine for every change, with a name made of its address. A name of your own hasn't been through that test.
 - **Oracle's free server.** A workflow can make the whole machine for you: [docs/HOSTING.md](docs/HOSTING.md), which also has backups, settings and what a break-in would mean.
 
@@ -340,7 +340,7 @@ with more than eight people. Every item with its evidence: [docs/TESTS.md](docs/
 
 ## What isn't ready
 
-- **No outside review.** So far only our own, made by an AI model: [first](docs/REVIEW.md), [second](docs/REVIEW-2.md). The second lists what is still open, two points of it of medium weight.
+- **No outside review.** So far only our own, made by an AI model: [first](docs/REVIEW.md), [second](docs/REVIEW-2.md). The second lists what it found on 24 December 2026; its two points of medium weight have been fixed since.
 - **No push on iPhones.** Messages and calls arrive only while the app is open. On Android they also arrive in the background, but not after it's swiped away or the phone was started again. A quiet notice says so then.
 - **No downloads and no app stores.** You build the apps yourself, see above.
 - **One library to update.** The Linux app uses a version of `zbus` with [a published weakness](https://rustsec.org/advisories/RUSTSEC-2026-0724). Phones and Windows don't use it.

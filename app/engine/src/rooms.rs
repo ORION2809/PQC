@@ -668,14 +668,22 @@ impl Engine {
             "rooms.archive" => {
                 let Flag { room, on } = parse(args)?;
                 let room = self.room(&active, &room)?;
-                if on {
-                    room.set_tag(archived(), TagInfo::new()).await?;
-                } else {
-                    room.remove_tag(archived()).await?;
-                }
+                // What counts, on all devices. The server's tag is only for other apps, and on a bad line
+                // it takes long.
                 aside::set(&active, room.room_id(), What::Archived, on).await?;
-                // The server's news can have come before that.
                 self.emit("rooms.list", room_list(&active).await?);
+                active.spawn(async move {
+                    let told = if on {
+                        room.set_tag(archived(), TagInfo::new()).await.map(|_| ())
+                    } else {
+                        room.remove_tag(archived()).await.map(|_| ())
+                    };
+                    if let Err(error) = told {
+                        tracing::warn!(
+                            "The server doesn't know whether a chat is archived: {error}"
+                        );
+                    }
+                });
                 done()
             }
             "rooms.mute" => {
@@ -1236,6 +1244,8 @@ async fn change_begun(client: &Client, change: impl FnOnce(&mut Vec<OwnedUserId>
 /// Finish what was cut short.
 pub(crate) async fn mark_begun_chats(client: Client, state: impl Fn() -> State) {
     let mut people = begun(&client).await.unwrap_or_default();
+    // Their chat is there, or can be, and the next start goes on.
+    let mut unclear = Vec::new();
     // The new room comes with the first news.
     for wait in [2, 5, 20, 60] {
         if people.is_empty() {
@@ -1247,22 +1257,27 @@ pub(crate) async fn mark_begun_chats(client: Client, state: impl Fn() -> State) 
         }
         tokio::time::sleep(Duration::from_secs(wait)).await;
         let mut left = Vec::new();
+        unclear.clear();
         for person in people {
             match begun_with(&client, &person).await {
-                Some(room) if mark_begun(&client, &room, &person).await.is_ok() => (),
-                _ => left.push(person),
+                Ok(Some(room)) if mark_begun(&client, &room, &person).await.is_ok() => continue,
+                Ok(None) => (),
+                _ => unclear.push(person.clone()),
             }
+            left.push(person);
         }
         people = left;
     }
+    people.retain(|person| !unclear.contains(person));
     if matches!(state(), State::Running) {
         // The room was never made.
         change_begun(&client, |all| all.retain(|one| !people.contains(one))).await;
     }
 }
 
-/// The chat for two that this device began, but never marked as one.
-async fn begun_with(client: &Client, person: &UserId) -> Option<Room> {
+/// The chat for two that this device began, but never marked as one. An error if the server didn't say
+/// who is in one that can be it.
+async fn begun_with(client: &Client, person: &UserId) -> Result<Option<Room>> {
     for room in client.joined_rooms() {
         let is_ours = room
             .creators()
@@ -1274,12 +1289,12 @@ async fn begun_with(client: &Client, person: &UserId) -> Option<Room> {
             && room.name().is_none_or(|name| name.is_empty())
             && room.active_members_count() <= 2
             // The server names the members of a new room only when it's asked.
-            && let Ok(Some(_)) = crate::error::soon(room.get_member(person)).await
+            && crate::error::soon(room.get_member(person)).await?.is_some()
         {
-            return Some(room);
+            return Ok(Some(room));
         }
     }
-    None
+    Ok(None)
 }
 
 async fn mark_begun(client: &Client, room: &Room, person: &OwnedUserId) -> Result<()> {
@@ -1302,7 +1317,7 @@ async fn late_chat(client: &Client, person: &OwnedUserId) -> Result<Option<Room>
     let there = client.send(joined_rooms::v3::Request::new()).await?;
     let known = |id: &OwnedRoomId| client.get_room(id).is_some();
     for _ in 0..40 {
-        if let Some(room) = begun_with(client, person).await {
+        if let Ok(Some(room)) = begun_with(client, person).await {
             mark_begun(client, &room, person).await?;
             return Ok(Some(room));
         }

@@ -18,7 +18,7 @@ use matrix_sdk::{
 use matrix_sdk_ui::timeline::{EncryptedMessage, MsgLikeKind, TimelineItem, TimelineItemContent};
 use tokio::sync::Semaphore;
 
-use crate::{Active, Error, disappearing::now};
+use crate::{Active, Error, clock::surely_now};
 
 /// Most keys come by themselves a moment later. Another device tries its uploads again after a
 /// minute.
@@ -85,7 +85,7 @@ impl Active {
             && let Some(session) = &utd_info.session_id
             && let Some(sent) = event.timestamp()
             && let Some(sender) = event.sender()
-            && now().saturating_sub(sent.get().into()) < A_DAY
+            && surely_now().saturating_sub(sent.get().into()) < A_DAY
         {
             self.look_for_key(room, &sender, session);
         }

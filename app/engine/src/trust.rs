@@ -610,7 +610,18 @@ async fn note_that_its_filled(client: &Client) -> Result<()> {
     Ok(())
 }
 
+/// It's one answer of many megabytes for somebody with many chats, so nobody asks for it while it's on its way.
 async fn whole_backup(client: &Client) -> Result<usize, BackupError> {
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = if let Ok(first) = ONE.try_lock() {
+        first
+    } else {
+        let second = ONE.lock().await;
+        if is_history_here(client).await.unwrap_or(false) {
+            return Ok(0);
+        }
+        second
+    };
     let backup = client.encryption().symmetric_backup();
     let version = backup.version().await?;
     let is_half = match &version {
@@ -913,24 +924,29 @@ impl Engine {
                 }
                 let is_whole = keys.is_some_and(|keys| keys.is_complete());
                 in_time(self.see_own_approval(client)).await??;
-                let restoring = async {
-                    if !has_backup {
-                        return Ok(0);
-                    }
-                    whole_backup(client).await
-                };
+                // On a slow line it takes minutes. It goes on by itself then, and the chats can be used.
+                let (say, restoring) = tokio::sync::oneshot::channel();
+                if has_backup {
+                    let client = client.clone();
+                    active.spawn(async move {
+                        let _ = say.send(whole_backup(&client).await);
+                    });
+                } else {
+                    let _ = say.send(Ok(0));
+                }
                 let mut came = has_backup && was_there;
-                let restored = match timeout(Duration::from_secs(120), restoring).await {
-                    Ok(Ok(count)) => count,
+                let mut on_its_way = false;
+                let restored = match timeout(Duration::from_secs(15), restoring).await {
+                    Ok(Ok(Ok(count))) => count,
                     // It's tried again, see `bring_history`.
-                    Ok(Err(error)) => {
+                    Ok(Ok(Err(error))) => {
                         tracing::warn!("The backup didn't come: {error}");
                         came = false;
                         0
                     }
-                    Err(_) => {
-                        tracing::warn!("The backup didn't arrive in time");
-                        came = false;
+                    Ok(Err(_)) | Err(_) => {
+                        tracing::warn!("The backup is still on its way");
+                        on_its_way = true;
                         0
                     }
                 };
@@ -944,6 +960,7 @@ impl Engine {
                     "restored": restored,
                     "locked": locked,
                     "came": came,
+                    "on_its_way": on_its_way,
                     "backup": has_backup,
                     "whole": is_whole,
                 }))

@@ -177,7 +177,7 @@ function useKeeps() {
   const [days, setDays] = useState<number | null>(null)
   useEffect(() => { void run<{ days: number | null }>('account.server_keeps').then((answer) => setDays(answer.days), () => {}) }, [])
   return days
-    ? `The server deletes messages and files after ${counted(days, 'day')}. Your devices keep them, but a new phone gets only the last ${counted(days, 'day', false)}.`
+    ? `The server deletes messages and files after ${counted(days, 'day')}. Your devices keep them, except for large files that nobody opened, and a new phone gets only the last ${counted(days, 'day', false)}.`
     : 'A new phone gets only the messages and files that the server still has. Older ones stay on your other devices.'
 }
 
@@ -423,10 +423,11 @@ export function Approve() {
         setBusy(true)
         setProblem(null)
         try {
-          const { restored, locked, came, backup, whole } = await run<Unlocked>('trust.unlock_recovery', { recovery_key: key })
+          const { restored, locked, came, on_its_way, backup, whole } = await run<Unlocked>('trust.unlock_recovery', { recovery_key: key })
           if (whole === false) say('Approved, but the server kept back the key with which you compare pictures and make a new recovery key. Another of your devices can give it to this one. If you have none, ask whoever runs the server.', 'error')
           if (locked) say('Approved, but the server’s backup doesn’t open with this key. Older messages stay closed here.', 'error')
           else if (backup === false) say('Approved. The server has no backup of older messages, so they stay closed here.', 'error')
+          else if (on_its_way) say('Approved. Your older messages are still on their way, and come in by themselves.')
           else if (came === false) say('Approved, but your older messages aren’t here yet: the server didn’t hand over their backup. Nacre goes on asking for it while it’s open.', 'error')
           else say(restored ? 'Approved. The messages that the server still has are back.' : 'Approved.')
         } catch (error) {
@@ -469,7 +470,7 @@ function SignOut({ noKey }: { noKey?: boolean }) {
 }
 
 /** `locked`: the server has a backup that this key doesn’t open. `came`: false if the server had none now, or didn’t hand it over. `whole`: false if it kept one of the account’s keys to itself. */
-interface Unlocked { restored: number; locked: boolean; came?: boolean; backup?: boolean; whole?: boolean }
+interface Unlocked { restored: number; locked: boolean; came?: boolean; on_its_way?: boolean; backup?: boolean; whole?: boolean }
 
 /** This device was approved but never got the key of the backup. A new recovery key would lock what's in there for good. */
 function OldBackup({ onClose, onOpened, onLost }: { onClose: () => void; onOpened: () => void; onLost: () => void }) {
@@ -498,9 +499,10 @@ function OldBackup({ onClose, onOpened, onLost }: { onClose: () => void; onOpene
         <Button look="main" busy={busy} disabled={!key.trim()} onClick={async () => {
           setBusy(true)
           try {
-            const { locked, came } = await run<Unlocked>('trust.unlock_recovery', { recovery_key: key })
+            const { locked, came, on_its_way } = await run<Unlocked>('trust.unlock_recovery', { recovery_key: key })
             if (!locked) {
-              if (came === false) say('That’s the right key, but the server didn’t hand over the backup yet. Nacre goes on asking for it while it’s open.', 'error')
+              if (on_its_way) say('That’s the right key. Your older messages are on their way, and come in by themselves.')
+              else if (came === false) say('That’s the right key, but the server didn’t hand over the backup yet. Nacre goes on asking for it while it’s open.', 'error')
               else say('Your older messages are back.')
               return onOpened()
             }

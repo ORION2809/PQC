@@ -171,7 +171,8 @@ const noteLeftOver = (room: string, text: string) =>
 let saving: { room: string; timer: number } | null = null
 /** What was sent, but the engine doesn't have yet. It's saved in front of the draft, for whoever closes the app at that moment. */
 const onItsWay = new Map<string, string[]>()
-const toKeep = (room: string) => [...(onItsWay.get(room) ?? []), drafts.get(room) ?? ''].filter(Boolean).join('\n')
+/** After the lock or a start only the chat itself knows what was written. */
+const toKeep = (room: string) => [...(onItsWay.get(room) ?? []), draftOf(room)].filter(Boolean).join('\n')
 /** Chats whose draft is being saved. The value says that it changed since. */
 const beingSaved = new Map<string, boolean>()
 /** One at a time, and the next one with the newest words: whoever writes quickly doesn't wait for all that is out of date. */
@@ -209,7 +210,9 @@ export async function handOver(room: string, words: string, send: () => Promise<
     saving = null
   }
   saveDraft(room)
+  const now = life
   const sent = await send()
+  if (life !== now) return sent
   const left = onItsWay.get(room) ?? []
   const at = left.indexOf(words)
   if (at >= 0) onItsWay.set(room, left.filter((_, index) => index !== at))
@@ -249,6 +252,13 @@ export function dropVoice(room: string, voice: Voice) {
 const letWait = (room: string, voice: Voice) => voicesOf(room, [...(unsentVoices.get()[room] ?? []), voice])
 /** Files that someone chose, and hadn't sent yet when a call or a notification took them away from it. */
 export const unsentFiles = new Map<string, { files: File[]; caption: string; original: boolean } & Answers>()
+/** The message that they answer isn't there any more. Files that stand on the screen hear of it from their text box. */
+export function answersNothing(room: string, event: string) {
+  const voices = unsentVoices.get()[room] ?? []
+  if (voices.some((one) => one.reply_to === event)) voicesOf(room, voices.map((one) => (one.reply_to === event ? { ...one, reply_to: null } : one)))
+  const files = unsentFiles.get(room)
+  if (files?.reply_to === event) unsentFiles.set(room, { ...files, reply_to: null })
+}
 /** Files that are on their way to the engine. */
 export const goingOut = new Set<unknown>()
 /** Until the engine has it, closing the app or signing out asks first. */
@@ -276,6 +286,7 @@ export async function sendVoice(room: string, voice: Voice, about: Answers & { d
 /** Files that were still going out when the app locked. How many, and nothing more: it's locked. */
 let leftByLock = 0
 let voicesLeft = 0
+let savesLeft: string[] = []
 /** What became of a new password or new keys after that page was left. Said after the lock, which takes messages off the screen. */
 let passwordWords = ''
 export function saidLater(words: string, locks: boolean) {
@@ -297,23 +308,31 @@ let choosing = false
 /** The app locked while somebody looked for files in the system's own window. What they choose there reaches nobody any more. */
 export const leftChoosing = () => { choosing = true }
 export const forwardLeft = () => void forwardsLeft++
+/** The files that are on their way to be saved. Once they're here they have no name: no lock stops them any more. */
+export const saves = new Map<string, { name: string }>()
 export const leftBehind = (count: number) => void (leftByLock += count)
 let phaseBefore = app.get().phase
 app.subscribe(() => {
   const { phase } = app.get()
   // They name people, and stay for some seconds.
   if (phase === 'locked' && phaseBefore !== 'locked') toasts.set([])
+  if (shut()) {
+    savesLeft = [...savesLeft, ...[...saves.values()].map(({ name }) => name).filter(Boolean)]
+    saves.clear()
+  }
   if (shut()) shutBy = phase === 'locked' ? 'the app locked' : 'the server ended your session'
   phaseBefore = phase
   if (phase === 'ready' && leftByLock) say(`${leftByLock === 1 ? 'One file wasn’t' : `${leftByLock} files weren’t`} sent, because ${shutBy}. Choose ${leftByLock === 1 ? 'it' : 'them'} again.`, 'error')
   if (phase === 'ready' && voicesLeft) say(voicesLeft === 1 ? `A voice message wasn’t sent, because ${shutBy}.` : `${voicesLeft} voice messages weren’t sent, because ${shutBy}.`, 'error')
   if (phase === 'ready' && changesLeft) say(`A message still says what it said before: ${shutBy} before your change was saved.`, 'error')
   if (phase === 'ready' && forwardsLeft) say(`${forwardsLeft === 1 ? 'A message wasn’t' : `${forwardsLeft} messages weren’t`} forwarded, because ${shutBy}.`, 'error')
+  if (phase === 'ready' && savesLeft.length) say(savesLeft.length === 1 ? `“${savesLeft[0]}” wasn’t saved, because ${shutBy}. Save it again.` : `${savesLeft.length} files weren’t saved, because ${shutBy}. Save them again.`, 'error')
   if (phase === 'ready' && choosing) say(`Files that you chose weren’t taken over, because ${shutBy}. Choose them again.`, 'error')
   if (phase === 'ready' && passwordWords) say(passwordWords, 'error')
   if (phase === 'ready') sayTried()
   if (phase === 'ready' || phase === 'signed_out') {
     leftByLock = voicesLeft = changesLeft = forwardsLeft = 0
+    savesLeft = []
     passwordWords = ''
     choosing = false
   }
@@ -346,7 +365,8 @@ export async function keepVoice(room: string, voice: VoiceRecorder, reply_to?: s
   if (rooms.get()?.find((one) => one.id === room)?.over) return say('Your voice message isn’t sent, because nothing can be sent to this chat any more.', 'error')
   letWait(room, { ...ready, reply_to })
   // A phone ends apps that nobody looks at, and what somebody said is only kept in memory.
-  say(PHONE ? 'Your voice message isn’t sent. It waits in its chat as long as Nacre is open.' : 'Your voice message isn’t sent. It waits in its chat.')
+  const until = app.get().has_passcode ? ' until Nacre locks or is closed' : PHONE ? ' as long as Nacre is open' : ''
+  say(`Your voice message isn’t sent. It waits in its chat${until}.`)
 }
 /** Messages the engine didn't take, as they stand at the top of their chat's text box. `number`: in which order they were sent. */
 const refused = new Map<string, { number: number; words: string }[]>()
@@ -408,7 +428,8 @@ app.subscribe(() => {
   const still = stillWaits()
   const follow = () => {
     if (!rooms.get()) return false
-    if (still()) openOrShow(room)
+    // It can be deleted on another device since.
+    if (still() && rooms.get()!.some(({ id }) => id === room)) openOrShow(room)
     return true
   }
   if (follow()) return
@@ -727,7 +748,11 @@ function listOf({ rooms: list, order, comes }: List) {
   for (const { id } of rooms.get() ?? []) if (!here.has(id)) gone.add(id)
   for (const id of [...gone]) {
     if (here.has(id)) gone.delete(id)
-    else forgetWordsOf(id)
+    else {
+      const was = rooms.get()?.find((one) => one.id === id)
+      if (was) nothingGoesThere(was)
+      forgetWordsOf(id)
+    }
   }
   // Those that didn't change stay the same, so that only the others are drawn again.
   const before = new Map(rooms.get()?.map((room) => [room.id, room]))
@@ -735,8 +760,17 @@ function listOf({ rooms: list, order, comes }: List) {
     const was = before.get(room.id)
     return was && JSON.stringify(was) === JSON.stringify(room) ? was : room
   })
+  for (const room of all) if (room.over && before.has(room.id) && !before.get(room.id)!.over) nothingGoesThere(room)
   const now = rooms.get()
   if (now?.length !== all.length || all.some((room, index) => room !== now[index])) rooms.set(all)
+}
+/** Somebody was taken out of a group, or deleted the chat on another device. What still waited there has no button any more, and the app would ask about it at each end. */
+function nothingGoesThere(room: RoomSummary) {
+  const voices = unsentVoices.get()[room.id]?.length ?? 0, files = unsentFiles.get(room.id)?.files.length ?? 0
+  voicesOf(room.id, [])
+  unsentFiles.delete(room.id)
+  const what = [voices && (voices === 1 ? 'a voice message' : `${voices} voice messages`), files && (files === 1 ? 'a file' : `${files} files`)].filter(Boolean).join(' and ')
+  if (what) say(`${room.over ? 'You’re no longer in' : 'You deleted'} ${room.direct ? `the chat with ${room.name}` : room.name}, so this isn’t sent: ${what}.`, 'error')
 }
 /** What was said and written in a chat goes from the memory of this window with it. */
 function forgetWordsOf(room: string) {

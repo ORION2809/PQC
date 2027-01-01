@@ -7,6 +7,7 @@ import { listen, run } from '../engine'
 import { length } from '../format'
 import { app, attempt, connection, markRead, openChat, ringing, rooms, say, stopRinging, usePart, useStore } from '../store'
 import { endCall, showCall } from '../notifications'
+import { VoiceRecorder } from '../media'
 import { closeWindows, guardPresses, headsetAllowed, inView, OPEN_WINDOWS } from '../system'
 import type { Ringing, RoomInfo } from '../types'
 
@@ -92,7 +93,9 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
     }
   }, [seen])
   const busy = usePart(call, (now) => now !== null)
-  useRing(below || !seen ? null : busy ? 'knock' : 'in')
+  // It would be heard in a voice message that somebody speaks at this moment.
+  const [speaking] = useState(() => VoiceRecorder.running > 0)
+  useRing(below || !seen ? null : busy || speaking ? 'knock' : 'in')
   useEffect(() => {
     const chat = () => rooms.get()?.find((one) => one.id === ring.room)
     const tell = () => { const about = chat(); return Boolean(about && showCall(about, ring.video ? 'Video call' : 'Voice call', true)) }
@@ -202,7 +205,10 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
     return () => clearTimeout(timer)
   }, [below])
 
+  const answers = useRef(false)
   const answer = async (video: boolean) => {
+    if (answers.current) return
+    answers.current = true
     // Just after the start the list of chats can still be on its way.
     for (let tries = 0; !rooms.get() && tries < 50; tries++) await new Promise((then) => setTimeout(then, 100))
     const room = rooms.get()?.find((one) => one.id === ring.room)
@@ -213,6 +219,8 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
       const { members } = await run<{ members: { user: string }[] }>('calls.members', { room: ring.room }).catch(() => ({ members: null }))
       there = !members || members.some(({ user }) => user === ring.from || (room?.direct === false && user !== ring.me))
     }
+    // Declined meanwhile, here or elsewhere, or it has stopped.
+    if (!ringing.get().includes(ring)) return
     stopRinging(ring)
     if (!there) return say('The call is over.')
     if (!room) return say('This call can’t be answered here.', 'error')

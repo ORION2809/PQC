@@ -22,7 +22,7 @@ import MediaWorker from './media-worker?worker'
 import { code, listen, run, words } from './engine'
 import { hush, whyNot } from './media'
 import { whoStays } from './stays'
-import { attempt, kept, ringing, say, Store, rooms } from './store'
+import { attempt, identities, kept, ringing, say, Store, rooms } from './store'
 import { shortName } from './format'
 import { beside, type Key, older, userOf, withKey } from './keys'
 import { twins } from './names'
@@ -108,6 +108,17 @@ call.subscribe(() => {
   heard()
   if (!calling && inCall()) hush()
   calling = inCall()
+})
+// A new name of the group, or of somebody in it, shows in a call that goes on.
+rooms.subscribe(() => {
+  const now = call.get()
+  const chat = now && rooms.get()?.find((one) => one.id === now.room)
+  if (now && chat && (chat.name !== now.name || chat.avatar !== now.avatar)) call.set({ ...now, name: chat.name, avatar: chat.avatar })
+})
+let naming = 0
+identities.subscribe(() => {
+  clearTimeout(naming)
+  naming = window.setTimeout(() => { const now = call.get(); if (now) void nameThem(now.room) }, 1000)
 })
 
 async function material(bytes: Uint8Array<ArrayBuffer>) {
@@ -311,10 +322,11 @@ const PATIENCE = 30_000
  */
 function strangers(room: Room) {
   const look = whoStays(PATIENCE)
-  let before = Date.now()
+  // A clock that somebody sets meanwhile would accuse people, or hold a true warning back.
+  let before = performance.now()
   return () => {
-    const passed = Math.min(Date.now() - before, 5000)
-    before = Date.now()
+    const passed = Math.min(performance.now() - before, 5000)
+    before = performance.now()
     const there = new Set(room.state === 'connected' ? [...room.remoteParticipants.values()].filter((one) => !belongs(one)).map((one) => userOf(one.identity)) : [])
     const stays = look(there, new Set([...members].map(userOf)), passed)
     if (!stays) return

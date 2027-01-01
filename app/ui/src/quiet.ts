@@ -90,7 +90,7 @@ export class Voices {
   private last = new Map<string, number>()
   private shown = ''
   /** Listens once. `true` if something changed. */
-  async listen(all: Iterable<[identity: string, sound: Sound | undefined]>, now = Date.now()) {
+  async listen(all: Iterable<[identity: string, sound: Sound | undefined]>, now = performance.now()) {
     const heard = await Promise.all([...all].map(async ([identity, sound]) => {
       const stats = await sound?.getStats().catch(() => undefined)
       const loud = Math.max(0, ...[...(stats?.values() ?? [])].filter((one) => (one.type === 'inbound-rtp' || one.type === 'media-source') && one.kind === 'audio').map((one) => one.audioLevel ?? 0))
@@ -102,7 +102,7 @@ export class Voices {
     this.shown = speaking
     return changed
   }
-  speaks(identity: string, now = Date.now()) {
+  speaks(identity: string, now = performance.now()) {
     return now - (this.last.get(identity) ?? -PAUSE) < PAUSE
   }
 }

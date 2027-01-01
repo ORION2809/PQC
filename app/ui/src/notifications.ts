@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { call } from './call'
 import { gist } from './format'
 import { missedCall } from './notes'
@@ -135,10 +135,18 @@ export function useNotifications(state: AppState) {
   }, [me])
   // Somebody knows the password, and nobody may look at the app for days.
   const signIns = state.sign_ins?.map((one) => one.id).join()
+  const warned = useRef('')
+  const warn = () => post({ id: SIGNED_IN, name: 'Nacre' } as RoomSummary, 'Somebody signed in to your account on another device.', SIGNED_IN)
   useEffect(() => {
-    if (signIns && !inView()) post({ id: SIGNED_IN, name: 'Nacre' } as RoomSummary, 'Somebody signed in to your account on another device.', SIGNED_IN)
-    else if (!signIns && inApp) void remove([SIGNED_IN])
-  }, [signIns])
+    if (signIns) {
+      if (signIns !== warned.current && !inView()) warn()
+      warned.current = signIns
+    } else if (['ready', 'signed_out'].includes(state.phase)) {
+      // A locked app doesn't know of them, and that says nothing.
+      warned.current = ''
+      if (inApp) void remove([SIGNED_IN])
+    }
+  }, [signIns, state.phase])
   const replaced = state.phase === 'needs_approval' && state.replaced
   useEffect(() => {
     if (replaced && !inView()) post({ id: SIGNED_IN, name: 'Nacre' } as RoomSummary, 'Your security keys were replaced. Open Nacre to check.', SIGNED_IN)
@@ -163,6 +171,7 @@ export function useNotifications(state: AppState) {
     }
     // Without any names it means all of them, also those from before the app was started.
     if (PHONE && inApp) void remove([])
+    if (PHONE && state.phase === 'locked' && warned.current && !inView()) setTimeout(warn, 300)
   }, [state.phase])
 }
 
@@ -183,7 +192,7 @@ notify.subscribe(() => {
 
 /** Someone pressed a notification. The chat isn't to open behind the settings, or behind a call. */
 function follow(room: string) {
-  if (room === SIGN_IN) return
+  if ([SIGN_IN, SIGNED_IN].includes(room)) return
   // Another app on the phone can say that one was pressed. Nothing closes for a chat that isn't here.
   if (rooms.get()?.every(({ id }) => id !== room)) return
   closeWindows()

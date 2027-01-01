@@ -12,7 +12,8 @@ export function VerificationDialog() {
   const flow = useStore(verification)
   const { user_id: me, protection } = useStore(app)
   const known = useStore(rooms)
-  const [busy, setBusy] = useState(false)
+  /** What is on its way, and for which comparison: the steps and the next one don't wait for a lost answer. */
+  const [busy, setBusy] = useState('')
   // Only then can the pictures have been different.
   const compared = useRef<string | null>(null)
   if (flow?.step === 'compare') compared.current = flow.flow
@@ -40,10 +41,12 @@ export function VerificationDialog() {
   if (!flow || !quiet || (flow.incoming && flow.step === 'cancelled' && seen !== flow.flow)) return null
   const other = flow.own_device ? 'your other device' : (known?.find((room) => room.direct && room.contact === flow.user)?.name ?? shortName(flow.user))
   const act = async (command: string) => {
-    setBusy(true)
+    const mine = `${flow.flow} ${command}`
+    setBusy(mine)
     await attempt(run(command, { flow: flow.flow }))
-    setBusy(false)
+    setBusy((now) => (now === mine ? '' : now))
   }
+  const isBusy = (command: string) => busy === `${flow.flow} ${command}`
   const over = ['done', 'unsigned', 'cancelled'].includes(flow.step)
   const close = () => {
     // A call or a notification closes the windows. That isn't a no to the pictures.
@@ -72,7 +75,7 @@ export function VerificationDialog() {
             <p>{newHere ? `Another device of yours wants to approve this one. Start, and compare the pictures on both.${replaced ? ' Only go on if you hold that one in your hands: somebody replaced your security keys.' : ''}` : flow.own_device ? 'A device that just signed in to your account asks to be approved. Whoever holds it can read all your chats afterwards, so go on only if it’s in your hands now. If that wasn’t you, decline and change your password.' : `${other} wants to compare pictures with you. Do it together, in person or on a call.`}</p>
             <div className="pair">
               <Button onClick={close}>Decline</Button>
-              <Button look="main" busy={busy} onClick={() => act('trust.verify_accept')}>Start</Button>
+              <Button look="main" busy={isBusy('trust.verify_accept')} onClick={() => act('trust.verify_accept')}>Start</Button>
             </div>
           </>
         )}
@@ -89,7 +92,7 @@ export function VerificationDialog() {
             </ol>
             <div className="pair">
               <Button onClick={() => act('trust.verify_mismatch')}>They’re different</Button>
-              <Button look="main" busy={busy} disabled={early} onClick={() => act('trust.verify_match')}>They match</Button>
+              <Button look="main" busy={isBusy('trust.verify_match')} disabled={early} onClick={() => act('trust.verify_match')}>They match</Button>
             </div>
           </>
         )}

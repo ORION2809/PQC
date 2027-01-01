@@ -10,7 +10,7 @@ import { countsAsUnread, gist, inOneLine, isBubble, people, day, keysOf, withDay
 import { twins } from '../names'
 import { goesInOrOut, howCallsEnded } from '../ended'
 import { inView, isCovered, OPEN_WINDOWS } from '../system'
-import { type Absence, absences, answerOf, app, attempt, cameAsleep, chats, connection, draftOf, followed, identities, keepAnswer, keyNews, keepDraft, lastSleep, leftOver, loadOlder, markRead, NEW_AT_MOST, notToBeSent, openChat, openRoom, say, shorten, stillWaits, today, typing, useOne, usePart, useStore, waitingVoice, waitsThere, wantedEvent, rooms } from '../store'
+import { type Absence, absences, answerOf, answersNothing, app, attempt, cameAsleep, chats, connection, draftOf, followed, identities, keepAnswer, keyNews, keepDraft, lastSleep, leftOver, loadOlder, markRead, NEW_AT_MOST, notToBeSent, openChat, openRoom, say, shorten, stillWaits, today, typing, useOne, usePart, useStore, waitingVoice, waitsThere, wantedEvent, rooms } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
 
@@ -131,6 +131,7 @@ function OpenChat({ room }: { room: RoomSummary }) {
   useWhenGone(editing?.item, asItIs, () => {
     if (editing!.kind === 'edit') setCut(Date.now())
     setEditing(null)
+    if (editing!.kind === 'reply' && editing!.item.event) answersNothing(room.id, editing!.item.event)
     if (editing!.kind === 'edit') say('The message that you were changing isn’t here any more, so there’s nothing to change.')
     else if (!editing!.quiet || draftOf(room.id).trim()) say('The message that you answer isn’t here any more. Your words go without it.')
   })
@@ -524,7 +525,17 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
   /** Nobody has been taken anywhere yet, neither to that message nor to the new ones. */
   const [fresh, setFresh] = useState(sought && begin >= 0)
   const wanted = useStore(wantedEvent)
+  const began = useRef<{ event: string; at: number } | null>(null)
   const [newFrom, setNewFrom] = useState<string | undefined>(shown[begin] && keyOf(shown[begin]))
+  const newAt = useRef(0)
+  /** The first of the new ones can go, when its time is over. Then the next one is where they begin. */
+  const newLine = useMemo(() => {
+    const one = newFrom && shown.find((item) => keyOf(item) === newFrom)
+    if (one) newAt.current = one.at
+    if (one || !newFrom || !newAt.current) return newFrom
+    const next = shown.find((item) => item.event && !item.own && item.at >= newAt.current)
+    return next && keyOf(next)
+  }, [shown, newFrom])
   // Everything that was loaded stays loaded, but only a part of a long chat is drawn: the newest
   // messages, or for someone who scrolled back, all from `top` on. Each new message would take
   // longer to show otherwise.
@@ -891,7 +902,7 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
     jumping.current?.abort()
     setUnsure(false)
     // Whoever went to an older message first hasn't seen where the new ones begin.
-    const line = shown.findIndex((item) => keyOf(item) === newFrom)
+    const line = shown.findIndex((item) => keyOf(item) === newLine)
     const row = line < 0 ? null : box.current!.querySelector(`[data-event="${CSS.escape(shown[line].event ?? '')}"]`)
     const further = !row || row.getBoundingClientRect().top > box.current!.getBoundingClientRect().bottom
     if (further && line > placeOf(shown, gotTo.current) && shown[line].event && waiting(line - 1) > 1) return jump(shown[line].event)
@@ -935,7 +946,7 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
   }, [wanted, fresh])
   const [looked, setLooked] = useState(0)
   useEffect(() => {
-    if (!wanted) return
+    if (!wanted) return void (began.current = null)
     const quietly = back.current?.event === wanted
     const at = shown.findIndex((item) => item.event === wanted)
     if (at >= 0) {
@@ -953,10 +964,12 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
       if (!quietly) say('That message isn’t shown any more.')
     } else if (atStart) {
       // That this is the beginning can be known before the messages that came with it are here.
+      // In a lively chat something changes all the time, and each time this begins anew.
+      if (began.current?.event !== wanted) began.current = { event: wanted, at: performance.now() }
       const wait = setTimeout(() => {
         wantedEvent.set(null)
         if (!quietly) say('That message isn’t on this device.')
-      }, 6000)
+      }, began.current.at + 6000 - performance.now())
       return () => clearTimeout(wait)
     } else {
       // Look again afterwards. The messages can come before the loading is over, and then nothing
@@ -1054,7 +1067,7 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
             const before = shown[index - 1]
             const after = shown[index + 1]
             const together = (other?: Item) => Boolean(other && other.sender === item.sender && isBubble(other) && Math.abs(other.at - item.at) < 300_000)
-            const begins = keyOf(item) === newFrom
+            const begins = keyOf(item) === newLine
             const itsTime = late.find(({ event }) => event === item.event)
             const itsPlace = !itsTime && item.event && moved.includes(item.event)
             const leftOut = gaps.get(index) ?? []

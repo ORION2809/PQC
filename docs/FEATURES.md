@@ -67,7 +67,7 @@ Status: `[ ]` open, `[~]` partly, `[x]` test passed. Working name of the app: Na
 - On Windows and Linux, closing the window closes the app, and nothing arrives until it's opened again. On a Mac the app goes on without its window.
 - On Windows, a click on a notification opens its chat while it’s on the screen. Once it has moved to the list of notifications there, a click only opens the app, or does nothing.
 - The Linux desktop app has no calls and no voice messages, because the web view there has neither.
-- The biggest group tested has 60 people, all running on one computer: a message reached the last of them after 2 seconds, the very first after 6. The biggest call has eight, everyone with a camera. Bigger groups cost more with every device, see [DESIGN.md](DESIGN.md), section 10.
+- A group can have up to 400 people. The biggest one tested has 60 people, all running on one computer: a message reached the last of them after 2 seconds, the very first after 6. The biggest call has eight, everyone with a camera. Bigger groups cost more with every device, see [DESIGN.md](DESIGN.md), section 10.
 
 Left out on purpose: link previews and stickers from servers (they tell a server what is in the
 chat), phone-number lookup (needs a contact server), chatting with ordinary Matrix apps.

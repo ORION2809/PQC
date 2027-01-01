@@ -398,9 +398,10 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 
 /* An iPhone that lies on its side has its camera there. */
 .home, .start, .call, .viewer { padding-left: env(safe-area-inset-left, 0px); padding-right: env(safe-area-inset-right, 0px); }
-.home { position: relative; height: calc(100dvh - var(--keyboard)); display: grid; grid-template-columns: minmax(17rem, 22.5rem) minmax(0, 1fr); }
+.home { position: relative; height: calc(100dvh - var(--keyboard)); display: grid; grid-template-columns: minmax(0, min(22.5rem, 47.5vw)) minmax(0, 1fr); }
 .home::before { content: ''; position: absolute; top: 0; left: 0; right: 0; height: 2px; z-index: 6; background: var(--pearl); opacity: 0.9; pointer-events: none; }
-.home:has(> .details) { grid-template-columns: minmax(16rem, 21rem) minmax(0, 1fr) minmax(17rem, 21rem); }
+/* With large text the lists would leave nothing for the chat between them. */
+.home:has(> .details) { grid-template-columns: minmax(0, min(21rem, 30.6vw)) minmax(0, 1fr) minmax(0, min(21rem, 30.6vw)); }
 .nothing-open { display: grid; place-items: center; padding: 2rem; }
 .hero { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 0.625rem; max-width: 24rem; animation: rise var(--slow) var(--ease); }
 .hero-shell { position: relative; width: 17rem; height: 15rem; margin-bottom: 0.5rem; mask-image: radial-gradient(closest-side, #000 40%, transparent 100%); -webkit-mask-image: radial-gradient(closest-side, #000 40%, transparent 100%); }
@@ -765,7 +766,7 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 .call > header > div { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .call > header b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1.125rem; letter-spacing: -0.01em; }
 .call > header small { display: flex; align-items: center; gap: 0.375rem; color: rgb(238 246 244 / 0.78); font-variant-numeric: tabular-nums; }
-.call-small { display: grid; place-items: center; width: 2.625rem; height: 2.625rem; border-radius: 50%; }
+.call-small { flex: none; display: grid; place-items: center; width: 2.625rem; height: 2.625rem; border-radius: 50%; }
 .call-small:hover { background: rgb(255 255 255 / 0.12); }
 .call-protected { display: inline-flex; align-items: center; gap: 0.375rem; padding: 0.3125rem 0.75rem; border-radius: 1rem; font-size: 0.8125rem; font-weight: 550; white-space: nowrap; border: 1.5px solid transparent; background: linear-gradient(rgb(13 59 62 / 0.9), rgb(13 59 62 / 0.9)) padding-box, var(--pearl) border-box; }
 .call-protected svg { color: #a9ead9; }
@@ -777,7 +778,7 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 .call[data-voice='true'] > header > .call-head { visibility: hidden; }
 .call-voice { position: relative; display: grid; place-items: center; width: 20rem; height: 20rem; }
 .call-quiet { position: absolute; top: calc(100% + 0.875rem); margin: 0; display: flex; align-items: center; gap: 0.4375rem; color: #cfe3df; }
-.call-unread { display: inline-flex; align-items: center; gap: 0.4375rem; padding: 0.4375rem 0.75rem; border-radius: 1rem; background: rgb(255 255 255 / 0.14); color: inherit; font-weight: 600; font-size: 0.875rem; white-space: nowrap; }
+.call-unread { min-width: 0; overflow: hidden; display: inline-flex; align-items: center; gap: 0.4375rem; padding: 0.4375rem 0.75rem; border-radius: 1rem; background: rgb(255 255 255 / 0.14); color: inherit; font-weight: 600; font-size: 0.875rem; white-space: nowrap; }
 .call-voice .avatar { box-shadow: 0 24px 60px -20px rgb(0 0 0 / 0.6); z-index: 1; }
 .call-voice::before { content: ''; position: absolute; width: 9.25rem; height: 9.25rem; border-radius: 50%; background: var(--pearl); box-shadow: 0 0 60px rgb(255 244 230 / 0.18); }
 .call-voice::after { content: ''; position: absolute; width: 8.75rem; height: 8.75rem; border-radius: 50%; background: #0d3b3e; }
@@ -830,7 +831,7 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 /* ----------------------------------------------------------- narrow screens */
 
 @media (max-width: 1100px) {
-  .home:has(> .details) { grid-template-columns: minmax(16rem, 21rem) minmax(0, 1fr); }
+  .home:has(> .details) { grid-template-columns: minmax(0, min(21rem, 47.5vw)) minmax(0, 1fr); }
   .details { position: fixed; inset: 0 0 0 auto; padding-right: env(safe-area-inset-right, 0px); width: min(23rem, 100vw); z-index: 10; box-shadow: var(--shadow-float); animation: slide var(--normal) var(--ease); }
   @keyframes slide { from { translate: 2rem; opacity: 0; } }
 }
@@ -892,7 +893,15 @@ button.row:hover:not(:disabled) { background: var(--hover); }
   .conversation > .timeline { flex: none; height: 8rem; }
   .dialog-body { overflow-y: auto; }
   .dialog-content { flex: none; overflow: visible; }
+  .chat-list { overflow-y: auto; }
+  .chat-list > .list-scroll { flex: none; overflow: visible; }
 }
+/* The same above the keyboard of an iPhone that lies on its side: the page stays as tall as it was there. */
+:root[data-low] .conversation { overflow-y: auto; }
+:root[data-low] .conversation > .timeline { flex: none; height: 8rem; }
+:root[data-low] .dialog-body { overflow-y: auto; }
+:root[data-low] .dialog-content { flex: none; overflow: visible; }
+:root[data-low] .suggestions { max-height: 6.5rem; overflow-y: auto; }
 @media (max-height: 500px) { .start { grid-template-rows: 0 minmax(0, 1fr); } .call-voice { height: 11rem; } .rings { display: none; } }
 
 @media (prefers-reduced-motion: reduce) {

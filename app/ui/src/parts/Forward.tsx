@@ -35,7 +35,18 @@ export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => vo
     say('That message isn’t here any more.')
     onClose()
   }, [stands])
-  const shown = list.filter((room) => !room.invited && !room.over && !room.left && room.encrypted && isCalled(query, room.name, room.contact))
+  // When its time is over, its row goes, and this window with it. What is under way then doesn’t go out either.
+  const last = useRef(item)
+  const went = useRef(false)
+  last.current = item
+  const isGone = () => {
+    const end = last.current.expires_at
+    return gone.current || Boolean(end && end <= Date.now())
+  }
+  useEffect(() => () => {
+    if (isGone() && !gone.current && !closed.current && !went.current && app.get().phase === 'ready') say('That message isn’t here any more.')
+  }, [])
+  const shown = list.filter((room) => !room.invited && !room.over && !room.left && !room.blocked && room.encrypted && isCalled(query, room.name, room.contact))
 
   async function send(room: string, name: string) {
     setBusy(room)
@@ -43,7 +54,8 @@ export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => vo
     const sent = await attempt(isGoingOut((async () => {
       await run('timeline.need', { room })
       if (item.type === 'text' || !item.file) {
-        if (gone.current || closed.current) return false
+        if (isGone() || closed.current) return false
+        went.current = true
         await run('timeline.send', { room, text: item.text, forwarded: true })
       } else {
         const { info, name: file, source, waveform } = item.file
@@ -55,7 +67,8 @@ export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => vo
         }
         const data = await toBase64(bytes)
         const still = await stillOf(bytes)
-        if (gone.current || closed.current) return false
+        if (isGone() || closed.current) return false
+        went.current = true
         await run('timeline.send_file', { room, name: file, mime: info?.mimetype ?? 'application/octet-stream', data, caption: item.text, width: info?.w, height: info?.h, duration: info?.duration, waveform: waveform?.map((level) => level / 1024), ...still, forwarded: true })
       }
       // The engine closes it by itself later on. The person can be in that chat by now.
@@ -64,6 +77,7 @@ export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => vo
     // While it's locked nobody sees that, and afterwards nothing would say so.
     if (locked || (!sent && app.get().phase === 'locked')) forwardLeft()
     setBusy(null)
+    if (!sent) went.current = false
     if (sent) {
       say(`On its way to ${name}`)
       // Someone can have closed this one and opened the next.
