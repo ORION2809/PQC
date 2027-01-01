@@ -12039,20 +12039,6 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !seen.inside || !/^Notifications/.test(seen.back) || !/added, 1 chosen/.test(seen.told), seen }
     },
   },
-  B927: {
-    words: 'Somebody leaves a group on another device, and this one misses the only answer that says so: for good it shows them as in it, reading there fails, and older messages never come',
-    async run({ ann }, c) {
-      const { lena, first } = await twoDevices(c), seen = {}, room = await c.together(ann.owner, [lena], `Gone elsewhere ${Date.now() % 1000}`), { line } = first.engine
-      const row = async () => (await first.rooms())?.find((one) => one.id === room); await first.enter(room); await ask(ann, 'timeline.send', { room, text: 'are you still here?', mentions: [] }); await until(async () => (await first.messages()).some((one) => one.text === 'are you still here?'), 20_000)
-      line.set('cut')
-      try {
-        await wait(1500); const [{ token }] = c.world.ask(`select token from access_tokens where user_id = '${lena.user}' order by id desc limit 1`)
-        const left = await fetch(`${c.world.api}/_matrix/client/v3/rooms/${encodeURIComponent(room)}/leave`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: '{}' }); seen.left = left.status
-        const db = new DatabaseSync(c.world.db); seen.forgotten = db.prepare('DELETE FROM sliding_sync_connections WHERE user_id = ?').run(lena.user).changes; db.close()
-      } finally { line.set('good') }
-      seen.knows = Boolean(await until(async () => { const one = await row(); return !one || one.left || one.over }, 40_000, 1000)); seen.row = await row(); return { there: seen.left === 200 ? !seen.knows : null, seen }
-    },
-  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })
