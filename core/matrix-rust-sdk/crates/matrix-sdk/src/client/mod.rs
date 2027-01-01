@@ -98,7 +98,7 @@ use ruma::{
     presence::PresenceState,
     push::Ruleset,
     serde::Raw,
-    time::Instant,
+    time::{Instant, SystemTime},
 };
 use serde::de::{DeserializeOwned, Error as _};
 use tokio::sync::{Mutex, OnceCell, RwLock, RwLockReadGuard, broadcast, mpsc::unbounded_channel};
@@ -176,6 +176,28 @@ type NotificationHandlerFn =
     Box<dyn Fn(Notification, Room, Client) -> NotificationHandlerFut + Send + Sync>;
 #[cfg(target_family = "wasm")]
 type NotificationHandlerFn = Box<dyn Fn(Notification, Room, Client) -> NotificationHandlerFut>;
+
+/// How long a connection has held, by both clocks of this device.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Steady {
+    pub(crate) since: Instant,
+    pub(crate) last: (Instant, SystemTime),
+}
+
+impl Steady {
+    /// The one that goes on after the server has answered once more.
+    pub(crate) fn after(before: Option<Self>, now: Instant, shown: SystemTime) -> Self {
+        let before = before.filter(|before| before.runs_on(now, shown));
+        Self { since: before.map_or(now, |before| before.since), last: (now, shown) }
+    }
+
+    /// While a device sleeps only one of its clocks goes on.
+    fn runs_on(&self, now: Instant, shown: SystemTime) -> bool {
+        const A_LITTLE: Duration = Duration::from_secs(30);
+        let expected = self.last.1 + now.saturating_duration_since(self.last.0);
+        shown.duration_since(expected).unwrap_or_else(|earlier| earlier.duration()) < A_LITTLE
+    }
+}
 
 /// Says whether a message may go to this room as the room is now, or why not.
 ///
@@ -461,6 +483,10 @@ pub(crate) struct ClientInner {
     /// have changed, see [`Client::heard_after()`].
     pub(crate) heard: std::sync::Mutex<(Option<Instant>, Option<Instant>)>,
 
+    /// Since when it has heard about its rooms without a break, see
+    /// [`Client::heard_without_a_break()`].
+    pub(crate) steady: std::sync::Mutex<Option<Steady>>,
+
     /// A central cache for events.
     pub(crate) event_cache: OnceCell<EventCache>,
 
@@ -603,6 +629,7 @@ impl ClientInner {
             well_known_lookup_disabled: StdRwLock::new(well_known_lookup_disabled),
             sync_beat: event_listener::Event::new(),
             heard: Default::default(),
+            steady: Default::default(),
             event_cache: OnceCell::new(),
             send_queue_data: send_queue,
             latest_events: OnceCell::new(),
@@ -4803,6 +4830,16 @@ impl Client {
             }
             beat.await;
         }
+    }
+
+    /// Since when, and until when, the server has told this client about its
+    /// rooms without a break. Nothing if it's offline, or slept since.
+    ///
+    /// What a client says about a room that it hasn't heard of for hours may
+    /// have changed long ago.
+    pub fn heard_without_a_break(&self) -> Option<(Instant, Instant)> {
+        let steady = (*self.inner.steady.lock().unwrap())?;
+        steady.runs_on(Instant::now(), SystemTime::now()).then_some((steady.since, steady.last.0))
     }
 
     /// Ask this before every message, right where the room key is shared.

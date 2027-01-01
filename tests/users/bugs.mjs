@@ -8210,7 +8210,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       const key = (await shown.locator('span').allTextContents()).join(' '); await wait(1000); await ria.crash(300); await make.waitFor({ timeout: 60_000 })
       const link = page.getByRole('button', { name: 'I already kept the one from before' }); seen.asks = Boolean(await until(() => link.count(), 5000)); if (!seen.asks) { await make.click(); return { there: true, seen } }
       const type = async (words) => { await page.getByLabel('Recovery key').fill(words); await page.getByRole('dialog').getByRole('button', { name: 'Go on' }).click(); await wait(2500) }
-      await link.click(); await type(old); seen.wrong = await page.getByRole('dialog').getByText('doesn’t open your account').count(); seen.stays = (await ria.look()).state
+      await link.click(); await type(old); seen.wrong = await page.getByRole('dialog').getByText('isn’t the one that the server shows').count(); seen.stays = (await ria.look()).state
       await type(key); seen.goes = Boolean(await until(async () => (await ria.look()).heading === 'home', 20_000)); if (seen.goes) ria.owner.key = key
       return { there: !seen.wrong || seen.stays !== 'needs_recovery' || !seen.goes, seen }
     },

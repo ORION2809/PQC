@@ -834,6 +834,9 @@ impl SlidingSync {
         let mut heard = self.inner.client.inner.heard.lock().unwrap();
         if about_rooms {
             heard.0 = at;
+            let mut steady = self.inner.client.inner.steady.lock().unwrap();
+            let shown = ruma::time::SystemTime::now();
+            *steady = at.map(|now| crate::client::Steady::after(*steady, now, shown));
         }
         if self.is_e2ee_enabled() {
             heard.1 = at;
@@ -3153,6 +3156,26 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn test_a_device_that_slept_hasnt_heard_without_a_break() {
+        use ruma::time::{Instant, SystemTime};
+
+        use crate::client::Steady;
+
+        let (now, shown) = (Instant::now(), SystemTime::now());
+        let second = Duration::from_secs(1);
+        let first = Steady::after(None, now, shown);
+        let next = Steady::after(Some(first), now + 60 * second, shown + 61 * second);
+        assert_eq!(next.since, now);
+
+        // Hours have passed, and only one of the clocks knows.
+        let later = now + 61 * second;
+        let slept = Steady::after(Some(next), later, shown + 7200 * second);
+        assert_eq!(slept.since, later);
+        // Or somebody has set it back.
+        assert_eq!(Steady::after(Some(next), later, shown - 7200 * second).since, later);
+    }
+
     #[async_test]
     async fn test_news_are_about_rooms_and_about_devices() -> Result<()> {
         let server = MockServer::start().await;
@@ -3185,6 +3208,9 @@ mod tests {
         keys.sync_once().await?;
         client.heard_after(Some(between)).await;
 
+        let (since, until) = client.heard_without_a_break().unwrap();
+        assert!(since < between && until > between);
+
         // That was before the next break.
         let later = ruma::time::Instant::now();
         assert!(tokio::time::timeout(wait, client.heard_after(Some(later))).await.is_err());
@@ -3192,6 +3218,10 @@ mod tests {
         // Without another break nobody waits. A connection that breaks says so by itself.
         client.heard_after(None).await;
         drop(_mock_guard);
+        let mut stream = pin!(rooms.sync());
+        assert!(stream.next().await.unwrap().is_err());
+        assert!(client.heard_without_a_break().is_none());
+        drop(stream);
         let mut stream = pin!(keys.sync());
         assert!(stream.next().await.unwrap().is_err());
         assert!(tokio::time::timeout(wait, client.heard_after(None)).await.is_err());

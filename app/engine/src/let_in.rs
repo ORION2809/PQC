@@ -101,6 +101,8 @@ const MOST_ASKED: usize = 20;
 const ASK_AGAIN: Duration = Duration::from_secs(5 * 60);
 /// So long the question who somebody is waits for an answer of the server.
 const WITHOUT_AN_ANSWER: Duration = Duration::from_secs(60);
+/// So long it waits in a group that this user has only just come into.
+const JUST_CAME: Duration = Duration::from_secs(20);
 /// Before it is asked again if nobody's words came.
 const ASK_SOON: Duration = Duration::from_secs(20);
 /// How long each one leaves it to the others to say it, when somebody has gone whose words it was.
@@ -135,6 +137,8 @@ type Fine = BTreeMap<(OwnedUserId, String), String>;
 
 /// After so long everybody who is online has heard that somebody was let in, in milliseconds.
 const HEARD_BY_THEN: u64 = 10 * 60 * 1000;
+/// And after so long a device that comes back has looked at what it missed.
+const CAUGHT_UP: Duration = Duration::from_secs(60);
 
 /// So many are kept for each. If one of them turns out to be somebody else, the word of the next one counts.
 const MOST_WORDS: usize = 3;
@@ -1550,17 +1554,37 @@ pub(crate) async fn who_is_out(room: &Room) -> Vec<Out> {
     let Ok(book) = load::<Book>(&room.client(), &key(room)).await else {
         return Vec::new();
     };
-    let now = right_now();
-    let since = now.saturating_sub(SAID_FOR);
-    let out = book.out_here.values();
-    // Not to the second: whoever reads many messages looks at each word once.
-    let still = Some(now - now % HEARD_BY_THEN);
-    out.filter(|out| out.at >= since && !book.words.has(&out.user))
-        .map(|out| Out {
-            still,
-            ..out.clone()
-        })
-        .collect()
+    let since = right_now().saturating_sub(SAID_FOR);
+    let heard = heard_until(&room.client());
+    let out = book.out_here.into_values();
+    let mut all = Vec::new();
+    for mut out in out.filter(|out| out.at >= since) {
+        if book.words.has(&out.user) {
+            continue;
+        }
+        // The server says that they're here again. Who let them in can be among what this device hasn't got yet.
+        let is_here = room.get_member_no_sync(&out.user).await;
+        let is_here =
+            is_here.map(|here| here.is_some_and(|here| THERE.contains(here.membership())));
+        out.still = heard.filter(|_| !is_here.unwrap_or(true));
+        all.push(out);
+    }
+    all
+}
+
+const THERE: [MembershipState; 2] = [MembershipState::Join, MembershipState::Invite];
+
+/// Until when this device has heard of everything in its chats, by the server's clock. Nothing if it's offline, or
+/// was until a moment ago: what happened meanwhile is looked at one after the other.
+fn heard_until(client: &Client) -> Option<u64> {
+    let (since, last) = client.heard_without_a_break()?;
+    if since.elapsed() < CAUGHT_UP {
+        return None;
+    }
+    let now = crate::clock::there_for_sure()?;
+    let until = now.saturating_sub(u64::try_from(last.elapsed().as_millis()).ok()?);
+    // Not to the second, or every message of a month would be another word.
+    Some(until - until % HEARD_BY_THEN)
 }
 
 /// As long as this is there, the user is taking somebody out.
@@ -2667,9 +2691,14 @@ pub(crate) async fn strangers_by_now(room: &Room) -> Result<Vec<OwnedUserId>> {
 /// answers.
 pub(crate) async fn strangers_to_ask_about(room: &Room) -> Result<Vec<OwnedUserId>> {
     let began = Instant::now();
+    // Whoever made the group may still be saying whom they let in, and a slow line takes a while with that.
+    let own = room.get_member_no_sync(room.own_user_id()).await?;
+    let came = own.as_ref().and_then(since).unwrap_or(0);
+    let just_came = right_now().saturating_sub(came) < 2 * 60 * 1000;
     loop {
         let (strangers, was_asked) = strangers_and_whether_asked(room).await?;
-        if strangers.is_empty() || was_asked || began.elapsed() > WITHOUT_AN_ANSWER {
+        let is_early = just_came && began.elapsed() < JUST_CAME;
+        if strangers.is_empty() || was_asked && !is_early || began.elapsed() > WITHOUT_AN_ANSWER {
             return Ok(strangers);
         }
         tokio::time::sleep(ON_ITS_WAY / 2).await;
@@ -2916,9 +2945,16 @@ pub(crate) async fn known_otherwise(
 }
 
 /// Whether those who say who somebody is agree that it's `now`, or say what they were called `earlier`.
+///
+/// In a large group somebody is always away, and goes on saying the old name until they're back. So it's enough if
+/// more than twice as many know better, and at least three: one who helps the server is never that many.
 fn is_said_by_all(names: &[&String], now: &String, earlier: &[String]) -> bool {
-    let mut others = names.iter().filter(|name| **name != now);
-    names.contains(&now) && others.all(|name| earlier.contains(name))
+    let right = names.iter().filter(|name| **name == now).count();
+    let wrong = names
+        .iter()
+        .filter(|name| **name != now && !earlier.contains(name));
+    let wrong = wrong.count();
+    right > 0 && (wrong == 0 || right >= 3 && right > 2 * wrong)
 }
 
 async fn known_otherwise_in(
@@ -3725,7 +3761,7 @@ pub(crate) fn error(strangers: &[OwnedUserId]) -> Error {
     Error::new(
         "not_let_in",
         format!(
-            "Not sent: nobody you know let {} into this group.",
+            "Not sent: nobody you know says that {} belongs in this group.",
             names.join(", ")
         ),
     )
@@ -4381,6 +4417,10 @@ mod tests {
         // Somebody hasn't heard yet that they have a new one, and this device saw the one from before.
         assert!(agree(&[&wrong, &right], &right, &[wrong.clone()]));
         assert!(!agree(&[&wrong], &right, &[wrong.clone()]));
+        // One of many has been away since then, and who asks has only just come.
+        assert!(!agree(&[&wrong, &right, &right], &right, &[]));
+        assert!(agree(&[&right, &wrong, &right, &right], &right, &[]));
+        assert!(!agree(&[&right, &wrong, &right, &right, &wrong], &right, &[]));
     }
 
     /// Mia and Max were taken out. Max let Mia in again just before that, and only some have heard of it.
