@@ -47,6 +47,9 @@ for _ in $(seq 30); do
     [ "$(sql -c "select count(*) from scheduled_tasks where status in ('scheduled', 'active')")" = 0 ] && break
   sleep 5
 done
+# Somebody still reads what was there before, as Synapse does now and then.
+(echo "begin isolation level repeatable read; select count(*) from device_inbox;"; sleep 15; echo "commit;") | sql > /dev/null &
+sleep 1
 systemctl start nacre-forget
 journalctl -u nacre-forget --no-pager -o cat | grep nacre-forget: | tail -1
 
@@ -72,6 +75,9 @@ is "$(sql -c 'select count(*) from devices where ip is not null and last_seen < 
 is "$(sql -c 'select count(*) from user_daily_visits where timestamp < (extract(epoch from now()) * 1000)::bigint - 7 * 86400000')" 0 "nothing says on which days someone used it"
 is "$(find $files -type f | wc -l)" "$(sql -c "select count(*) from local_media_repository m where exists (select 1 from profiles p where p.avatar_url like '%/' || m.media_id) or exists (select 1 from room_memberships r where r.avatar_url like '%/' || m.media_id) or exists (select 1 from room_stats_state r where r.avatar like '%/' || m.media_id)")" "only pictures of people and groups are left"
 runuser -u postgres -- psql -qX -c checkpoint
+for one in $(grep -raFlf "$samples" /var/lib/postgresql/*/main/base); do
+  echo "     $one: $(sql -c "select coalesce(pg_filenode_relation(0, $(basename "$one" | cut -d. -f1))::regclass::text, 'of no table')")"
+done
 is "$(grep -raFlf "$samples" /var/lib/postgresql/*/main/base | wc -l)" 0 "PostgreSQL's files on the disk don't hold them either"
 echo "     in its log of changes, which it writes over by and by: $(grep -raFlf "$samples" /var/lib/postgresql/*/main/pg_wal | wc -l) files"
 echo "Still there: $(sql -c 'select count(*) from users') accounts, $(sql -c 'select count(*) from rooms') chats with $(sql -c "select count(*) from current_state_events where type = 'm.room.member'") memberships, $(sql -c 'select count(*) from e2e_room_keys') sealed keys, $(sql -c 'select count(*) from receipts_linearized') read marks"
