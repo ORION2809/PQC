@@ -65,6 +65,9 @@ const REPEAT: [u64; 2] = [25 * 1000, 10 * 60 * 1000];
 struct Gone {
     /// When they did, in milliseconds since 1970.
     at: u64,
+    /// When they said so first. Until the server has heard it, it's said anew.
+    #[serde(default)]
+    since: u64,
     /// When this device heard of it from another one. That can be long after.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     heard: Option<u64>,
@@ -331,6 +334,7 @@ impl Active {
                     .await
                     .min(words_until() + CLOCKS_DIFFER),
             ),
+            since: crate::clock::to_sign(),
             heard: None,
             tell: Some(TRIES),
             told: 0,
@@ -354,7 +358,35 @@ impl Active {
             room.leave().await?;
             return Ok(());
         }
-        let word = self.word(room, announced).await;
+        self.delete_by(room, self.word(room, announced).await).await
+    }
+
+    /// A chat that was left halfway, unless somebody has let this person in again since. Returns whether the list of chats
+    /// changed.
+    pub(crate) async fn go_on_leaving(&self, room: &Room) -> Result<bool> {
+        let Some(before) = all(&self.client).await.remove(room.room_id()) else {
+            return Ok(false);
+        };
+        // Said again with each try, and somebody can have let them in between two.
+        let since = if before.since == 0 {
+            before.at
+        } else {
+            before.since
+        };
+        // They left on another device too, and were asked back there. The server alone can't say so: somebody who only
+        // has a new name looks like that as well.
+        if crate::let_in::was_let_in_since(room, since).await? {
+            self.is_back(room).await?;
+            return Ok(false);
+        }
+        rooms::hand_over_later(room).await;
+        let mut word = self.word(room, before.announced).await;
+        word.since = since;
+        self.delete_by(room, word).await?;
+        Ok(true)
+    }
+
+    async fn delete_by(&self, room: &Room, word: Gone) -> Result<()> {
         // Before and after, because the app can be closed in between, and until it's left the server
         // still lists it.
         for left in [false, true] {
@@ -673,6 +705,7 @@ impl Active {
                 gone.entry(room).or_insert(Gone {
                     // A clock that is ahead doesn't reach into the future.
                     at: at.min(words_until()),
+                    since: 0,
                     heard: Some(crate::clock::written_down()),
                     tell: None,
                     told: 0,
@@ -736,17 +769,8 @@ impl Active {
                         && gone[id].next == NOT_YET
                         && (gone[id].announced || rooms::is_with_blocked(&room).await) =>
                 {
-                    // They left on another device too, and were asked back there. The server alone can't say so: one of
-                    // the others has to have let them in since.
-                    if crate::let_in::let_in_at(&room, room.own_user_id()).await > gone[id].at
-                        && crate::let_in::came_since(&room, gone[id].at).await
-                    {
-                        self.is_back(&room).await?;
-                        continue;
-                    }
-                    rooms::hand_over_later(&room).await;
-                    match self.delete_chat(&room, gone[id].announced).await {
-                        Ok(()) => changed = true,
+                    match self.go_on_leaving(&room).await {
+                        Ok(went) => changed |= went,
                         Err(error) => tracing::info!("A chat is left later: {error}"),
                     }
                 }
@@ -1046,6 +1070,7 @@ mod tests {
         let now = 1_000 * day;
         let word = |at: u64, heard: Option<u64>| Gone {
             at,
+            since: 0,
             heard,
             tell: None,
             told: 0,

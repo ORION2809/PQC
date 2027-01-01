@@ -405,8 +405,7 @@ impl Engine {
                             if room.state() != RoomState::Joined {
                                 return;
                             }
-                            hand_over_later(&room).await;
-                            if active.delete_chat(&room, true).await.is_ok() {
+                            if active.go_on_leaving(&room).await.is_ok() {
                                 if let Ok(list) = room_list(&active).await {
                                     engine.emit("rooms.list", list);
                                 }
@@ -2381,6 +2380,7 @@ async fn say_how_long(room: Room, seconds: u64) {
 async fn time_it_as_signed(room: Room, seconds: u64) {
     for wait in [6, 30, 300] {
         tokio::time::sleep(Duration::from_secs(wait)).await;
+        // By then the word of whoever set a newer one is here, see `timer::catch_up`.
         let Ok(Some(said)) = timer::said(&room).await else {
             return;
         };
@@ -2388,9 +2388,8 @@ async fn time_it_as_signed(room: Room, seconds: u64) {
             return;
         }
         let there = disappearing_at_the_server(&room).await;
-        // A newer one can be somebody's whose word isn't here yet.
         let is_older = there.as_ref().is_none_or(|there| said.is_after(there));
-        if is_older && there.and_then(|there| there.seconds).unwrap_or(0) != seconds {
+        if (is_older || wait > 6) && there.and_then(|there| there.seconds).unwrap_or(0) != seconds {
             let content = json!({ "seconds": seconds });
             let said = room.send_state_event_raw(DISAPPEARING, "", content);
             if let Err(error) = crate::error::soon(said).await {

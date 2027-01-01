@@ -1339,12 +1339,6 @@ pub(crate) async fn is_out(room: &Room, user: &UserId) -> bool {
 
 /// Whether they're in the chat, as the server says it now, and since when.
 async fn their_place(room: &Room, user: &UserId) -> Option<(String, u64)> {
-    let event = their_event(room, user).await?;
-    let what = event["content"]["membership"].as_str()?;
-    Some((what.to_owned(), event["origin_server_ts"].as_u64()?))
-}
-
-async fn their_event(room: &Room, user: &UserId) -> Option<Value> {
     let mut ask = get_state_event_for_key::v3::Request::new(
         room.room_id().to_owned(),
         StateEventType::RoomMember,
@@ -1352,19 +1346,15 @@ async fn their_event(room: &Room, user: &UserId) -> Option<Value> {
     );
     ask.format = get_state_event_for_key::v3::StateEventFormat::Event;
     let answer = crate::error::soon(room.client().send(ask)).await.ok()?;
-    serde_json::from_str(answer.event_or_content.get()).ok()
+    let event: Value = serde_json::from_str(answer.event_or_content.get()).ok()?;
+    let what = event["content"]["membership"].as_str()?;
+    Some((what.to_owned(), event["origin_server_ts"].as_u64()?))
 }
 
-/// Whether this user came into the chat after that, as far as the server says.
-pub(crate) async fn came_since(room: &Room, at: u64) -> bool {
-    let Some(event) = their_event(room, room.own_user_id()).await else {
-        return false;
-    };
-    let since = event["origin_server_ts"].as_u64().unwrap_or(0);
-    // Whoever gives themselves another name or picture comes in anew, as the server writes it down.
-    let was_in = event["unsigned"]["prev_content"]["membership"] == "join";
-    // The times are the server's, and known here to about a second.
-    event["content"]["membership"] == "join" && !was_in && since > at.saturating_add(10_000)
+/// Whether one of the others has let this user in after that.
+pub(crate) async fn was_let_in_since(room: &Room, at: u64) -> Result<bool> {
+    learn(room).await?;
+    Ok(let_in_at(room, room.own_user_id()).await > at)
 }
 
 /// Not later than now, though this device knows the server's time only to about a second. Otherwise
@@ -1374,7 +1364,7 @@ async fn about_now(room: &Room, user: &UserId) -> u64 {
     now.max(let_in_at(room, user).await)
 }
 
-pub(crate) async fn let_in_at(room: &Room, user: &UserId) -> u64 {
+async fn let_in_at(room: &Room, user: &UserId) -> u64 {
     let book = load::<Book>(&room.client(), &key(room)).await;
     book.map_or(0, |book| book.words.at.get(user).copied().unwrap_or(0))
 }

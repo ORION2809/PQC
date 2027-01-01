@@ -339,7 +339,7 @@ pub(crate) async fn say_who_is_out(client: &Client) -> Result<(bool, Option<Dura
         let all = rest
             .iter()
             .all(|device| said.was_heard(&devices::mark(device)));
-        return Ok((all, said.next(today)));
+        return Ok((all, said.next(devices.iter().map(devices::mark), today)));
     }
     let mut missed = BTreeSet::new();
     for known in who_is_out(client).await? {
@@ -356,7 +356,8 @@ pub(crate) async fn say_who_is_out(client: &Client) -> Result<(bool, Option<Dura
         }
     })
     .await?;
-    Ok((missed.is_empty(), now.and_then(|now| now.next(today))))
+    let next = now.and_then(|now| now.next(devices.iter().map(devices::mark), today));
+    Ok((missed.is_empty(), next))
 }
 
 /// Something that is said more than once. An app that is closed right when it gets it doesn't get it from the server a
@@ -391,12 +392,12 @@ impl Said {
         })
     }
 
-    /// When somebody hears it once more.
-    fn next(&self, now: u64) -> Option<Duration> {
-        let to = self.to.values();
-        let to = to.filter(|(often, _)| usize::from(*often) <= SAY_AGAIN.len());
-        let next = to.map(|(_, next)| next.saturating_sub(now)).min();
-        next.map(|next| Duration::from_millis(next.max(1000)))
+    /// When one of these hears it once more. Whoever was to hear it by now couldn't be reached, and that has a pause of
+    /// its own.
+    fn next(&self, marks: impl Iterator<Item = String>, now: u64) -> Option<Duration> {
+        let to = marks.filter_map(|mark| self.to.get(&mark));
+        let to = to.filter(|(often, next)| usize::from(*often) <= SAY_AGAIN.len() && *next > now);
+        to.map(|(_, next)| Duration::from_millis(next - now)).min()
     }
 
     fn was_heard(&self, mark: &str) -> bool {
@@ -1768,6 +1769,22 @@ mod tests {
         let minute = 60 * 1000;
         let after = [0, minute / 2, minute * 21 / 2, minute * 21 / 2 + DAY];
         assert_eq!(times, after.map(|time| 100 * DAY + time));
+    }
+
+    #[test]
+    fn who_was_removed_is_said_again_to_those_who_are_there() {
+        let mut said = Said::anew();
+        let next = |said: &Said, marks: &[&str], now| {
+            let marks = marks.iter().map(|mark| (*mark).to_owned());
+            said.next(marks, now).map(|next| next.as_secs())
+        };
+        assert_eq!(next(&said, &["phone"], DAY), None);
+        said.was_said("phone", DAY);
+        assert_eq!(next(&said, &["phone", "tablet"], DAY + 1000), Some(29));
+        // It signed itself out, and the other one never heard it.
+        assert_eq!(next(&said, &["tablet"], DAY + 1000), None);
+        // It was to hear it just now, and couldn't be reached. The growing pause is for that.
+        assert_eq!(next(&said, &["phone"], DAY + 60_000), None);
     }
 
     #[test]

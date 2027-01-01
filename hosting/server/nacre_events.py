@@ -11,6 +11,7 @@ with which the app makes it, or none are taken.
 
 import base64
 import json
+import math
 import re
 import secrets
 import time
@@ -144,8 +145,8 @@ ABOUT_ITSELF = re.compile(r"/_matrix/client/[^/]+/(delete_devices|keys/(?:claim|
 # is thrown away when it gets too much, see nacre-guard, and so would be what the owner sent. The share of its own is
 # for the owner's new phone, while somebody else uses up the rest.
 MOST = {"keys": (2_000_000, 20_000_000), "words": (100_000, 1_000_000)}
-# So many devices get a share of their own in an hour.
-SHARES = 20
+# So many devices get a share of their own in an hour, and the next ones at least this.
+SHARES, LITTLE = 20, {"keys": 100_000, "words": 20_000}
 # What nacre-guard counts for each of them beside what stands in it.
 PER_KEY, PER_WORD = 200, 500
 IDENTITY = re.compile(r"/_matrix/client/[^/]+/keys/device_signing/upload/?")
@@ -371,15 +372,17 @@ class Events:
         raise SynapseError(400, "An identity has three keys", Codes.BAD_JSON)
 
     async def was_ever_approved(self, user, device):
-        """By this identity of the user, or by one from before."""
+        """By which identity of the user, this one or one from before, and its signature."""
+        found = (await self.keys_of(user, device) or {}).get("signatures", {}).get(user, {})
         of_user = {"user_id": user, "keytype": "self_signing"}
-        rows = await self.api._store.db_pool.simple_select_list("e2e_cross_signing_keys", of_user, ("keydata",), "nacre_identities")
-        for (signing,) in rows[-50:]:
+        # Somebody can have made any number of them since.
+        rows = await self.api._store.db_pool.simple_select_list("e2e_cross_signing_keys", of_user, ("keydata",), "nacre_identities") if found else []
+        for (signing,) in rows:
             signing = json.loads(signing)
             by = next(iter(signing.get("keys", {})), None)
-            if by and await self.signature_of(user, device, signing, by):
-                return True
-        return False
+            if by in found and (signature := await self.signature_of(user, device, signing, by)):
+                return by, signature
+        return None
 
     async def is_about_itself(self, path, request, user, device):
         """It may ask the user's other devices to approve it, and look whether a password is right."""
@@ -389,6 +392,8 @@ class Events:
         try:
             asked = request.content.read()
             length, asked = len(asked), json.loads(asked)
+            # Synapse keeps six letters for one that isn't among the first hundred or so.
+            length = max(length, len(json.dumps(asked)))
             if kind[1] != "sendToDevice":
                 every = [asked.get(one) or {} for one in ("one_time_keys", "fallback_keys", "org.matrix.msc2732.fallback_keys")]
                 self.spend(user, device, "keys", length + PER_KEY * sum(map(len, every)))
@@ -417,8 +422,12 @@ class Events:
     def spend(self, user, device, what, length):
         own, of_all = MOST[what]
         # Each sign-in would bring another share otherwise.
-        has_own = (user, what, device) in self.spent or self.fits((user, what, ("shares",)), 1, SHARES)
-        if not (has_own and self.fits((user, what, device), length, own)) and not self.fits((user, what, None), length, of_all):
+        mine = (user, what, device)
+        has_own = time.monotonic() - self.spent.get(mine, (-math.inf, 0))[0] < 60 * 60
+        # Booked only for what fits into it.
+        if length > own or not has_own and not self.fits((user, what, ("shares",)), 1, SHARES):
+            mine, own = (*mine, "little"), LITTLE[what]
+        if not self.fits(mine, length, own) and not self.fits((user, what, None), length, of_all):
             wait = {"retry_after_ms": 10 * 60 * 1000}
             raise SynapseError(429, "That's enough until somebody approves this device", Codes.LIMIT_EXCEEDED, wait)
 
@@ -477,13 +486,11 @@ class Events:
     async def with_proofs(self, user, devices):
         """With a proof of who somebody is they get a ticket for a call. It lasts an hour, whatever becomes of the
         device that asked for it."""
-        signing = await self.api._store.get_e2e_cross_signing_key(user, "self_signing") or {}
-        by = next(iter(signing.get("keys", {})), None)
-        approved = {device: await self.signature_of(user, device, signing, by) for device in devices} if by else {}
-        approved = {device: signature for device, signature in approved.items() if signature}
+        approved = {device: await self.was_ever_approved(user, device) for device in devices}
+        approved = {device: by for device, by in approved.items() if by}
         # First, or it's missing if something goes wrong after that.
         # In the tests somebody takes a device off the server by hand, as if the server had been put back to a copy.
-        for device, signature in approved.items() if not self.free else ():
+        for device, (by, signature) in approved.items() if not self.free else ():
             # What stood beside the keys is gone with them, and `was_approved` looks here.
             if not await self.was_approved(user, device):
                 row = {"user_id": user, "key_id": by, "target_user_id": user, "target_device_id": device, "signature": signature}

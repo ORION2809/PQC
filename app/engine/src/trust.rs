@@ -1879,14 +1879,15 @@ impl Engine {
             // And what the user had muted couldn't be read before.
             active.aside.notify_one();
             active.blocked.notify_one();
+            // The server didn't take that from a device that nobody had approved.
+            let here = client.clone();
+            active.spawn(async move { Self::call_it_by_its_name(&here).await });
             if let Some(changed) = active.people_changed.get() {
                 for room in client.joined_rooms() {
                     let _ = changed.send(room.room_id().to_owned());
                 }
             }
         }
-        // The server didn't take that from a device that nobody had approved.
-        Self::call_it_by_its_name(client).await;
         // What was written here before waits for nothing else.
         client.send_queue().try_again_as_verified().await;
     }

@@ -325,6 +325,8 @@ word = lambda i: may("PUT", f"sendToDevice/m.dummy/long{i}", {"messages": {ben["
 fits({word(i) for i in range(20)} == {200, 429}, "nor fills what waits for the others")
 many = lambda i: may("POST", "keys/upload", {"one_time_keys": {f"odd{i}:AAAA{i}": long}})
 fits({many(i) for i in range(70)} == {200, 429}, "nor leaves keys without end")
+big = {"messages": {ben["user_id"]: {ben["device_id"]: {f"it{i}": long[:50_000] for i in range(3)}}}}
+fits({may("PUT", f"sendToDevice/m.dummy/big{i}", big) for i in range(25)} == {429}, "nor takes the shares of others with what doesn't fit")
 # While somebody does that, the owner signs in on a new phone.
 _, tablet = come(login | {"device_id": "NEWPHONE"})
 of_new = lambda method, path, body: ask(method, f"{CLIENT}/{path}", body, tablet["access_token"])[0]
@@ -356,7 +358,8 @@ def starts_over(who, master, signs):
 
 fits(starts_over(carl, master, signs) == (200, 200), "Carl has an identity")
 status, other = come(by_password)
-fits(starts_over(other, master_2, signs_2) == (200, 200), "somebody who knows the password makes another")
+result = starts_over(other, master_2, signs_2)
+fits(result == (200, 200), "somebody who knows the password makes another", result)
 fits(ask("POST", f"{CLIENT}/room_keys/version", backup, carl["access_token"])[0] == 403, "then the server wants the phone approved again")
 fits(ask("POST", f"{CLIENT}/delete_devices", {"auth": by_password, "devices": [other["device_id"]]}, carl["access_token"])[0] == 200, "but the phone can still sign that one out")
 ben = keep
