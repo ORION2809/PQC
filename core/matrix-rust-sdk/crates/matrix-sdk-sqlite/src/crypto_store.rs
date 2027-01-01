@@ -341,7 +341,7 @@ const DEHYDRATED_DEVICE_PICKLE_KEY: &str = "dehydrated_device_pickle_key";
 
 /// Small: nearly all are in the backup, and those aren't in here.
 const INDEX_OF_WHAT_ISNT_BACKED_UP: &str = "CREATE INDEX IF NOT EXISTS nacre_not_backed_up \
-    ON inbound_group_session (backed_up) WHERE backed_up = FALSE";
+    ON inbound_group_session (session_id) WHERE backed_up = FALSE";
 
 /// Not part of the upstream SDK: how the name of a custom value begins, see
 /// `SqliteCryptoStore::custom_name`.
@@ -2163,6 +2163,10 @@ mod tests {
         for _ in 0..2 {
             let store = SqliteCryptoStore::open(dir.path(), Some("secret")).await.unwrap();
             let conn = store.read().await.unwrap();
+            // To explain a query doesn't look whether another connection has changed the
+            // tables since this one read how they are.
+            let asks = "SELECT count(*) FROM inbound_group_session";
+            let _: i64 = conn.query_row(asks, (), |row| row.get(0)).await.unwrap();
             let plan: String = conn
                 .query_row(
                     "EXPLAIN QUERY PLAN \

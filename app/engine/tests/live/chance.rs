@@ -243,7 +243,8 @@ async fn lies_by_chance(server: &str, seed: u64) {
     let mut dice = Dice(seed.wrapping_mul(0xd134_2543_de82_ef95) | 1);
     let mut written: Vec<(String, String, String)> = Vec::new();
     // What each device has shown, and what its writer took back or changed since, or tried to.
-    let (mut seen, mut may_go) = (BTreeSet::new(), BTreeSet::new());
+    let mut seen = BTreeSet::<(usize, String, String)>::new();
+    let mut may_go = BTreeSet::<String>::new();
     let (mut after, mut fine, mut did_all) = (Vec::new(), 0, Vec::new());
     let steps = 60;
     for step in 0..steps {

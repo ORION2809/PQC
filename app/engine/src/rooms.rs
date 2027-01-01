@@ -2498,6 +2498,13 @@ pub(crate) async fn name_as_signed_everywhere(account: Weak<Active>) {
         {
             continue;
         }
+        // Another device of this user can have renamed it, and isn't believed yet.
+        if crate::devices::is_any_unclear(&room.client())
+            .await
+            .unwrap_or(true)
+        {
+            return;
+        }
         // The news of the last minute can still be on its way, and another admin can be about to say the same.
         let wait = rand::random_range(5..20);
         tokio::time::sleep(Duration::from_secs(wait)).await;

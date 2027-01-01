@@ -1493,7 +1493,7 @@ pub fn apply_redaction(
 
     // Not part of the upstream SDK: which message it was. Our own deletion of it,
     // which can go out later, says so.
-    #[cfg(feature = "e2e-encryption")]
+    #[cfg(feature = "post-quantum")]
     let names = [matrix_sdk_crypto::olm::PLACE, matrix_sdk_crypto::olm::PLACES]
         .map(|name| event_json.remove_entry(name));
 
@@ -1504,7 +1504,7 @@ pub fn apply_redaction(
         return None;
     }
 
-    #[cfg(feature = "e2e-encryption")]
+    #[cfg(feature = "post-quantum")]
     event_json.extend(names.into_iter().flatten());
 
     let raw = Raw::new(&event_json).expect("CanonicalJsonObject must be serializable");

@@ -442,6 +442,9 @@ struct Book {
     /// Who went, while nobody has looked yet at whom they let in before that.
     #[serde(default)]
     goodbyes: BTreeMap<OwnedUserId, Goodbye>,
+    /// As whom this device knew them without its user's other devices. Whoever told it that can be gone by now.
+    #[serde(default, skip_serializing_if = "Who::is_empty")]
+    knew: Who,
     /// What all of the user's others have heard from this device about it, encrypted. What the server says
     /// that they have doesn't count for that.
     #[serde(rename = "told_them", default, skip_serializing_if = "Option::is_none")]
@@ -477,26 +480,42 @@ pub(crate) struct Out {
     still: Option<u64>,
 }
 
-/// How often each of them was let in and out, and whether this device only heard so. And the name of the rest.
+/// How often each of them was let in and out, and whether this device only heard so. As whom it knows them. And
+/// the name of the rest.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Told {
     people: BTreeMap<OwnedUserId, (u64, u64, bool)>,
+    #[serde(default)]
+    who: Who,
     rest: String,
 }
 
+/// Where the book has as whom another device of this user knows the others.
+fn place_of_device(mark: &str) -> String {
+    format!("device {mark}")
+}
+
+fn device_in(place: &str) -> Option<&str> {
+    place.strip_prefix("device ")
+}
+
 impl Book {
-    /// As whom the others in the group know this person, and the user's other devices.
-    fn said_of(&self, user: &UserId) -> Vec<&String> {
-        self.who
-            .iter()
-            .filter(|(place, _)| {
-                let from = UserId::parse(place.as_str());
-                from.map_or(*place == NOTE, |from| {
-                    from != *user && self.words.has(&from)
-                })
-            })
-            .filter_map(|(_, who)| who.get(user))
-            .collect()
+    /// As whom the others in the group know this person, and the note of the user's own devices. And who says so.
+    fn said_by<'a>(&'a self, user: &'a UserId) -> impl Iterator<Item = (&'a String, &'a String)> {
+        let counts = move |place: &str| {
+            let from = UserId::parse(place);
+            from.map_or(place == NOTE, |from| from != *user && self.words.has(&from))
+        };
+        let all = self.who.iter().filter(move |(place, _)| counts(place));
+        all.filter_map(move |(place, who)| Some((place, who.get(user)?)))
+    }
+
+    /// Whether another device of this user said that it knows this person as that, one that `counts`. It's no
+    /// reason to doubt somebody if one says something else: it may have been off for a long time.
+    fn is_known_by_device(&self, user: &UserId, name: &str, counts: impl Fn(&str) -> bool) -> bool {
+        self.who.iter().any(|(place, who)| {
+            who.get(user).is_some_and(|one| one == name) && device_in(place).is_some_and(&counts)
+        })
     }
 }
 
@@ -915,7 +934,9 @@ impl Book {
         }
         self.read.clear();
         self.partly.clear();
-        self.who.retain(|place, _| place == NOTE);
+        self.who
+            .retain(|place, _| place == NOTE || device_in(place).is_some());
+        self.knew.clear();
         // The user's other devices may have forgotten the same, and hear all of it again.
         self.told = None;
         true
@@ -1223,6 +1244,16 @@ impl Book {
         }
         said.without_nameless();
         let heard = said.heard.unwrap_or_default();
+        // Of each of these it says all that it knows. Whom it names no more, it doesn't know any more.
+        let place = place_of_device(by);
+        let who = self.who.entry(place.clone()).or_default();
+        who.retain(|user, _| {
+            !said.words.inside.contains_key(user) && !said.words.outside.contains_key(user)
+        });
+        who.extend(said.who);
+        if who.is_empty() {
+            self.who.remove(&place);
+        }
         let before = self.words.clone();
         self.take_in(&said.words.clone().until(now), &heard);
         self.settle();
@@ -2463,7 +2494,8 @@ async fn ask_for_words_of(room: &Room, user: &UserId) -> Option<Result<Signed, (
 async fn read_with_care(room: &Room) -> Result<Book> {
     let client = room.client();
     let mut book: Book = load(&client, &key(room)).await?;
-    if !book.on_trust.is_empty() {
+    let is_any_named = book.who.keys().any(|place| device_in(place).is_some());
+    if !book.on_trust.is_empty() || is_any_named {
         let is_whole = room.are_members_synced();
         let there = everyone_there(room).await?;
         let out = client.encryption().who_is_kept_out().await;
@@ -2474,6 +2506,8 @@ async fn read_with_care(room: &Room) -> Result<Book> {
             mark == NOTE && !out.is_empty() || out.iter().any(|one| one.as_str() == id)
         };
         book = change(room, |book| {
+            book.who
+                .retain(|place, _| !device_in(place).is_some_and(&is_out));
             book.forget_whom_nobody_saw(&there, is_whole, is_out)
         })
         .await?;
@@ -3037,9 +3071,19 @@ async fn say_why(room: &Room, strangers: &[OwnedUserId]) {
 /// As whom this device knows the people in the book. Nobody whose changed identity the user hasn't
 /// looked at yet. And nobody who is only known from this group: that's what the server showed here,
 /// and told by one newcomer it would look right to the next one.
-async fn known_as(room: &Room, book: &Book) -> Result<Who> {
-    let encryption = room.client().encryption();
-    let mut who = Who::new();
+///
+/// And those of them whom it knows without the word of this user's other devices.
+async fn known_as(room: &Room, book: &Book) -> Result<(Who, Who)> {
+    let client = room.client();
+    let encryption = client.encryption();
+    let (mut who, mut without_devices) = (Who::new(), Who::new());
+    let out = encryption.who_is_kept_out().await;
+    let out = out.map_err(crate::disappearing::internal)?;
+    let unclear = crate::devices::unclear(&client).await?;
+    let counts = |mark: &str| {
+        let id = crate::devices::id_in(mark);
+        !unclear(mark) && !out.iter().any(|one| one.as_str() == id)
+    };
     let users: Vec<OwnedUserId> = book.words.inside.keys().cloned().collect();
     for user in users {
         if user != room.own_user_id()
@@ -3052,18 +3096,28 @@ async fn known_as(room: &Room, book: &Book) -> Result<Who> {
                 || book.hosts.contains(&user)
                 || book.old.contains(&user)
                 || identity.is_verified()
-                || book.said_of(&user).contains(&&name)
-                || accepted_as(&room.client(), &user).await?.as_ref() == Some(&name);
+                || book.knew.get(&user) == Some(&name)
+                || accepted_as(&client, &user).await?.as_ref() == Some(&name);
+            // Every device that was signed in once can write into the note.
+            let (note, others): (Vec<_>, Vec<_>) = book
+                .said_by(&user)
+                .filter(|(_, one)| **one == name)
+                .partition(|(place, _)| *place == NOTE);
+            let is_known = is_known || !others.is_empty();
+            if is_known || !note.is_empty() || book.is_known_by_device(&user, &name, counts) {
+                who.insert(user.clone(), name.clone());
+            }
             if is_known {
-                who.insert(user, name);
+                without_devices.insert(user, name);
             }
         }
     }
     let there = who.keys().cloned().collect();
     for user in known_otherwise_in(room, book, there, true).await? {
         who.remove(&user);
+        without_devices.remove(&user);
     }
-    Ok(who)
+    Ok((who, without_devices))
 }
 
 /// Whether this device sees somebody else here than the one whom the user's other devices know. Only what
@@ -3232,6 +3286,7 @@ async fn known_otherwise_in(
 ) -> Result<Vec<OwnedUserId>> {
     let client = room.client();
     let told = crate::own::load(&client).await?;
+    let is_any_out = crate::devices::is_any_out(&client).await?;
     let mut otherwise = Vec::new();
     for user in people {
         if user == room.own_user_id() {
@@ -3240,7 +3295,12 @@ async fn known_otherwise_in(
         // What the user's own device says about them counts more than what the others say.
         let names = match told.get(&user) {
             Some(told) => vec![told],
-            None => book.said_of(&user),
+            // Nobody brings the note up to date any more once one of them was removed.
+            None => {
+                let counts = |place: &String| !(is_any_out && place == NOTE);
+                let all = book.said_by(&user).filter(|(place, _)| counts(place));
+                all.map(|(_, name)| name).collect()
+            }
         };
         if names.is_empty() {
             continue;
@@ -3306,6 +3366,7 @@ impl Known {
         self.said.named = None;
         self.said.pictured = None;
         self.said.heard = Some(By::new());
+        self.said.who.clear();
     }
 }
 
@@ -3329,7 +3390,10 @@ pub(crate) async fn known(room: &Room, all: bool) -> Result<(Vec<Known>, Told)> 
     }
     book.is_sure(Some(&everyone_there(room).await?));
     let fine = known_as_then(room, &book).await?;
-    book.in_parts(&fine, told.as_ref())
+    // Only what it knows without them. Two would go on to confirm to each other what a third one said that was
+    // removed since.
+    let (_, who) = known_as(room, &book).await?;
+    book.in_parts(&fine, who, told.as_ref())
 }
 
 /// What this user's devices noted in the account counts only as long as none of them was removed. So a device that has
@@ -3359,7 +3423,12 @@ pub(crate) async fn tell_all_again(room: &Room) -> Result<()> {
 }
 
 impl Book {
-    fn in_parts(mut self, fine: &Fine, told: Option<&Told>) -> Result<(Vec<Known>, Told)> {
+    fn in_parts(
+        mut self,
+        fine: &Fine,
+        mut who: Who,
+        told: Option<&Told>,
+    ) -> Result<(Vec<Known>, Told)> {
         let heard = self.without_doubt(fine);
         let only_heard = |user: &UserId| heard.contains_key(user);
         let often = |all: &BTreeMap<OwnedUserId, u64>, user| all.get(user).copied().unwrap_or(0);
@@ -3375,12 +3444,14 @@ impl Book {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
-        let now = Told {
-            people: people.collect(),
-            rest,
-        };
+        let people: BTreeMap<_, _> = people.collect();
+        who.retain(|user, _| people.contains_key(user));
+        let now = Told { people, who, rest };
         let is_news = |(user, numbers): &(&OwnedUserId, &(u64, u64, bool))| {
-            told.is_none_or(|told| told.people.get(*user) != Some(*numbers))
+            told.is_none_or(|told| {
+                let name = now.who.get(*user);
+                told.people.get(*user) != Some(*numbers) || told.who.get(*user) != name
+            })
         };
         let all = now.people.iter().filter(is_news);
         let all: Vec<_> = all.map(|(user, _)| user).collect();
@@ -3401,6 +3472,10 @@ impl Book {
                 at: numbers(&self.words.at),
                 gone: numbers(&self.words.gone),
             };
+            let names = some.iter();
+            let names =
+                names.filter_map(|user| Some(((*user).clone(), now.who.get(*user)?.clone())));
+            part.said.who = names.collect();
             for user in some.iter().copied() {
                 if self.only_there(user) {
                     part.old.insert(user.clone());
@@ -3793,13 +3868,38 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
     let (name_is_lost, picture_is_lost) = nobody_says(room, &book, &words).await;
     let heard = book.without_doubt(&known_as_then(room, &book).await?);
     let left_alone = left_without_a_word(room, &book, &words).await?;
-    let (names_it, pictures_it) = (book.named_here, book.pictured_here);
-    book.named_here |= name_is_lost;
-    book.pictured_here |= picture_is_lost;
     let said = match words.remove(own) {
         Some(said) => said.read(room, own).await,
         None => None,
     };
+    let (mut names_it, mut pictures_it) = (book.named_here, book.pictured_here);
+    book.named_here |= name_is_lost;
+    book.pictured_here |= picture_is_lost;
+    // What a new device gave the group as a name or a picture isn't believed until the user says that it's
+    // theirs. But this one doesn't put an older one in its place.
+    let mut of_unclear = (None, None);
+    if let Some(said) = &said
+        && crate::devices::is_any_unclear(&room.client()).await?
+    {
+        let now = words_until() + CLOCKS_DIFFER;
+        let named = said.named.as_ref().filter(|one| {
+            let known = book.named.as_ref();
+            let is_newer = known.is_none_or(|known| known.order() < one.order());
+            is_newer && one.at <= now && one.is_fine()
+        });
+        let pictured = said.pictured.as_ref().filter(|one| {
+            let known = book.pictured.as_ref();
+            let is_newer = known.is_none_or(|known| known.order() < one.order());
+            is_newer && one.at <= now && one.picture.is_fine()
+        });
+        if named.is_some() {
+            (names_it, book.named_here) = (false, false);
+        }
+        if pictured.is_some() {
+            (pictures_it, book.pictured_here) = (false, false);
+        }
+        of_unclear = (named.cloned(), pictured.cloned());
+    }
     let mut noted = match own_note(room).await? {
         Some(note) => note.read(room, own).await,
         None => None,
@@ -3814,7 +3914,8 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
     book.words.that_fits(&book.out_here);
     let own_words = book.for_own_devices(noted.as_ref().map(|noted| &noted.words));
     let (said, noted) = (said.unwrap_or_default(), noted.unwrap_or_default());
-    let who = known_as(room, &book).await?;
+    let (who, without_devices) = known_as(room, &book).await?;
+    change(room, |book| book.knew.extend(without_devices)).await?;
     // Without a name for their keys it would be left out below, and published again and again.
     let left_alone: Vec<_> = (left_alone.into_iter())
         .filter(|user| who.contains_key(user))
@@ -3867,7 +3968,8 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
     to_say = to_say || is_repeat && may_say_it_again(room);
     // A device that hasn't heard yet what the group is called doesn't take that away from the others. It
     // doesn't say it to the group either.
-    let (named, pictured) = (book.named.clone(), book.pictured.clone());
+    let named = of_unclear.0.or_else(|| book.named.clone());
+    let pictured = of_unclear.1.or_else(|| book.pictured.clone());
     if !crate::devices::is_any_out(&room.client()).await? {
         book.named = book.named.or_else(|| noted.named.clone());
         book.pictured = book.pictured.or_else(|| noted.pictured.clone());
@@ -4761,7 +4863,14 @@ mod tests {
         let heard = super::By::from([(eve.clone(), by_bob)]);
         laptop.take_in(&said, &heard);
         let fine = super::Fine::from([((bob.clone(), "false".to_owned()), "false".to_owned())]);
-        let known = || laptop.clone().in_parts(&fine, None).unwrap().0.remove(0);
+        let known = || {
+            laptop
+                .clone()
+                .in_parts(&fine, Who::new(), None)
+                .unwrap()
+                .0
+                .remove(0)
+        };
         assert_eq!(known().said.heard.as_ref(), Some(&heard));
 
         let mut phone = Book::default();
@@ -4788,8 +4897,57 @@ mod tests {
         let mut book = laptop.clone();
         assert!(book.without_doubt(&right).is_empty());
         assert!(book.words.has(&dora) && !book.words.has(&eve));
-        let (parts, _) = laptop.in_parts(&right, None).unwrap();
+        let (parts, _) = laptop.in_parts(&right, Who::new(), None).unwrap();
         assert!(parts.iter().all(|part| !part.said.words.has(&eve)));
+    }
+
+    /// Without that a device doesn't say to the group that somebody belongs there whom another one of the user let in.
+    /// It wrote its words over those of the other one, which wrote them anew, and so on.
+    #[test]
+    fn a_device_hears_from_another_own_one_as_whom_it_knows_somebody() {
+        let eve = user_id!("@eve:x").to_owned();
+        let mut laptop = Book::default();
+        laptop.words.let_in(&eve);
+        laptop.mine.insert(eve.clone());
+        let fine = super::Fine::new();
+        let tells = |who: &str, told: Option<&super::Told>| {
+            let who = Who::from([(eve.clone(), who.to_owned())]);
+            laptop.clone().in_parts(&fine, who, told).unwrap()
+        };
+        let (mut parts, told) = tells("eve", None);
+        let now = 1_000_000;
+        let mut phone = Book::default();
+        phone.hear(parts.remove(0), false, now, now, "LAPTOP key");
+        assert!(phone.is_known_by_device(&eve, "eve", |_| true));
+        assert!(tells("eve", Some(&told)).0.is_empty());
+
+        // Another one is asked for itself, and may not count any more.
+        phone.hear(
+            tells("new", None).0.remove(0),
+            false,
+            now,
+            now,
+            "TABLET key",
+        );
+        assert!(phone.is_known_by_device(&eve, "eve", |_| true));
+        assert!(phone.is_known_by_device(&eve, "new", |_| true));
+        assert!(!phone.is_known_by_device(&eve, "new", |mark| mark != "TABLET key"));
+        // Nobody else in the group said it, so it isn't passed on, and it's no reason for a doubt.
+        assert_eq!(phone.said_by(&eve).count(), 0);
+
+        // The laptop doesn't know it any more.
+        let mut parts = laptop
+            .clone()
+            .in_parts(&fine, Who::new(), Some(&told))
+            .unwrap()
+            .0;
+        phone.hear(parts.remove(0), false, now, now, "LAPTOP key");
+        assert!(!phone.is_known_by_device(&eve, "eve", |_| true));
+        // It believed somebody else, maybe the wrong one.
+        let (mut parts, _) = tells("wrong", None);
+        parts[0].without_what_was_heard();
+        phone.hear(parts.remove(0), false, now, now, "LAPTOP key");
+        assert!(!phone.is_known_by_device(&eve, "wrong", |_| true));
     }
 
     /// Another device of the user can have been removed a moment ago, or believe the wrong Bob.
@@ -4971,25 +5129,28 @@ mod tests {
         }
         let mut other = Book::default();
         let nobody = super::Fine::new();
-        let (parts, told) = book.clone().in_parts(&nobody, None).unwrap();
+        let all = book.words.inside.keys();
+        let who: Who = all.map(|user| (user.clone(), "f".repeat(43))).collect();
+        let (parts, told) = book.clone().in_parts(&nobody, who.clone(), None).unwrap();
         for part in parts {
             assert!(serde_json::to_string(&part).unwrap().len() < 30_000);
             other.hear(part, false, now, now, "");
         }
         assert_eq!(other.words.inside, book.words.inside);
         assert_eq!(other.words.outside, book.words.outside);
+        assert_eq!(other.who[&super::place_of_device("")], who);
 
         // After that they hear only what is new.
         assert!(
             book.clone()
-                .in_parts(&nobody, Some(&told))
+                .in_parts(&nobody, who.clone(), Some(&told))
                 .unwrap()
                 .0
                 .is_empty()
         );
         let eve = user_id!("@eve:x");
         book.words.let_in(eve);
-        let (parts, _) = book.clone().in_parts(&nobody, Some(&told)).unwrap();
+        let (parts, _) = book.clone().in_parts(&nobody, who, Some(&told)).unwrap();
         assert_eq!(parts.len(), 1);
         assert!(parts[0].said.words.inside.keys().eq([eve]));
     }
@@ -5076,7 +5237,10 @@ mod tests {
         let mut once = book.clone();
         once.mine.insert(mia.clone());
         // Also once its own note about that came back to it.
-        let (parts, _) = once.clone().in_parts(&super::Fine::new(), None).unwrap();
+        let (parts, _) = once
+            .clone()
+            .in_parts(&super::Fine::new(), Who::new(), None)
+            .unwrap();
         for part in parts {
             once.hear(part, false, now * 2, now * 2, super::NOTE);
         }
@@ -5109,7 +5273,10 @@ mod tests {
         let mut phone = Book::default();
         phone.words.let_in(&max);
         let mut laptop = phone.clone();
-        let (_, told) = phone.clone().in_parts(&super::Fine::new(), None).unwrap();
+        let (_, told) = phone
+            .clone()
+            .in_parts(&super::Fine::new(), Who::new(), None)
+            .unwrap();
         phone.words.put_out(&max);
         let out = super::Out {
             user: max.clone(),
@@ -5118,7 +5285,9 @@ mod tests {
             still: None,
         };
         phone.out_here.insert(max.clone(), out.clone());
-        let (parts, _) = phone.in_parts(&super::Fine::new(), Some(&told)).unwrap();
+        let (parts, _) = phone
+            .in_parts(&super::Fine::new(), Who::new(), Some(&told))
+            .unwrap();
         for part in parts {
             let part = serde_json::from_str(&serde_json::to_string(&part).unwrap()).unwrap();
             laptop.hear(part, false, now, now, "PHONE");
@@ -5143,7 +5312,10 @@ mod tests {
         phone.words.let_in(&eve);
         let by_bob = Who::from([(bob.clone(), "his".to_owned())]);
         phone.through.insert(eve.clone(), by_bob);
-        let (parts, _) = phone.clone().in_parts(&super::Fine::new(), None).unwrap();
+        let (parts, _) = phone
+            .clone()
+            .in_parts(&super::Fine::new(), Who::new(), None)
+            .unwrap();
         assert!(parts.iter().all(|part| part.said.words.inside.is_empty()));
 
         let mut other = Book::default();
