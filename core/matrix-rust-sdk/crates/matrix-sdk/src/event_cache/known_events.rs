@@ -1454,8 +1454,8 @@ pub(super) mod tests {
         let signature = format!("io.github.orion2809.deletion.1:{}", "A".repeat(86));
         let many = u32::try_from(waiting::MOST).unwrap() + 5;
         let deletion = |number: u32| waiting::Deletion {
-            event: OwnedEventId::try_from(format!("$message{number}")).unwrap(),
-            redaction: OwnedEventId::try_from(format!("${number}")).unwrap(),
+            event: format!("$message{number}").try_into().unwrap(),
+            redaction: format!("${number}").try_into().unwrap(),
             by: User::Bob.into(),
             reason: signature.clone(),
             at: MilliSecondsSinceUnixEpoch((1_000 * number).into()),
