@@ -28,9 +28,18 @@ export function Settings({ onClose }: { onClose: () => void }) {
   const shown = useRef<HTMLDivElement>(null), place = useRef(0)
   const setPage = (next: Page) => {
     if (page === 'main') place.current = shown.current?.parentElement?.scrollTop ?? 0
+    else left.current = page
     setShown(next)
   }
-  useLayoutEffect(() => void shown.current?.parentElement?.scrollTo(0, page === 'main' ? place.current : 0), [page])
+  /** The page that somebody comes back from. With a keyboard they go on at its row. */
+  const left = useRef<Page | null>(null)
+  useLayoutEffect(() => {
+    shown.current?.parentElement?.scrollTo(0, page === 'main' ? place.current : 0)
+    if (page !== 'main' || !left.current || matchMedia('(pointer: coarse)').matches) return
+    const rows = [...(shown.current?.querySelectorAll('button') ?? [])]
+    const row = left.current === 'profile' ? rows[0] : rows.find((one) => one.querySelector('.row-text > span')?.textContent === TITLES[left.current!])
+    row?.focus({ preventScroll: true })
+  }, [page])
   const state = useStore(app)
   const profile = useProfile(page === 'main')
   const minutes = useStore(lockAfter)
@@ -153,7 +162,7 @@ function ProfilePage() {
         {profile?.avatar && <button type="button" className="link" disabled={busy} onClick={() => save({ picture: '' })}>Remove the picture</button>}
       </div>
       <Field label="Name" hint="Your name and picture aren’t encrypted. The server and the people you share a chat with can see them.">
-        {(id) => <input id={id} value={name} onChange={(event) => { typed.current++; setName(event.target.value) }} onKeyDown={onEnter(() => { if (!busy && name.trim() && name !== profile?.name) void save({ name }) })} maxLength={60} />}
+        {(id) => <input id={id} value={name} onChange={(event) => { typed.current = event.target.value === (profile?.name ?? '') ? 0 : typed.current + 1; setName(event.target.value) }} onKeyDown={onEnter(() => { if (!busy && name.trim() && name !== profile?.name) void save({ name }) })} maxLength={60} />}
       </Field>
       <Button look="main" busy={busy} disabled={!name.trim() || name === profile?.name} onClick={() => save({ name })}>Save</Button>
     </div>
@@ -368,6 +377,13 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
     const timer = setInterval(() => { if (!document.hidden && !open.current) void load() }, 60_000)
     return () => clearInterval(timer)
   }, [load, online])
+  const { new_devices: added = [], sign_ins: signIns = [] } = useStore(app)
+  /** Somebody can have closed the question about it, to look here first. */
+  const waitsFor = (device: Device) => {
+    const one = added.find(({ id, gone, cut }) => id === device.id && !gone && !cut)
+    if (one) return () => run('trust.know_devices', { devices: [one.mark] })
+    return signIns.some(({ id, gone }) => id === device.id && !gone) ? () => run('trust.know_sign_ins', { devices: [device.id], mine: true }) : null
+  }
   if (!list) return problem ? <NotLoaded problem={problem} again={load} /> : <span className="spinner" />
   return (
     <div className="stack">
@@ -382,6 +398,7 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
           />
           <div className="card-actions">
             <Button look="plain" onClick={() => setRenaming(device)}>Rename</Button>
+            {waitsFor(device) && <Button look="plain" onClick={async () => { await attempt(waitsFor(device)!()); await load() }}>It’s mine</Button>}
             {!device.this && !device.approved && <Button look="plain" busy={approving === device.id} onClick={async () => { setApproving(device.id); await attempt(run('trust.verify', { device: device.id })); setApproving(null) }}>Approve</Button>}
             {!device.this && <Button look="plain" className="danger-text" onClick={() => setRemoving(device)}>Remove</Button>}
           </div>
@@ -691,7 +708,7 @@ function AccountPage({ onDevices }: { onDevices?: () => void }) {
           const unknown = !(code(error) === 'offline' && cut) && ['offline', 'server', 'internal', 'locked', 'signed_out'].includes(code(error)) && 'The server didn’t say whether your password is changed. Try both at the next sign-in, or change it once more.'
           setProblem({ code: code(error), text: unknown || words(error) })
           // Whoever has left this page would take the new one for theirs.
-          if (!here.current) saidLater(unknown || (code(error) === 'others_out' ? words(error) : `Your password isn’t changed. ${words(error)}`), code(error) === 'locked')
+          if (!here.current) saidLater(unknown || (['others_out', 'others_unclear'].includes(code(error)) ? words(error) : `Your password isn’t changed. ${words(error)}`), code(error) === 'locked')
         }
         setBusy(false)
       }}>

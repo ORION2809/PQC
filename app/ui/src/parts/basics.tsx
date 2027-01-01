@@ -2,6 +2,7 @@ import { X, type LucideIcon } from 'lucide-react'
 import { type ButtonHTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject, type TouchEvent, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { initials } from '../format'
+import { giveBack } from '../focus'
 import { useFace } from '../media'
 import { CLOSED } from '../phase'
 import { app, leftChoosing, Store, toasts, useStore } from '../store'
@@ -85,8 +86,10 @@ type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   wide?: boolean
 }
 export function Button({ look = 'soft', busy, wide, className = '', children, disabled, ...rest }: ButtonProps) {
+  const place = useRef<HTMLButtonElement>(null)
+  useEffect(() => { if (busy === false) giveBack(place.current) }, [busy])
   return (
-    <button type="button" className={`button ${look} ${wide ? 'wide' : ''} ${className}`} disabled={disabled || busy} aria-busy={busy} {...rest}>
+    <button ref={place} type="button" className={`button ${look} ${wide ? 'wide' : ''} ${className}`} disabled={disabled || busy} aria-busy={busy} {...rest}>
       {busy && <span className="spinner" aria-hidden />}
       {children}
     </button>
@@ -471,7 +474,8 @@ export function Menu({ at, entries, onClose, head }: { at: { x: number; y: numbe
             event.stopPropagation()
             return onClose()
           }
-          const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[event.key]
+          // Nothing lies behind it that could be reached, and it would stay open.
+          const step = event.key === 'Tab' ? (event.shiftKey ? -1 : 1) : { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[event.key]
           if (!step) return
           event.preventDefault()
           move(step)

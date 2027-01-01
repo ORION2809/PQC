@@ -193,6 +193,21 @@ pub(crate) async fn has_messages(room: &Room) -> bool {
     }
 }
 
+/// Whether this person has ever done anything in a chat, so they were in it.
+pub(crate) async fn has_own(room: &Room) -> bool {
+    let client = room.client();
+    let Some(cache) = client.event_cache() else {
+        return true;
+    };
+    let own = room.own_user_id();
+    match cache.stored_events(room.room_id()).await {
+        Ok(events) => events
+            .iter()
+            .any(|one| one.sender().as_deref() == Some(own)),
+        Err(_) => true,
+    }
+}
+
 /// By the server's word.
 fn came_at(event: &TimelineEvent) -> Option<u64> {
     Some(sane(event.timestamp()?.get().into()))
@@ -992,8 +1007,10 @@ impl Active {
                 }
                 // Only the server says that this person isn't in it any more. It stays to be read.
                 (RoomState::Joined, false) if !joined && rooms::is_shut_out(&room).await => {
-                    room.left_elsewhere().await?;
-                    changed = true;
+                    match room.left_elsewhere().await {
+                        Ok(()) => changed = true,
+                        Err(error) => tracing::warn!("It isn't noted that a chat is over: {error}"),
+                    }
                 }
                 // The server had it wrong before, or it was joined again elsewhere.
                 (RoomState::Left | RoomState::Banned, false) if joined => {
@@ -1002,7 +1019,7 @@ impl Active {
                 }
                 // An invitation that was answered with no elsewhere. There's nothing in it.
                 (RoomState::Left, false)
-                    if rooms::was_only_an_invitation(&room) && !has_messages(&room).await =>
+                    if rooms::was_only_an_invitation(&room).await && !has_messages(&room).await =>
                 {
                     match room.forget().await {
                         Ok(()) => changed = true,

@@ -2215,22 +2215,27 @@ pub(crate) async fn is_in_no_chat_with(client: &Client, user: &UserId) -> Option
     }
 }
 
-/// Whether the server has nothing more to say about a chat that this user was in. To whoever was
-/// taken out by someone else it still answers.
+/// Whether the server has nothing more to say about a chat that this user was in, or says itself that they
+/// went. It only tells once of that, and the answer can get lost with the connection.
 pub(crate) async fn is_shut_out(room: &Room) -> bool {
     let ask = get_state_event_for_key::v3::Request::new(
         room.room_id().to_owned(),
         StateEventType::RoomMember,
         room.own_user_id().to_string(),
     );
-    let answer = room.client().send(ask).await;
-    let error = answer.err();
-    error.is_some_and(|error| {
-        matches!(
+    match room.client().send(ask).await {
+        Ok(answer) => {
+            let said = answer.event_or_content.get();
+            let said = serde_json::from_str::<Value>(said).unwrap_or_default();
+            ["leave", "ban"]
+                .iter()
+                .any(|one| said["membership"] == *one)
+        }
+        Err(error) => matches!(
             error.client_api_error_kind(),
             Some(ErrorKind::Forbidden | ErrorKind::NotFound)
-        )
-    })
+        ),
+    }
 }
 
 /// Whether an invitation that still stands here was accepted on another device. Then it's a chat here
@@ -2248,11 +2253,22 @@ pub(crate) async fn accepted_elsewhere(room: &Room) -> Result<bool> {
     Ok(joined)
 }
 
-pub(crate) fn was_only_an_invitation(room: &Room) -> bool {
-    matches!(
-        std::ops::Deref::deref(room).latest_event(),
-        BaseLatest::RemoteInvite { .. }
-    )
+pub(crate) async fn was_only_an_invitation(room: &Room) -> bool {
+    let last = std::ops::Deref::deref(room).latest_event();
+    matches!(last, BaseLatest::RemoteInvite { .. }) || was_taken_back(room).await
+}
+
+/// Whoever asked this person to come has taken that back.
+async fn was_taken_back(room: &Room) -> bool {
+    let own = room.own_user_id().as_str();
+    let own = room.get_state_event(StateEventType::RoomMember, own).await;
+    let Ok(Some(RawAnySyncOrStrippedState::Sync(own))) = own else {
+        return false;
+    };
+    let unsigned = own.get_field::<Value>("unsigned").ok().flatten();
+    let content = own.get_field::<Value>("content").ok().flatten();
+    content.is_some_and(|content| content["membership"] == "leave")
+        && unsigned.is_some_and(|unsigned| unsigned["prev_content"]["membership"] == "invite")
 }
 
 /// Whether this user isn't in a chat any more that has something to read. What was said until then is
@@ -2263,6 +2279,10 @@ pub(crate) async fn is_over(room: &Room) -> bool {
     }
     // Without a message there's nothing to read, as in an invitation that was taken back. The server
     // can send one for a chat that is there already.
+    // What others wrote meanwhile can come with it, and was never for this person.
+    if was_taken_back(room).await {
+        return crate::gone::has_own(room).await;
+    }
     let last = std::ops::Deref::deref(room).latest_event();
     !matches!(last, BaseLatest::None | BaseLatest::RemoteInvite { .. })
         || crate::gone::has_messages(room).await

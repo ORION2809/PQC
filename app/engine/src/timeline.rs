@@ -681,6 +681,18 @@ impl Engine {
                     Err(error) => Err(error.into()),
                 };
                 let later = answer.as_ref().is_err_and(Error::is_for_now);
+                if answer
+                    .as_ref()
+                    .is_err_and(|error| error.code == "forbidden")
+                {
+                    // This person isn't in it any more, and this device never heard of it.
+                    let (engine, account) = (self.clone(), Arc::downgrade(&active));
+                    active.spawn(async move {
+                        if let Some(active) = account.upgrade() {
+                            engine.look_for_deleted(&active).await;
+                        }
+                    });
+                }
                 self.heard(&active, room, &event, answer).await?;
                 if later {
                     self.tell_once_more(&active);
@@ -755,6 +767,16 @@ impl Engine {
                     return Err(Error::new("another_picture", "That’s another picture."));
                 }
                 Some(json!({ "data": STANDARD.encode(bytes) }))
+            }
+            // The film that was opened last is closed, and isn't here yet.
+            "media.stop" => {
+                #[derive(Deserialize)]
+                struct Stop {
+                    source: MediaSource,
+                }
+                let Stop { source } = parse(args)?;
+                active.stop_fetching(&source);
+                Some(Value::Null)
             }
             // Which files aren't on this device and only come when someone asks.
             // How large a file can be, if that's known by now.

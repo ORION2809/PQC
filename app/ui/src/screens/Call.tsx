@@ -358,6 +358,19 @@ function FullCall({ now }: { now: Call }) {
   const sharing = theirs.find((seat) => seat.identity === picked) ?? theirs[0] ?? screens[0]
   // Whoever speaks stays in view while others cough.
   if (!others.some((seat) => seat.identity === view.loudest && seat.speaking)) view.loudest = others.find((seat) => seat.speaking)?.identity ?? view.loudest
+  // In a group somebody who can't see the pictures has to hear who is there.
+  const there = now.direct ? '' : JSON.stringify([...new Set(others.filter((seat) => !seat.away).map((seat) => seat.user))].sort())
+  const before = useRef<Map<string, string> | null>(null)
+  const [cameOrWent, setCameOrWent] = useState('')
+  useEffect(() => {
+    if (!there || now.status !== 'on') return
+    const all = new Map(others.filter((seat) => !seat.away).map((seat) => [seat.user, nameIn(now, seat)]))
+    const was = before.current
+    before.current = all
+    if (!was) return
+    const words = [...[...all].filter(([user]) => !was.has(user)).map(([, name]) => `${name} joined`), ...[...was].filter(([user]) => !all.has(user)).map(([, name]) => `${name} left`)]
+    if (words.length) setCameOrWent(words.join(', '))
+  }, [there, now.status])
   const main = others.find((seat) => seat.identity === view.loudest) ?? others.find((seat) => !seat.away) ?? others[0]
   const anyPicture = now.seats.some((seat) => seat.camera || seat.screen)
   const focus = sharing ?? (speakerView || others.length === 1 ? main : undefined)
@@ -385,6 +398,7 @@ function FullCall({ now }: { now: Call }) {
         <button type="button" className="call-small" onClick={() => call.set({ ...now, small: true })} aria-label="Make the call small"><ChevronDown size={22} aria-hidden /></button>
         <span className="unseen" role="status">{unread > 0 && (unread === 1 ? '1 new message' : `${unread} new messages`)}</span>
         {unread > 0 && <button type="button" className="call-unread" onClick={() => { call.set({ ...now, small: true }); void openChat(now.room) }}><MessageCircle size={15} aria-hidden /> {unread === 1 ? '1 new message' : `${unread} new messages`}</button>}
+        <span className="unseen" role="status">{cameOrWent}</span>
         <div className="call-head">
           <b>{now.name}</b>
           <small>{now.status === 'reconnecting' && <WifiOff size={13} aria-hidden />}<span role="status">{statusWords(now)}</span>{!statusWords(now) && <span role="timer">{clock}</span>}</small>

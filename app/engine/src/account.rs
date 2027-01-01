@@ -556,7 +556,13 @@ impl Engine {
                     }
                     if let Err(error) = gone {
                         // An earlier try can still be unclear.
-                        if !error.may_have_worked() && before.is_none() {
+                        if before.is_none() {
+                            if error.may_have_worked() {
+                                return Err(Error::new(
+                                    "others_unclear",
+                                    "Your password is still the old one. The server didn’t say whether your other devices are signed out. Try again.",
+                                ));
+                            }
                             store.remove_custom_value(PASSWORD_BEGUN).await?;
                         }
                         return Err(error);
@@ -1520,7 +1526,7 @@ impl Engine {
             let name = all
                 .find(|one| one.device_id == own)
                 .and_then(|one| one.display_name);
-            name.is_some_and(|name| name.len() > 80 && name.contains(':'))
+            name.is_some_and(|name| is_proof(&name))
         });
         if named {
             let name = default_device_name();
@@ -2864,9 +2870,28 @@ fn new_name(typed: &str) -> String {
     name.to_lowercase()
 }
 
+/// What `proof_of_this_device` makes. A long name that somebody gave it can have a colon too.
+fn is_proof(name: &str) -> bool {
+    let sign = |one: char| one.is_ascii_alphanumeric() || "+/=_-".contains(one);
+    name.split_once(':').is_some_and(|(at, signature)| {
+        !at.is_empty()
+            && at.chars().all(|one| one.is_ascii_digit())
+            && signature.len() > 60
+            && signature.chars().all(sign)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_name_is_no_proof() {
+        assert!(is_proof(&format!("1798813870:{}", "aB3+/".repeat(20))));
+        assert!(!is_proof("రవి ఫోన్: ఇంట్లో వాడేది, ఆఫీసులో కాదు"));
+        assert!(!is_proof(&format!("My phone: {}", "a".repeat(80))));
+        assert!(!is_proof("12:30"));
+    }
 
     #[test]
     fn a_proof_lasts_five_minutes() {

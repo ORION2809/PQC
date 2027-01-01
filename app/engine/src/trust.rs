@@ -1185,6 +1185,12 @@ impl Engine {
                 let ids = [device.clone()];
                 let remove = self.remove_device(client, device, password);
                 crate::devices::remove(&active, &ids, remove).await?;
+                // Nobody has to ask about it any more.
+                let ids = BTreeSet::from(ids);
+                match crate::sign_ins::answer(&active, &ids, false).await {
+                    Ok(()) => self.look_who_signed_in(&active).await,
+                    Err(error) => tracing::info!("It can be asked about once more: {error}"),
+                }
                 // It knew the key of the backup.
                 if let Ok(state) = self.state().await {
                     self.emit("app.state", state);

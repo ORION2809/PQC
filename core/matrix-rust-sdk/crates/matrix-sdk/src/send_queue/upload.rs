@@ -1049,6 +1049,12 @@ impl QueueStorage {
                 //
                 // It means the event sending is either still queued as a
                 // dependent request, or it's graduated into a request.
+                //
+                // Or the thumbnail is through this moment, and the upload still waits to be
+                // queued. It would be later, without a file and without a message.
+                store
+                    .remove_dependent_queued_request(&self.room_id, &upload_file_as_dependent)
+                    .await?;
                 if !removed_dependent_event
                     && !store
                         .remove_dependent_queued_request(&self.room_id, &event_as_dependent)

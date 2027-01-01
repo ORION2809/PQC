@@ -378,7 +378,14 @@ pub(crate) struct Files {
     still_here: std::sync::Mutex<BTreeSet<Whose>>,
     turns: Semaphore,
     /// What is on its way right now, so that whoever wants it too waits for that one.
-    on_its_way: std::sync::Mutex<BTreeMap<String, Weak<Mutex<()>>>>,
+    on_its_way: std::sync::Mutex<BTreeMap<String, Weak<Turn>>>,
+}
+
+/// One file on its way, and those who wait for it.
+#[derive(Default)]
+struct Turn {
+    line: Mutex<()>,
+    stop: Notify,
 }
 
 impl Default for Files {
@@ -881,13 +888,29 @@ impl Active {
             all.retain(|_, one| one.strong_count() > 0);
             let there = all.get(&name(&source)).and_then(Weak::upgrade);
             there.unwrap_or_else(|| {
-                let turn = Arc::new(Mutex::new(()));
+                let turn = Arc::<Turn>::default();
                 all.insert(name(&source), Arc::downgrade(&turn));
                 turn
             })
         };
-        let _turn = turn.lock().await;
-        fetch(&self.client, source, most).await
+        let _turn = turn.line.lock().await;
+        tokio::select! {
+            () = turn.stop.notified() => {
+                (Err(Error::new("stopped", "Nobody waits for this file any more.")), 0)
+            }
+            fetched = fetch(&self.client, source, most) => fetched,
+        }
+    }
+
+    /// Whoever opened a film closed it again before it was here. It goes on if it was on its way anyway,
+    /// or if somebody else waits for it too.
+    pub(crate) fn stop_fetching(&self, source: &MediaSource) {
+        let all = self.files.on_its_way.lock().expect("not poisoned");
+        if let Some(turn) = all.get(&name(source)).and_then(Weak::upgrade)
+            && Arc::strong_count(&turn) == 2
+        {
+            turn.stop.notify_waiters();
+        }
     }
 
     async fn save(&self, key: &[u8], value: &impl Serialize) {

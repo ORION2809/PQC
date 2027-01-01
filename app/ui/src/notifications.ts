@@ -6,8 +6,8 @@ import { sameNames, whose, wrote } from './whose'
 import { inApp } from './engine'
 import { unmarked } from './names'
 import { hasPassed } from './shown'
-import { app, awoke, connection, followed, notify, openOrShow, openRoom, recoveryKept, ringing, rooms, signedOutByServer, Store } from './store'
-import { APPLE_TOUCH, closeWindows, inView, isCovered, PHONE } from './system'
+import { app, awoke, connection, followed, notify, openOrShow, openRoom, recoveryKept, ringing, rooms, signedOutByServer, Store, usePart, verification } from './store'
+import { APPLE_TOUCH, closeWindows, inView, isHere, isCovered, PHONE } from './system'
 import type { AppState, RoomSummary } from './types'
 
 /** Whether the system shows what this app reports. A phone only does once the person allowed it. */
@@ -93,7 +93,7 @@ export function useNotifications(state: AppState) {
           continue
         }
         // The caller can have written since, and then the last thing there isn't the call any more.
-        else if (((one.counted && !room?.unread) || !room) && !ringing.get().some((ring) => ring.room === id)) endCall(id)
+        if (((one.counted && !room?.mentions && !room?.unread) || !room) && !ringing.get().some((ring) => ring.room === id)) endCall(id)
       }
       showUnread(unreadIn(list))
       // One person’s invitations make themselves heard once, until they’re answered.
@@ -121,12 +121,14 @@ export function useNotifications(state: AppState) {
         // A call that came while this device was out of reach, or slept. It never rang here.
         if (missedCall(room) && !(old && missedCall(old))) missedOne(room.id, me)
         const quiet = isNew && inView() && performance.now() - online < CATCHES_UP
-        if (quiet) words.told = !room.invited
+        // Of an account that was just opened here, the older chats come after the first ones. Nothing in them is news.
+        const older = !old && !room.invited && Date.now() - (room.at ?? 0) > 600_000
+        if (quiet || older) words.told = !room.invited
         // What else was missed comes in parts, and makes the number higher.
         if (quiet || (words.told && !room.invited)) continue
         // More are unread, and the newest words are the old ones: there's one that can't be opened, or not yet.
-        const closed = isNew && !room.invited && old?.at === room.at && Math.abs(Date.now() - words.seen) > 3000
-        if (closed && at === undefined) lookAgain(room.id, me, room.at)
+        const closed = isNew && !room.invited && performance.now() - begun > BEGINS && old?.at === room.at && Math.abs(Date.now() - words.seen) > 3000
+        if (closed && (at === undefined || shown.get(room.id)?.older)) lookAgain(room.id, me, room.at)
         else if (isNew && (room.invited || at !== (room.at ?? 0)) && isForNow(room)) announce(room, me)
         else if (isNew && room.preview?.own && room.unread > (old?.unread ?? 0)) lookAgain(room.id, me)
         // A correction makes no sound. A phone would make one, so there the first words stay.
@@ -156,6 +158,13 @@ export function useNotifications(state: AppState) {
       if (inApp) void remove([SIGNED_IN])
     }
   }, [signIns, state.phase])
+  // Somebody waits for an answer, and their request ends by itself after some minutes.
+  const asks = usePart(verification, (now) => (now?.step === 'asked' && now.incoming && !now.own_device ? now.user : null))
+  useEffect(() => {
+    const one = asks && rooms.get()?.find((room) => room.direct && room.contact === asks)
+    if (!one || inView() || state.phase !== 'ready' || oftenInvited(asks, comparesAt)) return
+    return post(one, 'Wants to compare pictures with you, to check that it’s really you.', COMPARES)
+  }, [asks])
   const replaced = state.phase === 'needs_approval' && state.replaced
   useEffect(() => {
     if (replaced && !inView()) post({ id: SIGNED_IN, name: 'Nacre' } as RoomSummary, 'Your security keys were replaced. Open Nacre to check.', SIGNED_IN)
@@ -186,6 +195,7 @@ export function useNotifications(state: AppState) {
 
 const SIGN_IN = 'sign in'
 const SIGNED_IN = 'signed in'
+const COMPARES = 'compare pictures'
 // Who doesn't want them any more, or not with names, means those that stand there too.
 let before = notify.get()
 notify.subscribe(() => {
@@ -201,7 +211,7 @@ notify.subscribe(() => {
 
 /** Someone pressed a notification. The chat isn't to open behind the settings, or behind a call. */
 function follow(room: string) {
-  if ([SIGN_IN, SIGNED_IN].includes(room)) return
+  if ([SIGN_IN, SIGNED_IN, COMPARES].includes(room)) return
   // Another app on the phone can say that one was pressed. Nothing closes for a chat that isn't here.
   if (rooms.get()?.every(({ id }) => id !== room)) return
   closeWindows()
@@ -217,7 +227,7 @@ function follow(room: string) {
 const behindCall = (room: RoomSummary) => call.get()?.small === false && call.get()!.room !== room.id
 /** A message that is over already says nothing. But others can wait to be read before it. */
 const isOver = (room: RoomSummary) => room.preview?.content.kind === 'blocked' || (room.preview?.content.kind === 'disappeared' && room.unread < 2)
-const isForNow = (room: RoomSummary, own = false) => !room.muted && (own || !room.preview?.own) && !isOver(room) && !(inView() && openRoom.get() === room.id && !isCovered() && !behindCall(room))
+const isForNow = (room: RoomSummary, own = false) => !room.muted && (own || !room.preview?.own) && !isOver(room) && !(inView() && isHere() && openRoom.get() === room.id && !isCovered() && !behindCall(room))
 
 /** How long a chat that was just heard keeps still. After that the newest message speaks for all that came meanwhile. */
 const PAUSE = 4000
@@ -236,9 +246,15 @@ let online = -Infinity
 const back = () => { online = performance.now() }
 connection.subscribe(() => { if (connection.get() === 'online') back() })
 awoke.subscribe(back)
+/** When the person signed in here. What is counted in the first minutes was there before. */
+let begun = -Infinity
+const BEGINS = 180_000
+let signsIn = false
 let phase = app.get().phase
 app.subscribe(() => {
   const now = app.get().phase
+  if (now === 'signed_out') signsIn = true
+  if (now === 'ready' && signsIn) [begun, signsIn] = [performance.now(), false]
   if (now === 'ready' && phase !== now) back()
   phase = now
 })
@@ -261,7 +277,7 @@ function lookAgain(id: string, me: string, closed?: number | null) {
   setTimeout(() => {
     const now = rooms.get()?.find((one) => one.id === id)
     if (closed !== undefined) closedAfter.set(id, closed)
-    if (now && now.unread > 0 && app.get().user_id === me && isForNow(now, true) && shown.get(id)?.at !== (now.at ?? 0)) {
+    if (now && now.unread > 0 && app.get().user_id === me && isForNow(now, true) && (shown.get(id)?.older || shown.get(id)?.at !== (now.at ?? 0))) {
       if (closed !== undefined) opened.set(id, now.unread)
       announce(now, me)
     }
@@ -270,11 +286,12 @@ function lookAgain(id: string, me: string, closed?: number | null) {
 
 /** When each person's invitations made themselves heard. Whoever takes one back and sends it again could do that all day. */
 const invitedAt = new Map<string, number[]>()
-function oftenInvited(user = '') {
-  const at = (invitedAt.get(user) ?? []).filter((one) => Date.now() - one < 6 * 3_600_000)
+const comparesAt = new Map<string, number[]>()
+function oftenInvited(user = '', times = invitedAt) {
+  const at = (times.get(user) ?? []).filter((one) => Date.now() - one < 6 * 3_600_000)
   const often = at.length >= 3
   if (!often) at.push(Date.now())
-  invitedAt.set(user, at)
+  times.set(user, at)
   return often
 }
 
@@ -310,7 +327,7 @@ function show(room: RoomSummary, me: string, quiet = false) {
 }
 
 /** The last notification of each chat, and when what it says was written. */
-const shown = new Map<string, { at: number; changed?: number; close: () => void }>()
+const shown = new Map<string, { at: number; changed?: number; older?: boolean; close: () => void }>()
 
 function takeBack(room: string) {
   shown.get(room)!.close()
@@ -325,7 +342,7 @@ function knowOlder(list: RoomSummary[]) {
   const seen = list.filter((room) => !calls.has(room.id) && !room.mentions && !room.unread && !ringing.get().some((ring) => ring.room === room.id))
   if (seen.length) void remove(seen.map((room) => `call ${room.id}`))
   for (const room of list) if (!calls.has(room.id) && (room.mentions || room.unread)) calls.set(room.id, { close: () => {}, counted: true, room, body: 'Missed call', older: true })
-  for (const { id, at } of list) if (!shown.has(id) && !passed.includes(id)) shown.set(id, { at: at ?? 0, close: () => void remove([id]) })
+  for (const { id, at } of list) if (!shown.has(id) && !passed.includes(id)) shown.set(id, { at: at ?? 0, older: true, close: () => void remove([id]) })
 }
 
 /** Windows and Macs keep theirs until the person takes them away. */

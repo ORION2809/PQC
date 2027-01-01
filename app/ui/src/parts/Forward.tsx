@@ -1,5 +1,6 @@
 import { Search } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { giveBack } from '../focus'
 import { people, shortName } from '../format'
 import { code, run } from '../engine'
 import { mediaUrl, sentOn, stillOf, toBase64 } from '../media'
@@ -88,6 +89,7 @@ export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => vo
       if (here.current) onClose()
     }
   }
+  useEffect(() => { if (busy === null) giveBack() }, [busy])
   return (
     <Dialog title="Forward to" onClose={() => { closed.current = !closedByApp(); onClose() }}>
       <div className="search">

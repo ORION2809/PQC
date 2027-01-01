@@ -9,7 +9,7 @@ import type { MediaSource } from './types'
 
 /** `list`: it names other files, and nothing plays it. */
 type Opened = { blob: Blob; size: ReturnType<typeof sizeOf>; list?: boolean }
-type Kept = { url: Promise<string>; file: Opened | null; uses: number }
+type Kept = { url: Promise<string>; file: Opened | null; uses: number; wanted?: boolean }
 const open = new Map<string, Kept>()
 /** Goes up when everything is forgotten, so that an answer that comes later isn't kept. */
 let life = 0
@@ -95,12 +95,26 @@ async function fetched(source: MediaSource, mime?: string, size?: number, unaske
 }
 const file = (source: MediaSource, mime?: string, size?: number, unasked?: boolean) => keep(keyOf(source), () => fetched(source, mime, size, unasked))
 /** `size` is what the message says. */
-export const mediaUrl = (source: MediaSource, mime?: string, size?: number): Promise<string> => file(source, mime, size).url
+export const mediaUrl = (source: MediaSource, mime?: string, size?: number): Promise<string> => {
+  const kept = file(source, mime, size)
+  kept.wanted = true
+  return kept.url
+}
+
+/** A film was closed before it was here. On a slow line the next one would share the way with it. */
+export function letGo(source: MediaSource) {
+  const key = keyOf(source)
+  const kept = open.get(key)
+  if (!kept || kept.file || kept.uses || kept.wanted) return
+  open.delete(key)
+  void run('media.stop', { source }).catch(() => {})
+}
 
 const NO_SOUND = { code: 'forbidden', message: 'This isn’t a sound or a video.' }
 /** The same for something that is played. What its message calls it doesn't count, nor what it was opened as before. */
 export async function playUrl(source: MediaSource, mime?: string, size?: number): Promise<string> {
   const kept = file(source, mime, size)
+  kept.wanted = true
   const url = await kept.url
   if (kept.file?.list !== false) throw NO_SOUND
   return url
@@ -431,6 +445,10 @@ export const silence = () => { wishes++; sounding?.pause() }
 export function plays(sound: HTMLAudioElement) {
   if (sounding !== sound) stop()
   sounding = sound
+  // A phone that goes dark holds the page, and the sound ends in the middle.
+  const listens = () => stayAwake('listens', PHONE && Boolean(sounding && !sounding.paused))
+  sound.addEventListener('pause', listens, { once: true })
+  listens()
 }
 /** Someone listens, watches or speaks, and touches nothing meanwhile. */
 export const inUse = () =>

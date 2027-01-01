@@ -197,22 +197,22 @@ if (APPLE_TOUCH) {
     if (start) slide(0)
     start = touches.length === 1 && touches[0].clientX < 24 ? touches[0] : null
     page = document.querySelector(`${OPEN_WINDOWS}, .menu, .call, .details`) ? null : document.querySelector('.conversation')
-  }, { passive: true })
+  }, { passive: true, capture: true })
   addEventListener('touchmove', (event) => {
     if (!start) return
     const [x, y] = [event.touches[0].clientX - start.clientX, event.touches[0].clientY - start.clientY]
     if (Math.abs(y) > 30 && Math.abs(y) > x) return slide(0), void (start = null)
     if (x > 8) event.preventDefault()
     slide(Math.max(0, x))
-  }, { passive: false })
+  }, { passive: false, capture: true })
   addEventListener('touchend', (event) => {
     if (!start) return
     const far = event.changedTouches[0].clientX - start.clientX > Math.min(120, innerWidth / 3)
     start = null
     slide(0)
     if (far) window.nacreBack!()
-  })
-  addEventListener('touchcancel', () => slide((start = null, 0)))
+  }, { capture: true })
+  addEventListener('touchcancel', () => slide((start = null, 0)), { capture: true })
 }
 
 // An iPhone lays its keyboard over the page and leaves the page as tall as it was.

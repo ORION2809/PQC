@@ -143,7 +143,7 @@ export async function attempt<T>(work: Promise<T>): Promise<T | undefined> {
 // ------------------------------------------------------------- open chats
 
 /** `sure`: the engine has said how many are new, for this visit, and `told` is that number for these items. */
-export type OpenChat = { items: Item[]; loading: boolean; sure: boolean; told?: number; atStart: boolean; draft: string; answers?: string | null; named?: Record<string, string> | null; problem: string | null }
+export type OpenChat = { items: Item[]; loading: boolean; sure: boolean; told?: number; atStart: boolean; refused?: boolean; draft: string; answers?: string | null; named?: Record<string, string> | null; problem: string | null }
 const EMPTY: OpenChat = { items: [], loading: true, sure: false, atStart: false, draft: '', problem: null }
 export const chats = new Store<Record<string, OpenChat>>({})
 
@@ -570,7 +570,7 @@ async function load(room: string, afresh: boolean) {
     rooms.set((all) => all && all.map((one) => (one.id === room && !one.over && one.unread < unread ? { ...one, unread } : one)))
     // Someone can be writing while a long chat starts again.
     const written = afresh ? {} : { draft: draft ?? '', answers, named }
-    patch(room, { items, loading: cold, sure: true, told: unread, ...written, problem: null, atStart: items.some((item) => item.kind === 'start') })
+    patch(room, { items, loading: cold, sure: true, told: unread, ...written, problem: null, refused: false, atStart: items.some((item) => item.kind === 'start') })
     if (items.filter((item) => item.event).length < 25) void loadOlder(room)
   } catch (error) {
     openedNow.delete(room)
@@ -600,7 +600,7 @@ const sessions = new Map<string, number>()
 /** Says whether it got through. Whoever asks while it's loading already waits for the same answer. */
 export function loadOlder(room: string): Promise<boolean> {
   const chat = chats.get()[room]
-  if (!chat || chat.atStart) return Promise.resolve(true)
+  if (!chat || chat.atStart || chat.refused) return Promise.resolve(true)
   let loading = loadingOlder.get(room)
   if (!loading) loadingOlder.set(room, (loading = getOlder(room).finally(() => loadingOlder.delete(room))))
   return loading
@@ -637,7 +637,9 @@ async function getOlder(room: string) {
       if (at_start || messages() >= before + 15) break
     }
     return true
-  } catch {
+  } catch (error) {
+    // The server gives this person nothing more of it, as in a group that they aren't in any more.
+    if ((error as { code?: string })?.code === 'forbidden' && sessions.get(room) === opened) return patch(room, { refused: true }), true
     // Offline. Scrolling up tries again.
     return false
   }

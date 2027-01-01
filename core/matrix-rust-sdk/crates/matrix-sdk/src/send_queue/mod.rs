@@ -1184,7 +1184,7 @@ impl RoomSendQueue {
                     continue;
                 }
 
-                queue.mark_as_not_being_sent(&txn_id).await;
+                queue.mark_as_not_being_sent(&txn_id, Duration::ZERO).await;
 
                 match result {
                     Err(err) if is_recoverable(&err) => {
@@ -1515,7 +1515,7 @@ impl RoomSendQueue {
                 {
                     debug!(txn_id = %txn_id, "the server already has this reaction, dropping it");
 
-                    queue.mark_as_not_being_sent(&txn_id).await;
+                    queue.mark_as_not_being_sent(&txn_id, Duration::ZERO).await;
 
                     match queue.remove(&txn_id).await {
                         Ok(true) => send_update(
@@ -1557,7 +1557,9 @@ impl RoomSendQueue {
 
                         // In this case, we intentionally keep the request in
                         // the queue, but mark it as not being sent anymore.
-                        queue.mark_as_not_being_sent(&txn_id).await;
+                        let said_no = err.as_client_api_error().is_some();
+                        let more = if said_no { REFUSED } else { Duration::ZERO };
+                        queue.mark_as_not_being_sent(&txn_id, more).await;
 
                         // Let observers know about a failure _after_ we've
                         // marked the item as not being sent anymore. Otherwise,
@@ -2049,6 +2051,9 @@ impl Bells {
 /// then, and “that was yesterday” belongs behind its photo.
 const FILE_GOES_FIRST: Duration = Duration::from_secs(8);
 
+/// A server that takes messages and no files says so at once, each time.
+const REFUSED: Duration = Duration::from_secs(3);
+
 /// What a task of a room does next.
 enum Next {
     /// And whether it's tried for the first time.
@@ -2090,9 +2095,9 @@ impl BeingSentInfo {
 #[derive(Default)]
 struct BeingSent(
     Vec<BeingSentInfo>,
-    /// When each request was first tried. On a line that breaks again and again a file begins anew
-    /// every few seconds.
-    HashMap<OwnedTransactionId, Instant>,
+    /// For how long each file was on its way before, without the time in which nothing could be sent. On a
+    /// line that breaks again and again it begins anew every few seconds.
+    HashMap<OwnedTransactionId, Duration>,
 );
 
 impl BeingSent {
@@ -2102,6 +2107,12 @@ impl BeingSent {
 
     fn has(&self, transaction_id: &TransactionId) -> bool {
         self.get(transaction_id).is_some()
+    }
+
+    /// For how long a file has been on its way, with all its tries.
+    fn took(&self, transaction_id: &TransactionId) -> Duration {
+        let now = self.get(transaction_id).map(|info| info.since.elapsed());
+        self.1.get(transaction_id).copied().unwrap_or_default() + now.unwrap_or_default()
     }
 
     fn take(&mut self, transaction_id: &TransactionId) -> Option<BeingSentInfo> {
@@ -2268,20 +2279,17 @@ impl QueueStorage {
                         return Ok(Next::Nothing);
                     }
                     // Not always the first one: an older file can be tried again meanwhile.
-                    let files = queued_requests.iter().filter(|request| is_file(request));
-                    let since = files
-                        .filter_map(|file| guard.being_sent.get(&file.transaction_id))
-                        .map(|info| info.since)
-                        .min();
-                    let Some(since) = since else {
+                    let files = || queued_requests.iter().filter(|request| is_file(request));
+                    let took = files().map(|file| guard.being_sent.took(&file.transaction_id)).max();
+                    let left = FILE_GOES_FIRST.saturating_sub(took.unwrap_or_default());
+                    if left.is_zero() {
+                        next
+                    } else if files().any(|file| guard.being_sent.has(&file.transaction_id)) {
+                        return Ok(Next::WaitFor(left));
+                    } else {
                         // It's about to go. Whoever sends it says so.
                         return Ok(Next::Nothing);
-                    };
-                    let left = FILE_GOES_FIRST.saturating_sub(since.elapsed());
-                    if !left.is_zero() {
-                        return Ok(Next::WaitFor(left));
                     }
-                    next
                 }
                 (Lane::Rest, first) => first,
             };
@@ -2306,14 +2314,9 @@ impl QueueStorage {
                 queued_requests.iter().any(|request| request.transaction_id == *id)
             };
             guard.being_sent.1.retain(|id, _| is_there(id));
-            let since = *guard
-                .being_sent
-                .1
-                .entry(request.transaction_id.clone())
-                .or_insert_with(Instant::now);
             guard.being_sent.0.push(BeingSentInfo {
                 transaction_id: request.transaction_id.clone(),
-                since,
+                since: Instant::now(),
                 cancel_upload: cancel_upload_tx,
             });
 
@@ -2331,8 +2334,12 @@ impl QueueStorage {
     /// Marks a request popped with [`Self::peek_next_to_send`] and identified
     /// with the given transaction id as not being sent anymore, so it can be
     /// removed from the queue later.
-    async fn mark_as_not_being_sent(&self, transaction_id: &TransactionId) {
-        if self.store.lock().await.being_sent.take(transaction_id).is_none() {
+    async fn mark_as_not_being_sent(&self, transaction_id: &TransactionId, more: Duration) {
+        let mut guard = self.store.lock().await;
+        if let Some(info) = guard.being_sent.take(transaction_id) {
+            let took = guard.being_sent.1.entry(info.transaction_id).or_default();
+            *took = took.saturating_add(info.since.elapsed() + more);
+        } else {
             error!(txn_id = ?transaction_id, "a request wasn't active any more (after transient error)");
         }
     }

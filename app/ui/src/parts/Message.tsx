@@ -4,7 +4,7 @@ import { flushSync } from 'react-dom'
 import { code, run } from '../engine'
 import { clock, exactly, FILE_WORDS, gist, isOnlyEmoji, length, machine, membership, membershipOfMany, profileChange, size, thumbnail, shortName, counted } from '../format'
 import { callWords, setting } from '../notes'
-import { COMES_BY_ITSELF, DRAWN_SMALL, hold as keep, mediaUrl, playUrl, plays, askedLast, quietSince, useSame, silence, useDeletedThere, useNotHere, VoiceRecorder } from '../media'
+import { COMES_BY_ITSELF, DRAWN_SMALL, hold as keep, mediaUrl, playUrl, plays, askedLast, quietSince, useSame, silence, useDeletedThere, useNotHere, VoiceRecorder, letGo } from '../media'
 import { shownName } from '../pictures'
 import { calledThen, direction, elsewhere, fileName, links, pieces, plainName, steady, unpiled } from '../names'
 import { attempt, beingWritten, notToBeSent, saves, say, today, useStore } from '../store'
@@ -464,7 +464,7 @@ function Picture({ kind, file, away }: { kind: string; file: FileInfo; away: boo
   return (
     <>
       <button ref={place} type="button" className="picture-button" style={{ width, aspectRatio: `${w} / ${h}` }} onClick={() => (kind === 'video' && VoiceRecorder.running ? say(RECORDING) : setOpen(true))} aria-label={`Open ${FILE_WORDS[kind].toLowerCase()} ${file.name}${kind === 'video' && file.info?.duration ? `, ${length(file.info.duration)}` : ''}${instead && `, ${instead}`}`}>
-        {url && !instead ? <img src={url} alt="" onError={() => setBroken(url)} /> : instead ? <span className="picture-gone" data-why={why ?? (url ? 'damaged' : undefined)}>{instead}</span> : !away && <span className="picture-wait" />}
+        {url && !instead ? <img src={url} alt="" draggable={false} onError={() => setBroken(url)} /> : instead ? <span className="picture-gone" data-why={why ?? (url ? 'damaged' : undefined)}>{instead}</span> : !away && <span className="picture-wait" />}
         {kind === 'video' && <span className="play"><Play size={24} fill="currentColor" aria-hidden /></span>}
         {kind === 'video' && file.info?.duration && <span className="duration">{length(file.info.duration)}</span>}
       </button>
@@ -491,6 +491,7 @@ function Viewer({ kind, file, onClose: over }: { kind: string; file: FileInfo; o
   /** Not every system knows every kind of film. */
   const [unknown, setUnknown] = useState(false)
   const onClose = () => over(Boolean(url) && !unknown)
+  useEffect(() => () => letGo(file.source), [])
   const box = useRef<HTMLDialogElement>(null)
   useEffect(() => modal(box.current!), [])
   // The browser picks “Save”, and the space that stops a film would open the window for that.
@@ -504,6 +505,8 @@ function Viewer({ kind, file, onClose: over }: { kind: string; file: FileInfo; o
   /** Closer to where they pressed, or back. A long screenshot gets as wide as the window. */
   function closer(event: MouseEvent<HTMLImageElement>) {
     event.stopPropagation()
+    // The second of two quick taps isn’t a wish of its own.
+    if (event.detail > 1) return
     if (!tooSoon() && !look(event.currentTarget, event)) onClose()
   }
   /** False when it can't get any larger. With the keyboard, where it begins gets larger. */
@@ -518,6 +521,37 @@ function Viewer({ kind, file, onClose: over }: { kind: string; file: FileInfo; o
     stage.current!.scrollTo(x * times - clientWidth / 2, y * times - clientHeight / 2)
     return true
   }
+  // Two fingers take it closer, and the place between them stays there.
+  useEffect(() => {
+    const around = stage.current
+    if (!around) return
+    const between = ({ touches: [a, b] }: TouchEvent) => ({ far: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2 })
+    let from: { far: number; width: number; x: number; y: number } | null = null
+    const begins = (event: TouchEvent) => {
+      from = null
+      const image = around.querySelector('img')
+      if (event.touches.length !== 2 || !image) return
+      const [{ far, x, y }, { left, top, width, height }] = [between(event), image.getBoundingClientRect()]
+      if (far && width && height) from = { far, width, x: (x - left) / width, y: (y - top) / height }
+    }
+    const moves = (event: TouchEvent) => {
+      const image = around.querySelector('img')
+      if (!from || event.touches.length !== 2 || !image) return
+      event.preventDefault()
+      const { far, x, y } = between(event)
+      const fits = Math.min(around.clientWidth, image.naturalWidth, (around.clientHeight * image.naturalWidth) / image.naturalHeight)
+      const width = Math.min(from.width * (far / from.far), Math.max(image.naturalWidth, fits * 2.5))
+      flushSync(() => setWide(width > fits ? width : null))
+      const now = image.getBoundingClientRect()
+      around.scrollBy(now.left + from.x * now.width - x, now.top + from.y * now.height - y)
+    }
+    around.addEventListener('touchstart', begins, { passive: true })
+    around.addEventListener('touchmove', moves, { passive: false })
+    return () => {
+      around.removeEventListener('touchstart', begins)
+      around.removeEventListener('touchmove', moves)
+    }
+  }, [url, unknown])
   return (
     <dialog ref={box} tabIndex={-1} className="viewer" onCancel={onClose} onClick={(event) => (event.target as HTMLElement).tagName !== 'VIDEO' && !tooSoon() && onClose()} aria-label={file.name}
       // It lies in the message for React, and what is done here isn't meant for that: no menu and no reply behind it.
@@ -533,7 +567,7 @@ function Viewer({ kind, file, onClose: over }: { kind: string; file: FileInfo; o
         if (!turns || !image) return
         event.preventDefault()
         if (!event.repeat) look(image)
-      }}><img src={url} alt={file.name} onClick={closer} onError={() => setUnknown(true)} style={wide ? { width: wide } : undefined} /></div> : <video src={url} controls controlsList={window.NacreScreen ? 'nofullscreen' : undefined} autoPlay={!interrupted.current()} playsInline onPlay={silence} onError={() => setUnknown(true)} /> : failed || unknown ? <p role="status">{NOT_SHOWN[why ?? ''] ?? 'Nacre can’t show this file. You can still save it.'}</p> : <span className="spinner" />}
+      }}><img src={url} alt={file.name} draggable={false} onClick={closer} onError={() => setUnknown(true)} style={wide ? { width: wide } : undefined} /></div> : <video src={url} controls controlsList={window.NacreScreen ? 'nofullscreen' : undefined} autoPlay={!interrupted.current()} playsInline onLoadedData={({ currentTarget }) => currentTarget.videoWidth || setUnknown(true)} onPlay={silence} onError={() => setUnknown(true)} /> : failed || unknown ? <p role="status">{NOT_SHOWN[why ?? ''] ?? 'Nacre can’t show this file. You can still save it.'}</p> : <span className="spinner" />}
     </dialog>
   )
 }

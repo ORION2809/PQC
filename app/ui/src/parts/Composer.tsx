@@ -961,7 +961,7 @@ function SendFiles({ files, came, onCame, onPaste, mentionsOf, onLeft, onBack, s
       <div className={`file-previews ${files.length === 1 ? 'one' : ''}`}>
         {files.map((file, index) => (
           <figure key={index}>
-            {previews[index] && file.type.startsWith('video/') ? <video src={previews[index]} muted playsInline preload="metadata" onLoadedMetadata={({ currentTarget: one }) => { one.currentTime = 0.1 }} /> : previews[index] ? <img src={previews[index]} alt="" onError={() => setPreviews((all) => all.map((one, at) => (at === index ? '' : one)))} /> : <span className="file-icon"><Paperclip size={20} aria-hidden /></span>}
+            {previews[index] && file.type.startsWith('video/') ? <video src={previews[index]} muted playsInline preload="metadata" onLoadedMetadata={({ currentTarget: one }) => { one.currentTime = 0.1 }} /> : previews[index] ? <img draggable={false} src={previews[index]} alt="" onError={() => setPreviews((all) => all.map((one, at) => (at === index ? '' : one)))} /> : <span className="file-icon"><Paperclip size={20} aria-hidden /></span>}
             <figcaption><b>{file.name}</b><small>{size(file.size)}</small></figcaption>
           </figure>
         ))}
