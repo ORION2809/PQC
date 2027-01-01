@@ -492,7 +492,7 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
     if (!started && !rings) void endWhenAlone(room)
     const without = await switchOn(room)
     if (over()) return
-    if (without.mic) say(whyNot('microphone', without.mic, 'Allow the microphone, so that the others can hear you.'), 'error')
+    if (without.mic) say(whyNot('microphone', without.mic), 'error')
     if (without.camera) say(whyNot('camera', without.camera), 'error')
     starting = false
     // It broke while the microphone was being opened, and nobody else would mend it.
@@ -950,7 +950,7 @@ async function onceMore(room: Room, without: { mic?: Error; camera?: Error }, be
   // While a headset opens, a microphone that is off for a second isn’t one that was turned off.
   const still = await whileSwitching(switchOn(room))
   if (live?.room !== room) return
-  if (still.mic) say(whyNot('microphone', still.mic, 'Allow the microphone, so that the others can hear you.'), 'error')
+  if (still.mic) say(whyNot('microphone', still.mic), 'error')
   if (still.camera) say(whyNot('camera', still.camera), 'error')
   look()
 }

@@ -10,7 +10,7 @@ import { LOCKS_AFTER, locksAfter } from '../phase'
 import { callsShown, allowNotifications, askSystem, permitted, SYSTEM_KEEPS_THEM } from '../notifications'
 import { app, attempt, chooseReceipts, connection, identities, lockAfter, notify, saidLater, readReceipts, say, shieldScreen, stayConnected, textSize, theme, type Theme, usePart, useStore } from '../store'
 import { call } from '../call'
-import { closedByApp, ENDS_WITH_WINDOW, openLink, PHONE, shieldScreenHere } from '../system'
+import { closedByApp, ENDS_WITH_WINDOW, openLink, PHONE, REFUSES_SILENTLY, shieldScreenHere } from '../system'
 import type { Person } from '../types'
 import { AskSignOut } from '../parts/SignOut'
 import { PersonRow } from './NewChat'
@@ -512,7 +512,7 @@ function NotificationsPage() {
   return (
     <div className="stack">
       <section className="card">
-        <Switch label="Show notifications" hint={PHONE && !window.NacreScreen ? 'An iPhone or iPad only shows them while Nacre is open. Nothing arrives while it’s closed.' : ENDS_WITH_WINDOW ? 'Closing the window closes Nacre, and nothing arrives then. You can make the window small instead.' : on && !rings ? 'Calls are switched off for Nacre in Android’s settings, so this phone doesn’t ring while another app is open.' : undefined} on={on} onChange={async (on) => {
+        <Switch label="Show notifications" hint={PHONE && !window.NacreScreen ? 'An iPhone or iPad only shows them while Nacre is open. Nothing arrives while it’s closed.' : ENDS_WITH_WINDOW ? 'Closing the window closes Nacre, and nothing arrives then. You can make the window small instead.' : on && !rings ? 'Calls are switched off for Nacre in Android’s settings, so this phone doesn’t ring while another app is open.' : on && REFUSES_SILENTLY ? 'If nothing shows, allow notifications for Nacre in your system’s settings too.' : undefined} on={on} onChange={async (on) => {
           if (on && !(await allowNotifications())) return say('Allow notifications for Nacre in your system’s settings.', 'error')
           notify.set({ ...now, on })
         }} />
@@ -601,7 +601,7 @@ function AccountPage() {
           const unknown = ['offline', 'locked', 'signed_out'].includes(code(error)) && 'The server didn’t say whether your password is changed. Try both at the next sign-in, or change it once more.'
           setProblem({ code: code(error), text: unknown || words(error) })
           // Whoever has left this page would take the new one for theirs.
-          if (!here.current) saidLater(unknown || `Your password isn’t changed. ${words(error)}`, code(error) === 'locked')
+          if (!here.current) saidLater(unknown || (code(error) === 'others_out' ? words(error) : `Your password isn’t changed. ${words(error)}`), code(error) === 'locked')
         }
         setBusy(false)
       }}>
@@ -620,9 +620,12 @@ function AccountPage() {
       {asking === 'seen' && <StartOver seen onClose={() => setAsking(null)} />}
       {asking === 'delete' && (
         <OneField title="Delete your account?" label="Your password" action="Delete for good" secret danger onDone={async (password) => {
-          if (password === null || (await attempt(run('account.delete', { password }).then(() => true, notTheirs)))) setAsking(null)
+          if (password === null) return setAsking(null)
+          if (!(await attempt(run('account.delete', { password }).then(() => true, notTheirs)))) return
+          say('Your account is deleted.')
+          setAsking(null)
         }}>
-          <p>Your account, your backup and your chats on this device go. Others keep what you sent them. This can’t be undone, and nobody can use the address again.</p>
+          <p>Your account and your backup go, and your chats on all your devices. Others keep what you sent them. This can’t be undone, and nobody can use the address again.</p>
         </OneField>
       )}
     </div>

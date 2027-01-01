@@ -349,8 +349,9 @@ impl TimelineItemContent {
         in_reply_to: Option<InReplyToDetails>,
         thread_summary: Option<ThreadSummary>,
     ) -> Self {
-        let remove_reply_fallback =
-            if in_reply_to.is_some() { RemoveReplyFallback::Yes } else { RemoveReplyFallback::No };
+        // Not part of the upstream SDK: this app has never written the quote into the
+        // text of an answer. Lines that begin with “> <” are somebody's own words.
+        let remove_reply_fallback = RemoveReplyFallback::No;
 
         Self::MsgLike(MsgLikeContent {
             kind: MsgLikeKind::Message(Message::from_event(

@@ -30,7 +30,10 @@ use ruma::profile::{CallProfileField, StatusProfileField};
 use ruma::{
     EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedMxcUri, OwnedTransactionId,
     OwnedUserId, TransactionId, UserId,
-    events::{AnySyncTimelineEvent, receipt::Receipt, room::message::MessageType},
+    events::{
+        AnyMessageLikeEventContent, AnySyncTimelineEvent, receipt::Receipt,
+        room::message::MessageType,
+    },
     room_version_rules::RedactionRules,
     serde::Raw,
 };
@@ -518,6 +521,12 @@ impl EventTimelineItem {
             EventTimelineItemKind::Local(_) => None,
             EventTimelineItemKind::Remote(remote_event) => remote_event.original_json.as_ref(),
         }
+    }
+
+    /// Not part of the upstream SDK: the content of an event that the server
+    /// hasn't echoed yet, with everything in it that no type knows.
+    pub fn queued_json(&self) -> Option<&Raw<AnyMessageLikeEventContent>> {
+        as_variant!(&self.kind, EventTimelineItemKind::Local)?.send_handle.as_ref()?.queued.as_ref()
     }
 
     /// Get the raw JSON representation of the latest edit, if any.

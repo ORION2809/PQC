@@ -206,7 +206,7 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
         keptMentions.current = mentions.current
       }
       // Whom it names already. With two people of one name, the words alone don't say it.
-      const then = calledThen(editing.item.text ?? '', editing.item.mentions ?? [], (user) => [nameOf(user), shortName(user)])
+      const then = calledThen(editing.item.text ?? '', editing.item.mentions ?? [], (user) => [nameOf(user), shortName(user)], editing.item.reply?.sender)
       mentions.current = new Map(editing.item.mentions?.map((user) => [user, then.get(user) ?? nameOf(user)]))
       const ids = [editing.item.event, editing.item.transaction].filter((id) => !!id) as string[]
       // It was changed since, on another device for example. Going on from the older words would undo that.
@@ -308,7 +308,9 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
       // After a break only the newest messages are loaded, and this one can be further up. The engine knows it.
       const named = mentions.current
       const kept = (from: string) => keepChange(nameOfItem(asItIs ?? editing.item), room.id, words, from, named)
-      const change = { room: room.id, event, transaction, text: words, mentions: mentionsOf(words), ...(!asItIs && { began: editing.item.text }) }
+      // Every answer names the person it answers. One that still waits is written anew, and would lose that.
+      const answered = [editing.item.reply?.sender].filter((user) => !event && user && user !== me && editing.item.mentions?.includes(user)) as string[]
+      const change = { room: room.id, event, transaction, text: words, mentions: [...new Set([...mentionsOf(words), ...answered])], ...(!asItIs && { began: editing.item.text }) }
       const answer = await attempt(isGoingOut(run<{ newcomers?: string[]; changed?: string } | null>('timeline.edit', change)).then((answer) => answer ?? {}))
       if (answer?.changed !== undefined) {
         kept(answer.changed)

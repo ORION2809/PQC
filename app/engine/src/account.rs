@@ -470,6 +470,19 @@ impl Engine {
                         }
                     }
                 }
+                if sign_out_others
+                    && let Err(error) = &result
+                    && !["offline", "locked", "signed_out"].contains(&error.code)
+                {
+                    // Or they'd think that nothing has happened yet.
+                    return Err(Error::new(
+                        "others_out",
+                        format!(
+                            "Your other devices are signed out, but your password is still the old one. {}",
+                            error.message
+                        ),
+                    ));
+                }
                 result?;
                 // It's changed, whatever goes wrong from here on. The app can have locked at this moment.
                 let noted = client.state_store();

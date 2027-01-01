@@ -832,6 +832,8 @@ impl RoomSendQueue {
         self.inner.notifier.notify_one();
 
         let send_handle = SendHandle {
+
+            queued: None,
             room: self.clone(),
             transaction_id: transaction_id.clone(),
             media_handles: vec![],
@@ -912,6 +914,8 @@ impl RoomSendQueue {
         self.inner.notifier.notify_one();
 
         let send_handle = SendHandle {
+
+            queued: None,
             room: self.clone(),
             transaction_id: transaction_id.clone(),
             media_handles: vec![],
@@ -2807,6 +2811,7 @@ impl QueueStorage {
                             serialized_event: upload::merge_extra_content(content, extra_content)
                                 .ok()?,
                             send_handle: SendHandle {
+                                queued: None,
                                 room: room.clone(),
                                 transaction_id: queued.transaction_id,
                                 media_handles: vec![],
@@ -2831,6 +2836,7 @@ impl QueueStorage {
                             redacts,
                             reason,
                             send_handle: SendHandle {
+                                queued: None,
                                 room: room.clone(),
                                 transaction_id: queued.transaction_id,
                                 media_handles: vec![],
@@ -2856,6 +2862,7 @@ impl QueueStorage {
                     content: LocalEchoContent::React {
                         key,
                         send_handle: SendHandle {
+                            queued: None,
                             room: room.clone(),
                             transaction_id: dep.own_transaction_id.into(),
                             media_handles: vec![],
@@ -2897,6 +2904,7 @@ impl QueueStorage {
                             )
                             .ok()?,
                             send_handle: SendHandle {
+                                queued: None,
                                 room: room.clone(),
                                 transaction_id: dep.own_transaction_id.into(),
                                 media_handles: vec![MediaHandles {
@@ -2975,6 +2983,7 @@ impl QueueStorage {
                 )
                 .ok()?,
                 send_handle: SendHandle {
+                    queued: None,
                     room: room.clone(),
                     transaction_id: transaction_id.into(),
                     media_handles: item_infos
@@ -3136,6 +3145,7 @@ impl QueueStorage {
                         content: LocalEchoContent::Event {
                             serialized_event: serializable,
                             send_handle: SendHandle {
+                                queued: None,
                                 room: room.send_queue(),
                                 transaction_id,
                                 media_handles: vec![],
@@ -3801,6 +3811,10 @@ pub struct SendHandle {
 
     /// The time at which the event to be sent has been created.
     pub created_at: MilliSecondsSinceUnixEpoch,
+
+    /// Not part of the upstream SDK: what is queued, with everything in it that
+    /// no type knows. Only an echo in a timeline has it.
+    pub queued: Option<Raw<AnyMessageLikeEventContent>>,
 }
 
 impl SendHandle {
@@ -4062,6 +4076,7 @@ impl SendHandle {
 
             // Propagate a new local event.
             let send_handle = SendHandle {
+                queued: None,
                 room: self.room.clone(),
                 transaction_id: reaction_txn_id.clone().into(),
                 media_handles: vec![],

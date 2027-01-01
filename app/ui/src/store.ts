@@ -630,7 +630,7 @@ listen('trust.nobody_tells', () => {
 })
 /** One was made here that nobody has kept yet, and another device has made a newer one since. */
 listen('trust.recovery_elsewhere', () => {
-  if (newRecovery.get().key) say('The server shows a newer recovery key. If another of your devices just made one, keep that one. If not, keep this one, and make a new one in the settings.', 'error')
+  if (newRecovery.get().key) say('The server shows a newer recovery key, so the one that stood here doesn’t count. If another of your devices just made one, keep that one. If not, make a new one in Settings, under Account.', 'error')
   newRecovery.set({ busy: false, key: null })
   recoveryKept.set(true)
 })
@@ -708,7 +708,7 @@ listen('timeline.not_changed', ({ room, why, message, text }: { room: string; wh
   const there = name ? ` in ${name}` : ''
   say(why === 'left' ? `They have left this chat, so your change${there} wasn’t sent.` : why === 'refused' ? `The server didn’t take your change${there}, so the message is as it was. Your words are still there when you choose “Edit”.` : why === 'elsewhere' ? `You changed that message${there} on another device as well, later than here. That change stays, and the one from here wasn’t sent.` : `Someone has joined since that message was sent, so your change${there} wasn’t sent. Change it again if they may read it.`, 'error')
 })
-listen('rooms.not_sent', ({ name, waited }: { name: string; waited: number }) => say(`You left ${name} on another device. ${waited === 1 ? 'A message that waited here wasn’t sent' : `${waited} messages that waited here weren’t sent`}.`, 'error'))
+listen('rooms.not_sent', ({ name, waited }: { name: string; waited: number }) => say(`You deleted the chat “${name}” on another device. ${waited === 1 ? 'A message that waited here wasn’t sent' : `${waited} messages that waited here weren’t sent`}.`, 'error'))
 listen('app.missed_events', () => void refresh())
 /** Chats that went from this device. The text box of one goes a moment later, and keeps nothing any more. */
 const gone = new Set<string>()
@@ -885,7 +885,7 @@ export async function refresh() {
     // five seconds. A phone answers once it's unlocked.
     else if (code(error) === 'device_storage' && !PHONE && ['starting', 'closed'].includes(phase)) app.set((now) => ({ ...now, phase: 'closed', problem: words(error) }))
     // As with a disk that is full or can't be written. The logo alone would say nothing about it.
-    else if (['storage', 'disk_full', 'internal'].includes(code(error)) && ['starting', 'closed'].includes(phase)) {
+    else if (['storage', 'disk_full', 'internal', 'in_use'].includes(code(error)) && ['starting', 'closed'].includes(phase)) {
       app.set((now) => ({ ...now, phase: 'closed', problem: words(error) }))
       clearTimeout(opensLater)
       opensLater = setTimeout(() => { if (app.get().phase === 'closed') void refresh() }, 10_000)

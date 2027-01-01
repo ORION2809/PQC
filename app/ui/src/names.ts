@@ -76,13 +76,19 @@ export function* links(text: string): Generator<{ at: number; link: string; href
     for (; end; end--) {
       end = withoutEmoji(found, end)
       const last = found[end - 1]
+      // “github.com/foo’s readme”
+      if (last === 's' && /['’]/.test(found[end - 2] ?? '')) continue
       // As in the address of a page about one of several things: …/Nacre_(shell)
       if (PAIRS[last] ? left[last] <= (left[PAIRS[last]] ?? 0) : !(slanted && last === '_') && !/[.,;:!?'’…*`~—–।॥،؛؟۔]/.test(last)) break
       if (PAIRS[last]) left[last]--
     }
+    const host = /^.*?\.[a-z]{2,}(?::\d+)?(?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])/iu.exec(found.slice(0, end))?.[0]
+    // What stands right behind a bare address in Chinese, Japanese and Korean isn't part of it. In a path it can be.
+    if (host && /^(https?:\/\/)?[^/?#]+$/i.test(host) && !/^[^/?#]*\.\p{L}{2,}/u.test(found.slice(host.length, end))) end = host.length
     const link = found.slice(0, end)
     // The end of another word, or of a mail address.
-    if (/^www/i.test(link) && /[\p{L}\p{N}@./_-]$/u.test(text.slice(Math.max(0, at - 2), at))) continue
+    const before = [...text.slice(Math.max(0, at - 2), at)].at(-1) ?? ''
+    if (/^www/i.test(link) && /[\p{L}\p{N}@./_-]/u.test(before) && !EAST.test(before)) continue
     if (/^(https?:\/\/|www\.)[^/?#]/i.test(link)) yield { at, link, href: /^www/i.test(link) ? `https://${link}` : link.replace(/^https?/i, (scheme) => scheme.toLowerCase()) }
   }
 }
@@ -201,15 +207,16 @@ export function hasWord(name: string, word: string) {
 export const byName = (one: string, other: string) => folded(one).localeCompare(folded(other), 'en') || (one < other ? -1 : Number(one > other))
 
 /** What each of them is called in a text that was written before. Whoever changed their name since then stands there
- *  with the older one: that's the word behind an “@” that is left over, if there are as many as there are people. */
-export function calledThen(text: string, users: string[], namesOf: (user: string) => string[]): Map<string, string> {
+ *  with the older one: that's the word behind an “@” that is left over, if there are as many as there are people.
+ *  `answered`: whoever is answered is named without standing in the text. */
+export function calledThen(text: string, users: string[], namesOf: (user: string) => string[], answered?: string): Map<string, string> {
   const lower = text.toLowerCase()
   const then = new Map<string, string>()
   for (const user of users) {
     const name = namesOf(user).find((one) => one && lower.includes(`@${one.toLowerCase()}`))
     if (name) then.set(user, name)
   }
-  const others = users.filter((user) => !then.has(user))
+  const others = users.filter((user) => !then.has(user) && user !== answered)
   if (!others.length) return then
   const known = [...then.values()].map((name) => name.toLowerCase())
   const left = [...text.matchAll(/(^|[^\p{L}\p{M}\p{N}/])@([\p{L}\p{M}\p{N}_.-]*[\p{L}\p{M}\p{N}_])/gu)]

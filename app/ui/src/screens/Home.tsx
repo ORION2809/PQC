@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { letterOf, Mark } from '../parts/basics'
 import { Boundary, Failed } from '../parts/Boundary'
 import { connection, leaving, openChat, openOrShow, openRoom, rooms, say, usePart, useStore } from '../store'
-import { MAC, OPEN_WINDOWS } from '../system'
+import { MAC, OPEN_WINDOWS, PHONE } from '../system'
 import { ChatList } from './ChatList'
 import { Conversation } from './Conversation'
 import { NewChat } from './NewChat'
@@ -111,13 +111,13 @@ export function Home() {
           <div className="hero">
             <span className="hero-shell" aria-hidden><Shell /><Mark size={56} /></span>
             <h2>Pick a chat</h2>
-            <p>Or press Ctrl N to start a new one. Messages, files and calls are encrypted so that only the people in a chat can open them.</p>
-            <div className="hero-keys" aria-hidden>
-              <span><kbd>Ctrl</kbd><kbd>N</kbd></span><span>New chat</span>
-              <span><kbd>Ctrl</kbd><kbd>K</kbd></span><span>Search</span>
-              <span><kbd>Alt</kbd><kbd>↑</kbd><kbd>↓</kbd></span><span>Next chat</span>
-              <span><kbd>Ctrl</kbd><kbd>,</kbd></span><span>Settings</span>
-            </div>
+            <p>{PHONE ? 'Or start a new one.' : `Or press ${MAC ? '⌘' : 'Ctrl'} N to start a new one.`} Messages, files and calls are encrypted so that only the people in a chat can open them.</p>
+            {!PHONE && <div className="hero-keys" aria-hidden>
+              <span><kbd>{MAC ? '⌘' : 'Ctrl'}</kbd><kbd>N</kbd></span><span>New chat</span>
+              <span><kbd>{MAC ? '⌘' : 'Ctrl'}</kbd><kbd>K</kbd></span><span>Search</span>
+              <span><kbd>{MAC ? '⌥' : 'Alt'}</kbd><kbd>↑</kbd><kbd>↓</kbd></span><span>Next chat</span>
+              <span><kbd>{MAC ? '⌘' : 'Ctrl'}</kbd><kbd>,</kbd></span><span>Settings</span>
+            </div>}
           </div>
         </aside>
       )}

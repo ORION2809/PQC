@@ -24,17 +24,15 @@ fn items<'a>(
 ) -> Result<Vec<Item<'a>>, Box<dyn std::error::Error + Send + Sync>> {
     let mut named = names(service, user);
     named.insert("target", "default");
-    let found = store.search_items(named)?;
-    let items: Vec<Item<'_>> = found.unlocked.into_iter().chain(found.locked).collect();
-    if !items.is_empty() {
-        return Ok(items);
-    }
     // The very first versions wrote no target.
-    match store.get_default_collection() {
-        Ok(collection) => Ok(collection.search_items(names(service, user))?),
-        Err(Error::NoResult) => Ok(Vec::new()),
-        Err(error) => Err(error.into()),
+    for names in [named, names(service, user)] {
+        let found = store.search_items(names)?;
+        let items: Vec<Item<'_>> = found.unlocked.into_iter().chain(found.locked).collect();
+        if !items.is_empty() {
+            return Ok(items);
+        }
     }
+    Ok(Vec::new())
 }
 
 /// Nothing when there is none. Everything else that goes wrong is an error, because whoever hears

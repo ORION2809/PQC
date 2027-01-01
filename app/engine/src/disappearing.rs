@@ -332,7 +332,7 @@ pub(crate) async fn is_deleted_here(room: &Room, event: &EventId) -> bool {
 }
 
 pub(crate) fn internal(error: impl ToString) -> Error {
-    Error::new("internal", error.to_string())
+    crate::error::unforeseen(error.to_string())
 }
 
 impl Active {

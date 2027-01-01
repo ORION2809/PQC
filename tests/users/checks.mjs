@@ -185,7 +185,9 @@ export async function check({ world, book, people, note, shots }) {
       const line = list.get(room)
       const last = messages.filter((one) => one.event && !one.quiet).at(-1)
       if (line && last) {
-        if (line.unread > 0) add('unread-stays', 'A chat still counts unread messages after everything was read', { ...where, seen: { unread: line.unread, last: events.slice(-5).map(({ id, type, sender, relation, redacted, at }) => [id.slice(0, 6), type, sender === user ? 'own' : sender, relation, Boolean(redacted), at, ids.includes(id), messages.find((message) => message.event === id)?.text.slice(-24), { may: may.get(id), blocked: g.owner.everBlocked.has(sender) }]) } })
+        // Whether reading it once more helps says where it's stuck: at the screen, or in the engine.
+        const again = line.unread > 0 ? await g.page.evaluate((room) => window.ear.run('timeline.read', { room }).then(() => new Promise((then) => setTimeout(then, 4000))).then(() => window.ear.run('rooms.list')).then((all) => (all.rooms ?? all).find((one) => one.id === room)?.unread, (error) => error.message), room).catch(() => null) : 0
+        if (line.unread > 0) add('unread-stays', 'A chat still counts unread messages after everything was read', { ...where, seen: { unread: line.unread, again, last: events.slice(-5).map(({ id, type, sender, relation, redacted, at }) => [id.slice(0, 6), type, sender === user ? 'own' : sender, relation, Boolean(redacted), at, ids.includes(id), messages.find((message) => message.event === id)?.text.slice(-24), { may: may.get(id), blocked: g.owner.everBlocked.has(sender) }]) } })
         const preview = line.preview?.content
         const token = TOKEN.exec(preview?.text ?? preview?.file?.name ?? '')?.[1]
         const lastToken = TOKEN.exec(last.text || last.file || '')?.[1]
@@ -212,7 +214,10 @@ export async function check({ world, book, people, note, shots }) {
     if (author && !wentAgain && mine.length < one.sent && fate.kind === 'stays' && book.fate(one.room, one.last).kind === 'stays' && !stuck && !one.deleted && !book.early.loose.some(({ room, user, at }) => room === one.room && user === one.user && at >= one.at && at - one.at < 60_000) && one.at > (author.approved ?? 0) && ![one.user, ...(one.by ?? [])].some((user) => wentOut(one.room, user, one.at))) add('lost', 'The app took a message, and it’s nowhere', { room: one.room, device: one.device, seen: { token: one.token, text: one.text.slice(0, 50), sent: one.sent, there: mine.length, at: one.at,
       // What the server got from this person around then, whether anyone shows it, and what the engine said.
       server: (truth.get(one.room) ?? []).filter((event) => event.sender === one.user && Math.abs(event.at - one.at) < 40_000).slice(-12).map(({ id, type, at }) => ({ id, type, after: at - one.at, shown: devices.filter((g) => shown.get(g).get(one.room).some((message) => message.event === id)).map((g) => g.name), says: devices.flatMap((g) => shown.get(g).get(one.room)).find((message) => message.event === id)?.text.slice(-40) })),
-      log: author.about?.(one.at) } })
+      log: author.about?.(one.at),
+      // Whether it stands in a text box after all, or the engine has it and the screen doesn't.
+      box: await author.look?.().then((now) => [now.room, now.draft?.slice(0, 60)], () => null), draft: (await author.rooms?.().catch(() => null))?.find((room) => room.id === one.room)?.draft ?? null,
+      engine: await author.page?.evaluate(([room, token]) => window.ear.run('timeline.open', { room }).then(({ items }) => ({ last: items.slice(-4).map((one) => [one.kind, one.own, one.state, one.content?.text?.slice(0, 30)]), it: items.filter((one) => JSON.stringify(one).includes(token)).length }), (error) => error.message), [one.room, one.token]).catch(() => null) } })
     // Whoever leaves takes along what still waited for a connection.
     // So does a device that was signed out before it had sent the change.
     // And in a chat for two that the other one leaves just then, it's held back.
@@ -250,7 +255,11 @@ export async function check({ world, book, people, note, shots }) {
       const at = truth.get(room).find(({ id }) => id === event)?.at ?? 0
       reactions.set(event, all.filter(([name]) => { const user = devices.find((g) => g.name === name).owner.user; return !truth.get(room).some((one) => one.type === 'm.room.member' && one.key === user && one.at > at - 5000 && ['leave', 'ban'].includes(one.content.membership)) }))
     }
-    for (const [event, all] of reactions) if (new Set(all.map(([, key]) => key)).size > 1) add('reactions-differ', 'People see different reactions on the same message', { room, device: all[0][0], seen: { event, all, server: truth.get(room).filter((one) => one.relation === 'm.annotation' && one.content['m.relates_to'].event_id === event).map((one) => ({ from: byUser.get(one.sender)?.id ?? one.sender, key: one.content['m.relates_to'].key, at: one.at, redacted: one.redacted })) } })
+    for (const [event, all] of reactions) if (new Set(all.map(([, key]) => key)).size > 1) {
+      // Who gave them, as the engine has it. On the screen stands only how many.
+      const people = await Promise.all(all.slice(0, 6).map(async ([name]) => [name, await devices.find((g) => g.name === name).page.evaluate(([room, event]) => window.ear.run('timeline.open', { room }).then(({ items }) => items.find((one) => one.event === event)?.reactions ?? null, () => null), [room, event]).catch(() => null)]))
+      add('reactions-differ', 'People see different reactions on the same message', { room, device: all[0][0], seen: { event, all, people, server: truth.get(room).filter((one) => one.relation === 'm.annotation' && one.content['m.relates_to'].event_id === event).map((one) => ({ from: byUser.get(one.sender)?.id ?? one.sender, key: one.content['m.relates_to'].key, at: one.at, redacted: one.redacted })) } })
+    }
     // A group without a name of its own is called after the others in it, so by everyone in another way.
     const names = new Set()
     if (truth.get(room).some((one) => one.type === 'm.room.name' && one.content.name)) for (const g of devices) { const one = (await g.rooms())?.find((line) => line.id === room); if (one && !one.direct && !one.over) names.add(one.name) }

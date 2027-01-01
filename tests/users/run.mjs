@@ -71,7 +71,7 @@ function heard(gadget, one) {
     made.set(gadget.name, nth)
     names.set(one.room, `${gadget.name}/${nth}`)
   }
-  if (one.error?.code === 'offline' && ['rooms.remove', 'rooms.leave'].includes(one.command) && one.args?.room) halfOut.set(one.args.room, clock())
+  if (['offline', 'removed_later'].includes(one.error?.code) && ['rooms.remove', 'rooms.leave'].includes(one.command) && one.args?.room) halfOut.set(one.args.room, clock())
   if (one.error) {
     const key = `${one.command}: ${one.error.code} ${one.error.message}`.slice(0, 200)
     ;(complaints[key] ??= { times: 0, calm: 0, first: clock(), device: gadget.name }).times++

@@ -152,7 +152,9 @@ Changed:
 - `crates/matrix-sdk-ui/src/timeline/controller/state.rs`
 - `crates/matrix-sdk-ui/src/timeline/controller/state_transaction.rs`
 - `crates/matrix-sdk-ui/src/timeline/event_handler.rs`
+- `crates/matrix-sdk-ui/src/timeline/event_item/content/mod.rs`
 - `crates/matrix-sdk-ui/src/timeline/event_item/content/reply.rs`
+- `crates/matrix-sdk-ui/src/timeline/event_item/mod.rs`
 - `crates/matrix-sdk-ui/src/timeline/futures.rs`
 - `crates/matrix-sdk-ui/src/timeline/mod.rs`
 - `crates/matrix-sdk-ui/src/timeline/tests/edit.rs`

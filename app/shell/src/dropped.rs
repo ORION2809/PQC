@@ -26,11 +26,14 @@ pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
     let (window, paths) = (window.clone(), paths.clone());
     // A file on another computer can take a while.
     std::thread::spawn(move || {
+        let all = paths.len();
         let files = only_files(paths);
+        // Folders, and links from a browser.
+        let left_out = all - files.len();
         let names: Vec<_> = files.iter().map(|path| name_of(path)).collect();
         let dropped = window.state::<Dropped>();
         *dropped.0.lock().unwrap() = files.into_iter().map(Some).collect();
-        drop(window.emit("dropped", names));
+        drop(window.emit("dropped", serde_json::json!({ "names": names, "left_out": left_out })));
     });
 }
 

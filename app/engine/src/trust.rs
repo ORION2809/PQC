@@ -873,6 +873,7 @@ impl Engine {
                     "restored": restored,
                     "locked": locked,
                     "came": came,
+                    "backup": has_backup,
                     "whole": is_whole,
                 }))
             }

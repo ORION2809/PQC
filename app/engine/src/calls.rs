@@ -1712,6 +1712,10 @@ fn no_ticket(status: StatusCode) -> Error {
             "offline",
             "The server isn’t ready for calls right now. Try again in a moment.",
         ),
+        400 | 401 | 403 => Error::new(
+            "forbidden",
+            "The server didn’t let this device into the call. Try again in a moment.",
+        ),
         _ => Error::new("calls_unavailable", "Calls aren’t set up on this server."),
     }
 }
@@ -2110,7 +2114,9 @@ mod tests {
         let code = |status| no_ticket(StatusCode::from_u16(status).unwrap()).code;
         assert_eq!([502, 503, 504].map(code), ["offline"; 3]);
         assert_eq!(code(429), "slow_down");
-        assert_eq!([401, 404].map(code), ["calls_unavailable"; 2]);
+        assert_eq!(code(404), "calls_unavailable");
+        // It is there, and only said no to this device.
+        assert_eq!([400, 401, 403].map(code), ["forbidden"; 3]);
     }
 
     #[test]

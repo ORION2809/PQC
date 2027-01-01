@@ -617,7 +617,13 @@ impl Engine {
                         let_in::tell_who_was_taken_out(&room, &user, false).await;
                     });
                 }
-                removed?;
+                // It counts already, so it mustn't sound as if it hadn't worked.
+                if removed.is_err() {
+                    return Err(Error::new(
+                        "removed_later",
+                        "They’re out of this group. The server hears of it as soon as there’s a connection.",
+                    ));
+                }
                 done()
             }
             "rooms.set_role" => {

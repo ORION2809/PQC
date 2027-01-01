@@ -212,6 +212,16 @@ test('What stands right behind an address isn’t part of it', () => {
     [`[${A}](${A})`, [A, A]], ['[https://example.com](https://example.com)', ['https://example.com', 'https://example.com']],
     [`${A}😂`, [A]], [`${A}👍🏽❤️!`, [A]], [`${A}🇮🇳`, [A]], ['https://example.com/😂', ['https://example.com/😂']],
     [`_${A}_`, [A]], [`${A}\u200e`, [A]], [`${A}\u200bNext`, [A]], [`~~${A}~~`, [A]], [`${A}_`, [`${A}_`]], [`${A},https://example.org`, [A, 'https://example.org']],
+    ['请看www.example.com', ['www.example.com']],
+    ['awww.example.com', []],
+    ['https://example.comを見て', ['https://example.com']],
+    ['https://example.com을 보세요', ['https://example.com']],
+    ['https://example.com:8080을 보세요', ['https://example.com:8080']],
+    ['https://example.com/地图', ['https://example.com/地图']],
+    ['https://www.example한글.com/a', ['https://www.example한글.com/a']],
+    ['https://例え.jp', ['https://例え.jp']],
+    ['See https://github.com/foo’s readme', ['https://github.com/foo']],
+    ["It's https://example.com/news's.", ['https://example.com/news']],
   ]) assert.deepEqual([...links(text)].map(({ link }) => link), wanted, text)
 })
 
@@ -261,6 +271,9 @@ test('The app’s engine compares names in the same way', () => {
 test('whoever changed their name is still named in what was written before', () => {
   const now = { '@am77:x': ['Anna Schmidt', 'am77'], '@ben:x': ['Ben', 'ben'] }
   const then = (text, ...users) => Object.fromEntries(calledThen(text, users, (user) => now[user]))
+  // Whoever is answered doesn't stand in the text, and “@nasa” isn't Ben.
+  assert.equal(calledThen('Follow @nasa', ['@b:x'], () => ['Ben', 'b'], '@b:x').size, 0)
+  assert.equal(calledThen('Yes @Ben', ['@b:x'], () => ['Ben', 'b'], '@b:x').get('@b:x'), 'Ben')
   assert.deepEqual(then('@Anna can you look?', '@am77:x'), { '@am77:x': 'Anna' })
   assert.deepEqual(then('@Ben and @Anna, look', '@am77:x', '@ben:x'), { '@am77:x': 'Anna', '@ben:x': 'Ben' })
   assert.deepEqual(then('@anna schmidt, look', '@am77:x'), { '@am77:x': 'Anna Schmidt' })

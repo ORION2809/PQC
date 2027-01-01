@@ -7,6 +7,8 @@ export const APPLE_TOUCH = /iPhone|iPad/.test(navigator.userAgent) || (/Macintos
 export const PHONE = /Android/.test(navigator.userAgent) || APPLE_TOUCH
 const WINDOWS = /Windows/.test(navigator.userAgent)
 const COMPUTER = inApp && !PHONE
+/** There somebody can refuse the app its notifications, and the app doesn't hear of it. */
+export const REFUSES_SILENTLY = COMPUTER && !/Linux/.test(navigator.userAgent)
 /** Its keyboard: Ctrl moves within a text there, and Command is for the app. */
 export const MAC = /Macintosh/.test(navigator.userAgent)
 /** Closing the window ends the app. On a Mac only the window goes. */
@@ -138,15 +140,15 @@ const KINDS: Record<string, string> = {
  */
 export function watchDrops(take: (files: File[], unread: number) => void) {
   if (!inApp || PHONE || !/Linux/.test(navigator.userAgent)) return () => {}
-  const stop = import('@tauri-apps/api/event').then(({ listen }) => listen<string[]>('dropped', async ({ payload: names }) => {
+  const stop = import('@tauri-apps/api/event').then(({ listen }) => listen<{ names: string[]; left_out: number }>('dropped', async ({ payload: { names, left_out } }) => {
     // Whoever drops a second photo while the first one still stands there wants to send both.
-    if (!names.length || [...document.querySelectorAll(OPEN_WINDOWS)].some((one) => !one.querySelector('.file-previews'))) return
+    if (!(names.length + left_out) || [...document.querySelectorAll(OPEN_WINDOWS)].some((one) => !one.querySelector('.file-previews'))) return
     const { invoke } = await import('@tauri-apps/api/core')
     const read = await Promise.all(names.map((name, index) =>
       invoke<ArrayBuffer>('read_dropped', { index }).then((bytes) => [new File([bytes], name, { type: KINDS[name.slice(name.lastIndexOf('.') + 1).toLowerCase()] ?? '' })], () => []),
     ))
     const files = read.flat()
-    take(files, names.length - files.length)
+    take(files, names.length - files.length + left_out)
   }))
   return () => void stop.then((over) => over())
 }
