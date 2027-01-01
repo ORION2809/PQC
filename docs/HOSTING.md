@@ -33,7 +33,11 @@ well and enough for a test with a few people, though slow. To move to the Arm ma
 variable away, terminate the small machine *with* its disk on Oracle's site, and run the workflow: an
 Arm machine can't start from an AMD disk, so the new server starts from scratch, with new accounts.
 
-What goes into the repository's settings, under *Secrets and variables → Actions*:
+You need a repository of your own for this: fork this one, and turn on its Actions and the workflow *Oracle*, which GitHub
+leaves off in a fork. The server still gets its updates from this repository, unless you change that, see
+[the readme](../README.md#good-to-know).
+
+What goes into your repository's settings, under *Secrets and variables → Actions*, before the first run:
 
 | Secret | From |
 |---|---|
@@ -43,8 +47,8 @@ What goes into the repository's settings, under *Secrets and variables → Actio
 | Variable | |
 |---|---|
 | `NACRE_LETSENCRYPT_TERMS` | `yes`, once you accept [the terms of Let's Encrypt](https://letsencrypt.org/repository/). Without it no machine is made |
-| `NACRE_SSH_KEY` | Your public SSH key, to log in as `ubuntu` for `sudo nacre-invite`. Without it port 22 stays shut. It counts when the machine is made. A new one doesn't lock the old one out: change `/home/ubuntu/.ssh/authorized_keys` on the machine for that |
-| `NACRE_NAME`, `NACRE_TURN_NAME` | Names of your own, once their DNS points at the address. Without them names from sslip.io, which can never change |
+| `NACRE_SSH_KEY` | Your public SSH key, to log in as `ubuntu`. Without it nobody can type `sudo nacre-invite`, so nobody gets an account. It counts when the machine is made. A new one doesn't lock the old one out, and one can't be added later from here: change `/home/ubuntu/.ssh/authorized_keys` on the machine for that |
+| `NACRE_NAME`, `NACRE_TURN_NAME` | Names of your own. Set them before the first run too, its log shows the address, and then let both names lead there: the machine tries again every ten minutes until that works. Without them it takes names from sslip.io, which can never change |
 | `NACRE_DISK_GB`, `NACRE_DISK_VPUS` | 150 and 10 unless set. `NACRE_DISK_VPUS=0` is the slower disk tier, see below |
 | `NACRE_SMALL_MACHINE` | `yes`: when a run's wait for an Arm machine is over, it makes one of the small AMD machines instead, see above |
 
@@ -249,11 +253,14 @@ sslip.io belongs to the old address.
 
 1. On the new machine, before the first setup: put `/etc/nacre` of the old one in place, with
    `NACRE_IP=` and the new public address in `/etc/nacre/answers`. Write the line with `restored`, see
-   [above](#going-back-to-a-copy).
+   [above](#going-back-to-a-copy); `sudo mkdir -p /var/www/nacre/about` makes its folder.
 2. Let both names (`/etc/nacre/name` and `/etc/nacre/turn-name`) lead to the new address, and do the first setup.
-3. Stop the old one, bring over a last copy of its database, and run `sudo nacre-restore` with it. Files that people
-   sent lie in `/var/lib/synapse`; bring them over as well. Bring `/var/lib/nacre/removed` and
-   `/var/lib/nacre/closed` before that: they say which accounts were closed.
+3. On the old one, end the service but leave the machine on: `sudo systemctl stop nacre-update.timer caddy synapse`. Then
+   `sudo systemctl start nacre-backup` makes a last copy of the database, the newest file in `/var/backups/nacre`. The one
+   from the night before lacks everything since.
+4. Bring that file over, and the files that people sent, which lie in `/var/lib/synapse`. On the new machine they have to
+   belong to Synapse: `sudo chown -R synapse: /var/lib/synapse`. Then run `sudo nacre-restore` with the copy.
+   Bring `/var/lib/nacre/removed` and `/var/lib/nacre/closed` before that: they say which accounts were closed.
 
 When only the address of a machine changed, `NACRE_IP` is enough. `nacre-check` says when calls look for the server at
 another address than the one it has.

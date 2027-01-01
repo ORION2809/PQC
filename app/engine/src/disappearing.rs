@@ -779,6 +779,17 @@ impl Active {
     /// Changes of a message, and reactions to it, that weren't sent yet. When the message is gone,
     /// nobody should get them any more.
     pub(crate) async fn drop_what_waits_for(&self, room: &Room, id: &EventId) {
+        self.drop_waiting(room, id, |_, _| true).await;
+    }
+
+    /// Changes of a message that were refused, and would go out by themselves later.
+    pub(crate) async fn drop_refused_changes(&self, room: &Room, id: &EventId) {
+        let change = |kind: &str, refused| refused && kind != "m.reaction";
+        self.drop_waiting(room, id, change).await;
+    }
+
+    /// `which` hears what kind it is, and whether it was refused.
+    async fn drop_waiting(&self, room: &Room, id: &EventId, which: impl Fn(&str, bool) -> bool) {
         let waiting = match room.send_queue().subscribe().await {
             Ok((waiting, _)) => waiting,
             Err(error) => {
@@ -789,9 +800,10 @@ impl Active {
             if let LocalEchoContent::Event {
                 serialized_event,
                 send_handle,
-                ..
+                send_error,
             } = one.content
                 && let (content, kind) = serialized_event.raw()
+                && which(kind, send_error.is_some())
                 && let Ok(content) = content.deserialize_as_unchecked::<Value>()
                 && crate::sent::belongs_to_another(kind, &content)
                 && content["m.relates_to"]["event_id"] == *id.as_str()

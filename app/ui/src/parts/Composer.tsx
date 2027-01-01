@@ -6,7 +6,7 @@ import { code, run, words as problem } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
 import { hush, prepare, type Ready, VoiceRecorder } from '../media'
 import { asWritten, askedFor, byName, calledThen, direction, fileName, folded, mentionedIn } from '../names'
-import { app, attempt, draftOf, dropVoice, goingOut, halfChanged, handOver, inHand, keepAnswer, keepChange, keepDraft, keepVoice, leftBehind, leftChoosing, putBack, say, sendVoice, unsentFiles, unsentVoices, useOne, usePart, useStore } from '../store'
+import { app, attempt, draftOf, dropVoice, isGoingOut, halfChanged, handOver, inHand, keepAnswer, keepChange, keepDraft, keepVoice, leftBehind, leftChoosing, putBack, say, sendVoice, unsentFiles, unsentVoices, useOne, usePart, useStore } from '../store'
 import { CLOSED } from '../phase'
 import { closedByApp, watchDrops, whenHidden } from '../system'
 import type { Item, Person, RoomInfo, RoomSummary } from '../types'
@@ -184,8 +184,9 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
       const id = nameOfItem(editing.item)
       // It was changed since, on another device for example. Going on from the older words would undo that.
       const half = halfChanged.get(id)
-      if (half && half.from !== (editing.item.text ?? '')) say('This message was changed since then, so your unfinished change isn’t used.')
-      setText(half && half.from === (editing.item.text ?? '') ? half.text : (editing.item.text ?? ''))
+      const fits = half && [null, editing.item.text ?? ''].includes(half.from)
+      if (half && !fits) say('This message was changed since then, so your unfinished change isn’t used.')
+      setText(fits ? half.text : (editing.item.text ?? ''))
       halfChanged.delete(id)
     } else if (was?.kind === 'edit') {
       setText(kept.current)
@@ -276,7 +277,7 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
       if (words === editing.item.text) return
       // After a break only the newest messages are loaded, and this one can be further up. The engine knows it.
       const change = { room: room.id, event, transaction, text: words, mentions: mentionsOf(words), ...(!asItIs && { began: editing.item.text }) }
-      const answer = await attempt(run<{ newcomers?: string[]; changed?: string } | null>('timeline.edit', change).then((answer) => answer ?? {}))
+      const answer = await attempt(isGoingOut(run<{ newcomers?: string[]; changed?: string } | null>('timeline.edit', change)).then((answer) => answer ?? {}))
       if (answer?.changed !== undefined) {
         keepChange(nameOfItem(editing.item), room.id, words, answer.changed)
         say(CHANGED_ELSEWHERE)
@@ -660,9 +661,7 @@ function SendFiles({ files, onPaste, mentionsOf, onLeft, onBack, stands, room, d
   }
   /** What the engine doesn't have yet would be lost with a sign-out, also when this window is closed. */
   const send = (these = files, anyway = original) => {
-    const work = give(these, anyway)
-    goingOut.add(work)
-    void work.finally(() => goingOut.delete(work))
+    void isGoingOut(give(these, anyway))
   }
   async function give(these: File[], anyway: boolean) {
     if (sending.current) return

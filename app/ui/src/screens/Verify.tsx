@@ -51,7 +51,10 @@ export function VerificationDialog() {
     verification.set(null)
   }
   // The one that waits for it can be asked, too.
-  const newHere = flow.own_device && flow.incoming && protection?.device_approved === false
+  // And the recovery key can have approved it since. It's still the other one that asks.
+  const stood = useRef('')
+  if (flow.own_device && flow.incoming && protection?.device_approved === false) stood.current = flow.flow
+  const newHere = stood.current === flow.flow
   const title = newHere ? 'Approve this device' : flow.own_device ? (flow.incoming && me ? 'New device' : 'Approve with another device') : `Check it’s really ${other}`
 
   /** The same for whoever hears it. The steps take each other's place, and nothing else would say so. How it ends is an alert of its own. */

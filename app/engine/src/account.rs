@@ -81,7 +81,7 @@ impl Unfinished {
 /// The server keeps one use of an invite code for whoever gave it, and knows them by their session.
 /// Asked in another one, it says that the code is used up.
 pub(crate) struct Kept {
-    by: Unfinished,
+    server: String,
     code: String,
     session: Option<String>,
 }
@@ -529,7 +529,7 @@ impl Engine {
                 self.wipe().await?;
                 done()
             }
-            "account.profile" => Some(own_profile(&self.active().await?.client).await?),
+            "account.profile" => Some(self.own_profile(&self.active().await?.client).await?),
             "account.set_profile" => {
                 use base64::{Engine as _, engine::general_purpose::STANDARD};
                 let Profile {
@@ -985,8 +985,10 @@ impl Engine {
             }))
         };
         let keep = |kept| *self.0.code_kept.lock().expect("not poisoned") = kept;
+        // Also for another name or password: nobody has an account with that code yet.
         let kept = self.0.code_kept.lock().expect("not poisoned").take();
-        let kept = kept.filter(|kept| kept.by == Unfinished::of(args) && Some(&*kept.code) == code);
+        let server = args.server.trim();
+        let kept = kept.filter(|kept| kept.server == server && Some(&*kept.code) == code);
         let mut goes_on = kept.is_some();
         request.auth = kept
             .as_ref()
@@ -1047,7 +1049,7 @@ impl Engine {
                 Step::Code(code) => {
                     code_given = true;
                     keep(Some(Kept {
-                        by: Unfinished::of(args),
+                        server: server.to_owned(),
                         code: code.to_owned(),
                         session: session.clone(),
                     }));
@@ -1078,15 +1080,30 @@ impl Engine {
         self.must_be_signed_out().await?;
         let client = self.client(&args.server, None).await?;
         let device = args.device.unwrap_or_else(default_device_name);
+        // If the answer gets lost, the next try is for the same device. Otherwise each of them would
+        // leave one on the account that nobody knows.
+        let id = {
+            let who = (
+                args.server.trim().to_owned(),
+                known_name(&args.username).to_owned(),
+            );
+            let mut tried = self.0.signing_in.lock().expect("not poisoned");
+            let before = tried.take().filter(|(before, _)| *before == who);
+            let id = before.map_or_else(matrix_sdk::ruma::DeviceId::new, |(_, id)| id);
+            *tried = Some((who, id.clone()));
+            id
+        };
         client
             .matrix_auth()
             .login_username(known_name(&args.username), &args.password)
+            .device_id(id.as_str())
             .initial_device_display_name(&device)
             .request_refresh_token()
             .send()
             .await
             .map_err(wrong_password)?;
         self.save_session(&client, &args.server).await?;
+        self.0.signing_in.lock().expect("not poisoned").take();
 
         // An account gets its identity where it's registered. When the server
         // shows none here, it may be hiding it, and a new one would shut out
@@ -1352,7 +1369,7 @@ impl Engine {
             && crate::names::heard_by(own, own).is_none()
         {
             let client = client.clone();
-            tokio::spawn(async move { drop(own_profile(&client).await) });
+            tokio::spawn(async move { drop(ask_profile(&client).await) });
         }
         if let Err(error) = crate::let_in::start(&client).await {
             tracing::warn!("Couldn't note which groups were here before: {error}");
@@ -1408,7 +1425,8 @@ impl Engine {
             listed: Default::default(),
             names: Default::default(),
             renamed: Default::default(),
-            may_have: Default::default(),
+            may_have: crate::sent::may_have(&client).await,
+            rules: Default::default(),
             reads: crate::reads::Reads::load(&client).await,
             tasks: Default::default(),
         });
@@ -1732,7 +1750,7 @@ impl Engine {
                                 engine.tell_what_was_read(&active).await;
                                 let wish = Wish::load(&active.client).await;
                                 if wish.is_ok_and(|wish| !wish.is_none()) {
-                                    let _ = own_profile(&active.client).await;
+                                    let _ = ask_profile(&active.client).await;
                                 }
                             }
                         });
@@ -1846,7 +1864,7 @@ impl Wish {
                 if Self::load(&client).await.is_ok_and(|wish| wish.is_none()) {
                     return;
                 }
-                let _ = own_profile(&client).await;
+                let _ = ask_profile(&client).await;
             }
         });
     }
@@ -1876,23 +1894,35 @@ impl Wish {
     }
 }
 
-/// This person's own name and picture. Without a connection, as they were the last time.
-async fn own_profile(client: &Client) -> Result<Value> {
+impl Engine {
+    /// This person's own name and picture. Without a connection, as they were the last time. On a slow
+    /// one as well, and the page hears of it if the answer says something else.
+    async fn own_profile(&self, client: &Client) -> Result<Value> {
+        let known = client.state_store().get_custom_value(OWN_PROFILE);
+        let known = known.await.ok().flatten();
+        let known = known.and_then(|known| serde_json::from_slice::<Value>(&known).ok());
+        let Some(known) = known else {
+            return ask_profile(client).await;
+        };
+        let (engine, client, before) = (self.clone(), client.clone(), known.clone());
+        let (late, in_time) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            if let Ok(profile) = ask_profile(&client).await
+                && let Err(profile) = late.send(profile)
+                && profile != before
+            {
+                engine.emit("account.profile", profile);
+            }
+        });
+        let answer = tokio::time::timeout(PROFILE_WAIT, in_time).await;
+        Ok(answer.ok().and_then(Result::ok).unwrap_or(known))
+    }
+}
+
+/// What the server says of this person's own name and picture.
+async fn ask_profile(client: &Client) -> Result<Value> {
     let store = client.state_store();
-    let known = store.get_custom_value(OWN_PROFILE).await.ok().flatten();
-    let known = known.and_then(|known| serde_json::from_slice::<Value>(&known).ok());
-    let account = client.account();
-    let mut ask = std::pin::pin!(account.fetch_user_profile());
-    let answer = match tokio::time::timeout(PROFILE_WAIT, &mut ask).await {
-        Ok(answer) => answer,
-        Err(_) if known.is_some() => return Ok(known.unwrap_or_default()),
-        Err(_) => ask.await,
-    };
-    let profile = match (answer, known) {
-        (Ok(profile), _) => profile,
-        (Err(_), Some(known)) => return Ok(known),
-        (Err(error), None) => return Err(error.into()),
-    };
+    let profile = client.account().fetch_user_profile().await?;
     let profile = json!({
         "user_id": client.user_id(),
         "name": profile.get("displayname"),

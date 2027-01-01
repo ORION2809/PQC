@@ -209,7 +209,7 @@ function OpenChat({ room }: { room: RoomSummary }) {
           <IconButton icon={Info} label="Chat details" aria-pressed={details} onClick={() => setDetails(!details)} />
         </header>
         {online === 'offline' && <p className="offline in-chat"><WifiOff size={15} aria-hidden /> Offline. Messages are sent when you’re back.</p>}
-        {room.in_call && !inThisCall && <OngoingCall room={room} me={me} many={(info?.people.length ?? 0) > 100} nameOf={called} />}
+        {room.in_call && !inThisCall && !room.blocked && <OngoingCall room={room} me={me} many={(info?.people.length ?? 0) > 100} nameOf={called} />}
         {!chat || chat.loading ? (
           <div className="timeline loading"><span className="spinner" aria-label="Loading messages" /></div>
         ) : chat.problem ? (
@@ -670,7 +670,10 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
       // The server can be in trouble while everything else still comes. Nothing here changes then.
       let wait = 0
       let gone = false
-      void loadOlder(room.id).then((worked) => { if (!worked && !gone) wait = window.setTimeout(() => askAgain((n) => n + 1), 8000) })
+      void loadOlder(room.id).then((worked) => {
+        // What came can have been drawn while it was still loading. Nothing here would look again whether that's enough.
+        if (!gone) wait = window.setTimeout(() => askAgain((n) => n + 1), worked ? 0 : 8000)
+      })
       return () => { gone = true; clearTimeout(wait) }
     }
   }, [items, atStart, start, connected, room.id, asked, pauses])

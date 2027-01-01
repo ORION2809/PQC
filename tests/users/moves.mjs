@@ -747,7 +747,7 @@ export const MOVES = {
 /** A device that was signed out from elsewhere clears itself and says so. Then its owner signs in there again. */
 async function again(g, c) {
   g.engine.line.set('good')
-  if (!(await until(async () => (await g.button('I already have an account').count()) > 0, 60_000))) throw new Error(`signed out from another device, ${g.name} shows “${(await g.look()).heading}”`)
+  if (!(await until(async () => (await g.button('I already have an account').or(g.button('Sign in')).count()) > 0, 60_000))) throw new Error(`signed out from another device, ${g.name} shows “${(await g.look()).heading}”`)
   await c.signIn(g)
 }
 async function compare(g, room, there, match) {

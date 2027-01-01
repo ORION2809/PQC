@@ -1,6 +1,7 @@
 import { Ban, Camera, Crown, Hourglass, LogOut, MessageCircle, Pencil, ShieldAlert, ShieldCheck, ShieldQuestion, UserPlus, UserMinus, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Avatar, Button, Confirm, Dialog, Empty, Field, IconButton, Menu, onEnter, Row } from '../parts/basics'
+import { call, leaveCall } from '../call'
 import { code, run } from '../engine'
 import { people, disappearChoices, keysMissing, disappearWords, shortName } from '../format'
 import { portrait } from '../media'
@@ -74,6 +75,8 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
   const heir = info.people.find((one) => one.user_id === info.heir)
   const leave = async (blocked = false) => {
     leaving.add(room.id)
+    // The server can take minutes, and they would be heard there until then.
+    if (call.get()?.room === room.id) void leaveCall()
     let later = false
     const left = await attempt(run('rooms.leave', { room: room.id }).then(() => true, (error) => {
       // It can go long after this, and then it was still this person who wanted it.

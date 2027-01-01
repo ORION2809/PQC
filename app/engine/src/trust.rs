@@ -242,6 +242,8 @@ struct FlowArg {
     flow: String,
 }
 
+const ALONE: &str = "The server shows no other approved device of yours. Use your recovery key.";
+
 /// Is there a recovery key? What this device already knows comes first, so that the app also opens
 /// without a connection and doesn't wait for a slow one. `None` when only the server could say.
 async fn has_recovery(client: &Client) -> Option<bool> {
@@ -909,6 +911,10 @@ impl Engine {
                         return Err(error);
                     }
                 }
+                // Nobody there takes keys from a new identity before they were asked, and nobody
+                // gives it any: the call would go on without a sound, with the microphone on.
+                let (engine, account) = (self.clone(), active.clone());
+                tokio::spawn(async move { engine.leave_call(&account).await });
                 self.emit("app.state", self.state().await?);
                 done()
             }
@@ -1126,7 +1132,13 @@ impl Engine {
                 let own = client.user_id().expect("signed in").to_owned();
                 let user = user.unwrap_or_else(|| own.clone());
                 let identity = newest_identity(client, &user).await?;
-                let identity = identity.ok_or_else(|| Error::not_found("person"))?;
+                let identity = identity.ok_or_else(|| {
+                    if user == own {
+                        Error::new("nobody_there", ALONE)
+                    } else {
+                        Error::not_found("person")
+                    }
+                })?;
                 // Their app shows no question from somebody with whom they have no chat yet.
                 if user != own && !crate::rooms::is_in_a_chat_with(client, &user).await {
                     return Err(Error::new(
@@ -1174,7 +1186,7 @@ impl Engine {
                     Error::new(
                         "nobody_there",
                         if user == own {
-                            "The server shows no other approved device of yours. Use your recovery key."
+                            ALONE
                         } else {
                             "They aren’t signed in anywhere right now. Try again later."
                         },
@@ -1308,8 +1320,14 @@ impl Engine {
                     self.0.identity_asked.store(true, Ordering::Relaxed);
                     found.is_some()
                 }
-                _ => true,
+                _ => {
+                    self.0.page_unsure.store(true, Ordering::Relaxed);
+                    true
+                }
             };
+        }
+        if recovery.is_none() {
+            self.0.page_unsure.store(true, Ordering::Relaxed);
         }
         Ok(Protection {
             identity: !refused && identity,
@@ -1660,20 +1678,29 @@ impl Engine {
                 };
                 let encryption = active.client.encryption();
                 encryption.wait_for_e2ee_initialization_tasks().await;
-                match encryption.complete_identity_on_server().await {
-                    Ok(false) => return,
-                    Ok(true) => tracing::warn!("The server didn't have this identity yet"),
+                let failed = match encryption.complete_identity_on_server().await {
+                    Ok(false) => match engine.look_at_first_page(&active.client).await {
+                        Ok(false) => return,
+                        Ok(true) => None,
+                        Err(error) => Some(error),
+                    },
+                    Ok(true) => {
+                        tracing::warn!("The server didn't have this identity yet");
+                        None
+                    }
                     // Some servers want the password for this. The user can make new keys.
                     Err(error) if error.as_uiaa_response().is_some() => {
                         engine.0.identity_refused.store(true, Ordering::Relaxed);
+                        None
                     }
-                    Err(error) => {
-                        tracing::warn!("Couldn't look at the own identity: {error}");
-                        drop(active);
-                        tokio::time::sleep(wait).await;
-                        wait = (wait * 2).min(Duration::from_secs(300));
-                        continue;
-                    }
+                    Err(error) => Some(error.into()),
+                };
+                if let Some(error) = failed {
+                    tracing::warn!("Couldn't look at the own identity: {error}");
+                    drop(active);
+                    tokio::time::sleep(wait).await;
+                    wait = (wait * 2).min(Duration::from_secs(300));
+                    continue;
                 }
                 if let Ok(state) = engine.state().await {
                     engine.emit("app.state", state);
@@ -1681,6 +1708,27 @@ impl Engine {
                 return;
             }
         });
+    }
+
+    /// With a slow line, or none, the app opens on the page that fits most people. Here it asks for as long
+    /// as it takes, and says whether the answer can be another page.
+    async fn look_at_first_page(&self, client: &Client) -> Result<bool> {
+        // That the start has looked at all.
+        self.protection(client).await?;
+        if !self.0.page_unsure.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
+        let encryption = client.encryption();
+        let user = client.user_id().expect("signed in");
+        if encryption.get_user_identity(user).await?.is_none() {
+            encryption.request_user_identity(user).await?;
+            self.0.identity_asked.store(true, Ordering::Relaxed);
+        }
+        if has_recovery(client).await.is_none() {
+            return Err(Error::new("offline", "The server can’t be reached."));
+        }
+        self.0.page_unsure.store(false, Ordering::Relaxed);
+        Ok(true)
     }
 
     /// This device can have become one of the user's just now, by the recovery key or by pictures.

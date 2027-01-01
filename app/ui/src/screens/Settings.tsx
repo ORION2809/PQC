@@ -1,7 +1,7 @@
 import { ArrowLeft, Bell, Camera, ChevronRight, Download, FileText, KeyRound, Laptop, LockKeyhole, LogOut, Palette, Shield, ShieldAlert, ShieldCheck, ShieldX, Trash2, UserRound, UserX } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Avatar, Button, Cancel, Confirm, Dialog, Field, onEnter, IconButton, Row, Switch, useHeld, useQuiet } from '../parts/basics'
-import { code, run, words } from '../engine'
+import { code, listen, run, words } from '../engine'
 import { exactly, shortName } from '../format'
 import { lockNow } from '../lock'
 import { portrait } from '../media'
@@ -15,6 +15,7 @@ import type { Person } from '../types'
 import { PersonRow } from './NewChat'
 import { Prove, Recovery, StartOver } from './Start'
 
+interface Lost { unsent: number; keys_behind: boolean }
 type Page = 'main' | 'profile' | 'protection' | 'devices' | 'lock' | 'notifications' | 'look' | 'blocked' | 'licences' | 'account'
 const TITLES: Record<Page, string> = {
   main: 'Settings', profile: 'Your profile', protection: 'Protection', devices: 'Devices', lock: 'App lock', notifications: 'Notifications',
@@ -35,12 +36,17 @@ export function Settings({ onClose }: { onClose: () => void }) {
   const minutes = useStore(lockAfter)
   const [mine, next] = [useStore(version), useStore(newer)]
   const [leaving, setLeaving] = useState(false)
-  const [lost, setLost] = useState<{ unsent: number; keys_behind: boolean } | null>(null)
+  /** Nothing yet while the engine looks, which takes seconds on a bad line. */
+  const [lost, setLost] = useState<Lost | null | undefined>(null)
   // What only this device knows of: files, voice messages, and what is half written.
   const [waits, setWaits] = useState(false)
   /** What waits for a connection goes with the account, and nobody would know. */
-  const leave = async () => {
-    setLost(await run<{ unsent: number; keys_behind: boolean }>('account.unsent').catch(() => null))
+  const looks = useRef<Promise<Lost | null>>(null)
+  const leave = () => {
+    const look = run<Lost>('account.unsent').catch(() => null)
+    looks.current = look
+    setLost(undefined)
+    void look.then((now) => { if (looks.current === look) setLost(now) })
     const [open, drafts] = [openRoom.get(), Object.values(leftOver.get())]
     setWaits(goingOut.size > 0 || unsentFiles.size > 0 || Object.keys(unsentVoices.get()).length > 0 || drafts.some((text) => text.trim()) || Boolean(open && draftOf(open).trim()))
     setLeaving(true)
@@ -66,7 +72,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
         ] as const).map(([target, icon, title, hint]) => (
           <Row key={target} icon={icon} title={title} hint={hint ?? undefined} onClick={() => setPage(target)} end={<ChevronRight size={16} aria-hidden />} />
         ))}
-        <Row icon={LogOut} title="Sign out" danger onClick={() => void leave()} />
+        <Row icon={LogOut} title="Sign out" danger onClick={leave} />
         {mine && <p className="fine"><span data-testid="version">Nacre {mine}</span> · <a href={RELEASES} target="_blank" rel="noopener noreferrer">All versions</a></p>}
       </>
     ),
@@ -86,11 +92,17 @@ export function Settings({ onClose }: { onClose: () => void }) {
       <div ref={shown} className="settings" key={page}>{pages[page]()}</div>
       {leaving && (
         <Confirm title="Sign out?" action="Sign out" danger onDone={async (yes) => {
+          if (yes && lost === undefined) {
+            const now = await looks.current
+            // They haven't read yet what would be lost.
+            if (!now || now.unsent || now.keys_behind) return
+          }
           if (yes) await signOut()
           setLeaving(false)
         }}>
           <p>Your chats go from this device. When you sign in again, your recovery key or another device opens the messages that the server still has. Older ones don’t come back.</p>
-          {!lost && <p className="warning">Nacre couldn’t look whether something you wrote still waits here. It would be lost.</p>}
+          {lost === undefined && <p role="status">Looking whether something you wrote still waits here…</p>}
+          {lost === null && <p className="warning">Nacre couldn’t look whether something you wrote still waits here. It would be lost.</p>}
           {(Boolean(lost?.unsent) || waits) && <p className="warning">Something you wrote hasn’t been sent yet. It would be lost.</p>}
           {lost?.keys_behind && <p className="warning">The server hasn’t taken the keys of your newest messages yet. If this is your only device, nobody could open those again.</p>}
           {state.has_passcode && <p>App lock goes off as well. Turn it on again after you sign in.</p>}
@@ -104,6 +116,8 @@ export function Settings({ onClose }: { onClose: () => void }) {
 function useProfile(shown: boolean) {
   const [profile, setProfile] = useState<Person | null>(null)
   useEffect(() => void (shown && run('account.profile').then(setProfile, () => {})), [shown])
+  // The answer took longer than anybody waits here.
+  useEffect(() => listen('account.profile', setProfile), [])
   return profile
 }
 
@@ -119,6 +133,10 @@ function ProfilePage() {
     const before = typed.current
     return run<Person>('account.profile').then((now) => { setProfile(now); if (named && typed.current === before) setName(now.name ?? '') }, () => {})
   }, [])
+  useEffect(() => listen('account.profile', (now: Person) => {
+    setProfile(now)
+    if (!typed.current) setName(now.name ?? '')
+  }), [])
   const online = useStore(connection) !== 'offline'
   const known = useRef(false)
   useEffect(() => { if (!known.current) void load(true).then(() => {}) }, [load, online])
@@ -232,6 +250,8 @@ export function NewDevices() {
   const [later, setLater] = useState('')
   const [quiet] = useQuiet(phase === 'ready' && (which || waits) ? which || 'password' : null)
   const calling = usePart(call, (now) => now?.small === false)
+  // A window that went because the account did would open again for the next one.
+  useEffect(() => { if (phase !== 'ready' && phase !== 'locked') setPage(null) }, [phase])
   if (phase !== 'ready') return null
   if (page) {
     return (

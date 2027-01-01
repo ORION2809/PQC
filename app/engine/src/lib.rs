@@ -100,6 +100,8 @@ struct Inner {
     identity_refused: AtomicBool,
     /// The server has said whether this account has an identity.
     identity_asked: AtomicBool,
+    /// The server didn't say in time what the first page goes by.
+    page_unsure: AtomicBool,
     /// How often in a row the newest keys couldn't be put into the backup.
     backup_failed: AtomicUsize,
     /// The server is being asked whether an ended session is over for good.
@@ -107,6 +109,8 @@ struct Inner {
     /// An account that may have been made, though no answer said so.
     unfinished: std::sync::Mutex<Option<account::Unfinished>>,
     code_kept: std::sync::Mutex<Option<account::Kept>>,
+    /// Where somebody signs in and as whom, and the name of their device there.
+    signing_in: std::sync::Mutex<Option<((String, String), matrix_sdk::ruma::OwnedDeviceId)>>,
 }
 
 /// An account that is signed in and open.
@@ -168,6 +172,8 @@ pub(crate) struct Active {
     pub renamed: names::Renamed,
     /// Who may have the words of a message though they came after it, because the user said so.
     pub may_have: std::sync::Mutex<HashMap<matrix_sdk::ruma::OwnedEventId, Vec<OwnedUserId>>>,
+    /// A chat was muted or not, and the server's rule doesn't say so yet.
+    pub rules: Arc<tokio::sync::Notify>,
     pub reads: reads::Reads,
     tasks: std::sync::Mutex<Vec<AbortHandle>>,
 }
@@ -222,10 +228,12 @@ impl Engine {
             proven: std::sync::Mutex::new(None),
             identity_refused: AtomicBool::new(false),
             identity_asked: AtomicBool::new(false),
+            page_unsure: AtomicBool::new(false),
             backup_failed: AtomicUsize::new(0),
             asking: AtomicBool::new(false),
             unfinished: Default::default(),
             code_kept: Default::default(),
+            signing_in: Default::default(),
         })))
     }
 

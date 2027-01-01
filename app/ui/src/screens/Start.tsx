@@ -1,6 +1,7 @@
 import { ArrowRight, Check, Copy, Download, Hourglass, KeyRound, LockKeyhole, Smartphone } from 'lucide-react'
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { Button, Cancel, Confirm, Dialog, Field, Mark, useHeld } from '../parts/basics'
+import { call } from '../call'
 import { code, run, words } from '../engine'
 import { unlock } from '../lock'
 import { app, attempt, connection, kept, newRecovery, recoveryInSettings, recoveryKept, recoveryLater, refresh, rooms, say, signedOutByServer, signOut, usePart, useSecretOnScreen, useStore } from '../store'
@@ -77,7 +78,7 @@ export function Shell() {
 }
 
 export function Welcome() {
-  const [mode, setMode] = useState<'register' | 'login'>('register')
+  const [mode, setMode] = useState<'register' | 'login'>(signedOutByServer.get() ? 'login' : 'register')
   const [address, setAddress] = useState(server.get())
   const [username, setUsername] = useState('')
   const [name, setName] = useState('')
@@ -254,6 +255,7 @@ export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
         <Button look="main" wide busy={busy} onClick={() => create()}>Create recovery key</Button>
         {app.get().recovery_made && !busy && <button type="button" className="link" onClick={() => setHas(true)}>I already kept the one from before</button>}
         {offline && hasChats && !busy && <button type="button" className="link" onClick={() => { recoveryLater.set(true); onDone?.(false) }}>Look at your chats until there’s a connection</button>}
+        {!inSettings && !busy && <SignOut />}
         {has && <KeptBefore onClose={() => setHas(false)} onKept={(state) => { setHas(false); recoveryKept.set(true); app.set(state); onDone?.(true) }} />}
         {asking && <Prove title="Make a new recovery key" action="Go on" onDone={(proven) => { setAsking(false); if (proven) void create() }} />}
         {oldBackup && <OldBackup onClose={() => setOldBackup(false)} onOpened={() => setOldBackup(false)} onLost={() => { setOldBackup(false); void create(true) }} />}
@@ -547,6 +549,7 @@ export function StartOver({ seen, lost, doubt, onClose }: { seen?: boolean; lost
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const held = useHeld(busy)
+  const calling = usePart(call, Boolean)
   const here = useRef(true)
   useEffect(() => { here.current = true; return () => void (here.current = false) }, [])
   return (
@@ -574,6 +577,7 @@ export function StartOver({ seen, lost, doubt, onClose }: { seen?: boolean; lost
       {seen
         ? <p>Your messages stay on this device, and a new backup is made with a new key. Your other devices have to be approved again with the new recovery key.</p>
         : <p>You keep your account and your chats, but nobody can bring back the messages from before. Your backup is deleted, and your other devices have to be approved again. Chats that were muted or archived aren’t any more.</p>}
+      {calling && <p>Your call ends.</p>}
       <p>Everyone you write with is told that your security identity changed. Tell them yourself too, so that they know it was you. Whoever you compared pictures with counts as not verified again.</p>
       <Field label="Your password" error={problem}>
         {(id) => <input id={id} type="password" value={password} onChange={(event) => { setPassword(event.target.value); setProblem(null) }} autoComplete="current-password" autoFocus />}
