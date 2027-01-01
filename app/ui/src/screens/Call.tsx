@@ -298,15 +298,18 @@ function Round({ icon, label, look = '', on, early, onClick }: { icon: ReactNode
   )
 }
 
-const nameIn = (now: Call | null, seat: Seat) => (seat.me ? 'You' : (now?.names[seat.user] ?? seat.user))
+const nameIn = (now: Call | null, seat: Seat) => (seat.me ? 'You' : now?.seats.some((one) => one.me && one.user === seat.user) ? 'Your other device' : (now?.names[seat.user] ?? seat.user))
 
 function statusWords(now: Call) {
   if (now.status === 'connecting') return 'Connecting…'
   if (now.status === 'reconnecting') return 'Reconnecting…'
-  if (now.status === 'waiting' && !now.since) return !now.direct ? 'Waiting for others…' : now.nowhere ? 'Can’t be reached right now' : now.calls ? 'Ringing…' : 'Connecting…'
+  if (now.status === 'waiting' && !now.since) return now.nowhere ? (now.direct ? 'Can’t be reached right now' : 'Nobody can be reached right now') : !now.direct ? 'Waiting for others…' : now.calls ? 'Ringing…' : 'Connecting…'
   if (now.status === 'waiting' && !now.direct) return 'Nobody else is here'
   return ''
 }
+
+/** Why nothing is heard from the one person in the call. */
+const quietBecause = (now: Call, main?: Seat) => main?.other ? `The security identity of ${nameIn(now, main)} changed` : main?.away ? `${nameIn(now, main)} is in the call, but not connected` : main?.muted ? <><MicOff size={15} aria-hidden /> {nameIn(now, main)} is muted</> : main && !main.open && now.status === 'on' ? 'Waiting for the key…' : main?.weak ? <><WifiOff size={15} aria-hidden /> {nameIn(now, main)} has a weak connection</> : main && !now.direct ? `With ${nameIn(now, main)}` : null
 
 /** The keyboard goes back to where it was, or else to the text box. */
 function giveBack(before: HTMLElement | null) {
@@ -352,6 +355,9 @@ function FullCall({ now }: { now: Call }) {
   // Several can share at once. The newest screen of someone else is the large one, until another is picked.
   const [picked, setPicked] = useState(view.picked)
   useEffect(() => void (view.picked = picked), [picked])
+  // Whoever stops has to be picked again the next time. Somebody whose line broke is only away for a moment.
+  const isOver = now.seats.some((seat) => seat.identity === picked && !seat.away && !seat.screen)
+  useEffect(() => { if (isOver) setPicked(null) }, [isOver])
   const screens = now.seats.filter((seat) => seat.screen)
   const known = view.order.filter((one) => screens.some((seat) => seat.identity === one))
   view.order = [...known, ...screens.map((seat) => seat.identity).filter((one) => !known.includes(one))]
@@ -359,6 +365,15 @@ function FullCall({ now }: { now: Call }) {
   const sharing = theirs.find((seat) => seat.identity === picked) ?? theirs[0] ?? screens[0]
   // Whoever speaks stays in view while others cough.
   if (!others.some((seat) => seat.identity === view.loudest && seat.speaking)) view.loudest = others.find((seat) => seat.speaking)?.identity ?? view.loudest
+  // With many people whoever speaks can be outside of what shows. Not while somebody looks through them by hand.
+  const byHand = useRef(-Infinity)
+  const speaks = others.find((seat) => seat.identity === view.loudest && seat.speaking)?.identity
+  useEffect(() => {
+    if (!speaks || performance.now() - byHand.current < 8000) return
+    const tile = document.querySelector(`.call-grid [data-identity="${CSS.escape(speaks)}"], .call-strip [data-identity="${CSS.escape(speaks)}"]`)
+    tile?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [speaks])
+  const looksThrough = () => { byHand.current = performance.now() }
   // In a group somebody who can't see the pictures has to hear who is there.
   const there = now.direct ? '' : JSON.stringify([...new Set(others.filter((seat) => !seat.away).map((seat) => seat.user))].sort())
   const before = useRef<Map<string, string> | null>(null)
@@ -376,6 +391,8 @@ function FullCall({ now }: { now: Call }) {
   const anyPicture = now.seats.some((seat) => seat.camera || seat.screen)
   const focus = sharing ?? (speakerView || others.length === 1 ? main : undefined)
   const connected = others.filter((seat) => !seat.away)
+  /** Without a picture nothing else says why it's quiet. With one it stands on the tile, where nobody hears it. */
+  const quiet = quietBecause(now, main)
   const allOpen = connected.length > 0 && connected.every((seat) => seat.open)
 
   useEffect(() => {
@@ -400,6 +417,7 @@ function FullCall({ now }: { now: Call }) {
         <span className="unseen" role="status">{unread > 0 && (unread === 1 ? '1 new message' : `${unread} new messages`)}</span>
         {unread > 0 && <button type="button" className="call-unread" onClick={() => { call.set({ ...now, small: true }); void openChat(now.room) }}><MessageCircle size={15} aria-hidden /> {unread === 1 ? '1 new message' : `${unread} new messages`}</button>}
         <span className="unseen" role="status">{cameOrWent}</span>
+        {now.direct && anyPicture && <span className="unseen" role="status">{quiet}</span>}
         <div className="call-head">
           <b>{now.name}</b>
           <small>{now.status === 'reconnecting' && <WifiOff size={13} aria-hidden />}<span role="status">{statusWords(now)}</span>{!statusWords(now) && <span role="timer">{clock}</span>}</small>
@@ -412,7 +430,7 @@ function FullCall({ now }: { now: Call }) {
         )}
       </header>
 
-      <div className="call-stage" data-sharing={Boolean(focus?.screen)}>
+      <div className="call-stage" onWheel={looksThrough} onPointerDown={looksThrough} onKeyDown={looksThrough} data-sharing={Boolean(focus?.screen)}>
         {!anyPicture && others.length <= 1 ? (
           <div className="call-column">
             <div className="call-voice" data-speaking={main?.speaking}>
@@ -421,10 +439,8 @@ function FullCall({ now }: { now: Call }) {
             </div>
             <h2 className="call-name" aria-hidden>{now.name}</h2>
             <p className="call-words" aria-hidden>{statusWords(now) || clock}</p>
-            {/* Without a picture nothing else says why it's quiet. */}
-            <p className="call-quiet" role="status">
-              {main?.other ? `The security identity of ${nameIn(now, main)} changed` : main?.away ? `${nameIn(now, main)} is in the call, but not connected` : main?.muted ? <><MicOff size={15} aria-hidden /> {nameIn(now, main)} is muted</> : main && !main.open && now.status === 'on' ? 'Waiting for the key…' : main?.weak ? <><WifiOff size={15} aria-hidden /> {nameIn(now, main)} has a weak connection</> : main && !now.direct ? `With ${nameIn(now, main)}` : null}
-            </p>
+            
+            <p className="call-quiet" role="status">{quiet}</p>
           </div>
         ) : focus ? (
           <>
@@ -513,11 +529,13 @@ function SmallCall({ now }: { now: Call }) {
   }, [])
   return (
     <div className="small-call" data-testid="small-call">
-      <button type="button" className="small-call-main" onClick={() => call.set({ ...now, small: false })}><span className="unseen">Open the call</span>
+      {/* Its words change every second, and a screen reader would say them each time. */}
+      <button type="button" className="small-call-main" aria-label={`Open the call with ${now.name}${sends || only}`} onClick={() => call.set({ ...now, small: false })}>
         {picture ? <Picture key={`${picture.identity} ${Boolean(picture.screen)}`} track={(picture.screen ?? picture.camera)!} contain={Boolean(picture.screen)} /> : <Avatar name={now.name} seed={now.contact ?? now.room} url={now.avatar} size={38} />}
         <span><b>{now.name}</b><small>{statusWords(now) || clock}{sends || only}</small></span>
         <Maximize2 size={16} aria-hidden />
       </button>
+      <span className="unseen" role="status">{statusWords(now)}</span>
       <Round icon={now.mic ? <Mic size={18} /> : <MicOff size={18} />} label={now.mic ? 'Mute' : 'Unmute'} on={!now.mic} onClick={() => setMic(!now.mic)} />
       <Round icon={<PhoneOff size={18} />} label="Leave the call" look="end" onClick={() => { giveBack(null); void leaveCall() }} />
     </div>

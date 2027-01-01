@@ -398,6 +398,8 @@ struct Wrong {
     here: Option<BTreeSet<OwnedUserId>>,
     /// Whom others know as somebody else, if it was asked for everybody.
     otherwise: Option<BTreeSet<OwnedUserId>>,
+    /// About whom that was asked.
+    asked: BTreeSet<OwnedUserId>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1187,9 +1189,12 @@ impl Engine {
         let mut shown = Vec::new();
         // What the server is asked for here can take as long as it likes. Nothing of somebody whose keys it
         // doesn't show can be opened anyway.
-        let until = tokio::time::Instant::now() + LOOK_TAKES;
         let mut changed = BTreeMap::new();
-        let wrong = self.wrong_ones(&open.room, None).await;
+        let there = self
+            .known_here(&active.client, members.iter().map(|one| &one.user))
+            .await;
+        let wrong = self.wrong_ones(&open.room, Some(&there)).await;
+        let until = tokio::time::Instant::now() + LOOK_TAKES;
         for member in &members {
             if !changed.contains_key(&member.user) {
                 let is_changed = self.is_changed_among(&open.room, &wrong, &member.user);
@@ -1353,7 +1358,25 @@ impl Engine {
         Wrong {
             here: here.await.ok(),
             otherwise: otherwise.map(|all| all.into_iter().collect()),
+            asked: everybody.unwrap_or_default().iter().cloned().collect(),
         }
+    }
+
+    /// Those whose identity is known on this device. About anybody else the server is asked, and the others don't
+    /// wait for that.
+    async fn known_here<'a>(
+        &self,
+        client: &matrix_sdk::Client,
+        users: impl Iterator<Item = &'a OwnedUserId>,
+    ) -> Vec<OwnedUserId> {
+        let encryption = client.encryption();
+        let mut known = Vec::new();
+        for user in users.collect::<BTreeSet<_>>() {
+            if matches!(encryption.get_user_identity(user).await, Ok(Some(_))) {
+                known.push(user.clone());
+            }
+        }
+        known
     }
 
     async fn is_changed_among(&self, room: &Room, wrong: &Wrong, user: &UserId) -> bool {
@@ -1364,9 +1387,9 @@ impl Engine {
             return true;
         }
         let otherwise = match &wrong.otherwise {
-            Some(all) => all.contains(user),
+            Some(all) if wrong.asked.contains(user) => all.contains(user),
             // Not asked for everybody, or it failed for one of them.
-            None => {
+            _ => {
                 let otherwise = crate::let_in::known_otherwise(room, vec![user.to_owned()]).await;
                 otherwise.map_or(true, |all| !all.is_empty())
             }
@@ -1393,7 +1416,6 @@ impl Engine {
         };
         let mut devices = BTreeMap::new();
         // Anybody can say of any number of devices that they're in the call.
-        let until = tokio::time::Instant::now() + LOOK_TAKES;
         let mut asked = BTreeSet::new();
         // Those whom this device knows need nothing from the server, and don't wait for the others.
         let (mut here, mut new) = (Vec::new(), Vec::new());
@@ -1403,7 +1425,13 @@ impl Engine {
                 None => new.push(member),
             }
         }
-        let wrong = self.wrong_ones(&open.room, None).await;
+        let there = self
+            .known_here(&active.client, here.iter().chain(&new).map(|one| &one.user))
+            .await;
+        // Once for all of them: each look reads what the whole group says about each other, and in a large one the
+        // time would be over before everybody was looked at. They'd get no key, again and again.
+        let wrong = self.wrong_ones(&open.room, Some(&there)).await;
+        let until = tokio::time::Instant::now() + LOOK_TAKES;
         let mut is_late = false;
         for member in here.into_iter().chain(new) {
             // One changed identity must not keep the key from everyone else.

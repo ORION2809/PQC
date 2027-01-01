@@ -90,13 +90,13 @@ export function Said({ people, lost, query, more }: { people: Person[] | null; l
 
 export function PersonRow({ person, end, disabled, onClick }: { person: Person; end?: React.ReactNode; disabled?: boolean; onClick?: (event: React.MouseEvent<HTMLElement>) => void }) {
   const name = person.name ?? shortName(person.user_id)
-  return (
-    <button type="button" className="person" disabled={disabled} onClick={onClick}>
-      <Avatar name={name} seed={person.user_id} url={person.avatar} size={40} />
-      <span><b>{name}</b><small>{person.user_id}</small></span>
-      {end}
-    </button>
-  )
+  const row = <>
+    <Avatar name={name} seed={person.user_id} url={person.avatar} size={40} />
+    <span><b>{name}</b><small>{person.user_id}</small></span>
+    {end}
+  </>
+  // A button that does nothing is one that a keyboard stops at for nothing.
+  return onClick ? <button type="button" className="person" disabled={disabled} onClick={onClick}>{row}</button> : <div className="person">{row}</div>
 }
 
 /** A group that somebody was putting together when the window went, and nobody had said that it's over. */

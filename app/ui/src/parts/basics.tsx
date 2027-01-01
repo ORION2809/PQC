@@ -247,7 +247,10 @@ export function Dialog({ title, onClose, onAside, children, wide, footer, sudden
         event.preventDefault()
         close.current?.()
       }}
-      onKeyDown={(event) => event.key === 'Escape' && !close.current && event.preventDefault()}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && !close.current) event.preventDefault()
+        else if (event.currentTarget === (event.target as Element).closest('dialog')) scrollBelow(event)
+      }}
       // Two quick clicks on what opened it are no press beside it.
       onMouseDown={(event) => event.target === box.current && performance.now() - opened.current > (sudden ? 700 : 400) && close.current?.()}
     >
@@ -261,6 +264,18 @@ export function Dialog({ title, onClose, onAside, children, wide, footer, sudden
       </div>
     </dialog>
   )
+}
+
+/** The keys scroll what has the focus. That is the window here, or a button at its edge, and never the long text in it. */
+function scrollBelow(event: ReactKeyboardEvent<HTMLDialogElement>) {
+  const at = event.target as Element, text = event.currentTarget.querySelector<HTMLElement>('.dialog-content')
+  if (!text || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || at.closest('input, textarea, select, [role="menu"]')) return
+  if (text.contains(at) && !at.matches('.dialog-back')) return
+  const page = text.clientHeight * 0.9
+  const by = { ArrowDown: 48, ArrowUp: -48, PageDown: page, PageUp: -page, End: text.scrollHeight, Home: -text.scrollHeight, ' ': at.closest('button') ? 0 : event.shiftKey ? -page : page }[event.key]
+  if (!by || text.scrollHeight <= text.clientHeight) return
+  event.preventDefault()
+  text.scrollBy({ top: by })
 }
 
 /** When someone last wrote something, on a keyboard or on the glass. */

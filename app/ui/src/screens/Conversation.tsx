@@ -216,7 +216,9 @@ function OpenChat({ room }: { room: RoomSummary }) {
   const { people: strangers, out: takenOut, by: invitedBy } = useStrangers(room.id, seen, memberEvents)
   /** Whether the text box is there, and not one of the lines that stand in its place below. */
   const writable = !room.over && !(room.contact && (room.blocked || room.left)) && !changed.length && !strangers.length && room.encrypted && !keys.nobody
-  useEffect(() => void reload(), [memberEvents, room.direct, room.people, room.name, room.avatar, details, reload])
+  const begun = useRef(false)
+  // What the chat begins with is asked for already.
+  useEffect(() => void (begun.current ? reload() : (begun.current = true)), [memberEvents, room.direct, room.people, room.name, room.avatar, details, reload])
 
   const status = writing.length
     ? writing.length === 1 ? `${!room.direct ? `${called(writing[0])} is ` : room.contact && (room.twin || same.has(room.contact)) ? `${room.contact} · ` : ''}typing` : `${writing.length} people are typing`
@@ -248,7 +250,7 @@ function OpenChat({ room }: { room: RoomSummary }) {
         {!chat || chat.loading ? (
           <div className="timeline loading"><span className="spinner" aria-label="Loading messages" /></div>
         ) : chat.problem ? (
-          <div className="timeline"><Empty title="This chat didn’t open" action={<Button onClick={() => void openChat(room.id)}>Try again</Button>}>{chat.problem}</Empty></div>
+          <div className="timeline" role="alert"><Empty title="This chat didn’t open" action={<Button onClick={() => void openChat(room.id)}>Try again</Button>}>{chat.problem}</Empty></div>
         ) : (
           <Timeline room={room} details={details} items={chat.items} sure={chat.sure} told={chat.told ?? 0} atStart={chat.atStart || Boolean(chat.refused)} refused={chat.refused} writable={writable} me={me} nameOf={nameOf} called={called} same={same} timer={info?.disappearing} onEdit={setEditing} />
         )}

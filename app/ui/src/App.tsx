@@ -11,7 +11,7 @@ import { Button, Confirm, Dialog, Mark, Toasts } from './parts/basics'
 import { Boundary, Failed } from './parts/Boundary'
 import { useAutoLock } from './lock'
 import { useNotifications } from './notifications'
-import { app, attempt, beingWritten, connection, readAlong, refusedToday, recoveryInSettings, recoveryKept, recoveryLater, recoveryRefused, refresh, say, textSize, theme, today, usePart, useStore, wentBack, wouldLose } from './store'
+import { app, attempt, beingWritten, connection, dayIs, readAlong, refusedToday, recoveryInSettings, recoveryKept, recoveryLater, recoveryRefused, refresh, say, textSize, theme, today, usePart, useStore, wentBack, wouldLose } from './store'
 import { ENDS_WITH_WINDOW, inShell, whenClosed } from './system'
 
 /** In a new day and in another time zone, whatever shows a time is written anew. Nobody loses what they're filling in. */
@@ -20,7 +20,7 @@ function useTimes() {
   useEffect(() => {
     const look = () => {
       if (travelled()) trips++
-      const day = `${new Date().toDateString()} ${trips}`
+      const day = dayIs(trips)
       if (day !== today.get()) today.set(day)
     }
     const timer = setInterval(look, 5000)

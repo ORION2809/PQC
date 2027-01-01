@@ -12648,6 +12648,128 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !seen.covered ? null : seen.box !== 'half an answer' || !/^Reply to/.test(seen.answers ?? ''), seen }
     },
   },
+  B978: {
+    words: 'A few seconds after every start everything on the screen is worked out once more, though nothing has changed: with a long chat open a slow phone stands still for it',
+    async run({ ann, pair }) {
+      const seen = {}, { page } = ann; await sayMany(ann, pair, 'Day', 12); await ann.reload(); await ann.enter(pair); await until(async () => (await ann.messages()).length > 5, 15_000); await wait(2500)
+      // Every message that is worked out says its time.
+      await page.evaluate(() => { const { get } = Object.getOwnPropertyDescriptor(Intl.DateTimeFormat.prototype, 'format'); window.timed = 0; Object.defineProperty(Intl.DateTimeFormat.prototype, 'format', { configurable: true, get() { const say = get.call(this); return (at) => { window.timed++; return say(at) } } }) })
+      await wait(6000); seen.worked = await page.evaluate(() => window.timed); seen.shown = await page.locator('.message').count(); await ann.reload()
+      return { there: seen.shown < 5 ? null : seen.worked > seen.shown, seen }
+    },
+  },
+
+
+  B979: {
+    words: 'Settings, Protection, in a low window and without a mouse: the arrows and Page Down do nothing, and nobody reads the lower half',
+    async run({ ann }) {
+      const seen = {}, { page } = ann, at = () => page.evaluate(() => { const one = document.querySelector('.dialog-content'); return [Math.round(one.scrollTop), one.scrollHeight - one.clientHeight] })
+      await page.setViewportSize({ width: 1000, height: 420 })
+      try { await settings(ann, 'Protection'); await wait(600); seen.before = await at(); await page.keyboard.press('PageDown'); await wait(500); seen.page = await at(); await page.keyboard.press('ArrowDown'); await wait(300); seen.arrow = await at(); await page.keyboard.press('End'); await wait(300); seen.end = await at() } finally { await ann.reload() }
+      return { there: seen.before[1] < 50 ? null : seen.page[0] < 50 || seen.end[0] < seen.end[1] - 2, seen }
+    },
+  },
+  B980: {
+    words: 'A short break in a group’s video call, and one person’s picture stands still: everybody else goes too, and comes back, up to three times',
+    async run({ ann, ben, cleo, group }) {
+      const media = await lines(ann), seen = {}, all = [ann, ben, cleo], leave = async (g) => { if ((await g.look()).call) await g.button('Leave the call').first().click().catch(() => {}) }
+      await ben.page.evaluate(() => { window.senders = []; const add = RTCPeerConnection.prototype.addTransceiver; window.addBefore = add; RTCPeerConnection.prototype.addTransceiver = function (...args) { const one = add.apply(this, args); window.senders.push(one.sender); return one } })
+      try {
+        for (const g of all) await g.enter(group); await ann.button('Video call').first().click(); for (const g of [ben, cleo]) await g.button('Answer with camera').or(g.button('Answer')).first().click({ timeout: 30_000 })
+        const moves = (g) => ann.page.evaluate(async (user) => { const video = document.querySelector(`.tile[data-user="${user}"] video`); if (!video) return false; const before = video.currentTime; await new Promise((done) => setTimeout(done, 700)); return video.currentTime > before }, g.owner.user)
+        for (const g of [ben, cleo]) if (await g.button('Turn the camera on').count()) await g.button('Turn the camera on').click()
+        seen.both = Boolean(await until(async () => await moves(ben) && await moves(cleo), 30_000)); if (!seen.both) return { there: null, seen }
+        seen.stopped = await ben.page.evaluate(async () => { const own = window.senders.filter((one) => one.track?.kind === 'video'); for (const one of own) await one.replaceTrack(null); return own.length }); await wait(1500)
+        await ann.page.evaluate((user) => { window.away = 0; window.looks = setInterval(() => { if (!document.querySelector(`.tile[data-user="${user}"] video`)) window.away++ }, 50) }, cleo.owner.user)
+        await ann.page.evaluate(() => window.media.forEach((one) => one.close())); await wait(20_000); seen.away = await ann.page.evaluate(() => { clearInterval(window.looks); return window.away }); seen.call = (await ann.look()).call; seen.cleo = await moves(cleo)
+        return { there: !seen.stopped ? null : seen.away > 4, seen }
+      } finally { await media.back(); await ben.page.evaluate(() => { RTCPeerConnection.prototype.addTransceiver = window.addBefore }); for (const g of all) await leave(g) }
+    },
+  },
+  B981: {
+    words: 'The connection of a call was made anew while the chat server is away for a moment: people hear each other, and the app hangs up',
+    async run({ ann, ben, pair }) {
+      const seen = {}, leave = async (g) => { if ((await g.look()).call) await g.button('Leave the call').first().click().catch(() => {}) }; let lies
+      try {
+        await ann.enter(pair); await ann.button('Voice call').first().click(); await ben.button('Answer').first().click({ timeout: 30_000 }); await ann.page.locator('section.call[data-status=on]').waitFor({ timeout: 40_000 }); await wait(1500)
+        lies = await tamper(ann, { 'calls.ticket': { error: { code: 'unreachable', message: 'The server can’t be reached.' } } }); await ann.page.evaluate(() => { window.looks = []; window.looking = setInterval(() => { const now = document.querySelector('section.call')?.dataset.status ?? 'none'; if (window.looks.at(-1) !== now) window.looks.push(now) }, 50) })
+        // It knows nobody any more when it's back, and then the whole connection is made anew.
+        await c.world.restartMedia(); await wait(40_000); seen.looks = await ann.page.evaluate(() => { clearInterval(window.looking); return window.looks }); seen.call = (await ann.look()).call; seen.toasts = (await ann.look()).toasts
+        return { there: !seen.looks.includes('reconnecting') ? null : seen.call !== 'on', seen }
+      } finally { await lies?.honest(); await leave(ann); await leave(ben) }
+    },
+  },
+  B982: {
+    words: 'A screen reader says “No hits” though only one letter was typed, and nothing was searched yet',
+    async run({ ann }) {
+      const seen = {}, { page } = ann, field = page.locator('.chat-list input[type=search]'), says = () => page.locator('.chat-list > .unseen[role=status], .chat-list .unseen[role=status]').allInnerTexts(); await ann.home()
+      try { await field.fill('ж'); await wait(1500); seen.one = (await says()).join('|'); await field.fill('жжжж'); await wait(2500); seen.more = (await says()).join('|') } finally { await field.fill('') }
+      return { there: /No hits/.test(seen.one) || !/Type one more letter/.test(seen.one), seen }
+    },
+  },
+  B983: {
+    words: 'With the small call in front of them a screen reader says a new name of its button every second, and nothing when the line breaks',
+    async run({ ann, ben, pair }) {
+      const media = await lines(ann), seen = {}, { page } = ann, leave = async (g) => { if ((await g.look()).call) await g.button('Leave the call').first().click().catch(() => {}) }
+      try {
+        await ann.enter(pair); await ann.button('Voice call').first().click(); await ben.button('Answer').first().click({ timeout: 30_000 }); await page.locator('section.call[data-status=on]').waitFor({ timeout: 40_000 }); await ann.button('Make the call small').click(); await page.getByTestId('small-call').waitFor()
+        const name = () => page.locator('.small-call-main').evaluate((one) => one.getAttribute('aria-label') ?? one.textContent); seen.first = await name(); await wait(2300); seen.then = await name()
+        await media.fail(99); await page.evaluate(() => window.media.forEach((one) => one.close())); seen.said = Boolean(await until(async () => (await page.locator('.small-call [role=status]').allInnerTexts()).includes('Reconnecting…'), 20_000))
+        return { there: seen.first !== seen.then || !seen.said, seen }
+      } finally { await media.fail(0); await media.back(); await leave(ann); await leave(ben) }
+    },
+  },
+  B984: {
+    words: 'With a screen reader on a phone a chat opens, the row that was tapped is gone, and nothing says what came instead',
+    async run({ ben, pair }) {
+      // Where a finger writes, the text box isn't chosen by itself: the keyboard would come up.
+      await ben.home(); await wait(500); await ben.page.evaluate(() => { const real = window.matchMedia.bind(window); window.matchMedia = (query) => (/pointer: coarse/.test(query) ? { matches: true, addEventListener() {}, removeEventListener() {} } : real(query)) })
+      await ben.page.locator(`.chat-row[data-room="${pair}"]`).click(); await ben.field.waitFor({ timeout: 10_000 }); await wait(1200)
+      const seen = { at: await ben.page.evaluate(() => document.activeElement?.className || document.activeElement?.tagName) }; await ben.reload(); return { there: seen.at !== 'conversation-title', seen }
+    },
+  },
+  B985: {
+    words: 'In a group’s details a keyboard stops at one’s own name as at a button, and pressing it does nothing',
+    async run({ ben, group }) {
+      await ben.enter(group); await ben.page.locator('.conversation-title').click(); const own = ben.page.locator('.person', { hasText: ben.owner.user }).first(); await own.waitFor({ timeout: 10_000 }); const seen = { tag: await own.evaluate((one) => one.tagName), others: await ben.page.locator('button.person').count() }; await ben.reload()
+      return { there: seen.tag === 'BUTTON' || !seen.others, seen }
+    },
+  },
+  B986: {
+    words: 'On a phone with very large letters “Join here too, muted” leaves no room: the words beside it break after every letter and push the messages off the screen',
+    async run({ ann, ben, group }) {
+      const seen = {}, { page } = ben, leave = async (g) => { if ((await g.look()).call) await g.button('Leave the call').first().click().catch(() => {}) }
+      try {
+        await ben.enter(group); await ann.enter(group); await ann.button('Voice call').first().click(); await page.locator('.ongoing').waitFor({ timeout: 30_000 })
+        // What somebody reads whose laptop is in the call.
+        Object.assign(seen, await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; const bar = document.querySelector('.ongoing'); bar.querySelector('span').textContent = 'You’re in this call on another device.'; const words = bar.querySelector('button span:last-child') ?? bar.querySelector('button'); words.textContent = 'Join here too, muted'; return { bar: Math.round(bar.getBoundingClientRect().height), words: Math.round(bar.querySelector('span').getBoundingClientRect().width), window: innerHeight } }))
+        return { there: seen.bar > seen.window / 2 || seen.words < 100, seen }
+      } finally { await ben.reload(); await leave(ann) }
+    },
+  },
+  B987: {
+    words: 'On a phone the warning that somebody unseen may be listening is only a small sign without words',
+    async run({ ann, ben, pair }) {
+      const seen = {}, leave = async (g) => { if ((await g.look()).call) await g.button('Leave the call').first().click().catch(() => {}) }
+      try {
+        await ben.enter(pair); await ann.enter(pair); await ben.button('Voice call').first().click(); await ben.page.locator('section.call').waitFor({ timeout: 20_000 })
+        Object.assign(seen, await ben.page.evaluate(() => { const one = document.createElement('span'); one.className = 'call-protected'; one.setAttribute('role', 'alert'); one.textContent = 'Somebody unseen may be listening'; document.querySelector('section.call header').append(one); const { width, right } = one.getBoundingClientRect(); const said = { letters: getComputedStyle(one).fontSize, width: Math.round(width), inside: right <= innerWidth }; one.remove(); return said }))
+        return { there: parseFloat(seen.letters) < 8 || !seen.inside, seen }
+      } finally { await leave(ben); await leave(ann) }
+    },
+  },
+  B988: {
+    words: 'A screen that somebody picked once takes over again later, though another one was shared after it',
+    async run({ ann, ben, cleo, group }) {
+      const seen = {}, all = [ann, ben, cleo], leave = async (g) => { if ((await g.look()).call) await g.button('Leave the call').first().click().catch(() => {}) }, large = () => ben.page.locator('.tile.large').getAttribute('data-user').catch(() => null), shows = (g) => until(async () => await large() === g.owner.user, 15_000)
+      try {
+        for (const g of all) await g.enter(group); await ann.button('Voice call').first().click(); for (const g of [ben, cleo]) await g.button('Answer').first().click({ timeout: 30_000 }); await ben.page.locator('section.call[data-status=on]').waitFor({ timeout: 40_000 }); await wait(2000)
+        await ann.button('Share your screen').click(); seen.ann = Boolean(await shows(ann)); await cleo.button('Share your screen').click(); seen.cleo = Boolean(await shows(cleo)); await ben.page.locator('.tile-pick').first().click(); seen.picked = Boolean(await shows(ann))
+        await ann.button('Stop sharing').click(); seen.left = Boolean(await shows(cleo)); await wait(1500); await ann.button('Share your screen').click(); await wait(3000); await cleo.button('Stop sharing').click(); await wait(3000); await cleo.button('Share your screen').click(); await wait(5000); seen.now = await large() === cleo.owner.user
+        return { there: !seen.ann || !seen.cleo || !seen.picked || !seen.left ? null : !seen.now, seen }
+      } finally { for (const g of all) await leave(g) }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

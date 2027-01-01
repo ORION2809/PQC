@@ -86,7 +86,13 @@ export function Home() {
   // On a phone, or enlarged, the list takes the place of the chat. Whoever goes by the keyboard goes on where they were.
   const last = useRef<string | null>(null)
   useEffect(() => {
-    if (room) return void (last.current = room)
+    if (room) {
+      last.current = room
+      // There the row that was tapped is gone, and a screen reader would say nothing of the chat that came instead.
+      const at = document.activeElement
+      if (matchMedia('(max-width: 760px)').matches && (!at || at === document.body || at.closest('.chat-list'))) document.querySelector<HTMLElement>('.conversation-title')?.focus({ preventScroll: true })
+      return
+    }
     const at = last.current
     last.current = null
     if (at && (document.activeElement === document.body || !document.activeElement)) document.querySelector<HTMLElement>(`.chat-list [data-room="${CSS.escape(at)}"]`)?.focus({ preventScroll: true })

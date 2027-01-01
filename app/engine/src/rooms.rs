@@ -2133,6 +2133,9 @@ async fn look_or(room: &Room, (then, before): &([u64; 2], Value)) -> (Value, Opt
     as_it_was()
 }
 
+/// How many chats are looked at together, when all are looked at once more.
+const LOOKS_AT_ONCE: usize = 4;
+
 /// How each chat stood in the list last, with the number of the look at it. Nothing stands there for
 /// one that the list leaves out.
 pub(crate) type Listed = BTreeMap<OwnedRoomId, ([u64; 2], Value)>;
@@ -2175,7 +2178,18 @@ pub(crate) async fn list(
             None => (Box::pin(look_at(room)).await, None),
         }
     });
-    let (mut chats, late): (Vec<_>, Vec<_>) = join_all(looks).await.into_iter().unzip();
+    // Each look reads a lot, and only so many reads go on at once. What somebody opens meanwhile would stand
+    // behind hundreds of them, so a look at all goes through them a few at a time. Only the first one has to be quick.
+    let at_once = if before.is_empty() {
+        usize::MAX
+    } else {
+        LOOKS_AT_ONCE
+    };
+    let looks: Vec<_> = looks.collect();
+    let (mut chats, late): (Vec<_>, Vec<_>) = futures_util::stream::iter(looks)
+        .buffered(at_once.min(rooms.len().max(1)))
+        .unzip()
+        .await;
     let newest = {
         let mut listed = active.listed.lock().expect("not poisoned");
         for ((room, chat), late) in rooms.iter().zip(&mut chats).zip(late) {
@@ -4304,9 +4318,15 @@ async fn info(room: &Room) -> Result<Value> {
     let me = members.iter().find(|member| member.user_id() == own);
     let can = |check: fn(&matrix_sdk::room::RoomMember) -> bool| me.is_some_and(check);
     let client = room.client();
+    // Read once for all of them. Without it nobody counts as verified.
+    let differs = crate::trust::all_different(&client).await.ok();
+    let differs = |user: &UserId| {
+        (differs.as_ref()).is_none_or(|all| all.get(user).is_some_and(|(different, _)| *different))
+    };
 
     let people = join_all(members.iter().map(|member| {
         let client = client.clone();
+        let different = differs(member.user_id());
         async move {
             let keys = Keys::of(&client, member.user_id()).await.ok().flatten();
             let identity = client
@@ -4315,7 +4335,6 @@ async fn info(room: &Room) -> Result<Value> {
                 .await
                 .ok()
                 .flatten();
-            let different = crate::trust::differs(&client, member.user_id()).await.unwrap_or(true);
             json!({
                 "user_id": member.user_id(),
                 "name": names::of(room, member.user_id(), own_name(member))

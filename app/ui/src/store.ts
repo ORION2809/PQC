@@ -77,7 +77,8 @@ export const absences = new Store<Absence[]>([])
 export type Theme = 'system' | 'light' | 'dark'
 export const theme = kept<Theme>('theme', 'system')
 /** The day it is. Whoever says “Today” somewhere looks at it, because the app can stay open for weeks. */
-export const today = new Store(new Date().toDateString())
+export const dayIs = (trips = 0) => `${new Date().toDateString()} ${trips}`
+export const today = new Store(dayIs())
 export const textSize = kept<number>('text-size', 1)
 export const notify = kept<{ on: boolean; show_content: boolean }>('notifications', { on: true, show_content: false }, true)
 /** Android: keep a connection to the server while another app is in front. */
