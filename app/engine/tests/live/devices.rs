@@ -575,6 +575,9 @@ async fn nobody_passes_on_the_key_of_a_removed_device() {
     has_backup(&phone, true).await;
     let (_, new) = crate::ask(&server, &token, "/room_keys/version").await;
     assert_ne!(new["auth_data"], thiefs["auth_data"]);
+    // With its first new key it looks whether that backup is still there. After that it doesn't for hours.
+    writes(&phone).await;
+    tokio::time::sleep(crate::Duration::from_secs(5)).await;
 
     let shown = thiefs.clone();
     line.set(move |request| {

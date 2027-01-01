@@ -18,7 +18,10 @@ before=$(systemctl show -p NRestarts synapse livekit nacre-ticket caddy)
 [ "$(ask "https://$name/livekit/rtc/validate")" = 401 ] || wrong "no calls"
 answer=$(ask -X POST -H 'content-type: application/json' -d '{}' "https://$name/_nacre/call/ticket")
 [[ $answer =~ ^4 ]] || wrong "no call tickets ($answer)"
-runuser -u synapse -- psql -qAtX -d synapse -c 'select count(*) from users' > /dev/null || wrong "no database"
+# Only what PostgreSQL itself knows of it. What Synapse left in there could take for ever, or fail just here, and hold
+# up every update with that.
+[ "$(PGOPTIONS='-c search_path=pg_catalog' runuser -u synapse -- timeout 20 psql -qAtX -d synapse \
+  -c "select 1 from pg_catalog.pg_class where relname = 'users' and relnamespace = 'public'::pg_catalog.regnamespace" 9>&-)" = 1 ] || wrong "no database"
 # Whoever moved a server: calls look for it at the address it had before. Only said, since other
 # machines can hear of the new one later.
 at=$(getent ahostsv4 "$(< /etc/nacre/turn-name)" | awk 'NR == 1 { print $1 }')

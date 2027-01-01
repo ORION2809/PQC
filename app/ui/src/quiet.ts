@@ -6,9 +6,10 @@
  * every 20 ms whether someone speaks or not, and nobody writes down how loud it is.
  */
 export function evenly(said: string) {
-  const sdp = onlyOpus(said)
+  // Lines can end in another way, and whoever reads them takes that too.
+  const sdp = onlyOpus(said.replace(/\r\n|\r|\n/g, '\r\n'))
   const opus = new Set([...sdp.matchAll(/^a=rtpmap:(\d+) opus\//gim)].map(([, number]) => number))
-  const lines = sdp.split('\r\n').filter((line) => !/^a=extmap:\S+ urn:ietf:params:rtp-hdrext:(ssrc|csrc)-audio-level\b/i.test(line))
+  const lines = sdp.split('\r\n').filter((line) => !/^a=extmap:.*-audio-level\b/i.test(line))
   const settings = (line: string) => /^a=fmtp:(\d+) (.*)$/i.exec(line)
   const missing = new Set(opus)
   for (const line of lines) missing.delete(settings(line)?.[1] ?? '')
@@ -31,11 +32,14 @@ function onlyOpus(sdp: string) {
   return sdp.split(/(?=^m=)/m).map((part) => {
     const [, port, how, all] = /^m=audio (\S+) (\S+) ([\d ]+)/.exec(part) ?? []
     if (!all) return part
-    const fine = new Set([...part.matchAll(/^a=rtpmap:(\d+) (?:opus|red)\/48000/gim)].map(([, number]) => number))
-    const [kept, others] = [true, false].map((is) => all.split(' ').filter((number) => number && fine.has(number) === is))
-    if (!others.length) return part
-    const lines = part.split('\r\n').filter((line) => !others.includes(/^a=(?:rtpmap|fmtp|rtcp-fb):(\d+) /i.exec(line)?.[1] ?? ''))
-    lines[0] = kept.length ? `m=audio ${port} ${how} ${kept.join(' ')}` : `m=audio 0 ${how} ${others[0]}`
+    // A number that is named twice could mean either.
+    const named = (of: RegExp) => new Set([...part.matchAll(of)].map(([, number]) => number))
+    const others = named(/^a=rtpmap:(\d+) (?!(?:opus|red)\/48000)/gim)
+    const fine = new Set([...named(/^a=rtpmap:(\d+) (?:opus|red)\/48000/gim)].filter((number) => !others.has(number)))
+    const [kept, left] = [true, false].map((is) => all.split(' ').filter((number) => number && fine.has(number) === is))
+    if (!left.length) return part
+    const lines = part.split('\r\n').filter((line) => !left.includes(/^a=(?:rtpmap|fmtp|rtcp-fb):(\d+) /i.exec(line)?.[1] ?? ''))
+    lines[0] = kept.length ? `m=audio ${port} ${how} ${kept.join(' ')}` : `m=audio 0 ${how} ${left[0]}`
     return lines.join('\r\n')
   }).join('')
 }

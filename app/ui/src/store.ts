@@ -1,5 +1,5 @@
 /** What the interface knows, kept current by the engine's events. */
-import { countsAsUnread, shortName } from './format'
+import { countsAsUnread, exactly, shortName } from './format'
 import { useEffect, useSyncExternalStore } from 'react'
 import { type Change, changed } from './changes'
 import { code, listen, run, words } from './engine'
@@ -271,6 +271,16 @@ export function passwordStays(words: string, locks: boolean) {
   if (app.get().phase === 'ready' && !locks) return say(words, 'error')
   passwordWords = words
 }
+/** Somebody tried passcodes, some time before the right one. It's said once the app is open. */
+let triedWords = ''
+listen('app.passcodes_tried', ({ times, since }: { times: number; since: number }) => {
+  triedWords = `${times === 1 ? 'Somebody entered a wrong passcode' : `Somebody entered ${times} wrong passcodes`} here. The first was on ${exactly(since)}.`
+  if (app.get().phase === 'ready') sayTried()
+})
+function sayTried() {
+  if (triedWords) say(triedWords, 'error')
+  triedWords = ''
+}
 let forwardsLeft = 0
 let choosing = false
 /** The app locked while somebody looked for files in the system's own window. What they choose there reaches nobody any more. */
@@ -290,6 +300,7 @@ app.subscribe(() => {
   if (phase === 'ready' && forwardsLeft) say(`${forwardsLeft === 1 ? 'A message wasn’t' : `${forwardsLeft} messages weren’t`} forwarded, because ${shutBy}.`, 'error')
   if (phase === 'ready' && choosing) say(`Files that you chose weren’t taken over, because ${shutBy}. Choose them again.`, 'error')
   if (phase === 'ready' && passwordWords) say(passwordWords, 'error')
+  if (phase === 'ready') sayTried()
   if (phase === 'ready' || phase === 'signed_out') {
     leftByLock = voicesLeft = changesLeft = forwardsLeft = 0
     passwordWords = ''
@@ -563,11 +574,27 @@ function isSignedOut(state: AppState, before: AppState['phase']) {
   if (state.user_id && ['signed_out', 'starting'].includes(before)) signedOutByServer.set(null)
 }
 
+let shutting = 0
+/** The lock screen is there from now on, and what the engine still says until it has locked opens nothing again. It can
+ * take some seconds. What isn't sent yet goes only then: if it can't lock, the app stays open. */
+export function shutUntil(lock: Promise<unknown>) {
+  shutting++
+  app.set((now) => ({ ...now, phase: 'locked' }))
+  const { order } = app.get()
+  void lock.then(() => {
+    shutting--
+    // Somebody turned app lock off at that very moment. The lock screen would open for nobody.
+    if (!shutting && app.get().order === order) void refresh()
+  }, () => void shutting--)
+}
+
 listen('app.state', (state: AppState) => {
-  if (!states.isNews(state.order)) return
+  if (!states.isNews(state.order) || (shutting && !CLOSED.includes(state.phase))) return
   if (state.protection?.certificate_shown === false && app.get().protection?.certificate_shown !== false) say('Your server doesn’t show your security keys to others. New contacts can’t write to you.', 'error')
   const before = app.get().phase
   app.set(state)
+  // It was only for a sign-in that didn't work out, and nothing here is encrypted.
+  if (state.user_id) localStorage.removeItem('server')
   if (CLOSED.includes(state.phase)) forget()
   else if (state.phase === 'ready') void (rooms.get() ? ofThisAccount() : loadRooms())
   if (state.phase === 'signed_out') absences.set([])
@@ -576,17 +603,26 @@ listen('app.state', (state: AppState) => {
 listen('app.connection', connection.set)
 listen('account.absences', absences.set)
 listen('account.receipts', ({ on }: { on: boolean }) => receiptsAre(on))
+/** This device came later, and has asked them for a while. It comes again until somebody was there to read it. */
+listen('trust.nobody_tells', () => {
+  if (document.hidden || !document.hasFocus() || app.get().phase !== 'ready') return
+  say('Your other devices haven’t told this one everything yet, like whom you removed or blocked. Open Nacre on one of them. If you have none any more, remove them in the settings, under Devices.', 'error')
+  run('trust.heard_nobody_tells').catch(() => {})
+})
 /** One was made here that nobody has kept yet, and another device has made a newer one since. */
 listen('trust.recovery_elsewhere', () => {
-  if (newRecovery.get().key) say('Another of your devices made a newer recovery key. Only that one works, so throw this one away.', 'error')
+  if (newRecovery.get().key) say('The server shows a newer recovery key. If another of your devices just made one, keep that one. If not, keep this one, and make a new one in the settings.', 'error')
   newRecovery.set({ busy: false, key: null })
   recoveryKept.set(true)
 })
 
-/** Who chose that. On a device that somebody else signs in to it doesn't count for them. */
+/**
+ * For which sign-in that was chosen. On a device that somebody else signs in to it doesn't count for them. What the
+ * page keeps isn't encrypted, so it's the device's name on the server, which says to nobody else whose app this is.
+ */
 const receiptsOf = kept<string | null>('read-receipts-of', null, true)
 function receiptsAre(on: boolean) {
-  receiptsOf.set(app.get().user_id ?? null)
+  receiptsOf.set(app.get().device_id ?? null)
   readReceipts.set(on)
   // What was read without a connection hasn't been told yet, and now it isn't for others.
   if (!on) run('timeline.hush_reads').catch(() => {})
@@ -736,9 +772,11 @@ listen('trust.identities', ({ people }: { people?: string[] }) => {
   keyNews.set(people ?? [])
   identities.set((n) => n + 1)
 })
-// Somebody else can ring for the same call. The first ring stays, or a press on it would answer the other one.
-listen('calls.ringing', (ring: Ringing) => ringing.set((all) =>
-  all.some((one) => one.room === ring.room && one.from !== ring.from && one.until > Date.now()) ? all : [...all.filter((one) => one.room !== ring.room), ring]))
+// Somebody else can ring in the same chat. The first ring stays on top, or a press on it would answer the other one.
+listen('calls.ringing', (ring: Ringing) => ringing.set((all) => {
+  const others = all.filter((one) => one.room !== ring.room || one.from !== ring.from)
+  return others.some((one) => one.room === ring.room) ? [ring, ...others] : [...others, ring]
+}))
 /** Stays until somebody signs in: the chats that were here are gone, and nobody asked for it on this device. */
 export const signedOutByServer = kept<{ had_lock: boolean } | null>('signed-out-by-server', null)
 listen('account.signed_out_by_server', ({ had_lock }: { had_lock?: boolean }) => signedOutByServer.set({ had_lock: Boolean(had_lock) }))
@@ -800,7 +838,10 @@ function ofThisAccount(again = false) {
   run<{ on: boolean | null }>('account.receipts').then(({ on }) => {
     if (mine !== life) return
     if (on !== null) return receiptsAre(on)
-    if (receiptsOf.get() && receiptsOf.get() !== app.get().user_id) return readReceipts.set(true)
+    const { user_id, device_id } = app.get()
+    // As earlier versions wrote it.
+    if (receiptsOf.get() === user_id) receiptsOf.set(device_id ?? null)
+    if (receiptsOf.get() && receiptsOf.get() !== device_id) return readReceipts.set(true)
     if (!readReceipts.get()) return run('account.set_receipts', { on: false })
   }).catch(() => {})
 }

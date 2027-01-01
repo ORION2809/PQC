@@ -162,6 +162,8 @@ class MainActivity : TauriActivity() {
         webView.addJavascriptInterface(Screen(), "NacreScreen")
         // Until the page says that it's one to be filled.
         webView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        // Any app can talk somebody into the right to read the screen. From here on only real reading aids see what's written.
+        if (Build.VERSION.SDK_INT >= 34) webView.setAccessibilityDataSensitive(View.ACCESSIBILITY_DATA_SENSITIVE_YES)
     }
 
     /** Whoever speaks a voice message doesn't want the music of another app in it. */

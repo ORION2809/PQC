@@ -16,8 +16,13 @@ nowhere else, and never the same as the recovery key.
 
 All chats with their pictures and files, keys and settings. This is where the history lives. Everything but the theme and similar settings is
 encrypted with a secret from the system's own key storage. Signing out deletes it.
+Whoever can read the disk without that secret still sees when the app was used, how many and how large the pictures and
+files are, and how often somebody tried a wrong passcode. What was deleted is gone from the files for whoever has the secret, too, but
+the encrypted bytes can stay in parts of the disk that nothing uses any more. The encrypted part also keeps the names of
+people whom this device has ever met in a chat, and which chats were once muted or archived, until the person signs out.
 A copy of the app's folder that a backup program made before that can still be opened on the same computer, by whoever
-uses the same account of the system there, unless app lock was on.
+uses the same account of the system there, unless app lock was on. When app lock is switched on, or the passcode is changed, that secret is made anew, and from
+the next start of the app on, an older copy of the folder doesn't open what is here now. It still does if it holds the system's key storage from then, too.
 
 There is one exception. While somebody looks at a large picture or video on an Android phone, from about 40 MB on, the
 part of the system that shows the page can write it to the app's own folder unencrypted. Other apps can't read
@@ -50,7 +55,8 @@ could say that a message was read on another device, and then this one shows no 
 say that somebody has read what it never gave them: “Read” is the server's word, and only an answer proves more. And for each device its kind of system, when it was used last, and with which other
 devices it exchanged keys.
 
-The names of someone's devices can be read by everyone with an account on the same server. Who has an invite code, or tries
+The names of someone's devices can be read by everyone with an account on the same server. From the keys that such a device gives out, they can
+also find out about when it was last connected. Who has an invite code, or tries
 one name after the other for long enough, can find out which names are taken.
 
 ### How long it stays there

@@ -75,7 +75,7 @@ function drawn(name: string): string {
 }
 
 const picture = (name: string, w: number, h: number, text?: string) =>
-  ({ kind: 'message', type: 'image', text, file: { source: { url: `demo://${name}` }, name: `${name}.jpg`, info: { mimetype: 'image/jpeg', size: 184_322, w, h, thumbnail_url: `demo://${name}` } } }) as Content
+  ({ kind: 'message', type: 'image', text, file: { source: { url: `demo://${name}` }, name: `${name}.jpg`, info: { mimetype: 'image/jpeg', size: 184_322, w, h, thumbnail_file: { url: `demo://${name}` } } } }) as Content
 
 function tomasChat(): Item[] {
   const wave = Array.from({ length: 48 }, (_, i) => Math.round(1024 * (0.2 + 0.7 * Math.abs(Math.sin(i / 2.3) * Math.cos(i / 7)))))
@@ -148,7 +148,7 @@ export function demo(deliver: Deliver, scene: string) {
     phase, has_passcode: scene === 'locked' || phase === 'ready', user_id: phase === 'signed_out' ? undefined : ME, device_id: 'NACREDEMO1', server: 'https://harbour.example',
     protection: { identity: true, device_approved: true, recovery: true, backup: true, certificate_shown: true, key_exchange: 'X25519 and ML-KEM-1024 together' },
     connection: scene === 'offline' ? 'offline' : 'online',
-    new_devices: scene === 'added' ? [{ id: 'PHONE01', mark: 'PHONE01 key', name: 'iPhone', at: Date.now() - 4_000_000 }] : [],
+    new_devices: scene === 'added' ? [{ id: 'PHONE01', mark: 'PHONE01 key', code: 'K7F2 M9QX 3DWA H5TC', name: 'iPhone', at: Date.now() - 4_000_000 }] : [],
   }
   const rooms = () => (scene === 'empty' ? [] : Object.values(ROOMS))
   const timelines: Record<string, Item[]> = { '!tomas': tomasChat(), '!club': clubChat() }
@@ -209,7 +209,7 @@ export function demo(deliver: Deliver, scene: string) {
         case 'people.search': return settle({ people: Object.values(PEOPLE).filter((one) => !one.me && (one.name ?? '').toLowerCase().includes(String(args.query).toLowerCase())) })
         case 'calls.members': return { members: args.room === '!club' ? [{ user: who('olaf').user_id }, { user: who('ines').user_id }] : [] }
         case 'media.get': {
-          const name = String(args.source?.url ?? '').replace('demo://', '')
+          const name = String(args.source?.url ?? args.source?.file?.url ?? '').replace('demo://', '')
           if (!pictures.has(name)) pictures.set(name, drawn(name))
           return settle({ data: pictures.get(name) }, 80)
         }

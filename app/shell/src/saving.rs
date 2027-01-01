@@ -40,6 +40,7 @@ pub async fn save_begin(
     window: Window,
     saving: State<'_, Saving>,
     name: String,
+    secret: Option<bool>,
 ) -> Result<Option<u32>, String> {
     static NUMBER: AtomicU32 = AtomicU32::new(0);
     #[cfg(target_os = "android")]
@@ -64,8 +65,24 @@ pub async fn save_begin(
     };
     let mut how = OpenOptions::new();
     how.write(true).create(true).truncate(true);
+    // Other accounts of this computer could read the recovery key otherwise.
+    #[cfg(unix)]
+    let secret = secret == Some(true);
+    #[cfg(unix)]
+    if secret {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        how.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = secret;
     let file = app.fs().open(place.clone(), how);
     let file = file.map_err(|error| error.to_string())?;
+    // One that was there before keeps its rights otherwise. A phone's own places know none.
+    #[cfg(unix)]
+    if secret {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+    }
     let number = NUMBER.fetch_add(1, Ordering::Relaxed);
     // Now already: the app can end before the last part.
     mark(&place);

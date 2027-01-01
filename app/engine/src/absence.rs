@@ -83,8 +83,12 @@ impl Engine {
     /// This device is online. To be called when it gets there, and now and then while it is.
     pub(crate) async fn note_online(&self, active: &Arc<Active>) {
         self.look_how_long(active).await;
-        if let Err(error) = crate::own::ask_what_happened(&active.client).await {
-            tracing::warn!("Couldn't ask what happened meanwhile, it's tried again: {error}");
+        match crate::own::ask_what_happened(&active.client).await {
+            Ok(true) => self.emit("trust.nobody_tells", serde_json::json!({})),
+            Ok(false) => (),
+            Err(error) => {
+                tracing::warn!("Couldn't ask what happened meanwhile, it's tried again: {error}");
+            }
         }
     }
 

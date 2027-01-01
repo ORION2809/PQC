@@ -42,7 +42,7 @@ use matrix_sdk::{
 };
 use matrix_sdk_base::{
     crypto::{
-        olm::{BELONGS_TO, PLACE, PLACES},
+        olm::{BELONGS_TO, PLACE, PLACES, SALT, answers, fingerprint, is_about},
         types::events::UtdCause,
     },
     store::{ComposerDraft, ComposerDraftType},
@@ -55,7 +55,6 @@ use matrix_sdk_ui::timeline::{
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 use tokio::{sync::broadcast::error::RecvError, task::AbortHandle};
 
 use crate::{
@@ -364,7 +363,16 @@ impl Engine {
             "timeline.missing" => {
                 let RoomArg { room } = parse(args)?;
                 let room = self.room(&active, &room)?;
-                let events = crate::missing::newest(&room).await?;
+                // Others can go on with their chats while this one looks.
+                let open = {
+                    let timelines = active.timelines.lock().await;
+                    timelines.get(room.room_id().as_str()).cloned()
+                };
+                let shown = match open {
+                    Some(open) => open.timeline.items().await.len(),
+                    None => 0,
+                };
+                let events = crate::missing::newest(&room, shown).await?;
                 // A message can have been opened later than it came, when its key was there.
                 let mut has_news = false;
                 for event in &events {
@@ -1566,50 +1574,10 @@ async fn extra_content(
     Ok(Some(extra))
 }
 
-/// Inside the encrypted reply: a fingerprint of the message that it answers.
-///
-/// Whoever doesn't have that message gets it from the server, and the server could pick another one.
-const ANSWERS: &str = "io.github.orion2809.answers";
-/// The same with the salt of that message. The answer can be there for longer than the message, and
-/// people can have it who came after the message. A code of four digits, or a "Yes", they'd find by
-/// trying all of them.
-const ANSWERS_SALTED: &str = "io.github.orion2809.answers.salted";
-/// Inside every encrypted message: something random, which goes with it.
-const SALT: &str = "io.github.orion2809.salt";
-
-/// Who wrote a message and what it says, before any edit, and under which name an answer has it.
-fn fingerprint<T>(event: &Raw<T>) -> Option<(&'static str, String)> {
-    let salted = fingerprint_as(ANSWERS_SALTED, event).map(|print| (ANSWERS_SALTED, print));
-    // From an earlier version.
-    salted.or_else(|| Some((ANSWERS, fingerprint_as(ANSWERS, event)?)))
-}
-
-fn fingerprint_as<T>(name: &str, event: &Raw<T>) -> Option<String> {
-    let event: Value = event.deserialize_as_unchecked().ok()?;
-    let content = &event["content"];
-    let kind = content["msgtype"].as_str()?;
-    let file = &content["file"]["hashes"]["sha256"];
-    let mut message = vec![
-        event["sender"].clone(),
-        kind.into(),
-        content["body"].clone(),
-    ];
-    message.push(file.clone());
-    if name == ANSWERS_SALTED {
-        message.push(content[SALT].as_str()?.into());
-    }
-    let message = Value::from(message).to_string();
-    Some(STANDARD.encode(Sha256::digest(message)))
-}
-
 /// Whether the message that is shown with a reply is the one that it answers. Replies from before
 /// this was sent along don't say.
 fn is_answered_by<T, U>(quoted: &Raw<T>, reply: &Raw<U>) -> bool {
-    let reply: Value = reply.deserialize_as_unchecked().unwrap_or_default();
-    let mut said = [ANSWERS_SALTED, ANSWERS]
-        .into_iter()
-        .filter_map(|name| Some((name, reply["content"][name].as_str()?)));
-    said.all(|(name, expected)| fingerprint_as(name, quoted).as_deref() == Some(expected))
+    is_about(&answers(reply), quoted)
 }
 
 async fn remember_endings(
@@ -1990,9 +1958,20 @@ fn setting(event: &Value) -> Value {
         Some(rooms::DISAPPEARING) => json!({ "seconds": now["seconds"].as_u64().unwrap_or(0) }),
         Some("m.room.power_levels") if before.is_object() => {
             let admins = |content: &Value| -> BTreeSet<String> {
+                // An admin can lower what it takes to be one, and say of nobody that they're admins.
+                let least = |place: &Value, usual| place.as_i64().unwrap_or(usual);
+                let state = least(&content["state_default"], 50);
+                let enough = [
+                    least(&content["ban"], 50),
+                    least(&content["kick"], 50),
+                    least(&content["redact"], 50),
+                    least(&content["events"]["m.room.name"], state),
+                    least(&content["events"]["m.room.power_levels"], state),
+                ];
+                let enough = enough.into_iter().min().unwrap_or(50);
                 let users = content["users"].as_object().into_iter().flatten();
                 users
-                    .filter(|(_, level)| level.as_i64().is_some_and(|level| level >= 100))
+                    .filter(|(_, level)| level.as_i64().is_some_and(|level| level >= enough))
                     .map(|(user, _)| user.clone())
                     .collect()
             };
@@ -2147,6 +2126,12 @@ async fn what_it_belongs_to(
     let name = |field: &str| message.raw().get_field::<Value>(field).ok().flatten();
     if let Some(name) = name(PLACE).or_else(|| name(PLACES)) {
         more.insert(BELONGS_TO.to_owned(), name);
+    }
+    // Whoever wrote it can have given another one the same name.
+    if how != "m.replace"
+        && let Some((name, fingerprint)) = fingerprint(message.raw())
+    {
+        more.insert(name.to_owned(), fingerprint.into());
     }
     if how == "m.replace"
         && let Some((end, end_there)) = disappearing::ends(message.raw())
@@ -2417,6 +2402,14 @@ mod tests {
         // Without the setting from before, nobody can say what is new.
         roles["unsigned"] = json!({});
         assert_eq!(setting(&roles), Value::Null);
+        // Whoever lowers what it takes, and themselves with it, is an admin all the same.
+        let roles = json!({ "type": "m.room.power_levels",
+            "content": { "users": { "@eve:x": 49, "@friend:x": 49 }, "kick": 49 },
+            "unsigned": { "prev_content": { "users": { "@eve:x": 100 } } } });
+        assert_eq!(
+            setting(&roles),
+            json!({ "admins": ["@friend:x"], "not_admins": [] })
+        );
     }
 
     #[test]
@@ -2427,7 +2420,7 @@ mod tests {
         let reply = |content: Value| raw(&json!({ "content": content }));
         let (name, print) = fingerprint(&raw(&text)).unwrap();
         // As in earlier versions, which read it too.
-        assert_eq!(name, ANSWERS);
+        assert_eq!(name, "io.github.orion2809.answers");
         let good = reply(json!({ "body": "Yes", name: print }));
 
         assert!(is_answered_by(&raw(&text), &good));
@@ -2454,7 +2447,7 @@ mod tests {
         let mut salted = text.clone();
         salted["content"][SALT] = json!("one");
         let (name, print) = fingerprint(&raw(&salted)).unwrap();
-        assert_eq!(name, ANSWERS_SALTED);
+        assert_eq!(name, "io.github.orion2809.answers.whole");
         let answer = reply(json!({ "body": "Yes", name: print }));
         assert!(is_answered_by(&raw(&salted), &answer));
         assert!(!is_answered_by(&raw(&text), &answer));

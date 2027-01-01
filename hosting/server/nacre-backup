@@ -20,18 +20,16 @@ find "$to" -name 'synapse-*.dump' -mtime +14 -delete
 # What nacre-update put aside goes, too. All this comes first, or it would take the room for a new copy.
 find /var/lib/nacre -maxdepth 1 -name 'before-update.dump*' -mtime +1 -delete
 for one in synapse_failed synapse_before synapse_copy; do
-  runuser -u postgres -- psql -qX -c "drop database if exists $one" 2> /dev/null || true
+  runuser -u postgres -- psql -qX -c "drop database if exists $one with (force)" 2> /dev/null 9>&- || true
 done
-# A copy that doesn't fit would fill the disk to the last bit, and stop everything for everyone.
-if ! (
-  room=$(($(df --output=avail -k "$to" | tail -1) * 9 / 10))
-  # Inside, because runuser gives the limits of the system back.
-  # As Synapse, whose database it is, and not for ever if something in there doesn't let go.
-  runuser -u synapse -- bash -c 'ulimit -f "$1" && exec pg_dump --lock-wait-timeout=5min -Fc synapse' - "$room" > "$to/part"
-); then
+# Who closed their account themselves, in case a copy is put back. Also when there's no room for a new one, and once
+# more after it, for those who did it meanwhile.
+nacre-person note synapse 9>&- || true
+if ! nacre-copy "$to/part" 9>&-; then
   rm -f "$to/part"
-  echo "nacre-backup: there's no room for a copy, or something holds the database. The last one is ${newest:-missing}"
+  echo "nacre-backup: there's no copy. Either it said why above, or there's no room. The last one is ${newest:-missing}"
   exit 1
 fi
+nacre-person note synapse 9>&- || true
 mv "$to/part" "$to/synapse-$(date -u +%F).dump"
 find "$to" -name 'synapse-*.dump' -mmin +2100 -delete

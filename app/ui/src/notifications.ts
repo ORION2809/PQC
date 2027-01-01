@@ -91,7 +91,7 @@ export function useNotifications(state: AppState) {
         const old = before!.get(room.id)
         // The number alone isn't enough: reading one message and getting the next can arrive as one change.
         const newer = room.unread > 0 && (room.at ?? 0) > (old?.at ?? 0) && room.preview?.content.kind === 'message' && !room.preview.content.edited
-        const isNew = room.invited ? !old?.invited && !waiting(room.inviter?.user_id) : room.unread > (old?.unread ?? 0) || newer
+        const isNew = room.invited ? !old?.invited && !waiting(room.inviter?.user_id) && !oftenInvited(room.inviter?.user_id) : room.unread > (old?.unread ?? 0) || newer
         const { at } = shown.get(room.id) ?? {}
         // What was missed comes in parts after a break, and each makes the number higher. The newest message is the same.
         // The first news after a break come while the person looks at the list, and the numbers in it say it all.
@@ -227,6 +227,16 @@ function lookAgain(id: string, me: string, closed?: number | null) {
   }, 1200)
 }
 
+/** When each person's invitations made themselves heard. Whoever takes one back and sends it again could do that all day. */
+const invitedAt = new Map<string, number[]>()
+function oftenInvited(user = '') {
+  const at = (invitedAt.get(user) ?? []).filter((one) => Date.now() - one < 6 * 3_600_000)
+  const often = at.length >= 3
+  if (!often) at.push(Date.now())
+  invitedAt.set(user, at)
+  return often
+}
+
 /** Whoever writes five short messages, or a device that is back after a day, makes one or two sounds and not fifty. */
 function announce(room: RoomSummary, me: string) {
   const wait = (heard.get(room.id) ?? 0) + PAUSE - Date.now()
@@ -244,6 +254,8 @@ function announce(room: RoomSummary, me: string) {
 }
 
 function show(room: RoomSummary, me: string, quiet = false) {
+  // The engine can take some seconds to lock, and until then messages still come.
+  if (app.get().phase === 'locked') return
   const { show_content } = notify.get()
   const body = room.invited
     ? 'New invitation'

@@ -75,7 +75,7 @@ async fn start(app: &AppHandle, anew: bool) -> nacre_engine::Result<Engine> {
         .path()
         .app_local_data_dir()
         .map_err(|error| problem(error.to_string()))?;
-    let secret = secret::device_secret(app, anew).await.map_err(|error| {
+    let secrets = secret::device_secrets(app, anew).await.map_err(|error| {
         tracing::error!("The device secret isn't available: {error}");
         if error.is::<secret::Gone>() {
             let words = "The key storage of this computer doesn’t have the key of Nacre.";
@@ -92,7 +92,8 @@ async fn start(app: &AppHandle, anew: bool) -> nacre_engine::Result<Engine> {
     if let Err(error) = leave_out_of_backups(&folder) {
         tracing::warn!("Backups of this device have a copy of the app's folder: {error}");
     }
-    let engine = Engine::new(&folder, secret)?;
+    let storage = secret::Storage(app.clone());
+    let engine = Engine::with_storage(&folder, secrets, Some(Box::new(storage)))?;
     let (app, mut events) = (app.clone(), engine.events());
     tauri::async_runtime::spawn(async move {
         loop {
@@ -243,6 +244,21 @@ pub fn run() {
     #[cfg(windows)]
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().starts_with("WEBVIEW2_") {
+            // SAFETY: nothing else runs yet.
+            unsafe { std::env::remove_var(name) }
+        }
+    }
+    // The same on Linux, where it would even listen on a port that every account of this computer can reach.
+    #[cfg(all(target_os = "linux", not(debug_assertions)))]
+    for (name, _) in std::env::vars_os() {
+        let written = name.to_string_lossy();
+        if written.starts_with("TAURI_")
+            || written.starts_with("WEBKIT_INSPECTOR")
+            || written == "WEBKIT_INJECTED_BUNDLE_PATH"
+            || written == "WEBKIT_GST_ALLOWED_URI_PROTOCOLS"
+            || written == "GTK_DEBUG"
+            || written == "WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS"
+        {
             // SAFETY: nothing else runs yet.
             unsafe { std::env::remove_var(name) }
         }

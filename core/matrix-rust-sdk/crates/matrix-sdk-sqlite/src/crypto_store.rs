@@ -200,8 +200,50 @@ impl SqliteCryptoStore {
         let store = Self::create_raw(secret, pool, conn, pool_config, runtime_config).await?;
 
         run_migrations(&store, version, None).await?;
+        store.hide_custom_names().await?;
 
         Ok(store)
+    }
+
+    /// Not part of the upstream SDK: under which name a custom value stands here.
+    /// Some of the names hold the user's address, or could be found again by
+    /// whoever knows a room and tries it. And nobody needs a password to read
+    /// them.
+    fn custom_name(&self, key: &str) -> String {
+        let Some(cipher) = &self.store_cipher else { return key.to_owned() };
+        let hash = cipher.hash_key("custom", key.as_bytes());
+        let hash: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+        format!("{HIDDEN}{hash}")
+    }
+
+    /// The same for those that earlier versions wrote.
+    async fn hide_custom_names(&self) -> Result<()> {
+        if self.store_cipher.is_none() {
+            return Ok(());
+        }
+        let conn = self.write().await?;
+        let names: Vec<String> = conn
+            .interact(|conn| {
+                let mut names = conn.prepare("SELECT key FROM kv")?;
+                names.query_map((), |row| row.get(0))?.collect()
+            })
+            .await
+            .map_err(map_interact_err)
+            .flatten()?;
+        let open = names.into_iter().filter(|name| {
+            !name.starts_with(HIDDEN) && !NAMES_OF_THE_STORE.contains(&name.as_str())
+        });
+        let changed: Vec<_> = open.map(|name| (self.custom_name(&name), name)).collect();
+        if changed.is_empty() {
+            return Ok(());
+        }
+        conn.with_immediate_transaction(move |txn| {
+            for (new, old) in &changed {
+                txn.execute("UPDATE OR REPLACE kv SET key = ?1 WHERE key = ?2", (new, old))?;
+            }
+            Ok::<_, Error>(())
+        })
+        .await
     }
 
     fn deserialize_and_unpickle_inbound_group_session(
@@ -284,6 +326,23 @@ const DATABASE_VERSION: u8 = 19;
 /// Key for the dehydrated device pickle key, also known as the dehydration key,
 /// in the key/value table. The value is persisted, so it keeps the old name.
 const DEHYDRATED_DEVICE_PICKLE_KEY: &str = "dehydrated_device_pickle_key";
+
+/// Not part of the upstream SDK: how the name of a custom value begins, see
+/// `SqliteCryptoStore::custom_name`.
+const HIDDEN: &str = "custom:";
+
+/// What the store itself keeps next to the custom values. These names say
+/// nothing.
+const NAMES_OF_THE_STORE: [&str; 8] = [
+    "cipher",
+    "version",
+    "account",
+    "identity",
+    "next_batch_token",
+    "recovery_key_v1",
+    "backup_version_v1",
+    DEHYDRATED_DEVICE_PICKLE_KEY,
+];
 
 /// Initialize the database to version 1
 ///
@@ -1844,7 +1903,7 @@ impl CryptoStore for SqliteCryptoStore {
     }
 
     async fn get_custom_value(&self, key: &str) -> Result<Option<Vec<u8>>> {
-        let Some(serialized) = self.read().await?.get_kv(key).await? else {
+        let Some(serialized) = self.read().await?.get_kv(&self.custom_name(key)).await? else {
             return Ok(None);
         };
         let value = if let Some(cipher) = &self.store_cipher {
@@ -1865,7 +1924,7 @@ impl CryptoStore for SqliteCryptoStore {
             value
         };
 
-        self.write().await?.set_kv(key, serialized).await?;
+        self.write().await?.set_kv(&self.custom_name(key), serialized).await?;
         Ok(())
     }
 
@@ -1895,7 +1954,7 @@ impl CryptoStore for SqliteCryptoStore {
     }
 
     async fn remove_custom_value(&self, key: &str) -> Result<()> {
-        let key = key.to_owned();
+        let key = self.custom_name(key);
         self.write()
             .await?
             .interact(move |conn| conn.execute("DELETE FROM kv WHERE key = ?1", (&key,)))
@@ -1962,7 +2021,8 @@ impl CryptoStore for SqliteCryptoStore {
     }
 
     async fn delete_next_batch_token(&self) -> Result<(), Self::Error> {
-        self.remove_custom_value("next_batch_token").await
+        self.write().await?.clear_kv("next_batch_token").await?;
+        Ok(())
     }
 
     async fn close(&self) -> Result<()> {
@@ -2037,6 +2097,52 @@ mod tests {
             .expect("Can't open the test store");
 
         TestDb { _dir: tmpdir, database }
+    }
+
+    /// Not part of the upstream SDK: nobody reads in the names of the values whose
+    /// account that is, or in which rooms it wrote.
+    #[async_test]
+    async fn test_custom_names_are_hidden() {
+        use crate::utils::SqliteAsyncConnExt;
+
+        let dir = tempdir().unwrap();
+        let open = async || SqliteCryptoStore::open(dir.path(), Some("secret")).await.unwrap();
+        let names = async |store: &SqliteCryptoStore| -> Vec<String> {
+            let conn = store.read().await.unwrap();
+            let all = conn.interact(|conn| {
+                let mut all = conn.prepare("SELECT key FROM kv").unwrap();
+                let all = all.query_map((), |row| row.get(0)).unwrap();
+                all.map(Result::unwrap).collect()
+            });
+            all.await.unwrap()
+        };
+
+        let store = open().await;
+        store.set_custom_value("new:@alice:localhost", b"new".to_vec()).await.unwrap();
+        // As earlier versions did it.
+        let name = store.custom_name("old:@alice:localhost");
+        store.set_custom_value("old:@alice:localhost", b"old".to_vec()).await.unwrap();
+        let conn = store.write().await.unwrap();
+        let back = "UPDATE kv SET key = 'old:@alice:localhost' WHERE key = ?1";
+        assert_eq!(conn.execute(back, (name,)).await.unwrap(), 1);
+        drop(conn);
+        assert!(names(&store).await.iter().any(|name| name.contains("alice")));
+        store.close().await.unwrap();
+
+        // Once more, and nothing changes the second time.
+        for _ in 0..2 {
+            let store = open().await;
+            assert!(!names(&store).await.iter().any(|name| name.contains("alice")));
+            for (name, value) in [("new", "new"), ("old", "old")] {
+                let name = format!("{name}:@alice:localhost");
+                let there = store.get_custom_value(&name).await.unwrap().unwrap();
+                assert_eq!(there, value.as_bytes());
+            }
+            store.close().await.unwrap();
+        }
+        let store = open().await;
+        store.remove_custom_value("old:@alice:localhost").await.unwrap();
+        assert!(store.get_custom_value("old:@alice:localhost").await.unwrap().is_none());
     }
 
     #[async_test]

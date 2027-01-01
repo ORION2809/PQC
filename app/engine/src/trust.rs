@@ -242,7 +242,8 @@ struct FlowArg {
     flow: String,
 }
 
-const ALONE: &str = "No other approved device of yours is signed in. Use your recovery key.";
+const ALONE: &str =
+    "The server shows no other approved device of yours. Use your recovery key.";
 
 /// Is there a recovery key? What this device already knows comes first, so that the app also opens
 /// without a connection and doesn't wait for a slow one. `None` when only the server could say.
@@ -521,8 +522,19 @@ async fn recovery_before(client: &Client) -> Result<Vec<String>> {
         .collect())
 }
 
+/// After so many minutes the app looks whether the server still has the backup, also if nothing new goes there.
+const LOOK_FOR_BACKUP: u64 = 6 * 60;
+
 /// The version of the backup that this device has fetched as a whole.
 const FETCHED_BACKUP: &[u8] = b"nacre.backup.fetched";
+
+/// Whether this device may make a backup again that the server has no more. Not one that isn't approved, because the
+/// user may have started over elsewhere. And not while a newer key waits here.
+async fn can_come_back(client: &Client) -> bool {
+    let own = client.encryption().get_own_device().await;
+    let is_approved = matches!(own, Ok(Some(own)) if own.is_cross_signed_by_owner());
+    is_approved && matches!(waiting_keys(client).await, Ok(waiting) if waiting.is_empty())
+}
 
 /// Nothing is missing either if there's no backup, or if it was made here.
 async fn is_history_here(client: &Client) -> Result<bool> {
@@ -551,6 +563,37 @@ async fn whole_backup(client: &Client) -> Result<usize, BackupError> {
         noted.await.map_err(matrix_sdk::Error::from)?;
     }
     Ok(count)
+}
+
+/// Whoever starts over deletes the backup, and a new recovery key makes a new one. What only the server has comes
+/// first. If there can be such keys, it fails once. After that it goes on without: the server could keep somebody from
+/// a new key for ever otherwise, and whoever has the old one would read on.
+async fn bring_what_is_left(client: &Client) -> Result<()> {
+    static FAILED: std::sync::Mutex<Option<matrix_sdk::ruma::OwnedUserId>> =
+        std::sync::Mutex::new(None);
+    let own = client.user_id().map(ToOwned::to_owned);
+    let backup = client.encryption().symmetric_backup();
+    let came = tokio::time::timeout(Duration::from_secs(90), backup.restore_before_it_goes()).await;
+    let Err(why) = came
+        .map_err(|_| "it took too long".to_owned())
+        .and_then(|came| came.map_err(|error| error.to_string()))
+    else {
+        *FAILED.lock().expect("not poisoned") = None;
+        return Ok(());
+    };
+    tracing::warn!("The backup doesn't come before it goes: {why}");
+    if is_history_here(client).await.unwrap_or(true) {
+        return Ok(());
+    }
+    let mut failed = FAILED.lock().expect("not poisoned");
+    if *failed == own {
+        return Ok(());
+    }
+    *failed = own;
+    Err(Error::new(
+        "older_messages",
+        "Your older messages aren’t on this device yet, and they’re lost if you go on now. Try again in a moment. The second time it goes on without them.",
+    ))
 }
 
 /// The name of the recovery key that the account has, as far as this device knows.
@@ -630,8 +673,26 @@ impl Engine {
                         "Older messages are in a backup that this device can’t open yet.",
                     ));
                 }
+                let is_whole = async || {
+                    let status = encryption.cross_signing_status().await;
+                    status.is_some_and(|status| status.is_complete())
+                };
+                let missing = || {
+                    Error::new(
+                        "try_again",
+                        "This device doesn’t have all keys of your account yet. Open Nacre on another of your devices, then try again.",
+                    )
+                };
+                // A key that brings back less than the one before is none.
+                if !is_whole().await {
+                    return Err(missing());
+                }
                 // The old recovery key still works if this fails.
+                bring_what_is_left(client).await?;
                 backup.prepare_renewal().await?;
+                if !is_whole().await {
+                    return Err(missing());
+                }
                 // From here on it doesn't, and nobody has seen the new one until the interface says
                 // so. If the app ends before that, it asks for another one.
                 let mut unseen = Unseen {
@@ -648,6 +709,10 @@ impl Engine {
                 unseen.made = Some(store.key_id().to_owned());
                 unseen.save(client).await?;
                 store.export_secrets().await.map_err(secret_storage)?;
+                // The server can have shown another identity just now, and then this device has no keys of its own.
+                if !is_whole().await {
+                    return Err(missing());
+                }
                 backup.renew(&store).await.map_err(secret_storage)?;
                 // Whoever sent one before this doesn't take the backup over later on.
                 forget_waiting_keys(client).await?;
@@ -686,13 +751,9 @@ impl Engine {
                 let opened = match opened {
                     Ok(opened) => opened,
                     Err(SecretStorageError::Sdk(error)) => return Err(error.into()),
-                    Err(_) if from_copy => {
-                        return Err(Error::new(
-                            "wrong_recovery_key",
-                            "That recovery key doesn’t fit this account.",
-                        ));
-                    }
-                    // The device that made the newer one sees to it that the user has that.
+                    Err(error) if from_copy => return Err(not_unlocked(error, &recovery_key)),
+                    // The device that made the newer one sees to it that the user has that. But it's the
+                    // server that says so, and nobody should throw away a key on its word.
                     Err(_) => {
                         store
                             .remove_custom_value(NEW_RECOVERY)
@@ -701,7 +762,7 @@ impl Engine {
                         self.emit("app.state", self.state().await?);
                         return Err(Error::new(
                             "newer_recovery_key",
-                            "Another of your devices made a newer recovery key. Only that one works, so throw this one away. If that wasn’t you, make a new one in the settings.",
+                            "The server shows a newer recovery key. If another of your devices just made one, keep that one. If not, keep this one, and make a new one in the settings.",
                         ));
                     }
                 };
@@ -741,19 +802,18 @@ impl Engine {
                 self.emit("app.state", &state);
                 Some(state)
             }
+            // Only a page that somebody looks at says so.
+            "trust.heard_nobody_tells" => {
+                crate::own::note_told(client).await?;
+                done()
+            }
             // Approves this device and brings the history back.
             "trust.unlock_recovery" => {
                 let Unlock { recovery_key } = parse(args)?;
                 let storage = encryption.secret_storage();
                 let store = in_time(storage.open_secret_store(&only_the_key(&recovery_key)))
                     .await?
-                    .map_err(|error| match error {
-                        SecretStorageError::Sdk(error) => error.into(),
-                        _ => Error::new(
-                            "wrong_recovery_key",
-                            "That recovery key doesn’t fit this account.",
-                        ),
-                    })?;
+                    .map_err(|error| not_unlocked(error, &recovery_key))?;
                 let _turn = active.backup.lock().await;
                 let backup = encryption.symmetric_backup();
                 // First of all, since nobody asks for the recovery key again once the device is
@@ -775,7 +835,13 @@ impl Engine {
                     !has_backup && !matches!(in_time(backup.server_backup()).await, Ok(Ok(None)));
                 in_long_time(store.import_secrets())
                     .await?
-                    .map_err(secret_storage)?;
+                    .map_err(|error| not_unlocked(error, &recovery_key))?;
+                // The server hands over one key after the other, and could keep one to itself.
+                let keys = encryption.cross_signing_status().await;
+                if !keys.as_ref().is_some_and(|keys| keys.has_self_signing) {
+                    return Err(kept_back());
+                }
+                let is_whole = keys.is_some_and(|keys| keys.is_complete());
                 in_time(self.see_own_approval(client)).await??;
                 let restoring = async {
                     if !has_backup {
@@ -804,7 +870,12 @@ impl Engine {
                 // This one works, whatever became of a new one.
                 let _ = client.state_store().remove_custom_value(NEW_RECOVERY).await;
                 self.emit("app.state", self.state().await?);
-                Some(json!({ "restored": restored, "locked": locked, "came": came }))
+                Some(json!({
+                    "restored": restored,
+                    "locked": locked,
+                    "came": came,
+                    "whole": is_whole,
+                }))
             }
             // Someone lost their recovery key and every approved device. They get
             // a new identity, and can't read what was written before. Everyone
@@ -834,7 +905,9 @@ impl Engine {
                     if let Err(error) = self.start_over(client, &password).await {
                         // The server may have the new identity all the same.
                         if error.code != "wrong_password" {
-                            self.go_on_starting_over(&active, true);
+                            // What failed says nothing about the password.
+                            let proven = account::check_password(client, &password).await;
+                            self.go_on_starting_over(&active, proven.is_ok());
                         }
                         return Err(error);
                     }
@@ -881,6 +954,7 @@ impl Engine {
                             "certificate": device.has_certificate(),
                             "added": added(&device),
                             "mark": crate::devices::mark(&device),
+                            "code": crate::devices::code(&crate::devices::mark(&device)),
                         })
                     })
                     .collect();
@@ -897,6 +971,7 @@ impl Engine {
                             "certificate": keys.as_ref().is_some_and(|keys| keys.has_certificate()),
                             "added": keys.as_ref().and_then(&added),
                             "mark": keys.as_ref().map(crate::devices::mark),
+                            "code": keys.as_ref().map(crate::devices::mark).as_deref().map(crate::devices::code),
                         })
                     })
                     .chain(hidden)
@@ -1065,6 +1140,13 @@ impl Engine {
                         Error::not_found("person")
                     }
                 })?;
+                // Their app shows no question from somebody with whom they have no chat yet.
+                if user != own && !crate::rooms::is_in_a_chat_with(client, &user).await {
+                    return Err(Error::new(
+                        "not_there_yet",
+                        "They have to accept your invitation first.",
+                    ));
+                }
                 if user != own && Keys::of(client, &user).await?.is_some() {
                     return Err(Error::new(
                         "update_first",
@@ -1432,7 +1514,7 @@ impl Engine {
         };
         // A lot can have happened since: that device was removed, or the user has started over because
         // somebody else had their keys.
-        let id = one.from.split(' ').next().unwrap_or_default();
+        let id = crate::devices::id_in(&one.from);
         let user = client.user_id().expect("signed in");
         if own_fingerprint(client).await? != one.identity
             || crate::devices::is_out(client, user, id.into()).await
@@ -1513,6 +1595,10 @@ impl Engine {
     /// The signature that approves this device goes through the server. Wait
     /// until it's back, so that the interface doesn't show the old state.
     async fn start_over(&self, client: &Client, password: &str) -> Result<()> {
+        if let Err(error) = bring_what_is_left(client).await {
+            account::check_password(client, password).await?;
+            return Err(error);
+        }
         // An earlier try may have got through without an answer. One more identity would alarm
         // everyone once more.
         if client.encryption().resume_cross_signing_reset().await? {
@@ -2030,8 +2116,57 @@ impl Engine {
             let Some(behind) = account.upgrade().map(|active| active.backup_behind.clone()) else {
                 return;
             };
+            // Since when the server has had no backup of this account's key, and when it got one again last.
+            let (mut lost, mut made) = (None::<Instant>, None::<Instant>);
+            let mut looked = None::<Instant>;
+            let is_time =
+                |at: Instant, minutes: u64| at.elapsed() >= Duration::from_secs(60 * minutes);
             loop {
                 let mut wait = Duration::from_secs(2);
+                if looked.is_none_or(|looked| is_time(looked, LOOK_FOR_BACKUP)) {
+                    let Some(active) = account.upgrade() else {
+                        return;
+                    };
+                    let _turn = active.backup.lock().await;
+                    if backup.is_enabled().await.unwrap_or(false) {
+                        match backup.is_still_there().await {
+                            Ok(true) => looked = Some(Instant::now()),
+                            Ok(false) => engine.tell_state().await,
+                            Err(error) => tracing::info!("Couldn't look for the backup: {error}"),
+                        }
+                    }
+                }
+                // Whoever has only the password can delete it. Another device of the user can have made a new key as
+                // well, and says so soon.
+                if matches!(backup.is_enabled().await, Ok(false))
+                    && matches!(backup.key().await, Ok(Some(_)))
+                {
+                    wait = Duration::from_secs(60);
+                    let since = lost.get_or_insert_with(Instant::now);
+                    if is_time(*since, 10) && made.is_none_or(|made| is_time(made, 60)) {
+                        let Some(active) = account.upgrade() else {
+                            return;
+                        };
+                        // The user can make a new key at any moment, or start over.
+                        let _turn = active.backup.lock().await;
+                        if can_come_back(&active.client).await {
+                            match backup.make_again().await {
+                                Ok(true) => {
+                                    made = Some(Instant::now());
+                                    tracing::warn!("The backup was gone, and is made once more");
+                                    engine.tell_state().await;
+                                    continue;
+                                }
+                                Ok(false) => (),
+                                Err(error) => {
+                                    tracing::warn!("The backup can't be made again: {error}");
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    lost = None;
+                }
                 if backup.is_enabled().await.unwrap_or(false) {
                     let Some(active) = account.upgrade() else {
                         return;
@@ -2067,6 +2202,7 @@ impl Engine {
                         }
                     }
                     () = behind.notified() => (),
+                    () = tokio::time::sleep(Duration::from_secs(60 * LOOK_FOR_BACKUP)) => (),
                 }
                 tokio::time::sleep(wait).await;
             }
@@ -2269,7 +2405,10 @@ impl Engine {
         // The question covers the whole app.
         if client.user_id() != Some(sender) {
             let (now, most) = (Instant::now(), COMPARISONS_AN_HOUR);
+            // Whoever has an account here could put the question on the screen of anybody whose address they
+            // know, and see from the answer that they're there.
             if client.is_user_ignored(sender).await
+                || !crate::rooms::shares_a_chat(client, sender).await
                 || !active.comparisons.may(sender, now, most, HOUR)
             {
                 tracing::info!("Ignored a request to compare pictures");
@@ -2420,6 +2559,54 @@ async fn in_long_time<T>(work: impl Future<Output = T>) -> Result<T> {
     answer.map_err(|_| Error::new("offline", "The server doesn’t answer. Try again later."))
 }
 
+/// Why a recovery key opens nothing.
+///
+/// Whoever hears that a right one is wrong starts over, and loses the messages from before and everybody's
+/// trust. That's what a dishonest server would want, and it can bring it about by showing another account's
+/// things. So what the key says about itself is one thing, and what the server shows another.
+fn not_unlocked(error: SecretStorageError, typed: &str) -> Error {
+    use matrix_sdk::encryption::{
+        identities::ManualVerifyError,
+        secret_storage::{ImportError, SecretStorageKey},
+    };
+    let said = |code, message| Error::new(code, message);
+    let is_whole = SecretStorageKey::is_whole(&only_the_key(typed));
+    match error {
+        SecretStorageError::Sdk(error)
+        | SecretStorageError::ImportError {
+            error: ImportError::Sdk(error),
+            ..
+        } => error.into(),
+        SecretStorageError::Verification(ManualVerifyError::Http(error)) => {
+            matrix_sdk::Error::from(error).into()
+        }
+        _ if !is_whole => said(
+            "wrong_recovery_key",
+            "That isn’t a whole recovery key. Look for a letter that’s missing or wrong.",
+        ),
+        // Whoever switches it off leaves something empty there.
+        SecretStorageError::MissingKeyInfo { .. } | SecretStorageError::Json(_) => said(
+            "no_recovery_key",
+            "Your key is whole, but the server shows none for this account. Don’t start over yet: ask whoever runs the server.",
+        ),
+        SecretStorageError::SecretStorageKey(_) => said(
+            "other_recovery_key",
+            "Your key is whole, but it isn’t the one that the server shows for this account. If you made a newer one, use that. If this is the newest, don’t start over yet: ask whoever runs the server.",
+        ),
+        error => {
+            tracing::warn!("The recovery key fits, but not what it opens: {error}");
+            kept_back()
+        }
+    }
+}
+
+fn kept_back() -> Error {
+    Error::new(
+        "keys_kept_back",
+        "Your key is whole, but the server doesn’t show what belongs to it. Don’t start over yet: try again, or ask whoever runs the server.",
+    )
+}
+
 fn secret_storage(error: impl std::fmt::Display) -> Error {
     tracing::warn!("Secret storage: {error}");
     Error::new(
@@ -2442,7 +2629,38 @@ fn only_the_key(typed: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{only_the_key, tidy};
+    use matrix_sdk::encryption::secret_storage::{
+        DecodeError, SecretStorageError, SecretStorageKey,
+    };
+
+    use super::{not_unlocked, only_the_key, tidy};
+
+    #[test]
+    fn a_whole_key_is_never_called_wrong() {
+        let key = SecretStorageKey::new().to_base58();
+        let code = |error: SecretStorageError| not_unlocked(error, &key).code;
+        // One letter is missing, whatever the server says.
+        for error in [
+            DecodeError::Parity(1, 2).into(),
+            SecretStorageError::MissingKeyInfo { key_id: None },
+            DecodeError::MacLength(32, 1).into(),
+        ] {
+            assert_eq!(not_unlocked(error, &key[1..]).code, "wrong_recovery_key");
+        }
+        // The server says these.
+        assert_eq!(
+            code(SecretStorageError::MissingKeyInfo { key_id: None }),
+            "no_recovery_key"
+        );
+        assert_eq!(
+            code(DecodeError::MacLength(32, 1).into()),
+            "other_recovery_key"
+        );
+        assert_eq!(
+            code(SecretStorageError::InconsistentBackupDecryptionKey),
+            "keys_kept_back"
+        );
+    }
 
     #[test]
     fn the_whole_file_with_the_recovery_key_is_a_recovery_key() {

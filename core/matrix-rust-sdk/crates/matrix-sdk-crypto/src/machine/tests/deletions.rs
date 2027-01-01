@@ -169,7 +169,7 @@ async fn test_the_length_of_a_message_says_little() {
         .share_room_key(room, [alice()].into_iter(), EncryptionSettings::default())
         .await
         .unwrap();
-    let length = async |kind: &str, content: serde_json::Value| {
+    let length = async |kind: &str, content: Value| {
         let content: Raw<AnyMessageLikeEventContent> = Raw::new(&content).unwrap().cast_unchecked();
         let encrypted = machine.encrypt_room_event_raw(room, kind, &content).await.unwrap();
         encrypted.content.get_field::<String>("ciphertext").unwrap().unwrap().len()

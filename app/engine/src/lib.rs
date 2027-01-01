@@ -204,8 +204,17 @@ impl Engine {
     /// Start the engine on a folder of its own. `device_secret` comes from the
     /// platform's key store.
     pub fn new(dir: &Path, device_secret: Secret) -> Result<Self> {
+        Self::with_storage(dir, vec![device_secret], None)
+    }
+
+    /// The same, with a key storage that takes a new secret when the passcode changes, see [`vault`].
+    pub fn with_storage(
+        dir: &Path,
+        secrets: Vec<Secret>,
+        storage: Option<Box<dyn vault::KeyStorage>>,
+    ) -> Result<Self> {
         memory::give_back();
-        let vault = Vault::new(dir, device_secret)?;
+        let vault = Vault::with_storage(dir, secrets, storage)?;
         Ok(Self(Arc::new(Inner {
             dir: dir.to_owned(),
             vault,

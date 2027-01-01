@@ -87,6 +87,8 @@ write(
             # look up any address.
             "require_auth_for_profile_requests": True,
             "limit_profile_requests_to_users_who_share_rooms": True,
+            # And an invitation would do the same: it would say in the inviter's chat what the invited person is called.
+            "include_profile_data_on_invite": False,
             # For new passwords. The app asks for as many. Older ones go on working.
             "password_config": {"policy": {"enabled": True, "minimum_length": 10}},
             "encryption_enabled_by_default_for_room_type": "all",
@@ -112,7 +114,8 @@ write(
                 "per_issuer": {"per_second": 0.1, "burst_count": 200},
             },
             # A phone that loses its connection leaves the call by itself.
-            "max_event_delay_duration": "24h",
+            # The app asks for half a minute. Nothing else is sent later, see nacre_events.py.
+            "max_event_delay_duration": "1m",
             # Messages and files are here only until everyone has them. The history lives on the phones.
             "redaction_retention_period": "1d",
             "retention": {

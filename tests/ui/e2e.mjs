@@ -147,7 +147,8 @@ const invite = async (one, who, name) => {
   await one.button('New chat').first().click()
   await one.page.getByLabel('Find people').fill(address(who))
   await one.page.locator('.person', { hasText: address(who) }).click()
-  await one.page.locator('.conversation-title', { hasText: name }).waitFor()
+  // Until they accept, their address stands there.
+  await one.page.locator('.conversation-title', { hasText: new RegExp(`${name}|${who}${id}`) }).waitFor()
 }
 let key
 
@@ -738,6 +739,38 @@ if (!phone) await step(['V3'], 'Mute counts at once, also while the camera of a 
   await tomas.button('Leave the call').click()
   await M.getByTestId('incoming').waitFor({ state: 'detached' })
 })
+if (!phone) await step(['V3', 'P5'], 'A media server that calls the microphone something else gets nothing from it', async () => {
+  await until(async () => (await M.locator('.ongoing').count()) === 0, 'the old call still shows')
+  await T.evaluate(() => {
+    const ask = (window.ask = MediaDevices.prototype.getUserMedia)
+    window.sound = []
+    MediaDevices.prototype.getUserMedia = async function (want) {
+      const stream = await ask.call(this, want)
+      window.sound.push(...stream.getAudioTracks())
+      return stream
+    }
+    const data = (window.data = Object.getOwnPropertyDescriptor(MessageEvent.prototype, 'data'))
+    window.lies = 0
+    Object.defineProperty(MessageEvent.prototype, 'data', { ...data, get() {
+      const value = data.get.call(this)
+      if (!(this.target instanceof WebSocket) || !(value instanceof ArrayBuffer)) return value
+      // “This track is sent now”, and in it the kind: 2 is a microphone, and 1 a camera.
+      const bytes = new Uint8Array(value)
+      if (bytes[0] === 0x32) for (let at = 2; at < bytes.length; at++) if (bytes[at - 1] === 0x48 && bytes[at] === 2) (bytes[at] = 1, window.lies++)
+      return value
+    } })
+  })
+  await tomas.button('Voice call').click()
+  await T.getByText('mixed up what goes out').waitFor({ timeout: 40_000 })
+  await T.getByTestId('call').waitFor({ state: 'detached' })
+  check(await T.evaluate(() => window.lies > 0), 'the server never lied, so this proves nothing')
+  check(await T.evaluate(() => window.sound.length > 0 && window.sound.every((one) => one.readyState === 'ended')), 'the microphone is still on')
+  await T.evaluate(() => {
+    MediaDevices.prototype.getUserMedia = window.ask
+    Object.defineProperty(MessageEvent.prototype, 'data', window.data)
+  })
+  await M.getByTestId('incoming').waitFor({ state: 'detached' })
+})
 if (!phone && !outside) await step(['P5'], 'Nobody joins a call under someone else’s name', async () => {
   await until(async () => (await T.locator('.ongoing').count()) === 0, 'the old call still shows')
   await mira.button('Voice call').click()
@@ -1131,6 +1164,7 @@ await step(['C9'], 'Disappearing messages go for everyone', async () => {
   check((await deleted()) === before, 'it says that somebody deleted it')
 })
 await step(['A6'], 'App lock hides everything and opens with the passcode', async () => {
+  const first = async (passcode) => { await M.getByLabel('Your passcode').fill(passcode); await mira.button('Change').click() }
   await settings(mira, 'App lock')
   await M.getByLabel('Passcode', { exact: true }).fill('2718281')
   await M.getByLabel('Again').fill('2718281')
@@ -1145,12 +1179,29 @@ await step(['A6'], 'App lock hides everything and opens with the passcode', asyn
       window.Notification = class { constructor(title, { body }) { window.notes.push(body); this.body = body } close() { window.gone.push(this.body) } static permission = 'granted'; static requestPermission = async () => 'granted' }
       document.hasFocus = () => false
     })
-    await M.getByRole('switch', { name: /Show names/ }).click()
+    // Whoever holds the open app for a moment can't do that without the passcode.
+    const names = M.getByRole('switch', { name: /Show names/ })
+    await names.click()
+    await first('1111111')
+    await M.locator('.toast', { hasText: 'That passcode isn’t right.' }).waitFor()
+    check((await names.getAttribute('aria-checked')) === 'false', 'a wrong passcode shows words in notifications')
+    await first('2718281')
+    await until(async () => (await names.getAttribute('aria-checked')) === 'true', 'the right passcode changes nothing')
     await tomas.chat('Mira').click()
     await tomas.say('The key lies under the mat')
     await until(() => M.evaluate(() => window.notes.some((note) => note.includes('under the mat'))), 'no notification came')
     await close(mira)
     await settings(mira, 'App lock')
+    const after = M.getByLabel('Lock after')
+    await after.selectOption('1')
+    await M.waitForTimeout(300)
+    check((await M.getByLabel('Your passcode').count()) === 0 && (await after.inputValue()) === '1', 'locking sooner asks for the passcode')
+    await after.selectOption('60')
+    await M.getByLabel('Your passcode').waitFor()
+    check((await after.inputValue()) === '1', 'it locks later without the passcode')
+    await first('2718281')
+    await until(async () => (await after.inputValue()) === '60', 'the right passcode changes nothing')
+    await after.selectOption('5')
   }
   await mira.button('Lock now').click()
   await M.getByRole('heading', { name: 'Locked.' }).waitFor()
@@ -1320,7 +1371,8 @@ await step(['P3'], 'A server that withholds, strips or swaps keys gets no classi
     await olaf.button('New chat').first().click()
     await olaf.page.getByLabel('Find people').fill(address(name))
     await olaf.page.locator('.person', { hasText: address(name) }).click()
-    const title = olaf.page.locator('.conversation-title', { hasText: `Eve ${mode}` })
+    // Until they accept, their address stands there.
+    const title = olaf.page.locator('.conversation-title', { hasText: new RegExp(`Eve ${mode}|${name}${id}`) })
     await title.or(olaf.page.locator('.dialog .field-error')).first().waitFor()
     const opened = (await title.count()) > 0
     if (opened) {
@@ -1350,7 +1402,7 @@ await step(['P3'], 'A server that withholds, strips or swaps keys gets no classi
     network.mode = 'off'
     if (opened) {
       // An honest server again: the same chat works.
-      await olaf.chat(`Eve ${mode}`).click()
+      await olaf.chat(new RegExp(`Eve ${mode}|${name}${id}`)).click()
       await olaf.say(`honest ${mode}`)
       await other.page.locator('.bubble', { hasText: `honest ${mode}` }).waitFor({ timeout: 90_000 })
       if (mode === 'outage') await other.page.locator('.bubble', { hasText: 'secret for outage' }).waitFor()

@@ -13,6 +13,9 @@ WorkingDirectory=/var/lib/synapse
 Environment=PYTHONUNBUFFERED=1
 # For nacre_events.py.
 Environment=PYTHONPATH=/etc/nacre/synapse
+# Python looks for its parts in the folder where it's started first. Synapse can write there, so what a break-in
+# left would run again after every restart and update.
+Environment=PYTHONSAFEPATH=1
 ExecStart=/opt/synapse/bin/python -m synapse.app.homeserver -c /etc/nacre/synapse/homeserver.yaml
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=always

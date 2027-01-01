@@ -16,6 +16,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     iter::empty,
     mem,
+    time::Duration,
 };
 
 use eyeball::SharedObservable;
@@ -42,6 +43,7 @@ use ruma::{
         room::redaction::SyncRoomRedactionEvent,
     },
     room_version_rules::RoomVersionRules,
+    time::Instant,
 };
 use tracing::{debug, error, instrument, trace};
 
@@ -123,7 +125,7 @@ pub struct RoomEventCacheState {
     /// Not part of the upstream SDK: the newest event of an answer that this
     /// room began with, because it was opened before sync told anything of it.
     /// A sync that was on its way at that moment knows less than that answer.
-    pub(super) began_with_an_answer_up_to: Option<OwnedEventId>,
+    pub(super) began_with_an_answer_up_to: Option<(OwnedEventId, Instant)>,
 
     /// A handle for subscribers.
     subscribers_handle: SubscribersHandle,
@@ -134,6 +136,10 @@ pub struct RoomEventCacheState {
     /// Not part of the upstream SDK: the unread events that aren't in memory.
     unread_before: Option<UnreadBefore>,
 }
+
+/// Not part of the upstream SDK: how long a room counts as one that
+/// has just begun. See `began_with_an_answer_up_to`.
+pub(super) const BEGINS: Duration = Duration::from_secs(60);
 
 /// Not part of the upstream SDK: what the homeserver told about a room, and in
 /// which order. If an event is missing later, or stands in the wrong place, this
@@ -983,13 +989,20 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         // answered before don't have to meet, and nothing says which of them is older.
         // Sync goes on from what it tells now, so the room begins with that, and the
         // rest is asked for again. Without a token there would be no way back to it.
+        //
+        // Later on somebody can have read and answered what is there, and the server
+        // could take it all away like this. Then it stays, with a gap behind it.
         if timeline.prev_batch.is_some()
             && !timeline.events.iter().all(|event| event.waiting_on_remote_echo)
-            && let Some(newest) = self.state.began_with_an_answer_up_to.take()
+            && let Some((newest, since)) = self.state.began_with_an_answer_up_to.take()
             && !timeline.events.iter().any(|event| event.event_id() == Some(&newest))
         {
-            self.state.room_linked_chunk.reset();
-            self.propagate_changes().await?;
+            if since.elapsed() < BEGINS {
+                self.state.room_linked_chunk.reset();
+                self.propagate_changes().await?;
+            } else {
+                timeline.limited = true;
+            }
         }
 
         let mut prev_batch_token = timeline.prev_batch.take();

@@ -153,11 +153,15 @@ fn hear(names: &mut Names, user: &UserId, said: Said, now: u64) -> bool {
     now.at = before.at.max(said.at);
     now.name_at = Some(before.name_since());
     now.picture_at = before.picture.as_ref().map(|_| before.picture_since());
-    if said.name_since() > before.name_since() {
+    // Of two from the same moment it's the same one for everybody, whichever comes first. Or whoever says so could
+    // have another name with each of them, for good.
+    if (said.name_since(), &said.name) > (before.name_since(), &before.name) {
         now.name_at = said.name_at;
         now.name = said.name;
     }
-    if said.picture.is_some() && said.picture_at > now.picture_at {
+    let which = |one: &Option<Picture>| one.as_ref().map(|one| (one.hash.clone(), one.url.clone()));
+    let (then, known) = (said.picture_at, now.picture_at);
+    if said.picture.is_some() && (then, which(&said.picture)) > (known, which(&before.picture)) {
         now.picture_at = said.picture_at;
         now.picture = said.picture;
     }
@@ -532,8 +536,8 @@ mod tests {
         assert!(hear(&mut names, ann, said(" Ann ", 1000), now));
         assert!(!hear(&mut names, ann, said("Ann", 2000), now));
         // An older message comes later, or once more.
-        for at in [500, 2000] {
-            assert!(!hear(&mut names, ann, said("Annabel", at), now));
+        for (name, at) in [("Annabel", 500), ("An", 2000)] {
+            assert!(!hear(&mut names, ann, said(name, at), now));
         }
         assert!(hear(&mut names, ann, said("Anna", 3000), now));
         // One from tomorrow would stay for ever.
@@ -542,6 +546,27 @@ mod tests {
         assert_eq!(names[ann].name, "Anna");
         assert!(hear(&mut names, ann, said(&"x".repeat(1000), 5000), now));
         assert_eq!(names[ann].name.len(), 100);
+    }
+
+    /// Whoever says two names of the same moment has the same one with everybody.
+    #[test]
+    fn which_name_was_heard_first_makes_no_difference() {
+        let (mia, now) = (user_id!("@mia:x"), 100_000_000);
+        let with = |name: &str, bytes: &[u8]| Said {
+            picture: Some(Picture::of("mxc://x/face", bytes)),
+            ..said(name, 1000)
+        };
+        let all = [with("Ben", b"one"), with("Cleo", b"two")];
+        let heard = [[0, 1], [1, 0]].map(|order| {
+            let mut names = Names::new();
+            for one in order {
+                hear(&mut names, mia, all[one].clone(), now);
+            }
+            names.remove(mia).unwrap()
+        });
+        assert_eq!(heard[0].name, "Cleo");
+        assert_eq!(heard[0].name, heard[1].name);
+        assert_eq!(heard[0].picture, heard[1].picture);
     }
 
     #[test]

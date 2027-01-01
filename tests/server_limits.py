@@ -100,13 +100,54 @@ fits(answer.get("errcode") == "M_PASSWORD_TOO_SHORT", "a new password has ten ch
 profile = f"{CLIENT}/profile/{ben['user_id']}"
 fits(ask("GET", profile)[0] == 401, "a name and picture aren't for strangers")
 fits(ask("GET", profile, token=ann["access_token"])[0] == 403, "nor for people with an account who have nothing to do with that person")
-_, room = ask("POST", f"{CLIENT}/createRoom", {"invite": [ben["user_id"]]}, ann["access_token"])
+usual = {"events": {"org.matrix.msc3401.call.member": 0, "io.github.orion2809.people": 0, "m.room.encryption": 100}}
+_, room = ask("POST", f"{CLIENT}/createRoom", {"invite": [ben["user_id"]], "power_level_content_override": usual}, ann["access_token"])
+here = f"{CLIENT}/rooms/{room['room_id'].replace('!', '%21')}"
+said = ask("GET", f"{here}/state/m.room.member/{ben['user_id']}", token=ann["access_token"])
+fits(said[0] == 200 and not {"displayname", "avatar_url"} & said[1].keys(), "an invitation doesn't say what they're called either", said)
 ask("POST", f"{CLIENT}/join/{room['room_id'].replace('!', '%21')}", {}, ben["access_token"])
 fits(ask("GET", profile, token=ann["access_token"])[0] == 200, "in a chat with that person they are")
+_, levels = ask("GET", f"{here}/state/m.room.power_levels/", token=ann["access_token"])
+sets = lambda kind, content: ask("PUT", f"{here}/state/{kind}/", content, ann["access_token"])[0]
+fits(sets("m.room.power_levels", {**levels, "users": {ben["user_id"]: 100}}) == 200, "an admin makes somebody else one")
+for what, content in {
+    "makes a group in which only admins write": {**levels, "events_default": 100},
+    "lets somebody do what admins do without being one": {**levels, "kick": 49, "users": {ben["user_id"]: 49}},
+    "keeps the others from calling": {**levels, "events": {"io.github.orion2809.people": 0}},
+}.items():
+    fits(sets("m.room.power_levels", content) == 403, f"no admin {what}", content)
+fits(sets("m.room.join_rules", {"join_rule": "public"}) == 403, "no admin opens a group to everybody")
+fits(sets("m.room.history_visibility", {"history_visibility": "world_readable"}) == 403, "nor to be read by everybody")
+fits(sets("m.room.retention", {"max_lifetime": 86400000}) == 403, "nor makes the server delete its messages early")
+fits(sets("m.room.name", {"name": "x" * 2000}) == 403, "a group has no name of 2,000 letters")
+status, sent = ask("PUT", f"{here}/state/m.room.encryption/", {"algorithm": "m.megolm.v1.aes-sha2"}, ann["access_token"])
+fits(status == 200, "a chat is encrypted", sent)
+fits(ask("PUT", f"{here}/redact/{sent['event_id']}/1", {}, ann["access_token"])[0] == 403, "and nobody deletes that")
+fits(ask("POST", f"{here}/kick", {"user_id": ben["user_id"], "reason": "x" * 9000}, ann["access_token"])[0] == 413, "nobody is taken out with 9,000 words")
+fits(ask("POST", f"{here}/upgrade", {"new_version": "12"}, ann["access_token"])[0] == 404, "nobody ends a chat for all the others")
+odd = {"initial_state": [{"type": "m.room.join_rules", "content": {"join_rule": "public"}}]}
+fits(ask("POST", f"{CLIENT}/createRoom", odd, ann["access_token"])[0] == 403, "nor does a group begin open to everybody")
 fits(ask("GET", f"{CLIENT}/register/available?username=ann")[0] == 404, "nobody is told which names are taken")
 fits(ask("POST", f"{CLIENT}/knock/{room['room_id'].replace('!', '%21')}", {}, ben["access_token"])[0] == 404, "nobody knocks at a chat")
 fits(ask("POST", f"{CLIENT}/pushers/set", {}, ann["access_token"])[0] == 404, "the server calls no other computer")
 fits(ask("GET", CLIENT.replace("/v3", "/api/v1") + "/joined_rooms", None, ann["access_token"])[0] == 404, "the addresses of old apps lead nowhere")
+
+for old in ("notifications", "initialSync", "events?timeout=0", "sync"):
+    fits(ask("GET", f"{CLIENT}/{old}", None, ben["access_token"])[0] == 404, f"no app asks for {old.split('?')[0]}")
+fits(ask("POST", f"{CLIENT}/logout/all", {}, ann["access_token"])[0] == 404, "without the password nobody signs out all devices")
+
+# What the server sends later goes out also when the device that asked for it has been removed by then.
+def later(kind, content, delay=30_000, who=ben):
+    key = "" if kind.startswith("send") else f"/_{who['user_id']}_{who['device_id']}_m.call"
+    return ask("PUT", f"{here}/{kind}{key}?org.matrix.msc4140.delay={delay}", content, ben["access_token"])[0]
+goodbye = "state/org.matrix.msc3401.call.member"
+fits(later(goodbye, {}) == 200, "the server says goodbye to a call for a phone that has lost its line")
+fits(later(goodbye, {}, 120_000) == 400, "but not hours later")
+fits(later(goodbye, {"call": "x"}) == 403, "it says nothing else in anybody's name")
+fits(later(goodbye, {}, who=ann | {"user_id": ben["user_id"]}) == 403, "not for another device either")
+fits(later("send/m.room.encrypted/later1", {"text": "x"}) == 403, "no message goes out later")
+fits(ask("PUT", f"{here}/state/m.room.member/{ben['user_id']}?org.matrix.msc4140.delay=1000", {"membership": "leave"}, ben["access_token"])[0] == 403, "and nobody leaves later")
+fits(often(20, lambda _: (later(goodbye, {}), 0))[429] > 0, "one device has only a few of these")
 
 device = f"{CLIENT}/sendToDevice/m.room.encrypted/"
 text = base64.b64encode(os.urandom(20_000)).decode()
@@ -246,6 +287,9 @@ for one in ("synapse", "livekit", "caddy", "nacre-ticket"):
     fits("infinity" not in shown and "RestrictNamespaces=no" not in shown, f"{one} has its own corner", shown)
 
 # Nothing of this is to be left for the tests after it.
+_, proof = ask("POST", f"{CLIENT}/user/{ben['user_id']}/openid/request_token", {}, ben["access_token"])
 for one in (ann, ben):
-    ask("POST", f"{CLIENT}/logout/all", {}, one["access_token"])
+    ask("POST", f"{CLIENT}/logout", {}, one["access_token"])
+found = ticket(ben, proof["access_token"])
+fits(found[0] in (401, 403), "a device that was signed out gets into no call with an older proof", found)
 subprocess.run(["nacre-check"], check=True)

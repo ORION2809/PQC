@@ -4923,7 +4923,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       await ask(ann, 'people.block', { user: cleo.owner.user, on: true })
       try {
         await wait(1500); const { results, more } = await search()
-        return { there: full ? !results.length || !all.more : null, seen: { full: full?.results.length, moreBefore: all.more, results: results.length, more } }
+        return { there: full ? results.length !== 1 : null, seen: { full: full?.results.length, before: all.results.length, moreBefore: all.more, results: results.length, more } }
       } finally { await ask(ann, 'people.block', { user: cleo.owner.user, on: false }) }
     },
   },

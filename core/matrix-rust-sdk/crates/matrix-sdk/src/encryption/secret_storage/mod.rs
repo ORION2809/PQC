@@ -62,10 +62,10 @@
 
 use std::string::FromUtf8Error;
 
-use matrix_sdk_base::crypto::{
-    CryptoStoreError, SecretImportError,
-    secret_storage::{DecodeError, MacError, SecretStorageKey},
-};
+// Public, not as in the upstream SDK: whoever shows an error has to tell a slip in
+// typing from a server that shows something else.
+pub use matrix_sdk_base::crypto::secret_storage::{DecodeError, SecretStorageKey};
+use matrix_sdk_base::crypto::{CryptoStoreError, SecretImportError, secret_storage::MacError};
 use ruma::{
     events::{
         EventContentFromType, GlobalAccountDataEventType,

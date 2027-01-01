@@ -5074,6 +5074,24 @@ pub(crate) mod tests {
         },
     };
 
+    /// Not part of the upstream SDK.
+    #[cfg(feature = "post-quantum")]
+    #[async_test]
+    async fn test_the_server_names_no_other_room_when_joining() {
+        use wiremock::ResponseTemplate;
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let (asked, other) = (room_id!("!asked:b.c"), room_id!("!other:b.c"));
+        server
+            .mock_room_join(asked)
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "room_id": other })))
+            .mount()
+            .await;
+        client.join_room_by_id(asked).await.unwrap_err();
+        assert!(client.get_room(other).is_none());
+    }
+
     #[async_test]
     async fn test_sync_presence_is_shared_by_client_clones_and_notification_child() {
         let client = MockClientBuilder::new(None).build().await;

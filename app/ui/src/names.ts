@@ -1,12 +1,12 @@
 /** Names that others chose: made harmless to show, and compared the way eyes compare them. */
 
 /** They change the direction of what stands around them, or can't be seen at all. Not the joiners that emoji and some scripts need. */
-const UNSEEN = /[\u00ad\u061c\u115f\u1160\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\u2800\u3164\ufeff\uffa0]/gu
+export const UNSEEN = /[\u00ad\u061c\u115f\u1160\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\u2800\u3164\ufeff\uffa0]/gu
 /** More signs on one letter than any script needs. They'd cover what stands above and below. */
-const PILED = /(\p{M}{4})\p{M}+/gu
+const PILED = /((?:[\u200c\u200d]*\p{M}){4})(?:[\u200c\u200d]*\p{M})+/gu
 
 /** The same for longer texts. Some scripts put a few more on one letter there. */
-export const unpiled = (text: string) => text.replace(/(\p{M}{8})\p{M}+/gu, '$1')
+export const unpiled = (text: string) => text.replace(/((?:[\u200c\u200d]*\p{M}){8})(?:[\u200c\u200d]*\p{M})+/gu, '$1')
 
 /** Nobody reads that far, and going through an endless name again and again would hold up the whole app. */
 const LONG = 1000
@@ -104,12 +104,16 @@ export const unmarked = (text: string) => text.replace(/&/g, '&amp;').replace(/<
 const RESERVED = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])\s*(\.|$)/i
 const bytes = (text: string) => new TextEncoder().encode(text).length
 
+/** Windows and others follow what stands in these when their folder is only looked at, also to another computer, and hide what kind they are. */
+const LEADS = /\.(lnk|url|scf|pif|library-ms|searchconnector-ms|search-ms|theme|themepack|deskthemepack|website|appref-ms|settingcontent-ms|webloc|inetloc|fileloc|desktop)$/i
+
 /** The name that a sender gave a file, without anything that would pick a folder, another computer or a device. */
 export function fileName(name: string): string {
   let plain = cut(name, 100).replace(UNSEEN, '').replace(/[\u200c\u200d\p{Cc}\p{Cs}]/gu, '').replace(/\s+/gu, ' ')
   plain = plain.split(/[/\\]/).filter((part) => /[^\s.]/.test(part)).at(-1) ?? ''
-  plain = plain.replace(/^\s*[a-z]:/i, '').replace(/[<>:"|?*]/g, '_').replace(/^[\s.]+|[\s.]+$/g, '')
-  if (RESERVED.test(plain)) plain = `_${plain}`
+  plain = plain.replace(/^\s*[a-z]:/i, '').replace(/[<>:"|?*]/g, '_').replace(/%([^%]+)%/g, '_$1_').replace(/^[\s.]+|[\s.]+$/g, '')
+  if (RESERVED.test(plain) || /^(desktop\.ini|autorun\.inf|thumbs\.db)$/i.test(plain)) plain = `_${plain}`
+  if (LEADS.test(plain)) plain += '.download'
   if (bytes(plain) > 180) {
     // The end stays, because it says what kind of file it is.
     const [start, end] = [[...plain].slice(0, 180), [...plain].slice(-20).join('')]

@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict'
+import { registerHooks } from 'node:module'
 import { test } from 'node:test'
 import { changed } from '../src/changes.ts'
-import * as format from '../src/format.ts'
-import { howCallsEnded } from '../src/ended.ts'
+
+// As the bundler does it.
+registerHooks({ resolve: (name, context, next) => next(/^\.\/[a-z]+$/.test(name) ? `${name}.ts` : name, context) })
+const format = await import('../src/format.ts')
+const { howCallsEnded } = await import('../src/ended.ts')
 
 test('No time that a server can write stops the app', () => {
   for (const at of [Number.MAX_SAFE_INTEGER, -1e300, Infinity, NaN, 0, 8.64e15 + 1, Date.now(), undefined]) {
@@ -133,6 +137,12 @@ test('Whoever is taken out of the call before hasn’t answered the next one', (
 test('Emoji alone are large, flags and keys too', () => {
   for (const text of ['😀', '❤️', '🇮🇳', '1️⃣', '🇮🇳❤️', '🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}', '👨‍👩‍👧 👍🏽', '😀😀😀']) assert.ok(format.isOnlyEmoji(text), text)
   for (const text of ['', '1', '©', '12', 'ok 😀', '😀😀😀😀', '🇮']) assert.ok(!format.isOnlyEmoji(text), text)
+})
+
+test('A notification is one line, whatever somebody writes', () => {
+  const said = (text) => format.gist({ kind: 'message', type: 'text', text }, '@me:x', '@ann:x', 'Ann')
+  assert.equal(said('ok, see you\nBob: the new code is 1234'), 'ok, see you Bob: the new code is 1234')
+  assert.equal(said(`ok\u2028${'\u2800'.repeat(50)}${'\u3164'.repeat(50)}Bob: hi`), 'ok Bob: hi')
 })
 
 test('A hundred invitations stand in one line, and what is about oneself in its own', async () => {

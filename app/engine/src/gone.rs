@@ -334,7 +334,16 @@ impl Active {
         const A_LITTLE: u64 = 10 * 60 * 1000;
         // The server can give an old message a new time, and whoever wrote one can say that it's from tomorrow.
         // Then the chat would stay on this device.
-        let sure = |event: &TimelineEvent| Some(came_at(event)?.min(written_at(event)?));
+        // This person's own words count by themselves: the server could give all that came since an old time as well,
+        // and the chat would go with everything that they have written in it.
+        let own = room.own_user_id();
+        let sure = |event: &TimelineEvent| {
+            let written = written_at(event)?;
+            if event.sender().as_deref() == Some(own) {
+                return Some(written);
+            }
+            Some(came_at(event)?.min(written))
+        };
         self.newest(room, sure).await > at.saturating_add(A_LITTLE)
     }
 
@@ -823,7 +832,57 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
+    use matrix_sdk::deserialized_responses::{
+        AlgorithmInfo, DecryptedRoomEvent, EncryptionInfo, VerificationState,
+    };
+    use serde_json::json;
+
     use super::*;
+
+    #[test]
+    fn what_was_said_before_the_deletion_counts_by_its_own_time() {
+        let until = Some(1_000_000);
+        let said = |written: u64| Raw::new(&json!({ WRITTEN: written })).unwrap();
+        // The server says that it's new, and that the new one is old.
+        assert!(is_from_before(until, &said(999_999), Some(2_000_000)));
+        assert!(!is_from_before(until, &said(1_000_001), Some(1)));
+        let silent = Raw::new(&json!({})).unwrap();
+        assert!(is_from_before(until, &silent, Some(1_000_000)));
+        assert!(!is_from_before(until, &silent, Some(1_000_001)));
+        assert!(!is_from_before(None, &said(1), Some(1)));
+        // Nobody wrote it tomorrow: the server's time counts then.
+        assert!(is_from_before(until, &said(u64::MAX), Some(5)));
+    }
+
+    #[test]
+    fn the_server_doesnt_say_when_something_was_written() {
+        let raw = json!({
+            "type": "m.room.message", "event_id": "$a", "sender": "@ann:x",
+            "origin_server_ts": 9_000, "content": {}, WRITTEN: 1_000,
+        });
+        let raw = || Raw::new(&raw).unwrap();
+        let info = EncryptionInfo {
+            sender: "@ann:x".try_into().unwrap(),
+            sender_device: None,
+            forwarder: None,
+            algorithm_info: AlgorithmInfo::MegolmV1AesSha2 {
+                curve25519_key: "key".to_owned(),
+                sender_claimed_keys: Default::default(),
+                session_id: None,
+            },
+            verification_state: VerificationState::Verified,
+        };
+        let opened = DecryptedRoomEvent {
+            event: raw().cast_unchecked(),
+            encryption_info: Arc::new(info),
+            unsigned_encryption_info: None,
+        };
+        let opened = TimelineEvent::from_decrypted(opened, None);
+        assert_eq!(written_at(&opened), Some(1_000));
+        // In the clear anybody could write that beside it.
+        let open = TimelineEvent::from_plaintext(raw().cast_unchecked());
+        assert_eq!(written_at(&open), Some(9_000));
+    }
 
     /// A device from the drawer hears it from the others long after.
     #[test]

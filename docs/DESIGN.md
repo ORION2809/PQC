@@ -137,7 +137,8 @@ Within one Megolm session there is no healing; rotation is what limits a leaked 
 The Ed25519 key that signs group messages is classical and needed only at receipt.
 The device from which somebody removes a member asks the server who is left before it sends anything more.
 
-People see messages from their invitation on, so whoever is invited gets keys before accepting.
+People see messages from their invitation on, so whoever is invited gets keys before accepting. With an app of their own
+making they can read along without ever saying yes, and stand in the list of people as “Invited” meanwhile.
 Only devices that a known identity has approved get keys, and only those of people who belong in the chat (6c).
 A chat for two in which someone else turns up is
 shown with everyone in it, and nothing is sent to it. With whom a chat for two is, a device writes down when
@@ -158,9 +159,15 @@ room and session as associated data, after padding to a multiple of 512
 bytes. The server can't add keys, because it can't make a valid box. What the device knew about
 the key's sender is inside, so an imported key doesn't look better checked than it was.
 
+A recovery key that opens nothing can be mistyped, or the server shows something else than what belongs to it. The key itself
+says which: it carries a sign that no slip in typing leaves right but by chance. If it's whole, the app never calls it wrong, and says whom to
+ask before starting over, because a server that wants the old messages and everybody's trust gone would only have to hide what the key opens.
+A key that opens an older state of the account, because the server kept that, isn't noticed.
+
 Whoever approves a device of their own with somebody's password and recovery key, or with their open
 phone, reads what comes from then on, and what the server still has from before. So every device writes down which approved devices it has seen, by
-name and key, and an hour after a new one it asks its owner about it. The server has no say in that.
+name and key, and an hour after a new one it asks its owner about it. The server has no say in that, nor has
+the clock of the device, which whoever holds it can set.
 
 The server deletes messages after 30 days ([PRIVACY.md](PRIVACY.md)), and the app is built for that. The
 device keeps every message in its own encrypted store. When it was away for longer, it shows what it
@@ -169,6 +176,11 @@ gets onto the device, as news or with older history, not when someone opens them
 someone opens them, so that nobody can fill a device. The app says so next to them. A new device gets only what the server still has, and the app
 says so when it makes and shows the recovery key. There is no other backup: a lost phone takes the
 older history with it. The owner chose that, so that a break-in at the server has little to find.
+
+A new device hears from the others what no server may tell it: who was removed or blocked, who compared pictures, which chats are
+gone. It asks after two minutes, four times, and then once a day for a month. If nothing has come after ten minutes, it says so, because a
+server that lets nothing through between them looks the same as a phone in a drawer. Until then it asks its owner a little more. If the
+server shows none of the others when the device comes, there's nobody to ask, and nothing is said.
 
 What was said to a device while it was away for longer is gone from the server as well, also that somebody
 deleted a message or that its owner deleted a chat on another device. So a device that was away for longer than the
@@ -247,6 +259,9 @@ Each device keeps a book of who belongs in each group:
 - Whoever went can have said a moment before whom they let in, and that counts, for those who were in the group or invited
   when this device heard that they went. Who that was is settled once. It brings in nobody who comes later, and is looked for
   a day at most.
+- Each message of whoever took somebody out names them for a month, and says until when that device had heard nothing else
+  (`still`). If that's ten minutes or more after the time at which somebody else is said to have let them in again, they're out: whoever took them out would have heard of it. Without this two
+  members and the server could keep the first of them in the group, for some of it, after both were taken out.
 - Whoever was in the group before and is named again counts once they're there. Whoever isn't there, and was named only by
   people who are out by now, is out as well. Nobody passes on a name before that person is there, except whom they let in
   themselves.
@@ -457,8 +472,9 @@ The certificate is one more entry in the `signatures` of a device's keys, named
 `io.github.orion2809.certificate:<device ID>`. It is unpadded base64 of 12,603 bytes: version `0x02`,
 the ML-DSA keys of the master and the self-signing key, Ed25519 and ML-DSA signature of `identity`,
 the device's ML-DSA key, Ed25519 and ML-DSA signature of `device that signs its keys`. An ordinary Synapse keeps it and shows it to everyone.
-Version `0x01` has a `device` statement in its place. The first apps with certificates made it, before their
-one-time keys had two signatures.
+Version `0x01` had a `device` statement in its place. Only apps from the first hours made it, before their
+one-time keys had two signatures. It counts for nobody any more: a server that kept one could hide a device
+for a moment and show it again without what its newer certificate promises.
 
 A device makes its own certificate as soon as it has the private master and self-signing keys. At
 every start and after every upload it looks at what the server shows of it, and uploads the certificate
@@ -484,8 +500,7 @@ What the app does with the certificates of others, always on top of the Ed25519 
 - **One-time keys:** from a device with version `0x02` the app asks only for keys under the name
   `io.github.orion2809.signed_curve25519_mlkem1024_mldsa65`, and takes one only with both signatures.
   Once it has seen that version, it never goes back to the older name for that device. So a server can
-  refuse to give a key, and nothing else. A server that shows a device for the first time can still
-  show its older certificate, for as long as version `0x01` counts.
+  refuse to give a key, and nothing else.
 
 - **Sessions:** a device with version `0x02` also signs its Olm sessions. Without its signature nothing
   that comes over a session counts, and nothing is sent over it. The app keeps with each session which device
@@ -500,9 +515,8 @@ it opened the session itself with a one-time key that had both signatures. The o
 lasting proof that the two had a session, though of nothing that was said. The server never sees it.
 
 Sessions from before a device had its certificate aren't used to send it anything; the app opens a new one.
-They may still deliver room keys, which nobody sends a second time, until the first message arrives
-over a signed session, and for one day at most after the app learned that the device signs. Nothing else
-is taken from them, neither call keys nor secrets.
+Nothing is taken from them either once the app knows that the device signs, also not what was still on its
+way: a server could hide the device and show it again, and a time without signatures would start anew.
 
 Such messages come only once, and often before the server has shown the sender's device. The app then
 keeps them closed and asks for the device. It opens them in their order as soon as the sender's identity
@@ -641,6 +655,13 @@ still read nothing.
 
 ## 8c. Messages that the server leaves out
 
+A member with an app of their own making can encrypt two texts for the same place, and a server that helps them can hand one to
+some and the other to the rest. Nobody notices that by itself. But a reply and a reaction hold a fingerprint of what they're
+about: `"io.github.orion2809.answers.whole"`, SHA-256 of the sender, the kind, the words, the files with their names and keys, the
+salt, and what that message answers itself. A reaction doesn't show with words that its sender didn't see, and a reply says that
+it answered something else. That's about the first words. Later changes of a message aren't in it, and the message says that it
+was changed.
+
 Nobody can make a server pass a message on, but it shouldn't go unnoticed. Next to the content of each event, inside the
 encryption, stands `"io.github.orion2809.after"`: the session and the number of the last message that this device sent
 to the chat and that the server took. A message that was tried more than once is encrypted anew each time, and its sender
@@ -657,6 +678,10 @@ missing. It says so only if nothing else explains it. So it says nothing if
 - something encrypted was deleted there, or can't be opened, which the chat shows by itself,
 - this user had blocked the person then,
 - it's more than 25 days old, so that the server may have deleted it.
+
+The app looks at the newest 500 messages that it opened, or at as many as somebody has loaded by scrolling, up to 4000. Things that
+aren't encrypted don't count for that, or the server could push a gap out of sight with things that no chat shows. After 50,000 such
+things the app looks no further, because a phone has to go through all of them.
 
 What stays: nobody notices as long as the server holds back everything that comes after it, too. And the last message
 before someone stops writing has no next one that names it.

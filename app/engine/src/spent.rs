@@ -156,7 +156,9 @@ impl Active {
             ..Spent::default()
         };
         for room in self.client.rooms() {
-            if room.state() != RoomState::Joined {
+            // One that this user left, or that somebody else ended, can still be read here.
+            let is_over = matches!(room.state(), RoomState::Left | RoomState::Banned);
+            if room.state() != RoomState::Joined && !is_over {
                 continue;
             }
             let id = room.room_id();
@@ -167,7 +169,8 @@ impl Active {
                     continue;
                 }
             };
-            let mut up_to_date = None;
+            // Nothing more comes there.
+            let mut up_to_date = is_over.then_some(true);
             for key in unneeded {
                 let since = before.keys.get(id).and_then(|keys| keys.get(&key));
                 let since = since.copied().unwrap_or(now).min(now);

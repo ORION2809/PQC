@@ -34,8 +34,10 @@ use crate::{
     let_in::OUT,
 };
 
-/// About as many of the newest messages are looked at.
+/// About as many of the newest messages are looked at, or more if more of them are on the screen.
 const NEWEST: usize = 500;
+/// To look at them takes a while, and it's done again with each message.
+const MOST: usize = 4000;
 /// The server deletes messages after some time, and this device could have been away until then.
 const LONGEST: u64 = 25 * 24 * 60 * 60 * 1000;
 
@@ -259,13 +261,16 @@ pub(crate) struct Withheld {
     moved: Vec<OwnedEventId>,
 }
 
-/// The newest events that this device has of a chat.
-pub(crate) async fn newest(room: &Room) -> Result<Vec<TimelineEvent>> {
+/// The newest events that this device has of a chat, as far back as somebody has scrolled. What the server
+/// left out there would otherwise be a part of the chat like any other.
+pub(crate) async fn newest(room: &Room, on_the_screen: usize) -> Result<Vec<TimelineEvent>> {
     let client = room.client();
     let Some(cache) = client.event_cache() else {
         return Ok(Vec::new());
     };
-    let events = cache.newest_events(room.room_id(), NEWEST).await;
+    // Something older has to be there, too, or nothing can be missing.
+    let many = on_the_screen.saturating_add(NEWEST / 2).clamp(NEWEST, MOST);
+    let events = cache.newest_events(room.room_id(), many).await;
     events.map_err(internal)
 }
 

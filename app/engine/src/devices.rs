@@ -6,10 +6,10 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     pin::pin,
     sync::{
-        Arc, Weak,
+        Arc, Mutex, Weak,
         atomic::{AtomicUsize, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use futures_util::StreamExt;
@@ -20,10 +20,11 @@ use matrix_sdk::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::{
     Active, Engine, Result,
-    clock::to_sign,
+    clock::{self, to_sign},
     disappearing::{internal, now},
     lists::Doubts,
     trust::own_other_devices,
@@ -33,6 +34,36 @@ const KNOWN: &[u8] = b"nacre.own_devices";
 /// Whoever holds this device right now may be the one who approved the other. So the question comes
 /// when they are likely to have given it back.
 const LATER: u64 = 60 * 60 * 1000;
+
+/// The clock of this device can be set by whoever holds it. They could make the hour pass, and answer the
+/// question themselves.
+fn moment() -> u64 {
+    // Never earlier than what the server has shown: it could turn its clock back a little each time.
+    clock::there_for_sure().map_or_else(clock::there_at_least, |there| there.max(clock::latest()))
+}
+
+/// Since when this app has seen each of them wait, by a clock that nobody can set.
+static WAITING: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
+
+/// Has it waited for so long since then? By the server's clock, as long as it's sure. And if the server
+/// doesn't tell the time, or a wrong one, by how long this app has been running.
+fn has_waited(mark: &str, since: u64, later: u64) -> bool {
+    let mut waiting = WAITING.lock().expect("not poisoned");
+    let seen = *waiting.entry(mark.to_owned()).or_insert_with(Instant::now);
+    let there = clock::there_for_sure()
+        .unwrap_or_default()
+        .max(clock::latest());
+    is_over(since, later, there, seen.elapsed())
+}
+
+/// The user knows it, so the next time begins anew.
+fn waits_no_more(mark: &str) {
+    WAITING.lock().expect("not poisoned").remove(mark);
+}
+
+fn is_over(since: u64, later: u64, there: u64, ran: Duration) -> bool {
+    later == 0 || since.saturating_add(later) <= there || ran >= Duration::from_millis(later)
+}
 /// When a new device couldn't be reached.
 const TELL_AGAIN: Duration = Duration::from_secs(20);
 /// Those that were removed, here or on another device of this user, and when.
@@ -135,8 +166,25 @@ impl Known {
 
 type Marks = BTreeSet<String>;
 
-fn id_in(mark: &str) -> &str {
-    mark.split(' ').next().unwrap_or_default()
+/// Its key has no blank, but whoever makes a device picks its name. “LOST x” isn't “LOST”, and mustn't count as
+/// known because that one was removed.
+pub(crate) fn id_in(mark: &str) -> &str {
+    mark.rsplit_once(' ').map_or(mark, |(id, _)| id)
+}
+
+/// The server says what a device is called, and could give two of them each other's name. This is made from the
+/// device itself, and each one shows its own.
+pub(crate) fn code(mark: &str) -> String {
+    const LETTERS: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let hash = Sha256::digest(format!("nacre device {mark}"));
+    // So many that nobody finds a device of their own with the same ones: they could try as many as they like.
+    let letters = |some: &[u8]| -> String {
+        let some = some.iter();
+        some.map(|one| char::from(LETTERS[usize::from(one % 32)]))
+            .collect()
+    };
+    let four: Vec<_> = hash[..16].chunks(4).map(letters).collect();
+    four.join(" ")
 }
 
 /// Someone can sign in with the name of a device that is gone. Its key is another one.
@@ -269,13 +317,14 @@ pub(crate) async fn to_ask_about(client: &Client) -> Result<Vec<Value>> {
         if cut.get(device.device_id()) == Some(&true) {
             let name = device.display_name().map(crate::trust::tidy);
             let mark = mark(device);
-            all.push(json!({ "id": device.device_id(), "mark": mark, "name": name, "at": now(), "cut": true }));
+            all.push(json!({ "id": device.device_id(), "code": code(&mark), "mark": mark, "name": name, "at": now(), "cut": true }));
             continue;
         }
-        if let Some(at) = added(device).filter(|at| at + later(device.device_id()) <= now()) {
+        let mark = mark(device);
+        let is_due = |at: &u64| has_waited(&mark, *at, later(device.device_id()));
+        if let Some(at) = added(device).filter(is_due) {
             let name = device.display_name().map(crate::trust::tidy);
-            let mark = mark(device);
-            all.push(json!({ "id": device.device_id(), "mark": mark, "name": name, "at": at }));
+            all.push(json!({ "id": device.device_id(), "code": code(&mark), "mark": mark, "name": name, "at": at }));
         }
     }
     // One that isn't there any more could read everything while it was.
@@ -283,9 +332,9 @@ pub(crate) async fn to_ask_about(client: &Client) -> Result<Vec<Value>> {
     let out = kept_out(client).await?;
     for (mark, at) in saved(client).await?.unwrap_or_default().0 {
         let id = <&DeviceId>::from(id_in(&mark));
-        let is_due = at.is_some_and(|at| at + later(id) <= now());
+        let is_due = at.is_some_and(|at| has_waited(&mark, at, later(id)));
         if is_due && !there.contains(&mark) && !out.contains(id) {
-            all.push(json!({ "id": id, "mark": mark, "name": null, "at": at, "gone": true }));
+            all.push(json!({ "id": id, "code": code(&mark), "mark": mark, "name": null, "at": at, "gone": true }));
         }
     }
     Ok(all)
@@ -302,6 +351,7 @@ pub(crate) async fn are_known(active: &Active, marks: &Marks) -> Result<()> {
     for mark in marks {
         if there.contains(mark) || known.0.contains_key(mark) {
             known.0.insert(mark.clone(), None);
+            waits_no_more(mark);
         }
     }
     save(client, &known).await?;
@@ -676,7 +726,7 @@ async fn shut_out(active: &Active, new: &Removed, first: &Removed) -> Result<()>
     client.encryption().keep_out(&ids).await.map_err(internal)?;
     let mut known = saved(client).await?;
     if let Some(known) = &mut known {
-        known.ask_about(&ids, now());
+        known.ask_about(&ids, moment());
         save(client, known).await?;
     }
     let mut all = removed(client).await?;
@@ -982,7 +1032,7 @@ async fn look(active: &Active) -> Result<Option<Duration>> {
     let before = saved(client).await?;
     let first = before.is_none();
     let had = before.as_ref().map(|known| known.0.clone());
-    let mut known = Known::look(before, devices.iter().map(mark).collect(), now());
+    let mut known = Known::look(before, devices.iter().map(mark).collect(), moment());
     if first {
         crate::own::has_just_come(client, !devices.is_empty()).await?;
         put(client, FIRST, &known.0.keys().collect::<Vec<_>>()).await?;
@@ -991,7 +1041,7 @@ async fn look(active: &Active) -> Result<Option<Duration>> {
         let mut first: Marks = load(client, FIRST).await?.unwrap_or_default();
         let before = first.clone();
         for (by, these) in &heard {
-            known.compare(&mut first, by, these, now());
+            known.compare(&mut first, by, these, moment());
         }
         if first != before {
             let mut doubted: Marks = load(client, DOUBTED).await?.unwrap_or_default();
@@ -1034,8 +1084,9 @@ async fn look(active: &Active) -> Result<Option<Duration>> {
     let later = later(client).await?;
     let since = known.0.iter();
     let due = since.filter_map(|(mark, since)| Some((*since)? + later(id_in(mark).into())));
-    let next = due.filter(|at| *at > now()).min();
-    let next = next.map(|at| Duration::from_millis(at - now()));
+    let present = moment();
+    let next = due.filter(|at| *at > present).min();
+    let next = next.map(|at| Duration::from_millis(at - present));
     let is_done = matches!((&told, &given), (Ok(true), Ok(true))) && is_cut_clear.is_ok();
     let again = (!is_done).then_some(TELL_AGAIN);
     Ok(next.into_iter().chain(again).min())
@@ -1106,7 +1157,32 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
-    use super::{Known, Marks, Removed, believed};
+    use super::{Duration, Known, LATER, Marks, Removed, believed, code, id_in, is_over};
+
+    #[test]
+    fn whoever_sets_the_clock_isnt_asked_sooner() {
+        let minute = Duration::from_secs(60);
+        // The clock here was set, so nobody is sure, or the server told the time once more.
+        assert!(!is_over(1_000, LATER, 0, 2 * minute));
+        assert!(!is_over(1_000, LATER, 121_000, 2 * minute));
+        assert!(is_over(1_000, LATER, 1_000 + LATER, 2 * minute));
+        // A server that never tells it doesn't keep the question away.
+        assert!(is_over(1_000, LATER, 0, 60 * minute));
+        assert!(is_over(1_000, LATER, 1_000, 60 * minute));
+        // Once another one was removed, nobody waits.
+        assert!(is_over(1_000, 0, 0, Duration::ZERO));
+    }
+
+    #[test]
+    fn a_device_shows_a_code_of_its_own() {
+        assert_eq!(id_in("LOST x itskey"), "LOST x");
+        let codes = ["PHONE one", "PHONE two", "LAPTOP one"].map(code);
+        assert!(codes.iter().all(
+            |code| code.len() == 19 && [4, 9, 14].iter().all(|at| code.as_bytes()[*at] == b' ')
+        ));
+        assert!(codes[0] != codes[1] && codes[0] != codes[2]);
+        assert_eq!(codes[0], code("PHONE one"));
+    }
 
     /// It could be the thief's device that says so.
     #[test]

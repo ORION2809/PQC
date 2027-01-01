@@ -1,3 +1,4 @@
+import { UNSEEN, unpiled } from './names'
 import type { Content, FileInfo, Keys, Person } from './types'
 
 /**
@@ -127,7 +128,7 @@ export const isOnlyEmoji = (text: string) => text.length < 200 && UP_TO_THREE.te
 export function gist(content: Content | undefined, me: string | undefined, sender?: string, name?: string | null): string {
   const line = lineOf(content, me, sender, name)
   // In a notification a second line would look like the next message, from whomever it names.
-  return (content?.forwarded ? `Forwarded: ${line}` : line).replace(/[\s\p{Cc}]+/gu, ' ')
+  return unpiled(content?.forwarded ? `Forwarded: ${line}` : line).replace(UNSEEN, '').replace(/[\s\p{Cc}]+/gu, ' ')
 }
 
 function lineOf(content: Content | undefined, me: string | undefined, sender?: string, name?: string | null): string {
@@ -221,7 +222,8 @@ export const state = (type: string | undefined, by: string) => `${by} ${shownSta
 export const thumbnail = (file: FileInfo) =>
   file.info?.thumbnail_file
     ? { file: file.info.thumbnail_file as { url: string } }
-    : file.info?.thumbnail_url
+    // What was sent from here and isn't on the server yet. From anybody else it would be a picture in the clear.
+    : file.info?.thumbnail_url?.startsWith('mxc://send-queue.localhost/')
       ? { url: file.info.thumbnail_url }
       : null
 

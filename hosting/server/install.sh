@@ -214,7 +214,10 @@ version=$(ls /etc/postgresql | sort -V | tail -1)
 buffers=$((memory / 4))
 [ "$memory" -ge 2048 ] || buffers=$((memory / 8))
 conf=/etc/postgresql/$version/main/conf.d/nacre.conf
-cat > "$conf.part" <<CONF
+# These folders are the database's own, so root writes nothing there: a link in them could lead anywhere.
+as_postgres() { runuser -u postgres -- "$@"; }
+as_postgres rm -f "$conf.part"
+as_postgres tee "$conf.part" > /dev/null <<CONF
 listen_addresses = ''
 shared_buffers = ${buffers}MB
 effective_cache_size = $((memory / 2))MB
@@ -223,19 +226,21 @@ log_min_error_statement = panic
 log_error_verbosity = terse
 CONF
 systemctl enable -q postgresql
-if ! cmp -s "$conf.part" "$conf"; then
-  mv "$conf.part" "$conf"
+if ! as_postgres cmp -s "$conf.part" "$conf"; then
+  as_postgres mv -f "$conf.part" "$conf"
   systemctl restart postgresql
   # What was written before that.
-  rm -f /var/log/postgresql/*.log.*
-  truncate -c -s 0 /var/log/postgresql/*.log
+  as_postgres rm -f /var/log/postgresql/*.log.*
+  as_postgres truncate -c -s 0 /var/log/postgresql/*.log
 fi
-rm -f "$conf.part"
+as_postgres rm -f "$conf.part"
 systemctl start postgresql
 sql() { runuser -u postgres -- psql -qAt -v ON_ERROR_STOP=1 "$@"; }
 for _ in $(seq 30); do sql -c 'select 1' > /dev/null 2>&1 && break; sleep 1; done
 # No password: PostgreSQL knows the system user at the other end of its socket.
 [ "$(sql -c "select 1 from pg_roles where rolname = 'synapse'")" ] || sql -c 'create role synapse login'
+# What a break-in set for it would outlast every database.
+sql -c 'alter role synapse reset all'
 if [ ! "$(sql -c "select 1 from pg_database where datname = 'synapse'")" ]; then
   # An empty one would look like a server that lost everyone, and the nightly copies would become empty too.
   if [ -s /var/lib/nacre/version ]; then
@@ -244,13 +249,15 @@ if [ ! "$(sql -c "select 1 from pg_database where datname = 'synapse'")" ]; then
   fi
   sql -c "create database synapse owner synapse encoding 'UTF8' locale 'C' template template0"
 fi
+# The same for what was set for this one.
+sql -c 'alter database synapse reset all' -c 'alter database synapse connection limit -1'
 
 say "Settings"
 # Before the settings that name it.
 install -d /etc/nacre/synapse
 install -m 644 "$here/nacre_events.py" /etc/nacre/synapse/
 python3 "$here/settings.py" "$name" "$turn" "$ip" "$memory"
-install -m 755 "$here/nacre-invite" "$here/nacre-network" "$here/nacre-backup" "$here/nacre-restore" \
+install -m 755 "$here/nacre-invite" "$here/nacre-network" "$here/nacre-copy" "$here/nacre-backup" "$here/nacre-restore" \
   "$here/nacre-check" "$here/nacre-update" "$here/nacre-forget" "$here/nacre-guard" \
   "$here/nacre-person" /usr/local/bin/
 install -m 644 "$here"/units/* /etc/systemd/system/
@@ -288,7 +295,6 @@ fi
 
 say "Start"
 install -d /var/www/nacre/about
-echo "${NACRE_VERSION:-by hand}" > /var/www/nacre/about/version
 echo "${NACRE_KEEP_DAYS:-30}" > /var/www/nacre/about/keep
 nginx -t -q
 runuser -u caddy -- /usr/local/bin/caddy validate --config /etc/nacre/Caddyfile --adapter caddyfile > /dev/null 2>&1
@@ -330,4 +336,5 @@ heeds || systemctl restart nginx
 turn restart caddy /usr/local/bin/caddy /etc/nacre/Caddyfile
 systemctl start nacre-guard.timer nacre-backup.timer nacre-forget.timer nacre-update.timer
 nacre-check
+echo "${NACRE_VERSION:-by hand}" > /var/www/nacre/about/version
 say "Ready. In the app, enter $name as the server. 'sudo nacre-invite' makes an invite code."

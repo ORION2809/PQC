@@ -396,6 +396,21 @@ async fn a_member_cant_say_that_somebody_is_out() {
     alice.sees(&room, "Bob is out").await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     all_belong(&alice, &room).await;
+    // Nor in what she signs, where the time could stand without the word itself.
+    let words =
+        json!({ "people": { &bob_id: [0, 0, 0, ""] }, "gone": now.as_millis().to_string() });
+    let words = words.to_string();
+    let id = matrix_sdk::ruma::RoomId::parse(&room).unwrap();
+    let encryption = mallory.client.encryption();
+    let signature = encryption.sign_words(&id, &words).await.unwrap();
+    let content = json!({ "words": words, "signature": signature });
+    let hers = mallory.client.get_room(&id).unwrap();
+    hers.send_state_event_raw("io.github.orion2809.people", &mallory.user, content)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(strangers(&alice, &room).await, json!([]));
+    all_belong(&alice, &room).await;
     assert_eq!(says(&alice, &room, "No, he isn't").await, "fine");
     bob.sees(&room, "No, he isn't").await;
 }

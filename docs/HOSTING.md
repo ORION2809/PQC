@@ -47,7 +47,7 @@ What goes into your repository's settings, under *Secrets and variables → Acti
 | Variable | |
 |---|---|
 | `NACRE_LETSENCRYPT_TERMS` | `yes`, once you accept [the terms of Let's Encrypt](https://letsencrypt.org/repository/). Without it no machine is made |
-| `NACRE_SSH_KEY` | Your public SSH key, to log in as `ubuntu`. Without it nobody can type `sudo nacre-invite`, so nobody gets an account. The machine takes it only when it's made: it can't be added later |
+| `NACRE_SSH_KEY` | Your public SSH key, to log in as `ubuntu`. Without it nobody can type `sudo nacre-invite`, so nobody gets an account. The machine takes it only when it's made: it can't be added later. A new one doesn't lock the old one out: change `/home/ubuntu/.ssh/authorized_keys` on the machine for that |
 | `NACRE_NAME`, `NACRE_TURN_NAME` | Names of your own. Set them before the first run too, its log shows the address, and then let both names lead there: the machine tries again every ten minutes until that works. Without them it takes names from sslip.io, which can never change |
 | `NACRE_DISK_GB`, `NACRE_DISK_VPUS` | 150 and 10 unless set. `NACRE_DISK_VPUS=0` is the slower disk tier, see below |
 | `NACRE_SMALL_MACHINE` | `yes`: when a run's wait for an Arm machine is over, it makes one of the small AMD machines instead, see above |
@@ -84,7 +84,7 @@ starts `nacre-update`, which does the first setup the same way as every later up
   launch, set `NACRE_NAME` and `NACRE_TURN_NAME` to names of your own first.
 - **Secrets:** made on the machine at the first run, in `/etc/nacre`. None is in this repository.
 - **Accounts:** only with an invite code. `sudo nacre-invite` makes one for one person and one day,
-  `sudo nacre-invite 10 48` one for ten people and two days.
+  `sudo nacre-invite 10 48` one for ten people and two days. `sudo nacre-invite none` ends all that are open.
 - **People:** `sudo nacre-person` shows who has an account. `sudo nacre-person password NAME` gives someone who forgot
   theirs a new one; it doesn't open older messages, for that they need their recovery key or another device.
   `sudo nacre-person remove NAME` closes the account of someone who has left: they're taken out of all chats, and
@@ -197,7 +197,8 @@ settings for the tests: they switch the limits off. What matters most:
   [nacre_events.py](../hosting/server/nacre_events.py) is in. Without it one member can make a chat too
   large for all the others.
 - Replace `enable_registration_without_verification` with e-mail, tokens or a single sign-on.
-- Keep `max_event_delay_duration`. Without it a phone that loses its connection stays in the call.
+- Keep `max_event_delay_duration`, and at a minute. Without it a phone that loses its connection stays in the call, and
+  with more a device that was removed can go on for that long.
 - Keep `federation_domain_whitelist: []` for a closed server. Other Matrix servers only help when
   their users have this app, since it speaks to no other.
 - Set `redaction_retention_period: 1d`. The default keeps the unreadable remains of deleted messages
@@ -240,7 +241,9 @@ copy, make the folder and write the line before the first setup, since that star
 
 What people sent after the copy was made stays on the devices that got it. New accounts and new chats
 since then are gone, and those people have to start again. A password that was changed since then is the
-old one again. A device that was removed since then is back, perhaps with its sign-in: remove it again. Whoever started
+old one again. A device that was removed since then is back, but its sign-in isn't: remove it again. An account that `nacre-person` closed since then
+is closed again at once, and invite codes from before don't count any more. Who had closed theirs in the app can't sign
+in to it either, and `nacre-restore` names them, so that you can remove them. Whoever started
 over since then has to do it once more, or their contacts go on with the identity from before.
 
 ### Moving to another machine
@@ -255,7 +258,8 @@ sslip.io belongs to the old address.
 3. On the old one, end the service but leave the machine on: `sudo systemctl stop nacre-update.timer caddy synapse`. Then
    `sudo systemctl start nacre-backup` makes a last copy of the database, the newest file in `/var/backups/nacre`. The one
    from the night before lacks everything since.
-4. Bring that file over, and the files that people sent, which lie in `/var/lib/synapse`. On the new machine they have to
+4. Bring `/var/lib/nacre/removed` and `/var/lib/nacre/closed` over, which say what accounts were closed, then that file,
+   and the files that people sent, which lie in `/var/lib/synapse`. On the new machine they have to
    belong to Synapse: `sudo chown -R synapse: /var/lib/synapse`. Then run `sudo nacre-restore` with the copy.
 
 When only the address of a machine changed, `NACRE_IP` is enough. `nacre-check` says when calls look for the server at

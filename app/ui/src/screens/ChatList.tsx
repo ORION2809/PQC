@@ -39,6 +39,9 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   // Nobody can fill the whole list. The next ones come up as these are answered.
   const by = new Map<string | undefined, number>()
   const invites = allInvites.filter(({ inviter }) => by.set(inviter?.user_id, (by.get(inviter?.user_id) ?? 0) + 1).get(inviter?.user_id)! <= 3)
+  useEffect(() => {
+    if (list) for (const [id, one] of declined) one.went ||= !list.some((room) => room.id === id && room.invited)
+  }, [list])
   const [blocking, setBlocking] = useState<{ user_id: string; name?: string } | null>(null)
   const hidden = list?.filter((room) => room.archived && !room.muted && isUnread(room)).length ?? 0
   const isWanted = ({ name, contact, inviter }: RoomSummary) =>
@@ -129,10 +132,10 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
         {(wanted ? allInvites.filter(isWanted) : invites).map((room) => <Invite key={room.id} room={room} onDecline={() => {
           const { user_id, name } = room.inviter ?? {}
           if (!user_id) return
-          // Another try with the same one doesn't count.
-          const before = [...declined].some(([id, user]) => user === user_id && id !== room.id)
+          // Another try with the same one doesn't count, but one that went and came back does.
+          const before = [...declined].some(([id, one]) => one.user === user_id && (id !== room.id || one.went))
           if (before || by.get(user_id)! > 1) setBlocking({ user_id, name })
-          declined.set(room.id, user_id)
+          declined.set(room.id, { user: user_id, went: declined.get(room.id)?.went ?? false })
         }} />)}
         {blocking && (
           <Confirm title={`Block ${blocking.name ?? shortName(blocking.user_id)}?`} action="Block" danger onDone={async (yes) => {
@@ -323,7 +326,7 @@ const ChatRow = memo(function ChatRow({ room, twin, me, index, onMenu }: { room:
 })
 
 /** Whose invitations were declined since the app started. */
-const declined = new Map<string, string>()
+const declined = new Map<string, { user: string; went: boolean }>()
 ofAccount.push(() => declined.clear())
 
 function Invite({ room, onDecline }: { room: RoomSummary; onDecline: () => void }) {

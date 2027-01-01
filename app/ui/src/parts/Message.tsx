@@ -375,11 +375,13 @@ function FileBox({ kind, file, sent, away }: { kind: string; file: FileInfo; sen
   return <SavedAs file={file} sent={sent} />
 }
 
-function SavedAs({ file, sent }: { file: FileInfo; sent: boolean }) {
+function SavedAs({ file, sent, shown }: { file: FileInfo; sent: boolean; shown?: boolean }) {
+  // The end stays on the screen, because it says what kind of file it is.
+  const signs = [...file.name], end = signs.slice(0, Math.max(0, signs.length - 12)).join('').length
   return (
-    <button type="button" className="file" disabled={!sent} onClick={() => save(file)}>
+    <button type="button" className="file" disabled={!sent} onClick={() => save(file, shown)}>
       <span className="file-icon"><FileText size={20} aria-hidden /></span>
-      <span><b>{file.name}</b><small>{file.info?.size ? size(file.info.size) : 'File'}</small></span>
+      <span><b title={file.name}><span>{file.name.slice(0, end)}</span><span>{file.name.slice(end)}</span></b><small>{file.info?.size ? size(file.info.size) : 'File'}</small></span>
     </button>
   )
 }
@@ -400,7 +402,7 @@ export async function save(file: FileInfo, shown = false) {
     let writes: ReturnType<typeof setTimeout> | undefined
     // Whoever closes the app in the middle has half a film.
     const begins = () => { writes = setTimeout(() => say(`Saving “${fileName(file.name)}”. That can take a moment.`), 1500) }
-    if (await saveFile(name, bytes, begins).finally(() => clearTimeout(writes))) say('Saved.')
+    if (await saveFile(name, bytes, false, begins).finally(() => clearTimeout(writes))) say('Saved.')
   })())
   beingSaved.delete(key)
 }
@@ -414,6 +416,7 @@ function Picture({ kind, file, away }: { kind: string; file: FileInfo; away: boo
   const small = thumbnail(file)
   const smallAway = useNotHere(small ?? file.source)
   // Without a small picture the whole one is fetched. A large one only when someone asks for it.
+  // It's drawn before anyone asks for it, so it may not take much room. Opened, it can be larger, and stays so.
   // A film without one has nothing to show here.
   const heavy = kind === 'video' || away || !((file.info?.size ?? Infinity) <= 2e6)
   /** It has been looked at, so it's here. */
@@ -424,12 +427,12 @@ function Picture({ kind, file, away }: { kind: string; file: FileInfo; away: boo
   const isSmall = Boolean(small) && !whole
   const place = useRef<HTMLButtonElement>(null)
   const near = useNear(place)
-  const { url, failed, why } = useSame(waits || !near ? null : shown, isSmall ? 'image/jpeg' : file.info?.mimetype, true, isSmall ? file.info?.thumbnail_info?.size : file.info?.size, true, isSmall ? DRAWN_SMALL : undefined)
+  const { url, failed, why } = useSame(waits || !near ? null : shown, isSmall ? 'image/jpeg' : file.info?.mimetype, true, isSmall ? file.info?.thumbnail_info?.size : file.info?.size, true, whole ? undefined : DRAWN_SMALL)
   const [w, h] = [file.info?.w || 4, file.info?.h || 3]
   /** Damaged, or of a kind that this system doesn't know. */
   const [broken, setBroken] = useState<string | null>(null)
   const width = Math.min(320, Math.max(150, (w / h) * 340))
-  const instead = url && url !== broken ? '' : url || failed ? 'Not shown' : waits ? `${FILE_WORDS[kind]}${file.info?.size ? `, ${size(file.info.size)}` : ''}` : ''
+  const instead = url && url !== broken ? '' : (url || failed) && why !== 'large' ? 'Not shown' : waits || failed ? `${FILE_WORDS[kind]}${file.info?.size ? `, ${size(file.info.size)}` : ''}` : ''
   return (
     <>
       <button ref={place} type="button" className="picture-button" style={{ width, aspectRatio: `${w} / ${h}` }} onClick={() => (kind === 'video' && VoiceRecorder.running ? say(RECORDING) : setOpen(true))} aria-label={`Open ${FILE_WORDS[kind].toLowerCase()} ${file.name}${kind === 'video' && file.info?.duration ? `, ${length(file.info.duration)}` : ''}${instead && `, ${instead}`}`}>
@@ -592,7 +595,7 @@ function Sound({ file, voice, sent }: { file: FileInfo; voice: boolean; sent: bo
     </span>
   )
   // A voice message has no name. A song does, and someone may want to keep it.
-  return voice ? sound : <>{sound}<SavedAs file={file} sent={sent} /></>
+  return voice ? sound : <>{sound}<SavedAs file={file} sent={sent} shown /></>
 }
 
 function CallNote({ item, words, missed }: { item: Item; words: string; missed: boolean }) {

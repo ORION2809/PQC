@@ -524,7 +524,13 @@ impl IdentityManager {
 
         let mut changes = DeviceChanges::default();
 
-        let current_devices: HashSet<OwnedDeviceId> = device_map.keys().cloned().collect();
+        // Not part of the upstream SDK: a name with a blank could look like that of another device
+        // with something behind it. One that got in before this goes.
+        let is_odd = |id: &OwnedDeviceId| {
+            id.as_str().contains(|one: char| one.is_whitespace() || one.is_control())
+        };
+        let current_devices: HashSet<OwnedDeviceId> =
+            device_map.keys().filter(|id| !is_odd(id)).cloned().collect();
 
         // MSC4350 impersonatable devices have no keys of their own and can't be
         // stored as regular devices, so they are collected separately.
@@ -535,7 +541,10 @@ impl IdentityManager {
             .deserialize_as::<DeviceKeys>(
         ) {
             Ok(device_keys) => {
-                if user_id != device_keys.user_id || device_id != device_keys.device_id {
+                if is_odd(&device_id) {
+                    warn!(?user_id, ?device_id, "A device with an odd name");
+                    None
+                } else if user_id != device_keys.user_id || device_id != device_keys.device_id {
                     warn!(
                         ?user_id,
                         ?device_id,
@@ -2390,6 +2399,23 @@ pub(crate) mod tests {
 
     /// Not part of the upstream SDK.
     #[async_test]
+    async fn test_a_name_with_a_blank_is_none_of_a_device() {
+        let manager = manager_test_helper(user_id(), device_id()).await;
+        for (name, known) in [("LOST", true), ("LOST x", false), ("LOST\u{a0}x", false)] {
+            let id: &ruma::DeviceId = name.into();
+            let account = crate::olm::Account::with_device_id(other_user_id(), id);
+            let keys = account.device_keys();
+            let response = ruma_response_from_json(&json!({
+                "device_keys": { other_user_id(): { name: keys } }
+            }));
+            manager.receive_keys_query_response(&TransactionId::new(), &response).await.unwrap();
+            let device = manager.store.get_device(other_user_id(), id).await.unwrap();
+            assert_eq!(device.is_some(), known, "{name:?}");
+        }
+    }
+
+    /// Not part of the upstream SDK.
+    #[async_test]
     async fn test_a_device_that_is_kept_out_stays_out_when_it_is_shown_again() {
         use futures_util::FutureExt as _;
 
@@ -2452,7 +2478,20 @@ pub(crate) mod tests {
         manager.receive_keys_query_response(&TransactionId::new(), &answer).await.unwrap();
         assert!(!find().await.is_blacklisted());
 
-        // And it waits for one that is being looked at.
+        // A new identity waits for an answer that is being looked at, too: that would find the old
+        // private keys in memory beside the new public ones, and save that there are none.
+        let machine = OlmMachine::new(user_id(), device_id()).await;
+        let reset = machine.reset_cross_signing().await.unwrap();
+        let guard = machine.store().crypto_store();
+        let guard = guard.identities_lock.lock().await;
+        let mut waits = pin!(reset.commit());
+        assert!(waits.as_mut().now_or_never().is_none());
+        assert!(!machine.cross_signing_status().await.is_complete());
+        drop(guard);
+        waits.await.unwrap();
+        assert!(machine.cross_signing_status().await.is_complete());
+
+        // And so does this.
         let guard = manager.store.crypto_store();
         let guard = guard.identities_lock.lock().await;
         let mut waits = pin!(manager.store.keep_out(other_user_id(), &id));

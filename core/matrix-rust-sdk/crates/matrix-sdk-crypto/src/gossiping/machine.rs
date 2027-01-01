@@ -40,7 +40,7 @@ use ruma::{
     },
 };
 use tracing::{Span, debug, field::debug, info, instrument, trace, warn};
-use vodozemac::Curve25519PublicKey;
+use vodozemac::{Curve25519PublicKey, Ed25519SecretKey};
 
 use super::{GossipRequest, GossippedSecret, RequestEvent, RequestInfo, SecretInfo, WaitQueue};
 use crate::{
@@ -388,6 +388,22 @@ impl GossipMachine {
         Ok(())
     }
 
+    /// Not part of the upstream SDK: a device that is approved with one identity
+    /// gets the private keys of that one, and not of the one that has just taken
+    /// its place.
+    fn is_of(device: &Device, name: &SecretName, secret: &str) -> bool {
+        // Without any, there's none that another one could have replaced.
+        let Some(own) = device.own_identity.as_ref() else { return true };
+        let public = match name {
+            SecretName::CrossSigningMasterKey => own.master_key().get_first_key(),
+            SecretName::CrossSigningSelfSigningKey => own.self_signing_key().get_first_key(),
+            SecretName::CrossSigningUserSigningKey => own.user_signing_key().get_first_key(),
+            _ => return true,
+        };
+        let secret = Ed25519SecretKey::from_base64(secret).ok();
+        secret.is_some_and(|secret| public == Some(secret.public_key()))
+    }
+
     async fn handle_secret_request(
         &self,
         cache: &StoreCache,
@@ -415,7 +431,7 @@ impl GossipMachine {
 
         if let Some(device) = device {
             if device.user_id() == self.user_id() {
-                if device.is_verified() {
+                if device.is_verified() && Self::is_of(&device, secret_name, &content.secret) {
                     info!(
                         user_id = ?device.user_id(),
                         device_id = ?device.device_id(),
@@ -2099,6 +2115,44 @@ mod tests {
             alice_machine.collect_incoming_key_requests(&alice_cache).await.unwrap();
         }
         assert!(!alice_machine.inner.outgoing_requests.read().is_empty());
+
+        // Not part of the upstream SDK: the device is trusted, but by another identity than the
+        // one whose keys are in memory.
+        let gets = async |name: SecretName| {
+            alice_machine.inner.outgoing_requests.write().clear();
+            let ask = ToDeviceSecretRequestEventContent::new(
+                RequestAction::Request(SecretRequestAction::new(name)),
+                second_account.device_id().into(),
+                "request_id".into(),
+            );
+            let ask = RumaToDeviceEvent::new(alice_machine.user_id().to_owned(), ask);
+            alice_machine.receive_incoming_secret_request(&ask);
+            let cache = alice_machine.inner.store.cache().await.unwrap();
+            alice_machine.collect_incoming_key_requests(&cache).await.unwrap();
+            !alice_machine.inner.outgoing_requests.read().is_empty()
+        };
+        let all = [
+            SecretName::CrossSigningMasterKey,
+            SecretName::CrossSigningSelfSigningKey,
+            SecretName::CrossSigningUserSigningKey,
+        ];
+        for name in all.clone() {
+            assert!(gets(name.clone()).await, "{name:?}");
+        }
+        let other =
+            PrivateCrossSigningIdentity::new(alice_machine.user_id().to_owned());
+        let other = other.to_public_identity().await.unwrap();
+        let changes = Changes {
+            identities: crate::store::types::IdentityChanges {
+                new: vec![other.into()],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        alice_machine.inner.store.save_changes(changes).await.unwrap();
+        for name in all {
+            assert!(!gets(name.clone()).await, "{name:?}");
+        }
     }
 
     #[async_test]

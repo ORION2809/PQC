@@ -1,6 +1,13 @@
 #!/bin/bash
 # Makes an invite code: sudo nacre-invite [how many people, 1] [for how many hours, 24]
+# Ends all that are still open: sudo nacre-invite none
 set -euo pipefail
+if [ "${1:-}" = none ]; then
+  cd /
+  runuser -u synapse -- psql -qX -v ON_ERROR_STOP=1 -d synapse -c 'delete from registration_tokens'
+  echo "No invite code counts any more."
+  exit
+fi
 people=${1:-1} hours=${2:-24}
 [[ $people =~ ^[0-9]+$ && $hours =~ ^[0-9]+$ ]]
 code=$(openssl rand -hex 12)

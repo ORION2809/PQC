@@ -1748,10 +1748,11 @@ impl Account {
     /// Is the session of this message really with the device it seems to be
     /// with?
     ///
-    /// A device that signs its sessions has to have signed this one. Sessions
-    /// from before we knew that go on for a day, for what may still be on its
-    /// way: room keys, which nobody sends a second time. The server decides when
-    /// the first signed message gets here, so that alone would be no limit.
+    /// A device that signs its sessions has to have signed this one, or what
+    /// comes over it doesn't count. It does so from its first message on, before
+    /// anyone has seen its certificate. There is no time in which it could do
+    /// without: whoever hides the device and shows it again would start that
+    /// anew.
     #[cfg(feature = "post-quantum")]
     async fn check_session(
         store: &Store,
@@ -1767,8 +1768,11 @@ impl Account {
         // Whoever it is, the app asks for more than that where it matters.
         let Some(device) = device.as_ref().map(|device| &device.inner) else { return Ok(()) };
         let Some(key) = device.ml_dsa_signing_key() else {
-            // It can't go back to this once it had a certificate.
-            session.set_proof(SessionProof::Classical, device);
+            // What was proven once stays so. The server can hide the certificate for a moment, and
+            // the other side doesn't sign again.
+            if session.proof_for(device) != SessionProof::MlDsa {
+                session.set_proof(SessionProof::Classical, device);
+            }
             return Ok(());
         };
 
@@ -1779,14 +1783,8 @@ impl Account {
             return Err(EventError::UnsignedSession.into());
         }
 
-        match (session.proof_for(device), &*result.event) {
-            (SessionProof::MlDsa, _) => Ok(()),
-            // The limit is an arm of its own: for both it would close signed sessions
-            // after a day.
-            (
-                SessionProof::Classical,
-                AnyDecryptedOlmEvent::RoomKey(_) | AnyDecryptedOlmEvent::Dummy(_),
-            ) if device.signs_since_today() => Ok(()),
+        match session.proof_for(device) {
+            SessionProof::MlDsa => Ok(()),
             _ => Err(EventError::UnsignedSession.into()),
         }
     }

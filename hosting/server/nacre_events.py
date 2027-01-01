@@ -3,11 +3,15 @@
 Synapse keeps the newest entry of each kind and name in a chat for good, and hands all of them to
 every device that is new there. Everybody has to be able to say that they're in a call, so without this
 one member could make a chat too large for all the others.
+
+And whoever is an admin may set who reads and writes in a group. The app has no switch for that, so
+nobody would see it, and nobody could put it right once that admin is gone. So a group has the settings
+with which the app makes it, or none are taken.
 """
 
 import json
 
-from synapse.module_api.errors import Codes
+from synapse.module_api.errors import Codes, SynapseError
 
 CALL = "org.matrix.msc3401.call.member"
 # Everything that the app keeps in a chat. Whoever may write more than others, or is one of two, could
@@ -18,41 +22,169 @@ KINDS = {
     "io.github.orion2809.goes",
     "io.github.orion2809.disappearing",
     "m.room.avatar",
-    "m.room.canonical_alias",
     "m.room.encryption",
     "m.room.guest_access",
     "m.room.history_visibility",
     "m.room.join_rules",
     "m.room.member",
     "m.room.name",
-    "m.room.pinned_events",
     "m.room.power_levels",
-    "m.room.retention",
-    "m.room.server_acl",
-    "m.room.tombstone",
     "m.room.topic",
+}
+# In bytes, with what stands around the words. Most of these go along with an invitation, also to somebody
+# who never answers. Who comes and goes doesn't pass here, see nginx.conf.
+LONGEST = {"m.room.topic": 8 * 1024, "m.room.avatar": 4 * 1024, "m.room.power_levels": 32 * 1024}
+USUAL = 1024
+# Who may do what. Synapse writes these when the app makes a chat.
+LEVELS = {
+    "users_default": (0,),
+    "events_default": (0,),
+    "state_default": (50,),
+    "ban": (50,),
+    "kick": (50,),
+    "redact": (50,),
+    "invite": (0, 50),
+    "historical": (100,),
+}
+EVENTS = {
+    CALL: (0,),
+    "io.github.orion2809.people": (0,),
+    "io.github.orion2809.disappearing": (0, 50),
+    "m.room.avatar": (50,),
+    "m.room.canonical_alias": (50,),
+    "m.room.encryption": (100,),
+    "m.room.guest_access": (100,),
+    "m.room.history_visibility": (100,),
+    "m.room.join_rules": (100,),
+    "m.room.name": (50,),
+    "m.room.power_levels": (100,),
+    "m.room.server_acl": (100,),
+    "m.room.tombstone": (100, 150),
+    "m.room.topic": (50,),
 }
 # In bytes. The app needs less than a quarter of it.
 LONGEST_CALL = 4 * 1024
 # Each device has one that it uses again. The app keeps no more of one person either.
 MOST_CALLS = 100
+# Of the goodbyes that Synapse sends when a phone has lost its line. The app needs one for each call.
+MOST_GOODBYES = 10
 # Of what isn't encrypted the app only sends deletions, with a signature.
 LONGEST_OPEN = 32 * 1024
+
+
+def size(content):
+    return len(json.dumps(dict(content), default=dict, ensure_ascii=False).encode(errors="replace"))
+
+
+def is_level(level, allowed):
+    # In Python, True is 1 as well.
+    return type(level) is int and level in allowed
+
+
+def odd_ones(levels):
+    """In what this chat isn't like one from the app, where everybody may do the same: there are admins, and there are
+    others."""
+    odd = set()
+    for what, level in levels.items():
+        if what == "users":
+            odd |= {(what, user, str(one)) for user, one in level.items() if not is_level(one, (0, 100))}
+        elif what == "events":
+            odd |= {(what, kind, str(one)) for kind, one in level.items() if not is_level(one, EVENTS.get(kind, ()))}
+        elif what != "notifications" and not is_level(level, LEVELS.get(what, ())):
+            odd.add((what, "", str(level)))
+    return odd
+
+
+def missing(levels):
+    """Without a level of their own only admins could say that they're in a call, or whom they let in."""
+    return {("events", kind, "") for kind in (CALL, "io.github.orion2809.people") if kind not in levels.get("events", {})}
+
+
+def is_as_the_app_sets_it(kind, content):
+    if size(content) > LONGEST.get(kind, USUAL):
+        return False
+    if kind == "m.room.power_levels":
+        return not odd_ones(content) and not missing(content)
+    if kind == "m.room.join_rules":
+        # Otherwise whoever was taken out comes back by themselves.
+        return content.get("join_rule") == "invite"
+    if kind == "m.room.history_visibility":
+        # Otherwise they go on reading who writes and who is in a call.
+        return content.get("history_visibility") in ("invited", "joined", "shared")
+    if kind == "m.room.guest_access":
+        return content.get("guest_access") == "forbidden"
+    if kind == "m.room.encryption":
+        # Without it, whoever is new could write nothing.
+        return content.get("algorithm") == "m.megolm.v1.aes-sha2"
+    return True
 
 
 class Events:
     def __init__(self, config, api):
         self.api = api
-        api.register_spam_checker_callbacks(check_event_for_spam=self.is_bad)
+        api.register_spam_checker_callbacks(check_event_for_spam=self.is_bad, user_may_create_room=self.may_make)
+        # Synapse has no other place for these two. tests/server_limits.py notices when a new version does it otherwise.
+        self.later = api._hs.get_delayed_events_handler()
+        self.add_later, self.later.add = self.later.add, self.only_goodbyes
+        self.devices = api._hs.get_device_handler()
+        self.delete_devices, self.devices.delete_devices = self.devices.delete_devices, self.with_proofs
+
+    async def only_goodbyes(self, requester, *, event_type, state_key, content, **others):
+        """Synapse sends these later in somebody's name, also when the device that asked for it was removed since.
+        So nothing goes out like this but that this very device isn't in a call any more."""
+        mine = f"_{requester.user}_{requester.device_id}_m.call"
+        if event_type != CALL or state_key != mine or content:
+            raise SynapseError(403, "Only a goodbye to a call can be sent later", Codes.FORBIDDEN)
+        waiting = await self.api._store.get_all_delayed_events_for_user(requester.user.localpart)
+        if sum(one.state_key == mine for one in waiting) >= MOST_GOODBYES:
+            raise SynapseError(429, "Too many of them are waiting", Codes.LIMIT_EXCEEDED)
+        return await self.add_later(requester, event_type=event_type, state_key=state_key, content=content, **others)
+
+    async def with_proofs(self, user, devices):
+        """With a proof of who somebody is they get a ticket for a call. It lasts an hour, whatever becomes of the
+        device that asked for it."""
+        await self.delete_devices(user, devices)
+        await self.api._store.db_pool.simple_delete("open_id_tokens", {"user_id": user}, "nacre_proofs")
+
+    async def may_make(self, user, room):
+        """Synapse doesn't show the events of a chat that is being made to `is_bad`."""
+        try:
+            wrong = [
+                room.get("visibility", "private") != "private",
+                room.get("preset", "private_chat") not in ("private_chat", "trusted_private_chat"),
+                odd_ones(room.get("power_level_content_override") or {}),
+                size(room.get("creation_content") or {}) > USUAL,
+                size({"name": room.get("name")}) > USUAL,
+                size({"topic": room.get("topic")}) > LONGEST["m.room.topic"],
+            ]
+            for one in room.get("initial_state") or []:
+                kind = one["type"]
+                wrong.append(kind not in KINDS or one.get("state_key", "") != "" or not is_as_the_app_sets_it(kind, one["content"]))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return Codes.BAD_JSON
+        return Codes.FORBIDDEN if any(wrong) else "NOT_SPAM"
 
     async def is_bad(self, event):
-        length = len(json.dumps(dict(event.content), default=dict, ensure_ascii=False).encode(errors="replace"))
+        length = size(event.content)
+        if event.type == "m.room.redaction" and event.redacts:
+            # An admin may delete what others wrote. But who is in a call, whom somebody let in, and that a chat is
+            # encrypted at all are no messages, and the app never deletes them.
+            target = await self.api._store.get_event(event.redacts, allow_none=True)
+            if target and target.is_state():
+                return Codes.FORBIDDEN
         if not event.is_state():
             return event.type != "m.room.encrypted" and length > LONGEST_OPEN and Codes.TOO_LARGE
         if event.type not in KINDS:
             return Codes.FORBIDDEN
         if event.type == CALL and length > LONGEST_CALL:
             return Codes.TOO_LARGE
+        # The words about who let whom in are as long as a group is large, and the app counts them itself.
+        if event.type not in (CALL, "io.github.orion2809.people"):
+            try:
+                if not is_as_the_app_sets_it(event.type, event.content) and not await self.is_no_worse(event, length):
+                    return Codes.FORBIDDEN
+            except (AttributeError, TypeError, ValueError):
+                return Codes.BAD_JSON
         key = event.state_key
         # Synapse itself sees to it that nobody writes under another person's address.
         if key == "" or key.startswith("@"):
@@ -68,3 +200,11 @@ class Events:
             return Codes.FORBIDDEN
         device = key[len(mine) :].removesuffix("_m.call")
         return False if device in await self.api._store.get_devices_by_user(event.sender) else Codes.FORBIDDEN
+
+    async def is_no_worse(self, event, length):
+        """In a chat from before, admins can still say who is one, though some other level there is odd."""
+        if event.type != "m.room.power_levels" or length > LONGEST[event.type]:
+            return False
+        known = (await self.api.get_room_state(event.room_id, [(event.type, None)])).get((event.type, ""))
+        before = known.content if known else {}
+        return odd_ones(event.content) <= odd_ones(before) and missing(event.content) <= missing(before)

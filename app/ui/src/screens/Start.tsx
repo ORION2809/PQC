@@ -187,6 +187,15 @@ function useClearedCopy(copied: boolean, checking: boolean, done: () => void) {
   useEffect(() => () => { if (copied) void clearCopy().catch(() => clearOnReturn()) }, [copied])
 }
 
+/** A key that was pasted from somewhere else still lies on the clipboard, and the next app could read it. What was
+ *  copied since goes as well then: nobody can look what it is without asking the person. */
+function usePasted() {
+  const pasted = useRef(false)
+  const clear = () => { if (pasted.current) void clearCopy().catch(() => clearOnReturn()); pasted.current = false }
+  useEffect(() => clear, [])
+  return () => { pasted.current = true }
+}
+
 /** Shows the recovery key once, and goes on only when it was really kept. In the settings with `onDone`, which hears whether there's a new key. */
 export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
   const inSettings = Boolean(onDone)
@@ -263,7 +272,7 @@ export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
             setCopied(true)
             say('Copied. Other apps can read it until you come back here.')
           }}><Copy size={17} aria-hidden /> Copy</Button>
-          <Button onClick={() => attempt(saveFile('nacre-recovery-key.txt', new Blob([`Nacre recovery key\n\n${key}\n`], { type: 'text/plain' })))}><Download size={17} aria-hidden /> Save file</Button>
+          <Button onClick={() => attempt(saveFile('nacre-recovery-key.txt', new Blob([`Nacre recovery key\n\n${key}\n`], { type: 'text/plain' }), true))}><Download size={17} aria-hidden /> Save file</Button>
         </div>
         <Button look="main" wide onClick={() => setChecking(true)}>I kept it <ArrowRight size={17} aria-hidden /></Button>
         <p className="small-print">{keeps} The file isn’t locked: whoever opens it has your key.</p>
@@ -320,6 +329,7 @@ function KeptBefore({ onClose, onKept }: { onClose: () => void; onKept: (state: 
   const [problem, setProblem] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const held = useHeld(busy)
+  const onPaste = usePasted()
   return (
     <Dialog title="The key from before" onClose={held ? undefined : onClose}>
       <form className="stack" onSubmit={async (event) => {
@@ -334,7 +344,7 @@ function KeptBefore({ onClose, onKept }: { onClose: () => void; onKept: (state: 
         }
       }}>
         <Field label="Recovery key" hint="The whole key, from where you kept it." error={problem}>
-          {(id) => <input id={id} value={typed} onChange={(e) => { setTyped(e.target.value); setProblem(null) }} className="mono" autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false} required />}
+          {(id) => <input id={id} value={typed} onChange={(e) => { setTyped(e.target.value); setProblem(null) }} onPaste={onPaste} className="mono" autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false} required />}
         </Field>
         <Button type="submit" look="main" busy={busy}>Go on</Button>
       </form>
@@ -386,6 +396,9 @@ export function Approve() {
   const [problem, setProblem] = useState<string | null>(null)
   const [waiting, setWaiting] = useState(false)
   const [lost, setLost] = useState(false)
+  /** A whole key opened nothing. A server that wants the person to start over can bring that about. */
+  const [doubt, setDoubt] = useState(false)
+  const onPaste = usePasted()
   if (state.protection && !state.protection.identity) return <NoIdentity />
   return (
     <Frame
@@ -397,17 +410,19 @@ export function Approve() {
         setBusy(true)
         setProblem(null)
         try {
-          const { restored, locked, came } = await run<Unlocked>('trust.unlock_recovery', { recovery_key: key })
+          const { restored, locked, came, whole } = await run<Unlocked>('trust.unlock_recovery', { recovery_key: key })
+          if (whole === false) say('Approved, but the server kept back the key with which you compare pictures and make a new recovery key. Another of your devices can give it to this one. If you have none, ask whoever runs the server.', 'error')
           if (locked) say('Approved, but the server’s backup doesn’t open with this key. Older messages stay closed here.', 'error')
           else if (came === false) say('Approved, but the server didn’t hand over the backup of your messages. Nacre asks again when you open a chat.', 'error')
           else say(restored ? 'Approved. The messages that the server still has are back.' : 'Approved.')
         } catch (error) {
+          setDoubt(['no_recovery_key', 'other_recovery_key', 'keys_kept_back'].includes(code(error)))
           setProblem(words(error))
         }
         setBusy(false)
       }}>
         <Field label="Recovery key" error={problem}>
-          {(id) => <textarea id={id} value={key} onChange={(e) => setKey(e.target.value)} rows={2} className="mono" autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false} required />}
+          {(id) => <textarea id={id} value={key} onChange={(e) => setKey(e.target.value)} onPaste={onPaste} rows={2} className="mono" autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false} required />}
         </Field>
         <Button type="submit" look="main" wide busy={busy}>Approve with the key</Button>
       </form>
@@ -421,7 +436,7 @@ export function Approve() {
         <button type="button" className="link" disabled={busy} onClick={() => setLost(true)}>I have neither</button>
         <SignOut />
       </div>
-      {lost && <StartOver lost onClose={() => setLost(false)} />}
+      {lost && <StartOver lost doubt={doubt} onClose={() => setLost(false)} />}
     </Frame>
   )
 }
@@ -449,8 +464,8 @@ function SignOut() {
   )
 }
 
-/** `locked`: the server has a backup that this key doesn’t open. `came`: false if the server had none now, or didn’t hand it over. */
-interface Unlocked { restored: number; locked: boolean; came?: boolean }
+/** `locked`: the server has a backup that this key doesn’t open. `came`: false if the server had none now, or didn’t hand it over. `whole`: false if it kept one of the account’s keys to itself. */
+interface Unlocked { restored: number; locked: boolean; came?: boolean; whole?: boolean }
 
 /** This device was approved but never got the key of the backup. A new recovery key would lock what's in there for good. */
 function OldBackup({ onClose, onOpened, onLost }: { onClose: () => void; onOpened: () => void; onLost: () => void }) {
@@ -463,6 +478,7 @@ function OldBackup({ onClose, onOpened, onLost }: { onClose: () => void; onOpene
     here.current = true
     return () => void (here.current = false)
   }, [])
+  const onPaste = usePasted()
   const failed = (why: string) => {
     // Whoever has closed the window waits for messages that don't come.
     if (!here.current) return say(`Your older messages aren’t open. ${why}`, 'error')
@@ -492,7 +508,7 @@ function OldBackup({ onClose, onOpened, onLost }: { onClose: () => void; onOpene
       <p>The server has a backup that this device can’t open yet. Your present recovery key opens it, and goes on working.</p>
       <p>Without that key you can still make a new one. Messages that only the backup has are lost then.</p>
       <Field label="Recovery key" error={problem}>
-        {(id) => <textarea id={id} value={key} onChange={(event) => { setKey(event.target.value); setProblem(null) }} rows={2} className="mono" autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false} autoFocus />}
+        {(id) => <textarea id={id} value={key} onChange={(event) => { setKey(event.target.value); setProblem(null) }} onPaste={onPaste} rows={2} className="mono" autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false} autoFocus />}
       </Field>
     </Dialog>
   )
@@ -527,7 +543,7 @@ function NoIdentity() {
 
 /** With `seen`, this device keeps its messages: only the keys that someone may have copied go. */
 /** With `lost`, this device isn't approved, and if it is by the time the server answers, nothing has to start over. */
-export function StartOver({ seen, lost, onClose }: { seen?: boolean; lost?: boolean; onClose: () => void }) {
+export function StartOver({ seen, lost, doubt, onClose }: { seen?: boolean; lost?: boolean; doubt?: boolean; onClose: () => void }) {
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
@@ -556,6 +572,7 @@ export function StartOver({ seen, lost, onClose }: { seen?: boolean; lost?: bool
         }}>{seen ? 'Get new keys' : 'Start over'}</Button>
       </>
     }>
+      {doubt && <p>Your recovery key is whole, and yet the server shows nothing that it opens. A server that wants you to start over can do that. Ask whoever runs it first, or try the key again later.</p>}
       {seen
         ? <p>Your messages stay on this device, and a new backup is made with a new key. Your other devices have to be approved again with the new recovery key.</p>
         : <p>You keep your account and your chats, but nobody can bring back the messages from before. Your backup is deleted, and your other devices have to be approved again. Chats that were muted or archived aren’t any more.</p>}

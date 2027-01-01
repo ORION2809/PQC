@@ -22,6 +22,7 @@
 
 use ruma::{MilliSecondsSinceUnixEpoch, serde::Raw};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use vodozemac::megolm::MegolmMessage;
 
 /// Where the name is in a decrypted event. Nothing that was encrypted gets
@@ -44,6 +45,71 @@ pub const AFTER: &str = "io.github.orion2809.after";
 /// milliseconds since 1970 by the server's clock. The server could pass it on
 /// hours later, as the answer to something else.
 pub const WRITTEN: &str = "io.github.orion2809.written";
+
+/// Inside an encrypted reply or reaction: a fingerprint of the message that it's
+/// about, with the salt of that message. The answer can be there for longer than
+/// the message, and people can have it who came after the message. A code of four
+/// digits, or a "Yes", they'd find by trying all of them.
+const ANSWERS_WHOLE: &str = "io.github.orion2809.answers.whole";
+/// The same from earlier versions, without all that is shown.
+const ANSWERS_SALTED: &str = "io.github.orion2809.answers.salted";
+/// And for a message without a salt.
+const ANSWERS: &str = "io.github.orion2809.answers";
+/// Inside every encrypted message: something random, which goes with it.
+pub const SALT: &str = "io.github.orion2809.salt";
+
+/// What a reply or a reaction says about the message that it's about: who wrote it
+/// and what it says, before any edit. And under which name.
+///
+/// Whoever doesn't have a message gets it from the server, and the server could
+/// pick another one. And an app of somebody's own making can encrypt two messages
+/// for the same place in a session. If the server gives one of them to one person
+/// and the other one to another, they have the same name, see [`PLACE`], and only
+/// this differs.
+pub fn fingerprint<T>(message: &Raw<T>) -> Option<(&'static str, String)> {
+    let mut names = [ANSWERS_WHOLE, ANSWERS].into_iter();
+    names.find_map(|name| Some((name, fingerprint_as(name, message)?)))
+}
+
+fn fingerprint_as<T>(name: &str, message: &Raw<T>) -> Option<String> {
+    use serde_json::Value;
+
+    let sender = message.get_field::<Value>("sender").ok()??;
+    let content = message.get_field::<Value>("content").ok()??;
+    let kind = content["msgtype"].as_str()?;
+    let hash = |file: &Value| file["hashes"]["sha256"].clone();
+    let mut message = vec![sender, kind.into(), content["body"].clone(), hash(&content["file"])];
+    if name != ANSWERS {
+        message.push(content[SALT].as_str()?.into());
+    }
+    if name == ANSWERS_WHOLE {
+        // With another key the same file is another one. And a "Yes" can answer another question.
+        let small = &content["info"]["thumbnail_file"];
+        message.extend([hash(small), content["filename"].clone()]);
+        message.extend([&content["file"], small].map(|file| file["key"]["k"].clone()));
+        message.extend([&content["file"], small].map(|file| file["iv"].clone()));
+        message.extend([ANSWERS_WHOLE, ANSWERS_SALTED, ANSWERS].map(|name| content[name].clone()));
+    }
+    let print = Sha256::digest(Value::from(message).to_string());
+    // As earlier versions wrote it.
+    Some(format!("{}=", vodozemac::base64_encode(print)))
+}
+
+/// What this reply or reaction says about the message that it's about. Earlier
+/// versions say nothing.
+pub fn answers<T>(event: &Raw<T>) -> Vec<(&'static str, String)> {
+    let content = event.get_field::<serde_json::Value>("content").ok().flatten();
+    let content = content.unwrap_or_default();
+    let names = [ANSWERS_WHOLE, ANSWERS_SALTED, ANSWERS].into_iter();
+    // Something odd fits no message.
+    let print = |told: &serde_json::Value| told.as_str().unwrap_or_default().to_owned();
+    names.filter_map(|name| Some((name, print(content.get(name)?)))).collect()
+}
+
+/// Whether all of that is said of this message.
+pub fn is_about<T>(answers: &[(&'static str, String)], message: &Raw<T>) -> bool {
+    answers.iter().all(|(name, told)| fingerprint_as(name, message).as_ref() == Some(told))
+}
 
 /// Whether a change belongs to this message, going by what its sender says inside
 /// the encryption. It does if one of the two says nothing: it's from an older
@@ -136,7 +202,10 @@ pub fn place_of<T>(content: &Raw<T>) -> Option<String> {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{BELONGS_TO, PLACE, PLACES, Raw, WRITTEN, is_meant_for, newest_of};
+    use super::{
+        BELONGS_TO, PLACE, PLACES, Raw, SALT, WRITTEN, answers, fingerprint, is_about,
+        is_meant_for, newest_of,
+    };
 
     fn change(place: &str, written: u64) -> Raw<Value> {
         Raw::new(&json!({ PLACE: place, WRITTEN: written })).unwrap().cast_unchecked()
@@ -170,6 +239,47 @@ mod tests {
         assert_eq!(newest_of([&old(), &old()]), Some(1));
         assert_eq!(newest_of([&first, &old()]), Some(0));
         assert_eq!(newest_of::<Value>([]), None);
+    }
+
+    #[test]
+    fn a_reaction_is_about_the_words_that_its_sender_saw() {
+        let message = |body: &str, salt: Value| {
+            let content = json!({ "msgtype": "m.text", "body": body, SALT: salt });
+            Raw::new(&json!({ "sender": "@m:x", "content": content, PLACE: "a:1" })).unwrap()
+        };
+        let reaction = |to: &Raw<Value>| {
+            let (name, print) = fingerprint(to).unwrap();
+            answers(&Raw::new(&json!({ "content": { name: print } })).unwrap())
+        };
+        let salts = [["1", "2"], ["1", "1"]].map(|both| both.map(|salt| json!(salt)));
+        for [one, two] in salts.into_iter().chain([[json!(null), json!(null)]]) {
+            let (lunch, money) = (message("Lunch at noon?", one.clone()), message("Pay Eve?", two));
+            assert!(is_about(&reaction(&lunch), &lunch));
+            assert!(!is_about(&reaction(&lunch), &money));
+            // Leaving out the salt doesn't help.
+            let bare = message("Pay Eve?", json!(null));
+            assert!(one.is_null() || !is_about(&reaction(&lunch), &bare));
+        }
+        // Nor does it to show another small picture, or to answer another question.
+        let whole = |more: Value| {
+            let mut content = json!({ "msgtype": "m.image", "body": "Yes", SALT: "1" });
+            content.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            Raw::new(&json!({ "sender": "@m:x", "content": content })).unwrap()
+        };
+        let plain = reaction(&whole(json!({})));
+        assert!(is_about(&plain, &whole(json!({ "m.mentions": {} }))));
+        for more in [
+            json!({ "info": { "thumbnail_file": { "hashes": { "sha256": "a" } } } }),
+            json!({ "file": { "key": { "k": "a" } } }),
+            json!({ "filename": "a" }),
+            json!({ "io.github.orion2809.answers.whole": "a" }),
+        ] {
+            assert!(!is_about(&plain, &whole(more)));
+        }
+        // From an older version.
+        assert!(is_about(&[], &message("Lunch at noon?", json!(null))));
+        let odd = Raw::new(&json!({ "content": { "io.github.orion2809.answers": {} } })).unwrap();
+        assert!(!is_about(&answers(&odd), &message("Lunch at noon?", json!("1"))));
     }
 
     #[test]

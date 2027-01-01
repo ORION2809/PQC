@@ -274,6 +274,40 @@ impl SymmetricBackup {
         }
     }
 
+    /// Whether the server still has the backup that this device uses. If it's
+    /// gone, or another one took its place, nothing more goes there. Uploading
+    /// finds that out as well, but only once there's something new.
+    pub async fn is_still_there(&self) -> Result<bool> {
+        let Some(state) = self.state().await?.filter(|state| !state.replaced) else {
+            return Ok(false);
+        };
+        let there = self.server_backup().await?.is_some_and(|there| there.version == state.version);
+        if !there {
+            self.change(&state, |state| state.replaced = true).await?;
+        }
+        Ok(there)
+    }
+
+    /// Put a backup with the key of this device on the server again, if it has
+    /// none any more. Returns whether it did.
+    ///
+    /// Never in the place of another one: that can be from a device of this user
+    /// that made a newer key, and hasn't said so yet.
+    pub async fn make_again(&self) -> Result<bool> {
+        let Some(state) = self.state().await?.filter(|state| state.replaced) else {
+            return Ok(false);
+        };
+        let key = SymmetricBackupKey::from_base64(&state.key)?;
+        if self.is_over(&key).await?
+            || !self.is_trusted(&state).await?
+            || self.server_backup().await?.is_some()
+        {
+            return Ok(false);
+        }
+        self.create_version(&key).await?;
+        Ok(true)
+    }
+
     /// Whether this device made the key that it uses. One that only has it from
     /// somewhere can't know whether it's still the one that counts.
     pub async fn was_made_here(&self) -> Result<bool> {
@@ -528,24 +562,15 @@ impl SymmetricBackup {
         Ok(now.key == asked.key && self.is_trusted(&now).await?)
     }
 
-    /// Get ready for [`SymmetricBackup::renew`]: fetch what only the server
-    /// holds, and choose the next key. Nothing on the server changes yet.
+    /// Get ready for [`SymmetricBackup::renew`]: choose the next key. Nothing on
+    /// the server changes yet. What only the server holds has to be fetched
+    /// before, see [`SymmetricBackup::restore_before_it_goes`].
     pub async fn prepare_renewal(&self) -> Result<()> {
+        let _turn = TURN.lock().await;
         let Some(mut state) = self.state().await? else { return Ok(()) };
         if state.next.is_some() {
             return Ok(());
         }
-        match self.restore().await {
-            // Another device may have deleted that version.
-            Err(BackupError::Sdk(crate::Error::Http(error))) if is_not_found(&error) => (),
-            restored => drop(restored?),
-        }
-        let _turn = TURN.lock().await;
-        state = match self.state().await? {
-            Some(now) if now.key == state.key => now,
-            // Another device made a new one while this one fetched the rest.
-            _ => return Err(BackupError::Replaced),
-        };
         state.next = Some(SymmetricBackupKey::new().to_base64().to_string());
         self.save(&state).await
     }
@@ -667,6 +692,28 @@ impl SymmetricBackup {
         if !self.is_trusted(&state).await? {
             return Ok(0);
         }
+        self.restore_from(state, true, false).await
+    }
+
+    /// The last time that this backup is needed, because it's about to go. If
+    /// somebody else could write to it, what isn't here yet comes all the same,
+    /// and none of it says who sent it. If there's none, nothing is missing.
+    pub async fn restore_before_it_goes(&self) -> Result<usize> {
+        let Some(state) = self.state().await? else { return Ok(0) };
+        let is_trusted = self.is_trusted(&state).await?;
+        match self.restore_from(state, is_trusted, true).await {
+            // Another device may have deleted that version.
+            Err(BackupError::Sdk(crate::Error::Http(error))) if is_not_found(&error) => Ok(0),
+            restored => restored,
+        }
+    }
+
+    async fn restore_from(
+        &self,
+        state: State,
+        mut is_trusted: bool,
+        it_goes: bool,
+    ) -> Result<usize> {
         let key = SymmetricBackupKey::from_base64(&state.key)?;
         let version = state.version.clone();
         // All of it comes as one answer, and that takes long on a slow line.
@@ -694,15 +741,20 @@ impl SymmetricBackup {
             }
         }
 
-        if !self.still_counts(&state).await? {
-            return Ok(0);
+        if is_trusted && !self.still_counts(&state).await? {
+            if !it_goes {
+                return Ok(0);
+            }
+            is_trusted = false;
         }
         let olm = self.client.olm_machine().await;
         let olm = olm.as_ref().ok_or(crate::Error::NoOlmMachine)?;
-        let result = olm
-            .store()
-            .import_from_symmetric_backup(sessions, &version, &name_of(&state.key))
-            .await?;
+        let name = name_of(&state.key);
+        let result = if is_trusted {
+            olm.store().import_from_symmetric_backup(sessions, &version, &name).await?
+        } else {
+            olm.store().import_from_doubted_backup(sessions, &version, &name).await?
+        };
         info!(imported = result.imported_count, total = result.total_count, "Backup restored");
         Ok(result.imported_count)
     }
@@ -924,8 +976,13 @@ impl SymmetricBackup {
             }
             // One that was made here can be put on the server again.
             state => {
-                let made = state.is_some_and(|one| one.made_here && one.key == *key.to_base64());
-                self.start_version(key, version, Vec::new(), made).await
+                let same = state.filter(|state| state.key == *key.to_base64());
+                let made = same.as_ref().is_some_and(|state| state.made_here);
+                // Those from before still have to go, whoever can open them.
+                let old = same.map(|state| [&state.old[..], &[state.version.clone()]].concat());
+                let mut old = old.unwrap_or_default();
+                old.retain(|one| *one != version);
+                self.start_version(key, version, old, made).await
             }
         }
     }
@@ -1126,18 +1183,117 @@ mod tests {
             let sealed = serde_json::to_value(key.seal(one).await).unwrap();
             all.insert(one.session_id().to_owned(), sealed);
         }
-        let answer = json!({ "rooms": { room.as_str(): { "sessions": all } } });
-        Mock::given(method("GET"))
-            .and(path("/_matrix/client/v3/room_keys/keys"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(answer))
-            .mount(server.server())
-            .await;
+        // A second one for later, when somebody else can write to it.
+        let late = session();
+        let answer = json!({ "rooms": { room.as_str(): { "sessions": all.clone() } } });
+        all.insert(
+            late.session_id().to_owned(),
+            serde_json::to_value(key.seal(&late).await).unwrap(),
+        );
+        let later = json!({ "rooms": { room.as_str(): { "sessions": all } } });
+        for (answer, times) in [(answer, 1), (later, 2)] {
+            Mock::given(method("GET"))
+                .and(path("/_matrix/client/v3/room_keys/keys"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+                .up_to_n_times(times)
+                .mount(server.server())
+                .await;
+        }
         // The server isn't even asked for one of them.
         for one in [&gone, &alone] {
             assert!(!backup.restore_one(room, one.session_id()).await.unwrap());
         }
         assert_eq!(backup.restore().await.unwrap(), 1);
         assert!(!has(&gone).await && !has(&alone).await && has(&new).await);
+
+        // Before the backup goes, what is only there comes, and says of nobody that they sent it.
+        backup.distrust(true).await.unwrap();
+        assert_eq!(backup.restore().await.unwrap(), 0);
+        assert!(!has(&late).await);
+        assert_eq!(backup.restore_before_it_goes().await.unwrap(), 1);
+        let says_who = async |one: &InboundGroupSession| {
+            let now = store.get_inbound_group_session(room, one.session_id()).await;
+            !now.unwrap().unwrap().sender_data.should_recalculate()
+        };
+        assert!(says_who(&new).await && !says_who(&late).await);
+        assert!(!has(&gone).await && !has(&alone).await);
+    }
+
+    /// Whoever has the password can delete the backup. It comes back, but never in
+    /// the place of another one, and never with a key that somebody else knows.
+    #[async_test]
+    async fn test_a_backup_that_is_gone_is_made_again() {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let backup = client.encryption().symmetric_backup();
+        let key = SymmetricBackupKey::new();
+        let none = || async {
+            Mock::given(method("GET"))
+                .and(path("/_matrix/client/v3/room_keys/version"))
+                .respond_with(ResponseTemplate::new(404).set_body_json(json!({
+                    "errcode": "M_NOT_FOUND", "error": "No backup",
+                })))
+                .mount(server.server())
+                .await;
+        };
+        show(&server, &key, "1").await;
+        backup.enable_with_key(&key).await.unwrap();
+        show(&server, &key, "1").await;
+        assert!(backup.is_still_there().await.unwrap());
+        assert!(!backup.make_again().await.unwrap());
+
+        // Another device made one with a newer key, and this one hasn't heard of it.
+        server.server().reset().await;
+        for _ in 0..2 {
+            show(&server, &SymmetricBackupKey::new(), "2").await;
+        }
+        assert!(!backup.is_still_there().await.unwrap());
+        assert!(!backup.is_enabled().await.unwrap());
+        assert!(!backup.make_again().await.unwrap());
+
+        // Somebody deleted it.
+        server.server().reset().await;
+        none().await;
+        Mock::given(method("POST"))
+            .and(path("/_matrix/client/v3/room_keys/version"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "version": "3" })))
+            .expect(1)
+            .mount(server.server())
+            .await;
+        backup.distrust(true).await.unwrap();
+        assert!(!backup.make_again().await.unwrap());
+        backup.distrust(false).await.unwrap();
+        assert!(backup.make_again().await.unwrap());
+        assert_eq!(backup.version().await.unwrap().as_deref(), Some("3"));
+        // The first one is still to be deleted, in case it was only hidden.
+        assert_eq!(backup.state().await.unwrap().unwrap().old, ["1"]);
+        assert!(!backup.make_again().await.unwrap());
+
+        // A key that was given up stays so.
+        backup.note_given_up("OTHER", vec![SymmetricBackup::name(&key)]).await.unwrap();
+        assert!(!backup.make_again().await.unwrap());
+    }
+
+    /// A server that doesn't hand the backup out can't keep a new key away.
+    #[async_test]
+    async fn test_a_new_key_waits_for_no_answer() {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let backup = client.encryption().symmetric_backup();
+        let key = SymmetricBackupKey::new();
+        show(&server, &key, "1").await;
+        backup.enable_with_key(&key).await.unwrap();
+        backup.distrust(true).await.unwrap();
+        Mock::given(method("GET"))
+            .and(path("/_matrix/client/v3/room_keys/keys"))
+            .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+                "errcode": "M_FORBIDDEN", "error": "No",
+            })))
+            .mount(server.server())
+            .await;
+        assert!(backup.restore_before_it_goes().await.is_err());
+        backup.prepare_renewal().await.unwrap();
+        assert!(backup.state().await.unwrap().unwrap().next.is_some());
     }
 
     /// Another device says it before this one gets the key.

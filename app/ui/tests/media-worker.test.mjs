@@ -85,6 +85,17 @@ test('Two lines of one person don’t carry the next person under the first one�
   assert.equal(await second.play(await says('ben', 'five')), 'five')
 })
 
+test('A line that stays silent gives its new name to no other one', async () => {
+  const [first] = [await line('ben', 'a'), await line('carol', 'a')]
+  // The page thinks that it's “b” from now on.
+  await post('updateCodec', { participantIdentity: 'dora', trackId: 'b', previousTrackId: 'a', encrypted: true })
+  const other = await line('ben', 'b')
+  await post('updateCodec', { participantIdentity: 'dora', trackId: 'c', previousTrackId: 'b', encrypted: true })
+  assert.equal(await other.play(await says('dora', 'one')), '')
+  assert.equal(await first.play(await says('dora', 'two')), '')
+  assert.equal(await other.play(await says('ben', 'three')), 'three')
+})
+
 test('The server gets nothing closed with the key of this device that it chose itself', async () => {
   const before = said.length
   for (const kind of ['encryptDataRequest', 'decryptDataRequest']) await post(kind, { uuid: 'a', payload: new Uint8Array(8), participantIdentity: 'ben', iv: new Uint8Array(12), keyIndex: 1 })

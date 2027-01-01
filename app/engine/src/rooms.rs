@@ -1,9 +1,9 @@
 //! The chat list, making and changing chats, and people.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::{
-        Arc,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -28,14 +28,17 @@ use matrix_sdk::{
         api::error::ErrorKind,
         assign,
         events::{
-            AnySyncStateEvent, StateEventType, TimelineEventType,
+            AnySyncStateEvent, StateEventType,
             room::{avatar::ImageInfo, member::MembershipState, power_levels::UserPowerLevel},
             tag::{TagInfo, TagName},
         },
         serde::Raw,
     },
 };
-use matrix_sdk_base::{RoomInfoNotableUpdateReasons, latest_event::LatestEventValue as BaseLatest};
+use matrix_sdk_base::{
+    RoomInfoNotableUpdateReasons, deserialized_responses::RawAnySyncOrStrippedState,
+    latest_event::LatestEventValue as BaseLatest,
+};
 use matrix_sdk_ui::sync_service::State;
 use matrix_sdk_ui::timeline::{
     LatestEventValue, LatestEventValueLocalState, RoomExt, TimelineDetails,
@@ -542,7 +545,8 @@ impl Engine {
                 let room = self.room(&active, &room)?;
                 members(&room).await?;
                 let people = let_in::strangers_to_ask_about(&room).await?;
-                Some(json!({ "people": people }))
+                let out = let_in::were_taken_out(&room, &people).await?;
+                Some(json!({ "people": people, "out": out }))
             }
             "rooms.they_belong" => {
                 #[derive(Deserialize)]
@@ -583,11 +587,21 @@ impl Engine {
                 room.mark_members_missing();
                 self.call_goes_on_without(&active, &room).await;
                 let is_out = removed.is_ok();
-                active.spawn(async move {
-                    // Until that's through, the next look at the chat doesn't take it for cut short.
-                    let _going = going;
-                    let_in::tell_who_was_taken_out(&room, &user, is_out).await;
-                });
+                if is_out {
+                    active.spawn(async move {
+                        // Until that's through, the next look at the chat doesn't take it for cut short.
+                        let _going = going;
+                        let_in::tell_who_was_taken_out(&room, &user, true).await;
+                    });
+                } else {
+                    // The others hear of it now. The server is asked again as soon as it answers, and not only
+                    // when something happens in the chat: until then it goes on showing them there.
+                    drop(going);
+                    let_in::tell_later(&active, &room);
+                    active.spawn(async move {
+                        let_in::tell_who_was_taken_out(&room, &user, false).await;
+                    });
+                }
                 removed?;
                 done()
             }
@@ -1589,6 +1603,15 @@ async fn lost_group(client: &Client, lost: &Lost) -> Result<Option<Room>> {
     Ok(None)
 }
 
+fn encryption() -> Value {
+    json!({
+        "algorithm": "m.megolm.v1.aes-sha2",
+        // A new sender key at least once a day and every 100 messages.
+        "rotation_period_ms": 86_400_000,
+        "rotation_period_msgs": 100,
+    })
+}
+
 fn new_room(
     name: Option<String>,
     topic: Option<String>,
@@ -1607,12 +1630,7 @@ fn new_room(
         is_direct,
         preset: Some(if is_direct { RoomPreset::TrustedPrivateChat } else { RoomPreset::PrivateChat }),
         initial_state: vec![
-            state("m.room.encryption", json!({
-                "algorithm": "m.megolm.v1.aes-sha2",
-                // A new sender key at least once a day and every 100 messages.
-                "rotation_period_ms": 86_400_000,
-                "rotation_period_msgs": 100,
-            })),
+            state("m.room.encryption", encryption()),
             // People see what is written from their invitation on. With "joined",
             // the first message of a new chat would never reach the other person.
             state("m.room.history_visibility", json!({ "history_visibility": "invited" })),
@@ -1624,8 +1642,14 @@ fn new_room(
                 // Each for themselves, see `let_in`.
                 let_in::PEOPLE: 0,
                 DISAPPEARING: if is_direct { 0 } else { 50 },
+                // These take the place of all that the server would set.
                 "m.room.encryption": 100,
                 "m.room.history_visibility": 100,
+                "m.room.guest_access": 100,
+                "m.room.join_rules": 100,
+                "m.room.power_levels": 100,
+                "m.room.server_acl": 100,
+                "m.room.tombstone": 100,
             } })).expect("valid JSON").cast_unchecked(),
         ),
     })
@@ -1841,8 +1865,69 @@ pub(crate) async fn list(
     let mut rooms = chats;
     rooms.retain(|room| !room.is_null());
     rooms.sort_by_key(|room| std::cmp::Reverse(room["at"].as_u64().unwrap_or(0)));
+    only_some_invitations(&mut rooms);
     let comes = rooms.is_empty() && !has_list_come(active).await;
     Ok(json!({ "rooms": rooms, "order": order, "comes": comes }))
+}
+
+/// Anybody with an account can send thousands of them, and the whole list goes out at every change. The next ones come
+/// up as these are answered.
+fn only_some_invitations(rooms: &mut Vec<Value>) {
+    /// Of one person. One more than the screen shows, so that it knows that there are more.
+    const OF_ONE: usize = 4;
+    const OF_ALL: usize = 60;
+    let (mut of, mut all) = (HashMap::<String, usize>::new(), 0);
+    rooms.retain(|room| {
+        if room["invited"] != true {
+            return true;
+        }
+        let who = room["inviter"]["user_id"].as_str().unwrap_or_default();
+        let of = of.entry(who.to_owned()).or_default();
+        *of += 1;
+        all += usize::from(*of <= OF_ONE);
+        *of <= OF_ONE && all <= OF_ALL
+    });
+}
+
+/// The server takes a name of 60,000 letters. No name in the app is that long.
+fn shortened(name: String) -> String {
+    const LONGEST: usize = 255;
+    match name.char_indices().nth(LONGEST) {
+        Some((end, _)) => format!("{}…", &name[..end]),
+        None => name,
+    }
+}
+
+/// Whether this user is in a chat that they belong to as well, or were asked into. Nobody gets there by themselves.
+pub(crate) async fn shares_a_chat(client: &Client, user: &UserId) -> bool {
+    for room in client.joined_rooms() {
+        // A device that has just signed in doesn't have the lists of who is in each chat yet.
+        if other_person(&room).await.as_deref() == Some(user) || let_in::is_known(&room, user).await
+        {
+            return true;
+        }
+        let member = room.get_member_no_sync(user).await.ok().flatten();
+        if member.is_some_and(|one| {
+            [MembershipState::Join, MembershipState::Invite].contains(one.membership())
+        }) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether they're in one of this user's chats, and not only asked into it.
+pub(crate) async fn is_in_a_chat_with(client: &Client, user: &UserId) -> bool {
+    let mut is_asked = false;
+    for room in client.joined_rooms() {
+        match room.get_member_no_sync(user).await.ok().flatten() {
+            Some(one) if *one.membership() == MembershipState::Join => return true,
+            Some(one) => is_asked |= *one.membership() == MembershipState::Invite,
+            None => (),
+        }
+    }
+    // If nobody knows, it's tried.
+    !is_asked
 }
 
 /// Whether the server has nothing more to say about a chat that this user was in. To whoever was
@@ -2020,6 +2105,10 @@ async fn is_after_what_was_read(room: &Room, at: Option<u64>) -> bool {
 }
 
 pub(crate) async fn name(room: &Room) -> String {
+    shortened(whole_name(room).await)
+}
+
+async fn whole_name(room: &Room) -> String {
     // A chat for two has the name of the other person. The app gives it no other, and one that stands on
     // the server could be somebody else's.
     if let Some(contact) = other_person(room).await
@@ -2663,12 +2752,19 @@ fn may_change_role_of(me: Option<&RoomMember>, member: &RoomMember) -> bool {
     }
 }
 
+/// Whether they may do anything that only admins do in the app. An admin can lower what it takes for that, and seem
+/// to be none.
 fn is_admin(member: &RoomMember) -> bool {
-    match member.normalized_power_level() {
+    let high = match member.normalized_power_level() {
         UserPowerLevel::Infinite => true,
         UserPowerLevel::Int(level) => level >= Int::from(50),
         _ => false,
-    }
+    };
+    high || member.can_kick()
+        || member.can_ban()
+        || member.can_redact_other()
+        || member.can_send_state(StateEventType::RoomPowerLevels)
+        || member.can_send_state(StateEventType::RoomName)
 }
 
 /// Who has to become admin when this person goes, because no other admin would be left: whoever
@@ -2886,30 +2982,184 @@ async fn was_meant(room: &Room, user: &UserId, own: &EventId) -> Option<bool> {
     Some(false)
 }
 
-/// An app from before there were words made the group, and in it only admins can say whom they let in. An
-/// admin's new app puts that right.
-pub(crate) async fn let_everyone_say(room: &Room) -> Result<()> {
+/// What it takes to do something in a group, as the app sets it up: the first of these if there's none of them yet. The
+/// server has the same list, see hosting/server/nacre_events.py.
+const LEVELS: [(&str, &[i64]); 8] = [
+    ("users_default", &[0]),
+    ("events_default", &[0]),
+    ("state_default", &[50]),
+    ("ban", &[50]),
+    ("kick", &[50]),
+    ("redact", &[50]),
+    ("invite", &[0, 50]),
+    ("historical", &[100]),
+];
+const EVENTS: [(&str, &[i64]); 14] = [
+    (CALL_MEMBER, &[0]),
+    (let_in::PEOPLE, &[0]),
+    (DISAPPEARING, &[50, 0]),
+    ("m.room.avatar", &[50]),
+    ("m.room.canonical_alias", &[50]),
+    ("m.room.encryption", &[100]),
+    ("m.room.guest_access", &[100]),
+    ("m.room.history_visibility", &[100]),
+    ("m.room.join_rules", &[100]),
+    ("m.room.name", &[50]),
+    ("m.room.power_levels", &[100]),
+    ("m.room.server_acl", &[100]),
+    ("m.room.tombstone", &[100, 150]),
+    ("m.room.topic", &[50]),
+];
+
+/// Who may do what, as it should be. An admin can have changed it so that others can't write, call or say whom they
+/// let in, or so that somebody may do what admins do and seems to be none. Whoever is `gone` has no role any more, or
+/// they'd have it again as soon as anybody lets them in.
+///
+/// `mine` is the level of this user, or nothing if there's no limit. The server refuses a list that changes more.
+fn as_it_should_be(mut list: Value, mine: Option<i64>, gone: &[OwnedUserId]) -> Value {
+    let may = |level: i64| mine.is_none_or(|mine| level <= mine);
+    let put_right = |of: &mut serde_json::Map<String, Value>, what: &str, good: &[i64]| {
+        let Some(now) = of.get(what) else { return };
+        let level = now.as_i64();
+        if !level.is_some_and(|level| good.contains(&level))
+            && may(level.unwrap_or(0))
+            && may(good[0])
+        {
+            of.insert(what.to_owned(), good[0].into());
+        }
+    };
+    let Some(all) = list.as_object_mut() else {
+        return list;
+    };
+    for (what, good) in LEVELS {
+        put_right(all, what, good);
+    }
+    let events = all.entry("events").or_insert(json!({}));
+    if let Some(events) = events.as_object_mut() {
+        // An app from before there were words made the group, and in it only admins can say whom they let in.
+        events.entry(let_in::PEOPLE).or_insert(0.into());
+        // Without a level of its own that's only for admins as well.
+        events.entry(CALL_MEMBER).or_insert(0.into());
+        for (kind, good) in EVENTS {
+            put_right(events, kind, good);
+        }
+        events.retain(|kind, level| {
+            EVENTS.iter().any(|(known, _)| kind == known) || !may(level.as_i64().unwrap_or(0))
+        });
+    }
+    if let Some(users) = all.get_mut("users").and_then(Value::as_object_mut) {
+        // Nobody can take a role away from somebody who stands as high as they do.
+        let below = |level: i64| mine.is_none_or(|mine| level < mine);
+        users.retain(|user, level| {
+            let level = level.as_i64().unwrap_or(0);
+            let is_gone = gone.iter().any(|one| one.as_str() == user);
+            !below(level) || !is_gone && level == 100
+        });
+    }
+    list
+}
+
+/// The other settings of a group that an admin can change, and nobody sees: whether whoever knows its address comes in
+/// by themselves, or reads along who writes and who is in a call. And that it's encrypted at all, which an admin can
+/// delete, and then nobody who is new can write anything.
+fn is_as_it_should_be(kind: &StateEventType, content: &Value) -> bool {
+    match kind {
+        StateEventType::RoomJoinRules => content["join_rule"] == "invite",
+        StateEventType::RoomHistoryVisibility => ["invited", "joined", "shared"]
+            .iter()
+            .any(|one| content["history_visibility"] == *one),
+        StateEventType::RoomEncryption => content["algorithm"].is_string(),
+        _ => true,
+    }
+}
+
+/// An admin's app puts a group right in which another admin, or an older app, set something that the app never does.
+pub(crate) async fn put_right(room: &Room) -> Result<()> {
+    /// Another admin can go on and on. It isn't done more often than this.
+    const NOT_SO_OFTEN: Duration = Duration::from_secs(5 * 60);
+    static DONE: LazyLock<Mutex<HashMap<OwnedRoomId, Instant>>> = LazyLock::new(Default::default);
     let Ok(levels) = room.power_levels().await else {
         return Ok(());
     };
-    let people = TimelineEventType::from(let_in::PEOPLE);
     let own = room.own_user_id();
-    if levels.events.contains_key(&people)
-        || !levels.user_can_send_state(own, StateEventType::RoomPowerLevels)
-    {
+    if !levels.user_can_send_state(own, StateEventType::RoomPowerLevels) {
         return Ok(());
     }
-    let mut now = newest_roles(room).await?;
-    let events = now
-        .as_object_mut()
-        .map(|list| list.entry("events").or_insert(json!({})))
-        .and_then(Value::as_object_mut);
-    let Some(events) = events.filter(|events| !events.contains_key(let_in::PEOPLE)) else {
-        return Ok(());
+    let mine = match levels.for_user(own) {
+        UserPowerLevel::Int(level) => Some(level.into()),
+        _ => None,
     };
-    events.insert(let_in::PEOPLE.to_owned(), 0.into());
-    room.send_state_event_raw("m.room.power_levels", "", now)
-        .await?;
+    // After a time away this device can still think of somebody that they left, though they came again.
+    let mut gone = Vec::new();
+    if room.are_members_synced() {
+        let all = room
+            .members_no_sync(RoomMemberships::LEAVE | RoomMemberships::BAN)
+            .await?;
+        let has_role = |user: &UserId| levels.users.contains_key(user);
+        for user in all.iter().map(|member| member.user_id()) {
+            if has_role(user) && let_in::is_out(room, user).await {
+                gone.push(user.to_owned());
+            }
+        }
+    }
+    let known = async |kind: StateEventType| {
+        let raw = room.get_state_event(kind, "").await.ok()??;
+        let RawAnySyncOrStrippedState::Sync(raw) = raw else {
+            return None;
+        };
+        raw.get_field::<Value>("content").ok()?
+    };
+    let roles = known(StateEventType::RoomPowerLevels).await;
+    let are_wrong = roles.is_some_and(|now| as_it_should_be(now.clone(), mine, &gone) != now);
+    let mut wrong = Vec::new();
+    for (kind, content) in [
+        (
+            StateEventType::RoomJoinRules,
+            json!({ "join_rule": "invite" }),
+        ),
+        (
+            StateEventType::RoomHistoryVisibility,
+            json!({ "history_visibility": "invited" }),
+        ),
+        (StateEventType::RoomEncryption, encryption()),
+    ] {
+        if levels.user_can_send_state(own, kind.clone())
+            && known(kind.clone())
+                .await
+                .is_some_and(|now| !is_as_it_should_be(&kind, &now))
+        {
+            wrong.push((kind, content));
+        }
+    }
+    if !are_wrong && wrong.is_empty() {
+        return Ok(());
+    }
+    {
+        let mut done = DONE.lock().expect("not poisoned");
+        let id = room.room_id();
+        if done
+            .get(id)
+            .is_some_and(|last| last.elapsed() < NOT_SO_OFTEN)
+        {
+            return Ok(());
+        }
+        done.insert(id.to_owned(), Instant::now());
+    }
+    tracing::warn!("Somebody set up a group in a way that the app never does. That's put right");
+    for (kind, content) in wrong {
+        room.send_state_event_raw(&kind.to_string(), "", content)
+            .await?;
+    }
+    if are_wrong {
+        // Not while this user changes a role.
+        let _turn = ROLES.lock().await;
+        let now = newest_roles(room).await?;
+        let good = as_it_should_be(now.clone(), mine, &gone);
+        if good != now {
+            room.send_state_event_raw("m.room.power_levels", "", good)
+                .await?;
+        }
+    }
     Ok(())
 }
 
@@ -3123,6 +3373,78 @@ fn setting(event: &Value) -> timer::AtTheServer {
 mod tests {
     use matrix_sdk::ruma::user_id;
     use serde_json::json;
+
+    /// An admin who goes can leave a group in which nobody writes, or in which somebody is an admin without a word.
+    #[test]
+    fn an_admin_puts_right_what_another_one_changed() {
+        use super::as_it_should_be;
+        let (friend, gone) = ("@friend:x", user_id!("@gone:x").to_owned());
+        let good = json!({
+            "users": { "@ann:x": 100 }, "users_default": 0, "events_default": 0, "state_default": 50,
+            "ban": 50, "kick": 50, "redact": 50, "invite": 0, "historical": 100,
+            "events": { "io.github.orion2809.people": 0, "org.matrix.msc3401.call.member": 0, "m.room.name": 50,
+                "m.room.tombstone": 150, "io.github.orion2809.disappearing": 50 },
+        });
+        let one = std::slice::from_ref(&gone);
+        assert_eq!(as_it_should_be(good.clone(), Some(100), one), good);
+        let mut bad = good.clone();
+        for what in ["ban", "kick", "redact", "state_default"] {
+            bad[what] = 49.into();
+        }
+        bad["events_default"] = 100.into();
+        bad["events"]["io.github.orion2809.people"] = 100.into();
+        bad["events"]["org.matrix.msc3401.call.member"] = 100.into();
+        bad["events"]["m.room.name"] = "50".into();
+        bad["events"]["m.room.encrypted"] = 100.into();
+        bad["users"][friend] = 49.into();
+        assert_eq!(as_it_should_be(bad.clone(), Some(100), one), good);
+        // The server refuses a list in which an admin changes more than they may.
+        bad["users"]["@high:x"] = 100.into();
+        bad["users"][gone.as_str()] = 100.into();
+        bad["kick"] = 150.into();
+        let now = as_it_should_be(bad.clone(), Some(100), one);
+        assert_eq!(
+            (&now["kick"], &now["users"]["@gone:x"]),
+            (&json!(150), &json!(100))
+        );
+        assert_eq!(now["users"].get(friend), None);
+        // Whoever made the group may.
+        let now = as_it_should_be(bad, None, one);
+        assert_eq!(
+            (&now["kick"], now["users"].get("@gone:x")),
+            (&json!(50), None)
+        );
+        assert_eq!(now["users"]["@high:x"], 100);
+        // An app from before there were words.
+        let mut old = good.clone();
+        let events = old["events"].as_object_mut().unwrap();
+        events.remove("io.github.orion2809.people");
+        events.remove("org.matrix.msc3401.call.member");
+        assert_eq!(as_it_should_be(old, None, &[]), good);
+    }
+
+    #[test]
+    fn nobody_fills_the_list_with_invitations() {
+        let one =
+            |who: &str, invited: bool| json!({ "invited": invited, "inviter": { "user_id": who } });
+        let mut rooms = vec![one("@spam:x", true); 5000];
+        rooms.push(one("@ann:x", true));
+        rooms.extend((0..200).map(|n| one(&format!("@spam{n}:x"), true)));
+        rooms.push(one("", false));
+        super::only_some_invitations(&mut rooms);
+        let of = |who: &str| {
+            rooms
+                .iter()
+                .filter(|room| room["inviter"]["user_id"] == who)
+                .count()
+        };
+        assert_eq!(
+            (of("@spam:x"), of("@ann:x"), of(""), rooms.len()),
+            (4, 1, 1, 61)
+        );
+        assert_eq!(super::shortened("ä".repeat(60_000)).chars().count(), 256);
+        assert_eq!(super::shortened("Garden".to_owned()), "Garden");
+    }
 
     /// Synapse only says `M_UNKNOWN` then.
     #[test]

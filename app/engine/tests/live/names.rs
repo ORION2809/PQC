@@ -93,6 +93,19 @@ async fn nobody_speaks_under_the_name_of_somebody_else() {
     assert!(!kinds.contains(&&json!("unsupported")), "{kinds:?}");
     assert!(items(opened.clone()) <= before + 1, "{kinds:?}");
 
+    // One that sounds like the reader themselves stands with its address, also in the list. The o is a Russian one.
+    bob.run("account.set_profile", json!({ "name": "Y\u{43e}u" }))
+        .await;
+    says(&bob, &room, "I said yes").await;
+    alice
+        .until("whose words they are", "rooms.list", json!({}), |list| {
+            let rooms = list["rooms"].as_array().unwrap();
+            let one = rooms.iter().find(|one| one["id"] == *room).unwrap();
+            let words = &one["preview"];
+            words["content"]["text"] == "I said yes" && words["twin"] == true
+        })
+        .await;
+
     // A chat for two has the name of the person in it.
     let two = chat(&alice, &carol, &carol_id).await;
     says(&carol, &two, "Only us").await;

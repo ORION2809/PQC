@@ -91,8 +91,8 @@ function useChanged(room: string, seen: number) {
 
 /** People in a group whom nobody let in who belongs there. Only the server says that they’re in it. */
 function useStrangers(room: string, seen: number, newest?: string) {
-  const [strangers, setStrangers] = useState<string[]>([])
-  const ask = useAsking(() => run<{ people: string[] }>('rooms.strangers', { room }), ({ people }) => setStrangers(people))
+  const [strangers, setStrangers] = useState<{ people: string[]; out: string[] }>({ people: [], out: [] })
+  const ask = useAsking(() => run<{ people: string[]; out?: string[] }>('rooms.strangers', { room }), ({ people, out = [] }) => setStrangers({ people, out }))
   useEffect(() => void ask(), [room, seen, newest, ask])
   return strangers
 }
@@ -178,7 +178,7 @@ function OpenChat({ room }: { room: RoomSummary }) {
   // and a chat that was accepted a moment ago isn't known as one for two yet.
   // Who goes in or out of a call changes nothing there.
   const memberEvents = newestNote(chat?.items)
-  const strangers = useStrangers(room.id, seen, memberEvents)
+  const { people: strangers, out: takenOut } = useStrangers(room.id, seen, memberEvents)
   /** Whether the text box is there, and not one of the lines that stand in its place below. */
   const writable = !room.over && !(room.contact && (room.blocked || room.left)) && !changed.length && !strangers.length && room.encrypted && !keys.nobody
   useEffect(() => void reload(), [memberEvents, room.direct, room.people, room.name, room.avatar, details, reload])
@@ -226,7 +226,7 @@ function OpenChat({ room }: { room: RoomSummary }) {
         ) : changed.length > 0 ? (
           <Changed people={changed} nameOf={nameOf} />
         ) : strangers.length > 0 ? (
-          <Strangers room={room.id} people={strangers} nameOf={nameOf} mayRemove={!!info?.can.remove} />
+          <Strangers room={room.id} people={strangers} out={takenOut} nameOf={nameOf} mayRemove={!!info?.can.remove} />
         ) : !room.encrypted ? (
           <p ref={measured} className="blocked">This chat isn’t encrypted, so Nacre doesn’t send anything to it.</p>
         ) : keys.nobody ? (
@@ -310,7 +310,7 @@ function useWithheld(room: string, items: Item[]) {
   const inOrder = useInOrder()
   const newest = items.at(-1)?.id
   const many = items.length
-  /** Each time the newest 500 messages are looked through. In a lively group that would never stop. */
+  /** Each time the newest 500 messages are looked through, or all that are loaded. In a lively group that would never stop. */
   const asked = useRef({ room, at: 0 })
   useEffect(() => {
     const isNews = inOrder()
@@ -399,16 +399,18 @@ function useActs() {
   return { busy, act }
 }
 
-function Strangers({ room, people, nameOf, mayRemove }: { room: string; people: string[]; nameOf: (user: string) => string; mayRemove: boolean }) {
+function Strangers({ room, people, out, nameOf, mayRemove }: { room: string; people: string[]; out: string[]; nameOf: (user: string) => string; mayRemove: boolean }) {
   const { busy, act } = useActs()
   const names = people.map((user) => `${nameOf(user)} (${user})`).join(', ')
   const one = people.length === 1
+  // They were in it, and somebody whom the group trusts took them out, or they left. That's no question for the group.
+  const wereIn = people.every((user) => out.includes(user))
   return (
     <section ref={measured} className="changed" role="alert" data-testid="strangers">
       <ShieldAlert size={22} aria-hidden />
       <div>
-        <b>Nobody you know let {names} into this group.</b>
-        <p>The server says that {one ? 'they’re' : 'they are all'} in it, but no member’s app confirms it, or their own app said that they left. It would also look like this if the server had put someone in. Nothing is sent until you decide. Ask someone from the group in person or on the phone.</p>
+        <b>{wereIn ? `${names} ${one ? 'isn’t' : 'aren’t'} in this group any more.` : `Nobody you know let ${names} into this group.`}</b>
+        {wereIn ? <p>{one ? 'They were' : 'They were all'} taken out or left, but the server still shows them here. That can be over in a moment. Nothing is sent until it is, or until you decide. Only say that they belong here if someone from the group told you so in person or on the phone.</p> : <p>The server says that {one ? 'they’re' : 'they are all'} in it, but no member’s app confirms it, or their own app said that they left. It would also look like this if the server had put someone in. Nothing is sent until you decide. Ask someone from the group in person or on the phone.</p>}
         <div className="pair">
           <Button busy={busy === 'say'} onClick={() => act('say', [run('rooms.they_belong', { room, people })])}>I asked, {one ? 'they belong' : 'they all belong'} here</Button>
           {mayRemove && <Button look="main" busy={busy === 'do'} onClick={() => act('do', people.map((user) => run('rooms.remove', { room, user })))}>Remove {one ? 'them' : 'them all'}</Button>}

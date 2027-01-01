@@ -406,12 +406,28 @@ async fn look_for_changes_by_someone_who_was_ignored(fails_first: bool) {
             .event_id(event_id)
             .into_raw_timeline()
     };
-    let missed = vec![
+    let mut missed = vec![
         f.redaction(three).event_id(event_id!("$redaction")).into_raw_timeline(),
         f.text_msg("while ignored").event_id(event_id!("$new")).into_raw_timeline(),
+    ];
+    // Some that nobody opens can stand there, and they keep no real one away.
+    let alice: &ruma::UserId = User::Alice.into();
+    let closed = (0..21).map(|n| {
+        let content = json!({
+            "algorithm": "m.megolm.v1.aes-sha2", "ciphertext": "x", "session_id": "s",
+            "m.relates_to": { "rel_type": "m.replace", "event_id": two },
+        });
+        let event = json!({
+            "type": "m.room.encrypted", "event_id": format!("$closed{n}"), "sender": alice,
+            "origin_server_ts": 1, "content": content,
+        });
+        Raw::new(&event).unwrap().cast_unchecked()
+    });
+    missed.extend(closed);
+    missed.extend([
         edit(event_id!("$newer"), "two, changed again"),
         edit(event_id!("$older"), "two, changed"),
-    ];
+    ]);
     let kind = GlobalAccountDataEventType::IgnoredUserList;
     let nobody = IgnoredUserListEventContent::users([]);
     server
@@ -425,7 +441,8 @@ async fn look_for_changes_by_someone_who_was_ignored(fails_first: bool) {
     server
         .mock_room_messages()
         .ok(answer.events(missed.into_iter().chain(old.into_iter().rev()).collect::<Vec<_>>()))
-        .expect(1)
+        // More, because it looks for the keys of the closed ones.
+        .expect(1..)
         .mount()
         .await;
 
@@ -439,15 +456,16 @@ async fn look_for_changes_by_someone_who_was_ignored(fails_first: bool) {
     }
 
     for _ in 0..if fails_first { 600 } else { 50 } {
-        if room_event_cache.events().await.unwrap().len() == 6 {
+        if room_event_cache.events().await.unwrap().len() == 27 {
             break;
         }
         sleep(Duration::from_millis(20)).await;
     }
     let events = room_event_cache.events().await.unwrap();
-    let ids = events.iter().filter_map(|event| event.event_id()).collect::<Vec<_>>();
     // Of the changes to one message all come along: which of them counts, only their
     // author says.
+    let ids = events.iter().filter_map(|event| event.event_id());
+    let ids = ids.filter(|id| !id.as_str().starts_with("$closed")).collect::<Vec<_>>();
     let (older, newer) = (event_id!("$older"), event_id!("$newer"));
     assert_eq!(ids, [one, two, three, older, newer, event_id!("$redaction")]);
     assert!(events[2].raw().deserialize().unwrap().is_redacted());

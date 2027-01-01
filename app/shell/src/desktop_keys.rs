@@ -15,41 +15,58 @@ fn names<'a>(service: &'a str, user: &'a str) -> HashMap<&'a str, &'a str> {
     HashMap::from([("service", service), ("username", user)])
 }
 
+/// All that have this name. There are two if the person has chosen another keyring as their usual one since, and
+/// the system wrote the secret there once more.
+fn items<'a>(
+    store: &'a SecretService,
+    service: &str,
+    user: &str,
+) -> Result<Vec<Item<'a>>, Box<dyn std::error::Error + Send + Sync>> {
+    let mut named = names(service, user);
+    named.insert("target", "default");
+    let found = store.search_items(named)?;
+    let items: Vec<Item<'_>> = found.unlocked.into_iter().chain(found.locked).collect();
+    if !items.is_empty() {
+        return Ok(items);
+    }
+    // The very first versions wrote no target.
+    match store.get_default_collection() {
+        Ok(collection) => Ok(collection.search_items(names(service, user))?),
+        Err(Error::NoResult) => Ok(Vec::new()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// Nothing when there is none. Everything else that goes wrong is an error, because whoever hears
 /// “there is none” makes a new one, and what the old one closed can't be opened any more.
+///
+/// If there are several, they come one after the other, and the engine finds out which one fits.
 pub fn get(
     service: &str,
     user: &str,
 ) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error + Send + Sync>> {
     // The secret goes over the bus encrypted.
     let store = SecretService::connect(EncryptionType::Dh)?;
-    let mut named = names(service, user);
-    named.insert("target", "default");
-    let found = store.search_items(named)?;
-    let mut items: Vec<Item<'_>> = found.unlocked.into_iter().chain(found.locked).collect();
-    // The very first versions wrote no target.
-    let first;
-    if items.is_empty() {
-        first = match store.get_default_collection() {
-            Ok(collection) => Some(collection),
-            Err(Error::NoResult) => None,
-            Err(error) => return Err(error.into()),
-        };
-        if let Some(collection) = &first {
-            items = collection.search_items(names(service, user))?;
+    let mut all = Vec::new();
+    for item in items(&store, service, user)? {
+        // The system asks the person for their password if it has to.
+        if item.is_locked()? {
+            item.unlock()?;
+        }
+        all.push(item.get_secret()?);
+    }
+    Ok((!all.is_empty()).then(|| each_once(&all)))
+}
+
+/// Each secret once. One of 32 bytes has its place in it, whatever stands before it.
+fn each_once(all: &[Vec<u8>]) -> Vec<u8> {
+    let mut once: Vec<&[u8]> = Vec::new();
+    for one in all.iter().flat_map(|all| all.chunks(32)) {
+        if !once.contains(&one) {
+            once.push(one);
         }
     }
-    match items.as_slice() {
-        [] => Ok(None),
-        [item] => {
-            // The system asks the person for their password if it has to.
-            if item.is_locked()? {
-                item.unlock()?;
-            }
-            Ok(Some(item.get_secret()?))
-        }
-        _ => Err("the key storage holds two secrets under the same name".into()),
-    }
+    once.concat()
 }
 
 /// Whether this desktop has no key storage at all.
@@ -73,6 +90,17 @@ pub fn set(
     secret: &[u8],
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let store = SecretService::connect(EncryptionType::Dh)?;
+    // Where it was before. A second one in another place would stay as it is when this one changes.
+    let known = items(&store, service, user)?;
+    if !known.is_empty() {
+        for item in known {
+            if item.is_locked()? {
+                item.unlock()?;
+            }
+            item.set_secret(secret, "text/plain")?;
+        }
+        return Ok(());
+    }
     let collection = match store.get_default_collection() {
         // Nobody has kept anything there yet, for example after signing in without a password. The
         // system asks for a new password then.
@@ -88,4 +116,19 @@ pub fn set(
     let label = format!("{user}@{service}:default");
     collection.create_item(&label, named, secret, true, "text/plain")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::each_once;
+
+    #[test]
+    fn a_secret_that_is_in_two_places_comes_once() {
+        let (old, new) = (vec![1; 32], vec![2; 32]);
+        let both = [old.clone(), new.clone()].concat();
+        assert_eq!(each_once(&[both.clone(), both.clone()]), both);
+        assert_eq!(each_once(&[old.clone(), both.clone()]), both);
+        assert_eq!(each_once(&[old.clone()]), old);
+        assert_eq!(each_once(&[vec![1; 31]]).len(), 31);
+    }
 }
