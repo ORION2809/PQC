@@ -714,7 +714,10 @@ async fn bring_what_is_left(client: &Client) -> Result<()> {
     let all = client.clone();
     let mut coming = tokio::spawn(async move { whole_backup(&all).await });
     let came = tokio::time::timeout(Duration::from_secs(90), &mut coming).await;
+    let is_all = is_history_here(client).await.unwrap_or(false);
     let (why, is_coming) = match came {
+        // Another device is still filling it.
+        Ok(Ok(Ok(_))) if !is_all => ("more of it is still to come".to_owned(), false),
         Ok(Ok(Ok(_))) => {
             *FAILED.lock().expect("not poisoned") = None;
             return Ok(());

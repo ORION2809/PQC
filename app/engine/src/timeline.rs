@@ -1157,7 +1157,11 @@ impl Engine {
                 }
                 // Another device deleted this chat, and it goes on. What waited here since before that isn't sent any
                 // more. It can only go once the queue has put it down.
-                if let Some(until) = crate::gone::waits_from_before(&room).await {
+                let waits = crate::gone::waits_from_before(&room, has_news).await;
+                if let Some(crate::gone::Waits::WhoKnows) = waits {
+                    return Err(matrix_sdk::send_queue::TRY_AGAIN.to_owned());
+                }
+                if let Some(crate::gone::Waits::Until(until)) = waits {
                     let (engine, account) = (engine.clone(), Arc::downgrade(&active));
                     active.spawn(async move {
                         tokio::time::sleep(Duration::from_millis(500)).await;

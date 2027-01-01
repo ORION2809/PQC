@@ -929,7 +929,9 @@ impl SlidingSync {
                             Err(error) => {
                                 self.note_heard(None).await;
 
-                                if error.client_api_error_kind() == Some(&ErrorKind::UnknownPos) {
+                                if error.client_api_error_kind() == Some(&ErrorKind::UnknownPos)
+                                    || is_refused(&error)
+                                {
                                     // The Sliding Sync session has expired. Let's reset `pos`.
                                     self.expire_session().await;
                                 }
@@ -1022,6 +1024,16 @@ impl SlidingSync {
             }
         }
     }
+}
+
+/// Whether the server can't do anything with a request.
+///
+/// Not part of the upstream SDK, which goes on with the same position for ever
+/// then, also after the next start. A server that was put back from a backup, or
+/// exchanged, can have said one that it doesn't take itself.
+fn is_refused(error: &crate::Error) -> bool {
+    let error = error.as_client_api_error();
+    error.is_some_and(|error| error.status_code == ::http::StatusCode::BAD_REQUEST)
 }
 
 /// Identify whether an error indicates an invalid `next_batch` token.

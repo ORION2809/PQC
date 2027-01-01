@@ -99,10 +99,10 @@ async fn an_added_device_is_news_until_its_owner_knows_it() {
         .await;
 }
 
-/// The user says that a device isn't theirs. It gets nothing from that moment on, and the password is only needed to sign
-/// it out. Of one that has signed out by itself nobody asks any more.
+/// The user says that a device isn't theirs. One that is still signed in goes on until it's removed, and the app asks
+/// again until then. Of one that has signed out by itself nobody asks any more.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_strange_device_gets_nothing_from_the_no_on() {
+async fn a_strange_device_has_to_be_removed() {
     let Some(server) = server() else { return };
     let (alice, alice_id, recovery) = register(&server, "alice").await;
     for signs_out in [false, true] {
@@ -431,9 +431,20 @@ async fn a_key_of_a_removed_device_doesnt_take_the_backup_over() {
     tokio::time::sleep(crate::Duration::from_secs(4)).await;
     let remove = json!({ "device": id, "password": PASSWORD });
     phone.run("trust.remove_device", remove).await;
-    line.set(|_| None);
+    // The old backup stays at the server, as if that had refused to delete it.
+    let refused = Arc::new(Mutex::new(0));
+    let count = refused.clone();
+    line.set(move |request| {
+        let is_it = request.starts_with("DELETE") && request.contains("/room_keys/");
+        is_it.then(|| {
+            *count.lock().unwrap() += 1;
+            (403, json!({ "errcode": "M_FORBIDDEN", "error": "Not now" }))
+        })
+    });
     let start_over = json!({ "password": PASSWORD });
-    phone.run("trust.start_over", start_over).await;
+    // The new identity is there. That the old backup isn't gone may be said.
+    let _ = phone.engine.dispatch("trust.start_over", start_over).await;
+    assert!(*refused.lock().unwrap() > 0, "nobody tried to delete it");
     // It tries a waiting key once more a moment after it has started.
     let phone = phone.starts_again().await;
     tokio::time::sleep(crate::Duration::from_secs(9)).await;
@@ -521,6 +532,10 @@ async fn a_removed_device_can_have_a_key_that_nobody_told_the_phone_about() {
     writes(&phone).await;
     tokio::time::sleep(crate::Duration::from_secs(6)).await;
     assert!(freed.lock().unwrap().is_empty(), "they never came");
+    let is_shared = |now: &Value| now["backup"] == true && now["backup_shared"] == true;
+    phone
+        .until("the tablet's key", "trust.protection", json!({}), is_shared)
+        .await;
 
     // What only the backup has could be from the lost device. So it stays closed.
     to_phone.tell(|_, answer| {

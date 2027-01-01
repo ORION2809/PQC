@@ -340,7 +340,7 @@ export function BlockedBefore() {
   const one = people.length === 1
   const answer = (keep: string[]) => attempt(run('people.keep_blocked', { shown: people, people: keep }))
   return (
-    <Dialog title={one ? 'Keep this person blocked?' : 'Keep these people blocked?'} footer={
+    <Dialog sudden title={one ? 'Keep this person blocked?' : 'Keep these people blocked?'} footer={
       <>
         <Button look="plain" onClick={() => answer([])}>Unblock</Button>
         <Button look="main" onClick={() => answer(people)}>Keep blocked</Button>

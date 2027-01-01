@@ -419,9 +419,9 @@ async function hear(room: Room, voices: Voices) {
     watchAbsent()
     // Not in `look`: when a connection ends, the others go from it one after the other before it says so.
     // One that LiveKit has mended by itself is made anew in a moment, and that asks what was before.
-    if (room.state === 'connected' && !live.rebuilt) alone = ![...room.remoteParticipants.values()].some(belongs)
+    if (room.state === 'connected' && !live.rebuilt) alone = !hasCompany(room)
     // Another device of one's own isn't who the call is with.
-    if ([...room.remoteParticipants.values()].some((one) => belongs(one) && userOf(one.identity) !== userOf(room.localParticipant.identity))) aloneSince = null
+    if (hasCompany(room)) aloneSince = null
     const off = shownAsOff(room)
     times = off ? times + 1 : 0
     if (off && times > 3) {
@@ -1162,7 +1162,10 @@ async function leaveWhenLeft(room: Room) {
 async function leaveWhenOver(room: Room, words?: string) {
   await seeWhetherOver(room, words)
   // One that broke once more in the meantime asks again.
-  if (live?.room === room) unsure = false
+  if (live?.room !== room) return
+  unsure = false
+  // Only the user's own laptop is there, or somebody whom the server names and nobody hears.
+  if (!call.get()?.direct && call.get()?.since) void leaveWhenLeft(room)
 }
 
 /** Nobody has looked yet whether the others are still there, after a break. */

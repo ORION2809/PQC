@@ -166,10 +166,18 @@ fn copy_secret(window: tauri::WebviewWindow, text: String) -> Result<bool, Strin
         return Ok(true);
     }
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
-    if clipboard::copy_secret(&text) {
-        return Ok(true);
+    {
+        let _ = window;
+        let went = clipboard::copy_secret(&text);
+        went.then_some(true)
+            .ok_or_else(|| "another program holds the clipboard".to_owned())
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(
+        windows,
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
     {
         let _ = (window, text);
         Ok(false)

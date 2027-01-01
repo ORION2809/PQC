@@ -214,8 +214,12 @@ async fn a_chat_for_two_is_one_although_the_server_doesnt_say_so() {
     }
     for (one, text) in [(&alice, "Only for Bob"), (&bob, "Only for Alice")] {
         let send = json!({ "room": room, "text": text });
-        // It may be refused at once, or later.
-        let _ = one.engine.dispatch("timeline.send", send).await;
+        let refused = one
+            .engine
+            .dispatch("timeline.send", send)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, "someone_else");
     }
     carol.run("timeline.open", json!({ "room": room })).await;
     sleep(WHILE).await;
@@ -415,7 +419,8 @@ async fn a_removed_device_that_was_hidden_gets_nothing() {
     let keys = all["device_keys"][&user][&id].clone();
     assert!(keys.is_object(), "{all:#}");
     let shown = Arc::new(AtomicBool::new(false));
-    let (now, own, name) = (shown.clone(), user.clone(), id.clone());
+    let again = Arc::new(AtomicBool::new(false));
+    let (now, own, name, did) = (shown.clone(), user.clone(), id.clone(), again.clone());
     liar.tell(move |path, answer| {
         if !path.contains("/keys/query") || answer["device_keys"][&own].is_null() {
             return;
@@ -424,19 +429,29 @@ async fn a_removed_device_that_was_hidden_gets_nothing() {
         devices.remove(&name);
         if now.load(Ordering::Relaxed) {
             devices.insert(name.clone(), keys.clone());
+            did.store(true, Ordering::Relaxed);
         }
     });
     // A new device of hers makes the phone ask.
     let sign_in = json!({ "server": server, "username": user, "password": PASSWORD });
     let tablet = Device::new().await;
     tablet.run("account.login", sign_in.clone()).await;
-    sleep(WHILE).await;
+    phone
+        .until("that it's hidden", "trust.devices", json!({}), |list| {
+            let all = list["devices"].as_array().unwrap();
+            all.len() > 1
+                && !all
+                    .iter()
+                    .any(|one| one["id"] == *id && one["mark"].is_string())
+        })
+        .await;
     let remove = json!({ "device": id, "password": PASSWORD });
     phone.run("trust.remove_device", remove).await;
     shown.store(true, Ordering::Relaxed);
     let another = Device::new().await;
     another.run("account.login", sign_in).await;
     sleep(WHILE).await;
+    assert!(again.load(Ordering::Relaxed), "it was never shown again");
 
     liar.take(|_| true);
     phone

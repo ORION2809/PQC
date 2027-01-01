@@ -112,7 +112,7 @@ async fn nobody_speaks_under_the_name_of_somebody_else() {
     // A chat for two has the name of the person in it.
     let two = chat(&alice, &carol, &carol_id).await;
     says(&carol, &two, "Only us").await;
-    alice.sees(&two, "Only us").await;
+    alice.sees_whatever_is_missing(&two, "Only us").await;
     alice
         .until("the chat's name", "rooms.list", json!({}), |list| {
             let rooms = list["rooms"].as_array().unwrap();

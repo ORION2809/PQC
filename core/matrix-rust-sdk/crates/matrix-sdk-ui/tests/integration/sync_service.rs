@@ -28,7 +28,10 @@ use ruma::presence::PresenceState;
 use serde_json::json;
 use stream_assert::{assert_next_matches, assert_pending};
 use tokio::{sync::Notify, time::timeout};
-use wiremock::{Match as _, Mock, MockGuard, MockServer, Request, ResponseTemplate};
+use wiremock::{
+    Match as _, Mock, MockGuard, MockServer, Request, ResponseTemplate,
+    matchers::{method, path},
+};
 
 use crate::sliding_sync::{
     PartialSlidingSyncRequest, SlidingSyncMatcher, assert_sliding_sync_presence_for_conn_ids,
@@ -517,6 +520,51 @@ async fn test_sync_service_expired_encryption_session_restarts() {
 #[async_test]
 async fn test_sync_service_offline_mode_expired_session_restarts() {
     assert_expired_session_restarts("room-list", true).await;
+}
+
+/// The server gives out a position that it doesn't take itself, and says so in
+/// other words than that the session has expired.
+#[async_test]
+async fn test_a_refused_position_isnt_asked_for_ever() {
+    let mock_server = MatrixMockServer::new().await;
+    let client = mock_server.client_builder().build().await;
+    let sync_service = SyncService::builder(client).with_offline_mode().build().await.unwrap();
+
+    let goes_on = Arc::new(Notify::new());
+    Mock::given(SlidingSyncMatcher)
+        .respond_with({
+            let goes_on = goes_on.clone();
+            let refused = AtomicBool::new(false);
+            move |request: &Request| {
+                let partial_request: PartialSlidingSyncRequest = request.body_json().unwrap();
+                let is_it = partial_request.conn_id.as_deref() == Some("room-list");
+                let position = request.url.query_pairs().find(|(name, _)| name == "pos");
+                if is_it && position.is_some_and(|(_, value)| value == "odd") {
+                    refused.store(true, Ordering::SeqCst);
+                    return ResponseTemplate::new(400).set_body_json(json!({
+                        "errcode": "M_UNKNOWN",
+                        "error": "Invalid stream token",
+                    }));
+                }
+                let pos = if is_it && !refused.load(Ordering::SeqCst) { "odd" } else { "1" };
+                if is_it && pos == "1" {
+                    goes_on.notify_one();
+                }
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "pos": pos }))
+                    .set_delay(Duration::from_millis(50))
+            }
+        })
+        .mount(&mock_server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/_matrix/client/versions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "versions": ["v1.11"] })))
+        .mount(&mock_server)
+        .await;
+
+    sync_service.start().await;
+    timeout(Duration::from_secs(5), goes_on.notified()).await.expect("it asks for ever");
 }
 
 /// Fails the first request of the `expired_conn_id` connection with an expired

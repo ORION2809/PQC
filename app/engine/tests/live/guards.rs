@@ -109,7 +109,7 @@ async fn only_ones_own_devices_say_what_is_gone_and_where_the_backup_is() {
         (request.starts_with("GET") && request.contains("/room_keys/version"))
             .then(|| (200, theirs.clone()))
     });
-    let content = json!({ "key": key.to_base64().to_string() });
+    let content = json!({ "key": key.to_base64().to_string(), "made": true });
     mallory
         .note(&alice_id, "io.github.orion2809.backup_key", content)
         .await;
@@ -152,25 +152,64 @@ async fn a_calls_keys_stay_with_the_people_in_it() {
     );
     let mut events = alice.engine.events();
     let call = alice.run("calls.join", json!({ "room": room })).await["call"].clone();
+    let hers = alice.run("app.state", json!({})).await["device_id"].clone();
+    let visit = async || {
+        use matrix_sdk::ruma::api::client::state::get_state_events::v3::Request;
+        let id = matrix_sdk::ruma::RoomId::parse(&room).unwrap();
+        for _ in 0..40 {
+            let all = member.client.send(Request::new(id.clone())).await.unwrap();
+            let all = all
+                .room_state
+                .iter()
+                .filter_map(|one| one.get_field::<Value>("content").ok()?);
+            let mut all = all.filter(|one| one["device_id"] == hers);
+            let found =
+                all.find_map(|one| one["io.github.orion2809.visit"].as_str().map(str::to_owned));
+            if let Some(visit) = found {
+                return visit;
+            }
+            sleep(Duration::from_millis(250)).await;
+        }
+        panic!("Alice isn't in the call");
+    };
+    let visit = visit().await;
     // Someone who is in the chat, but not in the call, asks for its key.
-    let ask = json!({ "room": room, "call": call });
+    let ask = json!({ "room": room, "call": call, "visit": "theirs" });
     member
         .note(&alice_id, "io.github.orion2809.call.key.ask", ask)
         .await;
     // And someone who isn't in the chat sends one.
-    let key = json!({ "room": room, "call": call, "index": 0, "key": "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=" });
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let key = json!({
+        "room": room, "call": call, "index": 0, "key": "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=",
+        "made": now.unwrap().as_millis() as u64, "visits": [visit],
+    });
     stranger
+        .note(&alice_id, "io.github.orion2809.call.key", key.clone())
+        .await;
+    sleep(ARRIVED).await;
+    let is_anothers = |event: &nacre_engine::Event| {
+        event.event == "calls.key" && !event.data.to_string().contains(&alice_id)
+    };
+    let others: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+        .filter(is_anothers)
+        .collect();
+    member
         .note(&alice_id, "io.github.orion2809.call.key", key)
         .await;
     sleep(ARRIVED).await;
+    let is_known = std::iter::from_fn(|| events.try_recv().ok()).any(|event| is_anothers(&event));
     alice.run("calls.leave", json!({})).await;
-    let others: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
-        .filter(|event| event.event == "calls.key" && !event.data.to_string().contains(&alice_id))
-        .collect();
     assert!(others.is_empty(), "{others:?}");
-    let got = got.lock().unwrap();
-    let keys = got.iter().filter(|kind| kind.ends_with(".call.key"));
-    assert_eq!(keys.count(), 0);
+    {
+        let got = got.lock().unwrap();
+        let keys = got.iter().filter(|kind| kind.ends_with(".call.key"));
+        assert_eq!(keys.count(), 0);
+    }
+    assert!(
+        is_known,
+        "the very same key doesn't count from a member either"
+    );
 }
 
 /// Takes the word that a chat is encrypted out of everything the server says.
@@ -852,6 +891,8 @@ async fn what_waited_in_a_deleted_chat_isnt_sent_into_the_next_one() {
     laptop.run("timeline.send", send).await;
     sleep(ARRIVED).await;
     phone.run("rooms.leave", json!({ "room": room })).await;
+    // Nobody is asked back within the second, and that's how exactly the server's time is known.
+    sleep(ARRIVED).await;
     let back = json!({ "room": room, "user": bob_id });
     alice.run("rooms.invite", back).await;
     phone

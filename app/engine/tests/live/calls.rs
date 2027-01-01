@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 use tokio::sync::broadcast::Receiver;
 
-use crate::{Between, Device, Duration, forger::Liar, group, register, server};
+use crate::{Between, ByHand, Device, Duration, forger::Liar, group, register, server};
 
 /// What the server does with the encrypted messages from one person to a device.
 #[derive(Default)]
@@ -55,6 +55,21 @@ async fn keys(events: &mut Receiver<nacre_engine::Event>, from: &Value, within: 
     }
 }
 
+/// The server answers when there's something new, and hands out what it kept with that.
+async fn hands_out(post: &Mutex<Post>, one: Value, by: &ByHand, to: &str) {
+    post.lock().unwrap().gives.push(one);
+    for id in 0..20 {
+        let path = format!("sendToDevice/m.dummy/{id}{:p}{}", post, to.len());
+        let messages = json!({ "messages": { to: { "*": {} } } });
+        by.ask("PUT", &path, messages).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        if post.lock().unwrap().gives.is_empty() {
+            return;
+        }
+    }
+    panic!("the app never got it");
+}
+
 /// Needs `NACRE_CALL_SERVICE` as well.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_key_that_was_held_back_opens_nothing() {
@@ -64,11 +79,12 @@ async fn a_key_that_was_held_back_opens_nothing() {
         return;
     }
     let liar = Liar::new(&server).await;
-    let ((alice, _, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+    let ((alice, alice_id, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
         register(&liar.address, "alice"),
         register(&server, "bob"),
         register(&server, "carol")
     );
+    let hand = ByHand::new(&server, &carol_id).await;
     let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
     let join = json!({ "room": room });
     let both = async |who: &Device| {
@@ -104,7 +120,7 @@ async fn a_key_that_was_held_back_opens_nothing() {
     keys(&mut heard, &bobs, 3).await;
     carol.run("calls.leave", json!({})).await;
     keys(&mut heard, &bobs, 3).await;
-    post.lock().unwrap().gives.push(held[0].clone());
+    hands_out(&post, held[0].clone(), &hand, &alice_id).await;
     let came = keys(&mut heard, &bobs, 4).await;
     assert!(came.is_empty(), "the old key is back: {came:?}");
 
@@ -113,7 +129,7 @@ async fn a_key_that_was_held_back_opens_nothing() {
     post.lock().unwrap().holds = true;
     alice.run("calls.join", join.clone()).await;
     both(&alice).await;
-    post.lock().unwrap().gives.push(held[1].clone());
+    hands_out(&post, held[1].clone(), &hand, &alice_id).await;
     let came = keys(&mut heard, &bobs, 4).await;
     assert!(came.is_empty(), "an old call plays: {came:?}");
     post.lock().unwrap().holds = false;

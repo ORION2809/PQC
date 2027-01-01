@@ -1288,25 +1288,61 @@ async fn a_file_goes_only_with_the_message_it_came_with() {
     // app signs its deletions, and says so inside the encryption.
     let event = first["event"].clone();
     let proof = format!("io.github.orion2809.deletion.1:{}", "A".repeat(86));
+    // And one that says rightly which message it means, as the server can see that.
+    let session = {
+        use matrix_sdk::ruma::api::client::room::get_room_event::v3::Request;
+        let message = Request::new(
+            room.try_into().unwrap(),
+            serde_json::from_value(event.clone()).unwrap(),
+        );
+        let message = carol.client.send(message).await.unwrap().event;
+        message.get_field::<Value>("content").unwrap().unwrap()["session_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let names: Vec<_> = (0..8).map(|number| format!("{session}:{number}")).collect();
+    let named = format!(
+        "io.github.orion2809.deletion.2:{} {}",
+        "A".repeat(86),
+        names.join(" ")
+    );
+    let mut number = 0;
     for (sender, reason) in [
         ("@nobody:pqc.localhost", None),
         (alice_id.as_str(), None),
         (alice_id.as_str(), Some(proof)),
+        (alice_id.as_str(), Some(named)),
     ] {
-        let answers = Mutex::new(0);
+        let answers = Arc::new(Mutex::new(0));
+        let lies = answers.clone();
+        number += 1;
         let invented = json!({ "pos": "0", "rooms": { room: { "timeline": [{
-            "type": "m.room.redaction", "event_id": format!("$invented{}", reason.is_some()),
+            "type": "m.room.redaction", "event_id": format!("$invented{number}"),
             "sender": sender, "origin_server_ts": 1_700_000_000_000_u64, "redacts": event,
             "content": { "redacts": event, "reason": reason },
         }] } } });
         between.set(move |request| {
-            let mut answers = answers.lock().unwrap();
-            if request.contains("/sync") && *answers < 6 {
-                *answers += 1;
+            let mut lies = lies.lock().unwrap();
+            if request.contains("/sync") && *lies < 6 {
+                *lies += 1;
                 return Some((200, invented.clone()));
             }
             forgotten(request)
         });
+        // The app asks again only once the server has answered, and that it does when there's something new.
+        let something = json!({ "room": room, "text": format!("Something new {number}") });
+        alice.run("timeline.send", something).await;
+        for _ in 0..60 {
+            if *answers.lock().unwrap() > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        assert!(
+            *answers.lock().unwrap() > 0,
+            "the server never said number {number}"
+        );
         tokio::time::sleep(Duration::from_secs(5)).await;
         bob.sees(room, "The pier").await;
         assert!(
@@ -1695,18 +1731,20 @@ async fn only_a_few_requests_to_compare_get_through_and_none_from_blocked_people
         tokio::time::sleep(Duration::from_secs(1)).await;
         alice.run("trust.verify_cancel", asked).await;
     };
+    let mut asked = || {
+        let all = std::iter::from_fn(|| events.try_recv().ok());
+        all.filter(|one| one.event == "trust.verification" && one.data["step"] == "asked")
+            .count()
+    };
     ask().await;
     tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(asked(), 0, "somebody who is blocked got through");
     block(false).await;
     for _ in 0..7 {
         ask().await;
     }
     tokio::time::sleep(Duration::from_secs(2)).await;
-    let mut asked = 0;
-    while let Ok(event) = events.try_recv() {
-        asked += usize::from(event.event == "trust.verification" && event.data["step"] == "asked");
-    }
-    assert_eq!(asked, 5);
+    assert_eq!(asked(), 5);
 }
 
 /// Bob gets a new identity while Alice still looks at the one before it.
