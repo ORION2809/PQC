@@ -1077,13 +1077,13 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 1226 | After a break, what waited in a chat for two goes three seconds later if there are other devices of this person | One of them can have blocked the contact meanwhile, and says so a moment later |
 | 1227 | Read receipts go only to those to whom a message would go | Somebody in a contact’s place would see when the user looks |
 | 1228 | While a message is being changed, the line above the text box says when that message goes, and not what counts for new ones | A change goes with the message |
-| 1229 | A message that waited on a device for over a week isn’t sent by itself. It says so, and “Try again” sends it | The others see today’s date on it, and what the user said since on another device can be gone from the server |
+| 1229 | A message that waited on a device that was away for over a week isn’t sent by itself. It says so, and “Try again” sends it | The others see today’s date on it, and what the user said since on another device can be gone from the server |
 | 1230 | A device that was away for longer than the server keeps things asks whether somebody is blocked whom only the account’s list names, and takes over that read receipts are off | It would undo what was said meanwhile |
 | 1231 | If one of the user’s other devices didn’t answer for a month, it’s asked once more as soon as it says anything | What it knows was lost otherwise |
 | 1232 | A pin that was set without a connection doesn’t count if the chat was pinned or unpinned on another device meanwhile | The later one counts |
 | 1233 | One address has at most 600 questions open at nginx, and news are asked for under a limit for each address too | One visitor could take all connections of a server |
 | 1234 | Each person sends 20 files a minute at most, after the first 600, and the disk counts as full when its places for files are | Tiny files fill a disk as well |
-| 1235 | No service can listen where another one belongs | Whoever broke into one could take the place of Synapse while that starts again |
+| 1235 | No service can listen where another one belongs, nor answer from there | Whoever broke into one could take the place of Synapse while that starts again |
 | 1236 | The nightly copies hold no sign-ins and no invite codes | None of them counts after a copy is put back, and a thief could use them |
 | 1237 | nginx runs in a corner of its own like the other services | It hears everybody first |
 | 1238 | What the services write down goes to one place only | It was kept a second time, and for longer than promised |

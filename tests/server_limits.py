@@ -10,14 +10,17 @@ import http.client
 import json
 import os
 import pwd
+import re
 import secrets
 import socket
 import ssl
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import zlib
+from pathlib import Path
 
 NAME = open("/etc/nacre/name").read().strip()
 TURN = open("/etc/nacre/turn-name").read().strip()
@@ -656,6 +659,28 @@ for hello in (b"\x16\x03\x01", b""):
 for one in ("synapse", "livekit", "caddy", "nacre-ticket", "nginx"):
     shown = subprocess.run(["systemctl", "show", "-p", "MemoryMax,RestrictNamespaces,NoNewPrivileges", one], check=True, capture_output=True, text=True).stdout
     fits("infinity" not in shown and "RestrictNamespaces=no" not in shown, f"{one} has its own corner", shown)
+
+    begun = subprocess.run(["systemctl", "show", "-p", "MainPID", "--value", one], check=True, capture_output=True, text=True).stdout.strip()
+    fits("NoNewPrivs:\t1" in Path(f"/proc/{begun}/status").read_text(), f"{one} runs in it")
+
+# Each can't listen where another one belongs, and nothing that it says from there gets anywhere.
+for one, theirs in (("livekit", 8008), ("nacre-ticket", 8009), ("synapse", 8090), ("caddy", 8008), ("www-data", 7880)):
+    first = subprocess.run(["iptables", "-S", "OUTPUT"], check=True, capture_output=True, text=True).stdout
+    number = pwd.getpwnam(one).pw_uid
+    rule = [line for line in first.splitlines() if f"--uid-owner {number} " in line and "REJECT" in line]
+    fits(any(re.search(rf"[ ,]{theirs}[, ]", line) for line in rule), f"{one} doesn't get to speak for another service", first)
+    unit = "nginx" if one == "www-data" else one
+    shown = subprocess.run(["systemctl", "show", "-p", "SocketBindDeny", unit], check=True, capture_output=True, text=True).stdout
+    fits(f":{theirs}" in shown or f"tcp:{theirs}" in shown, f"nor {unit} to take its place", shown)
+
+# Nobody can go on as somebody else with a copy of the database.
+with tempfile.TemporaryDirectory() as place:
+    made = subprocess.run(["nacre-copy", f"{place}/copy"], capture_output=True, text=True)
+    fits(made.returncode == 0, "a copy is made", made.stderr)
+    inside = subprocess.run(["pg_restore", "-l", f"{place}/copy"], check=True, capture_output=True, text=True).stdout
+    held = set(re.findall(r"TABLE DATA public (\S+)", inside))
+    fits({"users", "events", "devices"} <= held, "with what belongs in it", held)
+    fits(not {one for one in held if "token" in one and one != "threepid_validation_token" or one.startswith("ui_auth")}, "and without the sign-ins", held)
 
 # Nothing of this is to be left for the tests after it.
 _, proof = ask("POST", f"{CLIENT}/user/{ben['user_id']}/openid/request_token", {}, ben["access_token"])

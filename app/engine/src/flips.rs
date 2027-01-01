@@ -155,13 +155,17 @@ impl Engine {
         let id = room.room_id().to_owned();
         {
             let mut all = active.flips.all();
+            // The server can know of one that it didn't confirm. So what it shows later isn't from another device for sure.
+            let is_sure = !all
+                .iter()
+                .any(|flip| flip.room == id && flip.what == what && !flip.told);
             all.retain(|flip| flip.room != id || flip.what != what);
             all.push(Flip {
                 room: id.clone(),
                 what,
                 on,
                 read: active.reads.read_to(room),
-                was: Some(room.is_favourite()).filter(|_| what == What::Pinned),
+                was: Some(room.is_favourite()).filter(|_| what == What::Pinned && is_sure),
                 told: false,
                 press,
             });

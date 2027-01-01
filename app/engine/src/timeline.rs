@@ -1316,7 +1316,8 @@ impl Engine {
         }
         // It shows today's date to those who get it. And what the user said since on another device, such as that they
         // deleted this chat, can be gone from the server.
-        let is_late = written.saturating_add(TOO_LATE) < crate::let_in::right_now();
+        let is_late = written.saturating_add(TOO_LATE) < crate::let_in::right_now()
+            && crate::absence::was_long_since(&active.client, written).await;
         if is_late && !sent::is_there_already(room, message).await {
             return Err(sent::WAITED.to_owned());
         }

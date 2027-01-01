@@ -1910,7 +1910,6 @@ pub(crate) async fn call_it(room: &Room, name: &str, is_there: bool, press: &Pre
     Ok(())
 }
 
-/// What the group is called, if somebody in it signed that.
 /// Whether this user gave the group its name at the server after the one that is known here.
 pub(crate) async fn was_named_later(room: &Room) -> bool {
     use matrix_sdk_base::deserialized_responses::RawAnySyncOrStrippedState::Sync;
@@ -1927,6 +1926,7 @@ pub(crate) async fn was_named_later(room: &Room) -> bool {
         && by.is_some_and(|by| by == *room.own_user_id())
 }
 
+/// What the group is called, if somebody in it signed that.
 pub(crate) async fn name(room: &Room) -> Option<String> {
     let book: Book = load(&room.client(), &key(room)).await.ok()?;
     Some(book.named?.name).filter(|name| !name.is_empty())

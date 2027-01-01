@@ -13,7 +13,7 @@ PrivateTmp=yes
 PrivateDevices=yes
 # It becomes the user postgres for the copy itself.
 CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_DAC_OVERRIDE
-ReadWritePaths=/var/backups /var/lib/nacre /run
+ReadWritePaths=/var/backups /var/lib/nacre /run /var/log
 ProtectProc=invisible
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

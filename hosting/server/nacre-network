@@ -25,7 +25,7 @@ done
 while read -r who theirs; do
   way=(OUTPUT -o lo -p tcp -m multiport --sports "$theirs" -m owner --uid-owner "$who" -j REJECT)
   id "$who" > /dev/null 2>&1 || continue
-  iptables -C "${way[@]}" 2> /dev/null || iptables -A "${way[@]}" || echo "nacre-network: $who isn't kept from other services' ports"
+  iptables -C "${way[@]}" 2> /dev/null || iptables -I "${way[@]}" || echo "nacre-network: $who isn't kept from other services' ports"
 done <<'END'
 synapse 5349,7880,8009,8010,8090,8443,8444
 livekit 8008,8009,8010,8090,8443,8444

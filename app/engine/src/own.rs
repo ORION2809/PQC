@@ -1125,7 +1125,9 @@ impl ToAsk {
             return false;
         }
         self.tries = 0;
-        self.asked.remove(by)
+        // Nor is it in there if nothing that was sent to it got out.
+        self.asked.remove(by);
+        true
     }
 
     fn anew(before: Option<Self>, since: u64, now: u64) -> Self {
@@ -2289,6 +2291,8 @@ mod tests {
         assert!(!to_ask.sleeps());
         (to_ask.asked, to_ask.tries, to_ask.at) = (both().collect(), 1, Some(day(200)));
         assert!(!to_ask.it_speaks("phone", day(200)), "its answer is coming");
+        to_ask.asked.remove("phone");
+        assert!(to_ask.it_speaks("phone", day(202)), "it was never reached");
         for round in 0..200 {
             to_ask.read_a_part("phone", round, (None, None));
         }

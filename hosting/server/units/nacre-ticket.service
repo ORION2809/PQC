@@ -29,6 +29,14 @@ RemoveIPC=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
+# None of them can take the place of another service while that starts again. See nacre-network as well.
+SocketBindDeny=tcp:5349
+SocketBindDeny=tcp:7880
+SocketBindDeny=tcp:8008
+SocketBindDeny=tcp:8009
+SocketBindDeny=tcp:8010
+SocketBindDeny=tcp:8443
+SocketBindDeny=tcp:8444
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 MemoryDenyWriteExecute=yes
 # It talks to this machine only.

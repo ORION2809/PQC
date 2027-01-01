@@ -18,6 +18,8 @@ use crate::{
 const LAST_ONLINE: &[u8] = b"nacre.last_online";
 /// The same by the clock of this device and by the server's, each for itself.
 const LAST_BY_BOTH: &[u8] = b"nacre.absence.both";
+/// The last time that this device was away for long by both clocks: since when, and when it was back.
+const LAST_LONG: &[u8] = b"nacre.absence.long";
 /// This app turned out to be put back to an older state, and nobody has read that yet.
 const WENT_BACK: &[u8] = b"nacre.went_back";
 /// From when until when this device was away, while it isn't known yet how long the server keeps messages.
@@ -61,6 +63,30 @@ fn long_ago(before: Option<(u64, u64)>, now: (u64, u64)) -> Option<u64> {
     let is_long =
         now.0.saturating_sub(here) > LONG || is_known && now.1.saturating_sub(there) > LONG;
     is_long.then_some(if is_known { here.min(there) } else { here })
+}
+
+/// Whether it was away for long by every clock that is known. One of them can have been wrong for a while.
+fn for_long(before: (u64, u64), now: (u64, u64)) -> bool {
+    let (here, there) = before;
+    let is_known = there > 0 && now.1 > 0;
+    now.0.saturating_sub(here) > LONG && (!is_known || now.1.saturating_sub(there) > LONG)
+}
+
+/// Whether this device was away for over a week after that was written. What a wrong clock wrote down a minute ago can look
+/// as old.
+pub(crate) async fn was_long_since(client: &Client, written: u64) -> bool {
+    let store = client.state_store();
+    // In this order, since they are written down the other way round.
+    let both = store.get_custom_value(LAST_BY_BOTH).await.ok().flatten();
+    let both = both.and_then(|one| serde_json::from_slice::<(u64, u64)>(&one).ok());
+    let there = crate::clock::there_for_sure().unwrap_or(0);
+    let now = (now(), there.max(crate::clock::latest()));
+    if both.is_some_and(|before| for_long(before, now)) {
+        return true;
+    }
+    let long = store.get_custom_value(LAST_LONG).await.ok().flatten();
+    let back = long.and_then(|back| serde_json::from_slice::<u64>(&back).ok());
+    back.is_some_and(|back| written < back)
 }
 
 impl Active {
@@ -235,7 +261,14 @@ impl Engine {
         let before = before.and_then(|one| serde_json::from_slice::<(u64, u64)>(&one).ok());
         if let Some(since) = long_ago(before, now) {
             let since = last.map_or(since, |last| last.min(since));
-            if let Err(error) = crate::own::note_absence(&active.client, since).await {
+            let noted = async {
+                crate::own::note_absence(&active.client, since).await?;
+                if before.is_some_and(|before| for_long(before, now)) {
+                    save_one(active, LAST_LONG, &now.0.max(now.1)).await?;
+                }
+                Ok::<_, Error>(())
+            };
+            if let Err(error) = noted.await {
                 return tracing::warn!("The other devices are asked later: {error}");
             }
         }
@@ -313,6 +346,19 @@ async fn save_one(active: &Active, key: &[u8], value: &(impl Serialize + ?Sized)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clock_that_was_wrong_for_a_while_is_no_absence() {
+        let at = |here, there| (here * DAY, there * DAY);
+        assert!(for_long(at(100, 100), at(109, 109)));
+        assert!(!for_long(at(100, 100), at(105, 105)));
+        // The battery was empty, and the clock began anew. Then it's right again.
+        assert!(!for_long(at(100, 100), at(10, 101)));
+        assert!(!for_long(at(10, 101), at(101, 101)));
+        // The server can't say it alone either, and where it hasn't told the time the clock here counts.
+        assert!(!for_long(at(100, 100), at(101, 200)));
+        assert!(for_long((100 * DAY, 0), at(109, 109)));
+    }
 
     #[test]
     fn only_what_the_server_has_forgotten_is_missing() {
