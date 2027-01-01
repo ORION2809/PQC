@@ -46,7 +46,7 @@ use matrix_sdk_base::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{
-    sync::{Mutex, Notify},
+    sync::{Mutex, Notify, oneshot},
     task::AbortHandle,
 };
 use url::Url;
@@ -704,7 +704,14 @@ impl Engine {
                     let ring = self.start_ringing(&room, &call, video).await?;
                     // From here on hanging up can take it back.
                     *open.rings.lock().await = Some(ring.event.clone());
-                    self.tell_devices(active, &room, RING_EVENT, &ring).await;
+                    let (engine, id) = (self.clone(), room.room_id().to_owned());
+                    let missed = self.tell_devices(active, &room, RING_EVENT, &ring).await;
+                    active.spawn(async move {
+                        // The chat shows that somebody called. But nothing rings there now.
+                        if missed.await.unwrap_or(false) {
+                            engine.emit("calls.rings_nowhere", json!({ "room": id }));
+                        }
+                    });
                     Ok::<_, Error>(ring.event)
                 };
                 tokio::select! {
@@ -1453,13 +1460,16 @@ impl Engine {
 
     /// Send something to all other approved devices of the people in a chat,
     /// the user's own included.
+    ///
+    /// The answer comes once it isn't tried any more: whether it reached no device of anybody else.
     async fn tell_devices(
         &self,
         active: &Active,
         room: &Room,
         kind: &str,
         message: &impl Serialize,
-    ) {
+    ) -> oneshot::Receiver<bool> {
+        let (say, missed) = oneshot::channel();
         let encryption = active.client.encryption();
         let mut devices: Vec<Device> = Vec::new();
         // Somebody may have been removed a moment ago.
@@ -1490,13 +1500,19 @@ impl Engine {
         }
         if devices.is_empty() {
             tracing::warn!("{kind} has no device to go to");
-            return;
+            let _ = say.send(true);
+            return missed;
         }
+        let own = room.own_user_id().to_owned();
+        let of_others =
+            move |all: &[Device]| all.iter().filter(|device| device.user_id() != own).count();
+        let asked = of_others(&devices);
         let content: Raw<AnyToDeviceEventContent> =
             Raw::new(message).expect("valid JSON").cast_unchecked();
         send_to(&encryption, kind, &content, &mut devices).await;
         if devices.is_empty() {
-            return;
+            let _ = say.send(asked == 0);
+            return missed;
         }
         // Those that it didn't reach get it once more, without anyone waiting for that.
         let kind = kind.to_owned();
@@ -1505,10 +1521,12 @@ impl Engine {
                 tokio::time::sleep(Duration::from_secs(pause)).await;
                 send_to(&encryption, &kind, &content, &mut devices).await;
                 if devices.is_empty() {
-                    return;
+                    break;
                 }
             }
+            let _ = say.send(of_others(&devices) == asked);
         });
+        missed
     }
 
     /// Hang up wherever the chat says that this device is in a call and it isn't: the app was closed

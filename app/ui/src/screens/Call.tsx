@@ -270,7 +270,7 @@ const nameIn = (now: Call | null, seat: Seat) => (seat.me ? 'You' : (now?.names[
 function statusWords(now: Call) {
   if (now.status === 'connecting') return 'Connecting…'
   if (now.status === 'reconnecting') return 'Reconnecting…'
-  if (now.status === 'waiting' && !now.since) return !now.direct ? 'Waiting for others…' : now.calls ? 'Ringing…' : 'Connecting…'
+  if (now.status === 'waiting' && !now.since) return !now.direct ? 'Waiting for others…' : now.nowhere ? 'Can’t be reached right now' : now.calls ? 'Ringing…' : 'Connecting…'
   if (now.status === 'waiting' && !now.direct) return 'Nobody else is here'
   return ''
 }

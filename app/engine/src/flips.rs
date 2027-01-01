@@ -256,20 +256,29 @@ impl Engine {
                     }
                     active.flips.save(&active.client).await;
                     if is_newest {
-                        told = Some((press, said.is_ok()));
+                        told = Some((press, said.map(|_| on).map_err(|_| on)));
                         break;
                     }
                 }
                 told
             };
             let Some((press, taken)) = told else { return };
-            if taken {
+            if taken.is_ok() {
                 tokio::time::sleep(REPEATED).await;
             }
             let Some(active) = account.upgrade() else {
                 return;
             };
             active.flips.all().retain(|flip| flip.press != press);
+            if let (Err(on), Some(room)) = (taken, active.client.get_room(&id)) {
+                let what = match what {
+                    What::Pinned => "pinned",
+                    What::Marked => "marked",
+                };
+                let name = rooms::name(&room).await;
+                let news = serde_json::json!({ "name": name, "what": what, "on": on });
+                engine.emit("rooms.not_flipped", news);
+            }
             let only = [id].into();
             if let Ok(list) = rooms::list(&active, Some(&only)).await {
                 engine.emit("rooms.list", list);

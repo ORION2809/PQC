@@ -57,6 +57,8 @@ export type Call = {
   names: Record<string, string>
   /** This device rings the other one. Whoever answers doesn't hear the calling tone. */
   calls: boolean
+  /** No device of theirs could be told of it. */
+  nowhere?: boolean
   call: string
   status: 'connecting' | 'waiting' | 'on' | 'reconnecting'
   since: number | null
@@ -251,6 +253,7 @@ function hearNo({ room, event, by, me }: Declined) {
     })
   }
 }
+listen('calls.rings_nowhere', ({ room }: { room: string }) => call.set((now) => now?.room === room && now.calls && !now.since ? { ...now, calls: false, nowhere: true } : now))
 listen('calls.cut_off', ({ call: cut }: { call: string }) => {
   if (call.get()?.call === cut) say('Nacre can’t reach the chat, so nobody can hear you until it can.', 'error')
 })
@@ -394,9 +397,9 @@ async function hear(room: Room, voices: Voices) {
     const off = shownAsOff(room)
     times = off ? times + 1 : 0
     if (off && times > 3) {
-      if (off.mic) wanted.mic = false
-      if (off.camera) wanted.camera = false
-      if (off.screen) forgetShared()
+      if (off.mic) (wanted.mic = false, say('Your microphone went off, so the others don’t hear you.', 'error'))
+      if (off.camera) (wanted.camera = false, say('Your camera went off.', 'error'))
+      if (off.screen) (forgetShared(), say('Your screen isn’t shared any more. Share it again.', 'error'))
     }
     const people = [room.localParticipant, ...[...room.remoteParticipants.values()].filter(belongs)]
     if (await voices.listen(people.map((person) => {
@@ -743,7 +746,7 @@ async function nobodyAnswers(mine: number) {
   if (turn !== mine || !live || call.get()?.since) return
   const me = userOf(live.room.localParticipant.identity)
   if (members.some(({ user }) => user !== me)) return endWhenAlone(live.room)
-  say(`${now.name} didn’t answer.`)
+  say(now.nowhere ? `${now.name} can’t be reached right now. They see later that you called.` : `${now.name} didn’t answer.`)
   await leaveCall()
 }
 
@@ -1273,7 +1276,8 @@ const forgetShared = () => shared.splice(0).forEach(({ track }) => track.stop())
 async function shareAgain(room: Room) {
   for (const { source, track } of shared) {
     if (track.readyState !== 'live') continue
-    await room.localParticipant.publishTrack(track.clone(), { source }).catch((error) => console.warn('Sharing again failed', error))
+    const again = () => room.localParticipant.publishTrack(track.clone(), { source })
+    await again().catch(async () => { await wait(1000); if (live?.room === room && track.readyState === 'live') await again() }).catch((error) => console.warn('Sharing again failed', error))
   }
 }
 

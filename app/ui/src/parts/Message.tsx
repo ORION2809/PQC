@@ -29,7 +29,7 @@ const WARNINGS: Record<string, string> = {
 const PROBLEMS: Record<string, string> = {
   identity_changed: 'Not sent: someone’s security identity changed.',
   device_not_approved: 'Not sent: approve this device first.',
-  file_missing: 'Not sent: the file isn’t there any more.',
+  file_missing: 'Not sent: the file isn’t there any more. Remove this and choose the file again.',
   not_protected: 'Not sent: this chat isn’t encrypted.',
   someone_else: 'Not sent: this chat is for two, and someone else is in it now.',
   not_let_in: 'Not sent: someone is in this group whom nobody you know let in.',
@@ -199,7 +199,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, w
         {item.state === 'failed' && (
           <p className="warning failed" role="alert">
             <TriangleAlert size={13} aria-hidden /> {PROBLEMS[item.problem ?? 'other']}
-            {!over && <button type="button" onClick={() => attempt(run('timeline.retry', which))}><RotateCcw size={12} aria-hidden /> Try again</button>}
+            {!over && !['file_missing', 'too_large'].includes(item.problem ?? '') && <button type="button" onClick={() => attempt(run('timeline.retry', which))}><RotateCcw size={12} aria-hidden /> Try again</button>}
             <button type="button" onClick={cancel}>Remove</button>
           </p>
         )}

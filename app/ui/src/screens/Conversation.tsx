@@ -5,7 +5,7 @@ import { Boundary } from '../parts/Boundary'
 import { Composer, type Editing } from '../parts/Composer'
 import { Busy, type Called, MessageRow, Note } from '../parts/Message'
 import { isThereToo, call, joinCall, setCamera } from '../call'
-import { listen, run } from '../engine'
+import { listen, run, words } from '../engine'
 import { countsAsUnread, gist, inOneLine, isBubble, people, day, keysOf, withDays, OVER, shortName, shownState, exactly, counted } from '../format'
 import { twins } from '../names'
 import { goesInOrOut, howCallsEnded } from '../ended'
@@ -27,16 +27,16 @@ function useInOrder() {
 /** Asks the engine once more whenever it's called, but one question at a time: each answer looks at everyone
  *  in the chat, and in a large group the news come in crowds. It's done when the answer to a question is
  *  here that was asked after the call. */
-function useAsking<Answer>(question: () => Promise<Answer>, take: (answer: Answer) => void) {
+function useAsking<Answer>(question: () => Promise<Answer>, take: (answer: Answer) => void, fails?: (error: unknown) => void) {
   const inOrder = useInOrder()
-  const newest = useRef({ question, take })
-  newest.current = { question, take }
+  const newest = useRef({ question, take, fails })
+  newest.current = { question, take, fails }
   const now = useRef<{ running?: Promise<void>; next?: Promise<void> }>({}).current
   return useCallback((): Promise<void> => {
     const ask = () => {
       const isNews = inOrder()
       const running = newest.current.question()
-        .then((answer) => { if (isNews()) newest.current.take(answer) }, () => {})
+        .then((answer) => { if (isNews()) newest.current.take(answer) }, (error) => { if (isNews()) newest.current.fails?.(error) })
         .finally(() => { if (now.running === running) now.running = undefined })
       return (now.running = running)
     }
@@ -87,10 +87,11 @@ function useHeard<Answer>(room: string, what: string, first: Answer, asOld = (an
 export function useRoomInfo(room: string) {
   const [info, setInfo] = useHeard<RoomInfo | null>(room, 'info', null, (info) => info && { ...info, old: true })
   const seen = useKeyNews(info)
-  const load = useAsking(() => run<RoomInfo>('rooms.info', { room }), setInfo)
+  const [problem, setProblem] = useState('')
+  const load = useAsking(() => run<RoomInfo>('rooms.info', { room }), (info) => { setProblem(''); setInfo(info) }, (error) => setProblem(words(error)))
   useEffect(() => void load(), [room, load, seen])
   useEffect(() => listen('people.blocked', () => void load()), [load])
-  return [info, load, seen] as const
+  return [info, load, seen, problem] as const
 }
 
 /** `again`: it isn't the identity that the user was told about before, and maybe asked them about.
@@ -120,7 +121,7 @@ function OpenChat({ room }: { room: RoomSummary }) {
   const chat = useOne(chats, room.id)
   const me = useStore(app).user_id!
   const writing = (useOne(typing, room.id) ?? []).filter((person) => person !== me)
-  const [info, reload, seen] = useRoomInfo(room.id)
+  const [info, reload, seen, problem] = useRoomInfo(room.id)
   const inThisCall = usePart(call, (now) => now?.room === room.id)
   /** Whoever is in the call already wants to see it again, or to show themselves, and not to hang up. */
   function callHere(video: boolean) {
@@ -271,7 +272,7 @@ function OpenChat({ room }: { room: RoomSummary }) {
           )
         )}
       </main>
-      {details && <Details room={room} info={info} onChange={reload} onClose={() => setDetails(false)} />}
+      {details && <Details room={room} info={info} problem={problem} onChange={reload} onClose={() => setDetails(false)} />}
     </>
   )
 }
@@ -495,6 +496,8 @@ const visible = (now: number, direct: boolean) => (item: Item) =>
   // Another app of the same account can have left this mark. Where the new ones begin is said here.
   item.kind !== 'unread' &&
   item.kind !== 'day' &&
+  // Two people asked the same person in. Nothing changed by the second.
+  !(item.kind === 'membership' && item.change === 'None') &&
   // Your own you know, and in a group the pictures of others aren't news.
   !(item.kind === 'profile' && (item.own || (item.change === 'picture' && !direct))) &&
   !(item.kind === 'state' && !shownState(item.type)) &&
@@ -503,6 +506,22 @@ const visible = (now: number, direct: boolean) => (item: Item) =>
   !(item.expires_at && item.expires_at <= now)
 
 /** What the app does by itself while a chat is made isn't news to anyone. */
+/**
+ * Whoever leaves loses their role, or gives it back a moment before. The app does that by itself. As a note it would
+ * say that somebody took it from them.
+ */
+function withoutTheirRoles(items: Item[]) {
+  const out = new Set<string>()
+  const goes = (item: Item) => item.kind === 'membership' && ['Left', 'Kicked', 'Banned', 'KickedAndBanned', 'InvitationRejected', 'InvitationRevoked'].includes(item.change ?? '')
+  return items.filter((item, at) => {
+    if (item.kind === 'membership' && item.person) void (goes(item) ? out.add(item.person) : out.delete(item.person))
+    const { admins = [], not_admins = [] } = item.detail ?? {}
+    if (item.type !== 'm.room.power_levels' || admins.length || !not_admins.length) return true
+    const next = items.slice(at + 1, at + 6).filter((one) => goes(one) && one.at - item.at < 60_000).map((one) => one.person)
+    return !not_admins.every((user) => out.has(user) || (user === item.sender && next.includes(user)))
+  })
+}
+
 function withoutSetup(items: Item[], direct: boolean) {
   const start = items.find((item) => item.kind === 'state' && item.type === 'm.room.create')
   if (!start) return items
@@ -546,7 +565,7 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
   // with two looks at the clock it could be neither, and stayed until something else happened.
   const now = Date.now()
   useStore(today)
-  const shown = withDays(withoutSetup(items.filter(visible(now, room.direct)), room.direct), (id, at) => ({ id, at, kind: 'day', event: null }) as Item)
+  const shown = withDays(withoutTheirRoles(withoutSetup(items.filter(visible(now, room.direct)), room.direct)), (id, at) => ({ id, at, kind: 'day', event: null }) as Item)
   // Whoever comes back wants to go on where they stopped. If all that is new fits on the screen, that
   // is the end. Otherwise it's the first of the new ones, and the chat counts as read at its end.
   const [begin] = useState(() => firstNew(shown, room.unread))

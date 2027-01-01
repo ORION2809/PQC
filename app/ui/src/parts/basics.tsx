@@ -554,3 +554,13 @@ export function measured(footer: HTMLElement | null) {
     style.removeProperty('--composer')
   }
 }
+
+/** The server can fail once while the line is good. Nothing would ask again. */
+export function NotLoaded({ problem, again }: { problem: string; again: () => void }) {
+  return (
+    <div className="stack">
+      <p role="alert">This couldn’t be loaded. {problem}</p>
+      <Button onClick={again}>Try again</Button>
+    </div>
+  )
+}

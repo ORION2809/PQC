@@ -127,7 +127,9 @@ class CallService : Service() {
 
         fun sayClosed(context: Context) {
             ringNoMore(context)
-            if (!remembered(context).getBoolean("expects", false)) return
+            // An older version never wrote it down. Then whoever is signed in gets the notice, this once.
+            val signedIn = java.io.File(context.applicationInfo.dataDir, "engine/session.sealed").exists()
+            if (!remembered(context).getBoolean("expects", signedIn)) return
             val manager = context.getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(NotificationChannel("closed", "When the app is closed", NotificationManager.IMPORTANCE_LOW))
             val open = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE)

@@ -1,6 +1,6 @@
 import { Ban, Camera, Crown, Hourglass, LogOut, MessageCircle, Pencil, ShieldAlert, ShieldCheck, ShieldQuestion, UserPlus, UserMinus, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { Avatar, Button, Confirm, Dialog, Empty, Field, IconButton, Menu, onEnter, Row, useChooser } from '../parts/basics'
+import { Avatar, Button, Confirm, Dialog, Empty, Field, IconButton, Menu, NotLoaded, onEnter, Row, useChooser } from '../parts/basics'
 import { call, leaveCall } from '../call'
 import { code, run, words } from '../engine'
 import { CLOSED } from '../phase'
@@ -27,7 +27,7 @@ export function useContact(user: string | undefined) {
   return contact
 }
 
-export function Details({ room, info, onChange, onClose }: { room: RoomSummary; info: RoomInfo | null; onChange: () => Promise<void>; onClose: () => void }) {
+export function Details({ room, info, problem, onChange, onClose }: { room: RoomSummary; info: RoomInfo | null; /** Why there’s nothing to show. */ problem?: string; onChange: () => Promise<void>; onClose: () => void }) {
   const [asked, setAsked] = useState(false)
   const [all, setAll] = useState(false)
   /** Who is looked for in a large group. */
@@ -61,7 +61,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
     return (
       <aside ref={panel} tabIndex={-1} className="details" aria-label="Chat details" onKeyDown={(event) => event.key === 'Escape' && onClose()}>
         <header><h2>{room.direct ? 'Contact' : 'Group'}</h2><IconButton icon={X} label="Close details" onClick={onClose} /></header>
-        <span className="spinner" role="status" aria-label="Loading details" />
+        {problem ? <NotLoaded problem={problem} again={() => void onChange()} /> : <span className="spinner" role="status" aria-label="Loading details" />}
       </aside>
     )
   }

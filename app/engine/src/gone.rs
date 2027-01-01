@@ -380,6 +380,7 @@ impl Active {
             return Ok(false);
         }
         rooms::hand_over_later(room).await;
+        rooms::step_back_later(room).await;
         let mut word = self.word(room, before.announced).await;
         word.since = since;
         self.delete_by(room, word).await?;

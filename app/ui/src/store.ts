@@ -177,6 +177,8 @@ const onItsWay = new Map<string, string[]>()
 const toKeep = (room: string) => [...(onItsWay.get(room) ?? []), draftOf(room)].filter(Boolean).join('\n')
 /** Chats whose draft is being saved. The value says that it changed since. */
 const beingSaved = new Map<string, boolean>()
+/** Said once. */
+let draftsLost = false
 /** One at a time, and the next one with the newest words: whoever writes quickly doesn't wait for all that is out of date. */
 function saveDraft(room: string) {
   if (beingSaved.has(room)) return void beingSaved.set(room, true)
@@ -188,7 +190,12 @@ function saveDraft(room: string) {
     beingSaved.delete(room)
     if (changed && !CLOSED.includes(app.get().phase)) saveDraft(room)
   }
-  run('timeline.save_draft', draftWith(room)).then(over, over)
+  run('timeline.save_draft', draftWith(room)).then(over, (error) => {
+    over()
+    if (code(error) !== 'disk_full' || draftsLost) return
+    draftsLost = true
+    say('This device is full, so what you’re writing isn’t kept if Nacre closes. Free some space.', 'error')
+  })
 }
 /** What was typed in the last moment and isn't saved yet. Whoever takes it here saves it. */
 export function unsaved() {
@@ -767,6 +774,14 @@ listen('timeline.not_changed', ({ room, why, message, text }: { room: string; wh
   say(why === 'left' ? `They have left this chat, so your change${there} wasn’t sent.` : why === 'refused' ? `The server didn’t take your change${there}, so the message is as it was. Your words are still there when you choose “Edit”.` : why === 'elsewhere' ? `You changed that message${there} on another device as well, later than here. That change stays, and the one from here wasn’t sent.` : `Someone has joined since that message was sent, so your change${there} wasn’t sent. Change it again if they may read it.`, 'error')
 })
 listen('rooms.not_sent', ({ name, waited }: { name: string; waited: number }) => say(`You deleted the chat “${name}” on another device. ${waited === 1 ? 'A message that waited here wasn’t sent' : `${waited} messages that waited here weren’t sent`}.`, 'error'))
+listen('rooms.not_pictured', ({ name }: { name: string }) => say(`“${name}” has its old picture again. You aren’t an admin there any more, so your new one didn’t count.`, 'error'))
+listen('rooms.not_flipped', ({ name, what, on }: { name: string; what: 'pinned' | 'marked'; on: boolean }) => say(`The server didn’t take it: “${name}” is ${what === 'pinned' ? `${on ? 'not' : 'still'} pinned` : `${on ? 'not' : 'still'} marked as unread`}.`, 'error'))
+listen('timeline.not_reacted', ({ room, why }: { room: string; why: string }) => {
+  const name = rooms.get()?.find((one) => one.id === room)?.name
+  const there = name ? ` in ${name}` : ''
+  say(why === 'left' ? `They have left this chat, so your reaction${there} wasn’t sent.` : `The server didn’t take your reaction${there}.`, 'error')
+})
+listen('rooms.not_named', ({ name }: { name: string }) => say(`The group is called “${name}” again. You aren’t an admin there any more, so your new name didn’t count.`, 'error'))
 listen('app.missed_events', () => void refresh())
 /** Chats that went from this device. The text box of one goes a moment later, and keeps nothing any more. */
 const gone = new Set<string>()
