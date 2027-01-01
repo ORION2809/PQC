@@ -236,6 +236,8 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
           <div className="choices" role="radiogroup" aria-label="Keep messages for">
             {disappearChoices.map(([seconds, label]) => (
               <button key={seconds} type="button" role="radio" aria-checked={(info.disappearing ?? 0) === seconds} disabled={sending !== null} aria-busy={sending === seconds} onClick={async () => {
+                // Everybody would read that it was changed.
+                if ((info.disappearing ?? 0) === seconds) return over()
                 setSending(seconds)
                 await change({ disappearing: seconds })
                 setSending(null)

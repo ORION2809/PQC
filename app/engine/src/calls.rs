@@ -164,6 +164,9 @@ impl Member {
     }
 }
 
+/// When the chat doesn't list this device any more, it goes back in at once, but not again and again.
+const SEEN_TO_BE_OUT: Duration = Duration::from_secs(5);
+
 /// Joining and leaving, one at a time. Who hangs up while the call is still being made isn't put
 /// into it a moment later.
 #[derive(Default)]
@@ -171,6 +174,8 @@ pub(crate) struct Joining {
     turn: Mutex<()>,
     /// Goes up with every wish to leave.
     left: AtomicU64,
+    /// Whoever still makes a call hears at once that nobody wants it any more.
+    given_up: Notify,
     /// The server's goodbye for the last call. It stays in place for a moment, because a message
     /// from a bad connection can still arrive and put this device back into the call.
     goodbye: std::sync::Mutex<Vec<(OwnedRoomId, String)>>,
@@ -224,6 +229,9 @@ pub(crate) struct OpenCall {
     /// The chat can't be reached for so long that nobody knows who is still in it. Until it says so, nobody is
     /// given a key.
     is_cut_off: AtomicBool,
+    /// The chat has said that this device is in the call, and since when it was last seen to be missing there.
+    was_listed: AtomicBool,
+    missed_at: std::sync::Mutex<Option<Instant>>,
 }
 
 /// Which visit each device in the call is there for, as the chat says. The server could write something
@@ -592,18 +600,40 @@ impl Engine {
     ) -> Result<Value> {
         let room = self.room(active, room_id)?;
         let left = active.joining.left.load(Ordering::SeqCst);
+        let hung_up = || Error::new("left", "You hung up.");
         let still = || match active.joining.left.load(Ordering::SeqCst) == left {
             true => Ok(()),
-            false => Err(Error::new("left", "You hung up.")),
+            false => Err(hung_up()),
+        };
+        // Whoever hangs up, or calls somebody else, doesn't wait for a server that takes its time.
+        let given_up = || async {
+            loop {
+                let told = active.joining.given_up.notified();
+                if still().is_err() {
+                    return;
+                }
+                told.await;
+            }
         };
         let _turn = active.joining.turn.lock().await;
-        self.may_send(&room).await.map_err(as_of_a_call)?;
+        tokio::select! {
+            may = self.may_send(&room) => may.map_err(as_of_a_call)?,
+            () = given_up() => return Err(hung_up()),
+        }
         self.leave_open_call(active).await?;
 
         let me = Member {
             user: active.client.user_id().expect("signed in").to_owned(),
             device: active.client.device_id().expect("signed in").to_owned(),
         };
+        // Whoever calls right after the app woke up can't know yet that they're being called, or that the others
+        // are in a call already. Two calls beside each other don't find together later.
+        if !answers.only {
+            tokio::select! {
+                _ = active.news.wait(&active.client) => (),
+                () = given_up() => return Err(hung_up()),
+            }
+        }
         // Right after hanging up, this device may still be listed in the last call.
         let mut all = everyone_in_calls(&room).await?;
         all.retain(|one| one.member != me);
@@ -622,7 +652,10 @@ impl Engine {
         let others = running.as_deref().map(|call| of_call(&all, call));
         let starts = running.is_none();
         let call = running.unwrap_or_else(random_name);
-        let ticket = self.ticket(active, &room, &call, &me).await?;
+        let ticket = tokio::select! {
+            ticket = self.ticket(active, &room, &call, &me) => ticket?,
+            () = given_up() => return Err(hung_up()),
+        };
 
         let open = Arc::new(OpenCall {
             room: room.clone(),
@@ -640,17 +673,26 @@ impl Engine {
             look: Default::default(),
             back: Default::default(),
             is_cut_off: Default::default(),
+            was_listed: Default::default(),
+            missed_at: Default::default(),
         });
         still()?;
         *active.call.lock().await = Some(open.clone());
-        self.stay_in_call(active, &open).await?;
-
-        // Everyone who is in already gets this device's key right away.
-        let others = others.into_iter().flatten().collect();
-        let others = self.approved(active, &open, others).await;
-        let visits = visits(&all, &call, &others);
-        let own = open.state.lock().await.is_given_to(visits.clone());
-        self.share_key(active, &open, &own, others, visits).await;
+        let goes_in = async {
+            self.stay_in_call(active, &open).await?;
+            // Everyone who is in already gets this device's key right away.
+            let others = others.into_iter().flatten().collect();
+            let others = self.approved(active, &open, others).await;
+            let visits = visits(&all, &call, &others);
+            let own = open.state.lock().await.is_given_to(visits.clone());
+            self.share_key(active, &open, &own, others, visits).await;
+            Ok::<_, Error>(())
+        };
+        // Whoever hangs up says goodbye right after this.
+        tokio::select! {
+            went = goes_in => went?,
+            () = given_up() => return Err(hung_up()),
+        }
         self.watch_call(active, &open);
 
         let ring = match starts {
@@ -677,6 +719,7 @@ impl Engine {
 
     pub(crate) async fn leave_call(&self, active: &Active) -> Result<()> {
         active.joining.left.fetch_add(1, Ordering::SeqCst);
+        active.joining.given_up.notify_waiters();
         let _turn = active.joining.turn.lock().await;
         self.leave_open_call(active).await
     }
@@ -858,9 +901,17 @@ impl Engine {
                     .into_delayed(GONE_AFTER);
                 if let Ok(again) = again.await {
                     note(&again.delay_id);
-                    delay_id = Some(again.delay_id);
+                    // The server can still have the one before, and would take this device out with it.
+                    let before = delay_id.replace(again.delay_id);
                     let content = membership(&open);
-                    let _ = room.send_state_event_raw(CALL_MEMBER, &key, content).await;
+                    let entry = room.send_state_event_raw(CALL_MEMBER, &key, content);
+                    let taken_back = async {
+                        if let Some(before) = before {
+                            let action = UpdateAction::Cancel;
+                            let _ = client.update_delayed_event(before, action, None).await;
+                        }
+                    };
+                    let _ = tokio::join!(taken_back, entry.into_future());
                     reached = Instant::now();
                     is_back(&open);
                 } else if reached.elapsed() > cut_off()
@@ -989,6 +1040,20 @@ impl Engine {
         let Ok(all) = everyone_in_calls(&open.room).await else {
             return;
         };
+        // The server can have said a goodbye that this device made on a bad line, and took it out with that. The
+        // others don't hear it any more then.
+        let is_listed = all
+            .iter()
+            .any(|one| one.member == open.me && one.call == open.call);
+        if is_listed {
+            open.was_listed.store(true, Ordering::SeqCst);
+        } else if open.was_listed.load(Ordering::SeqCst) {
+            let mut missed_at = open.missed_at.lock().expect("not poisoned");
+            if missed_at.is_none_or(|at| at.elapsed() > SEEN_TO_BE_OUT) {
+                *missed_at = Some(Instant::now());
+                open.back.notify_one();
+            }
+        }
         // Kept, because the one who started it may leave first.
         let started = all.iter().find(|one| one.call == open.call);
         let started = started.map_or(u64::MAX, |one| one.since);

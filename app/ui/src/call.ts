@@ -22,7 +22,7 @@ import MediaWorker from './media-worker?worker'
 import { code, listen, run, words } from './engine'
 import { hush, whyNot } from './media'
 import { whoStays } from './stays'
-import { attempt, identities, kept, ringing, say, Store, rooms } from './store'
+import { app, attempt, identities, kept, ringing, say, Store, rooms } from './store'
 import { shortName } from './format'
 import { beside, type Key, older, userOf, withKey } from './keys'
 import { twins } from './names'
@@ -224,7 +224,11 @@ function follow(now: Call) {
   if (!right || right === now.call || now.status === 'connecting') return
   void joinCall({ ...now, id: now.room }, wanted.camera, { mic: wanted.mic, rings: false, into: right, moves: true }).catch((error) => say(words(error), 'error'))
 }
-listen('calls.declined', ({ room, event, by, me }: { room: string; event: string; by: string; me?: boolean }) => {
+type Declined = { room: string; event: string; by: string; me?: boolean }
+/** The last word of that kind that came while this device didn't know yet what rings there for its own call. */
+let declined: Declined | null = null
+listen('calls.declined', hearNo)
+function hearNo({ room, event, by, me }: Declined) {
   // The other one called at the same moment, and gave that up to come into this call.
   // Or the one who called says once more that they gave up an earlier ring.
   if (refused?.event === event && (me || by === refused.from)) refused = null
@@ -233,7 +237,7 @@ listen('calls.declined', ({ room, event, by, me }: { room: string; event: string
   // Somebody else in a chat for two is there only by the server's word.
   if (now?.direct && now.contact && by !== now.contact && !me) return
   // Or it's word of a call that the other one gave up before, while this device calls back.
-  if (!ring && now?.status === 'connecting') return
+  if (!ring && now?.status === 'connecting') return void (declined = { room, event, by, me })
   // Their own other device can be in it as well, and nobody has answered yet.
   if (now?.room === room && now.direct && now.seats.every((seat) => seat.me || seat.user !== now.contact)) {
     // The one who called can also have given up, just when we answered.
@@ -244,7 +248,7 @@ listen('calls.declined', ({ room, event, by, me }: { room: string; event: string
       void leaveCall()
     })
   }
-})
+}
 listen('calls.cut_off', ({ call: cut }: { call: string }) => {
   if (call.get()?.call === cut) say('Nacre can’t reach the chat, so nobody can hear you until it can.', 'error')
 })
@@ -446,11 +450,12 @@ const RINGS = 45_000
 
 let presses = 0
 
-/** `rings`: whether it may ring for the others if nobody is there. Not for someone who answers: they say which ring, as `answers`. `into`: the call that everyone goes to. `moves`: the app does it by itself, so a small call stays small, and whoever writes meanwhile isn't disturbed. */
-export async function joinCall(chat: Chat, video: boolean, { mic = true, rings = true, answers = null, into = null, moves = false }: { mic?: boolean; rings?: boolean; answers?: Ringing | null; into?: string | null; moves?: boolean } = {}) {
+/** `joins`: into a call that the chat shows. If a group's is over by then, nobody is rung for another one. `rings`: whether it may ring for the others if nobody is there. Not for someone who answers: they say which ring, as `answers`. `into`: the call that everyone goes to. `moves`: the app does it by itself, so a small call stays small, and whoever writes meanwhile isn't disturbed. */
+export async function joinCall(chat: Chat, video: boolean, { mic = true, rings = true, joins = false, answers = null, into = null, moves = false }: { mic?: boolean; rings?: boolean; joins?: boolean; answers?: Ringing | null; into?: string | null; moves?: boolean } = {}) {
   if (!isE2EESupported()) {
     throw { code: 'no_media_encryption', message: 'This system can’t encrypt calls, so Nacre doesn’t start one. Update it and try again.' }
   }
+  if (joins && !chat.direct) rings = false
   // Pressed twice.
   if (call.get()?.room === chat.id && call.get()?.status === 'connecting') return
   // Only the last press counts.
@@ -474,6 +479,7 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
   started = false
   ring = answers?.event ?? null
   right = null
+  declined = null
   call.set({ room: chat.id, name: chat.name, avatar: chat.avatar, direct: chat.direct, contact: chat.contact, names: {}, calls: rings && !answers, call: '', status: 'connecting', since: null, mic, camera: video, screen: false, seats: [], small })
   try {
     await before
@@ -486,8 +492,13 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
       ring = ticket.ring ?? ring
       return ticket
     })
-    const [ticket] = await Promise.all([joined, headsetAllowed()])
+    let got = Infinity
+    void joined.then(() => { got = performance.now() }, () => {})
+    let [ticket] = await Promise.all([joined, headsetAllowed()])
     if (over()) return
+    // They declined while the server's answer was still on its way here.
+    const no = declined as Declined | null
+    if (no && ring && no.event === ring) hearNo(no)
     void nameThem(chat.id).then((people) => {
       if (over() || !people) return
       const other = chat.direct && people.find((person) => !person.me)
@@ -497,6 +508,12 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
     })
     for (let tries = 1; ; tries++) {
       try {
+        // A ticket is good for a minute. The server can take longer than that, and so can the question about the headset.
+        if (tries > 1 || performance.now() - got > 30_000) {
+          ticket = { ...ticket, ...(await run<Ticket>('calls.ticket')) }
+          got = performance.now()
+          if (over()) return
+        }
         await connect(ticket)
         if (over()) return
         break
@@ -534,7 +551,8 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
     if (!started && !rings && live && !chat.direct) void leaveWhenOver(live.room, 'The call is over.')
   } catch (error) {
     if (over()) return
-    await leaveCall()
+    // The window goes, and the reason comes with it. The server can take its time to hear of it.
+    await goodbye()
     if (code(error) !== 'left') throw error
   }
 }
@@ -1272,6 +1290,8 @@ async function letGo(room: Room, kind: MediaDeviceKind) {
   await (mic ? mute(Track.Source.Microphone, room.localParticipant.setMicrophoneEnabled(false)) : turnCamera(room, false)).then(undefined, () => {})
   look()
 }
+/** Whether another device of this person is in the call there. This one can still be listed for a moment after hanging up. */
+export const isThereToo = (members: { user: string; device: string }[]) => members.some(({ user, device }) => user === app.get().user_id && device !== app.get().device_id)
 export const chosen = (kind: MediaDeviceKind) => (live ? live.room.getActiveDevice(kind) : picked.get()[kind])
 export async function choose(kind: MediaDeviceKind, id: string) {
   const refused = (error: unknown) => {

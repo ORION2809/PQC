@@ -3,7 +3,7 @@ import { type KeyboardEvent, memo, useCallback, useDeferredValue, useEffect, use
 import { Avatar, Button, composing, Confirm, Dots, Empty, IconButton, Mark, Menu, spot, useHold } from '../parts/basics'
 import { run } from '../engine'
 import { gist, OVER, shortName, when } from '../format'
-import { around, direction, folded, isCalled } from '../names'
+import { around, direction, isCalled } from '../names'
 import { missedCall } from '../notes'
 import { searched, app, asked, attempt, connection, followed, leftOver, ofAccount, openChat, openRoom, readReceipts, rooms, stillWaits, today, typing, useOne, useStore } from '../store'
 import type { Content, RoomSummary } from '../types'
@@ -16,7 +16,7 @@ type Found = { room: string; room_name: string; event: string; sender: string; n
 /** What a message that was found says, with the word that was looked for in it. It can stand in the name of a file. */
 function hit(content: Content, wanted: string, me: string | undefined) {
   const { text } = content, name = content.kind === 'message' && content.type !== 'text' ? content.file?.name : undefined
-  if (name && folded(name).includes(folded(wanted)) && !folded(text ?? '').includes(folded(wanted))) return name
+  if (name && isCalled(wanted, name) && !isCalled(wanted, text)) return name
   return gist(text ? { ...content, text: around(text, wanted) } : content, me)
 }
 

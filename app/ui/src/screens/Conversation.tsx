@@ -4,7 +4,7 @@ import { Avatar, Button, Dots, Empty, IconButton, layers, Mark, measured, useMat
 import { Boundary } from '../parts/Boundary'
 import { Composer, type Editing } from '../parts/Composer'
 import { Busy, type Called, MessageRow, Note } from '../parts/Message'
-import { call, joinCall, setCamera } from '../call'
+import { isThereToo, call, joinCall, setCamera } from '../call'
 import { run } from '../engine'
 import { countsAsUnread, gist, inOneLine, isBubble, people, day, keysOf, withDays, OVER, shortName, shownState, exactly, counted } from '../format'
 import { twins } from '../names'
@@ -107,7 +107,11 @@ function OpenChat({ room }: { room: RoomSummary }) {
   const inThisCall = usePart(call, (now) => now?.room === room.id)
   /** Whoever is in the call already wants to see it again, or to show themselves, and not to hang up. */
   function callHere(video: boolean) {
-    if (!inThisCall) return void attempt(joinCall(room, video))
+    if (!inThisCall) {
+      // Two microphones and two speakers of one call in the same room howl.
+      const there = room.in_call ? run<{ members: { user: string; device: string }[] }>('calls.members', { room: room.id }) : Promise.resolve({ members: [] })
+      return void attempt(there.catch(() => ({ members: [] })).then(({ members }) => joinCall(room, video, { mic: !isThereToo(members) })))
+    }
     call.set((now) => now && { ...now, small: false })
     const now = call.get()
     if (video && now && !now.camera && now.status !== 'connecting') void attempt(setCamera(true))
@@ -348,20 +352,24 @@ const sinceThen = (all: Absence[], last?: Item) => (last ? all.findLast(({ to })
 
 function OngoingCall({ room, me, many, nameOf }: { room: RoomSummary; me: string; many: boolean; nameOf: (user: string) => string }) {
   const [there, setThere] = useState<string[]>([])
+  const [already, setAlready] = useState(false)
   useEffect(() => {
-    const look = () => run<{ members: { user: string }[] }>('calls.members', { room: room.id }).then(({ members }) => setThere([...new Set(members.map(({ user }) => user))]), () => {})
+    // Without this device, which is still listed for a moment after hanging up.
+    const look = () => run<{ members: { user: string; device: string }[] }>('calls.members', { room: room.id }).then(({ members }) => {
+      const others = members.filter(({ user, device }) => user !== me || device !== app.get().device_id)
+      setThere([...new Set(others.map(({ user }) => user))])
+      setAlready(isThereToo(members))
+    }, () => {})
     void look()
     // Everyone in the group is looked at for that.
     const again = setInterval(() => document.hidden || void look(), many ? 20_000 : 4000)
     return () => clearInterval(again)
-  }, [room.id, many])
+  }, [room.id, many, me])
   const names = there.slice(0, 2).map((user) => nameOf(user)).join(there.length > 2 ? ', ' : ' and ')
-  // Two microphones and two speakers of one call in the same room howl.
-  const already = there.includes(me)
   return (
     <div className="ongoing">
       <Phone size={16} aria-hidden /> <span>{already ? 'You’re in this call on another device.' : !there.length ? 'There’s a call in this chat.' : there.length > 2 ? `${names} and ${there.length - 2} more are in a call.` : `${names} ${there.length > 1 ? 'are' : 'is'} in a call.`}</span>
-      <Button look="main" onClick={() => attempt(joinCall(room, false, { mic: !already }))}>{already ? 'Join here too, muted' : 'Join'}</Button>
+      <Button look="main" onClick={() => attempt(joinCall(room, false, { mic: !already, joins: true }))}>{already ? 'Join here too, muted' : 'Join'}</Button>
     </div>
   )
 }
@@ -910,6 +918,12 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
   const comeDown = useRef(down)
   comeDown.current = () => { if (!atEnd && missed && !wantedEvent.get()) down() }
   useEffect(() => followed.subscribe(() => comeDown.current()), [])
+  /** It lies in a part that isn't on this device, and there was no connection. Whoever goes somewhere else meanwhile stays there. */
+  const onceBack = useRef<string | null>(null)
+  useEffect(() => connection.subscribe(() => {
+    if (connection.get() !== 'online' || !onceBack.current || wantedEvent.get()) return
+    wantedEvent.set(onceBack.current)
+  }), [])
   /** Somebody was told already that it's being looked for. */
   const slowly = useRef(false)
   // Loading can take long, and whoever does something else meanwhile doesn't want to be taken away from it.
@@ -917,7 +931,9 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
     const view = box.current!
     // A window that is open on a message stands in its row.
     const stop = (event: Event) => {
-      if (!wantedEvent.get() || (event.target as Element).closest('dialog')) return
+      if ((event.target as Element).closest('dialog')) return
+      onceBack.current = null
+      if (!wantedEvent.get()) return
       if (slowly.current) say('Stopped looking for that message.')
       wantedEvent.set(null)
     }
@@ -943,6 +959,7 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
   const [looked, setLooked] = useState(0)
   useEffect(() => {
     if (!wanted) return void (began.current = null)
+    onceBack.current = null
     const quietly = back.current?.event === wanted
     const at = shown.findIndex((item) => item.event === wanted)
     if (at >= 0) {
@@ -976,6 +993,7 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
         if (through) setLooked((n) => n + 1)
         else {
           wantedEvent.set(null)
+          if (!quietly && connection.get() !== 'online') onceBack.current = wanted
           if (!quietly) say(connection.get() === 'online' ? 'Older messages can’t be loaded right now.' : 'You’re offline. That message shows once you’re back.', 'error')
         }
       })
