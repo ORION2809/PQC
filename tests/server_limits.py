@@ -120,6 +120,21 @@ for what, content in {
     fits(sets("m.room.power_levels", content) == 403, f"no admin {what}", content)
 fits(sets("m.room.join_rules", {"join_rule": "public"}) == 403, "no admin opens a group to everybody")
 fits(sets("m.room.history_visibility", {"history_visibility": "world_readable"}) == 403, "nor to be read by everybody")
+fits(sets("m.room.history_visibility", {"history_visibility": "shared"}) == 403, "nor by whoever was taken out")
+(_, cid), others = person("cid"), {"invite": [ben["user_id"]], "power_level_content_override": usual}
+_, group = ask("POST", f"{CLIENT}/createRoom", others, ann["access_token"])
+there = f"{CLIENT}/rooms/{group['room_id'].replace('!', '%21')}"
+ask("POST", f"{there}/join", {}, ben["access_token"])
+invites = lambda who, token: ask("POST", f"{there}/invite", {"user_id": who}, token)
+for name, one in {"an admin": ann, "a member": ben}.items():
+    fits(invites(f"@nobody{secrets.token_hex(4)}:{NAME}", one["access_token"])[0] == 403, f"{name} invites nobody who doesn't exist")
+said = [invites(cid["user_id"], ben["access_token"])[0] for _ in range(31)]
+fits(said[0] == 200 and said[-1] == 403, "a member doesn't invite people all day", said)
+fits(invites(cid["user_id"], ann["access_token"])[0] == 200, "an admin still does", said)
+ask("POST", f"{there}/kick", {"user_id": ben["user_id"]}, ann["access_token"])
+ask("PUT", f"{there}/state/m.room.member/{ben['user_id']}", {"membership": "invite", "displayname": "any words"}, ann["access_token"])
+said = ask("GET", f"{there}/state/m.room.member/{ben['user_id']}", token=ann["access_token"])[1]
+fits(said.get("membership") == "invite" and said.get("displayname") != "any words", "an invitation says nothing in somebody else's name", said)
 fits(sets("m.room.retention", {"max_lifetime": 86400000}) == 403, "nor makes the server delete its messages early")
 fits(sets("m.room.name", {"name": "x" * 2000}) == 403, "a group has no name of 2,000 letters")
 status, sent = ask("PUT", f"{here}/state/m.room.encryption/", {"algorithm": "m.megolm.v1.aes-sha2"}, ann["access_token"])

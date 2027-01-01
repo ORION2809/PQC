@@ -1,9 +1,10 @@
 //! Messages that delete themselves.
 //!
 //! Every message carries its own time inside the encryption. When it's over,
-//! the device that sent the message deletes it for everyone. If that device
-//! stays offline, someone else who may delete it does so an hour later. All
-//! devices stop showing it on time by themselves.
+//! the device that sent the message deletes it for everyone. All devices stop
+//! showing it on time by themselves. If the sender's stays offline, what the
+//! server has goes with its other old messages: nobody else deletes it there,
+//! because that would tell the sender when they're online.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -30,7 +31,7 @@ use crate::{Active, Engine, Error, Result, endings::Kept};
 pub(crate) const EXPIRES_IN: &str = "io.github.orion2809.expires_in";
 /// Nobody waits longer than a year, and sums with it can't overflow.
 pub(crate) const LONGEST: u64 = 366 * 24 * 60 * 60;
-/// How long the sender's own device has before others step in.
+/// An hour, for clocks that nobody is sure of.
 const GRACE: u64 = 60 * 60 * 1000;
 const DAY: u64 = 24 * 60 * 60 * 1000;
 const TRY_AGAIN: Duration = Duration::from_secs(30);
@@ -532,23 +533,12 @@ impl Engine {
                 return Some(TRY_AGAIN);
             }
         }
+        // What others wrote is their device's to delete there, or the server's own after its days. If this one did
+        // it, they'd see when it's online: a message that nobody sees here is enough to ask for that.
         if !ending.own {
-            let due = ending.at.saturating_add(GRACE);
-            if due > now() {
-                return Some(Duration::from_millis(due - now()));
-            }
-            match self.may_step_in(room, id).await {
-                Ok(true) => (),
-                Ok(false) => return None,
-                Err(error) => return (!is_final(&error)).then_some(TRY_AGAIN),
-            }
+            return None;
         }
-        // Somebody can change a message thousands of times and leave it to others to delete all of that. The
-        // server forgets the rest by itself.
-        let edits = match ending.own {
-            true => &ending.edits[..],
-            false => &ending.edits[..ending.edits.len().min(20)],
-        };
+        let edits = &ending.edits;
         match delete_on_the_server(room, id, false, edits, ending.taken_back).await {
             Ok(true) => None,
             Err(error) if is_final(&error) => None,
@@ -558,19 +548,6 @@ impl Engine {
                 Some(TRY_AGAIN)
             }
         }
-    }
-
-    /// Someone else's message that its own device hasn't deleted.
-    async fn may_step_in(&self, room: &Room, id: &EventId) -> Result<bool> {
-        let Ok(Some(me)) = room.get_member_no_sync(room.own_user_id()).await else {
-            return Ok(false);
-        };
-        if !me.can_redact_other() {
-            return Ok(false);
-        }
-        // The copy here is empty either way.
-        let event = room.event(id, None).await.map_err(Error::from)?;
-        Ok(!is_deleted(event.raw()))
     }
 }
 

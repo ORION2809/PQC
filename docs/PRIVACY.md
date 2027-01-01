@@ -64,8 +64,8 @@ one name after the other for long enough, can find out which names are taken.
 
 A server set up with [hosting/](../hosting) deletes messages and files 30 days after they were sent,
 whether everyone has them or not. The devices keep theirs until they're signed out. What somebody deletes, or what
-disappears, goes from the devices at once. Its locked text goes from the server about a day later, and a locked
-file after the 30 days. The nightly copies of the database are two
+disappears, goes from the devices at once. Its locked text goes from the server about a day later, once the device that
+wrote it has been online, and after the 30 days at the latest, as a locked file does. The nightly copies of the database are two
 days old at most, so after 32 days nothing that anyone sent is left, in any copy. If no new copy can be made, because the disk
 is full for example, the newest one stays until there is one, and two weeks at most.
 
@@ -97,7 +97,12 @@ It learns a hash in place of the chat's name.
 Whoever runs the Wi-Fi or the line sees the server's name, when the app is connected, how much goes back and forth, and
 when there is a call and for how long. Somebody who watches the lines of two people can see from that who calls
 whom. They see neither accounts nor chats. The name of the server is looked up as for every website. Under a free
-name of sslip.io, that service can learn that somebody looked for it.
+name of sslip.io, that service can learn that somebody looked for it. Whoever runs that service, or the line to the
+server, could also get a certificate in the server's name and stand in between. They'd see what the server sees and no
+message. A name of one's own with a CAA record makes that much harder, see [HOSTING.md](HOSTING.md).
+
+The app connects by itself and ignores a proxy that's set on a computer. Only a VPN for the whole device hides the
+server's name from the network.
 
 ## Not there at all
 

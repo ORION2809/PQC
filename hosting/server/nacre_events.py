@@ -11,6 +11,7 @@ with which the app makes it, or none are taken.
 
 import json
 import re
+import time
 
 from synapse.module_api.errors import Codes, SynapseError
 from synapse.spam_checker_api import RegistrationBehaviour
@@ -72,6 +73,8 @@ LONGEST_CALL = 4 * 1024
 MOST_CALLS = 100
 # Of the goodbyes that Synapse sends when a phone has lost its line. The app needs one for each call.
 MOST_GOODBYES = 10
+# In an hour, into one chat, by somebody who is no admin there.
+MOST_INVITED = 30
 # Of what isn't encrypted the app only sends deletions, with a signature.
 LONGEST_OPEN = 32 * 1024
 
@@ -113,8 +116,9 @@ def is_as_the_app_sets_it(kind, content):
         # Otherwise whoever was taken out comes back by themselves.
         return content.get("join_rule") == "invite"
     if kind == "m.room.history_visibility":
-        # Otherwise they go on reading who writes and who is in a call.
-        return content.get("history_visibility") in ("invited", "joined", "shared")
+        # Otherwise they go on reading who writes and who is in a call. With "shared" Synapse shows that to whoever was
+        # taken out, too, if they ask for what comes after they left.
+        return content.get("history_visibility") in ("invited", "joined")
     if kind == "m.room.guest_access":
         return content.get("guest_access") == "forbidden"
     if kind == "m.room.encryption":
@@ -126,8 +130,12 @@ def is_as_the_app_sets_it(kind, content):
 class Events:
     def __init__(self, config, api):
         self.api = api
+        self.invited = {}
         api.register_spam_checker_callbacks(
-            check_event_for_spam=self.is_bad, user_may_create_room=self.may_make, check_registration_for_spam=self.may_be_called
+            check_event_for_spam=self.is_bad,
+            user_may_create_room=self.may_make,
+            user_may_invite=self.may_invite,
+            check_registration_for_spam=self.may_be_called,
         )
         # Synapse has no other place for these two. tests/server_limits.py notices when a new version does it otherwise.
         self.later = api._hs.get_delayed_events_handler()
@@ -143,6 +151,26 @@ class Events:
         if where_from and (is_ours or name in OFFICIAL):
             raise SynapseError(400, "Somebody has that username already", Codes.USER_IN_USE)
         return RegistrationBehaviour.ALLOW
+
+    async def may_invite(self, inviter, invited, room):
+        """Somebody whom no member's app names stops the chat for everybody until they're asked about. So nobody can make
+        people up, and whoever is no admin can't go on with it all day."""
+        if await self.api.check_user_exists(invited) != invited:
+            return Codes.NOT_FOUND
+        state = await self.api.get_room_state(room, [("m.room.power_levels", None), ("m.room.create", None)])
+        levels, made = state.get(("m.room.power_levels", "")), state.get(("m.room.create", ""))
+        # Whoever made it stands in no list.
+        if made and made.sender == inviter or levels and levels.content.get("users", {}).get(inviter) == 100:
+            return "NOT_SPAM"
+        now = time.monotonic()
+        recent = [at for at in self.invited.pop((inviter, room), []) if now - at < 60 * 60]
+        # Whoever was last stands last, and who hasn't invited anybody for an hour goes.
+        self.invited = {who: all for who, all in self.invited.items() if now - all[-1] < 60 * 60}
+        if len(recent) >= MOST_INVITED:
+            self.invited[(inviter, room)] = recent
+            return Codes.LIMIT_EXCEEDED
+        self.invited[(inviter, room)] = [*recent, now]
+        return "NOT_SPAM"
 
     async def only_goodbyes(self, requester, *, event_type, state_key, content, **others):
         """Synapse sends these later in somebody's name, also when the device that asked for it was removed since.

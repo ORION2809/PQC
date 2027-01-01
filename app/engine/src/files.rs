@@ -591,6 +591,12 @@ impl Engine {
             let Some(active) = active.upgrade() else {
                 return;
             };
+            // Mostly there's none of them, and that's known without the disk.
+            let any = |all: &[Waiting]| all.iter().any(|one| one.no_space);
+            if !active.look_at_waiting(any).await {
+                *no_space = NoSpace::default();
+                continue;
+            }
             let today = active.fetched_today().await;
             let sizes = active
                 .look_at_waiting(|all| {

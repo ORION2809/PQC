@@ -30,6 +30,8 @@ use matrix_sdk_common::deserialized_responses::{
 use matrix_sdk_common::locks::RwLock;
 #[cfg(feature = "unstable-msc3814")]
 use ruma::api::client::dehydrated_device::{DehydratedDeviceData, DehydratedDeviceV2};
+#[cfg(feature = "post-quantum")]
+use ruma::time::Instant;
 use ruma::{
     CanonicalJsonValue, DeviceId, DeviceKeyAlgorithm, DeviceKeyId, MilliSecondsSinceUnixEpoch,
     OneTimeKeyAlgorithm, OneTimeKeyId, OwnedDeviceId, OwnedDeviceKeyId, OwnedOneTimeKeyId,
@@ -393,6 +395,47 @@ pub struct Account {
     /// were made before there was one, and new ones are needed.
     #[cfg(feature = "post-quantum")]
     signs_keys_twice: bool,
+    /// Not part of the upstream SDK: how many one-time keys we may still make
+    /// right now.
+    #[cfg(feature = "post-quantum")]
+    allowance: Allowance,
+}
+
+/// How many one-time keys are made when others take them.
+///
+/// Anybody with an account on the server can take them all, as often as they
+/// like, and for the new ones the phone stays awake and sends 7 KB each. While
+/// there are none, the fallback key does.
+#[cfg(feature = "post-quantum")]
+#[derive(Clone, Copy, Debug)]
+struct Allowance {
+    left: f64,
+    since: Instant,
+}
+
+#[cfg(feature = "post-quantum")]
+impl Allowance {
+    /// So many at once. A group of a hundred that somebody joins needs as many.
+    const MOST: f64 = 200.0;
+    const PER_HOUR: f64 = 50.0;
+
+    fn new() -> Self {
+        Self { left: Self::MOST, since: Instant::now() }
+    }
+
+    /// How many of these may be made now.
+    fn take(&mut self, wanted: usize) -> usize {
+        let hours = self.since.elapsed().as_secs_f64() / 3600.0;
+        self.since = Instant::now();
+        self.left = (self.left + hours * Self::PER_HOUR).min(Self::MOST);
+        let some = wanted.min(self.left as usize);
+        // Not each one by itself.
+        if some < wanted.min(10) {
+            return 0;
+        }
+        self.left -= some as f64;
+        some
+    }
 }
 
 impl Deref for Account {
@@ -488,6 +531,8 @@ impl Account {
             fallback_creation_timestamp: None,
             #[cfg(feature = "post-quantum")]
             signs_keys_twice: true,
+            #[cfg(feature = "post-quantum")]
+            allowance: Allowance::new(),
         }
     }
 
@@ -640,6 +685,12 @@ impl Account {
 
             self.update_uploaded_key_count(count);
             self.generate_one_time_keys_if_needed();
+        } else {
+            // Those that had to wait, see `Allowance`. The server says nothing more.
+            #[cfg(feature = "post-quantum")]
+            if self.shared && self.uploaded_key_count() < self.max_one_time_keys() as u64 {
+                self.generate_one_time_keys_if_needed();
+            }
         }
 
         // If the server supports fallback keys or if it did so in the past,
@@ -708,6 +759,12 @@ impl Account {
 
         let key_count = (max_keys as u64) - count;
         let key_count: usize = key_count.try_into().unwrap_or(max_keys);
+        #[cfg(feature = "post-quantum")]
+        let key_count = self.allowance.take(key_count);
+        if key_count == 0 {
+            debug!("Too many one-time keys were taken, the next ones are made later");
+            return None;
+        }
 
         let result = self.generate_one_time_keys(key_count);
 
@@ -914,6 +971,8 @@ impl Account {
             fallback_creation_timestamp: pickle.fallback_key_creation_timestamp,
             #[cfg(feature = "post-quantum")]
             signs_keys_twice: pickle.signs_keys_twice,
+            #[cfg(feature = "post-quantum")]
+            allowance: Allowance::new(),
         })
     }
 
@@ -2174,7 +2233,13 @@ impl Account {
     pub fn deep_clone(&self) -> Self {
         // `vodozemac::Account` isn't really cloneable, but... Don't tell
         // anyone.
-        Self::from_pickle(self.pickle()).unwrap()
+        #[cfg_attr(not(feature = "post-quantum"), expect(unused_mut))]
+        let mut clone = Self::from_pickle(self.pickle()).unwrap();
+        #[cfg(feature = "post-quantum")]
+        {
+            clone.allowance = self.allowance;
+        }
+        clone
     }
 }
 
@@ -2403,6 +2468,28 @@ mod tests {
         assert!(account.one_time_keys().is_empty(), "no news");
         account.update_key_counts(&counts("signed_curve25519", 0), None, false);
         assert_eq!(account.one_time_keys().len(), 50);
+    }
+
+    /// Anybody can take all of them, as often as they like.
+    #[cfg(feature = "post-quantum")]
+    #[test]
+    fn test_one_time_keys_arent_made_without_end() {
+        let mut account = Account::with_device_id(user_id(), device_id());
+        account.mark_as_shared();
+        let none = BTreeMap::from([(one_time_key_algorithm(), 0u8.into())]);
+        let mut made = Vec::new();
+        for _ in 0..8 {
+            account.update_key_counts(&none, None, false);
+            made.push(account.one_time_keys().len());
+            account.mark_keys_as_published();
+        }
+        assert_eq!(made, [50, 50, 50, 50, 0, 0, 0, 0]);
+        // And some later, without news from the server.
+        account.allowance.since -= Duration::from_secs(30 * 60);
+        account.update_key_counts(&BTreeMap::new(), None, false);
+        assert_eq!(account.one_time_keys().len(), 25);
+        account.mark_keys_as_published();
+        assert!(account.deep_clone().allowance.left < 10.0);
     }
 
     #[test]

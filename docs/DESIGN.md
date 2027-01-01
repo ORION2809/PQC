@@ -205,8 +205,9 @@ it would go before anybody has read it, and its sender's own devices would sign 
 deletions back can't bring anything back. If the server's clock says that it isn't over yet, or the
 device hasn't heard from the server since its own clock was set, the message is only hidden. That lasts a day, and the app has to have run for an hour in one go. A clock that is wrong for a moment would empty it for good otherwise. And if that clock is set
 back, the message goes all the same, two days after its end at the latest, by the time that the server told last. Whoever sets it back again each day can still put that off. The
-sender's device also deletes the message for everyone, and in a two-person chat the other device
-does so an hour later if the sender's hasn't. The setting itself is a room
+sender's device also deletes the message for everyone. Nobody else's does: whoever wrote it would see when
+that device is online, and could ask for it with a message that the app doesn't even show. If the sender's device
+stays away, the server drops the sealed text with everything else from that day. The setting itself is a room
 setting that the server can read and write, so a message gets the time that its sender saw above the
 text box when they sent it. Synapse keeps the ciphertext of deleted events for a day, and
 files until their 30 days are over, both without any key. Someone can always take a picture of a screen.

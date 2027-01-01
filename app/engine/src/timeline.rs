@@ -1808,6 +1808,12 @@ fn item_json(item: &TimelineItem, reader: &Reader) -> Value {
 
 fn event_json(event: &EventTimelineItem, reader: &Reader) -> Value {
     let mut value = content(event.content(), reader);
+    // Whoever invites or removes somebody can write any words there as their name.
+    if let TimelineItemContent::MembershipChange(change) = event.content()
+        && change.user_id() != event.sender()
+    {
+        value["person_name"] = json!(names::heard_by(&reader.own, change.user_id()));
+    }
     // Whoever goes out of a call leaves an entry with nothing in it.
     if value["kind"] == "state"
         && let Some(raw) = event.original_json()

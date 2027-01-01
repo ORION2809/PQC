@@ -26,7 +26,7 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 20 | Emulator tests run on GitHub's Linux and Mac machines | The cloud computer has no KVM, can't reach Google's SDK site, and isn't a Mac |
 | 21 | People see messages from their invitation on | With "from joining", the first message of a new chat would never arrive. Someone invited is someone chosen |
 | 22 | A message isn't sent when the server hands over no fitting key for anyone in the chat | It would look sent, and nobody could open it |
-| 23 | The sender's device deletes a disappearing message for everyone; others may do it an hour later | The server can't read the time, and other devices hide it on time anyway |
+| 23 | The sender's device deletes a disappearing message for everyone (until 632 others did it an hour later) | The server can't read the time, and other devices hide it on time anyway |
 | 24 | A device that was removed elsewhere clears everything it holds | A stolen phone shouldn't keep the chats |
 | 25 | A call between two people ends when one leaves | Nobody expects to stay alone in it |
 | 26 | Call media uses AES-GCM with 256-bit keys, not LiveKit's usual 128 | Leaves a safe margin against a quantum search |
@@ -633,6 +633,11 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 629 | What a member signs about people who aren't in the group any more takes only as much room as those who are in it leave | In a group of over 300 with many former members it was more than the server takes, and then everybody who came counted as a stranger |
 | 630 | A key whose messages the server has deleted leaves the backup, if the server says how long it keeps them | No other device can get them any more. Whoever finds the recovery key later opens less, and the backup doesn't grow for ever |
 | 631 | Of too many deletions that wait for their messages, a device that has just signed in keeps the newest | After a year of disappearing messages the one that was deleted yesterday fell out of the list, and the server could have shown it again |
+| 632 | Nobody's device deletes what others wrote at the server when its time is over | The sender saw when that device was online, to the minute, and a message of a kind that no app shows was enough to ask for it. It also used up what somebody may write. The sealed text goes from the server with the others of its day |
+| 633 | The server takes no "shared" history for a group, and an admin's app puts it right | Somebody who was taken out could go on asking who writes when and who is in a call |
+| 634 | Only people who exist can be invited, and somebody who is no admin invites 30 people an hour into a chat. The warning about somebody whom nobody let in names whoever invited them | Any member could stop a group for everybody with people they made up |
+| 635 | What an invitation or a removal says that somebody is called counts for nothing, here and at the server | Whoever wrote it could put any words there, also for somebody who had blocked them |
+| 636 | A device makes 200 new one-time keys at once at most, and 50 an hour after that. The server limits how often somebody takes them, or changes their own devices | Anybody with an account could keep a phone awake and use up its data. While there are none, the fallback key does |
 | 800 | Which files are still to come is written at most every two seconds, and told to the page at most once a second | On the first day of a new phone it was half a megabyte, three times for each photo. Whoever closes the app hard in these two seconds has the file when they open it |
 | 801 | Photos in a chat are read from the disk two screens or so before they come into view, and let go when they're far away again | The oldest of a hundred came first, and the ones on the screen last |
 | 802 | A group's call that rang and that others are in is said to go on, and isn't called missed. “Answer” takes part in it, also after whoever rang has left | Nobody has missed what they can still join |
