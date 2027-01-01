@@ -789,14 +789,14 @@ listen('timeline.not_changed', ({ room, why, message, text }: { room: string; wh
   say(why === 'left' ? `They have left this chat, so your change${there} wasn’t sent.` : why === 'refused' ? `The server didn’t take your change${there}, so the message is as it was. Your words are still there when you choose “Edit”.` : why === 'elsewhere' ? `You changed that message${there} on another device as well, later than here. That change stays, and the one from here wasn’t sent.` : `Someone has joined since that message was sent, so your change${there} wasn’t sent. Change it again if they may read it.`, 'error')
 })
 listen('rooms.not_sent', ({ name, waited }: { name: string; waited: number }) => say(`You deleted the chat “${name}” on another device. ${waited === 1 ? 'A message that waited here wasn’t sent' : `${waited} messages that waited here weren’t sent`}.`, 'error'))
-listen('rooms.not_pictured', ({ name }: { name: string }) => say(`“${name}” has its old picture again. You aren’t an admin there any more, so your new one didn’t count.`, 'error'))
+listen('rooms.not_pictured', ({ name }: { name: string | null }) => say(`${name ? `“${name}”` : 'A group'} has its old picture again. You aren’t an admin there any more, so your new one didn’t count.`, 'error'))
 listen('rooms.not_flipped', ({ name, what, on }: { name: string; what: 'pinned' | 'marked'; on: boolean }) => say(`The server didn’t take it: “${name}” is ${what === 'pinned' ? `${on ? 'not' : 'still'} pinned` : `${on ? 'not' : 'still'} marked as unread`}.`, 'error'))
 listen('timeline.not_reacted', ({ room, why }: { room: string; why: string }) => {
   const name = rooms.get()?.find((one) => one.id === room)?.name
   const there = name ? ` in ${name}` : ''
   say(why === 'left' ? `They have left this chat, so your reaction${there} wasn’t sent.` : `The server didn’t take your reaction${there}.`, 'error')
 })
-listen('rooms.not_named', ({ name }: { name: string }) => say(`The group is called “${name}” again. You aren’t an admin there any more, so your new name didn’t count.`, 'error'))
+listen('rooms.not_named', ({ name }: { name: string | null }) => say(`${name ? `The group is called “${name}” again` : 'A group has its old name again'}. You aren’t an admin there any more, so your new name didn’t count.`, 'error'))
 listen('app.missed_events', () => void refresh())
 /** Chats that went from this device. The text box of one goes a moment later, and keeps nothing any more. */
 const gone = new Set<string>()
@@ -846,6 +846,8 @@ const heard = new Map<string, unknown>()
 export const heardOf = (room: string, what: string) => heard.get(`${room} ${what}`)
 /** Goes up with each lock and each account. An answer to a question from before is for nobody then. */
 export const lifeNow = () => life
+/** Each sign-in makes another one. What was chosen in one account doesn't go out from the next, but it does after a lock. */
+export const deviceNow = () => app.get().device_id
 export function keepHeard(room: string, what: string, answer: unknown) {
   const name = `${room} ${what}`
   heard.delete(name)

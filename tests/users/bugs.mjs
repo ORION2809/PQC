@@ -4611,7 +4611,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         const came = await until(async () => (await row()).unread === 2, 20_000)
         // Ann's device is off when their time comes, so the server still has them.
         await wait(1500); await ann.engine.kill()
-        const gone = await until(async () => (await row()).preview?.content?.text === 'stays', 60_000)
+        const gone = await until(async () => (await row()).preview?.content?.kind === 'disappeared', 60_000)
         await wait(3000)
         const { unread } = await row()
         return { there: before === 0 && came && gone ? unread > 0 : null, seen: { before, came: Boolean(came), gone: Boolean(gone), unread } }

@@ -368,12 +368,13 @@ async fn whom_the_other_device_asks_in_belongs_there() {
 
 async fn the_laptop_hears_who_is_in_a_group(is_one_removed: bool) {
     let Some(server) = server() else { return };
-    let ((phone, alice_id, recovery), (bob, _, _), (carol, carol_id, _), (dora, dora_id, _)) = tokio::join!(
+    let ((phone, alice_id, recovery), (bob, _, _), (carol, carol_id, _)) = tokio::join!(
         register(&server, "alice"),
         register(&server, "bob"),
-        register(&server, "carol"),
-        register(&server, "dora")
+        register(&server, "carol")
     );
+    let ((dora, dora_id, _), (erin, erin_id, _)) =
+        tokio::join!(register(&server, "dora"), register(&server, "erin"));
     let laptop = signs_in(&server, &alice_id, &recovery).await;
     if is_one_removed {
         let lost = signs_in(&server, &alice_id, &recovery).await;
@@ -429,6 +430,36 @@ async fn the_laptop_hears_who_is_in_a_group(is_one_removed: bool) {
     }
     laptop.run("timeline.send", send("Hello Dora")).await;
     dora.sees(&room, "Hello Dora").await;
+
+    // The two write over each other's signed words. Whoever comes now has only the last ones, and has to hear from
+    // them that Dora and Carol belong there. The phone listens to the laptop again once the user has said there
+    // that it's theirs: somebody with the lost one could have approved it.
+    if is_one_removed {
+        let list = phone.run("trust.devices", json!({})).await;
+        let all = list["devices"].as_array().unwrap().iter();
+        let marks: Vec<_> = all.map(|one| one["mark"].clone()).collect();
+        let known = json!({ "devices": marks });
+        phone.run("trust.know_devices", known).await;
+    }
+    let invite = json!({ "room": room, "user": erin_id });
+    laptop.run("rooms.invite", invite).await;
+    crate::people::comes(&erin, &room).await;
+    sleep(Duration::from_secs(4)).await;
+    for (name, one) in [
+        ("the phone", &phone),
+        ("the laptop", &laptop),
+        ("Carol", &carol),
+        ("Dora", &dora),
+        ("Erin", &erin),
+    ] {
+        println!("{name}");
+        strangers(one, &room, json!([])).await;
+    }
+    erin.run("timeline.open", json!({ "room": room })).await;
+    erin.run("timeline.send", send("I'm Erin")).await;
+    for one in [&phone, &laptop, &dora] {
+        one.sees(&room, "I'm Erin").await;
+    }
 }
 
 /// Alice's phone made a group while her laptop was away, and then removed a lost device. What the phone had

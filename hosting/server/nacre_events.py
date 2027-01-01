@@ -84,8 +84,8 @@ MOST_CALLS = 100
 MOST_GOODBYES = 10
 # In an hour, into one chat, by somebody who is no admin there.
 MOST_INVITED = 30
-# Of what isn't encrypted the app only sends deletions, with a signature.
-LONGEST_OPEN = 32 * 1024
+# Of what isn't encrypted the app only sends deletions, with a signature. They stay when nobody may write any more.
+LONGEST_OPEN = 4 * 1024
 
 
 def size(content):
@@ -156,6 +156,12 @@ IDENTITY = re.compile(r"/_matrix/client/[^/]+/keys/device_signing/upload/?")
 CLAIM = re.compile(r"/_matrix/client/[^/]+/keys/claim/?")
 # The app takes one for each device, and a second one only when something went wrong. In an hour.
 MOST_CLAIMS, MOST_CLAIMED = 20, 10_000
+# That many different ones that nobody approved may take one key of the same device each, beside the twenty for all.
+MOST_FIRST_CLAIMS = 60
+# Somebody starts over. In a day, with the password. All of them stay, and are looked through for a device from before.
+LONGEST_IDENTITY, MOST_IDENTITIES, IDENTITIES_LOOKED_AT = 16 * 1024, 20, 500
+# The app has nothing that reports, and Synapse keeps whatever anybody writes there, of any length.
+REPORT = re.compile(r"/_matrix/client/[^/]+/(rooms|users)/[^/]+/report(/.*)?")
 # The password is asked for once more there.
 WITH_PASSWORD = re.compile(r"/_matrix/client/[^/]+/(account/password|delete_devices)/?")
 # Nothing else the app says "forbidden" to means that it can be tried again later.
@@ -219,13 +225,19 @@ class Events:
         # Which ones were used before that, nobody knows.
         self.began = int(time.time())
         self.noting = Linearizer(name="nacre_sign_ins", clock=api._hs.get_clock())
+        self.starting_over = Linearizer(name="nacre_identities", clock=api._hs.get_clock())
         # Only for tests: a device whose name begins like that may do everything.
         self.free = config.get("free")
         render = JsonResource._async_render
 
         async def after_a_look(resource, request):
-            await self.look_who_asks(request)
-            return await render(resource, request)
+            starts_over = await self.look_who_asks(request)
+            if not starts_over:
+                return await render(resource, request)
+            # Synapse stores the three keys one after the other. Of two identities at once it could be a part of each.
+            async with self.starting_over.queue(starts_over):
+                await self.is_whole(request, starts_over)
+                return await render(resource, request)
 
         JsonResource._async_render = after_a_look
         api.register_spam_checker_callbacks(
@@ -253,7 +265,7 @@ class Events:
                 return Codes.INVALID_PARAM
             refused = await self.what_is_wrong(user, device, name)
             if refused:
-                at = max(int(time.time()), self.proofs.get((user, device), 0) + 1)
+                at = max(int(time.time()), self.last_proof(user, device) + 1)
                 return Codes.FORBIDDEN, {"error": "Only the app on that device can sign in on it again", "errcode": refused, "at": at}
             await self.api._hs.get_auth_handler().delete_access_tokens_for_devices(user, [device])
             await self.forget_proofs(user)
@@ -263,6 +275,11 @@ class Events:
         else:
             await self.note_sign_in(user, None)
         return "NOT_SPAM"
+
+    def last_proof(self, user, device):
+        """One from days to come is from when the clock was wrong, and that device couldn't sign in until then."""
+        at = self.proofs.get((user, device), 0)
+        return at if at <= time.time() + PROOF_LASTS else 0
 
     async def note_sign_in(self, user, device):
         """The user's apps read that. Whoever signs in, looks around and signs out again stands in no list otherwise."""
@@ -311,7 +328,7 @@ class Events:
             # The clock was wrong when this started.
             self.began = int(time.time()) - 1
         # Once each. After the server was put back to a copy, that's what the device is called for a moment.
-        if abs(time.time() - int(at)) > PROOF_LASTS or int(at) <= self.proofs.get((user, device), self.began):
+        if abs(time.time() - int(at)) > PROOF_LASTS or int(at) <= (self.last_proof(user, device) or self.began):
             return TOO_OLD
         if len(self.proofs) > 50_000:
             self.proofs = {one: last for one, last in self.proofs.items() if time.time() - last < PROOF_LASTS}
@@ -363,16 +380,19 @@ class Events:
         if not takes_keys and path.endswith("/keys/claim"):
             # There one question takes as many as it likes. The app doesn't use it.
             raise SynapseError(404, "Not here", Codes.UNRECOGNIZED)
-        if IDENTITY.fullmatch(path):
-            self.is_whole(request)
+        if REPORT.fullmatch(path):
+            raise SynapseError(404, "Not here", Codes.UNRECOGNIZED)
+        starts_over = user if IDENTITY.fullmatch(path) else None
         # Whoever has the password can start over, and then the owner's own devices are those that nobody approved.
         if WITH_PASSWORD.fullmatch(path) and device and await self.was_ever_approved(user, device):
             return
         if await self.is_approved(user, device):
             # Not before that: whoever has only the password would use up what the owner may take.
-            return self.leave_some(request, user) if takes_keys else None
+            if takes_keys:
+                self.leave_some(request, user)
+            return starts_over
         if await self.is_about_itself(path, request, user, device):
-            return
+            return starts_over
         raise SynapseError(403, "Approve this device first", NOT_APPROVED)
 
     def leave_some(self, request, user):
@@ -398,26 +418,55 @@ class Events:
             # Synapse says what is wrong with it.
             request.content.seek(0)
 
-    def is_whole(self, request):
+    async def is_whole(self, request, user):
         """Synapse takes a part of an identity, too. The rest would be one from before, which belongs to another: nobody new
-        could write to this person, and no device of theirs could be approved."""
+        could write to this person, and no device of theirs could be approved. It also stores the first key before it
+        notices that it can't store the next one, because that is no key or stands for something else already."""
+        wrong = SynapseError(400, "An identity has three keys", Codes.BAD_JSON)
+        keys = []
         try:
-            asked = json.loads(request.content.read())
-            if all(type(asked[one]) is dict and asked[one].get("keys") for one in ("master_key", "self_signing_key", "user_signing_key")):
-                return
-        except (KeyError, TypeError, ValueError):
-            pass
+            asked = request.content.read()
+            length, asked = len(asked), json.loads(asked)
+            for one in ("master_key", "self_signing_key", "user_signing_key"):
+                ((name, key),) = asked[one]["keys"].items()
+                if name != f"ed25519:{key}" or len(unpadded(key)) != 32:
+                    raise wrong
+                keys.append(key)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            raise wrong from None
         finally:
             request.content.seek(0)
-        raise SynapseError(400, "An identity has three keys", Codes.BAD_JSON)
+        if length > LONGEST_IDENTITY:
+            raise SynapseError(413, "An identity isn't that long", Codes.TOO_LARGE)
+        if len(set(keys)) < 3:
+            raise wrong
+        stored = [await self.api._store.get_e2e_cross_signing_key(user, one) for one in ("master", "self_signing", "user_signing")]
+        if keys == [next(iter((one or {}).get("keys", {}).values()), None) for one in stored]:
+            # Once more, because the answer got lost. Synapse looks at it itself.
+            return
+        known = await self.api._store.db_pool.simple_select_list("devices", {"user_id": user}, ("device_id",), "nacre_names")
+        if {one for (one,) in known} & set(keys):
+            raise wrong
+        # Without the password Synapse only asks for it.
+        if asked.get("auth") and not self.fits((user, "identities"), 1, MOST_IDENTITIES, 24 * 60 * 60):
+            raise SynapseError(429, "Too often today", Codes.LIMIT_EXCEEDED, {"retry_after_ms": 60 * 60 * 1000})
 
     async def was_ever_approved(self, user, device):
         """By which identity of the user, this one or one from before, and its signature."""
         found = (await self.keys_of(user, device) or {}).get("signatures", {}).get(user, {})
         of_user = {"user_id": user, "keytype": "self_signing"}
         # Somebody can have made any number of them since.
-        rows = await self.api._store.db_pool.simple_select_list("e2e_cross_signing_keys", of_user, ("keydata",), "nacre_identities") if found else []
+        if not found:
+            return None
+        # Newest first. Reading them keeps everybody waiting.
+        pool = self.api._store.db_pool
+        newest = lambda txn: pool.simple_select_list_paginate_txn(
+            txn, "e2e_cross_signing_keys", "stream_id", 0, IDENTITIES_LOOKED_AT, ("keydata",), keyvalues=of_user, order_direction="DESC"
+        )
+        rows = await pool.runInteraction("nacre_identities", newest)
         for (signing,) in rows:
+            if not any(json.dumps(by) in signing for by in found):
+                continue
             signing = json.loads(signing)
             by = next(iter(signing.get("keys", {})), None)
             if by in found and (signature := await self.signature_of(user, device, signing, by)):
@@ -442,7 +491,19 @@ class Events:
             if kind[1] == "delete_devices":
                 return not set(asked["devices"]) - {device}
             if kind[1] == "keys/claim":
-                return not set(asked["one_time_keys"]) - {user}
+                if set(asked["one_time_keys"]) - {user}:
+                    return False
+                # The owner's new chats would begin with the one key that is used again.
+                for of in asked["one_time_keys"].values():
+                    for one in list(of):
+                        first = (user, "first", one, device) not in self.spent and self.fits((user, "firsts", one), 1, MOST_FIRST_CLAIMS)
+                        if not DEVICE.fullmatch(one) or not first and not self.fits((user, "claims", one), 1, MOST_CLAIMS):
+                            del of[one]
+                        else:
+                            self.fits((user, "first", one, device), 0, 0)
+                asked = json.dumps(asked).encode()
+                request.content = io.BytesIO(asked)
+                return True
             # The kind of it stands in the address, and is kept with each of them.
             named = len(kind[2] or "")
             if set(asked["messages"]) - {user} or named > 300:
@@ -475,12 +536,12 @@ class Events:
             wait = {"retry_after_ms": 10 * 60 * 1000}
             raise SynapseError(429, "That's enough until somebody approves this device", Codes.LIMIT_EXCEEDED, wait)
 
-    def fits(self, who, length, most):
+    def fits(self, who, length, most, lasts=60 * 60):
         now = time.monotonic()
         if len(self.spent) > 50_000:
-            self.spent = {one: all for one, all in self.spent.items() if now - all[0] < 60 * 60}
+            self.spent = {one: all for one, all in self.spent.items() if now - all[0] < (24 if "identities" in one else 1) * 60 * 60}
         began, before = self.spent.get(who, (now, 0))
-        if now - began >= 60 * 60:
+        if now - began >= lasts:
             began, before = now, 0
         if before + length > most:
             return False
@@ -530,8 +591,20 @@ class Events:
     async def with_proofs(self, user, devices):
         """With a proof of who somebody is they get a ticket for a call. It lasts an hour, whatever becomes of the
         device that asked for it."""
-        approved = {device: await self.was_ever_approved(user, device) for device in devices}
-        approved = {device: by for device, by in approved.items() if by}
+        # Synapse writes something down for each name, in each chat of this person, also for those that nobody has.
+        there = await self.api._store.get_devices_by_user(user)
+        devices = [device for device in there if device in set(devices)]
+        if not devices:
+            return
+        approved = {}
+        for device in devices:
+            try:
+                by = await self.was_ever_approved(user, device)
+            except Exception:
+                # Whatever somebody put beside its keys, it can be removed.
+                by = None
+            if by:
+                approved[device] = by
         # First, or it's missing if something goes wrong after that.
         # In the tests somebody takes a device off the server by hand, as if the server had been put back to a copy.
         for device, (by, signature) in approved.items() if not self.free else ():

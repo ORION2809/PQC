@@ -42,6 +42,8 @@ pub enum VaultError {
     Wait(Duration),
     #[error("the app’s key on this device can’t be opened")]
     Damaged,
+    #[error("a newer version of the app wrote this")]
+    Newer,
     #[error("the app is already open")]
     InUse,
     #[error(transparent)]
@@ -54,9 +56,13 @@ struct Sealed {
     data: String,
 }
 
+/// A version that changes what it writes so that this one can't read it, or takes it for something else, writes a
+/// higher one when it opens the folder. The databases have numbers of their own.
+const VERSION: u64 = 1;
+
 #[derive(Clone, Serialize, Deserialize)]
 struct KeyFile {
-    version: u8,
+    version: u64,
     /// Salt for the passcode. Only there when app lock is on.
     passcode_salt: Option<String>,
     key: Sealed,
@@ -248,9 +254,20 @@ impl Vault {
 
     fn read(&self) -> Result<Option<KeyFile>, VaultError> {
         match fs::read(self.key_file()) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map(Some)
-                .map_err(|_| VaultError::Damaged),
+            Ok(bytes) => {
+                #[derive(Deserialize)]
+                struct Written {
+                    version: u64,
+                }
+                // The rest of it can look different then.
+                let written = serde_json::from_slice::<Written>(&bytes);
+                if written.is_ok_and(|one| one.version > VERSION) {
+                    return Err(VaultError::Newer);
+                }
+                serde_json::from_slice(&bytes)
+                    .map(Some)
+                    .map_err(|_| VaultError::Damaged)
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error.into()),
         }
@@ -413,7 +430,7 @@ impl Vault {
             seal(&wrapping, b"store key", &**key)
         };
         let file = KeyFile {
-            version: 1,
+            version: VERSION,
             passcode_salt: salt.map(|salt| B64.encode(salt)),
             key: sealed(next.as_ref().unwrap_or(&secrets.sure)),
             before: next.as_ref().map(|_| sealed(&secrets.sure)),
@@ -596,6 +613,20 @@ mod tests {
         drop(first);
         Vault::new(dir.path(), device).unwrap();
         assert!(!dir.path().join("vault.tmp").exists());
+    }
+
+    #[test]
+    fn a_folder_of_a_newer_version_stays_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let device = random_secret();
+        let vault = || Vault::new(dir.path(), device.clone()).unwrap();
+        vault().open(None).unwrap();
+        let newer = r#"{ "version": 2, "keys": [] }"#;
+        fs::write(dir.path().join("vault.json"), newer).unwrap();
+        assert!(matches!(vault().open(None), Err(VaultError::Newer)));
+        assert!(matches!(vault().has_passcode(), Err(VaultError::Newer)));
+        let now = fs::read_to_string(dir.path().join("vault.json")).unwrap();
+        assert_eq!(now, newer);
     }
 
     /// Whoever can write into the folder can't put one sealed file in the place of another one.

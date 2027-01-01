@@ -22,7 +22,7 @@ use ruma::{
 use serde_json::{Value, json};
 
 use crate::{
-    Account, EncryptionSettings, OlmMachine, SIGNED_DELETIONS,
+    Account, EncryptionSettings, Here, NAMED_DELETIONS, OlmMachine, SIGNED_DELETIONS,
     olm::PrivateCrossSigningIdentity,
     types::{DeviceKeys, events::room::encrypted::EncryptedEvent},
 };
@@ -75,15 +75,17 @@ pub(super) async fn device(
 #[async_test]
 async fn test_only_the_person_can_sign_a_deletion() {
     let (room, event) = (room_id!("!room:localhost"), event_id!("$message"));
+    let named = |name: &str| Here { names: vec![name.to_owned()], has_to_be_named: false };
+    let message = named("session/+:7");
     let machine = OlmMachine::new(alice(), device_id!("ALICE")).await;
     let bobs = OlmMachine::new(bob(), device_id!("BOB")).await;
-    assert!(bobs.sign_deletion(room, event).await.is_none(), "it isn't approved yet");
+    assert!(bobs.sign_deletion(room, event, message.names.clone()).await.is_none(), "it isn't approved yet");
     bobs.bootstrap_cross_signing(true).await.unwrap();
     let bobs_identity = bobs.inner.user_identity.lock().await.clone();
-    let proof = bobs.sign_deletion(room, event).await.unwrap();
+    let proof = bobs.sign_deletion(room, event, message.names.clone()).await.unwrap();
 
     let signed = async |user: &UserId, room, event, proof: &str| {
-        machine.is_deletion_signed(user, room, event, proof).await
+        machine.is_deletion_signed(user, room, event, &message, proof).await
     };
     assert!(!signed(bob(), room, event, &proof).await, "nobody knows Bob yet");
     show(&machine, &bobs_identity, &[device(&bobs_identity, device_id!("BOB"), true).await]).await;
@@ -96,7 +98,24 @@ async fn test_only_the_person_can_sign_a_deletion() {
     let carol = PrivateCrossSigningIdentity::new(user_id!("@carol:localhost").to_owned());
     show(&machine, &carol, &[]).await;
     assert!(!signed(carol.user_id(), room, event, &proof).await);
-    for reason in ["", "a typo", &proof[..proof.len() - 4], &proof.replace("deletion.1", "x")] {
+    // The server gave another one of Bob's messages to Alice under that ID.
+    let another = named("session/+:3");
+    assert!(!machine.is_deletion_signed(bob(), room, event, &another, &proof).await);
+    let said = proof.replace(":7", ":3");
+    assert!(!machine.is_deletion_signed(bob(), room, event, &another, &said).await);
+    // Nobody knows any more which one it was, or Bob's device didn't.
+    assert!(machine.is_deletion_signed(bob(), room, event, &Here::default(), &proof).await);
+    let blind = bobs.sign_deletion(room, event, vec![]).await.unwrap();
+    assert!(machine.is_deletion_signed(bob(), room, event, &another, &blind).await);
+    // The server has all of the old ones, and a new message can come under an old ID.
+    let another = Here { has_to_be_named: true, ..another };
+    assert!(!machine.is_deletion_signed(bob(), room, event, &another, &blind).await);
+    let message = Here { has_to_be_named: true, ..message.clone() };
+    assert!(machine.is_deletion_signed(bob(), room, event, &message, &proof).await);
+    let twice = (0..20).map(|index| format!("session/+:{index}")).collect();
+    let proof_of_many = bobs.sign_deletion(room, event, twice).await.unwrap();
+    assert!(machine.is_deletion_signed(bob(), room, event, &message, &proof_of_many).await);
+    for reason in ["", "a typo", &proof[..proof.len() - 4], &proof.replace("deletion.2", "x")] {
         assert!(!signed(bob(), room, event, reason).await, "{reason}");
     }
 
@@ -110,7 +129,7 @@ async fn test_only_the_person_can_sign_a_deletion() {
         &[device(&invented_identity, device_id!("SERVER"), true).await],
     )
     .await;
-    let forged = invented.sign_deletion(room, event).await.unwrap();
+    let forged = invented.sign_deletion(room, event, message.names.clone()).await.unwrap();
     assert!(!signed(bob(), room, event, &forged).await);
 
     // Alice accepts that Bob started over.
@@ -144,7 +163,9 @@ async fn test_an_event_says_whether_its_deletion_will_be_signed() {
             sender_device_trust_requirement: crate::TrustRequirement::Untrusted,
         };
         let decrypted = machine.decrypt_room_event(&event, room, &settings).await.unwrap();
-        decrypted.event.get_field::<bool>(SIGNED_DELETIONS).unwrap()
+        let says = |name| decrypted.event.get_field::<bool>(name).unwrap();
+        assert_eq!(says(SIGNED_DELETIONS), says(NAMED_DELETIONS));
+        says(SIGNED_DELETIONS)
     };
 
     assert_eq!(says().await, None, "this device isn't approved yet");

@@ -49,13 +49,15 @@ pub(crate) fn in_calls() -> u64 {
     told.map_or_else(there, |told| at_least(Some(told)))
 }
 
-/// The same as [`there_at_least`].
+/// The time for whether a ring is over. The server can keep one back and say later that it's earlier, but not by more
+/// than about a day. The latest time that it has ever shown isn't taken as it is: it stays ahead for good if the
+/// server's clock was ahead once, and no call would ring any more. A ring is good for less than a minute.
 pub(crate) fn in_calls_at_least() -> u64 {
-    if is_far_off() {
-        in_calls().max(latest())
-    } else {
-        there_at_least()
-    }
+    for_rings(in_calls(), latest())
+}
+
+fn for_rings(told: u64, latest: u64) -> u64 {
+    told.max(latest.saturating_sub(TOO_FAR as u64))
 }
 
 /// A time by [`in_calls`] as the clock here shows it at that moment.
@@ -392,6 +394,14 @@ mod tests {
         let a_minute_ago = Instant::now() - Duration::from_secs(60);
         let latest = at_least(Some((1_000_000, a_minute_ago)));
         assert!((1_060_000..1_061_000).contains(&latest), "{latest}");
+    }
+
+    #[test]
+    fn a_call_rings_although_the_servers_clock_was_ahead_once() {
+        let (hour, now) = (3_600_000, 20_000 * 24 * 3_600_000);
+        assert_eq!(for_rings(now, now + 20 * hour), now);
+        // A ring from two days ago, and a server that says it was just now.
+        assert!(for_rings(now - 48 * hour, now) > now - 48 * hour + 45_000);
     }
 
     #[test]

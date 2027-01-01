@@ -21,8 +21,8 @@ use std::collections::BTreeSet;
 
 use matrix_sdk_base::{
     crypto::{
-        SIGNED_DELETIONS,
-        olm::{PLACE, WRITTEN},
+        Here, NAMED_DELETIONS, SIGNED_DELETIONS,
+        olm::{PLACE, WRITTEN, names_of, place_of},
     },
     deserialized_responses::{TimelineEventKind, UnableToDecryptReason},
     event_cache::{Event, store::EventCacheStoreLockGuard},
@@ -335,7 +335,24 @@ async fn is_signed(
     let machine = client.olm_machine().await;
     let Some(machine) = machine.as_ref() else { return false };
 
-    machine.is_deletion_signed(&sender, room.room_id(), &event_id, &reason).await
+    machine.is_deletion_signed(&sender, room.room_id(), &event_id, &here(target), &reason).await
+}
+
+/// The names of the message that this device has there. What the server writes
+/// beside something encrypted isn't one.
+pub(crate) fn names_here(event: &Event) -> Vec<String> {
+    if event.kind.is_utd() {
+        let content = event.raw().get_field::<Raw<Value>>("content").ok().flatten();
+        return content.and_then(|content| place_of(&content)).into_iter().collect();
+    }
+    event.encryption_info().map(|_| names_of(event.raw())).unwrap_or_default()
+}
+
+/// What a deletion of this event has to fit.
+fn here(event: &Event) -> Here {
+    let says_so = event.encryption_info().is_some()
+        && event.raw().get_field::<bool>(NAMED_DELETIONS).ok().flatten() == Some(true);
+    Here { names: names_here(event), has_to_be_named: says_so || event.kind.is_utd() }
 }
 
 /// Whether the time of a disappearing message is over. The app no longer shows
@@ -386,7 +403,9 @@ pub(super) mod waiting {
     use serde_json::json;
     use tracing::warn;
 
-    use super::{is_signed, may_redact, reason_in, reason_of, redacted_by, redaction_of};
+    use super::{
+        here, is_signed, may_redact, names_here, reason_in, reason_of, redacted_by, redaction_of,
+    };
     use crate::{Client, Room, event_cache::EventCache};
 
     const STORE_KEY: &[u8] = b"io.github.orion2809.waiting_deletions";
@@ -714,7 +733,13 @@ pub(super) mod waiting {
                     && one.by == room.own_user_id()
                     && let Some(machine) = machine.as_ref()
                     && !machine
-                        .is_deletion_signed(&one.by, room.room_id(), &one.event, &one.reason)
+                        .is_deletion_signed(
+                            &one.by,
+                            room.room_id(),
+                            &one.event,
+                            &here(event),
+                            &one.reason,
+                        )
                         .await
                 {
                     deletion = None;
@@ -722,7 +747,8 @@ pub(super) mod waiting {
                 if deletion.is_none()
                     && let Some(own) = Deletion::unsigned_of(event, room.own_user_id())
                     && let Some(machine) = machine.as_ref()
-                    && let Some(reason) = machine.sign_deletion(room.room_id(), &own.event).await
+                    && let Some(reason) =
+                        machine.sign_deletion(room.room_id(), &own.event, names_here(event)).await
                 {
                     deletion = Some(Deletion { reason, ..own });
                 }

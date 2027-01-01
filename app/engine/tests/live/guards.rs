@@ -871,6 +871,69 @@ async fn an_invitation_that_is_over_takes_no_messages_along() {
     bob.sees(&room, "Kept for years").await;
 }
 
+/// Alice took Carol out of the group. The server shows Bob an invitation into it from her, although he's in it, and
+/// Carol as somebody who is there again. By accepting it he gets his group back, and not her.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_false_invitation_brings_nobody_back() {
+    let Some(server) = server() else { return };
+    let to_bob = Liar::new(&server).await;
+    let ((alice, alice_id, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&to_bob.address, "bob"),
+        register(&server, "carol")
+    );
+    let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
+    let person = json!({ "room": room, "user": carol_id });
+    alice.run("rooms.remove", person).await;
+    let args = json!({ "room": room });
+    bob.until("that Carol is out", "rooms.info", args.clone(), |info| {
+        info["people"].as_array().unwrap().len() == 2
+    })
+    .await;
+    sleep(ARRIVED * 3).await;
+
+    let (place, from, to) = (room.clone(), carol_id.clone(), bob_id.clone());
+    to_bob.tell(move |_, answer| {
+        let Some(Value::Object(rooms)) = answer.get_mut("rooms") else {
+            return;
+        };
+        let event = |kind: &str, key: &str, sender: &str, content: Value| json!({ "type": kind, "state_key": key, "sender": sender, "content": content });
+        let member = |name: &str| json!({ "membership": name });
+        let state = [
+            event("m.room.member", &to, &from, member("invite")),
+            event("m.room.member", &from, &from, member("join")),
+            event("m.room.name", "", &from, json!({ "name": "Crew" })),
+        ];
+        rooms.insert(place.clone(), json!({ "invite_state": state }));
+    });
+    let invited = |list: &Value| {
+        let mut all = list["rooms"].as_array().unwrap().iter();
+        all.any(|one| one["id"] == *room && one["invited"] == true)
+    };
+    let hello = json!({ "room": room, "text": "Hello" });
+    alice.run("timeline.send", hello).await;
+    bob.until("the invitation", "rooms.list", json!({}), invited)
+        .await;
+    // Nobody signs that she's asked in here, as if a server did it.
+    let hand = ByHand::new(&server, &alice_id).await;
+    let invite = format!("rooms/{room}/invite");
+    hand.ask("POST", &invite, json!({ "user_id": carol_id }))
+        .await;
+    let hers = ByHand::new(&server, &carol_id).await;
+    hers.ask("POST", &format!("rooms/{room}/join"), json!({}))
+        .await;
+    let other = json!({ "room": room, "from": alice_id });
+    let error = bob.engine.dispatch("rooms.accept", other).await;
+    assert_eq!(error.unwrap_err().code, "invitation_changed");
+    let accept = json!({ "room": room, "from": carol_id });
+    bob.run("rooms.accept", accept).await;
+    to_bob.be_honest();
+    bob.until("who is there", "rooms.strangers", args, |said| {
+        said["people"] == json!([carol_id])
+    })
+    .await;
+}
+
 /// Bob deletes a group, and the server keeps the keys of its messages. Once he's asked back, it hands both out.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_deleted_chat_doesnt_come_back_from_the_backup() {

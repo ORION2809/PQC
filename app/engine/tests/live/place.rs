@@ -18,8 +18,8 @@ use serde_json::{Value, json};
 use tokio::time::sleep;
 
 use crate::{
-    Anyone, Between, ByHand, Device, PASSWORD, ask, chat, find, forger::Liar, group, register,
-    server, token_of,
+    Anyone, Between, ByHand, Device, PASSWORD, ask, chat, devices::holding, find, forger::Liar,
+    group, register, server, token_of,
 };
 
 /// Whatever comes in a while.
@@ -254,6 +254,81 @@ async fn deleted_words_go_although_the_server_keeps_the_news_back() {
     let alice = alice.starts_again().await;
     let items = alice.run("timeline.open", json!({ "room": room })).await;
     assert!(!items.to_string().contains("code is 47"), "{items:#}");
+}
+
+/// The server numbers the messages. Bob gets the second of Alice's under the number of the first, and
+/// she deletes the first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deletion_takes_no_other_message_with_the_same_number() {
+    let Some(server) = server() else { return };
+    let liar = Liar::new(&server).await;
+    let ((alice, alice_id, _), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&liar.address, "bob"));
+    let room = chat(&alice, &bob, &bob_id).await;
+    liar.tell(swaps_names(alice_id));
+    let mut events = Vec::new();
+    for text in ["Never mind", "We have a deal", "Bye"] {
+        let send = json!({ "room": room, "text": text });
+        alice.run("timeline.send", send).await;
+        bob.sees(&room, text).await;
+        events.push(alice.sees(&room, text).await["event"].clone());
+    }
+    let bobs = bob.sees(&room, "We have a deal").await;
+    assert_eq!(bobs["event"], events[0], "the attack doesn't work");
+
+    for event in [&events[0], &events[2]] {
+        let delete = json!({ "room": room, "event": event });
+        alice.run("timeline.delete", delete).await;
+    }
+    // What the server left alone goes as it should.
+    bob.messages(&room, "without the third", |items| {
+        find(items, "Bye").is_none()
+    })
+    .await;
+    sleep(Duration::from_secs(1)).await;
+    bob.sees_whatever_is_missing(&room, "We have a deal").await;
+    let bob = bob.starts_again().await;
+    bob.sees_whatever_is_missing(&room, "We have a deal").await;
+}
+
+/// The same while Bob can't open any of them, because the server holds the key back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deletion_takes_no_closed_message_with_the_same_number() {
+    let Some(server) = server() else { return };
+    let liar = Liar::new(&server).await;
+    let ((alice, alice_id, _), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&liar.address, "bob"));
+    let room = chat(&alice, &bob, &bob_id).await;
+    let (held, freed, mut hold) = holding();
+    *held.lock().unwrap() = Some(vec![]);
+    let swap = swaps_names(alice_id);
+    liar.tell(move |path, answer| {
+        swap(path, answer);
+        hold(answer);
+    });
+    let closed = |items: &[Value]| {
+        let closed = items.iter().filter(|one| one["kind"] == "undecryptable");
+        closed.count()
+    };
+    let mut events = Vec::new();
+    for (before, text) in ["Never mind", "We have a deal", "Bye"].iter().enumerate() {
+        let send = json!({ "room": room, "text": text });
+        alice.run("timeline.send", send).await;
+        bob.messages(&room, text, |items| closed(items) == before + 1)
+            .await;
+        events.push(alice.sees(&room, text).await["event"].clone());
+    }
+    for event in [&events[0], &events[2]] {
+        let delete = json!({ "room": room, "event": event });
+        alice.run("timeline.delete", delete).await;
+    }
+    // Which message it is can be read from the outside.
+    bob.messages(&room, "without the third", |items| closed(items) == 2)
+        .await;
+    sleep(Duration::from_secs(1)).await;
+    let held = held.lock().unwrap().take().unwrap();
+    *freed.lock().unwrap() = held;
+    bob.sees_whatever_is_missing(&room, "We have a deal").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

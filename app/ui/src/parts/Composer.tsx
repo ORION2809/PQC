@@ -6,7 +6,7 @@ import { code, run, words as problem } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
 import { hush, prepare, type Ready, VoiceRecorder } from '../media'
 import { asWritten, askedFor, byName, calledThen, direction, fileName, folded, hasWord, mentionedIn } from '../names'
-import { app, attempt, chats, draftOf, dropVoice, elsewhere, isGoingOut, halfChanged, handOver, inHand, keepAnswer, keepChange, keepDraft, keepVoice, namedIn, leftBehind, leftChoosing, putBack, rooms, say, sendVoice, unsentFiles, unsentVoices, useOne, usePart, useStore, openRoom } from '../store'
+import { app, attempt, chats, draftOf, dropVoice, elsewhere, isGoingOut, halfChanged, handOver, inHand, keepAnswer, keepChange, keepDraft, keepVoice, namedIn, leftBehind, leftChoosing, deviceNow, putBack, rooms, say, sendVoice, unsentFiles, unsentVoices, useOne, usePart, useStore, openRoom } from '../store'
 import { CLOSED } from '../phase'
 import { closedByApp, PHONE, pastedPicture, watchDrops, whenHidden } from '../system'
 import type { Item, Person, RoomInfo, RoomSummary } from '../types'
@@ -261,7 +261,7 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
       mentions.current = new Map(editing.item.mentions?.map((user) => [user, then.get(user) ?? nameOf(user)]))
       const ids = idsOf(editing.item)
       // It was changed since, on another device for example. Going on from the older words would undo that.
-      const half = ids.map((id) => halfChanged.get(id)).find(Boolean)
+      const half = ids.map((id) => halfChanged.get(id)).find((one) => one?.room === room.id)
       const fits = half && [null, editing.item.text ?? ''].includes(half.from)
       if (half && !fits) say('This message was changed since then, so your unfinished change isn’t used.')
       setText(fits ? half.text : (editing.item.text ?? ''))
@@ -824,7 +824,9 @@ function SendFiles({ files, came, onCame, onPaste, mentionsOf, onLeft, onBack, s
   }
   // While a recovery key isn’t finished, the chats can be open without a connection, and files wait like words do.
   const isShut = () => CLOSED.includes(app.get().phase)
-  const stopped = () => closed.current || isShut()
+  // And what was chosen in one account doesn't go out from the next.
+  const device = useRef(deviceNow()).current
+  const stopped = () => closed.current || isShut() || device !== deviceNow()
   const byLock = (count: number) => {
     if (['locked', 'needs_password'].includes(app.get().phase)) leftBehind(count)
     else if (closed.current && !isShut()) say(count === 1 ? 'One file wasn’t sent.' : `${count} files weren’t sent.`)

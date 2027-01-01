@@ -20,9 +20,19 @@
 //! the person's self-signing key, which all of their approved devices have:
 //!
 //! ```text
-//! reason:  "io.github.orion2809.deletion.1:" || base64(Ed25519 signature)
-//! signed:  "io.github.orion2809.nacre/deletion/1" || "\n" || user || "\n" || room || "\n" || event
+//! reason:  "io.github.orion2809.deletion.2:" || base64(Ed25519 signature) || " " || name || ...
+//! signed:  "io.github.orion2809.nacre/deletion/2" || "\n" || user || "\n" || room || "\n" || event
+//!          || "\n" || name || ...
 //! ```
+//!
+//! The server gives out the IDs, and it can give another message under the same
+//! one to everybody else. So whoever deletes a message also signs which one they
+//! had: its name is the session and the index that it was encrypted with, see
+//! [`PLACE`](crate::olm::PLACE), which the server sees anyway.
+//! Whoever doesn't know it signs as the first version did, with a `1` and without
+//! names. The server has all of those that were ever made, and could use one again
+//! for a new message. So a message of this version also says inside the
+//! encryption that its deletion has to name it.
 //!
 //! Each encrypted event says inside the encryption, next to its content, that
 //! its deletion will be signed. The server can't take that away. An event
@@ -41,8 +51,21 @@ use crate::UserIdentityData;
 /// Next to the content of an encrypted event: whoever deletes it signs that.
 pub const SIGNED_DELETIONS: &str = "io.github.orion2809.signed_deletions";
 
+/// The same: and says which message they mean.
+pub const NAMED_DELETIONS: &str = "io.github.orion2809.named_deletions";
+
 /// How the reason of a signed deletion begins.
-const PROOF: &str = "io.github.orion2809.deletion.1:";
+const PROOF: &str = "io.github.orion2809.deletion.2:";
+const PROOF_WITHOUT_NAMES: &str = "io.github.orion2809.deletion.1:";
+/// A message has more than one if it went out more than once.
+const MOST_NAMES: usize = 16;
+const LONGEST_NAME: usize = 64;
+
+/// Only the base64 of a session, a colon and a number.
+fn is_name(name: &str) -> bool {
+    let fits = |byte: u8| byte.is_ascii_alphanumeric() || b"+/:".contains(&byte);
+    (1..=LONGEST_NAME).contains(&name.len()) && name.bytes().all(fits)
+}
 
 /// Whether the reason of a deletion has the form of a signature, whoever made
 /// it. That also limits how long it is.
@@ -50,12 +73,41 @@ pub fn has_signature(reason: &str) -> bool {
     signature_in(reason).is_some()
 }
 
-fn signature_in(reason: &str) -> Option<Ed25519Signature> {
-    Ed25519Signature::from_base64(reason.strip_prefix(PROOF)?).ok()
+/// What the device that checks a deletion has of the message.
+#[derive(Clone, Debug, Default)]
+pub struct Here {
+    /// Its names, see [`names_of`](crate::olm::names_of) and
+    /// [`place_of`](crate::olm::place_of). None once the server has emptied it.
+    pub names: Vec<String>,
+    /// Whether it says that its deletion has to name it, or can't be opened, so
+    /// that nobody knows.
+    pub has_to_be_named: bool,
 }
 
-fn statement(user_id: &UserId, room_id: &RoomId, event_id: &EventId) -> String {
-    format!("io.github.orion2809.nacre/deletion/1\n{user_id}\n{room_id}\n{event_id}")
+/// And the names of the message.
+fn signature_in(reason: &str) -> Option<(Ed25519Signature, Vec<String>)> {
+    let (signature, names) = match reason.strip_prefix(PROOF_WITHOUT_NAMES) {
+        Some(signature) => (signature, vec![]),
+        None => {
+            let mut parts = reason.strip_prefix(PROOF)?.split(' ');
+            let signature = parts.next()?;
+            let names: Vec<_> = parts.take(MOST_NAMES + 1).map(ToOwned::to_owned).collect();
+            let fit = (1..=MOST_NAMES).contains(&names.len()) && names.iter().all(|one| is_name(one));
+            (signature, Some(names).filter(|_| fit)?)
+        }
+    };
+    Some((Ed25519Signature::from_base64(signature).ok()?, names))
+}
+
+fn statement(user: &UserId, room: &RoomId, event: &EventId, names: &[String]) -> String {
+    let version = if names.is_empty() { 1 } else { 2 };
+    let mut all =
+        format!("io.github.orion2809.nacre/deletion/{version}\n{user}\n{room}\n{event}");
+    for name in names {
+        all.push('\n');
+        all.push_str(name);
+    }
+    all
 }
 
 /// Whether this device has the key to sign deletions. That another device of this
@@ -76,17 +128,31 @@ impl OlmMachine {
     /// The reason to give when this user deletes an event. It proves that it
     /// was them.
     ///
+    /// `names` are those of the message that this device has under that ID.
+    ///
     /// Nothing if this device isn't approved.
-    pub async fn sign_deletion(&self, room_id: &RoomId, event_id: &EventId) -> Option<String> {
-        let statement = statement(self.user_id(), room_id, event_id);
+    pub async fn sign_deletion(
+        &self,
+        room_id: &RoomId,
+        event_id: &EventId,
+        mut names: Vec<String>,
+    ) -> Option<String> {
+        names.retain(|name| is_name(name));
+        names.truncate(MOST_NAMES);
+        let statement = statement(self.user_id(), room_id, event_id, &names);
         let identity = self.inner.user_identity.lock().await;
         let signature = identity.sign_with_self_signing_key(&statement).await?;
 
-        Some(format!("{PROOF}{}", signature.to_base64()))
+        let signature = signature.to_base64();
+
+        Some(match names.is_empty() {
+            true => format!("{PROOF_WITHOUT_NAMES}{signature}"),
+            false => format!("{PROOF}{signature} {}", names.join(" ")),
+        })
     }
 
     /// Whether the user signed the deletion of this event, going by the reason
-    /// that came with it.
+    /// that came with it, and by what this device has of it.
     ///
     /// The signature of an identity that isn't the one we knew doesn't count:
     /// the server can make those.
@@ -95,9 +161,18 @@ impl OlmMachine {
         user_id: &UserId,
         room_id: &RoomId,
         event_id: &EventId,
+        here: &Here,
         reason: &str,
     ) -> bool {
-        let Some(signature) = signature_in(reason) else { return false };
+        let Some((signature, names)) = signature_in(reason) else { return false };
+        let is_it = match &names[..] {
+            [] => !here.has_to_be_named,
+            _ => here.names.is_empty() || here.names.iter().any(|name| names.contains(name)),
+        };
+        if !is_it {
+            warn!(?event_id, "Somebody deleted another message with the same ID");
+            return false;
+        }
         let identity = match self.inner.store.get_user_identity(user_id).await {
             Ok(Some(identity)) => identity,
             Ok(None) => return false,
@@ -114,7 +189,7 @@ impl OlmMachine {
             return false;
         }
         let Some(key) = identity.self_signing_key().get_first_key() else { return false };
-        let statement = statement(user_id, room_id, event_id);
+        let statement = statement(user_id, room_id, event_id, &names);
 
         key.verify(statement.as_bytes(), &signature).is_ok()
     }

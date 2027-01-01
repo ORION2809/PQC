@@ -1815,6 +1815,9 @@ impl Engine {
     }
 
     async fn leave_old_identity(&self, client: &Client) -> Result<()> {
+        // A server takes nothing of this from a device that nobody approved, and one that has just signed in may
+        // have to sign itself once more for that.
+        self.wait_for_own_approval(client).await?;
         forget_waiting_keys(client).await?;
         client.encryption().symmetric_backup().delete().await?;
         // The recovery key from before opens nothing of the new identity. Without this every other device would say that
@@ -1829,7 +1832,8 @@ impl Engine {
                 .set_custom_value(LEFT_FOR, identity.into_bytes())
                 .await?;
         }
-        self.see_own_approval(client).await
+        self.go_on_as_approved(client).await;
+        Ok(())
     }
 
     /// Whether everything from before the identity in use is gone already.
@@ -1990,12 +1994,17 @@ impl Engine {
     }
 
     async fn see_own_approval(&self, client: &Client) -> Result<()> {
+        self.wait_for_own_approval(client).await?;
+        self.go_on_as_approved(client).await;
+        Ok(())
+    }
+
+    async fn wait_for_own_approval(&self, client: &Client) -> Result<()> {
         let user = client.user_id().expect("signed in").to_owned();
         let encryption = client.encryption();
         for round in 1..=20 {
             encryption.request_user_identity(&user).await?;
             if self.protection(client).await?.device_approved {
-                self.go_on_as_approved(client).await;
                 return Ok(());
             }
             // Right after signing in, the server may not have had the device's
@@ -2518,6 +2527,19 @@ impl Engine {
                     }
                 }
                 engine.emit("trust.identities", json!({ "people": people }));
+                // Only whoever knows their keys can say to others in a group who they are.
+                if let Some(active) = account.upgrade()
+                    && let Some(changed) = active.people_changed.get()
+                {
+                    for room in active.client.joined_rooms() {
+                        for user in people.iter().filter(|user| ***user != own) {
+                            if matches!(room.get_member_no_sync(user).await, Ok(Some(_))) {
+                                let _ = changed.send(room.room_id().to_owned());
+                                break;
+                            }
+                        }
+                    }
+                }
                 // Compared on another device. What waited here for that goes now.
                 let changed: Vec<_> = change.changed.keys().cloned().collect();
                 let (sending, weak) = (engine.clone(), account.clone());

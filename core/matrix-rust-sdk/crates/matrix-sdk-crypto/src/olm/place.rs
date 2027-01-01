@@ -123,10 +123,15 @@ pub fn is_meant_for<T, U>(change: &Raw<T>, message: &Raw<U>) -> bool {
 /// Whether this message has one of these names. An own message that went out more
 /// than once has several. One without any was stored by an older version.
 pub fn is_one_of<T>(message: &Raw<T>, names: &[String]) -> bool {
+    let all = names_of(message);
+    all.is_empty() || all.iter().any(|place| names.contains(place))
+}
+
+/// The names of a decrypted message, see [`PLACE`] and [`PLACES`].
+pub fn names_of<T>(message: &Raw<T>) -> Vec<String> {
     let place = message.get_field::<String>(PLACE).ok().flatten();
     let places = message.get_field::<Vec<String>>(PLACES).ok().flatten();
-    let mut all = place.into_iter().chain(places.into_iter().flatten()).peekable();
-    all.peek().is_none() || all.any(|place| names.contains(&place))
+    place.into_iter().chain(places.into_iter().flatten()).collect()
 }
 
 /// The message that an event belongs to, as its sender says. If that one went

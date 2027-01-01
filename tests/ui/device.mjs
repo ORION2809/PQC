@@ -163,7 +163,7 @@ function toolbox() {
       const all = find(steps).filter((one) => what === 'files' || visible(one))
       if (all.length !== 1) return `${all.length} elements`
       const [one] = all
-      if (one.disabled) return 'it’s disabled'
+      if (one.disabled || one.getAttribute('aria-disabled') === 'true') return 'it’s disabled'
       if (what === 'files') {
         const list = new DataTransfer()
         for (const { name, type, data } of arg) list.items.add(new File([Uint8Array.from(atob(data), (letter) => letter.charCodeAt(0))], name, { type }))

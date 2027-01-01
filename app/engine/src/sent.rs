@@ -8,7 +8,7 @@ use std::{
 
 use matrix_sdk::{
     Client, QueueWedgeError,
-    ruma::{EventId, OwnedEventId, OwnedTransactionId, OwnedUserId, UserId},
+    ruma::{EventId, OwnedEventId, OwnedTransactionId, OwnedUserId, RoomId, UserId},
     send_queue::{LocalEchoContent, RoomSendQueueUpdate},
     store::{QueuedRequest, QueuedRequestKind},
 };
@@ -60,7 +60,8 @@ impl Names {
 /// Kept until nothing waits to be sent any more: a change can wait for days, over a lock or a restart,
 /// and the user isn't asked twice.
 const MAY_HAVE: &[u8] = b"nacre.may_have";
-pub(crate) type MayHave = HashMap<OwnedEventId, Vec<OwnedUserId>>;
+/// By `rooms::place_of`.
+pub(crate) type MayHave = HashMap<String, Vec<OwnedUserId>>;
 
 /// To be called when an account is opened.
 pub(crate) async fn may_have(client: &Client) -> std::sync::Mutex<MayHave> {
@@ -77,12 +78,18 @@ pub(crate) async fn may_have(client: &Client) -> std::sync::Mutex<MayHave> {
 
 impl Active {
     /// The user said that these people may have this message too, though it's older than they are here.
-    pub(crate) async fn they_may_have(&self, message: &EventId, people: &[OwnedUserId]) {
+    pub(crate) async fn they_may_have(
+        &self,
+        room: &RoomId,
+        message: &EventId,
+        people: &[OwnedUserId],
+    ) {
+        let message = crate::rooms::place_of(room, message);
         let all = {
             let mut all = self.may_have.lock().expect("not poisoned");
             let before = match people {
-                [] => all.remove(message),
-                people => all.insert(message.to_owned(), people.to_vec()),
+                [] => all.remove(&message),
+                people => all.insert(message, people.to_vec()),
             };
             if before.as_deref().unwrap_or_default() == people {
                 return;

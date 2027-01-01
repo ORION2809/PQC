@@ -509,7 +509,9 @@ impl Engine {
                     if !newcomers.is_empty() {
                         return Ok(Some(json!({ "newcomers": newcomers })));
                     }
-                    active.they_may_have(&event, &args.also_to).await;
+                    active
+                        .they_may_have(timeline.room().room_id(), &event, &args.also_to)
+                        .await;
                     // It would go out after this one as soon as it may, and its words would count.
                     active.drop_refused_changes(timeline.room(), &event).await;
                 }
@@ -720,14 +722,13 @@ impl Engine {
                     unasked,
                     of,
                 } = parse(args)?;
-                let person = of.and_then(|of| UserId::parse(of).ok());
                 let address = match &source {
                     MediaSource::Plain(url) => Some(url.to_string()),
                     MediaSource::Encrypted(_) => None,
                 };
                 let bytes = self.file(&active, source, size, unasked).await?;
                 if let (Some(url), Some(own)) = (address, active.client.user_id())
-                    && !names::is_that_picture(own, person.as_deref(), &url, &bytes)
+                    && !names::is_that_picture(own, of.as_deref(), &url, &bytes)
                 {
                     return Err(Error::new("another_picture", "That’s another picture."));
                 }
@@ -1061,8 +1062,9 @@ impl Engine {
     async fn nobody_came_since(&self, room: &Room, message: &EventId) -> Result<()> {
         let mut newcomers = rooms::came_after(room, message, false).await?;
         if let Ok(active) = self.active().await {
+            let place = rooms::place_of(room.room_id(), message);
             let may_have = active.may_have.lock().expect("not poisoned");
-            let agreed = may_have.get(message).map_or(&[][..], Vec::as_slice);
+            let agreed = may_have.get(&place).map_or(&[][..], Vec::as_slice);
             newcomers.retain(|user| !agreed.contains(user));
         }
         if newcomers.is_empty() {
@@ -1635,7 +1637,7 @@ async fn remember_endings(
             continue;
         }
         if let (Some(id), Some(raw)) = (event.event_id(), event.original_json()) {
-            active.claim_files_in(event).await;
+            active.claim_files_in(room.room_id(), event).await;
             active.remember_ending(room, id, raw).await;
         }
     }

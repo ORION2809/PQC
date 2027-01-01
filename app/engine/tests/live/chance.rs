@@ -5,7 +5,10 @@
 //!
 //! `NACRE_TEST_SEED` says where to begin, and `NACRE_TEST_ROUNDS` how many times.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::{
+    collections::BTreeSet,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 use super::{forger::Liar, *};
 
@@ -167,6 +170,20 @@ async fn shown(who: &Device, room: &str) -> Vec<(String, String)> {
     said.collect()
 }
 
+/// As far back as the chat goes on this device.
+async fn all_shown(who: &Device, room: &str) -> Vec<(String, String)> {
+    let mut all = shown(who, room).await;
+    for _ in 0..10 {
+        code(who, "timeline.older", json!({ "room": room })).await;
+        let more = shown(who, room).await;
+        if more.len() <= all.len() {
+            break;
+        }
+        all = more;
+    }
+    all
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_that_lies_by_chance_shows_nobody_anything_false() {
     let Some(server) = server() else { return };
@@ -195,10 +212,17 @@ async fn lies_by_chance(server: &str, seed: u64) {
         register(&liar.address, "bob"),
         register(&liar.address, "carol")
     );
-    let people = [alice, bob, carol].map(|(device, id, _)| (device, id));
-    let [(alice, _), (bob, bob_id), (carol, carol_id)] = &people;
-    let crew = group(alice, &[(bob, bob_id), (carol, carol_id)]).await;
-    let two = chat(alice, bob, bob_id).await;
+    let recovery = alice.2.clone();
+    let mut people: Vec<_> = [alice, bob, carol]
+        .into_iter()
+        .map(|(device, id, _)| (device, id))
+        .collect();
+    let [(alice, alice_id), (bob, bob_id), (carol, carol_id)] = &people[..] else {
+        unreachable!();
+    };
+    let (alice_id, bob_id, carol_id) = (alice_id.clone(), bob_id.clone(), carol_id.clone());
+    let crew = group(alice, &[(bob, &bob_id), (carol, &carol_id)]).await;
+    let two = chat(alice, bob, &bob_id).await;
     let rooms = [crew.clone(), two.clone()];
     let users: Vec<_> = people.iter().map(|(_, id)| id.clone()).collect();
 
@@ -218,15 +242,39 @@ async fn lies_by_chance(server: &str, seed: u64) {
 
     let mut dice = Dice(seed.wrapping_mul(0xd134_2543_de82_ef95) | 1);
     let mut written: Vec<(String, String, String)> = Vec::new();
-    let (mut after, mut fine) = (Vec::new(), 0);
+    // What each device has shown, and what its writer took back or changed since, or tried to.
+    let mut seen = BTreeSet::<(usize, String, String)>::new();
+    let mut may_go = BTreeSet::<String>::new();
+    let (mut after, mut fine, mut did_all) = (Vec::new(), 0, Vec::new());
     let steps = 60;
     for step in 0..steps {
         if step == steps / 2 {
             let remove = json!({ "room": crew, "user": carol_id });
-            let said = code(alice, "rooms.remove", remove).await;
+            let said = code(&people[0].0, "rooms.remove", remove).await;
             println!("Carol is out: {said}");
         }
-        let (device, user) = &people[dice.roll(3)];
+        // Alice has a laptop too from now on, if the server lets her.
+        if step == steps / 3 {
+            let laptop = Device::new().await;
+            let sign_in =
+                json!({ "server": liar.address, "username": alice_id, "password": PASSWORD });
+            let mut said = vec![code(&laptop, "account.login", sign_in).await];
+            for _ in 0..3 {
+                let unlock = json!({ "recovery_key": recovery });
+                said.push(code(&laptop, "trust.unlock_recovery", unlock).await);
+                if said.last() == Some(&"fine") {
+                    break;
+                }
+            }
+            println!("the laptop: {said:?}");
+            people.push((laptop, alice_id.clone()));
+        }
+        if step == steps * 2 / 3 {
+            let (bob, _) = people.remove(1);
+            people.insert(1, (bob.starts_again().await, bob_id.clone()));
+        }
+        let at = dice.roll(people.len());
+        let (device, user) = &people[at];
         let room = &rooms[dice.roll(2)];
         let text = format!("word{seed}n{step}x{:08x}", dice.roll(usize::MAX >> 34));
         let mine: Vec<_> = written
@@ -241,7 +289,11 @@ async fn lies_by_chance(server: &str, seed: u64) {
         let items = open["items"].as_array().cloned().unwrap_or_default();
         let last = mine.last().and_then(|text| find(&items, text).cloned());
         written.push((room.clone(), user.clone(), text.clone()));
-        let (command, args) = match (dice.roll(8), last) {
+        let did = dice.roll(8);
+        if let (0 | 1, Some(last)) = (did, &last) {
+            may_go.insert(last["text"].as_str().unwrap_or_default().to_owned());
+        }
+        let (command, args) = match (did, last) {
             (0, Some(last)) => (
                 "timeline.edit",
                 json!({ "room": room, "event": last["event"], "text": text }),
@@ -257,20 +309,40 @@ async fn lies_by_chance(server: &str, seed: u64) {
             .await
             .unwrap_or_else(|_| panic!("{command} never came back (seed {seed}, step {step})"));
         fine += usize::from(did.is_ok());
-        if step >= steps / 2 && *room == crew && *user == users[0] {
+        did_all.push(format!("{step}: {command} by {at} {user} {text}"));
+        if step >= steps / 2 && *room == crew && at == 0 {
             after.push(text);
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
         if step % 10 == 9 {
-            for (device, reader) in &people {
+            for (at, (device, reader)) in people.iter().enumerate() {
                 for room in &rooms {
-                    for (by, text) in shown(device, room).await {
+                    let now = all_shown(device, room).await;
+                    let missing: Vec<&(usize, String, String)> = seen
+                        .iter()
+                        .filter(|(who, place, ..)| (*who, place) == (at, room))
+                        .filter(|(.., text)| !may_go.contains(text))
+                        .filter(|(.., text)| !now.iter().any(|(_, one)| one == text))
+                        .collect();
+                    assert!(
+                        missing.is_empty(),
+                        "gone from what {reader} had: {missing:?} (seed {seed}, step {step})\n{did_all:#?}"
+                    );
+                    seen.extend(now.iter().map(|(_, text)| (at, room.clone(), text.clone())));
+                    for (by, text) in now {
                         let is_right = written.contains(&(room.clone(), by.clone(), text.clone()));
+                        let whose = written.iter().find(|(.., one)| *one == text);
+                        if !is_right {
+                            let open = json!({ "room": room });
+                            let open = device.engine.dispatch("timeline.open", open);
+                            println!("{:#}", Box::pin(open).await.unwrap_or_default());
+                            println!("{did_all:#?}");
+                        }
                         assert!(
                             is_right,
-                            "{reader} sees “{text}” by {by} in {room} (seed {seed}, step {step})"
+                            "{reader} sees “{text}” by {by} in {room}, really {whose:?}, the two are in {two} (seed {seed}, step {step})"
                         );
-                        let is_hidden = reader == carol_id && after.contains(&text);
+                        let is_hidden = *reader == carol_id && after.contains(&text);
                         assert!(!is_hidden, "Carol reads “{text}” (seed {seed})");
                     }
                 }
@@ -279,36 +351,31 @@ async fn lies_by_chance(server: &str, seed: u64) {
     }
     println!("{fine} of {steps} went well");
 
+    // Once it's honest again, everything goes on by itself.
     liar.be_honest();
-    let last = format!("word{seed}last");
-    let (mut arrived, mut said) = (0, Vec::new());
-    for (device, user) in &people[..2] {
-        let text = format!("{last}{}", user.len());
-        for room in &rooms {
-            written.push((room.clone(), user.clone(), format!("{text}{user}")));
-            let send = json!({ "room": room, "text": format!("{text}{user}") });
-            said.push(code(device, "timeline.send", send).await);
-        }
-    }
-    for _ in 0..60 {
-        tokio::time::sleep(Duration::from_millis(500)).await;
+    let (mut arrived, mut said) = (0, vec![""; 4]);
+    for round in 0..30 {
         arrived = 0;
-        for (at, (device, _)) in people[..2].iter().enumerate() {
-            let other = &people[1 - at].1;
-            for room in &rooms {
-                let now = shown(device, room).await;
-                arrived += usize::from(
-                    now.iter()
-                        .any(|(by, text)| by == other && text.contains("last")),
-                );
+        for (at, one) in said.iter_mut().enumerate() {
+            let (device, user) = &people[at % 2];
+            let room = &rooms[at / 2];
+            let text = format!("word{seed}last{at}x{round}");
+            if *one != "fine" {
+                written.push((room.clone(), user.clone(), text.clone()));
+                let send = json!({ "room": room, "text": text });
+                *one = code(device, "timeline.send", send).await;
             }
+            let last = format!("word{seed}last{at}x");
+            let now = shown(&people[1 - at % 2].0, room).await;
+            arrived += usize::from(now.iter().any(|(_, text)| text.starts_with(&last)));
         }
         if arrived == 4 {
             break;
         }
+        tokio::time::sleep(Duration::from_secs(2)).await;
     }
     println!("honest again: {said:?}, {arrived} of 4 arrived");
-    for (by, text) in shown(carol, &crew).await {
+    for (by, text) in shown(&people[2].0, &crew).await {
         assert!(
             !after.contains(&text),
             "Carol reads “{text}” by {by} (seed {seed})"

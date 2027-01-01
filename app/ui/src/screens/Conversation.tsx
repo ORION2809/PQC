@@ -4,7 +4,7 @@ import { Avatar, Button, Dots, Empty, holdsWindow, IconButton, layers, Mark, mea
 import { Boundary } from '../parts/Boundary'
 import { Composer, type Editing } from '../parts/Composer'
 import { Busy, type Called, MessageRow, Note } from '../parts/Message'
-import { isThereToo, call, joinCall, setCamera } from '../call'
+import { isThereToo, call, joinCall, pressesCall, setCamera } from '../call'
 import { listen, run, words } from '../engine'
 import { countsAsUnread, gist, inOneLine, isBubble, people, day, keysOf, withDays, OVER, shortName, shownState, exactly, counted } from '../format'
 import { twins } from '../names'
@@ -126,9 +126,10 @@ function OpenChat({ room }: { room: RoomSummary }) {
   /** Whoever is in the call already wants to see it again, or to show themselves, and not to hang up. */
   function callHere(video: boolean) {
     if (!inThisCall) {
+      const isNewest = pressesCall()
       // Two microphones and two speakers of one call in the same room howl.
       const there = room.in_call ? run<{ members: { user: string; device: string }[] }>('calls.members', { room: room.id }) : Promise.resolve({ members: [] })
-      return void attempt(there.catch(() => ({ members: [] })).then(({ members }) => joinCall(room, video, { mic: !isThereToo(members) })))
+      return void attempt(there.catch(() => ({ members: [] })).then(({ members }) => (isNewest() ? joinCall(room, video, { mic: !isThereToo(members) }) : undefined)))
     }
     call.set((now) => now && { ...now, small: false })
     const now = call.get()
@@ -648,12 +649,16 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
     const wait = setTimeout(done, NEW_COMES_WITHIN)
     const kinds = ['wheel', 'touchmove', 'keydown', 'pointerdown'] as const
     for (const kind of kinds) view.addEventListener(kind, done, { passive: true })
-    // Nor is whoever writes already, below the messages.
+    // Nor is whoever writes already, below the messages. Not at once: everything would be drawn anew before the text
+    // box hears of it, and what they typed would be gone.
     const whole = view.closest('.conversation')
-    whole?.addEventListener('input', done)
+    let writes = 0
+    const wrote = () => void (writes ||= window.setTimeout(done))
+    whole?.addEventListener('input', wrote)
     return () => {
       clearTimeout(wait)
-      whole?.removeEventListener('input', done)
+      clearTimeout(writes)
+      whole?.removeEventListener('input', wrote)
       for (const kind of kinds) view.removeEventListener(kind, done)
       setLacks(false)
     }

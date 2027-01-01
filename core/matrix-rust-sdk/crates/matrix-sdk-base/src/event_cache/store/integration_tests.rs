@@ -282,6 +282,10 @@ pub trait EventCacheStoreIntegrationTests {
     /// Test that an event can be found or not.
     async fn test_find_event(&self);
 
+    /// Not part of the upstream SDK: the homeserver gives events of two rooms
+    /// the same ID. Each room keeps its own.
+    async fn test_one_event_id_in_two_rooms(&self);
+
     /// Test that an event can be found when it exists in both a room and a
     /// thread in that room.
     async fn test_find_event_when_event_in_room_and_thread(&self);
@@ -1195,8 +1199,8 @@ impl EventCacheStoreIntegrationTests for DynEventCacheStore {
         .unwrap();
 
         // Pushing an updated version of event a to an unoccupied position in
-        // the new linked chunk should succeed and also update the event content
-        // across all linked chunks in all rooms.
+        // the new linked chunk should succeed. Not as in the upstream SDK, it doesn't
+        // change what the other room has: the homeserver gives out the event IDs.
         self.handle_linked_chunk_updates(
             other_linked_chunk_id,
             vec![Update::PushItems {
@@ -1221,7 +1225,7 @@ impl EventCacheStoreIntegrationTests for DynEventCacheStore {
             let chunk = chunks.remove(0);
             assert_matches!(chunk.content, ChunkContent::Items(events) => {
                 assert_eq!(events.len(), 2);
-                check_test_event(&events[0], "updated_a");
+                check_test_event(&events[0], "a");
                 check_test_event(&events[1], "b");
             });
         }
@@ -1288,7 +1292,8 @@ impl EventCacheStoreIntegrationTests for DynEventCacheStore {
         .await
         .unwrap();
 
-        // Ensure that the event content has been updated in every linked chunk.
+        // Ensure that the event content has been updated in every linked chunk of this
+        // room, and not in the other one.
         for linked_chunk_id in linked_chunk_ids {
             let mut chunks = self.load_all_chunks(linked_chunk_id).await.unwrap();
 
@@ -1301,7 +1306,8 @@ impl EventCacheStoreIntegrationTests for DynEventCacheStore {
             assert_matches!(c.content, ChunkContent::Items(events) => {
                 assert_eq!(events.len(), 2);
                 check_test_event(&events[0], "hello");
-                check_test_event(&events[1], "yolo");
+                let is_here = linked_chunk_id.room_id() == linked_chunk_ids[0].room_id();
+                check_test_event(&events[1], if is_here { "yolo" } else { "world" });
             });
         }
     }
@@ -1977,6 +1983,42 @@ impl EventCacheStoreIntegrationTests for DynEventCacheStore {
         let linked_chunk_id = LinkedChunkId::Room(room_id.into());
         let duplicates = self.filter_duplicated_events(linked_chunk_id, Vec::new()).await.unwrap();
         assert!(duplicates.is_empty());
+    }
+
+    async fn test_one_event_id_in_two_rooms(&self) {
+        let (one, other) = (TestRoom::Default, TestRoom::Other);
+        let id = event_id!("$the-same");
+        let (here, there) = (LinkedChunkId::Room(one.into()), LinkedChunkId::Room(other.into()));
+        let event = |room: TestRoom, text: &str| make_test_event_with_event_id(room, text, Some(id));
+        let put = |event| {
+            vec![
+                Update::NewItemsChunk { previous: None, new: CId::new(0), next: None },
+                Update::PushItems { at: Position::new(CId::new(0), 0), items: vec![event] },
+            ]
+        };
+        self.handle_linked_chunk_updates(here, put(event(one, "for one"))).await.unwrap();
+        self.handle_linked_chunk_updates(there, put(event(other, "for the other"))).await.unwrap();
+
+        let text = |event: &TimelineEvent| event.raw().json().get().to_owned();
+        for (room, linked_chunk_id, its, not_its) in
+            [(one, here, "for one", "for the other"), (other, there, "for the other", "for one")]
+        {
+            let found = text(&self.find_event(room.into(), id).await.unwrap().unwrap());
+            assert!(found.contains(its) && !found.contains(not_its), "{found}");
+            let (chunk, _) = self.load_last_chunk(linked_chunk_id).await.unwrap();
+            assert_matches!(chunk.unwrap().content, ChunkContent::Items(items) => {
+                assert_eq!(items.len(), 1);
+                let loaded = text(&items[0]);
+                assert!(loaded.contains(its) && !loaded.contains(not_its), "{loaded}");
+            });
+        }
+
+        // Nor does a change of the one reach the other.
+        let at = Position::new(CId::new(0), 0);
+        let update = Update::ReplaceItem { at, item: event(one, "changed") };
+        self.handle_linked_chunk_updates(here, vec![update]).await.unwrap();
+        let found = text(&self.find_event(other.into(), id).await.unwrap().unwrap());
+        assert!(found.contains("for the other"), "{found}");
     }
 
     async fn test_find_event(&self) {
@@ -3207,6 +3249,13 @@ macro_rules! event_cache_store_integration_tests {
                 let event_cache_store =
                     get_event_cache_store().await.unwrap().into_event_cache_store();
                 event_cache_store.test_filter_duplicate_events_no_events().await;
+            }
+
+            #[async_test]
+            async fn test_one_event_id_in_two_rooms() {
+                let event_cache_store =
+                    get_event_cache_store().await.unwrap().into_event_cache_store();
+                event_cache_store.test_one_event_id_in_two_rooms().await;
             }
 
             #[async_test]

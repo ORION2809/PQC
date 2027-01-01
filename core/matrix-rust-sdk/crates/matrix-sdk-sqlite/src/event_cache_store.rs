@@ -73,7 +73,7 @@ mod keys {
 /// The database name.
 pub const DATABASE_NAME: &str = "matrix-sdk-event-cache.sqlite3";
 /// The last one that `run_migrations` makes.
-const DATABASE_VERSION: u8 = 22;
+const DATABASE_VERSION: u8 = 23;
 
 /// The string used to identify a chunk of type events, in the `type` field in
 /// the database.
@@ -403,6 +403,7 @@ trait TransactionExtForLinkedChunks {
     fn rebuild_chunk(
         &self,
         encryption: &Encryption,
+        room_id: &Key,
         linked_chunk_id: &Key,
         previous: Option<u64>,
         index: u64,
@@ -420,6 +421,7 @@ trait TransactionExtForLinkedChunks {
     fn load_events_content(
         &self,
         encryption: &Encryption,
+        room_id: &Key,
         linked_chunk_id: &Key,
         chunk_id: ChunkIdentifier,
     ) -> Result<Vec<Event>>;
@@ -429,6 +431,7 @@ impl TransactionExtForLinkedChunks for Transaction<'_> {
     fn rebuild_chunk(
         &self,
         encryption: &Encryption,
+        room_id: &Key,
         linked_chunk_id: &Key,
         previous: Option<u64>,
         id: u64,
@@ -448,7 +451,7 @@ impl TransactionExtForLinkedChunks for Transaction<'_> {
 
             CHUNK_TYPE_EVENT_TYPE_STRING => {
                 // It's events!
-                let events = self.load_events_content(encryption, linked_chunk_id, id)?;
+                let events = self.load_events_content(encryption, room_id, linked_chunk_id, id)?;
                 Ok(RawChunk {
                     content: ChunkContent::Items(events),
                     previous,
@@ -491,6 +494,7 @@ impl TransactionExtForLinkedChunks for Transaction<'_> {
     fn load_events_content(
         &self,
         encryption: &Encryption,
+        room_id: &Key,
         linked_chunk_id: &Key,
         chunk_id: ChunkIdentifier,
     ) -> Result<Vec<Event>> {
@@ -501,10 +505,13 @@ impl TransactionExtForLinkedChunks for Transaction<'_> {
             .prepare(
                 "SELECT events.content \
                     FROM event_chunks ec, events \
-                    WHERE events.event_id = ec.event_id AND ec.chunk_id = ? AND ec.linked_chunk_id = ? \
+                    WHERE events.event_id = ec.event_id AND events.room_id = ? \
+                        AND ec.chunk_id = ? AND ec.linked_chunk_id = ? \
                     ORDER BY ec.position ASC",
             )?
-            .query_map((chunk_id.index(), &linked_chunk_id), |row| row.get::<_, Vec<u8>>(0))?
+            .query_map((room_id, chunk_id.index(), linked_chunk_id), |row| {
+                row.get::<_, Vec<u8>>(0)
+            })?
         {
             events.push(encryption.decode_event_or_nothing(&event_data?));
         }
@@ -751,6 +758,17 @@ async fn run_migrations(conn: &SqliteAsyncConn, version: u8) -> Result<()> {
         // are encrypted, so one try is enough if there's no room for a copy.
         conn.try_vacuum().await;
         conn.set_kv("version", vec![22]).await?;
+    }
+
+    if version < 23 {
+        debug!("Upgrading database to version 23");
+        conn.with_immediate_transaction(|txn| {
+            txn.execute_batch(include_str!(
+                "../migrations/event_cache_store/022_events_of_each_room.sql"
+            ))?;
+            txn.set_db_version(23)
+        })
+        .await?;
     }
 
     Ok(())
@@ -1211,6 +1229,8 @@ impl EventCacheStore for SqliteEventCacheStore {
 
         let hashed_linked_chunk_id =
             self.encryption.encode_linked_chunk(keys::LINKED_CHUNKS, &linked_chunk_id);
+        let hashed_room_id =
+            self.encryption.encode_room_id(keys::EVENTS, linked_chunk_id.room_id());
         let encryption = self.encryption.clone();
 
         let result = self
@@ -1229,6 +1249,7 @@ impl EventCacheStore for SqliteEventCacheStore {
                     let (id, previous, next, chunk_type) = data?;
                     let new = txn.rebuild_chunk(
                         &encryption,
+                        &hashed_room_id,
                         &hashed_linked_chunk_id,
                         previous,
                         id,
@@ -1356,6 +1377,8 @@ impl EventCacheStore for SqliteEventCacheStore {
 
         let hashed_linked_chunk_id =
             self.encryption.encode_linked_chunk(keys::LINKED_CHUNKS, &linked_chunk_id);
+        let hashed_room_id =
+            self.encryption.encode_room_id(keys::EVENTS, linked_chunk_id.room_id());
         let encryption = self.encryption.clone();
 
         self
@@ -1431,6 +1454,7 @@ impl EventCacheStore for SqliteEventCacheStore {
                 // Build the chunk.
                 let last_chunk = txn.rebuild_chunk(
                     &encryption,
+                    &hashed_room_id,
                     &hashed_linked_chunk_id,
                     previous_chunk,
                     chunk_identifier,
@@ -1453,6 +1477,8 @@ impl EventCacheStore for SqliteEventCacheStore {
 
         let hashed_linked_chunk_id =
             self.encryption.encode_linked_chunk(keys::LINKED_CHUNKS, &linked_chunk_id);
+        let hashed_room_id =
+            self.encryption.encode_room_id(keys::EVENTS, linked_chunk_id.room_id());
         let encryption = self.encryption.clone();
 
         self
@@ -1484,6 +1510,7 @@ impl EventCacheStore for SqliteEventCacheStore {
                 // Build the chunk.
                 let last_chunk = txn.rebuild_chunk(
                     &encryption,
+                    &hashed_room_id,
                     &hashed_linked_chunk_id,
                     previous_chunk,
                     chunk_identifier,

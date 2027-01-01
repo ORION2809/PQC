@@ -471,6 +471,12 @@ const RINGS = 45_000
 
 let presses = 0
 
+/** Somebody presses “Call”, and something has to be asked before. Returns whether nobody has pressed for another call since. */
+export function pressesCall() {
+  const press = ++presses
+  return () => press === presses
+}
+
 /** `joins`: into a call that the chat shows. If a group's is over by then, nobody is rung for another one. `rings`: whether it may ring for the others if nobody is there. Not for someone who answers: they say which ring, as `answers`. `into`: the call that everyone goes to. `moves`: the app does it by itself, so a small call stays small, and whoever writes meanwhile isn't disturbed. */
 export async function joinCall(chat: Chat, video: boolean, { mic = true, rings = true, joins = false, answers = null, into = null, moves = false }: { mic?: boolean; rings?: boolean; joins?: boolean; answers?: Ringing | null; into?: string | null; moves?: boolean } = {}) {
   if (!isE2EESupported()) {

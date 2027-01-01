@@ -293,6 +293,14 @@ pub(crate) async fn unclear(client: &Client) -> Result<impl Fn(&str) -> bool + u
     })
 }
 
+/// Whether the user still has to say of one of their devices whether it's theirs. What it says isn't believed until
+/// then. If it is theirs, what this one knows can be out of date, so that isn't said to others in place of it.
+pub(crate) async fn is_any_unclear(client: &Client) -> Result<bool> {
+    let unclear = unclear(client).await?;
+    let all = own_other_devices(client).await?;
+    Ok(all.iter().any(|device| unclear(&mark(device))))
+}
+
 /// Whether a device of this user, by its mark, was there before this one, while none that has said anything
 /// here knows it, or another one doesn't. Only the server says then that it wasn't removed, so it doesn't get
 /// the key of a backup.

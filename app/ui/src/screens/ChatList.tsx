@@ -1,6 +1,6 @@
 import { Archive, ArchiveRestore, BellOff, Bell, Check, Mail, MailOpen, Phone, Pin, PinOff, Search, Settings2, SquarePen, WifiOff, X } from 'lucide-react'
 import { type KeyboardEvent, memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
-import { Avatar, Button, composing, Confirm, Dots, Empty, IconButton, Mark, Menu, spot, useHold } from '../parts/basics'
+import { Avatar, Button, composing, Confirm, Dots, Empty, IconButton, Mark, Menu, spot, useEarly, useHold } from '../parts/basics'
 import { run } from '../engine'
 import { gist, OVER, shortName, when } from '../format'
 import { around, direction, isCalled } from '../names'
@@ -142,7 +142,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
       )}
       <span className="unseen" role="status">{wanted && upToDate && found ? (shown.length + found.length ? `${shown.length} ${shown.length === 1 ? 'chat' : 'chats'}, ${found.length} ${found.length === 1 ? 'message' : 'messages'}` : 'No hits') : ''}</span>
       <div className="list-scroll" onFocus={(event) => { had.current = { one: event.target, at: rowsOf(pane.current).indexOf(event.target) } }}>
-        {(wanted ? allInvites.filter(isWanted) : invites).map((room) => <Invite key={room.id} room={room} onDecline={() => {
+        {(wanted ? allInvites.filter(isWanted) : invites).map((room) => <Invite key={`${room.id} ${room.inviter?.user_id}`} room={room} onDecline={() => {
           const { user_id, name } = room.inviter ?? {}
           if (!user_id) return
           // Another try with the same one doesn't count, but one that went and came back does.
@@ -174,7 +174,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
             <h2 className="list-heading">Messages</h2>
             <ul>
               {found.map((message) => (
-                <li key={message.event}>
+                <li key={`${message.room} ${message.event}`}>
                   <button type="button" className="chat-row" onClick={() => openChat(message.room, message.event)}>
                     <Avatar name={message.room_name} seed={names.get(message.room)?.contact ?? message.room} url={names.get(message.room)?.avatar} />
                     <span className="chat-main">
@@ -344,6 +344,8 @@ ofAccount.push(() => declined.clear())
 
 function Invite({ room, onDecline }: { room: RoomSummary; onDecline: () => void }) {
   const [busy, setBusy] = useState<'no' | 'yes' | null>(null)
+  // It comes in above the chats, and whoever wanted to open one of those presses on it.
+  const early = useEarly(true)
   const from = room.inviter?.name ?? shortName(room.inviter?.user_id ?? '')
   return (
     <div className="invite" data-testid="invite" data-invitation={room.id}>
@@ -352,17 +354,19 @@ function Invite({ room, onDecline }: { room: RoomSummary; onDecline: () => void 
         <b>{room.direct ? from : room.name}</b>
         <small>{!room.inviter ? 'Someone invited you' : room.direct ? `${room.inviter.user_id} wants to chat` : `${from} (${room.inviter.user_id}) invited you`}</small>
         <div className="pair">
-          <Button busy={busy === 'no'} disabled={busy !== null} onClick={async () => {
+          <Button busy={busy === 'no'} disabled={busy !== null} aria-disabled={early || undefined} onClick={async () => {
+            if (early) return
             setBusy('no')
             // At once: on a slow line the answer comes when they're doing something else already.
             onDecline()
             await attempt(run('rooms.leave', { room: room.id }))
             setBusy(null)
           }}>Decline</Button>
-          <Button look="main" busy={busy === 'yes'} disabled={busy !== null} onClick={async () => {
+          <Button look="main" busy={busy === 'yes'} disabled={busy !== null} aria-disabled={early || undefined} onClick={async () => {
+            if (early) return
             setBusy('yes')
             const waits = stillWaits()
-            if ((await attempt(run('rooms.accept', { room: room.id }))) && waits()) void openChat(room.id)
+            if ((await attempt(run('rooms.accept', { room: room.id, from: room.inviter?.user_id, seen: true }))) && waits()) void openChat(room.id)
             setBusy(null)
           }}><Check size={16} aria-hidden /> Accept</Button>
         </div>

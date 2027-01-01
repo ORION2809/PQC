@@ -187,13 +187,19 @@ fn moved(all: &[One]) -> Vec<OwnedEventId> {
 /// Which of these messages, given by their position, come after one that isn't among them. Whether it
 /// was here earlier is still to be asked.
 fn suspicious(all: &[One], blocked: &Blocked, away: &[Absence], now: u64) -> Vec<usize> {
-    let here: BTreeSet<&String> = all.iter().flat_map(|one| &one.places).collect();
+    // Only what somebody sent from there: who got a message knows its name, and could hide from others
+    // that it's missing.
+    let here: BTreeSet<_> = all
+        .iter()
+        .filter_map(|one| Some((&one.from.as_ref()?.0, &one.places)))
+        .flat_map(|(user, places)| places.iter().map(move |place| (user, place)))
+        .collect();
     let mut found = Vec::new();
     for (at, one) in all.iter().enumerate() {
         let (after, Some(from)) = (&one.after, &one.from) else {
             continue;
         };
-        if after.is_empty() || after.iter().any(|name| here.contains(name)) {
+        if after.is_empty() || after.iter().any(|name| here.contains(&(&from.0, name))) {
             continue;
         }
         // Something older from the same device has to be here, or this device came later than that.
@@ -436,6 +442,12 @@ mod tests {
             ]
         };
         assert_eq!(suspicious(&all(), now), [2]);
+        // Somebody else who got it says that theirs is that one.
+        let mut hidden = all();
+        let mut theirs = one("a:2", "a:1");
+        theirs.from.as_mut().unwrap().0 = user_id!("@eve:example.org").to_owned();
+        hidden.insert(1, theirs);
+        assert_eq!(suspicious(&hidden, now), [3]);
         // Indices alone say nothing: a device can use one up without sending anything.
         let mut complete = all();
         complete[2] = one("a:3", "a:1");
