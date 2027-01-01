@@ -399,7 +399,7 @@ impl RoomEventCache {
 
         // The words go from the search index as well.
         if !redactions.is_empty() {
-            state.linked_chunk_update_sender.will_store(&self.inner.room_id).await;
+            state.linked_chunk_update_sender.will_store(&self.inner.room_id, None).await;
         }
         state
             .linked_chunk_update_sender

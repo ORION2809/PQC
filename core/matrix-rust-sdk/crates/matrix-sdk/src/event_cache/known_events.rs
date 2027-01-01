@@ -1822,6 +1822,18 @@ pub(super) mod tests {
     #[cfg(feature = "experimental-search")]
     #[async_test]
     async fn test_what_the_search_index_missed_comes_there_after_the_next_start() {
+        comes_there_after_the_next_start(false).await;
+    }
+
+    /// The same without going through all of the room.
+    #[cfg(feature = "experimental-search")]
+    #[async_test]
+    async fn test_only_what_was_missed_is_looked_at_after_the_next_start() {
+        comes_there_after_the_next_start(true).await;
+    }
+
+    #[cfg(feature = "experimental-search")]
+    async fn comes_there_after_the_next_start(is_known: bool) {
         let server = MatrixMockServer::new().await;
         let (client, room) = room(&server).await;
         let cache = client.event_cache().unwrap();
@@ -1839,7 +1851,7 @@ pub(super) mod tests {
         ];
         room_cache.state().write().await.unwrap().save_events(events.clone()).await.unwrap();
         let sender = &cache.inner.linked_chunk_update_sender;
-        sender.will_store(room.room_id()).await;
+        sender.will_store(room.room_id(), None).await;
         sender.send_to_search_index(room.room_id().to_owned(), events);
         for _ in 0..100 {
             if finds("harbour").await + finds("ferry").await == 2 {
@@ -1852,7 +1864,10 @@ pub(super) mod tests {
 
         // The first one changes, the second one goes, and a third one comes. The
         // app has seen all that when it ends, but the index has none of it.
-        sender.will_store(room.room_id()).await;
+        let changed = vec![owned_event_id!("$edit"), third.clone(), second.clone()];
+        // One that couldn't be stored any more.
+        let changed = changed.into_iter().chain([owned_event_id!("$never")]).collect();
+        sender.will_store(room.room_id(), is_known.then_some(changed)).await;
         let edit = f.text_msg("* lighthouse").edit(
             &first,
             ruma::events::room::message::RoomMessageEventContentWithoutRelation::text_plain(
@@ -1875,7 +1890,9 @@ pub(super) mod tests {
         assert_eq!(finds("lighthouse").await + finds("island").await, 0);
 
         // The next start.
-        assert_eq!(cache.rooms_with_unseen_events().await, [room.room_id().to_owned()]);
+        sender.forget_what_is_under_way().await;
+        let all_of = cache.rooms_with_unseen_events().await;
+        assert_eq!(all_of.len(), if is_known { 0 } else { 1 });
         for _ in 0..100 {
             if finds("island").await == 1 {
                 break;

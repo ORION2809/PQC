@@ -33,16 +33,29 @@ const WORDS = new RegExp(`[\\s${MARKED}]+`, 'u')
 /** Letters that look like one when they stand side by side. */
 const pairs = (name: string) => name.replaceAll('rn', 'm').replaceAll('vv', 'w').replaceAll('ci', 'd')
 
+/** The list of chats asks the same of each name whenever one message comes. */
+function remembered<T>(look: (name: string) => T) {
+  const known = new Map<string, T>()
+  return (name: string): T => {
+    const seen = known.get(name)
+    if (seen !== undefined) return seen
+    const now = look(name)
+    if (known.size >= 5000) known.clear()
+    if (name.length <= 200) known.set(name, now)
+    return now
+  }
+}
+
 /** The same for names that look the same. */
-export const fold = (name: string) =>
-  pairs([...name.normalize('NFKD').toLowerCase().replace(SIGNS, '$1').replace(/[\p{C}\p{Z}\s\u2800\p{Default_Ignorable_Code_Point}]/gu, '').replace(MARKS, '')].map((one) => LIKE.get(one) ?? one).join(''))
+export const fold = remembered((name: string) =>
+  pairs([...name.normalize('NFKD').toLowerCase().replace(SIGNS, '$1').replace(/[\p{C}\p{Z}\s\u2800\p{Default_Ignorable_Code_Point}]/gu, '').replace(MARKS, '')].map((one) => LIKE.get(one) ?? one).join('')))
 
 /** What the app and whoever runs the server are called. */
 const OFFICIAL = new Set(['You', 'Support', 'Admin', 'Administrator', 'Moderator', 'System', 'Server', 'Security', 'Help'].map(fold))
 const NACRE = fold('Nacre')
 /** A name that looks like nothing, like an address, like the app or its operator, or like a whole sentence: the lines
  *  about who came and went would say something else. */
-export function passesForMore(name: string): boolean {
+export const passesForMore = remembered((name: string): boolean => {
   const plain = plainName(name)
   const all = fold(name)
   if (!all || OFFICIAL.has(all) || /^@|@.*:/.test(plain) || [...plain].length > 40 || (plain.match(/["“”„]/g)?.length ?? 0) > 1 || plain.includes('。')) return true
@@ -54,7 +67,7 @@ export function passesForMore(name: string): boolean {
     const bare = word.replace(/[.!?:。！？：]+$/u, '')
     return [...bare].length > 2 && (/[:：]$/.test(word) || (words.length > 2 && bare !== word))
   })
-}
+})
 
 type Named = { user: string; name: string }
 /** People whose name someone else has too, or whose name passes for more than that. Theirs is shown with their address. */
@@ -188,9 +201,11 @@ export const isCalled = (wanted: string, ...names: (string | null | undefined)[]
 
 /** The part of a text where a word stands that was looked for, for a place where only the beginning fits. */
 export function around(text: string, query: string): string {
-  const typed = folded(query.trim().split(/\s+/)[0] ?? '')
-  let word = typed.replace(/^[\p{P}\p{S}]+/u, '').replace(/[\p{P}\p{S}]+$/u, '') || typed
+  const bare = (typed: string) => typed.replace(/^[\p{P}\p{S}]+/u, '').replace(/[\p{P}\p{S}]+$/u, '') || typed
   const parts = text.split(/(\s+)/)
+  // Of several, the longest says most: “the dentist”. One of them can stand in the name of a file.
+  const typed = query.trim().split(/\s+/).map((one) => bare(folded(one))).sort((a, b) => b.length - a.length)
+  let word = typed.find((one) => one && parts.some((part) => hasWord(part, one))) ?? typed[0] ?? ''
   // The search goes by how a word begins. The same letters can stand in the middle of another one before it.
   const find = () => {
     if (!word) return -1

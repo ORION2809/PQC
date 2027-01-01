@@ -287,6 +287,7 @@ impl Engine {
                 }
             }
             rooms::name_as_signed_everywhere(&engine, weak.clone()).await;
+            rooms::time_as_signed_everywhere(weak.clone()).await;
             fetch_history(weak).await;
         });
     }

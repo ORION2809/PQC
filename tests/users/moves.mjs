@@ -148,6 +148,8 @@ export const MOVES = {
     },
     async go(g, { room, first, second, entry, draft }) {
       await at(g, room)
+      // One that broke off on the way left its message in the middle of a change. What's written then is the change.
+      await g.page.locator('.editing').getByRole('button', { name: 'Stop' }).click({ timeout: 300 }).catch(() => {})
       await g.field.fill(draft)
       await g.menu(first, 'Edit')
       await wait(100)
@@ -318,9 +320,9 @@ export const MOVES = {
   remove: {
     often: 0.3, async plan(g, c) { const room = c.dice.pick((await chats(g)).filter((one) => !one.direct && one.people > 2)); return room && { room: room.id, nth: c.dice.between(0, 5) } },
     async go(g, { room, nth }) {
-      const me = await person(g, room, nth, 'Remove from group')
+      const me = await person(g, room, nth, /^(Remove from group|Take back the invitation)$/)
       if (me) return me
-      await g.page.getByRole('dialog').getByRole('button', { name: 'Remove', exact: true }).click()
+      await g.page.getByRole('dialog').getByRole('button', { name: /^(Remove|Take it back)$/ }).click()
     },
   },
   role: {
@@ -909,7 +911,7 @@ async function person(g, room, nth, entry) {
   const who = await one.locator('small').first().textContent()
   await one.click()
   if (who === g.owner.user) return { note: 'that’s me' }
-  const item = g.page.getByRole('menuitem', { name: entry, exact: true })
+  const item = g.page.getByRole('menuitem', { name: entry, ...(typeof entry === 'string' && { exact: true }) })
   if (!(await item.count())) { await g.page.keyboard.press('Escape'); throw new Skip('may not') }
   await item.click()
   await wait(500)

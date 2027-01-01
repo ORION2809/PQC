@@ -881,7 +881,7 @@ const BUGS = {
       const muted = await says('Ben is muted')
       await many(ben, pair, 1, 'can you hear me')
       const wrote = await says('1 new message')
-      await g.page.getByTestId('call').getByText('1 new message').click({ timeout: 2000 }).catch(() => {})
+      await g.page.locator('.call-unread').click({ timeout: 2000 }).catch(() => {})
       const shown = await until(async () => (await g.look()).call === 'small' && (await texts(g)).includes('can you hear me 1'), 8000)
       await g.button('Leave the call').first().click(); await wait(2000)
       return { there: !(muted && wrote && shown), seen: { muted: Boolean(muted), wrote: Boolean(wrote), shown: Boolean(shown) } }
@@ -1815,11 +1815,12 @@ const BUGS = {
       await ben.crash(100); await until(async () => (await ben.look()).heading === 'home', 40_000)
       await many(ben, room, 1, 'late')
       const other = await c.another(tara, 'small', `tara-new-${Date.now() % 1000}`)
-      const shown = async () => (await ask(other, 'timeline.open', { room })).items?.at(-1)
+      // Under the last message a line for what is new can stand that isn't drawn.
+      const shown = async () => (await ask(other, 'timeline.open', { room })).items?.findLast((one) => one.kind !== 'unread')
       const closed = await until(async () => (await shown())?.kind === 'undecryptable', 30_000)
       for (const one of tara.gadgets) one.engine.line.set('good')
       const opened = await until(async () => (await shown())?.text === 'late 1', 100_000, 2000)
-      return { there: closed ? !opened : null, seen: { closed: Boolean(closed), last: await shown() } }
+      return { there: closed ? !opened : null, seen: { closed: Boolean(closed), last: (await ask(other, 'timeline.open', { room })).items?.slice(-5).map((one) => [one.kind, one.text, one.why, one.event?.slice(0, 6)]) } }
     },
   },
   B76: {
@@ -2136,7 +2137,7 @@ const BUGS = {
       const lines = await cleo.page.locator('.timeline .note').allInnerTexts()
       const renamed = await run(cleo, 'rooms.change', { room, name: 'Not alone' })
       const name = await until(async () => { const { name } = await run(ben, 'rooms.info', { room }); return name === 'Not alone' && name }, 10_000)
-      return { there: !(instead && people?.some(([, admin]) => admin) && !renamed.error && name && /Cleo becomes one/.test(said) && lines.some((one) => /Ann left/.test(one))), seen: { instead: Boolean(instead), said, people, lines, renamed, name } }
+      return { there: !(instead && people?.some(([, admin]) => admin) && !renamed.error && name && /Cleo \(.*\) becomes one/.test(said) && lines.some((one) => /Ann left/.test(one))), seen: { instead: Boolean(instead), said, people, lines, renamed, name } }
     },
   },
   B94: {
@@ -6721,7 +6722,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
     words: 'The disk is full at the first message to someone, and the app says that they have no device and may have signed out everywhere',
     async run({ ann }, c) {
       const ask = (who, command, args) => who.page.evaluate(([command, args]) => window.ear.run(command, args).then((said) => said ?? 'done', (error) => ({ error: error.message })), [command, args])
-      const tom = (c.people.tom ?? (await c.add('tom', ['phone']))).gadgets[0], room = await c.together(ann.owner, [tom.owner])
+      const tom = (await c.add(`tom${Date.now() % 10000}`, ['phone'])).gadgets[0], room = await c.together(ann.owner, [tom.owner])
       await ask(ann, 'timeline.open', { room }); ann.engine.fullDisk(true)
       const said = []; try { for (let n = 0; n < 3; n++) said.push(await ask(ann, 'timeline.send', { room, text: `full ${n}`, mentions: [] })) } finally { ann.engine.fullDisk(false) }
       const refused = said.filter((one) => one?.error)
@@ -8473,7 +8474,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
     words: 'Someone closes the window that waits for the other one to compare pictures: a second one opens and says that the check was stopped',
     async run({ ann, ben }) {
       const seen = {}, dialogs = (g) => g.page.getByRole('dialog').allInnerTexts().then((all) => all.map((one) => one.replace(/\s+/g, ' ').slice(0, 200))), said = await ask(ann, 'trust.verify', { user: ben.owner.user }); if (!said.flow) return { there: null, seen: said }
-      if (!await until(async () => (await dialogs(ann)).some((one) => /Accept the request/.test(one)), 10_000)) return { there: null, seen: await dialogs(ann) }
+      if (!await until(async () => (await dialogs(ann)).some((one) => /has to press “Start”/.test(one)), 10_000)) return { there: null, seen: await dialogs(ann) }
       await wait(1500); await ann.page.keyboard.press('Escape'); await wait(3500); seen.after = await dialogs(ann); await ann.tidy(); await ben.tidy()
       return { there: seen.after.length > 0, seen }
     },
@@ -10478,7 +10479,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
     words: 'Without a connection, a message is forwarded: until it’s sent it stands there as one’s own words',
     async run({ ann, pair }) {
       const seen = {}; await ann.enter(pair); ann.engine.line.set('cut'); const text = `passed on ${Date.now()}`
-      try { await wait(500); await ask(ann, 'timeline.send', { room: pair, text, forwarded: true, mentions: [] }); await wait(1500); const bubble = ann.page.locator('.message', { hasText: text }).last(); seen.stands = await bubble.count(); seen.says = /Forwarded/.test(await bubble.innerText()) } finally { ann.engine.line.set('good') }
+      try { await wait(500); await ask(ann, 'timeline.send', { room: pair, text, forwarded: true, mentions: [] }); await wait(1500); const bubble = ann.page.locator('.message', { hasText: text }).last(); await bubble.waitFor({ timeout: 10_000 }); seen.stands = await bubble.count(); seen.says = /Forwarded/.test(await bubble.innerText()) } finally { ann.engine.line.set('good') }
       await until(async () => (await ann.messages()).at(-1)?.event, 40_000); return { there: seen.stands ? !seen.says : null, seen }
     },
   },
@@ -12170,6 +12171,120 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: seen.again !== true || seen.signsIn !== true || !String(seen.other).includes(`${name}x`) || seen.then !== true, seen }
     },
   },
+  B938: {
+    words: 'The server refuses a new recovery key, because it has a problem or is full. After that the person doesn’t get back to their chats, also after a restart',
+    async run({ ann }, c) {
+      const ola = await c.add(`ola${Date.now() % 10000}`, ['desktop']), [g] = ola.gadgets, seen = {}, { page } = g, chats = () => page.locator('.list-scroll').isVisible(); await c.together(ola, [ann.owner], 'Has chats')
+      try {
+        await settings(g, 'Account'); await page.locator('.settings .row', { hasText: 'Make a new recovery key' }).click(); await page.getByLabel('Your password').fill(PASSWORD); g.engine.line.refuses = true; g.engine.line.sick = /^PUT .*\/account_data\/m\.secret_storage/
+        await g.button('Go on').click(); await g.button('Create recovery key').click(); seen.said = Boolean(await until(async () => g.engine.line.counts.sick && await page.getByRole('button', { name: 'Create recovery key' }).isVisible() && await page.getByRole('button', { name: 'Create recovery key' }).isEnabled(), 40_000, 300)); if (!seen.said) return { there: null, seen: { ...seen, sick: g.engine.line.counts.sick, page: (await page.locator('body').innerText()).slice(0, 700) } }
+        await g.tidy().catch(() => {}); await page.keyboard.press('Escape'); await wait(1000); const link = page.getByRole('button', { name: /^Look at your chats/ })
+        if (!await chats() && await link.isVisible()) await link.click(); await wait(500); seen.chats = await chats()
+      } finally { g.engine.line.sick = null; g.engine.line.refuses = false }
+      return { there: !seen.chats, seen }
+    },
+  },
+  B939: {
+    words: 'The server has a problem for a moment while somebody looks for a person: “The search didn’t work” stays there for good',
+    async run({ ann, ben }) {
+      const seen = {}, { page } = ann; await ann.home()
+      try {
+        ann.engine.line.sick = /\/user_directory\/search/; await page.keyboard.press('Control+n'); await page.getByRole('dialog').locator('input').first().fill('Gil'); seen.says = await until(async () => (await page.getByRole('dialog').innerText()).match(/The search.*/)?.[0], 20_000)
+        if (!seen.says) return { there: null, seen }
+        const before = ann.engine.line.counts.sick ?? 0; await wait(20_000); seen.asked = (ann.engine.line.counts.sick ?? 0) - before
+      } finally { ann.engine.line.sick = null }
+      seen.goes = Boolean(await until(async () => !/search.*didn’t work/.test(await page.getByRole('dialog').innerText()), 25_000)); await page.keyboard.press('Escape')
+      return { there: !seen.goes, seen }
+    },
+  },
+  B940: {
+    words: 'A chat doesn’t open because the device is full for a moment. It says so for good, with nothing to press',
+    async run({ ann, pair }, c) {
+      const seen = {}, { page } = ann, room = await c.together(ann.owner, [c.people.ben], `Full now ${Date.now() % 1000}`); await ann.enter(pair)
+      await page.reload(); await until(async () => (await ann.rooms())?.length, 20_000); await tamper(ann, { 'timeline.open': { hold: true, error: { code: 'disk_full', message: 'This device has no space left. Free some and try again.' } } })
+      try {
+        await page.locator(`[data-room="${room}"]`).first().click(); await wait(500); await page.evaluate(() => { for (const go of window.tampered.held.splice(0)) go() }); seen.says = await until(async () => (await page.locator('.conversation .empty').innerText().catch(() => '')).split('\n'), 10_000)
+      } finally { await page.evaluate(() => window.tampered.back()) }
+      const again = page.locator('.conversation .empty').getByRole('button', { name: 'Try again' }); seen.button = await again.isVisible(); if (seen.button) await again.click(); await wait(2500); seen.open = await page.locator('.composer textarea').isVisible() && !await page.locator('.conversation .empty', { hasText: 'didn’t open' }).isVisible()
+      return { there: !seen.says ? null : !seen.button || !seen.open, seen }
+    },
+  },
+  B941: {
+    words: 'Somebody turns disappearing messages off on a bad line, and then only reacts. Whoever was away meanwhile goes on writing messages that disappear',
+    async run({ ann, ben, pair }, c) {
+      const seen = {}, room = pair, stays = async (g) => (await ask(g, 'rooms.info', { room })).disappearing ?? 0
+      await ask(ann, 'timeline.send', { room, text: 'something to react to', mentions: [] }); await ask(ann, 'rooms.change', { room, disappearing: 3600 }); await ann.enter(room)
+      const event = await until(async () => (await ann.messages()).find((one) => one.text?.startsWith('something to react') && one.event)?.event, 20_000)
+      if (!await until(async () => await stays(ben) === 3600, 20_000)) return { there: null, seen: 'no timer' }
+      ben.engine.line.set('cut'); await wait(1500)
+      ann.engine.line.refuse = /state\/io\.github\.orion2809\.disappearing/
+      try { await ask(ann, 'rooms.change', { room, disappearing: 0 }); for (const key of ['👍', '❤️', '😂', '😮', '😢', '🙏', '🎉', '🔥', '👀', '💯', '👏', '😁', '😎', '🤔', '🙌', '💪', '🌞', '🌧️', '🍕', '🍎', '🚲', '🚀', '🎈', '📚']) await ask(ann, 'timeline.react', { room, event, key }) } finally { ann.engine.line.refuse = null }
+      await until(async () => (await ask(ann, 'rooms.info', { room })).disappearing === null, 5000); await wait(8000); seen.ann = await stays(ann)
+      ben.engine.line.set('good'); const from = Date.now(); const right = await until(async () => await stays(ben) === 0, 25_000); seen.after = Date.now() - from; seen.ben = await stays(ben)
+      await ask(ann, 'rooms.change', { room, disappearing: 0 })
+      return { there: seen.ann !== 0 ? null : !right, seen }
+    },
+  },
+  B942: {
+    words: 'Somebody turns disappearing messages off while nothing of theirs gets through to the other person, who has started over. It says “Off”, and the other person’s messages go on disappearing',
+    async run({ ann }, c) {
+      const uma = (await c.add(`uma${Date.now() % 10000}`, ['phone'])).gadgets[0], room = await c.together(ann.owner, [uma.owner]), seen = {}, stays = async (g) => (await ask(g, 'rooms.info', { room })).disappearing ?? 0
+      await ask(ann, 'rooms.change', { room, disappearing: 3600 }); if (!await until(async () => await stays(uma) === 3600, 20_000)) return { there: null, seen: 'no timer' }
+      await startsOver(uma); if (!await until(async () => (await ask(ann, 'trust.changed', { room })).people?.length, 20_000)) return { there: null, seen: 'nobody sees it' }
+      seen.said = (await ask(ann, 'rooms.change', { room, disappearing: 0 })).error ?? true; await wait(12_000); seen.both = [await stays(ann), await stays(uma)]
+      return { there: seen.both[0] !== seen.both[1], seen }
+    },
+  },
+  B943: {
+    words: 'Somebody is taken out of a group, an admin turns disappearing messages off, and a member who is no admin asks them back: their messages go on disappearing for everybody',
+    async run({ ann, ben, cleo }, c) {
+      const name = `Back in ${Date.now() % 1000}`, room = await c.together(ann.owner, [ben.owner, cleo.owner], name), seen = {}, stays = async (g) => (await ask(g, 'rooms.info', { room })).disappearing ?? 0
+      await ask(ann, 'rooms.change', { room, disappearing: 3600 }); if (!await until(async () => await stays(cleo) === 3600, 20_000)) return { there: null, seen: 'no timer' }
+      await ask(ann, 'rooms.remove', { room, user: cleo.owner.user }); await wait(4000); await ask(ann, 'rooms.change', { room, disappearing: 0 }); if (!await until(async () => await stays(ben) === 0, 20_000)) return { there: null, seen: 'not off' }
+      seen.asked = (await ask(ben, 'rooms.invite', { room, user: cleo.owner.user })).error ?? true; await until(async () => (await cleo.rooms()).some((one) => one.id === room && one.invited), 20_000); seen.in = (await ask(cleo, 'rooms.accept', { room, from: ben.owner.user })).error ?? true
+      if (!await until(async () => (await cleo.rooms()).some((one) => one.id === room && !one.invited && !one.over), 20_000)) return { there: null, seen: { ...seen, step: 'not in' } }
+      await until(async () => await stays(cleo) === 0, 15_000); seen.cleo = await stays(cleo)
+      return { there: seen.cleo !== 0, seen }
+    },
+  },
+  B944: {
+    words: 'A search result from long ago takes a thousand small steps to get to: each loads only as much as was stored at a time',
+    async run({ ann, ben }, c) {
+      const word = `heron${Date.now() % 10_000}`, room = await longChat(c, ann, ben, 'Far up', 500, `The ${word} was here`), seen = {}
+      await ann.crash(); await until(async () => (await ann.look()).state === 'ready', 20_000)
+      const all = async () => (await ask(ann, 'timeline.open', { room })).items ?? []; seen.first = (await all()).length
+      const { at_start, error } = await ask(ann, 'timeline.older', { room, far: true }); await wait(800); const now = await all(); Object.assign(seen, { at_start, error, then: now.length, found: now.some((one) => one.text?.includes(word)) })
+      return { there: error ? null : !seen.found && !at_start, seen }
+    },
+  },
+  B945: {
+    words: 'Somebody sets how long messages stay, the server doesn’t take it, and the app is closed. Everybody goes by it, and no note in the chat says who did that',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ann.owner, [ben.owner], `Said once ${Date.now() % 1000}`), seen = {}, stays = async (g) => (await ask(g, 'rooms.info', { room })).disappearing ?? 0
+      const note = async () => (await ask(ben, 'timeline.open', { room })).items?.some((one) => JSON.stringify(one).includes('orion2809.disappearing') || one.change?.seconds === 3600 || JSON.stringify(one).includes('"seconds":3600'))
+      ann.engine.line.refuse = /state\/io\.github\.orion2809\.disappearing/
+      try { seen.said = (await ask(ann, 'rooms.change', { room, disappearing: 3600 })).error ?? true; seen.ben = await until(async () => await stays(ben) === 3600, 15_000); if (!seen.ben) return { there: null, seen }; await wait(1000); seen.before = Boolean(await note()); await ann.engine.kill() } finally { ann.engine.line.refuse = null }
+      await ann.crash(); seen.after = Boolean(await until(note, 75_000, 1000))
+      return { there: seen.before ? null : !seen.after, seen }
+    },
+  },
+  B946: {
+    words: 'An admin on a slow line makes somebody an admin. What another admin changed in those seconds is undone, and nobody gives it back',
+    async run({ ann, ben, cleo }, c) {
+      const dora = (await c.add('sam', ['phone'])).gadgets[0], room = await c.together(ann.owner, [ben.owner, cleo.owner, dora.owner], `Slow roles ${Date.now() % 1000}`), seen = {}
+      const admins = async () => ((await ask(cleo, 'rooms.info', { room })).people ?? []).filter((one) => one.admin).map((one) => one.user_id.slice(1, 5)), role = (g, one) => ask(g, 'rooms.set_role', { room, user: one.owner.user, admin: true })
+      await role(ann, ben); if (!await until(async () => (await admins()).length === 2, 20_000)) return { there: null, seen: 'no second admin' }
+      await wait(5000); ben.engine.line.late = { path: /state\/m\.room\.power_levels/, ms: 9000 }
+      try { const slow = role(ben, dora); await wait(1000); seen.ann = (await role(ann, cleo)).error ?? true; await wait(1000); ben.engine.line.late = null; seen.ben = (await slow).error ?? true } finally { ben.engine.line.late = null }
+      await until(async () => (await admins()).length === 4, 20_000); seen.admins = await admins(); if (seen.admins.length !== 4) return { there: true, seen }
+      // Whoever made the group may take a role from an admin. So nobody stops their older list.
+      for (const one of [cleo, dora]) await ask(ann, 'rooms.set_role', { room, user: one.owner.user, admin: false }); if (!await until(async () => (await admins()).length === 2, 20_000)) return { there: null, seen: { ...seen, step: 'not taken back' } }
+      await wait(5000); ann.engine.line.late = { path: /state\/m\.room\.power_levels/, ms: 9000 }
+      try { const slow = role(ann, dora); await wait(1000); seen.ben2 = (await role(ben, cleo)).error ?? true; await wait(1000); ann.engine.line.late = null; seen.ann2 = (await slow).error ?? true } finally { ann.engine.line.late = null }
+      await until(async () => (await admins()).length === 4, 20_000); seen.admins = await admins()
+      return { there: seen.admins.length !== 4, seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })
@@ -12192,7 +12307,7 @@ let last = ''
 const afresh = () => Promise.all(Object.values(c.people).flatMap((one) => one.gadgets).map(async (g) => {
   g.engine.line.set('good'); g.engine.fullDisk(false)
   // What a test left behind when it broke off in the middle would make the next ones fail, under their names.
-  Object.assign(g.engine.line, { far: 0, uploads: 0, late: null, refuse: null, hangs: null, mutes: null, forgot: null, heard: null })
+  Object.assign(g.engine.line, { far: 0, uploads: 0, late: null, refuse: null, hangs: null, mutes: null, forgot: null, heard: null, sick: null, refuses: false })
   if (g.size && g.page.viewportSize?.()) await g.page.setViewportSize(g.size).catch(() => {})
   await g.tidy().catch(() => {})
   await g.reload().catch(() => {})
@@ -12202,6 +12317,13 @@ const afresh = () => Promise.all(Object.values(c.people).flatMap((one) => one.ga
     console.log(`     ${last} left ${g.name} locked`)
     if ((await ask(g, 'app.unlock', { passcode: code })).error) continue
     await ask(g, 'app.set_passcode', { passcode: null, current: code }); await g.reload().catch(() => {})
+  }
+  // With words in the box there's no button for a voice message, and they would stand before what the next one types.
+  const drafts = Object.keys(await ask(g, 'timeline.drafts').catch(() => null) ?? {}).filter((room) => room.startsWith('!'))
+  if (drafts.length) {
+    console.log(`     ${last} left ${g.name} a draft`)
+    for (const room of drafts) await ask(g, 'timeline.save_draft', { room, text: '' })
+    await g.reload().catch(() => {}); await until(async () => (await g.look()).heading === 'home', 20_000).catch(() => {})
   }
   // In the archive a chat opens another list, and the next test doesn't find its own chats there.
   for (const one of (await g.rooms().catch(() => null)) ?? []) if (one.archived) await ask(g, 'rooms.archive', { room: one.id, on: false })

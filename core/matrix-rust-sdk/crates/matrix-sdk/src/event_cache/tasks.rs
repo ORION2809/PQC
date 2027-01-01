@@ -695,12 +695,12 @@ pub(super) async fn search_indexing_task(
         }
 
         if let Some(client) = client.get() {
-            for room_id in client.search_index().began_anew().await {
-                let more = ToIndex { room_id, events: Vec::new(), all: true, batches: 0 };
-                match waiting.iter_mut().find(|one| one.room_id == more.room_id) {
-                    Some(same) => same.add(more),
-                    None => waiting.push(more),
-                }
+            let anew: Vec<_> = client.search_index().began_anew().await.into_iter().collect();
+            // Counted like news, so that a search meanwhile says that something is missing.
+            if !anew.is_empty()
+                && let Some(event_cache) = client.event_cache()
+            {
+                event_cache.inner.linked_chunk_update_sender.index_again(anew).await;
             }
         }
 

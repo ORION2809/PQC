@@ -24,6 +24,8 @@ const SET = new Set(['rooms.pin', 'rooms.mute', 'rooms.archive', 'rooms.mark_unr
 
 /** Commands with the same queue go one after the other, and all others at once. */
 export function queueOf(command: string, args: { room?: string; user?: string; device?: string; event?: string | null; transaction?: string | null; key?: string }): string | null {
+  // A picture can take a minute, and how long messages stay doesn't wait for that.
+  if (command === 'rooms.change') return [command, args.room ?? '', ...Object.keys(args).filter((one) => one !== 'room' && one !== 'mime').sort()].join(' ')
   if (SET.has(command)) return [command, args.room ?? '', args.user ?? args.device ?? ''].join(' ')
   if (!args.room) return null
   if (SAID.has(command)) return args.room

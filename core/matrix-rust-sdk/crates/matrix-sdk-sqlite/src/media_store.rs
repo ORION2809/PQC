@@ -167,9 +167,12 @@ impl SqliteMediaStore {
         let is_older = match config.at_least.get(2) {
             Some(&media) => {
                 let pool = config.build_pool_of_connections(DATABASE_NAME)?;
-                let version = pool.get().await?.db_version().await;
-                // There can be none yet.
-                version.is_ok_and(|version| (1..media).contains(&version))
+                // There can be none yet, and a damaged one is looked at below.
+                let version = match pool.get().await {
+                    Ok(connection) => connection.db_version().await.ok(),
+                    Err(_) => None,
+                };
+                version.is_some_and(|version| (1..media).contains(&version))
             }
             None => false,
         };
@@ -1012,7 +1015,10 @@ mod tests {
             let _ = std::fs::remove_file(path.join(format!("{}{ending}", super::DATABASE_NAME)));
         }
         std::fs::write(&file, vec![7; 20_000]).unwrap();
-        SqliteMediaStore::open(&path, Some("secret")).await.unwrap();
+        // As the app opens it.
+        let config = SqliteStoreConfig::new(&path).passphrase(Some("secret"));
+        let config = config.at_least(&SqliteStoreConfig::VERSIONS);
+        SqliteMediaStore::open_with_config(&config).await.unwrap();
         assert_ne!(std::fs::read(&file).unwrap()[..100], [7; 100]);
     }
 

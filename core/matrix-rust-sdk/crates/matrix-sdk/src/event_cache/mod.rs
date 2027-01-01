@@ -832,9 +832,39 @@ impl EventCache {
     /// Not part of the upstream SDK: the rooms with events that nobody had seen
     /// yet when the process ended the last time. To be asked once, after
     /// subscribing. Each of them needs [`Self::has_seen_stored_events`] too.
+    ///
+    /// Where it's known which events these are, they come like news to whoever
+    /// subscribed, and the room isn't named here.
     #[cfg(feature = "experimental-search")]
     pub async fn rooms_with_unseen_events(&self) -> Vec<OwnedRoomId> {
-        self.inner.linked_chunk_update_sender.unseen_from_before().await
+        let sender = &self.inner.linked_chunk_update_sender;
+        let mut all_of = Vec::new();
+        for (room_id, events) in sender.unseen_from_before().await {
+            match self.find_those(&room_id, events).await {
+                Some(events) if events.is_empty() => sender.stored_nothing(&room_id).await,
+                Some(events) => sender.send_to_search_index(room_id, events),
+                None => {
+                    sender.index_all_of(room_id.clone());
+                    all_of.push(room_id);
+                }
+            }
+        }
+        all_of
+    }
+
+    #[cfg(feature = "experimental-search")]
+    async fn find_those(
+        &self,
+        room_id: &RoomId,
+        ids: Option<Vec<ruma::OwnedEventId>>,
+    ) -> Option<Vec<matrix_sdk_base::event_cache::Event>> {
+        let (room_cache, _drop_handles) = self.room(room_id).await.ok()?;
+        let mut events = Vec::new();
+        for id in ids? {
+            // One that isn't there was never stored.
+            events.extend(room_cache.find_event(&id).await.ok()?);
+        }
+        Some(events)
     }
 
     /// Not part of the upstream SDK: the rooms with events that whoever subscribed

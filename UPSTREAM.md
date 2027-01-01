@@ -226,6 +226,7 @@ Changed:
 - `crates/matrix-sdk/src/send_queue/progress.rs`
 - `crates/matrix-sdk/src/send_queue/upload.rs`
 - `crates/matrix-sdk/src/sliding_sync/builder.rs`
+- `crates/matrix-sdk/src/sliding_sync/list/mod.rs`
 - `crates/matrix-sdk/src/sliding_sync/mod.rs`
 - `crates/matrix-sdk/src/sync.rs`
 - `crates/matrix-sdk/tests/integration/client.rs`
