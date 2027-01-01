@@ -106,7 +106,7 @@ pub async fn save_part(
     let (Some(number), Some(bytes)) = (number, bytes) else {
         return Err("That isn't a part of a file".to_owned());
     };
-    let Some(open) = saving.take(number) else {
+    let Some(mut open) = saving.take(number) else {
         return Err("Nothing is being saved".to_owned());
     };
     let written = open.file.write_all(&bytes);

@@ -99,7 +99,8 @@ export class Book {
     for (const row of this.world.ask('select e.event_id id, e.room_id room, e.type type, e.sender sender, e.state_key key, e.stream_ordering stream, e.topological_ordering depth, e.origin_server_ts at, j.json json from events e join event_json j using (event_id) where not e.outlier and e.rejection_reason is null order by e.stream_ordering')) {
       const { content } = JSON.parse(row.json)
       const one = { ...row, json: undefined, content, redacted: redacted.has(row.id), relation: content['m.relates_to']?.rel_type }
-      rooms.set(row.room, [...(rooms.get(row.room) ?? []), one])
+      if (rooms.has(row.room)) rooms.get(row.room).push(one)
+      else rooms.set(row.room, [one])
     }
     this.held = new Map([...rooms].map(([room, all]) => [room, all.filter((one) => one.type === 'io.github.orion2809.disappearing').map((one) => ({ at: one.at, seconds: one.content.seconds ?? 0 }))]))
     return rooms

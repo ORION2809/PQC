@@ -19,7 +19,7 @@ function ear({ skew, sluggish = 0 }) {
     }
   }
   if (skew) window.shiftClock(skew)
-  const ear = (window.ear = { pending: new Map(), rooms: null, opened: [], state: null, online: null, writing: {}, sluggish })
+  const ear = (window.ear = { pending: new Map(), rooms: null, opened: [], state: null, online: null, writing: {}, times: {}, sluggish })
   const short = (args) => JSON.parse(JSON.stringify(args ?? {}, (key, value) => (typeof value === 'string' && value.length > 6000 ? `${value.length} letters` : value)))
   const tell = (one) => window.told?.(one)
   ear.asked = (id, command, args) => {
@@ -30,6 +30,7 @@ function ear({ skew, sluggish = 0 }) {
       const behind = [...document.querySelectorAll('.dialog')].some((one) => one.textContent.startsWith('Forward to'))
       ear.opened = behind ? [args.room, ...others] : [...others, args.room]
     }
+    ear.times[command] = (ear.times[command] ?? 0) + 1
     if (command === 'timeline.close') ear.opened = ear.opened.filter((room) => room !== args.room)
   }
   // What the engine told the interface about each open chat, put together without any hurry. When a

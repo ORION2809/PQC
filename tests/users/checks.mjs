@@ -67,8 +67,8 @@ export async function check({ world, book, people, note, shots }) {
   }
   const same = (one) => `${one.check} ${one.device ?? ''} ${one.room ?? ''}`
   const again = new Set((looks[1] ?? []).map(same))
-  found = [...early, ...looks[0].filter((one) => /^(error|window)/.test(one.check)), ...(looks[1] ?? [])]
-  note?.({ passing: looks[0].filter((one) => !again.has(same(one)) && !/^(error|window)/.test(one.check)).map(({ check, device, room, seen }) => ({ check, device, room, seen })).slice(0, 40) })
+  found = [...early, ...looks[0].filter((one) => /^(error|window|engine)/.test(one.check)), ...(looks[1] ?? [])]
+  note?.({ passing: looks[0].filter((one) => !again.has(same(one)) && !/^(error|window|engine)/.test(one.check)).map(({ check, device, room, seen }) => ({ check, device, room, seen })).slice(0, 40) })
 
   async function compare(only) {
   // Whether someone had left a chat, or was removed from it, at a moment.
@@ -269,6 +269,37 @@ export async function check({ world, book, people, note, shots }) {
     const names = new Set()
     if (truth.get(room).some((one) => one.type === 'm.room.name' && one.content.name)) for (const g of devices) { const one = (await g.rooms())?.find((line) => line.id === room); if (one && !one.direct && !one.over) names.add(one.name) }
     if (names.size > 1) add('names-differ', 'The group has different names on different devices', { room, seen: [...names] })
+    // Who is in it, who leads it, and how long messages stay there.
+    const inIt = new Map()
+    for (const event of truth.get(room)) if (event.type === 'm.room.member') inIt.set(event.key, event.content.membership)
+    const should = [...inIt].filter(([, way]) => ['join', 'invite'].includes(way)).map(([user]) => user).sort()
+    const details = []
+    for (const g of devices) {
+      // A real phone can't be asked that.
+      if (g.kind || inIt.get(g.owner.user) !== 'join') continue
+      const info = await g.page.evaluate((room) => window.ear.run('rooms.info', { room }).catch((error) => ({ error: error.code ?? error.message })), room).catch(() => null)
+      if (!info?.people) { if (info?.error) add('no-details', 'The details of a chat can’t be opened', { room, device: g.name, seen: info }); continue }
+      const has = info.people.map((one) => one.user_id).sort()
+      if (info.complete !== false && String(has) !== String(should)) add('people-differ', 'The details of a chat name other people than the server', { room, device: g.name, seen: { missing: should.filter((user) => !has.includes(user)), tooMany: has.filter((user) => !should.includes(user)) } })
+      if (info.complete !== false) details.push([g.name, String(info.people.filter((one) => one.admin && !one.invited).map((one) => one.user_id).sort()), info.disappearing ?? 0])
+    }
+    if (new Set(details.map(([, admins]) => admins)).size > 1) add('admins-differ', 'The admins of a group aren’t the same on all devices', { room, device: details[0][0], seen: details.map(([name, admins]) => [name, admins]) })
+    if (new Set(details.map(([,, seconds]) => seconds)).size > 1) add('timers-differ', 'How long messages stay isn’t the same on all devices', { room, device: details[0][0], seen: { devices: details.map(([name,, seconds]) => [name, seconds]), server: truth.get(room).filter((one) => one.type === 'io.github.orion2809.disappearing').slice(-3).map((one) => [one.sender, one.content.seconds ?? 0]) } })
+  }
+  // ------------------------------------------------ the devices of one person
+  globalThis.checking = 'the devices of one person'
+  for (const one of Object.values(people)) {
+    if (one.gadgets.length < 2) continue
+    const lists = []
+    for (const g of one.gadgets) lists.push([g.name, new Map(((await g.rooms().catch(() => null)) ?? []).map((line) => [line.id, line]))])
+    for (const room of new Set(lists.flatMap(([, list]) => [...list.keys()]))) {
+      const where = lists.filter(([, list]) => list.has(room)).map(([name]) => name)
+      if (where.length < lists.length) { add('chat-not-everywhere', 'A chat is in the list of only some of a person’s devices', { room, device: where[0], seen: { in: where, notIn: lists.filter(([, list]) => !list.has(room)).map(([name]) => name), line: lists.find(([, list]) => list.has(room))[1].get(room) } }); continue }
+      for (const what of ['invited', 'pinned', 'muted', 'archived', 'marked_unread', 'unread']) {
+        const all = lists.map(([name, list]) => [name, list.get(room)[what] || false])
+        if (new Set(all.map(([, value]) => value)).size > 1) add('own-devices-differ', `One person’s devices disagree: ${what}`, { room, device: all[0][0], seen: Object.fromEntries(all) })
+      }
+    }
   }
   for (const g of gadgets) {
     const now = await g.look()

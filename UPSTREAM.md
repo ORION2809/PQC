@@ -132,6 +132,8 @@ Changed:
 - `crates/matrix-sdk-crypto/src/verification/sas/mod.rs`
 - `crates/matrix-sdk-crypto/src/verification/sas/sas_state.rs`
 - `crates/matrix-sdk-search/Cargo.toml`
+- `crates/matrix-sdk-search/src/encrypted/encrypted_dir.rs`
+- `crates/matrix-sdk-search/src/encrypted/encrypted_stream.rs`
 - `crates/matrix-sdk-search/src/index/builder.rs`
 - `crates/matrix-sdk-search/src/index/mod.rs`
 - `crates/matrix-sdk-search/src/schema.rs`
