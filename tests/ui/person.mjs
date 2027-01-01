@@ -27,6 +27,8 @@ export async function person(profile, size = DESKTOP, server = SERVER) {
     env: { ...process.env, NACRE_WINDOW_DATA: passing('nacre-window'), NACRE_WINDOW_SIZE: size, NACRE_WINDOW_URL: `${BRIDGE}/?profile=${profile}` },
   })
   page.setDefaultTimeout(process.env.NACRE_PHONE === 'ios' ? 90_000 : 30_000)
+  // The test signs in by hand here and there, and ten minutes later the app asks whether that was them.
+  await page.addLocatorHandler(page.getByRole('dialog').filter({ hasText: 'Did you sign in on another device?' }), () => page.getByRole('button', { name: 'Yes, that was me' }).click({ timeout: 5000 }).catch(() => {}), { noWaitAfter: true })
   // Web views on phones that are some years old encrypt media in another way.
   if (process.env.NACRE_OLD_WEBVIEW) {
     await page.addInitScript(() => { delete window.RTCRtpScriptTransform })

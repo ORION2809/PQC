@@ -986,3 +986,7 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 995 | A film's file with sound and no picture goes out as sound | It was an empty film that nobody could play |
 | 996 | Behind a photo that is open large stands a middle grey | Black drawings without a background couldn't be seen, and on white the white ones couldn't |
 | 997 | A drawing without a background still goes out on white, as a JPEG, unless “Send the original” is on | As before, and as other apps do. The photo gets small, and nothing about the camera is left |
+| 998 | “Do not disturb” on an Android phone also holds for Nacre's own ring, unless the person lets its calls through it, and so does “None” as the sound of its calls | The phone rang for 45 seconds and hid who it was. 913 covered only what is set to silent |
+| 999 | On Android 10 and 11 the app looks once a second whether a call of the phone goes on, as long as one of its own does | Only from Android 12 on does the phone tell. Both could be heard at once |
+| 1000 | Devices that signed out again and were never answered for are asked about one by one, and stand under Devices with “It’s mine” and “Not mine” | “No” was kept only for a single one, so the question came back at every start |
+| 1001 | A search gives each message once, and a page that isn't full is the last one | A message that came in between two pages moved the one before onto the next page: it stood there twice, and the new one not at all |

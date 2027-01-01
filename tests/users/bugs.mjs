@@ -3992,11 +3992,13 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
           }
           document.hasFocus = () => { window.looked.focus++; return false }
         })
+        // What the list said from one moment to the next, for a run in which no notification comes.
+        await ann.page.evaluate((pair) => { const from = Date.now(), all = window.sampled = []; setInterval(() => { const row = window.ear.rooms?.find((one) => one.id === pair), now = JSON.stringify([document.title, row?.unread, row?.at, row?.preview?.content.kind, row?.preview?.own, document.querySelector(`[data-room="${pair}"]`)?.innerText.replace(/\s+/g, ' ').slice(0, 80), window.ear.state?.phase]); if (all.at(-1)?.[1] !== now && all.length < 40) all.push([Date.now() - from, now]) }, 20) }, pair)
         await ben.enter(pair); await ben.move('say', { room: pair, text: 'for the notification' })
         const sent = Date.now(), wire = until(async () => (await ann.rooms())?.find((one) => one.id === pair)?.unread, 45_000).then(() => Date.now() - sent)
         const came = Boolean(await until(() => ann.page.evaluate(() => window.notes.length), 45_000)), took = Date.now() - sent, onWire = await wire; if (took > 10_000) console.warn(`B174: ${took} ms until the notification, ${onWire} ms until the list`)
         await ann.page.evaluate(() => { document.hasFocus = () => true })
-        if (!came) return { there: null, seen: { chat: await lastOf(pair, ann, ben), look: await ann.look(), rows: await ann.rooms(), kept: await ann.page.evaluate(() => ({ ...localStorage, title: document.title, looked: { ...window.looked }, hidden: document.hidden, permission: window.Notification.permission })) } }
+        if (!came) return { there: null, seen: { chat: await lastOf(pair, ann, ben), look: await ann.look(), rows: await ann.rooms(), kept: await ann.page.evaluate(() => ({ ...localStorage, title: document.title, sampled: window.sampled, looked: { ...window.looked }, hidden: document.hidden, permission: window.Notification.permission })) } }
         await settings(ann, 'App lock')
         await ann.page.getByLabel('Passcode', { exact: true }).fill(code); await ann.page.getByLabel('Again').fill(code); await ann.button('Turn on').click()
         await ann.button('Lock now').waitFor(); on = true
@@ -9458,9 +9460,9 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
     words: 'A message can’t be sent, and the app is closed before that comes to light: the list of chats says nothing of it',
     async run({ ann, ben }, c) {
       const seen = {}, room = await c.together(ann.owner, [ben.owner], 'Not any more'), row = async () => (await ben.rooms())?.find((one) => one.id === room)?.preview; await ask(ann, 'timeline.send', { room, text: 'before', mentions: [] }); await until(async () => (await row())?.content.text === 'before', 20_000)
-      await ben.enter(room); ben.engine.line.set('cut'); try { await ben.field.fill('too late'); await ben.field.press('Enter'); await wait(1000); await ask(ann, 'rooms.remove', { room, user: ben.owner.user }); await ben.crash() } finally { ben.engine.line.set('good') }
+      await ben.enter(room); ben.engine.line.set('cut'); try { await ben.field.fill('too late'); await ben.field.press('Enter'); seen.kept = Boolean(await until(async () => (await ask(ben, 'timeline.open', { room })).items?.some((one) => one.text === 'too late' && one.transaction), 30_000)); await ask(ann, 'rooms.remove', { room, user: ben.owner.user }); await ben.crash() } finally { ben.engine.line.set('good') }
       seen.failed = Boolean(await until(async () => (await row())?.state === 'failed', 45_000)); await wait(1500); await ben.crash(); const now = await until(row, 30_000); seen.after = [now?.state, now?.content.text]
-      return { there: !seen.failed || seen.after[0] !== 'failed', seen }
+      return { there: !seen.kept ? null : !seen.failed || seen.after[0] !== 'failed', seen }
     },
   },
   B702: {
@@ -11574,7 +11576,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       await ann.page.getByTestId('files').setInputFiles(file(c, 'photo', 'cancel1')); const engine = await tamper(ann, { 'timeline.send_file': { wait: 2500 } })
       try { await ann.page.getByRole('dialog').getByRole('button', { name: 'Send', exact: true }).click(); await wait(1500); await ann.page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click() } finally { await wait(2500); await engine.honest() }
       const said = []; await until(async () => { said.push(...(await ann.look()).toasts.map((one) => one.text)); return said.length }, 4000, 200); seen.said = [...new Set(said)]
-      await wait(5000); seen.came = (await ask(ben, 'timeline.open', { room })).items?.some((one) => one.file); await ann.home(); return { there: Boolean(seen.came) || !seen.said.length, seen }
+      await wait(5000); seen.came = (await ask(ben, 'timeline.open', { room })).items?.some((one) => one.file); await ann.home(); /* On a slow machine it can be out already, and then the app says so. */ const isHonest = seen.said.some((one) => one.includes('had already gone out')); return { there: (Boolean(seen.came) && !isHonest) || !seen.said.length, seen }
     },
   },
   B888: {
@@ -12320,7 +12322,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   B949: {
     words: 'In a call, somebody presses “Voice call” in a chat that the other person hasn’t accepted yet, or “Join” for a call that is just over: the call that is on ends for nothing',
     async run({ ann, ben, cleo, pair, group }, c) {
-      const seen = {}, on = async () => (await ann.look()).call === 'on', tom = (await c.blank('tom')).gadgets[0], name = `new${Date.now() % 100_000}`
+      const seen = {}, on = async () => ['on', 'small'].includes((await ann.look()).call), tom = (await c.blank('tom')).gadgets[0], name = `new${Date.now() % 100_000}`
       const there = await ask(tom, 'account.register', { server: tom.engine.line.url, username: name, password: 'a long enough password 12' }); if (there.error) return { there: null, seen: there }
       const chat = await ask(ann, 'rooms.start_chat', { user: `@${name}:${ann.owner.user.split(':')[1]}` }), room = chat.room; if (!room) return { there: null, seen: chat }
       await ann.enter(pair); await ann.button('Voice call').first().click(); await ben.button('Answer').first().click({ timeout: 30_000 }); if (!await until(on, 30_000)) return { there: null, seen: 'no call' }
@@ -12352,16 +12354,29 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   B951: {
     words: 'The first file fails while a second one goes out: it stands in the window again, and what was written for it is lost',
     async run({ ann, pair }) {
-      const seen = {}, { page } = ann, box = page.getByRole('dialog'); await ann.enter(pair); const sends = await tamper(ann, { 'timeline.send_file': { hold: true } }), held = (many) => until(async () => await sends.held() >= many, 8000)
-      const give = async (name, words) => { await page.getByTestId('files').setInputFiles({ name, mimeType: 'text/plain', buffer: Buffer.from(name) }); await box.getByRole('textbox').fill(words); await box.getByRole('button', { name: /^Send/ }).first().click() }
+      const seen = {}, { page } = ann, box = page.getByRole('dialog'); await ann.enter(pair); const sends = await tamper(ann, { 'timeline.send_file': { hold: true } })
+      const give = async (name, words) => { await page.getByTestId('files').setInputFiles({ name, mimeType: 'text/plain', buffer: Buffer.from(name) }); await box.getByRole('textbox').fill(words); /* A press at the place of the last one doesn't count at once. */ await wait(1200); await box.getByRole('button', { name: /^Send/ }).first().click() }
       try {
         await page.evaluate(() => { const send = WebSocket.prototype.send; window.first = null; window.sendsOn = () => { WebSocket.prototype.send = send }; WebSocket.prototype.send = function (text) { const one = typeof text === 'string' && text.startsWith('{"id"') ? JSON.parse(text) : {}; if (one.command === 'timeline.send_file' && !window.first) return void (window.first = () => this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ id: one.id, error: { code: 'too_big', message: 'Files can be up to 1 MB.' } }) }))); return send.call(this, text) } })
         await give('one.txt', 'what the first one is'); if (!await until(() => page.evaluate(() => Boolean(window.first)), 8000)) return { there: null, seen: 'the first one never went' }
-        await page.keyboard.press('Escape'); await box.waitFor({ state: 'detached', timeout: 5000 }); await give('two.txt', ''); if (!await held(1)) return { there: null, seen: 'the second one never went' }
+        await page.keyboard.press('Escape'); await box.waitFor({ state: 'detached', timeout: 5000 }); await give('two.txt', ''); /* It waits for the first one's answer. */ await wait(1500)
         await page.evaluate(() => window.first()); await wait(500); await sends.honest(); await wait(1500)
         seen.files = await box.innerText({ timeout: 3000 }).then((words) => words.replace(/\s+/g, ' ').slice(0, 160), () => null); seen.words = await box.getByRole('textbox').inputValue({ timeout: 2000 }).catch(() => null)
       } finally { await page.evaluate(() => window.sendsOn?.()); await sends.honest(); await ann.reload() }
       return { there: !/one\.txt/.test(seen.files ?? '') ? null : seen.words !== 'what the first one is', seen }
+    },
+  },
+  B952: {
+    words: 'Two devices that nobody knows have signed out again: “No” isn’t kept, so the question comes back at every start, and the protection screen sends people to a page where nothing of it stands',
+    async run({ ann }) {
+      const seen = { told: [] }, { page } = ann, two = ['one', 'two'].map((name, at) => ({ id: `GONE${at}`, mark: `mark-${name}`, code: `AB${at}C`, name, at: Date.now() - 3_600_000, gone: true })); await ann.home()
+      const state = await page.evaluate(() => window.ear.run('app.state')), lies = await tamper(ann, { 'trust.strange_device': { ok: {} }, 'trust.know_devices': { ok: {} } })
+      await page.evaluate(() => { const send = WebSocket.prototype.send; window.told = []; window.tellsOn = () => { WebSocket.prototype.send = send }; WebSocket.prototype.send = function (text) { const one = typeof text === 'string' && text.startsWith('{"id"') ? JSON.parse(text) : {}; if (one.command === 'trust.strange_device') window.told.push(one.args.device); return send.call(this, text) } })
+      try {
+        await lies.say('app.state', { ...state, new_devices: two }); const no = page.getByRole('dialog').getByRole('button', { name: 'No', exact: true }); await no.waitFor({ timeout: 20_000 }); await wait(1200); await no.click(); await wait(800); seen.told = await page.evaluate(() => window.told); await ann.reload()
+        const again = await tamper(ann, {}); await ann.home(); await ann.button('Settings').first().click(); await page.getByRole('button', { name: /^Devices/ }).first().click({ timeout: 8000 }); await wait(1500); await again.say('app.state', { ...await page.evaluate(() => window.ear.run('app.state')), new_devices: two }); await wait(700); seen.stands = await page.locator('button', { hasText: 'Not mine' }).count(); 
+      } finally { await ann.reload() }
+      return { there: seen.told[0] !== 'mark-one' || seen.stands !== 2, seen }
     },
   },
 }

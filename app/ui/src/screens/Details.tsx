@@ -1,6 +1,6 @@
 import { Ban, Camera, Crown, Hourglass, LogOut, MessageCircle, Pencil, ShieldAlert, ShieldCheck, ShieldQuestion, UserPlus, UserMinus, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { Avatar, Button, Confirm, Dialog, Empty, Field, IconButton, Menu, NotLoaded, onEnter, Row, useChooser } from '../parts/basics'
+import { arrows, Avatar, Button, Confirm, Dialog, Empty, Field, IconButton, Menu, NotLoaded, onEnter, Row, useChooser } from '../parts/basics'
 import { call, leaveCall } from '../call'
 import { code, isForNow, run, words } from '../engine'
 import { CLOSED } from '../phase'
@@ -238,7 +238,7 @@ export function Details({ room, info, problem, onChange, onClose }: { room: Room
       {asking === 'timer' && (
         <Dialog title="Disappearing messages" onClose={() => setAsking(null)}>
           <p>New messages go from everyone’s devices this long after they were sent, read or not, or once Nacre runs there again. The server keeps the locked text about a day longer, or until your app runs again, and locked files until it deletes them anyway. Someone can still keep a copy: a screenshot, a forwarded message, or a notification.</p>
-          <div className="choices" role="radiogroup" aria-label="Keep messages for">
+          <div className="choices" role="radiogroup" aria-label="Keep messages for" onKeyDown={arrows}>
             {disappearChoices.map(([seconds, label]) => (
               <button key={seconds} type="button" role="radio" aria-checked={(info.disappearing ?? 0) === seconds} disabled={timing !== null} aria-busy={timing === seconds} onClick={async () => {
                 // Everybody would read that it was changed.

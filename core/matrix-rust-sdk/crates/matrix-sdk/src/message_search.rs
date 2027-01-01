@@ -169,13 +169,21 @@ impl Room {
         // those may require lots of time for indexing all events.
         try_stream! {
             let mut offset = 0;
+            // Something new can come in between two pages, and pushes what was
+            // on the last one onto the next.
+            let mut given = HashSet::new();
             loop {
-                let page = room.search(&query, SEARCH_RESULTS_PAGE_SIZE, Some(offset)).await?;
-                if page.events.is_empty() {
+                let mut page = room.search(&query, SEARCH_RESULTS_PAGE_SIZE, Some(offset)).await?;
+                let count = page.events.len();
+                if count == 0 {
                     break;
                 }
-                offset += page.events.len();
+                offset += count;
+                page.events.retain(|(_, event_id)| given.insert(event_id.clone()));
                 yield page;
+                if count < SEARCH_RESULTS_PAGE_SIZE {
+                    break;
+                }
             }
         }
     }
@@ -575,6 +583,25 @@ mod tests {
                 room.search_messages_events("world".to_owned()).try_concat().await.unwrap();
             assert_eq!(results.len(), 1);
             assert_eq!(results[0].event_id().unwrap(), event_id);
+        }
+
+        // A new one that comes in between two pages doesn't bring an old one twice.
+        {
+            let mut pages = Box::pin(room.search_messages("world".to_owned()));
+            let first = pages.try_next().await.unwrap().unwrap();
+            assert_eq!(first.events.len(), 1);
+
+            server
+                .sync_room(
+                    &client,
+                    JoinedRoomBuilder::new(room_id)
+                        .add_timeline_event(f.text_msg("a new world").event_id(event_id!("$new"))),
+                )
+                .await;
+            sleep(Duration::from_millis(200)).await;
+
+            let rest: Vec<SearchResult> = pages.try_collect().await.unwrap();
+            assert!(rest.iter().all(|page| page.events.iter().all(|(_, id)| id != event_id)));
         }
     }
 

@@ -242,25 +242,35 @@ class MainActivity : TauriActivity() {
         }
         audio.registerAudioDeviceCallback(devices, Handler(Looper.getMainLooper()))
         var silence = {}
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            var onPhone = false
-            val listener = AudioManager.OnModeChangedListener { mode ->
-                if (onPhone != (mode == AudioManager.MODE_IN_CALL)) {
-                    onPhone = !onPhone
-                    web?.evaluateJavascript("window.nacrePhoneCall && window.nacrePhoneCall($onPhone)", null)
-                }
-            }
-            audio.addOnModeChangedListener(mainExecutor, listener)
-            // One that goes on already isn't told, and neither is the end of one after this call.
-            listener.onModeChanged(audio.mode)
-            silence = {
-                audio.removeOnModeChangedListener(listener)
-                if (onPhone) web?.evaluateJavascript("window.nacrePhoneCall && window.nacrePhoneCall(false)", null)
+        var onPhone = false
+        val look = { mode: Int ->
+            if (onPhone != (mode == AudioManager.MODE_IN_CALL)) {
+                onPhone = !onPhone
+                web?.evaluateJavascript("window.nacrePhoneCall && window.nacrePhoneCall($onPhone)", null)
             }
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val listener = AudioManager.OnModeChangedListener { mode -> look(mode) }
+            audio.addOnModeChangedListener(mainExecutor, listener)
+            silence = { audio.removeOnModeChangedListener(listener) }
+        } else {
+            // Before Android 12 nobody tells.
+            val clock = Handler(Looper.getMainLooper())
+            val again = object : Runnable {
+                override fun run() {
+                    look(audio.mode)
+                    clock.postDelayed(this, 1000)
+                }
+            }
+            clock.postDelayed(again, 1000)
+            silence = { clock.removeCallbacks(again) }
+        }
+        // One that goes on already isn't told, and neither is the end of one after this call.
+        look(audio.mode)
         stopListening = {
             audio.unregisterAudioDeviceCallback(devices)
             silence()
+            look(AudioManager.MODE_NORMAL)
         }
     }
 

@@ -52,7 +52,8 @@ object Ring {
         override fun run() = synchronized(Ring) { if (end === this) then() }
     }.also { clock.postDelayed(it, wait) }
 
-    /** From Android 14 on a notice can be wiped away, also one that stays. Whoever does that doesn't want to hear the call. */
+    /** From Android 14 on a notice can be wiped away, also one that stays. Whoever does that doesn't want to hear the call.
+     *  A missed call stands among the calls too, but not as one that stays. */
     private fun watch(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java)
         var shown = false
@@ -60,7 +61,7 @@ object Ring {
         val look = object : Runnable {
             override fun run() = synchronized(Ring) {
                 if (end !== mine || mine == null) return@synchronized
-                val isThere = manager.activeNotifications.any { it.notification.channelId == "calls" }
+                val isThere = manager.activeNotifications.any { it.notification.channelId == "calls" && it.isOngoing }
                 if (shown && !isThere && !MainActivity.inFront) return@synchronized set(context, false)
                 shown = isThere
                 clock.postDelayed(this, 700)
@@ -94,14 +95,20 @@ object Ring {
                 return
             }
             // Somebody has set the calls of this app to silent in Android's settings. The phone goes by that for the notice only.
-            val channel = context.getSystemService(NotificationManager::class.java).getNotificationChannel("calls")
-            val isLoud = channel == null || channel.importance >= NotificationManager.IMPORTANCE_DEFAULT
+            val manager = context.getSystemService(NotificationManager::class.java)
+            val channel = manager.getNotificationChannel("calls")
+            // Nor by “Do not disturb”, which hides the notice: nobody would see what rings.
+            val isQuiet = manager.currentInterruptionFilter in listOf(NotificationManager.INTERRUPTION_FILTER_PRIORITY, NotificationManager.INTERRUPTION_FILTER_ALARMS, NotificationManager.INTERRUPTION_FILTER_NONE)
+            val mayDisturb = !isQuiet || channel?.canBypassDnd() == true
+            val isNoticed = mayDisturb && (channel == null || channel.importance >= NotificationManager.IMPORTANCE_DEFAULT)
+            // They can also choose “None” as its sound, and it may still shake.
+            val isLoud = isNoticed && (channel == null || channel.sound != null)
 
             if (isLoud) audio.requestAudioFocus(focus)
             end = later(maxOf(0, until - SystemClock.elapsedRealtime())) { set(context.applicationContext, false) }
             watch(context.applicationContext)
             // The phone itself leaves this out when it's set to silent, or never to shake for calls.
-            if (channel == null || (isLoud && channel.shouldVibrate())) shaker.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 400, 250, 400, 1150), 0), how)
+            if (isNoticed && (channel == null || channel.shouldVibrate())) shaker.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 400, 250, 400, 1150), 0), how)
             if (isLoud) plays = AudioTrack.Builder()
                 .setAudioAttributes(how)
                 .setAudioFormat(AudioFormat.Builder().setSampleRate(RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
