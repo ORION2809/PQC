@@ -279,15 +279,20 @@ another address than the one it has.
 **If someone was on the machine,** don't clean it, set up a new one:
 
 1. On the old one, if you still trust its newest copy of the database, bring that copy somewhere safe, with
-   `/var/lib/nacre/removed` and `/var/lib/nacre/closed`. Of `/etc/nacre` take only `name`, `turn-name` and `answers`.
-   Never take a file that ends with `-secret`, and nothing from `tls`. Then switch the machine off. On Oracle, delete its
+   `/var/lib/nacre/removed` and `/var/lib/nacre/closed`, and `/var/lib/synapse` if people should keep the pictures and files of the last month.
+   Of `/etc/nacre` take only `name` and `turn-name`, and look into them: one name each, and nothing else. In `removed` and `closed`
+   each line has a time and one address, like `1798761600 @somebody:example.org`. Write `answers` anew by hand, with the lines
+   `NACRE_…=` that you know. The setup runs that file as root, so don't copy it.
+   Never take a file that ends with `-secret`, and nothing from `tls`.
+   Make the old certificate worthless with `sudo certbot revoke --cert-name nacre --reason keycompromise --no-delete-after-revoke`.
+   Then switch the machine off. On Oracle, delete its
    disk as well: a new machine would start from it otherwise, with whatever was left there.
-2. On the new one, before the first setup, put those three files in place and write the line with `restored`, as under
+2. On the new one, before the first setup, put these files in place and write the line with `restored`, as under
    [Moving to another machine](#moving-to-another-machine). **Without that line every app that connects takes
    its account for closed and deletes its chats.** The first setup writes it by itself if it makes an empty database.
 3. Do the first setup, and run `sudo nacre-restore` with the copy. Without a copy everybody
    needs a new account.
-4. Make the stolen sign-ins and passwords worthless with the lines below, and ask everybody to choose a new password.
+4. Make the stolen sign-ins and passwords worthless with the lines below, but without the two with `certbot`, and ask everybody to choose a new password.
 
 **If only a copy of the database or of `/etc/nacre` got away,** this makes most of it worthless. Synapse keeps sign-ins in the database in
 clear, so whoever has the copy can act as anyone in it until they're gone.

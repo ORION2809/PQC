@@ -146,7 +146,7 @@ ABOUT_ITSELF = re.compile(r"/_matrix/client/[^/]+/(delete_devices|keys/(?:claim|
 # for the owner's new phone, while somebody else uses up the rest.
 MOST = {"keys": (2_000_000, 20_000_000), "words": (100_000, 1_000_000)}
 # So many devices get a share of their own in an hour, and the next ones at least this.
-SHARES, LITTLE = 20, {"keys": 500_000, "words": 20_000}
+SHARES, LITTLE, LEAST = 20, {"keys": 500_000, "words": 20_000}, {"keys": 100_000, "words": 10_000}
 # What nacre-guard counts for each of them beside what stands in it.
 PER_KEY, PER_WORD = 200, 500
 IDENTITY = re.compile(r"/_matrix/client/[^/]+/keys/device_signing/upload/?")
@@ -431,7 +431,8 @@ class Events:
             mine, own = (*mine, "little"), LITTLE[what]
             # Each sign-in brings one of these, and together they would be too much by and by.
             if mine not in self.spent and not self.fits((user, what, ("little",)), 1, 3 * SHARES):
-                own = 0
+                # Enough to ask another device. Nothing at all would keep the user's own new one out as well.
+                own = LEAST[what]
         if not self.fits(mine, length, own) and not self.fits((user, what, None), length, of_all):
             wait = {"retry_after_ms": 10 * 60 * 1000}
             raise SynapseError(429, "That's enough until somebody approves this device", Codes.LIMIT_EXCEEDED, wait)

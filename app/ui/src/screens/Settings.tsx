@@ -285,10 +285,10 @@ export function NewDevices() {
     <Dialog key={`new ${which}`} sudden title={one ? 'Did you add this device?' : 'Did you add these devices?'} onClose={() => setLater(which)} footer={
       <>
         <Button look="plain" className="danger-text" onClick={() => {
-          // Of several, nobody has said yet which one.
-          if (one) void attempt(run('trust.strange_device', { device: added[0].mark }))
-          setRemoves(there.length > 0)
-          setPage(one || !there.length ? 'account' : 'devices')
+          // Of several, nobody has said yet which one. And one that is still there has to be removed first.
+          if (one && !there.length) void attempt(run('trust.strange_device', { device: added[0].mark }))
+          setRemoves(false)
+          setPage(there.length ? 'devices' : 'account')
         }}>No</Button>
         <Button onClick={() => attempt(run('trust.know_devices', { devices: added.map((device) => device.mark) }))}>{one ? 'Yes, it’s mine' : 'Yes, they’re mine'}</Button>
       </>
@@ -297,7 +297,7 @@ export function NewDevices() {
       {there.filter((device) => device.out_by).map((device) => <p key={device.mark}>Your device “{device.out_by!.name || 'Unnamed device'}” (code {device.out_by!.code}) {device.out_by!.heard ? 'heard from another one' : 'says'} that you removed {device.name ? `“${device.name}”` : 'it'}. {device.out_by!.heard ? 'If you didn’t, look at all your devices: one of them may be in other hands.' : 'If you didn’t, remove that one.'}</p>)}
       {there.length > 0 && <p>The name comes from the server. {one ? 'It’s yours if your device' : 'They’re yours if each of your devices'} shows the same code, in Settings under Devices.</p>}
       {there.length
-        ? <p>{one ? 'It' : 'They'} can read your chats. If you don’t know {one ? 'it' : 'one of them'}, {one ? 'change your password, then remove it, and choose “Someone saw my recovery key”. All of it is in Settings, under Account and Devices.' : 'remove it. Then change your password and choose “Someone saw my recovery key”. Both are in Settings under Account.'}</p>
+        ? <p>{there.every((device) => device.left_out) ? `${one ? 'It' : 'They'} could read your chats until you started over, and ${one ? 'is' : 'are'} still signed in.` : `${one ? 'It' : 'They'} can read your chats.`} If you don’t know {one ? 'it' : 'one of them'}, remove it. Then change your password and choose “Someone saw my recovery key”. Both are in Settings under Account.</p>
         : <p>{one ? 'It' : 'They'} could read your chats. If you don’t know {one ? 'it' : 'one of them'}, change your password and choose “Someone saw my recovery key”. Both are in Settings under Account.</p>}
     </Dialog>
   )

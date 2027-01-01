@@ -584,6 +584,12 @@ async fn is_history_here(client: &Client) -> Result<bool> {
     Ok(fetched.map_err(matrix_sdk::Error::from)? == Some(version.into_bytes()))
 }
 
+/// All of it comes once more, see [`Engine::bring_history`].
+pub(crate) async fn fetch_again(client: &Client) -> Result<()> {
+    let store = client.state_store();
+    Ok(store.remove_custom_value(FETCHED_BACKUP).await.map(drop)?)
+}
+
 /// The backup that another device made just now, and when this one went over to it. That one fills it only after it has
 /// told the others.
 const FILLING: &[u8] = b"nacre.backup.filling";
@@ -1111,6 +1117,8 @@ impl Engine {
                 }
                 let Mine { devices } = parse(args)?;
                 crate::devices::are_known(&active, &devices).await?;
+                // If the backup counts again.
+                self.bring_history(&active);
                 // What it said until now counted for nothing, and it has told it only once.
                 let since = crate::disappearing::now().saturating_sub(33 * 24 * 60 * 60 * 1000);
                 crate::own::note_absence(&active.client, since).await?;

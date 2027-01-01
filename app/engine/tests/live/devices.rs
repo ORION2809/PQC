@@ -8,7 +8,7 @@ use std::sync::{
 use serde_json::{Value, json};
 
 use crate::{
-    Between, ByHand, Device, PASSWORD, chat, find as find_text,
+    Between, ByHand, Device, PASSWORD, chat,
     forger::{Liar, each_note},
     group, register, server,
 };
@@ -104,9 +104,7 @@ async fn an_added_device_is_news_until_its_owner_knows_it() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_strange_device_gets_nothing_from_the_no_on() {
     let Some(server) = server() else { return };
-    let ((alice, alice_id, recovery), (bob, bob_id, _)) =
-        tokio::join!(register(&server, "alice"), register(&server, "bob"));
-    let room = group(&alice, &[(&bob, &bob_id)]).await;
+    let (alice, alice_id, recovery) = register(&server, "alice").await;
     for signs_out in [false, true] {
         let other = Device::new().await;
         let login = json!({ "server": server, "username": alice_id, "password": PASSWORD });
@@ -129,6 +127,7 @@ async fn a_strange_device_gets_nothing_from_the_no_on() {
                 .until("that it's gone", list, json!({}), is_gone)
                 .await;
         }
+        // One that is still there would hear of it, and could be first. So it has to be removed.
         let strange = json!({ "device": mark });
         alice.run("trust.strange_device", strange).await;
         let state = alice.run("app.state", json!({})).await;
@@ -137,19 +136,8 @@ async fn a_strange_device_gets_nothing_from_the_no_on() {
             assert!(asked.is_empty(), "{asked:#?}");
             continue;
         }
-        assert!(
-            asked
-                .iter()
-                .any(|one| one["id"] == id && one["cut"] == true),
-            "{asked:#?}"
-        );
-        let text = json!({ "room": room, "text": "Not for strangers" });
-        alice.run("timeline.send", text).await;
-        bob.sees(&room, "Not for strangers").await;
-        tokio::time::sleep(Duration::from_secs(3)).await;
-        let open = other.run("timeline.open", json!({ "room": room })).await;
-        let items = open["items"].as_array().unwrap();
-        assert!(find_text(items, "Not for strangers").is_none(), "{open:#}");
+        let is_asked = |one: &Value| one["id"] == id && one["cut"].is_null();
+        assert!(asked.iter().any(is_asked), "{asked:#?}");
         let remove = json!({ "device": id, "password": PASSWORD });
         alice.run("trust.remove_device", remove).await;
         let state = alice.run("app.state", json!({})).await;

@@ -596,7 +596,7 @@ export function StartOver({ seen, lost, doubt, onClose }: { seen?: boolean; lost
             recoveryKept.set(false)
           } catch (error) {
             recoveryKept.set(true)
-            setProblem(code(error) === 'wrong_password' ? 'That isn’t your password.' : words(error))
+            setProblem(code(error) === 'wrong_password' ? `That isn’t your password.${stranger ? ' If you changed it a moment ago, it’s the new one.' : ''}` : words(error))
             setBusy(false)
             // Whoever has closed this would take the old keys for worthless.
             if (here.current) return

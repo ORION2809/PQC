@@ -549,6 +549,13 @@ impl UserIdentity {
         self.inner.known_as()
     }
 
+    /// The IDs of the user's other devices from which this one has that, unless it
+    /// knows it by itself.
+    #[cfg(feature = "post-quantum")]
+    pub fn heard_from(&self) -> Vec<String> {
+        self.inner.heard_from()
+    }
+
     /// Their identities from before of which the user said, here or on another
     /// device, that it's still the same person.
     #[cfg(feature = "post-quantum")]

@@ -482,6 +482,9 @@ impl Engine {
                     sign_out_others,
                 } = parse(args)?;
                 let client = self.active().await?.client.clone();
+                if old == new {
+                    return Err(Error::new("same", "That’s the one you have already."));
+                }
                 let change = async |known: &str| {
                     let request = assign!(change_password::v3::Request::new(new.clone()), {
                         auth: Some(password_auth(&client, known, None)),
@@ -491,6 +494,7 @@ impl Engine {
                     });
                     client.send(request).await.map(drop).map_err(wrong_password)
                 };
+                let is_wrong = |error: &Error| error.code == "wrong_password";
                 // The server says whether it takes the new password before it asks for the old one. The
                 // other devices clear themselves when they're signed out, and that would be for nothing.
                 let mut is_changed = false;
@@ -504,22 +508,36 @@ impl Engine {
                         Err(error) => return Err(error.into()),
                     }
                 }
-                let old = if is_changed { new.clone() } else { old };
+                let mut old = if is_changed { new.clone() } else { old };
                 // First, because the app can be closed between the two, and then nobody would hear
                 // that whoever knew the old password is still in.
                 if sign_out_others {
                     let store = client.state_store();
                     let before = store.set_custom_value(PASSWORD_BEGUN, vec![1]).await?;
-                    let gone = self.sign_out_others_of(&client, &old).await;
+                    let mut gone = self.sign_out_others_of(&client, &old).await;
+                    // An earlier try can have worked without an answer.
+                    if let Err(error) = gone {
+                        let error = wrong_password(error);
+                        gone = Err(error);
+                        if gone.as_ref().is_err_and(is_wrong)
+                            && self.sign_out_others_of(&client, &new).await.is_ok()
+                        {
+                            gone = Ok(());
+                            old.clone_from(&new);
+                        }
+                    }
                     if let Err(error) = gone {
                         // An earlier try can still be unclear.
                         if !error.may_have_worked() && before.is_none() {
                             store.remove_custom_value(PASSWORD_BEGUN).await?;
                         }
-                        return Err(wrong_password(error));
+                        return Err(error);
                     }
                 }
                 let mut result = change(&old).await;
+                if result.as_ref().is_err_and(is_wrong) && change(&new).await.is_ok() {
+                    result = Ok(());
+                }
                 // Without an answer nobody knows which password counts now. The server takes the
                 // new one from whoever shows the new one, so that is how it says. The first try can
                 // still be on its way there: too late for this question, and in time to make the old
@@ -527,10 +545,7 @@ impl Engine {
                 if result.as_ref().is_err_and(|error| error.code == "offline") {
                     for known in [&new, &old, &new] {
                         result = patiently!(change(known));
-                        if !result
-                            .as_ref()
-                            .is_err_and(|error| error.code == "wrong_password")
-                        {
+                        if !result.as_ref().is_err_and(is_wrong) {
                             break;
                         }
                     }
