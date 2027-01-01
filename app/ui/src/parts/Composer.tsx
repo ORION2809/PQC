@@ -6,7 +6,7 @@ import { code, run, words as problem } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
 import { hush, prepare, type Ready, VoiceRecorder } from '../media'
 import { asWritten, askedFor, byName, calledThen, direction, fileName, folded, hasWord, mentionedIn } from '../names'
-import { app, attempt, draftOf, dropVoice, elsewhere, isGoingOut, halfChanged, handOver, inHand, keepAnswer, keepChange, keepDraft, keepVoice, namedIn, leftBehind, leftChoosing, putBack, rooms, say, sendVoice, unsentFiles, unsentVoices, useOne, usePart, useStore, openRoom } from '../store'
+import { app, attempt, chats, draftOf, dropVoice, elsewhere, isGoingOut, halfChanged, handOver, inHand, keepAnswer, keepChange, keepDraft, keepVoice, namedIn, leftBehind, leftChoosing, putBack, rooms, say, sendVoice, unsentFiles, unsentVoices, useOne, usePart, useStore, openRoom } from '../store'
 import { CLOSED } from '../phase'
 import { closedByApp, PHONE, pastedPicture, watchDrops, whenHidden } from '../system'
 import type { Item, Person, RoomInfo, RoomSummary } from '../types'
@@ -48,6 +48,7 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
   const me = useStore(app).user_id
   const [text, setText] = useState(() => draftOf(room.id))
   const [files, setFiles] = useState<File[]>(() => unsentFiles.get(room.id)?.files ?? [])
+  const [came, setCame] = useState<{ words: string } | null>(null)
   const covered = usePart(call, (now) => now?.small === false)
   const waiting = useRef(files)
   waiting.current = files
@@ -576,7 +577,7 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
   }
   // Over everything in here: a photo can be dropped on the chat while someone speaks. A call covers it.
   const chosen = files.length > 0 && !covered && (
-    <SendFiles files={files} onPaste={onPaste} mentionsOf={mentionsOf} onLeft={setFiles} onBack={(back) => setFiles((there) => [...back, ...there])} stands={() => latest.current.here} room={room} disappearing={disappearing} replyTo={editing?.kind === 'reply' ? editing.item.event : null} onClose={(sent) => { unsentFiles.delete(room.id); setFiles([]); if (sent && editing?.kind === 'reply') onEditing(null) }} />
+    <SendFiles files={files} onPaste={onPaste} mentionsOf={mentionsOf} onLeft={setFiles} onBack={(back, words) => { setFiles((there) => [...back, ...there]); if (words.trim()) setCame({ words }) }} came={came} stands={() => latest.current.here} room={room} disappearing={disappearing} replyTo={editing?.kind === 'reply' ? editing.item.event : null} onClose={(sent) => { unsentFiles.delete(room.id); setFiles([]); if (sent && editing?.kind === 'reply') onEditing(null) }} />
   )
   const question = newcomers && quiet && (
     <Confirm key={newcomers.at} sudden title={newcomers.people.length === 1 ? `Send it to ${nameOf(newcomers.people[0])} too?` : `Send it to ${newcomers.people.length} more people?`} action="Send" onDone={newcomers.done}>
@@ -734,8 +735,9 @@ function Recording({ voice, onStop, onEnd }: { voice: VoiceRecorder; onStop: () 
 const MOST_FILES = 20
 
 /** `onLeft` gets the files that didn't go, so that trying again sends only those. `onBack` gets them when others may have been picked meanwhile. `onClose` hears whether any did. */
-function SendFiles({ files, onPaste, mentionsOf, onLeft, onBack, stands, room, disappearing, replyTo, onClose }: { files: File[]; /** Whether the text box that this belongs to is still there. */ stands: () => boolean; onPaste: (event: ClipboardEvent) => void; mentionsOf: (words: string) => string[]; onLeft: (files: File[]) => void; onBack: (files: File[]) => void; room: RoomSummary; disappearing?: number; replyTo?: string | null; onClose: (sent: boolean) => void }) {
+function SendFiles({ files, came, onPaste, mentionsOf, onLeft, onBack, stands, room, disappearing, replyTo, onClose }: { files: File[]; /** Whether the text box that this belongs to is still there. */ stands: () => boolean; onPaste: (event: ClipboardEvent) => void; mentionsOf: (words: string) => string[]; onLeft: (files: File[]) => void; onBack: (files: File[], words: string) => void; /** What was written for files that came back while others were picked. */ came: { words: string } | null; room: RoomSummary; disappearing?: number; replyTo?: string | null; onClose: (sent: boolean) => void }) {
   const [caption, setCaption] = useState(() => unsentFiles.get(room.id)?.caption ?? '')
+  useEffect(() => { if (came) setCaption((now) => [came.words, now].filter((one) => one.trim()).join('\n')) }, [came])
   const [original, setOriginal] = useState(() => unsentFiles.get(room.id)?.original ?? false)
   const [busy, setBusy] = useState(false)
   const [previews, setPreviews] = useState<string[]>([])
@@ -824,23 +826,34 @@ function SendFiles({ files, onPaste, mentionsOf, onLeft, onBack, stands, room, d
     let words = caption
     for (const [index, file] of these.entries()) {
       // Closing the window stops before the next file. So does the lock, and nobody has pressed that.
-      if (stopped()) return byLock(these.length - index)
+      if (stopped()) return byLock(left.length + unclear.length + these.length - index)
       try {
         const { ready, clean } = await prepare(file, anyway)
         if (!clean) {
           unclear.push(file)
           continue
         }
-        if (stopped()) return byLock(these.length - index)
+        if (stopped()) return byLock(left.length + unclear.length + these.length - index)
         // A long chat that nobody looks at is closed in the engine, also between two files.
         await run('timeline.need', { room: room.id })
+        const before = new Set(chats.get()[room.id]?.items.map((item) => item.transaction))
         await run('timeline.send_file', { room: room.id, ...ready, disappearing, caption: words || undefined, mentions: mentionsOf(words), reply_to: answers.current ?? undefined })
+        // “Cancel” was pressed while the engine was given this one.
+        if (closed.current && !isShut()) {
+          const mine = () => chats.get()[room.id]?.items.findLast((item) => item.own && item.file && item.transaction && !before.has(item.transaction))
+          for (let tries = 0; !mine() && tries < 20; tries++) await new Promise((done) => setTimeout(done, 50))
+          const item = mine()
+          const gone = item && await run<{ cancelled: boolean }>('timeline.cancel', { room: room.id, event: item.event, transaction: item.transaction }).catch(() => null)
+          if (gone?.cancelled) return byLock(left.length + unclear.length + these.length - index)
+          const others = left.length + unclear.length + these.length - index - 1
+          return say(`“${fileName(file.name)}” had already gone out.${others ? ` ${others === 1 ? 'The other file wasn’t' : `The other ${others} files weren’t`} sent.` : ''} You can delete it in the chat.`)
+        }
         went.current = true
         words = ''
         answers.current = null
       } catch (error) {
         // The app locked while the engine was given this one.
-        if (isShut() || code(error) === 'signed_out') return byLock(these.length - index)
+        if (isShut() || code(error) === 'signed_out') return byLock(left.length + unclear.length + these.length - index)
         say(files.length > 1 ? `${file.name}: ${problem(error)}` : problem(error), 'error')
         left.push(file)
         // One file can be too big, or not be there any more. Anything else stands in the way of the others as well.
@@ -852,12 +865,13 @@ function SendFiles({ files, onPaste, mentionsOf, onLeft, onBack, stands, room, d
     }
     // Those that didn't go, also from an earlier try.
     const rest = now.current.filter((file) => !these.includes(file) || left.includes(file) || unclear.includes(file))
+    if (isShut() && rest.length) return leftBehind(rest.length)
     if (!open.current) {
       // Only out of sight: what is left stands there again, with what was picked since.
       if (stands() && !closed.current) {
         if (!rest.length) return
         if (!unsentFiles.has(room.id)) unsentFiles.set(room.id, { files: rest, caption: words, original: anyway, reply_to: answers.current })
-        return onBack(rest)
+        return onBack(rest, words)
       }
       if (rest.length && !isShut()) say(`${rest.length === 1 ? `“${fileName(rest[0].name)}” wasn’t` : `${rest.length} files weren’t`} sent to ${room.name}. Pick ${rest.length === 1 ? 'it' : 'them'} again.`, 'error')
       return
@@ -911,7 +925,7 @@ function SendFiles({ files, onPaste, mentionsOf, onLeft, onBack, stands, room, d
       <div className={`file-previews ${files.length === 1 ? 'one' : ''}`}>
         {files.map((file, index) => (
           <figure key={index}>
-            {previews[index] && file.type.startsWith('video/') ? <video src={previews[index]} muted playsInline preload="metadata" onLoadedMetadata={({ currentTarget: one }) => { one.currentTime = 0.1 }} /> : previews[index] ? <img src={previews[index]} alt="" /> : <span className="file-icon"><Paperclip size={20} aria-hidden /></span>}
+            {previews[index] && file.type.startsWith('video/') ? <video src={previews[index]} muted playsInline preload="metadata" onLoadedMetadata={({ currentTarget: one }) => { one.currentTime = 0.1 }} /> : previews[index] ? <img src={previews[index]} alt="" onError={() => setPreviews((all) => all.map((one, at) => (at === index ? '' : one)))} /> : <span className="file-icon"><Paperclip size={20} aria-hidden /></span>}
             <figcaption><b>{file.name}</b><small>{size(file.size)}</small></figcaption>
           </figure>
         ))}

@@ -482,7 +482,7 @@ function ShieldSwitch() {
 
 const UNHEARD = 'While it’s locked, no messages or calls reach this device. When you unlock it, you get what the server still has, and see which calls you missed.'
 
-const FORGOTTEN = 'If you forget it, nobody can open these chats. You can sign in again with your recovery key then, but only the messages that the server still has come back.'
+const FORGOTTEN = 'If you forget it, nobody can open these chats. You can sign in again with your password then and approve this device with your recovery key, but only the messages that the server still has come back.'
 
 function LockPage() {
   const { has_passcode: on, short_passcode: short } = useStore(app)

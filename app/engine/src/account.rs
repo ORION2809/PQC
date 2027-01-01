@@ -999,7 +999,15 @@ impl Engine {
                 sender_device_trust_requirement: TrustRequirement::CrossSigned,
             })
             .build();
-        let client = Box::pin(client).await;
+        // Nothing answers at a wrong address, and that took four minutes.
+        let limit = if known.is_some() { 600 } else { 40 };
+        let client = tokio::time::timeout(Duration::from_secs(limit), Box::pin(client)).await;
+        let client = client.map_err(|_| {
+            Error::new(
+                "bad_server",
+                "Nothing answers there. Check the address and your connection.",
+            )
+        })?;
         if client.is_err() && crate::http::is_read_along_to(&url).await {
             return Err(Error::new(
                 "read_along",

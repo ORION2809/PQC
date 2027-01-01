@@ -373,7 +373,10 @@ app.subscribe(() => {
 })
 const STILL_LISTED = 'This device can still be in your list. Look under Devices on another one, and remove it there.'
 /** Signing out. Without a connection the server doesn't hear of it, and the person has to know. */
+/** Somebody signed out or cleared this device, so they have an account. */
+export const usedBefore = new Store(false)
 export async function signOut() {
+  usedBefore.set(true)
   const answer = await attempt(run<{ still_listed?: boolean; asked?: boolean } | null>('account.logout'))
   if (answer?.still_listed) say(answer.asked === false ? STILL_LISTED : 'The server can’t be reached, so this device is still in your list. Remove it under Devices on another one.', 'error')
 }
@@ -398,6 +401,9 @@ export async function keepVoice(room: string, voice: VoiceRecorder, reply_to?: s
     if (life === now && !CLOSED.includes(app.get().phase)) say(words(error), 'error')
     return null
   })
+  // The app locked in the moment in which the recorder ended.
+  if (ready && life !== now && shut()) voicesLeft++
+  else if (ready && life !== now && app.get().phase === 'ready') say('A voice message wasn’t sent, because the app locked.', 'error')
   if (!ready || life !== now || gone.has(room)) return
   if (rooms.get()?.find((one) => one.id === room)?.over) return say('Your voice message isn’t sent, because nothing can be sent to this chat any more.', 'error')
   letWait(room, { ...ready, reply_to })
@@ -818,9 +824,11 @@ function listOf({ rooms: list, order, comes }: List) {
 /** Somebody was taken out of a group, or deleted the chat on another device. What still waited there has no button any more, and the app would ask about it at each end. */
 function nothingGoesThere(room: RoomSummary) {
   const voices = unsentVoices.get()[room.id]?.length ?? 0, files = unsentFiles.get(room.id)?.files.length ?? 0
+  // Whoever deletes it here sees what they had begun to write.
+  const begun = !leaving.has(room.id) && Boolean(draftOf(room.id).trim() || [...halfChanged.values()].some((one) => one.room === room.id))
   voicesOf(room.id, [])
   unsentFiles.delete(room.id)
-  const what = [voices && (voices === 1 ? 'a voice message' : `${voices} voice messages`), files && (files === 1 ? 'a file' : `${files} files`)].filter(Boolean).join(' and ')
+  const what = [begun && 'what you had begun to write', voices && (voices === 1 ? 'a voice message' : `${voices} voice messages`), files && (files === 1 ? 'a file' : `${files} files`)].filter(Boolean).join(' and ')
   if (what) say(`${room.over ? 'You’re no longer in' : 'You deleted'} ${room.direct ? `the chat with ${room.name}` : room.name}, so this isn’t sent: ${what}.`, 'error')
 }
 /** What was said and written in a chat goes from the memory of this window with it. */

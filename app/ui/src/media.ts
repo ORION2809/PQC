@@ -259,6 +259,8 @@ export async function prepare(file: File, original = false): Promise<{ ready: Re
   // A Mac and Windows take every “.ts” for a film of a television. It can be a program, and such a film begins with this sign.
   if (/^video\/(mp2t|vnd\.dlna\.mpeg-tts)$/.test(mime) && bytes[0] !== 0x47) mime = 'application/octet-stream'
   const video = mime.startsWith('video/') || ((kind === 'mp4' || kind === 'webm') && !mime.startsWith('audio/'))
+  // The system doesn't know what a file without an ending is, and then nobody could play it.
+  if (video && mime === 'application/octet-stream') mime = `video/${kind}`
   const picture = !video && (mime.startsWith('image/') || (kind !== null && kind !== 'mp4' && kind !== 'webm'))
   const name = original || !(picture || video) ? file.name : plainName(file.name, video ? 'Video' : 'Photo')
   // Voice memos of a phone say where they were made.
@@ -488,6 +490,8 @@ export class VoiceRecorder {
     VoiceRecorder.running--
     if (!VoiceRecorder.running) window.NacreScreen?.records?.(false)
     stayAwake('voice', VoiceRecorder.running > 0)
+    // Otherwise the phone goes on saying that this app listens.
+    this.stream.getTracks().forEach((track) => track.stop())
   }
 
   private ended: Promise<void> | null = null

@@ -1,10 +1,10 @@
 import { ArrowRight, Check, Copy, Download, Hourglass, KeyRound, LockKeyhole, ShieldAlert, Smartphone } from 'lucide-react'
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
-import { Button, Cancel, Confirm, Dialog, Field, Mark, useHeld } from '../parts/basics'
+import { Button, Cancel, Confirm, Dialog, Field, Mark, onEnter, useHeld } from '../parts/basics'
 import { call } from '../call'
 import { code, run, words } from '../engine'
 import { unlock } from '../lock'
-import { app, attempt, connection, kept, newRecovery, readAlong, recoveryInSettings, recoveryKept, recoveryLater, refresh, rooms, say, saidLater, signedOutByServer, signOut, usePart, useSecretOnScreen, useStore } from '../store'
+import { app, attempt, connection, kept, newRecovery, readAlong, recoveryInSettings, recoveryKept, recoveryLater, refresh, refusedToday, rooms, say, saidLater, signedOutByServer, signOut, usedBefore, usePart, useSecretOnScreen, useStore } from '../store'
 import { shortName, counted } from '../format'
 import { AskSignOut } from '../parts/SignOut'
 import type { AppState } from '../types'
@@ -79,7 +79,7 @@ export function Shell() {
 }
 
 export function Welcome() {
-  const [mode, setMode] = useState<'register' | 'login'>(signedOutByServer.get() ? 'login' : 'register')
+  const [mode, setMode] = useState<'register' | 'login'>(signedOutByServer.get() || usedBefore.get() ? 'login' : 'register')
   const [address, setAddress] = useState(() => server.get() || (signedOutByServer.get()?.server ?? ''))
   const [username, setUsername] = useState('')
   const [name, setName] = useState('')
@@ -117,7 +117,11 @@ export function Welcome() {
     } catch (error) {
       if (code(error) === 'needs_invite_code') setNeedsInvite(true)
       // Once that is answered, they press the button again.
-      if (code(error) === 'read_along') readAlong.set(address.trim())
+      if (code(error) === 'read_along') {
+        readAlong.set(address.trim())
+        // After a yes the words against it aren't true any more.
+        const stop = readAlong.subscribe(() => { if (readAlong.get()) return; stop(); if (!refusedToday.has(address.trim())) setProblem(null) })
+      }
       setProblem({ code: code(error), text: words(error) })
       setBusy(false)
     }
@@ -289,7 +293,7 @@ export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
           if (copied) { void clearCopy().catch(() => clearOnReturn()); setCopied(false) }
           setChecking(true)
         }}>I kept it <ArrowRight size={17} aria-hidden /></Button>
-        <p className="small-print">{keeps} The file isn’t locked: whoever opens it has your key.</p>
+        <p className="small-print">Capital and small letters count. {keeps} The file isn’t locked: whoever opens it has your key.</p>
       </Frame>
     )
   }
@@ -445,7 +449,7 @@ export function Approve() {
         setBusy(false)
       }}>
         <Field label="Recovery key" error={problem}>
-          {(id) => <textarea id={id} value={key} onChange={(e) => setKey(e.target.value)} onPaste={onPaste} rows={2} className="mono" autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false} required />}
+          {(id) => <textarea id={id} value={key} onChange={(e) => setKey(e.target.value)} onPaste={onPaste} rows={2} className="mono" autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false} required enterKeyHint="go" onKeyDown={(event) => onEnter(() => event.currentTarget.form?.requestSubmit())(event)} />}
         </Field>
         <Button type="submit" look="main" wide busy={busy}>Approve with the key</Button>
       </form>
@@ -556,14 +560,15 @@ function NoIdentity() {
       <div className="pair links">
         <SignOut />
       </div>
-      {making && <StartOver onClose={() => setMaking(false)} />}
+      {making && <StartOver none onClose={() => setMaking(false)} />}
     </Frame>
   )
 }
 
 /** With `seen`, this device keeps its messages: only the keys that someone may have copied go. */
 /** With `lost`, this device isn't approved, and if it is by the time the server answers, nothing has to start over. */
-export function StartOver({ seen, lost, doubt, onClose }: { seen?: boolean; lost?: boolean; doubt?: boolean; onClose: () => void }) {
+/** With `none`, the account has no identity, as one whose making was cut off. */
+export function StartOver({ seen, lost, doubt, none, onClose }: { seen?: boolean; lost?: boolean; doubt?: boolean; none?: boolean; onClose: () => void }) {
   const [password, setPassword] = useState('')
   /** Whoever did this knows the old one, and would do it again a moment later. */
   const [stranger] = useState(Boolean(lost && app.get().replaced))
@@ -578,42 +583,47 @@ export function StartOver({ seen, lost, doubt, onClose }: { seen?: boolean; lost
   const calling = usePart(call, Boolean)
   const here = useRef(true)
   useEffect(() => { here.current = true; return () => void (here.current = false) }, [])
+  const ready = password && !(stranger && !isNew && (next.length < 10 || next !== again))
+  async function go() {
+    setBusy(true)
+    let changing = stranger && !isNew
+    // The next screen shows the new recovery key. In the settings it would take this one away too early.
+    if (!seen) recoveryKept.set(false)
+    try {
+      let now = password
+      if (stranger && !isNew) {
+        await run('account.change_password', { old: password, new: next, sign_out_others: false })
+        // If the rest doesn't work, it's tried again with this one.
+        now = next
+        changing = false
+        setPassword(next)
+        setIsNew(true)
+      }
+      await run('trust.start_over', { password: now, only_unapproved: lost })
+      recoveryKept.set(false)
+    } catch (error) {
+      recoveryKept.set(true)
+      setOfNext(changing && ['weak_password', 'same'].includes(code(error)))
+      setProblem(code(error) === 'wrong_password' ? `That isn’t your password.${stranger ? ' If you changed it a moment ago, it’s the new one.' : ''}` : words(error))
+      setBusy(false)
+      // Whoever has closed this would take the old keys for worthless.
+      if (here.current) return
+      // Without an answer it can have worked, and the app goes on looking.
+      const unknown = ['offline', 'server', 'internal', 'locked', 'signed_out'].includes(code(error))
+      saidLater(unknown ? `The server didn’t say whether you have new keys. Nacre goes on looking.` : `${seen ? 'You don’t have new keys.' : 'Nothing has started over.'} ${words(error)}`, ['locked', 'signed_out'].includes(code(error)))
+    }
+  }
+  /** As in every other form. */
+  const enters = onEnter(() => { if (ready && !busy) void go() })
   return (
     <Dialog title={seen ? 'Get new keys?' : 'Start over?'} onClose={held ? undefined : onClose} footer={
       <>
         <Cancel busy={busy} onClose={onClose} />
-        <Button look="danger" busy={busy} disabled={!password || (stranger && !isNew && (next.length < 10 || next !== again))} onClick={async () => {
-          setBusy(true)
-          let changing = stranger && !isNew
-          // The next screen shows the new recovery key. In the settings it would take this one away too early.
-          if (!seen) recoveryKept.set(false)
-          try {
-            let now = password
-            if (stranger && !isNew) {
-              await run('account.change_password', { old: password, new: next, sign_out_others: false })
-              // If the rest doesn't work, it's tried again with this one.
-              now = next
-              changing = false
-              setPassword(next)
-              setIsNew(true)
-            }
-            await run('trust.start_over', { password: now, only_unapproved: lost })
-            recoveryKept.set(false)
-          } catch (error) {
-            recoveryKept.set(true)
-            setOfNext(changing && ['weak_password', 'same'].includes(code(error)))
-            setProblem(code(error) === 'wrong_password' ? `That isn’t your password.${stranger ? ' If you changed it a moment ago, it’s the new one.' : ''}` : words(error))
-            setBusy(false)
-            // Whoever has closed this would take the old keys for worthless.
-            if (here.current) return
-            // Without an answer it can have worked, and the app goes on looking.
-            const unknown = ['offline', 'server', 'internal', 'locked', 'signed_out'].includes(code(error))
-            saidLater(unknown ? `The server didn’t say whether you have new keys. Nacre goes on looking.` : `${seen ? 'You don’t have new keys.' : 'Nothing has started over.'} ${words(error)}`, ['locked', 'signed_out'].includes(code(error)))
-          }
-        }}>{seen ? 'Get new keys' : 'Start over'}</Button>
+        <Button look="danger" busy={busy} disabled={!ready} onClick={() => void go()}>{seen ? 'Get new keys' : 'Start over'}</Button>
       </>
     }>
       {doubt && <p>Your recovery key is whole, and yet the server shows nothing that it opens. A server that wants you to start over can do that. Ask whoever runs it first, or try the key again later.</p>}
+      {none && <p>If this account is new, nothing is lost. This makes the security identity that it needs. If you have used it before, this is what happens:</p>}
       {seen || app.get().replaced
         ? <p>Your messages stay on this device, and a new backup is made with a new key. Your other devices have to be approved again with the new recovery key. They stay signed in, so remove any that isn’t yours, in the settings under Devices.</p>
         : <p>You keep your account and your chats, but nobody can bring back the messages from before. Your backup is deleted, and your other devices have to be approved again. Chats that were muted or archived aren’t any more.</p>}
@@ -621,10 +631,10 @@ export function StartOver({ seen, lost, doubt, onClose }: { seen?: boolean; lost
       <p>Everyone you write with is told that your security identity changed. Tell them yourself too, so that they know it was you. Whoever you compared pictures with counts as not verified again.</p>
       <ReadAlong />
       <Field label="Your password" error={ofNext ? null : problem}>
-        {(id) => <input id={id} type="password" value={password} onChange={(event) => { setPassword(event.target.value); setProblem(null) }} autoComplete="current-password" autoFocus />}
+        {(id) => <input id={id} type="password" value={password} onChange={(event) => { setPassword(event.target.value); setProblem(null) }} onKeyDown={enters} autoComplete="current-password" autoFocus />}
       </Field>
       {stranger && !isNew && <Field label="New password" error={ofNext ? problem : null} hint="At least 10 characters. Somebody else knows the one you have.">{(id) => <input id={id} type="password" value={next} minLength={10} maxLength={512} onChange={(event) => { setNext(event.target.value); setProblem(null) }} autoComplete="new-password" />}</Field>}
-      {stranger && !isNew && <Field label="Again" error={again && next !== again ? 'The two passwords aren’t the same.' : null}>{(id) => <input id={id} type="password" value={again} onChange={(event) => setAgain(event.target.value)} autoComplete="new-password" />}</Field>}
+      {stranger && !isNew && <Field label="Again" error={again && next !== again ? 'The two passwords aren’t the same.' : null}>{(id) => <input id={id} type="password" value={again} onChange={(event) => setAgain(event.target.value)} onKeyDown={enters} autoComplete="new-password" />}</Field>}
     </Dialog>
   )
 }
@@ -652,13 +662,13 @@ export function Damaged() {
   const elsewhere = gone && !PHONE
   return (
     <Frame title="This device lost its key." lead={elsewhere ? 'Your chats are still here, but the key storage of this computer doesn’t have the key that opens them.' : 'Nacre can’t open what it keeps here. That happens when files of the app were damaged or moved to another device.'}>
-      <p>{elsewhere ? 'That happens when you sign in to another desktop than before, because it has a key storage of its own. Go back to the one that you used, and everything is there again. Otherwise clear this device and sign in with your recovery key.' : 'If you have a copy of the app’s folder from after the last change of your passcode, put it back and start Nacre again. Otherwise clear this device and sign in with your recovery key.'}</p>
+      <p>{elsewhere ? 'That happens when you sign in to another desktop than before, because it has a key storage of its own. Go back to the one that you used, and everything is there again. Otherwise clear this device, sign in with your password, and approve it with your recovery key.' : 'If you have a copy of the app’s folder from after the last change of your passcode, put it back and start Nacre again. Otherwise clear this device, sign in with your password, and approve it with your recovery key.'}</p>
       <Button look="main" wide onClick={() => void refresh()}>Try again</Button>
       <Button look="danger" wide onClick={() => setSure(true)}>Clear this device</Button>
       {sure && (
         <Confirm title="Clear this device?" action="Clear" danger onDone={async (yes) => {
           // With another key the engine can't tell a passcode from damage, and this asks for neither.
-          if (yes) await attempt(run(gone || locks ? 'app.forget' : 'app.clear'))
+          if (yes) { usedBefore.set(true); await attempt(run(gone || locks ? 'app.forget' : 'app.clear')) }
           setSure(false)
         }}>
           <p>The chats on this device can’t be brought back after that. Your account and your other devices stay as they are.</p>
@@ -743,11 +753,11 @@ export function Lock() {
       <button type="button" className="link" onClick={() => setForgot(true)}>I forgot the passcode</button>
       {forgot && (
         <Confirm title="Start again on this device?" action="Delete and start again" danger onDone={async (yes) => {
-          if (yes) await attempt(run('app.forget'))
+          if (yes) { usedBefore.set(true); await attempt(run('app.forget')) }
           setForgot(false)
         }}>
           <p>Nobody can bring the passcode back. Everything that Nacre keeps on this device is deleted.</p>
-          <p>Your account stays. Sign in again and approve this device with your recovery key or another device. The messages that the server still has come back then.</p>
+          <p>Your account stays. Sign in again with the address of your server, your username and your password, and approve this device with your recovery key or another device. The messages that the server still has come back then.</p>
           <p>What this device was until now stays in your list under Devices. Remove it there afterwards.</p>
         </Confirm>
       )}

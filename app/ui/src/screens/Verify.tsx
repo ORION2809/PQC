@@ -62,7 +62,8 @@ export function VerificationDialog() {
   const title = newHere ? 'Approve this device' : flow.own_device ? (flow.incoming && me ? 'New device' : 'Approve with another device') : `Check it’s really ${other}`
 
   /** The same for whoever hears it. The steps take each other's place, and nothing else would say so. How it ends is an alert of its own. */
-  const step = flow.step === 'waiting' ? `It has to be accepted on ${flow.own_device ? 'your other device' : `${other}’s device`} now.`
+  const waits = flow.own_device ? 'Open Nacre on your other device, unlock it, and press “Start” there.' : `${other} has to press “Start” in Nacre now.`
+  const step = flow.step === 'waiting' ? waits
     : flow.step === 'compare' ? `Compare these on both screens: ${(flow.emoji?.map(([, label]) => label) ?? flow.numbers ?? []).join(', ')}`
       : flow.step === 'confirmed' ? `Now ${other} has to confirm it too.` : ''
   return (
@@ -80,7 +81,7 @@ export function VerificationDialog() {
           </>
         )}
         {(flow.step === 'waiting' || flow.step === 'starting') && (
-          <p className="waiting"><span className="spinner" aria-hidden /> {flow.step === 'waiting' ? `Accept the request on ${flow.own_device ? 'your other device' : `${other}’s device`}.` : 'Getting the pictures ready…'}</p>
+          <p className="waiting"><span className="spinner" aria-hidden /> {flow.step === 'waiting' ? waits : 'Getting the pictures ready…'}</p>
         )}
         {flow.step === 'compare' && (
           <>
@@ -131,7 +132,7 @@ export function VerificationDialog() {
           <div className="verdict bad" role="alert">
             <ShieldX size={44} strokeWidth={1.6} aria-hidden />
             <h3>Not confirmed</h3>
-            <p>The check was stopped. If the pictures were different, someone may be in between: don’t share anything private, and try again in person.</p>
+            <p>{flow.own_device ? 'The check was stopped, and nothing was approved. Try again with both devices in front of you, or use your recovery key. If you didn’t start this yourself, change your password.' : 'The check was stopped. If the pictures were different, someone may be in between: don’t share anything private, and try again in person.'}</p>
             <Button look="main" onClick={close}>Close</Button>
           </div>
         )}

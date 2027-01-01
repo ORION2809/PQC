@@ -358,6 +358,10 @@ export async function check({ world, book, people, note, shots }) {
     const known = events?.map((id) => depths.get(id)).filter((depth) => depth !== undefined)
     const at = one.check !== 'order' ? one.seen.at : one.seen.near.reduce((late, { at }) => Math.max(late, at ?? 0), 0)
     one.seen.news = g.news(one.room, at)
+    // And what the server had told this device of by then, before the app saw any of it.
+    const told = g.engine?.line?.told ?? [], short = ({ at, pos, next, limited, initial, arrived, events }) => `${new Date(at).toISOString().slice(11, 23)} ${pos?.slice(0, 40) ?? 'none'} > ${next?.slice(0, 40)}${limited ? ' limited' : ''}${initial ? ' initial' : ''}${arrived ? '' : ' LOST'} ${events.slice(-12).map((id) => id.slice(0, 7)).join(' ')}`
+    if (one.seen.event) one.seen.told = told.filter((those) => those.events.includes(one.seen.event)).slice(0, 4).map(short)
+    one.seen.line = told.filter((those) => those.room === one.room && Math.abs(those.at - at) < 90_000).slice(0, 24).map(short)
     one.seen.stored = !events ? null : one.check !== 'order' ? events.includes(one.seen.event) : known.every((depth, index) => !index || depth >= known[index - 1])
   }
   return found

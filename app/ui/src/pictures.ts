@@ -16,7 +16,8 @@ export function kindOf(bytes: Uint8Array): Kind {
   if (/^BM....\0\0\0\0/s.test(start)) return 'bmp'
   if (/^(II\*\0|MM\0\*|II\+\0|MM\0\+)/.test(start)) return 'tiff'
   if (start.startsWith('\x1aE\xdf\xa3')) return 'webm'
-  if (/^....(ftyp|moov|mdat|wide|free|skip)/s.test(start)) return /^(avi[fs]|he[iv]\w|mif1|msf1)/.test(letters(bytes, 8)) ? 'heif' : 'mp4'
+  // A size comes first. A text can begin with “The free …”.
+  if (/^(....ftyp|[\0\x01]...(moov|mdat|wide|free|skip))/s.test(start)) return /^(avi[fs]|he[iv]\w|mif1|msf1)/.test(letters(bytes, 8)) ? 'heif' : 'mp4'
   return /^(\xef\xbb\xbf)?\s*((<\?xml|<!DOCTYPE svg)[^>]*>\s*|<!--[^]*?-->\s*)*<svg\b/i.test(letters(bytes, 0, 1024)) ? 'svg' : null
 }
 

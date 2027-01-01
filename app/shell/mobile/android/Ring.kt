@@ -1,5 +1,6 @@
 package io.github.orion2809.nacre
 
+import android.app.NotificationManager
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
@@ -51,6 +52,24 @@ object Ring {
         override fun run() = synchronized(Ring) { if (end === this) then() }
     }.also { clock.postDelayed(it, wait) }
 
+    /** From Android 14 on a notice can be wiped away, also one that stays. Whoever does that doesn't want to hear the call. */
+    private fun watch(context: Context) {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        var shown = false
+        val mine = end
+        val look = object : Runnable {
+            override fun run() = synchronized(Ring) {
+                if (end !== mine || mine == null) return@synchronized
+                val isThere = manager.activeNotifications.any { it.notification.channelId == "calls" }
+                if (shown && !isThere && !MainActivity.inFront) return@synchronized set(context, false)
+                shown = isThere
+                clock.postDelayed(this, 700)
+                Unit
+            }
+        }
+        clock.postDelayed(look, 700)
+    }
+
     /** Whatever goes wrong here, the call still shows, and the phone's own sound for it comes with the notice. */
     @Synchronized
     fun set(context: Context, on: Boolean): Unit = set(context, on, SystemClock.elapsedRealtime() + LONGEST)
@@ -74,11 +93,16 @@ object Ring {
                 if (SystemClock.elapsedRealtime() < until) end = later(500) { set(context.applicationContext, true, until) }
                 return
             }
-            audio.requestAudioFocus(focus)
+            // Somebody has set the calls of this app to silent in Android's settings. The phone goes by that for the notice only.
+            val channel = context.getSystemService(NotificationManager::class.java).getNotificationChannel("calls")
+            val isLoud = channel == null || channel.importance >= NotificationManager.IMPORTANCE_DEFAULT
+
+            if (isLoud) audio.requestAudioFocus(focus)
             end = later(maxOf(0, until - SystemClock.elapsedRealtime())) { set(context.applicationContext, false) }
+            watch(context.applicationContext)
             // The phone itself leaves this out when it's set to silent, or never to shake for calls.
-            shaker.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 400, 250, 400, 1150), 0), how)
-            plays = AudioTrack.Builder()
+            if (channel == null || (isLoud && channel.shouldVibrate())) shaker.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 400, 250, 400, 1150), 0), how)
+            if (isLoud) plays = AudioTrack.Builder()
                 .setAudioAttributes(how)
                 .setAudioFormat(AudioFormat.Builder().setSampleRate(RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
                 .setTransferMode(AudioTrack.MODE_STATIC)

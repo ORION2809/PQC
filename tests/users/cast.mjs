@@ -135,7 +135,7 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
     // A second press at the same place counts only after a moment.
     await wait(400)
     await g.button('Sign out').last().click()
-    await g.button('Create account').waitFor({ timeout: 30_000 })
+    await g.button('Sign in').waitFor({ timeout: 30_000 })
     await signIn(g)
   }
   /** Short words for tests that follow steps. */

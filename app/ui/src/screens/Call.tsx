@@ -1,8 +1,8 @@
-import { ChevronDown, LayoutGrid, Maximize2, MessageCircle, Mic, MicOff, MonitorUp, MonitorX, PhoneOff, Phone, Settings2, ShieldCheck, SwitchCamera, UserRound, Video, VideoOff, WifiOff } from 'lucide-react'
+import { ChevronDown, LayoutGrid, Maximize2, MessageCircle, Mic, MicOff, MonitorUp, MonitorX, PhoneOff, Phone, Settings2, ShieldCheck, SwitchCamera, UserRound, Video, VideoOff, Volume1, Volume2, WifiOff } from 'lucide-react'
 import { type Track, TrackEvent } from 'livekit-client'
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Avatar, Button, Dialog, holdsWindow, layers, letterOf } from '../parts/basics'
-import { call, type Call, canShareScreen, choose, chosen, devices, flipCamera, joinCall, leaveCall, type Seat, setCamera, setMic, setScreen } from '../call'
+import { call, type Call, canShareScreen, choose, chosen, devices, flipCamera, joinCall, leaveCall, type Seat, setCamera, setLoud, setMic, setScreen } from '../call'
 import { listen, run } from '../engine'
 import { length } from '../format'
 import { app, attempt, connection, markRead, openChat, ringing, rooms, say, stopRinging, usePart, useStore } from '../store'
@@ -401,6 +401,7 @@ function FullCall({ now }: { now: Call }) {
         <Round icon={now.mic ? <Mic size={22} /> : <MicOff size={22} />} label={now.mic ? 'Mute' : 'Unmute'} on={!now.mic} onClick={() => setMic(!now.mic)} />
         <Round icon={now.camera ? <Video size={22} /> : <VideoOff size={22} />} label={now.camera ? 'Turn the camera off' : 'Turn the camera on'} on={now.camera} onClick={() => setCamera(!now.camera)} />
         {now.camera && matchMedia('(pointer: coarse)').matches && <Round icon={<SwitchCamera size={22} />} label="Switch camera" onClick={flipCamera} />}
+        {now.loud !== undefined && !now.camera && <Round icon={now.loud ? <Volume2 size={22} /> : <Volume1 size={22} />} label={now.loud ? 'Turn the speaker off' : 'Turn the speaker on'} on={now.loud} onClick={() => void setLoud(!now.loud)} />}
         {canShareScreen && <Round icon={now.screen ? <MonitorX size={22} /> : <MonitorUp size={22} />} label={now.screen ? 'Stop sharing' : 'Share your screen'} on={now.screen} onClick={() => setScreen(!now.screen)} />}
         <Round icon={<Settings2 size={22} />} label="Microphone, camera and speaker" onClick={() => setSettings(true)} />
         <Round icon={<PhoneOff size={22} />} label="Leave the call" look="end" onClick={leaveCall} />

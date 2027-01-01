@@ -11,8 +11,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.util.Log
 
 /**
@@ -53,8 +56,31 @@ class CallService : Service() {
         sayClosed(this)
     }
 
+    /** A phone that lies there sleeps between two signs of life. When it moves from one network to another it would go on
+     *  sleeping with a connection that is gone, and a call that comes in just then wouldn't ring. */
+    private val awhile by lazy { getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nacre:network").apply { setReferenceCounted(false) } }
+    private val networks = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = stayAwake()
+        override fun onLost(network: Network) = stayAwake()
+    }
+    private var listens = false
+
+    private fun stayAwake() = awhile.acquire(20_000)
+
+    override fun onCreate() {
+        super.onCreate()
+        try {
+            getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networks)
+            listens = true
+        } catch (error: RuntimeException) {
+            Log.w("Nacre", "Android doesn't say when the network changes: ${error.javaClass.simpleName}")
+        }
+    }
+
     override fun onDestroy() {
         running = false
+        if (listens) getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networks)
+        if (awhile.isHeld) awhile.release()
         super.onDestroy()
     }
 

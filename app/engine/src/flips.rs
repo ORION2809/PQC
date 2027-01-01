@@ -172,9 +172,8 @@ impl Engine {
     pub(crate) fn tell_flips(&self, active: &Arc<Active>) {
         let mut all = active.flips.all().clone();
         all.retain(|flip| !flip.told);
-        let (marks, pins): (Vec<_>, _) = all
-            .into_iter()
-            .partition(|flip| flip.what == What::Marked && flip.on);
+        let (marks, pins): (Vec<_>, _) =
+            all.into_iter().partition(|flip| flip.what == What::Marked);
         for flip in pins {
             self.tell_flip(active, flip.room, flip.what);
         }
@@ -190,7 +189,10 @@ impl Engine {
             };
             for flip in marks {
                 let room = active.client.get_room(&flip.room);
-                if !room.is_some_and(|room| flip.read.is_passed(&room)) {
+                let is_passed = |room| {
+                    flip.read.is_passed(&room) && (flip.on || !active.reads.is_from_here(&room))
+                };
+                if !room.is_some_and(is_passed) {
                     engine.tell_flip(&active, flip.room, flip.what);
                     continue;
                 }

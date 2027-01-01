@@ -61,7 +61,9 @@ function finding(one) {
 
 // Whoever was taken out, or left, without a connection is out for that app and still in for the server until it's back.
 const halfOut = new Map()
-hooks.strange = (g, room, text) => clock() - (halfOut.get(room) ?? -Infinity) > 300 && finding({ check: 'stranger', words: 'The app says that nobody let somebody into the group', device: g.name, room: names.get(room), seen: { text: text.split('\n')[0], log: g.said?.(/Nobody let/), ...whoCame(room, g.owner.user) } })
+/** Somebody has just left and told everyone, and the server says it a moment later. The app says that too. */
+const hasJustLeft = (room, text, user) => { const last = whoCame(room, user).members; return /in this group any more/.test(text) && Array.isArray(last) && last.some((line) => { const [at, who, what] = line.split(' '); return what === 'leave' && text.includes(who) && (Date.now() - Date.parse(`${new Date().toISOString().slice(0, 11)}${at}Z`)) < 90_000 }) }
+hooks.strange = (g, room, text) => !hasJustLeft(room, text, g.owner.user) && clock() - (halfOut.get(room) ?? -Infinity) > 300 && finding({ check: 'stranger', words: 'The app says that nobody let somebody into the group', device: g.name, room: names.get(room), seen: { text: text.split('\n')[0], log: g.said?.(/Nobody let/), ...whoCame(room, g.owner.user) } })
 /** Who came into a chat, who asked them and when, and what this person's devices know of it. */
 function whoCame(room, user) {
   try {

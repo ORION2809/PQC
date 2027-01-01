@@ -9,11 +9,14 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PersistableBundle
 import android.os.PowerManager
 import android.os.Process
@@ -151,6 +154,7 @@ class MainActivity : TauriActivity() {
     override fun onDestroy() {
         Ring.set(this, false)
         atEar(false)
+        listen(false)
         CallService.set(this, call = false, stay = false, offline = false)
         // Not when the phone is turned, or the app is made anew for another reason.
         if (!isChangingConfigurations) CallService.sayClosed(this)
@@ -171,6 +175,9 @@ class MainActivity : TauriActivity() {
         private const val PRESSED = "nacre.pressed"
         /** Whether this process has had a screen before. */
         var opened = false
+            private set
+        /** Whether the person sees the app. */
+        @Volatile var inFront = false
             private set
     }
 
@@ -205,15 +212,51 @@ class MainActivity : TauriActivity() {
 
     override fun onStart() {
         super.onStart()
+        inFront = true
         atEar(wantsDark)
     }
 
     override fun onStop() {
+        inFront = false
         // With the screen off it's the ear itself that did this.
         val isOn = getSystemService(android.hardware.display.DisplayManager::class.java)
             .getDisplay(android.view.Display.DEFAULT_DISPLAY)?.state == android.view.Display.STATE_ON
         if (isOn) atEar(false)
         super.onStop()
+    }
+
+    /** What the page can't see by itself during a call. */
+    private var stopListening: (() -> Unit)? = null
+
+    private fun listen(call: Boolean) {
+        if (call == (stopListening != null)) return
+        stopListening?.invoke()
+        stopListening = null
+        if (!call) return
+        val audio = getSystemService(AudioManager::class.java)
+        val devices = object : AudioDeviceCallback() {
+            // Android also tells of those that are there already.
+            override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) {
+                web?.evaluateJavascript("window.nacreDevices && window.nacreDevices()", null)
+            }
+        }
+        audio.registerAudioDeviceCallback(devices, Handler(Looper.getMainLooper()))
+        var silence = {}
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            var onPhone = false
+            val listener = AudioManager.OnModeChangedListener { mode ->
+                if (onPhone != (mode == AudioManager.MODE_IN_CALL)) {
+                    onPhone = !onPhone
+                    web?.evaluateJavascript("window.nacrePhoneCall && window.nacrePhoneCall($onPhone)", null)
+                }
+            }
+            audio.addOnModeChangedListener(mainExecutor, listener)
+            silence = { audio.removeOnModeChangedListener(listener) }
+        }
+        stopListening = {
+            audio.unregisterAudioDeviceCallback(devices)
+            silence()
+        }
     }
 
     @SuppressLint("WakelockTimeout")
@@ -259,7 +302,10 @@ class MainActivity : TauriActivity() {
 
         /** What goes on while another app is in front. Called again when the camera is turned on. */
         @JavascriptInterface
-        fun keep(call: Boolean, connected: Boolean, offline: Boolean) = runOnUiThread { CallService.set(this@MainActivity, call, connected, offline) }
+        fun keep(call: Boolean, connected: Boolean, offline: Boolean) = runOnUiThread {
+            listen(call)
+            CallService.set(this@MainActivity, call, connected, offline)
+        }
 
         @JavascriptInterface
         fun ring(on: Boolean) = Ring.set(this@MainActivity, on)
