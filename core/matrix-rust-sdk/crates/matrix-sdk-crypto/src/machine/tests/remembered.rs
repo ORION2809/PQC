@@ -382,6 +382,7 @@ async fn test_a_message_of_this_device_without_its_key_shows_it_once() {
     };
     let machine = start().await;
     let content = encrypt(&later, "later").await;
+    let now = u64::from(MilliSecondsSinceUnixEpoch::now().get());
 
     // From someone else, and from another device.
     let others = person(alice()).await;
@@ -394,7 +395,15 @@ async fn test_a_message_of_this_device_without_its_key_shows_it_once() {
         assert!(!machine.went_back().await.unwrap());
     }
 
-    let ours = event(&content, bob, "$later");
+    // From before this store was made, and from a room whose keys went on purpose.
+    let mut ours = event(&content, bob, "$later");
+    assert_matches!(read(&machine, &ours).await, Err(MegolmError::MissingRoomKey(_)));
+    assert!(!machine.went_back().await.unwrap());
+    machine.forget_room_keys(room()).await.unwrap();
+    ours["origin_server_ts"] = json!(now + 60_000);
+    assert_matches!(read(&machine, &ours).await, Err(MegolmError::MissingRoomKey(_)));
+    assert!(!machine.went_back().await.unwrap());
+    ours["origin_server_ts"] = json!(now + 20 * 60 * 1000);
     assert_matches!(read(&machine, &ours).await, Err(MegolmError::MissingRoomKey(_)));
     assert!(machine.went_back().await.unwrap());
     machine.goes_on().await.unwrap();

@@ -158,6 +158,13 @@ const WENT_BACK: &str = "went-back";
 const WENT_BACK_AT: &str = "went-back-at";
 #[cfg(feature = "post-quantum")]
 const A_DAY: u64 = 24 * 60 * 60 * 1000;
+/// Up to when this device let keys of a room go on purpose, by its clock. The
+/// homeserver can hand out what was written with them once more.
+#[cfg(feature = "post-quantum")]
+const LET_GO: &str = "let-go-until ";
+/// So much the homeserver's clock can be ahead of the one here.
+#[cfg(feature = "post-quantum")]
+const CLOCKS_DIFFER: u64 = 10 * 60 * 1000;
 
 /// A builder object to help creating an [`OlmMachine`] instance.
 pub struct OlmMachineBuilder {
@@ -597,14 +604,21 @@ impl OlmMachine {
         #[cfg(feature = "post-quantum")]
         Self::ask_for_certificates_once(&store, &identity_manager).await?;
 
-        Ok(Self::new_helper(
+        let machine = Self::new_helper(
             &device_id,
             store,
             verification_machine,
             identity_manager,
             identity,
             maybe_backup_key,
-        ))
+        );
+        // What was sent before the store said anything about that says nothing
+        // either: some of its keys may have gone on purpose.
+        #[cfg(feature = "post-quantum")]
+        if machine.store().get_custom_value(WENT_BACK_AT).await?.is_none() {
+            machine.note_when_it_went_back(0).await?;
+        }
+        Ok(machine)
     }
 
     // The sdk now support verified identity change detection. This introduces a
@@ -1600,6 +1614,8 @@ impl OlmMachine {
     /// server had them, sealed, and could have kept them. With the keys, whoever
     /// gets hold of this device could still open those.
     pub async fn forget_room_keys(&self, room_id: &RoomId) -> StoreResult<()> {
+        #[cfg(feature = "post-quantum")]
+        self.note_that_keys_go(room_id).await?;
         self.inner.group_session_manager.forget(room_id).await
     }
 
@@ -1611,9 +1627,27 @@ impl OlmMachine {
             return Ok(false);
         }
         #[cfg(feature = "post-quantum")]
-        self.store().forget_copies(room_id, session_id).await?;
+        {
+            self.note_that_keys_go(room_id).await?;
+            self.store().forget_copies(room_id, session_id).await?;
+        }
         self.inner.store.delete_room_key(room_id, session_id).await?;
         Ok(true)
+    }
+
+    #[cfg(feature = "post-quantum")]
+    async fn note_that_keys_go(&self, room_id: &RoomId) -> StoreResult<()> {
+        let now = u64::from(MilliSecondsSinceUnixEpoch::now().get());
+        let until = now.saturating_add(CLOCKS_DIFFER).to_be_bytes().to_vec();
+        self.store().set_custom_value(&format!("{LET_GO}{room_id}"), until).await
+    }
+
+    /// Whether the key of a message that was sent then can have gone on purpose.
+    #[cfg(feature = "post-quantum")]
+    async fn may_have_gone(&self, room_id: &RoomId, sent: u64) -> StoreResult<bool> {
+        let until = self.store().get_custom_value(&format!("{LET_GO}{room_id}")).await?;
+        let until = until.and_then(|until| until.try_into().ok()).map(u64::from_be_bytes);
+        Ok(until.is_some_and(|until| sent <= until))
     }
 
     /// Not part of the upstream SDK: whether this device may still send with
@@ -1738,6 +1772,7 @@ impl OlmMachine {
     #[cfg(feature = "post-quantum")]
     async fn look_at_missing_own_key(
         &self,
+        room_id: &RoomId,
         event: &EncryptedEvent,
     ) -> StoreResult<()> {
         let (sender, content) = (&event.sender, &event.content.scheme);
@@ -1749,6 +1784,7 @@ impl OlmMachine {
             let noted = self.when_it_went_back().await?;
             let sent = u64::from(event.origin_server_ts.get());
             if noted.is_some_and(|noted| sent <= noted)
+                || self.may_have_gone(room_id, sent).await?
                 || self.inner.missed_own_key.swap(true, Ordering::Relaxed)
             {
                 return Ok(());
@@ -3316,7 +3352,7 @@ impl OlmMachine {
 
         #[cfg(feature = "post-quantum")]
         if let Err(MegolmError::MissingRoomKey(_)) = &result {
-            self.look_at_missing_own_key(&event).await?;
+            self.look_at_missing_own_key(room_id, &event).await?;
         }
 
         if let Err(e) = &result {

@@ -547,10 +547,43 @@ async fn is_history_here(client: &Client) -> Result<bool> {
     Ok(fetched.map_err(matrix_sdk::Error::from)? == Some(version.into_bytes()))
 }
 
+/// The backup that another device made just now, and when this one went over to it. That one fills it only after it has
+/// told the others.
+const FILLING: &[u8] = b"nacre.backup.filling";
+const FILLS: u64 = 10 * 60 * 1000;
+
+/// Whether the other device may still be filling it.
+async fn is_being_filled(client: &Client, version: &str) -> Result<bool, BackupError> {
+    let noted = client.state_store().get_custom_value(FILLING).await;
+    let noted = noted.map_err(matrix_sdk::Error::from)?;
+    let noted = noted
+        .and_then(|noted| serde_json::from_slice::<(String, crate::clock::Moment)>(&noted).ok());
+    Ok(noted.is_some_and(|(filling, at)| {
+        filling == version && at.at_most(crate::clock::Moment::now()) < FILLS
+    }))
+}
+
+async fn note_that_its_filled(client: &Client) -> Result<()> {
+    let backup = client.encryption().symmetric_backup();
+    if let Some(version) = backup.server_backup().await?.map(|backup| backup.version) {
+        let noted = serde_json::to_vec(&(version, crate::clock::Moment::now()))?;
+        let store = client.state_store();
+        store.set_custom_value(FILLING, noted).await?;
+    }
+    Ok(())
+}
+
 async fn whole_backup(client: &Client) -> Result<usize, BackupError> {
     let backup = client.encryption().symmetric_backup();
     let version = backup.version().await?;
+    let is_half = match &version {
+        Some(version) => is_being_filled(client, version).await?,
+        None => false,
+    };
     let count = backup.restore().await?;
+    if is_half {
+        return Ok(count);
+    }
     // Nothing is taken from one that a removed device had.
     if let Some(version) = version
         && backup.version().await?.as_ref() == Some(&version)
@@ -1495,8 +1528,19 @@ impl Engine {
                     Ok(false) => (),
                     Err(_) => continue,
                 }
+                let backup = active.client.encryption().symmetric_backup();
+                let Ok(version) = backup.version().await else {
+                    continue;
+                };
+                if let Some(version) = &version
+                    && matches!(is_being_filled(&active.client, version).await, Ok(true))
+                {
+                    continue;
+                }
                 match whole_backup(&active.client).await {
-                    Ok(_) => break,
+                    // It can have gone over to another one meanwhile, and then nothing of that is here.
+                    Ok(_) if backup.version().await.is_ok_and(|now| now == version) => break,
+                    Ok(_) => (),
                     Err(error) => tracing::info!("The backup didn't come yet: {error}"),
                 }
             }
@@ -1567,8 +1611,16 @@ impl Engine {
         if backup.is_enabled().await? && known.as_ref() == Some(&key) {
             return Ok(false);
         }
+        // This device was still bringing what the one before had, or it's new itself.
+        let has_gaps = match &known {
+            Some(_) => !is_history_here(client).await?,
+            None => one.made,
+        };
         // Nothing was taken from the one before for a while.
         let skipped = backup.distrusted_key().await?.is_some();
+        if has_gaps {
+            note_that_its_filled(client).await?;
+        }
         // Only if the server's backup was made with this key.
         match backup.go_over_to(&key).await {
             Err(error @ (BackupError::OtherKey | BackupError::GivenUp)) => {
@@ -1595,8 +1647,11 @@ impl Engine {
             // This device was approved with pictures, or it had the key of the backup before. What
             // was written until now opens.
             // If that doesn't work out now, it mustn't end here: this key isn't looked at again.
-            if let Err(error) = whole_backup(client).await {
+            let came = whole_backup(client).await;
+            if let Err(error) = &came {
                 tracing::warn!("The backup comes later: {error}");
+            }
+            if came.is_err() || has_gaps {
                 self.bring_history(active);
             }
         }

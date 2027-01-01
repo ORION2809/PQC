@@ -21,6 +21,7 @@ from synapse.http.server import JsonResource
 from synapse.module_api import DirectServeJsonResource, parse_json_object_from_request
 from synapse.module_api.errors import Codes, SynapseError
 from synapse.spam_checker_api import RegistrationBehaviour
+from synapse.util.async_helpers import Linearizer
 
 CALL = "org.matrix.msc3401.call.member"
 # Everything that the app keeps in a chat. Whoever may write more than others, or is one of two, could
@@ -135,9 +136,19 @@ def is_as_the_app_sets_it(kind, content):
 
 # What a device may send while nobody has approved it. Whoever has only the password gets that far.
 BEFORE_APPROVAL = re.compile(
-    r"/_matrix/client/[^/]+/(login|register|refresh|logout|sync|org\.matrix\.simplified_msc3575/sync|user/[^/]+/filter"
-    r"|keys/(upload|query|device_signing/upload|signatures/upload))/?"
+    r"/_matrix/client/[^/]+/(login|register|refresh|logout|sync|org\.matrix\.simplified_msc3575/sync"
+    r"|keys/query)/?"
 )
+ABOUT_ITSELF = re.compile(r"/_matrix/client/[^/]+/(delete_devices|keys/(?:claim|(?:|device_signing/|signatures/)upload)|sendToDevice)(/.*)?")
+# And so much of that in an hour: for each device, and beyond that for all of them together. What waits from one person
+# is thrown away when it gets too much, see nacre-guard, and so would be what the owner sent. The share of its own is
+# for the owner's new phone, while somebody else uses up the rest.
+MOST = {"keys": (2_000_000, 20_000_000), "words": (100_000, 1_000_000)}
+# Nothing else the app says "forbidden" to means that it can be tried again later.
+NOT_APPROVED, OTHER_DEVICE, TOO_OLD = "M_NACRE_NOT_APPROVED", "M_NACRE_OTHER_DEVICE", "M_NACRE_PROOF_TOO_OLD"
+# One without a name, for example, would be asked for nothing here.
+DEVICE = re.compile(r"[A-Za-z0-9._~+/=-]{1,255}")
+SIGNATURES = "e2e_cross_signing_signatures"
 SIGN_INS = "io.github.orion2809.sign_ins"
 MOST_SIGN_INS = 20
 # So long ago an app may have signed that it's the device. In seconds.
@@ -178,6 +189,11 @@ class Events:
         self.invited = {}
         # For each device by whose key it was seen approved.
         self.approved = {}
+        # When each proof was from that a device signed in with last, and what those that nobody approved have sent.
+        self.proofs, self.spent = {}, {}
+        # Which ones were used before that, nobody knows.
+        self.began = int(time.time())
+        self.noting = Linearizer(name="nacre_sign_ins", clock=api._hs.get_clock())
         # Only for tests: a device whose name begins like that may do everything.
         self.free = config.get("free")
         render = JsonResource._async_render
@@ -207,9 +223,13 @@ class Events:
 
         The password alone isn't enough for that. Every contact sees what a device is called, and whoever signed in under
         that name would end the owner's sign-in, get what is sent to it, and leave keys there that nobody can use."""
-        if device:
-            if not await self.proves(user, device, name):
-                return Codes.FORBIDDEN, {"error": "Only the app on that device can sign in on it again", "nacre": "other_device"}
+        if device is not None:
+            if type(device) is not str or not DEVICE.fullmatch(device):
+                return Codes.INVALID_PARAM
+            refused = await self.what_is_wrong(user, device, name)
+            if refused:
+                at = max(int(time.time()), self.proofs.get((user, device), 0) + 1)
+                return Codes.FORBIDDEN, {"error": "Only the app on that device can sign in on it again", "errcode": refused, "at": at}
             await self.api._hs.get_auth_handler().delete_access_tokens_for_devices(user, [device])
             await self.forget_proofs(user)
             self.approved.pop((user, device), None)
@@ -221,36 +241,61 @@ class Events:
 
     async def note_sign_in(self, user, device):
         """The user's apps read that. Whoever signs in, looks around and signs out again stands in no list otherwise."""
-        data = self.api.account_data_manager
-        known = (await data.get_global(user, SIGN_INS) or {}).get("all", {})
-        known = {str(one): at for one, at in known.items() if type(at) is int}
         # One without a name of its own gets one from Synapse only after this.
-        known[device or f"?{secrets.token_hex(4)}"] = int(time.time() * 1000)
-        newest = sorted(known, key=known.get)[-MOST_SIGN_INS:]
-        await data.put_global(user, SIGN_INS, {"all": {one: known[one] for one in newest}})
+        device = device or f"?{secrets.token_hex(4)}"
+        await self.change_sign_ins(user, lambda known, approved: known.__setitem__(device, int(time.time() * 1000)))
 
-    async def proves(self, user, device, name):
+    async def change_sign_ins(self, user, change):
+        data = self.api.account_data_manager
+        # Of two at once one would be missing otherwise.
+        async with self.noting.queue(user):
+            await self.change_sign_ins_now(data, user, change)
+
+    async def change_sign_ins_now(self, data, user, change):
+        noted = await data.get_global(user, SIGN_INS) or {}
+        known, approved = noted.get("all", {}), noted.get("approved", [])
+        known = {str(one): at for one, at in known.items() if type(at) is int}
+        approved = [one for one in approved if type(one) is str]
+        before = dict(known), list(approved)
+        change(known, approved)
+        if (known, approved) == before:
+            return
+        newest = sorted(known, key=known.get)[-MOST_SIGN_INS:]
+        await data.put_global(user, SIGN_INS, {"all": {one: known[one] for one in newest}, "approved": [one for one in approved if one in newest]})
+
+    async def what_is_wrong(self, user, device, name):
         """The app signs that with the key of the device. There's no place of its own for it in a sign-in, and Synapse takes
         the name only for a new device, and up to a hundred characters."""
         keys = await self.keys_of(user, device)
+        found = re.fullmatch(r"([0-9]{1,12}):([A-Za-z0-9+/]{86})", str(name))
         if not keys:
-            return not await self.was_approved(user, device)
+            if await self.was_approved(user, device):
+                return OTHER_DEVICE
+            # Somebody could read it there until the app has given the device its name.
+            if found:
+                self.proofs[user, device] = min(int(found[1]), int(time.time()))
+            return None
         known = keys.get("keys", {}).get(f"ed25519:{device}")
-        found = re.fullmatch(r"([0-9]{1,12}):([A-Za-z0-9+/]{86})", name or "")
         if not known or not found:
-            return False
+            return OTHER_DEVICE
         at, signature = found.groups()
-        if abs(time.time() - int(at)) > PROOF_LASTS:
-            return False
         words = f"nacre sign-in\n{self.api.server_name}\n{user}\n{device}\n{at}"
-        return is_signed_by(known, words.encode(), signature)
+        if not is_signed_by(known, words.encode(), signature):
+            return OTHER_DEVICE
+        # Once each. After the server was put back to a copy, that's what the device is called for a moment.
+        if abs(time.time() - int(at)) > PROOF_LASTS or int(at) <= self.proofs.get((user, device), self.began):
+            return TOO_OLD
+        if len(self.proofs) > 50_000:
+            self.proofs = {one: last for one, last in self.proofs.items() if time.time() - last < PROOF_LASTS}
+        self.proofs[user, device] = int(at)
+        return None
 
     async def was_approved(self, user, device):
         """Synapse keeps the signature when a device is removed. Its keys aren't secret, so whoever signs in under its name
         could bring them along, and would be approved."""
         signed = {"user_id": user, "target_user_id": user, "target_device_id": device}
         columns = ("key_id",)
-        return bool(await self.api._store.db_pool.simple_select_list("e2e_cross_signing_signatures", signed, columns, "nacre_was_approved"))
+        return bool(await self.api._store.db_pool.simple_select_list(SIGNATURES, signed, columns, "nacre_was_approved"))
 
     async def keys_of(self, user, device):
         keys = await self.api._store.get_e2e_device_keys_for_cs_api([(user, device)], include_displaynames=False)
@@ -264,16 +309,19 @@ class Events:
         by = next(iter(signing.get("keys", {})), None)
         if by and self.approved.get((user, device)) == by:
             return True
-        # Synapse takes what stands beside the keys as it comes.
-        keys = await self.keys_of(user, device) or {}
-        signature = keys.get("signatures", {}).get(user, {}).get(by)
-        words = encode_canonical_json({name: what for name, what in keys.items() if name not in ("signatures", "unsigned")})
-        if not signature or not is_signed_by(signing["keys"][by], words, signature):
+        if not await self.signature_of(user, device, signing, by):
             return False
         if len(self.approved) > 50_000:
             self.approved.clear()
         self.approved[user, device] = by
         return True
+
+    async def signature_of(self, user, device, signing, by):
+        # Synapse takes what stands beside the keys as it comes.
+        keys = await self.keys_of(user, device) or {}
+        signature = keys.get("signatures", {}).get(user, {}).get(by)
+        words = encode_canonical_json({name: what for name, what in keys.items() if name not in ("signatures", "unsigned")})
+        return signature if signature and is_signed_by(signing["keys"][by], words, signature) else None
 
     async def look_who_asks(self, request):
         """Somebody who knows a password gets in, and reads no message. Without this they could empty the backup, sign out
@@ -286,28 +334,59 @@ class Events:
             return
         # Not by the request itself: that takes this only once.
         who = await auth.get_user_by_access_token(auth.get_access_token_from_request(request))
-        device = who.device_id
-        if who.app_service_id or not device or self.free and device.startswith(self.free):
+        device = who.device_id or ""
+        if who.app_service_id or self.free and device.startswith(self.free):
             return
         user = who.user.to_string()
         if await self.is_approved(user, device) or await self.is_about_itself(path, request, user, device):
             return
-        raise SynapseError(403, "Approve this device first", Codes.FORBIDDEN, {"nacre": "not_approved"})
+        raise SynapseError(403, "Approve this device first", NOT_APPROVED)
 
     async def is_about_itself(self, path, request, user, device):
         """It may ask the user's other devices to approve it, and look whether a password is right."""
-        kind = re.fullmatch(r"/_matrix/client/[^/]+/(delete_devices|keys/claim|sendToDevice)(/.*)?", path)
-        if not kind:
+        kind = ABOUT_ITSELF.fullmatch(path)
+        if not kind or not device:
             return False
         try:
-            asked = json.loads(request.content.read())
+            asked = request.content.read()
+            length = len(asked)
+            if kind[1] != "sendToDevice":
+                self.spend(user, device, "keys", length)
+            if kind[1].endswith("upload"):
+                return True
+            asked = json.loads(asked)
             if kind[1] == "delete_devices":
                 return not set(asked["devices"]) - {device}
-            return not set(asked["one_time_keys" if kind[1] == "keys/claim" else "messages"]) - {user}
+            if kind[1] == "keys/claim":
+                return not set(asked["one_time_keys"]) - {user}
+            if set(asked["messages"]) - {user}:
+                return False
+            if "*" in asked["messages"].get(user, {}):
+                length *= len(await self.api._store.get_devices_by_user(user))
+            self.spend(user, device, "words", length)
+            return True
         except (KeyError, TypeError, ValueError):
             return False
         finally:
             request.content.seek(0)
+
+    def spend(self, user, device, what, length):
+        own, of_all = MOST[what]
+        if not self.fits((user, what, device), length, own) and not self.fits((user, what, None), length, of_all):
+            wait = {"retry_after_ms": 10 * 60 * 1000}
+            raise SynapseError(429, "That's enough until somebody approves this device", Codes.LIMIT_EXCEEDED, wait)
+
+    def fits(self, who, length, most):
+        now = time.monotonic()
+        if len(self.spent) > 50_000:
+            self.spent = {one: all for one, all in self.spent.items() if now - all[0] < 60 * 60}
+        began, before = self.spent.get(who, (now, 0))
+        if now - began >= 60 * 60:
+            began, before = now, 0
+        if before + length > most:
+            return False
+        self.spent[who] = (began, before + length)
+        return True
 
     async def may_be_called(self, email, username, where_from, provider=None):
         """An address that sounds like the app or like whoever runs the server. The command line, which comes from nowhere, may still make one."""
@@ -352,9 +431,21 @@ class Events:
     async def with_proofs(self, user, devices):
         """With a proof of who somebody is they get a ticket for a call. It lasts an hour, whatever becomes of the
         device that asked for it."""
+        signing = await self.api._store.get_e2e_cross_signing_key(user, "self_signing") or {}
+        by = next(iter(signing.get("keys", {})), None)
+        approved = {device: await self.signature_of(user, device, signing, by) for device in devices} if by else {}
+        approved = {device: signature for device, signature in approved.items() if signature}
         await self.delete_devices(user, devices)
         for device in devices:
             self.approved.pop((user, device), None)
+        for device, signature in approved.items():
+            # What stood beside the keys is gone with them, and `was_approved` looks here.
+            if not await self.was_approved(user, device):
+                row = {"user_id": user, "key_id": by, "target_user_id": user, "target_device_id": device, "signature": signature}
+                await self.api._store.db_pool.simple_insert(SIGNATURES, row, "nacre_was_approved")
+        if approved:
+            # Another device of the user may never have seen it, and would say that this one could read nothing.
+            await self.change_sign_ins(user, lambda known, were: were.extend(one for one in approved if one in known and one not in were))
         await self.forget_proofs(user)
 
     async def forget_proofs(self, user):

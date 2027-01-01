@@ -237,13 +237,24 @@ subprocess.run(["systemctl", "start", "nacre-guard"], check=True)
 fits(ask("POST", UPLOAD, picture(), ann["access_token"])[0] == 200, "with room on the disk everything goes on")
 fits(there(ben, "NEVERSEEN1") == (200, {"there": False}), "a device that was removed isn't")
 fits(ask("POST", "/_nacre/device", {"user": 1, "device": []})[0] == 400, "and what isn't a question gets no answer")
+# There are only so many sign-ins in a while, and here are more.
+def come(body):
+    while (answer := ask("POST", f"{CLIENT}/login", body))[0] == 429:
+        time.sleep(min(answer[1].get("retry_after_ms", 1000), 30_000) / 1000 + 0.2)
+    return answer
+
+
 # A copy of somebody's app would go on beside them in no list, also after they've changed the password.
 login = {"type": "m.login.password", "identifier": {"type": "m.id.user", "user": ben["user_id"]}, "password": "a long pass phrase"}
 anew = login | {"device_id": ben["device_id"]}
 phone = secrets.token_bytes(32)
 status, answer = ask("POST", f"{CLIENT}/keys/upload", {"device_keys": of_device(phone, ben)}, ben["access_token"])
 fits(status == 200, "a device says which keys it has", answer)
-fits(ask("POST", f"{CLIENT}/login", anew)[0] == 403, "whoever only knows the password can't sign in as somebody's phone")
+status, answer = come(anew)
+fits(status == 403 and answer["errcode"] == "M_NACRE_OTHER_DEVICE", "whoever only knows the password can't sign in as somebody's phone", answer)
+for odd in ("", " ", [], 5, "x" * 256):
+    status, answer = come(login | {"device_id": odd})
+    fits(status != 200, "nor on a device without a proper name", (odd, answer))
 
 
 def with_proof(seed, at):
@@ -252,11 +263,14 @@ def with_proof(seed, at):
     return anew | {"initial_device_display_name": f"{at}:{signed(seed, words)[1]}"}
 
 
-fits(ask("POST", f"{CLIENT}/login", with_proof(secrets.token_bytes(32), time.time()))[0] == 403, "nor with another key")
-fits(ask("POST", f"{CLIENT}/login", with_proof(phone, time.time() - 3600))[0] == 403, "nor with what it signed an hour ago")
+fits(come(with_proof(secrets.token_bytes(32), time.time()))[0] == 403, "nor with another key")
+status, answer = come(with_proof(phone, time.time() - 3600))
+fits(status == 403 and answer["errcode"] == "M_NACRE_PROOF_TOO_OLD" and abs(answer["at"] - time.time()) < 60, "nor with what it signed an hour ago", answer)
 fits(ask("GET", f"{CLIENT}/account/whoami", token=ben["access_token"])[0] == 200, "and the phone stays signed in meanwhile")
-before, (status, ben) = ben, ask("POST", f"{CLIENT}/login", with_proof(phone, time.time()))
+proof = with_proof(phone, time.time())
+before, (status, ben) = ben, come(proof)
 fits(status == 200, "only the phone itself can", ben)
+fits(come(proof)[0] == 403, "and not twice with the same proof")
 fits(ask("GET", f"{CLIENT}/account/whoami", token=before["access_token"])[0] == 401, "whoever signs in again on a device is the only one there")
 fits(ask("GET", f"{CLIENT}/account/whoami", token=ben["access_token"])[0] == 200, "and goes on", ben)
 
@@ -270,7 +284,7 @@ identity = {
 }
 status, answer = ask("POST", f"{CLIENT}/keys/device_signing/upload", identity, ben["access_token"])
 fits(status == 200, "somebody has an identity", answer)
-_, thief = ask("POST", f"{CLIENT}/login", login)
+_, thief = come(login)
 # The same keys as before, or it would be another device.
 own = ask("POST", f"{CLIENT}/keys/query", {"device_keys": {ben["user_id"]: []}}, ben["access_token"])[1]["device_keys"][ben["user_id"]][ben["device_id"]]
 plain = {name: own[name] for name in ("user_id", "device_id", "algorithms", "keys")}
@@ -299,15 +313,27 @@ for method, path, body, words in [
     ("POST", "createRoom", begins, "makes no chat"),
     ("PUT", "sendToDevice/m.dummy/2", {"messages": {ann["user_id"]: {"*": {}}}}, "and writes to nobody else"),
     ("POST", "keys/claim", {"one_time_keys": {ann["user_id"]: {ann["device_id"]: "signed_curve25519"}}}, "nor takes their keys"),
+    ("POST", f"user/{ben['user_id']}/filter", {"room": {"rooms": ["x"]}}, "nor leaves anything that nobody can delete"),
 ]:
     fits(may(method, path, body) == 403, words, may(method, path, body))
 fits(ask("POST", UPLOAD, picture(), thief["access_token"])[0] == 403, "nor sends files")
+long = "x" * 400_000
+word = lambda i: may("PUT", f"sendToDevice/m.dummy/long{i}", {"messages": {ben["user_id"]: {ben["device_id"]: {"it": long[:60_000]}}}})
+fits({word(i) for i in range(20)} == {200, 429}, "nor fills what waits for the others")
+many = lambda i: may("POST", "keys/upload", {"one_time_keys": {f"odd{i}:AAAA{i}": long}})
+fits({many(i) for i in range(70)} == {200, 429}, "nor leaves keys without end")
+# While somebody does that, the owner signs in on a new phone.
+_, tablet = come(login | {"device_id": "NEWPHONE"})
+of_new = lambda method, path, body: ask(method, f"{CLIENT}/{path}", body, tablet["access_token"])[0]
+fits(of_new("POST", "keys/upload", {"device_keys": of_device(secrets.token_bytes(32), tablet), "one_time_keys": {"odd:AAAA": long}}) == 200, "the owner's new phone still says its keys")
+fits(of_new("PUT", "sendToDevice/m.dummy/new", {"messages": {ben["user_id"]: {ben["device_id"]: {"it": long[:5_000]}}}}) == 200, "and asks the others to approve it")
 fits(ask("POST", f"{CLIENT}/logout", {}, thief["access_token"])[0] == 200, "and can always sign out")
 noted = ask("GET", f"{CLIENT}/user/{ben['user_id']}/account_data/io.github.orion2809.sign_ins", token=ben["access_token"])[1]
-fits(thief["device_id"] in noted.get("all", {}) or len(noted.get("all", {})) >= 1, "but it's written down for the owner", noted)
+strange = [one for one in noted.get("all", {}) if one.startswith("?")]
+fits(len(strange) == 1, "but it's written down for the owner", noted)
 # A device that was approved and removed: its keys and the signature on them aren't secret.
 spare = login | {"device_id": "SPARE"}
-status, tablet = ask("POST", f"{CLIENT}/login", spare)
+status, tablet = come(spare)
 fits(status == 200, "Ben has a tablet", tablet)
 whole = of_device(secrets.token_bytes(32), tablet)
 fits(ask("POST", f"{CLIENT}/keys/upload", {"device_keys": whole}, tablet["access_token"])[0] == 200, "with its keys")
@@ -315,7 +341,18 @@ plain = {name: whole[name] for name in ("user_id", "device_id", "algorithms", "k
 approval = {ben["user_id"]: {"SPARE": signed_by(signs, ben["user_id"], plain)}}
 fits(not ask("POST", f"{CLIENT}/keys/signatures/upload", approval, ben["access_token"])[1]["failures"], "which the phone approves")
 fits(ask("POST", f"{CLIENT}/delete_devices", uia | {"devices": ["SPARE"]}, ben["access_token"])[0] == 200, "and removes")
-fits(ask("POST", f"{CLIENT}/login", spare)[0] == 403, "nobody signs in under the name of a device that was removed")
+fits(come(spare)[0] == 403, "nobody signs in under the name of a device that was removed")
+noted = ask("GET", f"{CLIENT}/user/{ben['user_id']}/account_data/io.github.orion2809.sign_ins", token=ben["access_token"])[1]
+fits(noted["approved"] == ["SPARE"] and strange[0] in noted["all"], "and the others hear that it was approved", noted)
+# The same if the approval stood beside its keys from the start.
+status, tablet = come(login | {"device_id": "SPARE2"})
+whole = of_device(secrets.token_bytes(32), tablet)
+plain = {name: whole[name] for name in ("user_id", "device_id", "algorithms", "keys")}
+whole["signatures"][ben["user_id"]] |= signed_by(signs, ben["user_id"], plain)["signatures"][ben["user_id"]]
+fits(ask("POST", f"{CLIENT}/keys/upload", {"device_keys": whole}, tablet["access_token"])[0] == 200, "another one comes with its approval")
+fits(ask("POST", f"{CLIENT}/room_keys/version", backup, tablet["access_token"])[0] == 200, "which counts")
+fits(ask("POST", f"{CLIENT}/delete_devices", uia | {"devices": ["SPARE2"]}, ben["access_token"])[0] == 200, "and is removed")
+fits(come(login | {"device_id": "SPARE2"})[0] == 403, "its name is taken for good too")
 
 
 # Files have an end for each person already.

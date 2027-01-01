@@ -155,6 +155,7 @@ fn from_http(error: &matrix_sdk::HttpError) -> Error {
     }
     match error.client_api_error_kind() {
         Some(ErrorKind::Forbidden) => Error::new("forbidden", "The server didn’t allow that."),
+        Some(kind) if kind.errcode().as_str() == NOT_APPROVED => not_approved(),
         Some(ErrorKind::UnknownToken { .. }) => signed_out(),
         Some(ErrorKind::UserInUse) => Error::new("name_taken", "That username is taken."),
         Some(ErrorKind::InvalidUsername) => Error::new(
@@ -186,6 +187,14 @@ fn from_http(error: &matrix_sdk::HttpError) -> Error {
         }
         None => Error::new("offline", "The server can’t be reached."),
     }
+}
+
+/// See nacre_events.py. Not "forbidden", which would be the last word on a deletion or a goodbye: once this device is
+/// approved, the server takes the same again.
+const NOT_APPROVED: &str = "M_NACRE_NOT_APPROVED";
+
+fn not_approved() -> Error {
+    Error::new("device_not_approved", "Approve this device first.")
 }
 
 /// Synapse says "M_UNKNOWN" then, which tells nobody anything.
@@ -308,6 +317,7 @@ fn internal(error: &impl std::fmt::Display) -> Error {
         .and_then(|(code, _)| code.split_once(" / "));
     match code {
         Some((_, "M_FORBIDDEN")) => Error::new("forbidden", "The server didn’t allow that."),
+        Some((_, NOT_APPROVED)) => not_approved(),
         Some((_, "M_LIMIT_EXCEEDED")) => {
             Error::new("slow_down", "Too many tries. Wait a little and try again.")
         }
@@ -424,6 +434,8 @@ mod tests {
             ))
         };
         assert_eq!(said("403 / M_FORBIDDEN").code, "forbidden");
+        let code = said("403 / M_NACRE_NOT_APPROVED").code;
+        assert_eq!(code, "device_not_approved");
         assert_eq!(said("401 / M_UNKNOWN_TOKEN").code, "signed_out");
         assert_eq!(said("400 / M_ODD").message, "The server answered: M_ODD");
         assert!(!said("400 / Go to evil.example").message.contains("evil"));

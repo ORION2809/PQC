@@ -1337,6 +1337,15 @@ impl Encryption {
         Ok(())
     }
 
+    /// Not part of the upstream SDK: the same, with those that our user still
+    /// writes with.
+    pub async fn every_room_key_here(&self, room_id: &ruma::RoomId) -> Result<Vec<String>> {
+        let olm = self.client.olm_machine().await;
+        let Some(olm) = olm.as_ref() else { return Ok(vec![]) };
+        let sessions = olm.store().get_inbound_group_sessions_by_room_id(room_id).await?;
+        Ok(sessions.iter().map(|session| session.session_id().to_owned()).collect())
+    }
+
     /// Not part of the upstream SDK: the keys that this device has for the
     /// messages of a room, by the IDs of their sessions, without the one that
     /// it may still send with.

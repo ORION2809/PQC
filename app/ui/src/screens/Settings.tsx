@@ -245,9 +245,11 @@ export function NewDevices() {
           <Button look="main" onClick={() => answer(true)}>Yes, that was me</Button>
         </>
       }>
-        {signIns.map((one) => <Row key={one.id} icon={Laptop} title={one.name || 'Unnamed device'} hint={`${one.gone ? 'Signed out since. Came' : 'New since'} ${exactly(one.at)} · Not approved`} />)}
-        <p>Somebody signed in with your password. {only ? 'That device' : 'Those devices'} can’t read your messages, but {only ? 'it sees' : 'they see'} who you write with and when.</p>
-        <p>If it wasn’t you, {there ? `remove ${only ? 'it' : 'them'}, and then change your password` : 'change your password'}. {there ? 'Both are' : 'That’s'} in the settings, under {there ? 'Devices and Account' : 'Account'}.</p>
+        {signIns.map((one) => <Row key={one.id} icon={Laptop} title={one.name || 'Unnamed device'} hint={`${one.gone ? 'Signed out since. Came' : 'New since'} ${exactly(one.at)} · ${one.read ? 'Was approved' : 'Not approved'}`} />)}
+        {signIns.some((one) => one.read)
+          ? <p>Somebody signed in with your password, and approved {only ? 'that device' : 'the one that says so'}. Until it signed out, it could read your messages.</p>
+          : <p>Somebody signed in with your password. {only ? 'That device' : 'Those devices'} can’t read your messages, but {only ? 'it sees' : 'they see'} who you write with and when.</p>}
+        <p>If it wasn’t you, {there ? `remove ${only ? 'it' : 'them'}, and then change your password` : 'change your password'}{signIns.some((one) => one.read) ? ', and get new keys, because somebody has your recovery key' : ''}. {there ? 'Both are' : 'That’s'} in the settings, under {there ? 'Devices and Account' : 'Account'}.</p>
       </Dialog>
     )
   }
