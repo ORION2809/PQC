@@ -1090,19 +1090,21 @@ impl Engine {
     /// Nothing is ever queued for a chat that isn't as it should be, or that
     /// nobody could read.
     pub(crate) async fn may_send(&self, room: &Room) -> Result<()> {
-        self.may_send_to(room, rooms::members(room)).await
+        self.may_send_to(room, rooms::members(room), false).await
     }
 
     /// The same for what waits in the queue, where it's asked once more before it goes out. On a bad
     /// line nobody should wait long until their message stands in the chat.
     async fn may_queue(&self, room: &Room) -> Result<()> {
-        self.may_send_to(room, rooms::members_soon(room)).await
+        self.may_send_to(room, rooms::members_soon(room), true)
+            .await
     }
 
     async fn may_send_to(
         &self,
         room: &Room,
         members: impl Future<Output = Result<Vec<RoomMember>>>,
+        is_asked_again: bool,
     ) -> Result<()> {
         let members = members.await?;
         // The server hears that something is about to be sent when it's asked for keys, and it can put somebody else
@@ -1110,7 +1112,12 @@ impl Engine {
         let shown = rooms::other_person(room).await;
         let fine = self.is_as_it_should_be(room, members);
         let (fine, keys) = tokio::join!(fine, self.must_have_keys(room));
-        fine?;
+        match fine {
+            // The server has to say who somebody is, and can't be reached. The message waits for it in the queue, and
+            // there everything is looked at once more.
+            Err(error) if is_asked_again && error.is_for_now() => (),
+            fine => fine?,
+        }
         keys?;
         if rooms::other_person(room).await != shown {
             return Err(Error::new(

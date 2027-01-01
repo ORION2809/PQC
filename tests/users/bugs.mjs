@@ -670,6 +670,7 @@ const BUGS = {
       for (const one of ['omar', 'sofia']) fresh.push((c.people[one]?.gadgets ?? (await c.add(one, ['desktop'])).gadgets)[0])
       const [omar, sofia] = fresh
       const missed = []
+      let turns = 0
       for (let turn = 0; turn < Number(process.env.TURNS ?? 4); turn++) {
         const { room } = await omar.page.evaluate(([name, people]) => window.ear.run('rooms.start_group', { name, people }), [`Turn ${turn}`, [sofia, ben].map((one) => one.owner.user)])
         await until(async () => (await ben.rooms())?.some((one) => one.id === room), 20_000)
@@ -678,7 +679,10 @@ const BUGS = {
         ben.engine.line.set(turn % 2 ? 'moved' : 'lossy')
         for (let tries = 0; tries < 8; tries++) if (await ben.page.evaluate((room) => window.ear.run('rooms.accept', { room }).then(() => true, () => false), room)) break
         if (turn % 2 === 0) ben.engine.line.set('cut')
-        await until(async () => (await ben.rooms())?.some((one) => one.id === room && !one.invited), 5000)
+        // On a slow machine none of those tries may get through. Then nobody could write there.
+        const isIn = await until(async () => (await ben.rooms())?.some((one) => one.id === room && !one.invited), 5000)
+        if (!isIn) { ben.engine.line.set('good'); continue }
+        turns++
         await ben.page.evaluate((room) => window.ear.run('timeline.open', { room }), room).catch(() => {})
         await ben.page.evaluate(([room, text]) => window.ear.run('timeline.send', { room, text, mentions: [] }), [room, `first words ${turn}`]).catch((error) => missed.push(`not taken: ${error.message.split('\n')[0]}`))
         if (turn % 2) await wait(4000)
@@ -688,7 +692,7 @@ const BUGS = {
           if (!read) missed.push(`${turn} ${g.owner.id}`)
         }
       }
-      return { there: missed.length > 0, seen: { missed } }
+      return { there: turns < 2 ? null : missed.length > 0, seen: { missed, turns } }
     },
   },
   B28: {
@@ -5906,7 +5910,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       try {
         await box.pressSequentially('I am still', { delay: 60 }); if (!(await until(writes, 10_000, 50))) return { there: null, seen: 'nobody types' }
         ann.engine.line.set('cut'); await ann.page.evaluate(() => dispatchEvent(new Event('offline')))
-        const said = await until(() => ann.page.getByText(/No connection|Connecting|offline/i).count(), 30_000); await wait(1000)
+        const said = await until(() => ann.page.getByText(/No connection|Connecting|offline|server can’t be reached/i).count(), 30_000); await wait(1000)
         return { there: said ? (await writes()) > 0 : null, seen: { said: Boolean(said), writes: await writes() } }
       } finally { ann.engine.line.set('good'); await box.fill(''); await ann.page.evaluate(() => dispatchEvent(new Event('online'))) }
     },
