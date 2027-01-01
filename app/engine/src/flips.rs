@@ -9,12 +9,15 @@ use std::{
     time::Duration,
 };
 
-use matrix_sdk::{Client, Room, ruma::OwnedRoomId, ruma::RoomId};
+use matrix_sdk::{
+    Client, Room,
+    ruma::{OwnedEventId, OwnedRoomId, RoomId},
+};
 use matrix_sdk_ui::sync_service::State;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Active, Engine, Result, error::Error, rooms};
+use crate::{Active, Engine, Result, error::Error, reads, rooms};
 
 const STORE_KEY: &[u8] = b"nacre.untold_flips";
 /// The server repeats it within a moment. What it says after that counts.
@@ -33,6 +36,9 @@ struct Flip {
     room: OwnedRoomId,
     what: What,
     on: bool,
+    /// How far the chat was read when it was marked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    read: Option<OwnedEventId>,
     /// The server knows it, and may not have repeated it yet.
     #[serde(skip)]
     told: bool,
@@ -151,6 +157,7 @@ impl Engine {
                 room: id.clone(),
                 what,
                 on,
+                read: reads::known(room),
                 told: false,
                 press,
             });
@@ -163,10 +170,45 @@ impl Engine {
 
     /// Whatever the server hasn't heard yet.
     pub(crate) fn tell_flips(&self, active: &Arc<Active>) {
-        let all = active.flips.all().clone();
-        for flip in all.into_iter().filter(|flip| !flip.told) {
+        let mut all = active.flips.all().clone();
+        all.retain(|flip| !flip.told);
+        let (marks, pins): (Vec<_>, _) = all
+            .into_iter()
+            .partition(|flip| flip.what == What::Marked && flip.on);
+        for flip in pins {
             self.tell_flip(active, flip.room, flip.what);
         }
+        if marks.is_empty() {
+            return;
+        }
+        let (engine, account) = (self.clone(), Arc::downgrade(active));
+        active.spawn(async move {
+            // The server's first answer says what was read on another device meanwhile.
+            tokio::time::sleep(reads::FIRST_NEWS).await;
+            let Some(active) = account.upgrade() else {
+                return;
+            };
+            for flip in marks {
+                let room = active.client.get_room(&flip.room);
+                let read = room.as_ref().and_then(reads::known);
+                if flip.read.is_none() || flip.read == read {
+                    engine.tell_flip(&active, flip.room, flip.what);
+                    continue;
+                }
+                // Another press can have come since.
+                let is_newest = active.flips.untold(&flip.room, flip.what);
+                if is_newest.is_some_and(|(_, press)| press == flip.press) {
+                    active
+                        .flips
+                        .forget(&active.client, &flip.room, flip.what)
+                        .await;
+                    let only = [flip.room].into();
+                    if let Ok(list) = rooms::list(&active, Some(&only)).await {
+                        engine.emit("rooms.list", list);
+                    }
+                }
+            }
+        });
     }
 
     fn tell_flip(&self, active: &Arc<Active>, id: OwnedRoomId, what: What) {

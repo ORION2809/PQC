@@ -5,12 +5,12 @@ import { Boundary } from '../parts/Boundary'
 import { Composer, type Editing } from '../parts/Composer'
 import { Busy, type Called, MessageRow, Note } from '../parts/Message'
 import { isThereToo, call, joinCall, setCamera } from '../call'
-import { run } from '../engine'
+import { listen, run } from '../engine'
 import { countsAsUnread, gist, inOneLine, isBubble, people, day, keysOf, withDays, OVER, shortName, shownState, exactly, counted } from '../format'
 import { twins } from '../names'
 import { goesInOrOut, howCallsEnded } from '../ended'
 import { inView, isCovered, OPEN_WINDOWS } from '../system'
-import { type Absence, absences, heardOf, keepHeard, lifeNow, answerOf, answersNothing, app, attempt, cameAsleep, chats, connection, draftOf, followed, identities, keepAnswer, keyNews, keepDraft, lastSleep, leftOver, loadOlder, markRead, NEW_AT_MOST, notToBeSent, openChat, openRoom, say, shorten, stillWaits, today, typing, useOne, usePart, useStore, waitingVoice, waitsThere, wantedEvent, rooms } from '../store'
+import { type Absence, absences, heardOf, keepHeard, lifeNow, answerOf, answersNothing, app, attempt, cameAsleep, chats, connection, draftOf, followed, identities, keepAnswer, keyNews, keepDraft, lastSleep, leftOver, loadOlder, markedHere, markRead, NEW_AT_MOST, notToBeSent, openChat, openRoom, say, shorten, stillWaits, today, typing, useOne, usePart, useStore, waitingVoice, waitsThere, wantedEvent, rooms } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
 
@@ -89,6 +89,7 @@ export function useRoomInfo(room: string) {
   const seen = useKeyNews(info)
   const load = useAsking(() => run<RoomInfo>('rooms.info', { room }), setInfo)
   useEffect(() => void load(), [room, load, seen])
+  useEffect(() => listen('people.blocked', () => void load()), [load])
   return [info, load, seen] as const
 }
 
@@ -826,9 +827,28 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
   }, [items, shown.length])
   // Whoever was at the end has seen them, also when nothing new came since.
   useEffect(() => { if (atEnd) setMissed(0) }, [atEnd])
+  // Read on another device of theirs, to the end.
+  const unreadBefore = useRef(room.unread)
+  useEffect(() => {
+    const were = unreadBefore.current
+    unreadBefore.current = room.unread
+    if (!were || room.unread || atEnd) return
+    gotTo.current = markOf(arrived)
+    setMissed(0)
+  }, [room.unread])
 
   // What waited to be sent can come first, and what others wrote meanwhile then goes above it.
   // And an older one can name this person since it was changed.
+  /** Marked as unread on another device while nobody looked at this one. Whoever comes back reads it. The news of it can come a moment after them. */
+  const marked = useRef(false)
+  const cameBack = useRef(0)
+  const [markCame, setMarkCame] = useState(0)
+  useEffect(() => {
+    if (!room.marked_unread) return void (marked.current = false, markedHere.delete(room.id))
+    if (markedHere.has(room.id)) return
+    marked.current = !inView() || Date.now() - cameBack.current < 10_000
+    if (marked.current && inView()) setMarkCame((n) => n + 1)
+  }, [room.marked_unread])
   const both = arrived && [...[arrived, shown.findLast((item) => item.event && countsAsUnread(item))].map((item) => item && keyOf(item)), room.mentions ?? 0].join(' ')
   useEffect(() => {
     if (lacks) return
@@ -842,22 +862,27 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
       if (!atEnd) return readHere.current()
       gotTo.current = markOf(arrived)
       saidRead.current = both
+      marked.current = false
       void markRead(room.id)
     }
     // Whoever marks the open chat as unread and comes back to the window later, or closes the settings
     // that lay over it, hasn't read it once more.
     const back = () => {
-      if (!(atEnd && !covered && !wanted && !fresh && inView() && arrived && saidRead.current === both)) return read()
+      if (!inView()) cameBack.current = 0
+      else if (!cameBack.current) cameBack.current = Date.now()
+      if (marked.current || !(atEnd && !covered && !wanted && !fresh && inView() && arrived && saidRead.current === both)) return read()
       away.current = false
     }
     back()
     addEventListener('focus', back)
+    addEventListener('blur', back)
     document.addEventListener('visibilitychange', back)
     return () => {
       removeEventListener('focus', back)
+      removeEventListener('blur', back)
       document.removeEventListener('visibilitychange', back)
     }
-  }, [both, atEnd, room.id, covered, Boolean(wanted), fresh, lacks])
+  }, [both, atEnd, room.id, covered, Boolean(wanted), fresh, lacks, markCame])
 
   // Messages that disappear go when their time comes, also without news.
   const nextEnd = Math.min(...[...shown, ...[...inUse.current.values()].map(({ item }) => item)].flatMap((item) => [item.expires_at, item.reply?.expires_at]).filter((at): at is number => !!at && at > now))

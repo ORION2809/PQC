@@ -6,7 +6,7 @@ import { code, run, words as problem } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
 import { hush, prepare, type Ready, VoiceRecorder } from '../media'
 import { asWritten, askedFor, byName, calledThen, direction, fileName, folded, hasWord, mentionedIn } from '../names'
-import { app, attempt, draftOf, dropVoice, isGoingOut, halfChanged, handOver, inHand, keepAnswer, keepChange, keepDraft, keepVoice, namedIn, leftBehind, leftChoosing, putBack, rooms, say, sendVoice, unsentFiles, unsentVoices, useOne, usePart, useStore, openRoom } from '../store'
+import { app, attempt, draftOf, dropVoice, elsewhere, isGoingOut, halfChanged, handOver, inHand, keepAnswer, keepChange, keepDraft, keepVoice, namedIn, leftBehind, leftChoosing, putBack, rooms, say, sendVoice, unsentFiles, unsentVoices, useOne, usePart, useStore, openRoom } from '../store'
 import { CLOSED } from '../phase'
 import { closedByApp, PHONE, watchDrops, whenHidden } from '../system'
 import type { Item, Person, RoomInfo, RoomSummary } from '../types'
@@ -126,15 +126,22 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
   /** A voice message that wasn't sent stands above the box, and not in its place. */
   const beside = useRef(false)
   const starting = useRef(false)
+  /** How often they have left the app. */
+  const left = useRef(0)
   async function record() {
     // A headset can take a moment. Whoever presses again meanwhile would get a second one that never ends.
     if (starting.current) return
     starting.current = true
     hush()
-    const before = inCall()
+    const before = inCall(), was = left.current
     const voice = await attempt(VoiceRecorder.start(() => {}))
     starting.current = false
     if (gone.current || (inCall() && !before)) return void voice?.cancel()
+    // They left before the microphone was ready. It would listen to nobody, or to what isn't for anybody.
+    if (voice && was !== left.current) {
+      say('The microphone was ready only after you had left Nacre, so nothing is recorded. Try again.')
+      return void voice.cancel()
+    }
     recording.current = voice ?? null
     setVoice(voice ?? null)
   }
@@ -147,7 +154,8 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
     inHand.add(here)
     return () => void inHand.delete(here)
   }, [busy])
-  const waits = () => {
+  const waits = (leaves = false) => {
+    if (leaves) left.current++
     const voice = recording.current
     if (!voice) return
     recording.current = null
@@ -158,10 +166,10 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
   // Android gives an app that isn't in front only silence. The rest of the message would be empty. An iPhone lets it
   // listen on, for calls, and somebody who reads their mail meanwhile doesn't expect that.
   // On a Mac the app goes on when its window is closed, and nobody would see that it still listens.
-  useEffect(() => whenHidden(() => waits()), [])
+  useEffect(() => whenHidden(() => waits(true)), [])
   useEffect(() => {
     if (!PHONE) return
-    const look = () => { if (document.visibilityState === 'hidden') waits() }
+    const look = () => { if (document.visibilityState === 'hidden') waits(true) }
     document.addEventListener('visibilitychange', look)
     return () => document.removeEventListener('visibilitychange', look)
   }, [])
@@ -417,7 +425,7 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
     const sent = await handOver(room.id, words, () => attempt(run('timeline.send', { room: room.id, text: words, reply_to, mentions: mentioned, disappearing }).then(() => true, (error) => {
       // An answer from long ago, and what it answers is neither here nor on the server any more.
       lost = !!editing && !editing.item.sender && code(error) === 'not_found'
-      throw lost ? new Error('What this answers isn’t here any more. Your words are back in the box, without it.') : error
+      throw lost ? new Error('What this answers isn’t here any more. Your words are back in the box, without it.') : elsewhere(room.id, 'Your message', error)
     })))
     if (sent) return
     const there = boxes.get(room.id)
@@ -639,6 +647,13 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
         <IconButton icon={Paperclip} label="Attach files" onClick={() => {
           choosing.current = true
           chooser.current = picker.current
+          const input = picker.current!
+          // A voice message can take the place of the text box meanwhile, and then the page doesn't hear what was chosen.
+          input.onchange = () => {
+            if (input.isConnected || gone.current) return
+            choosing.current = false
+            add([...(input.files ?? [])])
+          }
           picker.current?.addEventListener('cancel', () => { choosing.current = false }, { once: true })
           picker.current?.click()
         }} disabled={editing?.kind === 'edit'} />
@@ -812,6 +827,8 @@ function SendFiles({ files, onPaste, mentionsOf, onLeft, onBack, stands, room, d
           continue
         }
         if (stopped()) return byLock(these.length - index)
+        // A long chat that nobody looks at is closed in the engine, also between two files.
+        await run('timeline.need', { room: room.id })
         await run('timeline.send_file', { room: room.id, ...ready, disappearing, caption: words || undefined, mentions: mentionsOf(words), reply_to: answers.current ?? undefined })
         went.current = true
         words = ''

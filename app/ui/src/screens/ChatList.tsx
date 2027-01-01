@@ -5,7 +5,7 @@ import { run } from '../engine'
 import { gist, OVER, shortName, when } from '../format'
 import { around, direction, isCalled } from '../names'
 import { missedCall } from '../notes'
-import { searched, app, asked, attempt, connection, followed, leftOver, ofAccount, openChat, openRoom, readReceipts, rooms, stillWaits, today, typing, useOne, useStore } from '../store'
+import { searched, app, asked, attempt, connection, followed, leftOver, markedHere, ofAccount, openChat, openRoom, readReceipts, rooms, stillWaits, today, typing, useOne, useStore } from '../store'
 import type { Content, RoomSummary } from '../types'
 import { sameNames, whose, wrote } from '../whose'
 import type { Sheet } from './Home'
@@ -372,6 +372,7 @@ function Invite({ room, onDecline }: { room: RoomSummary; onDecline: () => void 
 
 function RoomMenu({ room, x, y, onClose }: { room: RoomSummary; x: number; y: number; onClose: () => void }) {
   const flip = (command: string, on: boolean) => () => void attempt(run(command, { room: room.id, on }))
+  const mark = () => { markedHere.add(room.id); flip('rooms.mark_unread', true)() }
   const unread = isUnread(room)
   return (
     <Menu
@@ -386,7 +387,7 @@ function RoomMenu({ room, x, y, onClose }: { room: RoomSummary; x: number; y: nu
               // The list stays on the screen: nobody asked to see the chat.
               await attempt(run('timeline.need', { room: room.id }).then(() => run('timeline.read', { room: room.id, quietly: !readReceipts.get() })))
             } }
-          : { icon: Mail, label: 'Mark as unread', run: flip('rooms.mark_unread', true) },
+          : { icon: Mail, label: 'Mark as unread', run: mark },
         room.pinned ? { icon: PinOff, label: 'Unpin', run: flip('rooms.pin', false) } : room.over ? null : { icon: Pin, label: 'Pin', run: flip('rooms.pin', true) },
         room.over ? null : room.muted ? { icon: Bell, label: 'Unmute', run: flip('rooms.mute', false) } : { icon: BellOff, label: 'Mute', run: flip('rooms.mute', true) },
         room.archived ? { icon: ArchiveRestore, label: 'Take out of the archive', run: flip('rooms.archive', false) } : room.over ? null : { icon: Archive, label: 'Archive', run: flip('rooms.archive', true) },

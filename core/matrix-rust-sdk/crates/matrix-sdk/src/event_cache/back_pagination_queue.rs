@@ -830,7 +830,9 @@ mod tests {
     };
     use matrix_sdk_common::cross_process_lock::CrossProcessLockConfig;
     use matrix_sdk_test::{JoinedRoomBuilder, TestRoom, async_test, event_factory::EventFactory};
-    use ruma::{EventId, RoomId, event_id, user_id};
+    use ruma::{
+        EventId, RoomId, event_id, events::room::message::RedactedRoomMessageEventContent, user_id,
+    };
 
     use super::{
         BackPaginationLimit, BackPaginationRequest, BackPaginationStopReason, History,
@@ -1222,13 +1224,22 @@ mod tests {
         let known = JoinedRoomBuilder::new(room_id).add_timeline_event(message("$1"));
         server.sync_room(&client, known).await;
 
+        // In the post-quantum mode a server that leaves the deletion out changes
+        // nothing any more. Without that mode the server's word counts, and an
+        // honest one gives out what it has deleted without its words.
+        let deleted = if cfg!(feature = "post-quantum") {
+            message("$1").into_raw_timeline()
+        } else {
+            f.redacted(client.user_id().unwrap(), RedactedRoomMessageEventContent::new())
+                .event_id(event_id!("$1"))
+                .into_raw_timeline()
+        };
         server
             .mock_room_messages()
             .match_from("missed")
-            .ok(RoomMessagesResponseTemplate::default().end_token("before").events(vec![
-                message("$2").into_raw_timeline(),
-                message("$1").into_raw_timeline(),
-            ]))
+            .ok(RoomMessagesResponseTemplate::default()
+                .end_token("before")
+                .events(vec![message("$2").into_raw_timeline(), deleted]))
             .mount()
             .await;
         disk.fail_one_write_after(Some(good));

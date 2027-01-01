@@ -222,6 +222,9 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
       const { members } = await run<{ members: { user: string }[] }>('calls.members', { room: ring.room }).catch(() => ({ members: null }))
       there = !members || members.some(({ user }) => user === ring.from || (room?.direct === false && user !== ring.me))
     }
+    // Answered on another device a moment ago, and it still rings here. Two microphones of one call in the same room howl.
+    const { members: now } = await run<{ members: { user: string; since: number }[] }>('calls.members', { room: ring.room }).catch(() => ({ members: [] }))
+    const twice = now.some(({ user, since }) => user === ring.me && since > ring.began - 5000)
     // Declined meanwhile, here or elsewhere, or it has stopped.
     if (!ringing.get().includes(ring)) return
     stopRinging(ring)
@@ -233,7 +236,8 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
     // Behind the call nobody sees the chat, and on this person's other devices it would stand there as a
     // missed one. Whatever else is unread stays unread. The call itself isn't counted there.
     if (!room.unread) void markRead(ring.room, { event: ring.event })
-    await attempt(joinCall(room, video, { rings: false, answers: ring }))
+    await attempt(joinCall(room, video, { rings: false, answers: ring, mic: !twice }))
+    if (twice) say('You answered on another device too, so your microphone is off on this one.')
   }
   return (
     <dialog ref={box} tabIndex={-1} className="incoming" onFocus={({ relatedTarget: from }) => { if (from instanceof HTMLElement && !box.current?.contains(from)) wrote.current = from }} onCancel={(event) => event.preventDefault()} onKeyDown={(event) => event.key === 'Escape' && event.preventDefault()} role="alertdialog" aria-label={`Call from ${ring.room_name}`} data-testid="incoming">

@@ -272,6 +272,8 @@ export function answersNothing(room: string, event: string) {
   const files = unsentFiles.get(room)
   if (files?.reply_to === event) unsentFiles.set(room, { ...files, reply_to: null })
 }
+/** Chats that were marked as unread on this device. Another device's mark is a new one for whoever comes back to the chat. */
+export const markedHere = new Set<string>()
 /** Files that are on their way to the engine. */
 export const goingOut = new Set<unknown>()
 /** Until the engine has it, closing the app or signing out asks first. */
@@ -287,11 +289,18 @@ export const inHand = new Set<unknown>()
 export const beingWritten = new Set<unknown>()
 /** What only this page knows, and what is gone when the app ends. */
 export const wouldLose = () => inHand.size > 0 || goingOut.size > 0 || unsentFiles.size > 0 || Object.keys(unsentVoices.get()).length > 0
+/** They read something else by now, and would take it for that. */
+export function elsewhere(room: string, what: string, error: unknown) {
+  const chat = openRoom.get() === room ? undefined : rooms.get()?.find((one) => one.id === room)
+  return chat ? { code: code(error), message: `${what} ${chat.direct ? 'to' : 'in'} “${chat.name}” wasn’t sent, and waits there. ${words(error)}` } : error
+}
 export async function sendVoice(room: string, voice: Voice, about: Answers & { disappearing?: number }) {
   const now = life
   dropVoice(room, voice)
   const ready = { ...voice, reply_to: about.reply_to ?? voice.reply_to }
-  const sent = await attempt(isGoingOut(run('timeline.send_file', { room, ...about, ...ready }).then(() => true)))
+  // A long chat that nobody looks at is closed in the engine.
+  const send = run('timeline.need', { room }).then(() => run('timeline.send_file', { room, ...about, ...ready })).then(() => true, (error) => { throw elsewhere(room, 'Your voice message', error) })
+  const sent = await attempt(isGoingOut(send))
   if (!sent && life === now) letWait(room, ready)
   // The app locked at that moment, and may be open again by now.
   else if (!sent && shut()) voicesLeft++
@@ -378,7 +387,10 @@ export async function keepVoice(room: string, voice: VoiceRecorder, reply_to?: s
     if (shut() && voice.elapsed() >= 1000) voicesLeft++
     return void voice.cancel()
   }
-  const ready = await voice.finish().catch(() => null)
+  const ready = await voice.finish().catch((error) => {
+    if (life === now && !CLOSED.includes(app.get().phase)) say(words(error), 'error')
+    return null
+  })
   if (!ready || life !== now || gone.has(room)) return
   if (rooms.get()?.find((one) => one.id === room)?.over) return say('Your voice message isn’t sent, because nothing can be sent to this chat any more.', 'error')
   letWait(room, { ...ready, reply_to })
