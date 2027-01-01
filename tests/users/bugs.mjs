@@ -12725,7 +12725,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       const media = await lines(ann), seen = {}, { page } = ann, leave = async (g) => { if ((await g.look()).call) await g.button('Leave the call').first().click().catch(() => {}) }
       try {
         await ann.enter(pair); await ann.button('Voice call').first().click(); await ben.button('Answer').first().click({ timeout: 30_000 }); await page.locator('section.call[data-status=on]').waitFor({ timeout: 40_000 }); await ann.button('Make the call small').click(); await page.getByTestId('small-call').waitFor()
-        const name = () => page.locator('.small-call-main').evaluate((one) => one.getAttribute('aria-label') ?? one.textContent); seen.first = await name(); await wait(2300); seen.then = await name()
+        const name = () => page.locator('.small-call-main').evaluate((one) => { if (one.getAttribute('aria-label')) return one.getAttribute('aria-label'); const said = one.cloneNode(true); said.querySelectorAll('[aria-hidden]').forEach((hidden) => hidden.remove()); return said.textContent }); seen.first = await name(); await wait(2300); seen.then = await name()
         await media.fail(99); await page.evaluate(() => window.media.forEach((one) => one.close())); seen.said = Boolean(await until(async () => (await page.locator('.small-call [role=status]').allInnerTexts()).includes('Reconnecting…'), 20_000))
         return { there: seen.first !== seen.then || !seen.said, seen }
       } finally { await media.fail(0); await media.back(); await leave(ann); await leave(ben) }
@@ -12983,6 +12983,28 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         await page.touchscreen.tap(200, 300).catch(() => {}); await ben.button('Mute').first().click({ timeout: 8000 }); await until(quiet, 8000); await own(true); await wait(600); await own(false); await wait(2500); seen.stays = Boolean(await quiet())
       } finally { await page.evaluate(() => sessionStorage.removeItem('android')); await leave(ben); await leave(ann); await ben.reload() }
       return { there: seen.before ? null : !seen.muted || !seen.back || !seen.stays || !seen.says || !seen.tells, seen }
+    },
+  },
+  B1706: {
+    words: 'The small call’s button says another name to a screen reader than the one that stands on it, so whoever speaks to their computer can’t press it',
+    async run({ ann, ben, pair }) {
+      const seen = {}, { page } = ann, leave = async (g) => { if ((await g.look()).call) await g.button('Leave the call').first().click().catch(() => {}) }
+      try {
+        await ann.enter(pair); await ben.enter(pair); await ann.button('Voice call').first().click(); await ben.button('Answer').first().click({ timeout: 30_000 }); await page.locator('section.call[data-status=on]').waitFor({ timeout: 40_000 }); await page.mouse.move(300, 300); await ann.button('Make the call small').first().click().catch(() => page.keyboard.press('Escape')); await page.locator('.small-call-main').waitFor({ timeout: 8000 })
+        await page.evaluate(readFileSync(new URL('../../app/ui/node_modules/axe-core/axe.min.js', import.meta.url), 'utf8')); seen.axe = await page.evaluate(async () => (await window.axe.run('.small-call', { resultTypes: ['violations'] })).violations.map((one) => `${one.id}: ${one.help}`))
+        return { there: seen.axe.length > 0, seen }
+      } finally { await leave(ann); await leave(ben); await ann.reload() }
+    },
+  },
+  B1707: {
+    words: 'In a narrow window on a computer, whoever opens a chat with the keyboard can’t write at once: the title has the keyboard',
+    async run({ ann, pair }) {
+      const seen = {}, { page } = ann, size = page.viewportSize(); await page.setViewportSize({ width: 600, height: 800 }); await ann.home()
+      try {
+        // The chat itself can take a moment.
+        await ann.reload(); await ann.home(); const lies = await tamper(ann, { 'timeline.open': { wait: 1200 } }); const row = page.locator('.chat-list .chat-row').first(); await row.focus(); await page.keyboard.press('Enter'); seen.writes = Boolean(await until(() => page.evaluate(() => document.activeElement?.tagName === 'TEXTAREA'), 6000)); seen.at = await page.evaluate(() => document.activeElement?.className); await lies.honest()
+      } finally { await page.setViewportSize(size ?? { width: 1200, height: 800 }); await ann.reload() }
+      return { there: !seen.writes, seen }
     },
   },
 }

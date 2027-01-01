@@ -530,9 +530,10 @@ function SmallCall({ now }: { now: Call }) {
   return (
     <div className="small-call" data-testid="small-call">
       {/* Its words change every second, and a screen reader would say them each time. */}
-      <button type="button" className="small-call-main" aria-label={`Open the call with ${now.name}${sends || only}`} onClick={() => call.set({ ...now, small: false })}>
+      <button type="button" className="small-call-main" onClick={() => call.set({ ...now, small: false })}>
+        <span className="unseen">Open the call with {now.name}{sends || only}</span>
         {picture ? <Picture key={`${picture.identity} ${Boolean(picture.screen)}`} track={(picture.screen ?? picture.camera)!} contain={Boolean(picture.screen)} /> : <Avatar name={now.name} seed={now.contact ?? now.room} url={now.avatar} size={38} />}
-        <span><b>{now.name}</b><small aria-hidden>{statusWords(now) || clock}{sends || only}</small></span>
+        <span aria-hidden><b>{now.name}</b><small>{statusWords(now) || clock}{sends || only}</small></span>
         <Maximize2 size={16} aria-hidden />
       </button>
       <span className="unseen" role="status">{statusWords(now)}</span>

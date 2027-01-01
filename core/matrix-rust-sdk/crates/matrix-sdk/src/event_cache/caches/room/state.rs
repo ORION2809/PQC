@@ -122,6 +122,10 @@ pub struct RoomEventCacheState {
     /// missed.
     send_queue_events_missed_by_sync: Vec<OwnedEventId>,
 
+    /// Not part of the upstream SDK: what comes next as if sync had told it is an
+    /// event that was here already.
+    pub(super) only_looks_again: bool,
+
     /// Not part of the upstream SDK: the newest event of an answer that this
     /// room began with, because it was opened before sync told anything of it.
     /// A sync that was on its way at that moment knows less than that answer.
@@ -247,6 +251,7 @@ impl RoomEventCacheState {
             room_version_rules,
             waited_for_initial_prev_token: false,
             send_queue_events_missed_by_sync: Vec::new(),
+            only_looks_again: false,
             began_with_an_answer_up_to: None,
             subscribers_handle: Default::default(),
             back_pagination_queue,
@@ -753,16 +758,18 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         // The last one before it that the answer has too, or that was added.
         let mut before: Option<Event> = None;
         // Our own copy of what we sent has the time at which its answer was here, and
-        // somebody can have written in between. So it says nothing about others.
-        let is_own = |event: &Event| event.sender().is_some_and(|it| it == self.state.own_user_id);
+        // somebody can have written in between. Only the server's copy has the right one.
+        
+        let heard_at = |event: &Event, events: &[Event]| {
+            let it = events.iter().find(|one| one.event_id() == event.event_id());
+            it.filter(|one| !one.waiting_on_remote_echo).and_then(|one| one.timestamp())
+        };
         let mut last_heard = None;
         for (index, (place, event, in_memory)) in known.iter().cloned().enumerate() {
             let Some(event_id) = event.event_id().map(ToOwned::to_owned) else { continue };
             let told = if in_memory { &*in_memory_events } else { &*in_store_events };
             if place_of(told, &event) == Some(place) {
-                if !is_own(&event) {
-                    last_heard = event.timestamp();
-                }
+                last_heard = heard_at(&event, events).or(last_heard);
                 before = Some(event);
                 continue;
             }
@@ -787,7 +794,7 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
             };
             let newer = events[after..]
                 .iter()
-                .position(|one| !is_own(one) && one.timestamp() > event.timestamp());
+                .position(|one| !one.waiting_on_remote_echo && one.timestamp() > event.timestamp());
             // Behind it can be ours alone. It doesn't pass the next one that stands
             // behind it here.
             let next = known[index + 1..].iter().find_map(|(place, one, in_memory)| {
@@ -1052,6 +1059,7 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         .await?;
 
         let from_send_queue = events.iter().any(|event| event.waiting_on_remote_echo);
+        let looks_again = mem::take(&mut self.state.only_looks_again);
 
         all_duplicates = all_duplicates
             && self.state.room_linked_chunk.stand_in_this_order(
@@ -1135,7 +1143,9 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         // were skipped by a gappy sync.
         let mut missed_twice = Vec::new();
 
-        if !from_send_queue {
+        // Not part of the upstream SDK: whoever looks at a known event again brings no
+        // answer of the server, and misses nothing.
+        if !from_send_queue && !looks_again {
             let missed_once = mem::take(&mut self.state.send_queue_events_missed_by_sync);
 
             send_queue_events.retain(|(position, event_id, event)| {

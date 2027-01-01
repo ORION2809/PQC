@@ -89,8 +89,9 @@ export function Home() {
     if (room) {
       last.current = room
       // There the row that was tapped is gone, and a screen reader would say nothing of the chat that came instead.
+      // With a mouse or a keyboard the text box takes it, as soon as it's there.
       const at = document.activeElement
-      if (matchMedia('(max-width: 760px)').matches && (!at || at === document.body || at.closest('.chat-list'))) document.querySelector<HTMLElement>('.conversation-title')?.focus({ preventScroll: true })
+      if (matchMedia('(max-width: 760px) and (pointer: coarse)').matches && (!at || at === document.body || at.closest('.chat-list'))) document.querySelector<HTMLElement>('.conversation-title')?.focus({ preventScroll: true })
       return
     }
     const at = last.current

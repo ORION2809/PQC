@@ -565,8 +565,11 @@ mod every_way_to_hear_of_events {
 
     use super::{
         super::{
-            super::{read_receipts::MaybeReceiptEventContent, states::ReloadPreprocessing},
-            RoomEventCache,
+            super::{
+                EventsOrigin, TimelineVectorDiffs, read_receipts::MaybeReceiptEventContent,
+                states::ReloadPreprocessing,
+            },
+            RoomEventCache, RoomEventCacheUpdate, Subscriber,
         },
         LoadMoreEventsBackwardsOutcome, PaginatedCache,
     };
@@ -590,6 +593,27 @@ mod every_way_to_hear_of_events {
         /// Whether our user has blocked somebody. What that person wrote is left
         /// out then, though it counts as told.
         blocks: bool,
+    }
+
+    fn others() -> [&'static UserId; 3] {
+        [user_id!("@other:localhost"), user_id!("@one:localhost"), user_id!("@more:localhost")]
+    }
+
+    /// Somebody has the chat open, and gets only what has changed in it.
+    struct Reader(eyeball_im::Vector<TimelineEvent>, Subscriber<RoomEventCacheUpdate>);
+
+    impl Reader {
+        fn ids(&mut self) -> Vec<String> {
+            while let Ok(update) = self.1.try_recv() {
+                if let RoomEventCacheUpdate::UpdateTimelineEvents(TimelineVectorDiffs {
+                    diffs, ..
+                }) = update
+                {
+                    diffs.into_iter().for_each(|diff| diff.apply(&mut self.0));
+                }
+            }
+            self.0.iter().map(|event| number_of(event).to_owned()).collect()
+        }
     }
 
     fn blocked() -> &'static UserId {
@@ -696,12 +720,13 @@ mod every_way_to_hear_of_events {
         let mut unconfirmed: Vec<TimelineEvent> = Vec::new();
         let mut answer: Option<(usize, Option<Timeline>)> = None;
         let mut page: Option<(Option<String>, Vec<TimelineEvent>, Option<String>)> = None;
+        let mut reader: Option<Reader> = None;
         let steps = 4 + dice.below(24);
 
         // A piece of a chat holds 128 events. Some begin close to the end of one.
         if disk.is_some() && dice.below(2) == 0 {
             for _ in 0..(110 + dice.below(24)) {
-                server.takes(user_id!("@other:localhost"));
+                server.takes(others()[dice.below(3)]);
             }
             position = server.events.len();
             story.push(format!("begins with {position}"));
@@ -731,7 +756,7 @@ mod every_way_to_hear_of_events {
                     let count = 1 + dice.below(4);
                     story.push(format!("others write {count}"));
                     for _ in 0..count {
-                        server.takes(user_id!("@other:localhost"));
+                        server.takes(others()[dice.below(3)]);
                     }
                 }
                 3 | 4 => {
@@ -808,11 +833,36 @@ mod every_way_to_hear_of_events {
                 11 => {
                     story.push("the memory is emptied".to_owned());
                     let mut state = cache.inner.state.write().await.unwrap();
-                    let _ = state.reload(ReloadPreprocessing::None).await.unwrap();
+                    let diffs = state.reload(ReloadPreprocessing::None).await.unwrap();
+                    state.update_sender.send(
+                        RoomEventCacheUpdate::UpdateTimelineEvents(TimelineVectorDiffs {
+                            diffs,
+                            origin: EventsOrigin::Cache,
+                        }),
+                        None,
+                    );
                 }
                 _ => {}
             }
-            story.push(format!("   {}", ids(&cache).await.join(" ")));
+            let now = ids(&cache).await;
+            story.push(format!("   {}", now.join(" ")));
+            if reader.is_none() && dice.below(5) == 0 {
+                story.push("somebody opens the chat".to_owned());
+                let (events, news) = cache.subscribe().await.unwrap();
+                reader = Some(Reader(events.into_iter().collect(), news));
+            }
+            if let Some(reader) = &mut reader {
+                let (now, sees) = (ids(&cache).await, reader.ids());
+                // What wasn't saved in the last step is told with the next one.
+                let saved = !story[story.len().saturating_sub(3)..].iter().any(|said| said.contains(" saved"));
+                if sees != now && saved {
+                    return Some(format!(
+                        "MISSING for the reader, seed {seed}\n{}\n=> {}",
+                        story.join("\n"),
+                        sees.join(" ")
+                    ));
+                }
+            }
         }
 
         if let Some(disk) = disk {
