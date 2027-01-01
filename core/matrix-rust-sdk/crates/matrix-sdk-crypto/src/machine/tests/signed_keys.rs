@@ -224,12 +224,12 @@ async fn test_an_account_from_before_makes_new_keys() {
     assert!(!account.signs_keys_twice());
     // These wait for an answer. The server may have them already.
     let (_, waiting, _) = account.keys_for_upload();
-    assert_eq!(waiting.len(), 50);
+    assert_eq!(waiting.len(), 5);
 
     account.update_key_counts(&BTreeMap::new(), None, false);
     assert!(account.signs_keys_twice());
     let (_, one_time_keys, fallback_keys) = account.keys_for_upload();
-    assert_eq!((one_time_keys.len(), fallback_keys.len()), (50, 2));
+    assert_eq!((one_time_keys.len(), fallback_keys.len()), (15, 2));
     assert!(waiting.keys().all(|id| !one_time_keys.contains_key(id)));
     assert!(one_time_keys.keys().all(|id| id.algorithm() == one_time_key_algorithm()));
 

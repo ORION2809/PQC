@@ -359,20 +359,26 @@ async function firstFrame(file: Blob): Promise<Partial<Ready>> {
     video.playsInline = true
     video.src = url
     await new Promise((resolve, reject) => {
-      video.onloadeddata = resolve
+      // An iPhone loads no picture by itself, only once somebody looks for a place in it.
+      video.onloadedmetadata = resolve
       video.onerror = reject
       setTimeout(reject, 5000)
     })
-    video.currentTime = Math.min(0.1, video.duration / 2)
-    await new Promise((resolve) => {
-      video.onseeked = resolve
-      setTimeout(resolve, 1500)
-    })
-    const small = await shrink(video, video.videoWidth, video.videoHeight, 640, 0.72)
-    return {
+    const long = Number.isFinite(video.duration)
+    const about = {
       width: video.videoWidth,
       height: video.videoHeight,
-      duration: Number.isFinite(video.duration) ? Math.round(video.duration * 1000) : undefined,
+      duration: long ? Math.round(video.duration * 1000) : undefined,
+    }
+    await new Promise((resolve) => {
+      video.onseeked = resolve
+      video.currentTime = long ? Math.min(0.1, video.duration / 2) : 0.1
+      setTimeout(resolve, 4000)
+    })
+    if (video.readyState < video.HAVE_CURRENT_DATA || !about.width) return about
+    const small = await shrink(video, video.videoWidth, video.videoHeight, 640, 0.72)
+    return {
+      ...about,
       thumbnail: await toBase64(small.blob),
       thumbnail_width: small.width,
       thumbnail_height: small.height,

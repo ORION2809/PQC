@@ -1565,22 +1565,37 @@ pub(crate) async fn picture_it(room: &Room, picture: Picture) -> Result<()> {
     Ok(())
 }
 
-/// The picture that somebody signed.
-pub(crate) async fn signed_picture(room: &Room) -> Option<Picture> {
-    let book: Book = load(&room.client(), &key(room)).await.ok()?;
-    Some(book.pictured?.picture)
-}
+/// By then the news after a break are there.
+pub(crate) const NEWS: Duration = Duration::from_secs(3);
 
-/// The server doesn't take a new picture, and the others don't count it. So the one before is back.
-pub(crate) async fn picture_as_before(room: &Room, before: Option<Picture>) -> Result<()> {
-    if let Some(before) = before {
-        return picture_it(room, before).await;
+/// The server didn't take a name that this user gave the group, because they aren't an admin any more, and the others
+/// don't count it either. What the server says stands until somebody signs another one.
+pub(crate) async fn not_named(room: &Room, refused: &str) -> Result<bool> {
+    if may_set(room, room.own_user_id(), StateEventType::RoomName).await
+        || name(room).await.as_deref() != Some(refused)
+    {
+        return Ok(false);
     }
+    let now = room.name().map(|name| Named { name, at: 0 });
     change(room, |book| {
-        (book.pictured, book.pictured_here) = (None, false);
+        (book.named, book.named_here, book.named_unsure) = (now, false, true);
     })
     .await?;
-    Ok(())
+    Ok(true)
+}
+
+/// The same for a picture, or for none.
+pub(crate) async fn not_pictured(room: &Room, refused: Option<&str>) -> Result<bool> {
+    if may_set(room, room.own_user_id(), StateEventType::RoomAvatar).await
+        || picture(room, None).await.as_deref() != refused
+    {
+        return Ok(false);
+    }
+    change(room, |book| {
+        (book.pictured, book.pictured_here, book.pictured_unsure) = (None, false, false);
+    })
+    .await?;
+    Ok(true)
 }
 
 /// What the group looks like, if somebody in it signed that, or else as the server says.

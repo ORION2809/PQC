@@ -11420,8 +11420,8 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       const now = Date.now() % 10000, [amy, bea] = [await c.add(`amy${now}`, ['desktop']), await c.add(`bea${now}`, ['desktop'])], [ann] = amy.gadgets, [ben] = bea.gadgets, room = await c.together(amy, [bea, await c.add(`cat${now}`, ['desktop'])], 'Dinner'), seen = {}
       const name = async (g) => (await g.rooms())?.find((one) => one.id === room)?.name, admin = async () => (await ask(ben, 'rooms.info', { room })).people?.find((one) => one.me)?.admin
       await ask(ann, 'rooms.set_role', { room, user: bea.user, admin: true }); if (!await until(admin, 20_000)) return { there: null, seen: 'never an admin' }
-      await wait(9000); ben.engine.line.set('cut'); await wait(1500); await ask(ann, 'rooms.set_role', { room, user: bea.user, admin: false }); seen.said = await ask(ben, 'rooms.change', { room, name: 'Friday dinner' }); seen.meanwhile = await name(ben)
-      await wait(2000); ben.engine.line.set('good'); seen.back = Boolean(await until(async () => (await name(ben)) === 'Dinner', 60_000)); seen.toast = (await ben.look()).toasts?.map((one) => one.text); seen.others = await name(ann)
+      await wait(9000); ben.engine.line.set('cut'); await wait(1500); await ask(ann, 'rooms.set_role', { room, user: bea.user, admin: false }); await ask(ann, 'rooms.change', { room, name: 'Cake' }); await wait(1500); seen.said = await ask(ben, 'rooms.change', { room, name: 'Friday dinner' }); seen.meanwhile = await name(ben)
+      await wait(2000); ben.engine.line.set('good'); seen.back = Boolean(await until(async () => (await name(ben)) === 'Cake', 60_000)); seen.toast = (await ben.look()).toasts?.map((one) => one.text); seen.others = await name(ann)
       return { there: seen.meanwhile !== 'Friday dinner' ? null : !seen.back, seen }
     },
   },
@@ -11448,11 +11448,13 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
     },
   },
   B879: {
-    words: 'A call whose ring reaches none of the other one’s devices says “Ringing…” for a minute, and then that they didn’t answer',
-    async run({ ann, ben, pair }) {
-      const seen = {}, state = async () => (await ann.page.locator('.call').first().innerText({ timeout: 3000 }).catch(() => '')).replace(/\s+/g, ' '); await ann.enter(pair); await ben.home(); ann.engine.line.forgot = /\/sendToDevice\//
-      try { await ann.button('Voice call').first().click(); seen.way = []; seen.says = await until(async () => { const now = await state(), toasts = (await ann.look()).toasts?.map((one) => one.text); if (JSON.stringify(seen.way.at(-1)) !== JSON.stringify([now.slice(0, 80), toasts])) seen.way.push([now.slice(0, 80), toasts]); return /reached right now/.test(now) && now }, 20_000); seen.last = await state() } finally { ann.engine.line.forgot = null; await ann.button('Leave the call').first().click({ timeout: 3000 }).catch(() => {}) }
-      return { there: seen.says ? false : /Ringing/.test(seen.last) ? true : null, seen }
+    words: 'The other one has signed out everywhere. A call to them says “Ringing…” for a minute, and then that they didn’t answer',
+    async run(_, c) {
+      const now = Date.now() % 10000, kim = await c.add(`kip${now}`, ['desktop']), leo = await c.add(`leif${now}`, ['desktop']), [hers] = kim.gadgets, [his] = leo.gadgets, room = await c.together(kim, [leo]), seen = {}
+      const state = async () => (await hers.page.locator('.call').first().innerText({ timeout: 2000 }).catch(() => '')).replace(/\s+/g, ' ')
+      seen.out = await ask(his, 'account.logout', {}); await wait(3000); await hers.enter(room); await hers.button('Voice call').first().click()
+      seen.says = await until(async () => { const now = await state(); return /reached right now/.test(now) && now }, 15_000); seen.last = await state(); seen.toasts = (await hers.look()).toasts?.map((one) => one.text)
+      await hers.button('Leave the call').first().click({ timeout: 3000 }).catch(() => {}); return { there: seen.says ? false : /Ringing/.test(seen.last) ? true : null, seen }
     },
   },
   B880: {

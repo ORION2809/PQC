@@ -94,8 +94,7 @@ async fn test_getting_most_recent_session() {
     )
     .await;
 
-    for _ in 0..10 {
-        let (key_id, one_time_key) = one_time_keys.pop_first().unwrap();
+    while let Some((key_id, one_time_key)) = one_time_keys.pop_first() {
 
         create_session(
             &alice_machine,

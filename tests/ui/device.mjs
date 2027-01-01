@@ -194,7 +194,7 @@ function toolbox() {
   }
 }
 
-const TYPES = { jpg: 'image/jpeg', webm: 'video/webm', txt: 'text/plain' }
+const TYPES = { jpg: 'image/jpeg', webm: 'video/webm', mp4: 'video/mp4', txt: 'text/plain' }
 
 class Locator {
   constructor(page, steps) { Object.assign(this, { page, steps }) }

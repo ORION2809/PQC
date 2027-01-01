@@ -1,10 +1,21 @@
 //! Desktops on Linux have programs that keep a list of what was copied, some of them on the disk.
 //! They leave out what says that it's a password.
+//!
+//! And the web view says nothing of a picture that somebody pastes.
 
 use gtk::{Clipboard, TargetEntry, TargetFlags, gdk};
 
 /// What KDE's Klipper asks for, and others by now.
 const HINT: &str = "x-kde-passwordManagerHint";
+
+/// A picture that was copied, like a screenshot, as a PNG.
+pub fn picture() -> Option<Vec<u8>> {
+    let clipboard = Clipboard::get(&gdk::SELECTION_CLIPBOARD);
+    if !clipboard.wait_is_image_available() {
+        return None;
+    }
+    clipboard.wait_for_image()?.save_to_bufferv("png", &[]).ok()
+}
 
 /// False if the system didn't take it.
 pub fn copy_secret(text: &str) -> bool {
