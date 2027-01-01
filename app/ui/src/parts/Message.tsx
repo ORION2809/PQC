@@ -4,7 +4,7 @@ import { flushSync } from 'react-dom'
 import { code, run } from '../engine'
 import { clock, exactly, FILE_WORDS, gist, isOnlyEmoji, length, machine, membership, membershipOfMany, profileChange, size, thumbnail, shortName, counted } from '../format'
 import { callWords, setting } from '../notes'
-import { DRAWN_SMALL, hold as keep, mediaUrl, playUrl, plays, askedLast, quietSince, useSame, silence, useNotHere, VoiceRecorder } from '../media'
+import { COMES_BY_ITSELF, DRAWN_SMALL, hold as keep, mediaUrl, playUrl, plays, askedLast, quietSince, useSame, silence, useDeletedThere, useNotHere, VoiceRecorder } from '../media'
 import { shownName } from '../pictures'
 import { calledThen, direction, elsewhere, fileName, links, pieces, plainName, steady, unpiled } from '../names'
 import { attempt, beingWritten, notToBeSent, saves, say, today, useStore } from '../store'
@@ -369,17 +369,19 @@ function FileView({ kind, file, at, sent }: { kind: string; file: FileInfo; at: 
   return (
     <>
       <FileBox kind={kind} file={file} sent={sent} away={away} />
-      {away && <Away at={at} />}
+      {away && <Away at={at} source={file.source} />}
     </>
   )
 }
 
 /** The server forgets files. One that didn't come by itself would be gone then. */
-function Away({ at }: { at: number }) {
+function Away({ at, source }: { at: number; source: FileInfo['source'] }) {
+  const deleted = useDeletedThere(source)
   // By the server's clock: this device's can be wrong.
   const [{ days, now }, setKeeps] = useState<{ days: number | null; now: number }>({ days: null, now: 0 })
   useEffect(() => { run<{ days: number | null; now: number }>('account.server_keeps').then(setKeeps, () => {}) }, [])
   if (days && at < now - days * 86_400_000) return <small className="away">Not on this device. The server deleted it {counted(days, 'day')} after it was sent.</small>
+  if (deleted) return <small className="away">Not on this device, and the server has deleted it.</small>
   return <small className="away">Not on this device yet.{days ? ` The server deletes it ${counted(days, 'day')} after it was sent, so open it before that.` : ' It comes when you open it.'}</small>
 }
 
@@ -441,7 +443,7 @@ function Picture({ kind, file, away }: { kind: string; file: FileInfo; away: boo
   // Without a small picture the whole one is fetched. A large one only when someone asks for it.
   // It's drawn before anyone asks for it, so it may not take much room. Opened, it can be larger, and stays so.
   // A film without one has nothing to show here.
-  const heavy = kind === 'video' || away || !((file.info?.size ?? Infinity) <= 2e6)
+  const heavy = kind === 'video' || away || !((file.info?.size ?? Infinity) <= COMES_BY_ITSELF)
   /** It has been looked at, so it's here. */
   const [seen, setSeen] = useState(false)
   /** Too large to be drawn without being asked. */

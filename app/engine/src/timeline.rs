@@ -617,7 +617,11 @@ impl Engine {
                 } = parse(args)?;
                 let timeline = self.timeline(&active, &room).await?;
                 // Somebody who is blocked would see when the chat was opened, as often as they change their name there.
-                let quietly = quietly || crate::rooms::is_with_blocked(timeline.room()).await;
+                // And what was said on another device last counts, also before this page has heard of it.
+                let hush = crate::aside::receipts(&active.client).await;
+                let quietly = quietly
+                    || matches!(hush, Ok(Some(false)))
+                    || crate::rooms::is_with_blocked(timeline.room()).await;
                 // Without read receipts nobody else hears of it. The person's own devices have to,
                 // or what was read would count as unread for ever.
                 let kind = if quietly {
@@ -649,17 +653,23 @@ impl Engine {
                 if pressed {
                     self.emit("rooms.list", crate::rooms::room_list(&active).await?);
                 }
+                if !quietly && !active.reads.has_heard() {
+                    self.tell_once_more(&active);
+                    return Ok(done());
+                }
                 let told = match up_to {
                     Some(event) => timeline.send_single_receipt(kind, event).await,
                     None => timeline.mark_as_read(kind).await,
                 };
                 let answer = match told {
-                    Ok(_) if active.reads.marks(room.room_id()) != marks => {
-                        active.reads.mark_anew(room).await;
-                        Ok(())
-                    }
-                    Ok(_) if !marked => Ok(()),
-                    Ok(_) => active.reads.flag(room, false).await.map_err(Error::from),
+                    Ok(_) => match active.reads.marks(room.room_id()) {
+                        now if now == marks && !marked => Ok(()),
+                        now @ (_, true) if now != marks => {
+                            active.reads.mark_anew(room).await;
+                            Ok(())
+                        }
+                        _ => active.reads.flag(room, false).await.map_err(Error::from),
+                    },
                     Err(error) => Err(error.into()),
                 };
                 let later = answer.as_ref().is_err_and(Error::is_for_now);
@@ -767,9 +777,12 @@ impl Engine {
             .await;
 
         *active.on_screen.lock().expect("not poisoned") = Some(room_id.clone());
-        let mut timelines = active.timelines.lock().await;
-        if afresh && let Some(open) = timelines.remove(room_id.as_str()) {
-            // What is loaded goes only with the last one who holds it.
+        let open = match afresh {
+            true => active.timelines.lock().await.remove(room_id.as_str()),
+            false => None,
+        };
+        if let Some(open) = open {
+            // What is loaded goes only with the last one who holds it. Meanwhile the other chats go on.
             let old = Arc::downgrade(&open.timeline);
             drop(open);
             for _ in 0..40 {
@@ -779,6 +792,7 @@ impl Engine {
                 }
             }
         }
+        let mut timelines = active.timelines.lock().await;
         let (items, session) = Box::pin(self.listen(active, &room, &mut timelines)).await?;
         self.close_old(active, &mut timelines);
         drop(timelines);

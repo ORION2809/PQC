@@ -9,7 +9,7 @@ import { listen, run, words } from '../engine'
 import { countsAsUnread, gist, inOneLine, isBubble, people, day, keysOf, withDays, OVER, shortName, shownState, exactly, counted } from '../format'
 import { twins } from '../names'
 import { goesInOrOut, howCallsEnded } from '../ended'
-import { inView, isCovered, OPEN_WINDOWS } from '../system'
+import { inView, isCovered, isHere, OPEN_WINDOWS, RETURNED } from '../system'
 import { type Absence, absences, heardOf, keepHeard, lifeNow, answerOf, answersNothing, app, attempt, cameAsleep, chats, connection, draftOf, followed, identities, keepAnswer, keyNews, keepDraft, lastSleep, leftOver, loadOlder, markedHere, markRead, NEW_AT_MOST, notToBeSent, openChat, openRoom, say, shorten, stillWaits, today, typing, useOne, usePart, useStore, waitingVoice, waitsThere, wantedEvent, rooms } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
@@ -217,7 +217,7 @@ function OpenChat({ room }: { room: RoomSummary }) {
 
   const status = writing.length
     ? writing.length === 1 ? `${!room.direct ? `${called(writing[0])} is ` : room.contact && (room.twin || same.has(room.contact)) ? `${room.contact} · ` : ''}typing` : `${writing.length} people are typing`
-    : room.direct ? `${contact?.verified ? 'Verified · ' : ''}${contact?.user_id ?? room.contact ?? ''}` : people(!info ? room.people : info.complete === false ? Math.max(room.people, info.people.length) : info.people.length, room.over)
+    : room.direct ? `${contact?.verified ? 'Verified · ' : contact?.invited ? 'Hasn’t accepted yet · ' : ''}${contact?.user_id ?? room.contact ?? ''}` : people(!info ? room.people : info.complete === false ? Math.max(room.people, info.people.length) : info.people.length, room.over)
   const tone = wary ? 'wary' : writing.length ? 'writing' : contact?.verified ? 'safe' : ''
 
   return (
@@ -254,7 +254,7 @@ function OpenChat({ room }: { room: RoomSummary }) {
         ) : room.blocked && room.contact ? (
           <Blocked name={room.name} user={room.contact} />
         ) : room.left && room.contact ? (
-          <Left room={room} contact={room.contact} />
+          <Left room={room} contact={room.contact} declined={chat?.items.findLast((item) => item.kind === 'membership' && item.person === room.contact)?.change === 'InvitationRejected'} />
         ) : changed.length > 0 ? (
           <Changed key={changed[0].user + changed[0].identity} people={changed} nameOf={nameOf} />
         ) : strangers.length > 0 ? (
@@ -303,11 +303,11 @@ function Over({ room }: { room: string }) {
   )
 }
 
-function Left({ room, contact }: { room: RoomSummary; contact: string }) {
+function Left({ room, contact, declined }: { room: RoomSummary; contact: string; declined: boolean }) {
   const [busy, setBusy] = useState(false)
   return (
     <div ref={measured} className="blocked">
-      <span>{room.name} left this chat.</span>
+      <span>{room.name} {declined ? 'declined your invitation' : 'left this chat'}.</span>
       <Button busy={busy} onClick={async () => {
         setBusy(true)
         const waits = stillWaits()
@@ -814,7 +814,7 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
   const readHere = useRef(() => {})
   readHere.current = () => {
     const view = box.current
-    if (!view || covered || !inView() || wantedEvent.get() || lacks) return
+    if (!view || covered || !inView() || !isHere() || wantedEvent.get() || lacks) return
     const end = view.getBoundingClientRect().bottom
     const row = [...view.querySelectorAll<HTMLElement>('.message[data-event]')].findLast((one) => one.getBoundingClientRect().bottom <= end + 4)
     const at = shown.findIndex((item) => item.event === row?.dataset.event)
@@ -840,7 +840,7 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
       setNewFrom(undefined)
       setUnsure(false)
     }
-    else if (newestBefore.current && news.length && !away.current && (!inView() || covered || (cameAsleep(news[0].at) && slept.current !== lastSleep()))) {
+    else if (newestBefore.current && news.length && !away.current && (!inView() || !isHere() || covered || (cameAsleep(news[0].at) && slept.current !== lastSleep()))) {
       away.current = true
       // What came meanwhile can arrive in parts, and the first one has the line.
       slept.current = lastSleep()
@@ -893,7 +893,7 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
     const read = () => {
       // Nobody reads a chat under a call that covers it, or behind a photo or the settings.
       if (covered) return
-      if (!inView()) return
+      if (!inView() || !isHere()) return
       // They want to see an older message, and are about to be taken there.
       if (wanted || fresh) return
       away.current = false
@@ -915,8 +915,10 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
     back()
     addEventListener('focus', back)
     addEventListener('blur', back)
+    addEventListener(RETURNED, read)
     document.addEventListener('visibilitychange', back)
     return () => {
+      removeEventListener(RETURNED, read)
       removeEventListener('focus', back)
       removeEventListener('blur', back)
       document.removeEventListener('visibilitychange', back)

@@ -617,8 +617,9 @@ impl Engine {
         // Where it's still open it would say for a moment that somebody deleted it: clocks differ by some seconds. Here
         // it's gone already.
         if !ending.taken_back && !ending.untold {
-            let over = Duration::from_millis(now().saturating_sub(ending.at));
-            if over < A_LITTLE_LATER {
+            // With a clock that was set back since, it's over for longer than it seems.
+            let over = now().checked_sub(ending.at).map(Duration::from_millis);
+            if let Some(over) = over.filter(|over| *over < A_LITTLE_LATER) {
                 return Some(A_LITTLE_LATER - over);
             }
         }

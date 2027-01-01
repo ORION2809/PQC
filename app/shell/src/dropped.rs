@@ -27,9 +27,10 @@ pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
     // A file on another computer can take a while.
     std::thread::spawn(move || {
         let all = paths.len();
-        let files = only_files(paths);
-        // Folders, and links from a browser.
+        let mut files = only_files(paths);
+        // Folders, and links from a browser. How many go at once is the page's to say.
         let left_out = all - files.len();
+        files.truncate(MOST_FILES);
         let names: Vec<_> = files.iter().map(|path| name_of(path)).collect();
         let dropped = window.state::<Dropped>();
         *dropped.0.lock().unwrap() = files.into_iter().map(Some).collect();
@@ -55,8 +56,7 @@ pub async fn read_dropped(index: usize, dropped: State<'_, Dropped>) -> Result<R
 }
 
 fn only_files(paths: Vec<PathBuf>) -> Vec<PathBuf> {
-    let files = paths.into_iter().filter(|path| path.is_file());
-    files.take(MOST_FILES).collect()
+    paths.into_iter().filter(|path| path.is_file()).collect()
 }
 
 fn name_of(path: &Path) -> String {

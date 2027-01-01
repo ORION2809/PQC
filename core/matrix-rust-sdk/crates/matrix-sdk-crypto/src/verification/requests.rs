@@ -346,6 +346,16 @@ impl VerificationRequest {
             && self.creation_time.elapsed() < Duration::from_secs(30)
     }
 
+    /// Not part of the upstream SDK: this side asked, and nobody has said anything yet.
+    pub(super) fn waits_for_an_answer(&self) -> bool {
+        matches!(*self.inner.read(), InnerRequest::Created(_))
+    }
+
+    #[cfg(test)]
+    pub(super) fn make_older(&mut self, by: Duration) {
+        self.creation_time = Arc::new(self.creation_time.checked_sub(by).unwrap());
+    }
+
     /// Not part of the upstream SDK: somebody else asked, and nobody here has said
     /// anything yet. If that ends by itself, they aren't told: it would show them
     /// that this device is connected right now, whenever they like.

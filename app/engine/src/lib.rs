@@ -178,6 +178,8 @@ pub(crate) struct Active {
     pub starting: Mutex<Option<(OwnedUserId, OwnedRoomId, Instant)>>,
     /// How the chats stood in the list last.
     pub listed: std::sync::Mutex<rooms::Listed>,
+    /// Held by whoever looks at all of them for the first time.
+    pub first_look: tokio::sync::Mutex<()>,
     pub names: sent::Names,
     pub renamed: names::Renamed,
     /// Who may have the words of a message though they came after it, because the user said so.

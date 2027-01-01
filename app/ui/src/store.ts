@@ -108,10 +108,12 @@ export function useSecretOnScreen(on = true) {
 }
 export const newRecovery = new Store<{ busy: boolean; key: string | null }>({ busy: false, key: null })
 /** Files that only come when someone opens them: very large ones, and more than enough in one day. */
-export const notHere = new Store<ReadonlySet<string>>(new Set())
+export const notHere = new Store<ReadonlyMap<string, boolean>>(new Map())
 // Not the address alone: a profile picture is fetched unencrypted, and may have the address of an encrypted file.
 export const fileKey = (source: MediaSource) => JSON.stringify(source)
-export const filesAway = (all: MediaSource[]) => notHere.set(new Set(all.map(fileKey)))
+/** And whether the server has deleted them. */
+export type FileAway = { source: MediaSource; gone: boolean }
+export const filesAway = (all: FileAway[]) => notHere.set(new Map(all.map(({ source, gone }) => [fileKey(source), gone])))
 
 let nextToast = 1
 export function say(text: string, tone: 'info' | 'error' = 'info') {
@@ -200,6 +202,8 @@ function saveDraft(room: string) {
 /** What was typed in the last moment and isn't saved yet. Whoever takes it here saves it. */
 /** The words under files that wait to be sent. The files go with the lock, and the words are somebody's work. */
 export function captionsStay() {
+  for (const [room, words] of captionsOnTheirWay) if (words.trim() && !unsentFiles.get(room)?.caption.trim()) (keepDraft(room, [draftOf(room), words.trim()].filter(Boolean).join('\n')), captionsKept = true)
+  captionsOnTheirWay.clear()
   for (const [room, { caption }] of unsentFiles) if (caption.trim()) (keepDraft(room, [draftOf(room), caption.trim()].filter(Boolean).join('\n')), captionsKept = true)
 }
 let captionsKept = false
@@ -276,6 +280,8 @@ export function dropVoice(room: string, voice: Voice) {
 }
 const letWait = (room: string, voice: Voice) => voicesOf(room, [...(unsentVoices.get()[room] ?? []), voice])
 /** Files that someone chose, and hadn't sent yet when a call or a notification took them away from it. */
+/** The words under files that are just being made ready. None of them has gone out yet. */
+export const captionsOnTheirWay = new Map<string, string>()
 export const unsentFiles = new Map<string, { files: File[]; caption: string; original: boolean } & Answers>()
 /** The message that they answer isn't there any more. Files that stand on the screen hear of it from their text box. */
 export function answersNothing(room: string, event: string) {
@@ -957,6 +963,7 @@ function forget() {
   unsentVoices.set({})
   if (shut()) for (const { files } of unsentFiles.values()) leftBehind(files.length)
   unsentFiles.clear()
+  captionsOnTheirWay.clear()
   if (shut()) changesLeft += halfChanged.size
   halfChanged.clear()
   onItsWay.clear()

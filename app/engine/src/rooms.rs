@@ -425,7 +425,7 @@ impl Engine {
                     ));
                 }
                 left?;
-                self.emit("rooms.list", room_list(&active).await?);
+                self.show_chat(&active, room.room_id()).await?;
                 let (engine, account) = (self.clone(), Arc::downgrade(&active));
                 active.spawn(async move {
                     if let Some(active) = account.upgrade() {
@@ -475,7 +475,7 @@ impl Engine {
                         }
                         active.spawn(name_it_as_signed(room.clone()));
                         // The server's news of it comes later, or not at all without a connection.
-                        self.emit("rooms.list", room_list(&active).await?);
+                        self.show_chat(&active, room.room_id()).await?;
                     }
                 }
                 if let Some(topic) = topic {
@@ -524,7 +524,7 @@ impl Engine {
                             tracing::warn!("The others hear of the new picture later: {error}");
                             let_in::tell_later(&active, &room);
                         }
-                        self.emit("rooms.list", room_list(&active).await?);
+                        self.show_chat(&active, room.room_id()).await?;
                     }
                 }
                 if let Some(seconds) = disappearing {
@@ -717,7 +717,7 @@ impl Engine {
                 // What counts, on all devices. The server's tag is only for other apps, and on a bad line
                 // it takes long.
                 aside::set(&active, room.room_id(), What::Archived, on).await?;
-                self.emit("rooms.list", room_list(&active).await?);
+                self.show_chat(&active, room.room_id()).await?;
                 active.spawn(async move {
                     let told = if on {
                         room.set_tag(archived(), TagInfo::new()).await.map(|_| ())
@@ -740,7 +740,7 @@ impl Engine {
                 // answer gets lost, `watch_muted` tries again.
                 aside::set(&active, &room, What::Muted, on).await?;
                 // On a line where nothing comes back the server's answer takes a minute and a half.
-                self.emit("rooms.list", room_list(&active).await?);
+                self.show_chat(&active, &room).await?;
                 if let Err(error) = mute_at_the_server(&settings, &known, on).await {
                     tracing::warn!("The server doesn't know yet whether a chat is muted: {error}");
                     active.rules.notify_one();
@@ -751,7 +751,7 @@ impl Engine {
                 let Flag { room, on } = parse(args)?;
                 let room = self.room(&active, &room)?;
                 // First here, or what was read just before takes the mark off again.
-                active.reads.marked(&room).await;
+                active.reads.marked(&room, on).await;
                 self.flip(&active, &room, flips::What::Marked, on).await?;
                 done()
             }
@@ -1097,7 +1097,7 @@ impl Engine {
             return Ok(());
         }
         match aside::set(active, room.room_id(), What::Archived, false).await {
-            Ok(()) => self.emit("rooms.list", room_list(active).await?),
+            Ok(()) => self.show_chat(active, room.room_id()).await?,
             Err(error) => tracing::info!("A chat stays in the archive: {error}"),
         }
         // On a bad line the server takes its time with this, and nobody has to wait for it.
@@ -1155,6 +1155,20 @@ impl Engine {
             });
     }
 
+    async fn list_news(&self, active: &Active, changed: Option<&BTreeSet<OwnedRoomId>>) {
+        match list(active, changed).await {
+            Ok(list) => self.emit("rooms.list", list),
+            Err(error) => tracing::warn!("Couldn't list the chats: {error}"),
+        }
+    }
+
+    /// What is done with one chat shows at once, also among hundreds.
+    async fn show_chat(&self, active: &Active, room: &RoomId) -> Result<()> {
+        let only = [room.to_owned()].into();
+        self.emit("rooms.list", list(active, Some(&only)).await?);
+        Ok(())
+    }
+
     pub(crate) fn watch_rooms(&self, active: &Arc<Active>) {
         self.watch_first_list(active);
         self.watch_muted(active);
@@ -1176,12 +1190,22 @@ impl Engine {
                 }
             }
         });
+        let look = Arc::new(tokio::sync::Notify::new());
+        let (engine_of_all, account, looks) = (self.clone(), Arc::downgrade(active), look.clone());
+        active.spawn(async move {
+            loop {
+                looks.notified().await;
+                let Some(active) = account.upgrade() else {
+                    return;
+                };
+                engine_of_all.list_news(&active, None).await;
+            }
+        });
         let client = active.client.clone();
         let weak = Arc::downgrade(active);
         active.spawn(async move {
             use tokio::sync::broadcast::error::{RecvError, TryRecvError};
-            let mut whole = Instant::now();
-            let mut only_some = false;
+            let (mut whole, mut only_some) = (Instant::now(), false);
             let mut tried = BTreeSet::new();
             loop {
                 let many = client.joined_rooms().len() / FEW_CHATS;
@@ -1228,15 +1252,17 @@ impl Engine {
                 }
                 changed.extend(CAUGHT_UP.lock().expect("not poisoned").drain(..));
                 let Some(active) = weak.upgrade() else { return };
+                // First what there is news of. With hundreds of chats a slow phone takes seconds for all of
+                // them, and a new message would wait for that.
+                if !changed.is_empty() {
+                    engine.list_news(&active, Some(&changed)).await;
+                }
                 all |= whole.elapsed() > pause;
                 if all {
                     whole = Instant::now();
+                    look.notify_one();
                 }
                 only_some = !all;
-                match list(&active, (!all).then_some(&changed)).await {
-                    Ok(list) => engine.emit("rooms.list", list),
-                    Err(error) => tracing::warn!("Couldn't list the chats: {error}"),
-                }
             }
         });
     }
@@ -2012,21 +2038,22 @@ pub(crate) async fn list(
     active: &Active,
     changed: Option<&BTreeSet<OwnedRoomId>>,
 ) -> Result<Value> {
+    // Right after the start nothing is known yet, and every piece of news would look at all of them
+    // once more. Whoever comes after the first one goes by what that one found.
+    let is_first = || active.listed.lock().expect("not poisoned").is_empty();
+    let _turn = match is_first() {
+        true => tokio::time::timeout(LOOKS_FOR, active.first_look.lock())
+            .await
+            .ok(),
+        false => None,
+    };
+    let _turn = _turn.filter(|_| is_first());
     let order = crate::order();
     let mut rooms = active.client.rooms();
     rooms.retain(|room| !room.is_space());
     // An answer that was on its way when a chat was deleted brings it back until it's cleared again.
     let gone = active.deleted_chats().await;
-    let (before, last) = {
-        let mut listed = active.listed.lock().expect("not poisoned");
-        // Whoever begins after this looks at all of them, too. What was changed here just now, like
-        // “Mute”, would otherwise come back for a while, out of an entry from before.
-        let last = listed.clone();
-        if changed.is_none() {
-            listed.clear();
-        }
-        (listed.clone(), last)
-    };
+    let before = active.listed.lock().expect("not poisoned").clone();
     let looks = rooms.iter().map(async |room| {
         let id = room.room_id();
         let is_in = matches!(room.state(), RoomState::Joined | RoomState::Invited);
@@ -2038,13 +2065,13 @@ pub(crate) async fn list(
         {
             return (chat.clone(), None);
         }
-        match last.get(id) {
-            Some(last) => look_or(room, last).await,
+        match before.get(id) {
+            Some(before) => look_or(room, before).await,
             None => (look_at(room).await, None),
         }
     });
     let (mut chats, late): (Vec<_>, Vec<_>) = join_all(looks).await.into_iter().unzip();
-    {
+    let newest = {
         let mut listed = active.listed.lock().expect("not poisoned");
         for ((room, chat), late) in rooms.iter().zip(&mut chats).zip(late) {
             let id = room.room_id();
@@ -2053,12 +2080,15 @@ pub(crate) async fn list(
                 !before.contains_key(id) || changed.is_none_or(|changed| changed.contains(id));
             // Someone else can have looked later, and be done already.
             match listed.get(id) {
-                Some((newer, known)) if *newer > order => *chat = known.clone(),
+                Some((newer, known)) if *newer > order || !looked => *chat = known.clone(),
                 _ if !looked => (),
                 _ => drop(listed.insert(id.to_owned(), (order, chat.clone()))),
             }
         }
-    }
+        // It holds what others found meanwhile, so it's newer than any list that is done already,
+        // also when it was begun before that one.
+        crate::order()
+    };
     for (room, chat) in rooms.iter().zip(&mut chats) {
         active.flips.put(room, chat);
         active.reads.take_off(room, chat);
@@ -2069,7 +2099,7 @@ pub(crate) async fn list(
     only_some_invitations(&mut rooms);
     tell_apart(&active.client, &mut rooms).await;
     let comes = rooms.is_empty() && !has_list_come(&active.client).await;
-    Ok(json!({ "rooms": rooms, "order": order, "comes": comes }))
+    Ok(json!({ "rooms": rooms, "order": newest, "comes": comes }))
 }
 
 /// Anybody with an account can send thousands of them, and the whole list goes out at every change. The next ones come
@@ -2118,18 +2148,26 @@ pub(crate) async fn shares_a_chat(client: &Client, user: &UserId) -> bool {
     false
 }
 
-/// Whether they're in one of this user's chats, and not only asked into it.
-pub(crate) async fn is_in_a_chat_with(client: &Client, user: &UserId) -> bool {
-    let mut is_asked = false;
+/// What speaks against a question to them: their app shows none from somebody with whom they have no chat.
+pub(crate) async fn is_in_no_chat_with(client: &Client, user: &UserId) -> Option<&'static str> {
+    let (mut is_asked, mut is_gone) = (false, false);
     for room in client.joined_rooms() {
         match room.get_member_no_sync(user).await.ok().flatten() {
-            Some(one) if *one.membership() == MembershipState::Join => return true,
-            Some(one) => is_asked |= *one.membership() == MembershipState::Invite,
+            Some(one) => match one.membership() {
+                MembershipState::Join => return None,
+                MembershipState::Invite => is_asked = true,
+                _ => is_gone = true,
+            },
+            // It isn't known here yet who is in it. Then it's tried.
+            None if !room.are_members_synced() => return None,
             None => (),
         }
     }
-    // If nobody knows, it's tried.
-    !is_asked
+    match (is_asked, is_gone) {
+        (true, _) => Some("They have to accept your invitation first."),
+        (_, true) => Some("They’re in no chat with you any more. Start a new one first."),
+        _ => None,
+    }
 }
 
 /// Whether the server has nothing more to say about a chat that this user was in. To whoever was
@@ -3887,7 +3925,24 @@ pub(crate) async fn hand_all_over(client: &Client, password: &str) -> Result<()>
     Ok(())
 }
 
+/// While the chat is being read in anew its roles can be missing for a moment, and then nobody would be an admin.
+async fn roles_are_here(room: &Room) {
+    let mut problem = None;
+    for _ in 0..5 {
+        match room.power_levels().await {
+            Ok(_) => return,
+            Err(_) if room.state() != RoomState::Joined => return,
+            Err(error) => problem = Some(error),
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    if let Some(error) = problem {
+        tracing::warn!("The roles in a chat aren't known: {error}");
+    }
+}
+
 async fn info(room: &Room) -> Result<Value> {
+    roles_are_here(room).await;
     let members = members(room).await?;
     let own = room.own_user_id();
     let me = members.iter().find(|member| member.user_id() == own);

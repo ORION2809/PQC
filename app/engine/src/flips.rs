@@ -163,7 +163,8 @@ impl Engine {
             });
         }
         active.flips.save(&active.client).await;
-        self.emit("rooms.list", rooms::room_list(active).await?);
+        let only = [id.clone()].into();
+        self.emit("rooms.list", rooms::list(active, Some(&only)).await?);
         self.tell_flip(active, id, what);
         Ok(())
     }

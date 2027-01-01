@@ -36,6 +36,12 @@ The workflow [Release build](../.github/workflows/release.yml) does the work:
 Started by hand it only tries all this, with a key that it throws away, and no draft stays. A push to a
 branch under `try-release/` does the same and mails nobody. For a real one take the tick away from *trial*.
 
+**The first release.** The messages that carry the keys of a call have other fields than in the versions from before
+January 2027, on purpose. So the server, the download page and all apps change on one day, and all devices of a person
+together. Nobody signs out or installs anew meanwhile, and nobody starts an older version on the same device again: it
+doesn't know the new lists, and writes over them. Start the workflow for this one without a version before, or step 4 waits for a
+protected call between the two that can't come.
+
 **Versions.** `0.2` stands in `tauri.conf.json`, `Cargo.toml` and `package.json`; the last number counts the
 releases and is given at build time. `tests/ci/same_version.sh` says whether the places agree.
 

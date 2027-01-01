@@ -51,6 +51,8 @@ export function VerificationDialog() {
   const close = () => {
     // A call or a notification closes the windows. That isn't a no to the pictures.
     if (closedByApp() && !over) return
+    // They have said yes, and the other one can still do so. Only the window goes.
+    if (flow.step === 'confirmed') return verification.set(null)
     // Nobody has to hear that something stopped which they stopped themselves. Once the pictures were there it's a warning.
     if (!over && flow.step !== 'compare') putAway.add(flow.flow)
     if (!over) void run('trust.verify_cancel', { flow: flow.flow }).catch(() => {})
@@ -121,14 +123,14 @@ export function VerificationDialog() {
             <Button look="main" onClick={close}>Close</Button>
           </div>
         )}
-        {flow.step === 'cancelled' && compared.current === flow.flow && flow.late && (
+        {flow.step === 'cancelled' && compared.current === flow.flow && (flow.late || flow.unsent) && (
           <div className="verdict" role="alert">
-            <h3>It took too long</h3>
-            <p>Nobody said within five minutes that the pictures match, so nothing has changed. You can start again at any time.</p>
+            <h3>{flow.unsent ? 'Your answer didn’t get out' : 'It took too long'}</h3>
+            <p>{flow.unsent ? 'The connection broke at that moment, so nothing has changed. Start again when it’s back.' : 'You didn’t both say within five minutes that the pictures match, so nothing has changed. You can start again at any time.'}</p>
             <Button look="main" onClick={close}>Close</Button>
           </div>
         )}
-        {flow.step === 'cancelled' && compared.current === flow.flow && !flow.late && (
+        {flow.step === 'cancelled' && compared.current === flow.flow && !flow.late && !flow.unsent && (
           <div className="verdict bad" role="alert">
             <ShieldX size={44} strokeWidth={1.6} aria-hidden />
             <h3>Not confirmed</h3>

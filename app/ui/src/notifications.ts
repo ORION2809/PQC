@@ -215,7 +215,9 @@ function follow(room: string) {
 
 /** A call fills the screen, and says only what is written in its own chat. */
 const behindCall = (room: RoomSummary) => call.get()?.small === false && call.get()!.room !== room.id
-const isForNow = (room: RoomSummary, own = false) => !room.muted && (own || !room.preview?.own) && !['blocked', 'disappeared'].includes(room.preview?.content.kind ?? '') && !(inView() && openRoom.get() === room.id && !isCovered() && !behindCall(room))
+/** A message that is over already says nothing. But others can wait to be read before it. */
+const isOver = (room: RoomSummary) => room.preview?.content.kind === 'blocked' || (room.preview?.content.kind === 'disappeared' && room.unread < 2)
+const isForNow = (room: RoomSummary, own = false) => !room.muted && (own || !room.preview?.own) && !isOver(room) && !(inView() && openRoom.get() === room.id && !isCovered() && !behindCall(room))
 
 /** How long a chat that was just heard keeps still. After that the newest message speaks for all that came meanwhile. */
 const PAUSE = 4000
@@ -300,7 +302,7 @@ function show(room: RoomSummary, me: string, quiet = false) {
     ? 'New invitation'
     : show_content && !room.preview?.own && !(closedAfter.has(room.id) && closedAfter.get(room.id) === room.at)
       // A call can have come after the message. It rings for itself, and nobody would know that somebody wrote.
-      && room.preview?.content.kind !== 'call'
+      && !['call', 'disappeared'].includes(room.preview?.content.kind ?? '')
       ? `${room.preview?.content.kind === 'message' ? wrote(room, room.preview) : ''}${gist(room.preview?.content, me, room.preview?.sender, room.preview?.name)}`
       : 'New message'
   const close = post(room, body, room.id, quiet)

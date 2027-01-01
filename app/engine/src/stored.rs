@@ -86,7 +86,11 @@ async fn fetch_history(account: Weak<Active>) {
                     break;
                 }
                 if is_open && turn % 10 != 9 {
-                    rest |= cache.has_gaps(&id).await.unwrap_or(true);
+                    if cache.has_gaps(&id).await.unwrap_or(true) {
+                        rest = true;
+                    } else {
+                        complete.insert(id.clone(), newest);
+                    }
                     break;
                 }
                 let history = cache.fetch_history(&id).await;

@@ -202,6 +202,8 @@ export type Verification = {
   /** It was cancelled because one of the two apps doesn't know this way to compare. */
   update?: boolean
   late?: boolean
+  /** This device’s own yes didn’t get out. */
+  unsent?: boolean
 }
 
 export type Ringing = {
