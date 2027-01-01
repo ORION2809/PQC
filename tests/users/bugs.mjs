@@ -11587,6 +11587,22 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       seen.at = await page.evaluate(() => document.activeElement?.closest('.message')?.textContent?.slice(0, 60) ?? document.activeElement?.className); await ann.home(); return { there: /line (?!3\d|40)\d+ /.test(seen.at), seen }
     },
   },
+  B892: {
+    words: 'The server has deleted what is old, and keeps the newest message of a quiet chat without its words: a new device counts it as unread and says that this version can’t show it',
+    async run({ ann }, c) {
+      const { world } = c, noor = await c.add(`noor${Date.now() % 10000}`, ['desktop']), room = await c.together(ann.owner, [noor], `Quiet ${Date.now() % 1000}`), seen = {}
+      await ask(ann, 'timeline.open', { room }); await ask(ann, 'timeline.send', { room, text: 'the last word', mentions: [] }); const last = async (g) => (await g.rooms())?.find((one) => one.id === room)
+      if (!await until(async () => (await last(noor.gadgets[0]))?.preview?.content.text === 'the last word', 20_000)) return { there: null, seen: { step: 'it never came' } }
+      const event = (await last(noor.gadgets[0])).preview.event ?? world.ask(`select event_id from events where room_id = '${room}' and type = 'm.room.encrypted' order by stream_ordering desc limit 1`)[0].event_id
+      await world.stopServer()
+      try {
+        const db = new DatabaseSync(world.db), old = JSON.parse(db.prepare('SELECT json FROM event_json WHERE event_id = ?').get(event).json); db.prepare('UPDATE event_json SET json = ? WHERE event_id = ?').run(JSON.stringify({ ...old, content: {} }), event); db.close()
+      } finally { await world.startServer() }
+      await wait(1500); const other = await c.another(noor, 'small', `noor-new-${Date.now() % 1000}`); await until(async () => (await last(other))?.preview, 30_000); await wait(2000)
+      const row = await last(other); Object.assign(seen, { kind: row?.preview?.content.kind, unread: row?.unread }); await other.enter(room); await wait(1500); seen.says = await other.page.locator('.message').last().textContent()
+      return { there: /version/.test(seen.says) || seen.unread > 0 || !/no longer has/.test(seen.says), seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

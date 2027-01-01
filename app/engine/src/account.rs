@@ -1020,7 +1020,9 @@ impl Engine {
                 "Nothing answers there. Check the address and your connection.",
             )
         })?;
-        if client.is_err() && crate::http::is_read_along_to(&url).await {
+        // Whoever reads along answers, and the two questions about it would wait as long again.
+        let silent = matches!(&client, Err(ClientBuildError::Http(error)) if is_timeout(error));
+        if client.is_err() && !silent && crate::http::is_read_along_to(&url).await {
             return Err(Error::new(
                 "read_along",
                 "Something between this device and the server opens the encrypted connection, so Nacre doesn’t connect.",

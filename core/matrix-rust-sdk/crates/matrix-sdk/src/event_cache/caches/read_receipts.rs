@@ -220,7 +220,7 @@ impl ReadReceiptsExt for ReadReceipts {
         // A redacted event keeps the push actions it had when it arrived (e.g.
         // a "notify" for an undecryptable event), but once redacted
         // there's nothing left to be notified about.
-        if is_redacted(event.raw()) {
+        if is_redacted(event.raw()) || is_emptied(event.raw()) {
             return;
         }
 
@@ -952,11 +952,7 @@ fn marks_as_unread(event: &Raw<AnySyncTimelineEvent>, user_id: &UserId) -> bool 
     }
 
     // The server has taken out what was written, and nobody can tell whether it was a message.
-    if event_type == MessageLikeEventType::RoomEncrypted
-        && event.get_field::<serde_json::Map<String, serde_json::Value>>("content").is_ok_and(
-            |content| content.is_some_and(|content| content.is_empty()),
-        )
-    {
+    if is_emptied(event) {
         tracing::trace!("not interesting because emptied");
         return false;
     }
@@ -968,6 +964,15 @@ fn marks_as_unread(event: &Raw<AnySyncTimelineEvent>, user_id: &UserId) -> bool 
     }
 
     true
+}
+
+/// Whether only the shell of an encrypted event is left: a server that deletes
+/// what is old keeps the newest event of each room, without its content.
+fn is_emptied(event: &Raw<AnySyncTimelineEvent>) -> bool {
+    type Content = serde_json::Map<String, serde_json::Value>;
+    event.get_field::<MessageLikeEventType>("type").ok().flatten()
+        == Some(MessageLikeEventType::RoomEncrypted)
+        && matches!(event.get_field::<Content>("content"), Ok(Some(content)) if content.is_empty())
 }
 
 /// Has the event been redacted?
@@ -1139,6 +1144,23 @@ mod tests {
             .into_raw_sync();
 
         assert!(marks_as_unread(&ev, user_id.into()).not());
+    }
+
+    #[test]
+    fn test_what_the_server_emptied_does_not_mark_room_as_unread() {
+        let event = |content: serde_json::Value| {
+            let event = serde_json::json!({
+                "type": "m.room.encrypted",
+                "sender": "@bob:example.org",
+                "event_id": "$emptied",
+                "origin_server_ts": 1,
+                "content": content,
+            });
+            ruma::serde::Raw::new(&event).unwrap().cast_unchecked()
+        };
+        let user_id = User::Alice;
+        assert!(marks_as_unread(&event(serde_json::json!({})), user_id.into()).not());
+        assert!(marks_as_unread(&event(serde_json::json!({ "algorithm": "x" })), user_id.into()));
     }
 
     #[test]
