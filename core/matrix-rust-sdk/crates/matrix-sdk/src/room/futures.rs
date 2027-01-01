@@ -543,6 +543,10 @@ async fn prepare_message_like_event<'a>(
                     }
                 }
 
+                // It can have waited here while somebody joined.
+                #[cfg(feature = "post-quantum")]
+                room.ask_send_guard_about(None, Some(txn_id.clone())).await?;
+
                 // A clock that nobody is sure of would blame the server for its own mistake.
                 #[cfg(feature = "post-quantum")]
                 let written = crate::server_clock::there_for_sure();

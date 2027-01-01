@@ -3107,7 +3107,8 @@ async fn a_chat_isnt_taken_for_an_old_invitation() {
         json!({ "required_state": left, "timeline": [] }),
     ];
     let answers = answers.map(|answer| json!({ "pos": "0", "rooms": { &room: answer } }));
-    let turn = Mutex::new(0);
+    // Two connections ask for news, one faster than the other. So it goes by time.
+    let first = Mutex::new(None);
     between.set(move |request| {
         if request.contains("/joined_rooms") {
             return Some((200, json!({ "joined_rooms": [] })));
@@ -3115,9 +3116,15 @@ async fn a_chat_isnt_taken_for_an_old_invitation() {
         if !request.contains("/sync") {
             return None;
         }
-        let mut turn = turn.lock().unwrap();
-        *turn += 1;
-        (*turn <= 12).then(|| (200, answers[usize::from(*turn > 6)].clone()))
+        std::thread::sleep(Duration::from_millis(50));
+        let since = first
+            .lock()
+            .unwrap()
+            .get_or_insert_with(std::time::Instant::now)
+            .elapsed()
+            .as_millis();
+        let answer = answers.get(usize::try_from(since / 2000).unwrap());
+        answer.map(|answer| (200, answer.clone()))
     });
     // The request that waits at the server already is answered by it, at the latest after half a
     // minute. This is sooner.
@@ -3693,8 +3700,11 @@ async fn a_new_recovery_key_doesnt_lock_the_old_backup_away() {
         .await;
     // It looks for the backup again after ten seconds. If this took longer, there's nothing to refuse.
     if let Err(error) = refused {
-        assert_eq!(error.code, "old_backup");
-        laptop.run("trust.unlock_recovery", unlock).await;
+        // Or the other device has sent its key by now.
+        if error.code != "older_messages" {
+            assert_eq!(error.code, "old_backup");
+            laptop.run("trust.unlock_recovery", unlock).await;
+        }
     }
     laptop.sees(&room, "From before").await;
     laptop.run("account.prove", password).await;

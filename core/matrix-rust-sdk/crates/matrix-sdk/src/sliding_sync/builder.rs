@@ -324,6 +324,7 @@ impl SlidingSyncBuilder {
             client,
             storage_key: self.storage_key,
             asks_at_once: Default::default(),
+            asks_from_the_start: Default::default(),
             answered: Default::default(),
             share_pos,
 

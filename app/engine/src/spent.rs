@@ -571,4 +571,41 @@ mod tests {
         assert!(!is_gone_there(now - 20 * DAY, now, 1));
         assert!(!is_gone_there(now - 300 * DAY, now, 365));
     }
+
+    mod order {
+        use super::super::{BTreeMap, OwnedRoomId, RoomId, Unknown, take_oldest};
+        use crate::dice::Dice;
+
+        /// As in `note_unknown`: in however many pieces they come, the same ones are kept. Many have the same time.
+        #[test]
+        fn which_unknown_chats_are_kept_hangs_on_no_order() {
+            const MOST: usize = 6;
+            let mut dice = Dice(0x51ce_0071);
+            for case in 0..2_000 {
+                let some = 2 + dice.roll(14);
+                let all: Vec<(OwnedRoomId, u64)> = (0..some)
+                    .map(|one| {
+                        let room = RoomId::parse(format!("!{one}:x")).unwrap();
+                        (room, 1 + dice.roll(4))
+                    })
+                    .collect();
+                let mut hears = || {
+                    let mut known = Unknown::new();
+                    let all = dice.shuffled(&all);
+                    let at_once = 1 + dice.roll(4) as usize;
+                    for some in all.chunks(at_once) {
+                        for (room, since) in some {
+                            known.entry(room.clone()).or_insert(*since);
+                        }
+                        let gone = take_oldest(&mut known, MOST);
+                        assert!(gone.iter().all(|room| !known.contains_key(room)));
+                    }
+                    known
+                };
+                let first: BTreeMap<_, _> = hears();
+                assert_eq!(first.len(), all.len().min(MOST));
+                assert_eq!(first, hears(), "{case}: {all:?}");
+            }
+        }
+    }
 }

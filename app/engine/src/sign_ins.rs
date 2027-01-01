@@ -13,7 +13,8 @@ const KEY: &[u8] = b"nacre.sign_ins";
 const SIGN_INS: &str = "io.github.orion2809.sign_ins";
 /// Whoever signs in on their own new device approves it meanwhile, and there's nothing to ask.
 const LATER: u64 = 10 * 60 * 1000;
-/// Nobody signs in that often.
+/// Nobody signs in that often. Those that are there still, those that are gone, and those of them that could read
+/// along have so many places each: whoever knows only the password could fill them before the one that matters.
 const MOST: usize = 50;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -67,8 +68,23 @@ impl Seen {
         }
     }
 
-    fn look(&mut self, there: &There, approved: &BTreeSet<OwnedDeviceId>, now: u64) {
+    /// In `out` is when the user removed which devices, here or on another one of theirs.
+    fn look(
+        &mut self,
+        there: &There,
+        approved: &BTreeSet<OwnedDeviceId>,
+        out: &BTreeMap<String, u64>,
+        now: u64,
+    ) {
         let all = there.all();
+        // They know of that one, or they couldn't have removed it. Not if it's there again, or still.
+        for (id, signed_in) in &all {
+            let is_out = out.get(id.as_str()).is_some_and(|at| at > signed_in);
+            if is_out && !there.listed.contains_key(id) {
+                self.unclear.remove(id);
+                self.known.insert(id.clone(), *signed_in);
+            }
+        }
         // One that signs out and comes back is news again.
         self.known
             .retain(|id, _| all.contains_key(id) || approved.contains(id));
@@ -89,12 +105,14 @@ impl Seen {
         });
         for (id, signed_in) in all {
             let is_known = self.known.get(&id).is_some_and(|at| signed_in <= *at);
-            if is_known || self.unclear.contains_key(&id) || self.unclear.len() >= MOST {
+            let listed = there.listed.get(&id);
+            let read = listed.is_none() && there.approved.contains(&id);
+            let alike = |one: &&One| (one.gone, one.read) == (listed.is_none(), read);
+            let is_full = || self.unclear.values().filter(alike).count() >= MOST;
+            if is_known || self.unclear.contains_key(&id) || is_full() {
                 continue;
             }
             self.known.remove(&id);
-            let listed = there.listed.get(&id);
-            let read = listed.is_none() && there.approved.contains(&id);
             let one = One {
                 at: if signed_in == 0 { now } else { signed_in },
                 name: listed.cloned().flatten(),
@@ -103,6 +121,17 @@ impl Seen {
                 denied: false,
             };
             self.unclear.insert(id, one);
+        }
+        // Those that were there sign out one after the other.
+        for read in [false, true] {
+            let alike = |one: &One| one.gone && one.read == read;
+            let all = self.unclear.iter().filter(|(_, one)| alike(one));
+            let mut all: Vec<_> = all.map(|(id, one)| (one.at, id.clone())).collect();
+            all.sort_unstable();
+            for (at, id) in all.into_iter().skip(MOST) {
+                self.unclear.remove(&id);
+                self.known.insert(id, at);
+            }
         }
     }
 
@@ -170,7 +199,9 @@ async fn signed_in(
         .filter_map(|(id, at)| Some((id.into(), at.as_u64()?)));
     let approved = said["approved"].as_array().cloned().unwrap_or_default();
     let approved = approved.iter().filter_map(Value::as_str).map(Into::into);
-    Ok((all.take(MOST).collect(), approved.take(MOST).collect()))
+    // The server keeps so many of both kinds.
+    let most = 2 * MOST;
+    Ok((all.take(most).collect(), approved.take(most).collect()))
 }
 
 pub(crate) async fn answer(
@@ -218,6 +249,7 @@ impl Engine {
             .iter()
             .map(|device| device.device_id().to_owned())
             .collect();
+        let out = crate::devices::out_there(client).await?;
         let now = clock::heard_at();
         {
             let _turn = active.own_devices.lock().await;
@@ -226,7 +258,7 @@ impl Engine {
                 .as_ref()
                 .is_some_and(|before| before.to_ask_about(now).next().is_some());
             let mut seen = before.clone().unwrap_or_else(|| Seen::first(&there));
-            seen.look(&there, &approved, now);
+            seen.look(&there, &approved, &out, now);
             if before.as_ref() != Some(&seen) {
                 save(client, &seen).await?;
             }
@@ -262,18 +294,44 @@ mod tests {
             .collect()
     }
 
+    /// Whoever knows the password signs in and out as often as they like.
+    #[test]
+    fn many_sign_ins_hide_none_that_matters_more() {
+        let mut seen = Seen::first(&there(["PHONE"]));
+        let gone = |n: u64| (format!("GONE{n}").into(), 1_000 + n);
+        let mut now = there(["PHONE"]);
+        now.signed_in = (0..100).map(gone).collect();
+        seen.look(&now, &ids(["PHONE"]), &BTreeMap::new(), 2_000);
+        assert_eq!(asked(&seen, LATER * 2).len(), MOST);
+        now.listed.insert("THERE".into(), None);
+        now.signed_in.insert("READ".into(), 1_500);
+        now.approved.insert("READ".into());
+        seen.look(&now, &ids(["PHONE"]), &BTreeMap::new(), 2_000);
+        let all = asked(&seen, LATER * 2);
+        assert_eq!(all.len(), MOST + 2);
+        assert!(all.contains(&("THERE", false)) && all.contains(&("READ", true)));
+
+        // Fifty that are there go at once, and the list doesn't grow with each such time.
+        now.listed.clear();
+        now.signed_in.insert("THERE".into(), 1);
+        seen.look(&now, &ids(["PHONE"]), &BTreeMap::new(), 2_000);
+        let all = asked(&seen, LATER * 2);
+        assert_eq!(all.len(), MOST + 1);
+        assert!(all.contains(&("READ", true)));
+    }
+
     #[test]
     fn the_user_hears_of_a_sign_in_that_nobody_approved() {
         let old = there(["PHONE", "OLD"]);
         let mut seen = Seen::first(&old);
-        seen.look(&old, &ids(["PHONE"]), 0);
+        seen.look(&old, &ids(["PHONE"]), &BTreeMap::new(), 0);
         assert!(asked(&seen, LATER * 9).is_empty());
 
         // The user's own new one is approved within minutes, the other isn't.
         let now = there(["PHONE", "OLD", "TABLET", "THIEF"]);
-        seen.look(&now, &ids(["PHONE"]), 1_000);
+        seen.look(&now, &ids(["PHONE"]), &BTreeMap::new(), 1_000);
         assert!(asked(&seen, LATER).is_empty());
-        seen.look(&now, &ids(["PHONE", "TABLET"]), 60_000);
+        seen.look(&now, &ids(["PHONE", "TABLET"]), &BTreeMap::new(), 60_000);
         assert_eq!(asked(&seen, LATER + 1_000), [("THIEF", false)]);
 
         // With a clock that was set back, rather at once.
@@ -281,20 +339,62 @@ mod tests {
 
         // Whoever has looked around signs out again, and was there all the same.
         let without = there(["PHONE", "OLD", "TABLET"]);
-        seen.look(&without, &ids(["PHONE", "TABLET"]), 90_000);
+        seen.look(
+            &without,
+            &ids(["PHONE", "TABLET"]),
+            &BTreeMap::new(),
+            90_000,
+        );
         assert_eq!(asked(&seen, LATER + 1_000), [("THIEF", true)]);
         seen.answer(&ids(["THIEF", "NOBODY"]), true);
         assert!(asked(&seen, LATER * 9).is_empty());
 
         // The next time is another one.
-        seen.look(&without, &ids(["PHONE", "TABLET"]), LATER * 9);
-        seen.look(&now, &ids(["PHONE", "TABLET"]), LATER * 9);
+        seen.look(
+            &without,
+            &ids(["PHONE", "TABLET"]),
+            &BTreeMap::new(),
+            LATER * 9,
+        );
+        seen.look(&now, &ids(["PHONE", "TABLET"]), &BTreeMap::new(), LATER * 9);
         assert_eq!(asked(&seen, LATER * 10), [("THIEF", false)]);
         // It wasn't the user, and once it's removed there's nothing more to ask.
         seen.answer(&ids(["THIEF"]), false);
         assert_eq!(asked(&seen, LATER * 10), [("THIEF", false)]);
-        seen.look(&without, &ids(["PHONE", "TABLET"]), LATER * 11);
+        seen.look(
+            &without,
+            &ids(["PHONE", "TABLET"]),
+            &BTreeMap::new(),
+            LATER * 11,
+        );
         assert!(asked(&seen, LATER * 20).is_empty());
+    }
+
+    /// The user removed it on their phone. This one asks nothing about it any more, unless it comes back after that.
+    #[test]
+    fn whoever_was_removed_on_another_device_is_known() {
+        let mut now = there(["PHONE", "THIEF"]);
+        now.signed_in = [("THIEF".into(), 20)].into();
+        let mut seen = Seen::first(&there(["PHONE"]));
+        let look = |seen: &mut Seen, now: &There, out: &[(&str, u64)]| {
+            let out = out.iter().map(|(id, at)| ((*id).to_owned(), *at)).collect();
+            seen.look(now, &ids(["PHONE"]), &out, 30);
+        };
+        look(&mut seen, &now, &[("THIEF", 40)]);
+        assert_eq!(
+            asked(&seen, LATER * 9),
+            [("THIEF", false)],
+            "it's still there"
+        );
+        now.listed
+            .remove(<&matrix_sdk::ruma::DeviceId>::from("THIEF"));
+        look(&mut seen, &now, &[("THIEF", 10)]);
+        assert_eq!(asked(&seen, LATER * 9), [("THIEF", true)]);
+        look(&mut seen, &now, &[("THIEF", 40)]);
+        assert!(asked(&seen, LATER * 9).is_empty());
+        now.signed_in.insert("THIEF".into(), 50);
+        look(&mut seen, &now, &[("THIEF", 40)]);
+        assert_eq!(asked(&seen, LATER * 9), [("THIEF", true)]);
     }
 
     /// No app was online meanwhile, but the server wrote it down.
@@ -303,26 +403,26 @@ mod tests {
         let mut now = there(["PHONE"]);
         now.signed_in = [("PHONE".into(), 5), ("BEFORE".into(), 5)].into();
         let mut seen = Seen::first(&now);
-        seen.look(&now, &ids(["PHONE"]), 10);
+        seen.look(&now, &ids(["PHONE"]), &BTreeMap::new(), 10);
         assert!(asked(&seen, LATER * 9).is_empty());
         now.signed_in.insert("THIEF".into(), 20);
         for _ in 0..2 {
-            seen.look(&now, &ids(["PHONE"]), 30);
+            seen.look(&now, &ids(["PHONE"]), &BTreeMap::new(), 30);
             assert_eq!(asked(&seen, LATER * 9), [("THIEF", true)]);
         }
         seen.answer(&ids(["THIEF"]), true);
-        seen.look(&now, &ids(["PHONE"]), 40);
+        seen.look(&now, &ids(["PHONE"]), &BTreeMap::new(), 40);
         assert!(asked(&seen, LATER * 9).is_empty());
         // And once more.
         now.signed_in.insert("THIEF".into(), 50);
-        seen.look(&now, &ids(["PHONE"]), 60);
+        seen.look(&now, &ids(["PHONE"]), &BTreeMap::new(), 60);
         assert_eq!(asked(&seen, LATER * 9), [("THIEF", true)]);
         // One with the recovery key was approved, while this device was away.
         assert!(!seen.unclear[<&matrix_sdk::ruma::DeviceId>::from("THIEF")].read);
         now.signed_in.insert("READER".into(), 70);
         now.approved = ids(["READER"]);
         for _ in 0..2 {
-            seen.look(&now, &ids(["PHONE"]), 80);
+            seen.look(&now, &ids(["PHONE"]), &BTreeMap::new(), 80);
             let read = seen.unclear.iter().filter(|(_, one)| one.read);
             assert_eq!(
                 read.map(|(id, _)| id.as_str()).collect::<Vec<_>>(),

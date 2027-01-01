@@ -241,7 +241,7 @@ export function Details({ room, info, problem, onChange, onClose }: { room: Room
       {asking === 'rename' && <Rename now={info.name} onDone={async (name) => { if (!name || (await change({ name }))) over() }} />}
       {asking === 'timer' && (
         <Dialog title="Disappearing messages" onClose={() => setAsking(null)}>
-          <p>New messages go from everyone’s devices this long after they were sent, read or not, or once Nacre runs there again. The server keeps the locked text about a day longer, or until your app runs again, and locked files until it deletes them anyway. Someone can still keep a copy: a screenshot, a forwarded message, or a notification.</p>
+          <p>New messages go from everyone’s devices this long after they were sent, read or not, or once Nacre runs there again. The server keeps the locked text about a day longer, or until your app runs again, and locked files until it deletes them anyway. If you leave or delete the chat before, that counts for the text, too. Someone can still keep a copy: a screenshot, a forwarded message, or a notification.</p>
           <div className="choices" role="radiogroup" aria-label="Keep messages for" onKeyDown={arrows}>
             {disappearChoices.map(([seconds, label]) => (
               <button key={seconds} type="button" role="radio" aria-checked={(info.disappearing ?? 0) === seconds} disabled={timing !== null} aria-busy={timing === seconds} onClick={async () => {

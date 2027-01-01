@@ -24,7 +24,8 @@ use matrix_sdk::{
         reply::{EnforceThread, Reply},
     },
     ruma::{
-        EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId, RoomId, UInt, UserId,
+        EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId, RoomId, TransactionId,
+        UInt, UserId,
         api::client::receipt::create_receipt::v3::ReceiptType,
         events::{
             Mentions,
@@ -89,6 +90,8 @@ pub(crate) struct News {
     in_vain: std::sync::Mutex<Option<Instant>>,
     /// When the server was asked itself for the devices of the people in a chat.
     asked: std::sync::Mutex<HashMap<OwnedRoomId, Instant>>,
+    /// When the last break was over, also by the server's clock.
+    over: std::sync::Mutex<Option<(Instant, u64)>>,
 }
 
 /// It starts with a break: nobody knows for how long the app was closed.
@@ -98,6 +101,7 @@ impl Default for News {
             since: std::sync::Mutex::new(Some(Instant::now())),
             in_vain: Default::default(),
             asked: Default::default(),
+            over: Default::default(),
         }
     }
 }
@@ -125,11 +129,21 @@ impl News {
             *self.in_vain.lock().expect("not poisoned") = None;
             let mut since = self.since.lock().expect("not poisoned");
             // There can have been another break by now.
-            if *since == break_at {
-                *since = None;
+            if *since == break_at && since.take().is_some() {
+                let now = (Instant::now(), crate::let_in::right_now());
+                *self.over.lock().expect("not poisoned") = Some(now);
             }
         }
         heard.is_ok()
+    }
+
+    /// For a message that waited over the break: what another device said meanwhile, such as that the contact is blocked,
+    /// has come by now, but it's taken in one by one.
+    fn is_just_over_for(&self, written: u64) -> bool {
+        const TAKES: Duration = Duration::from_secs(3);
+        const WAITED: u64 = 10_000;
+        let over = *self.over.lock().expect("not poisoned");
+        over.is_some_and(|(at, then)| at.elapsed() < TAKES && written + WAITED < then)
     }
 
     /// Each message comes here a few times on its way.
@@ -609,6 +623,14 @@ impl Engine {
                 let args: MessageArg = parse(args)?;
                 let timeline = self.timeline_to_write(&active, &args.room).await?;
                 self.may_queue(timeline.room()).await?;
+                // Now they may have it, whoever joined until now.
+                if let Some(message) = &args.transaction
+                    && sent::waits_because_of(timeline.room(), message, sent::JOINED).await
+                {
+                    let now = crate::let_in::right_now();
+                    let mut agreed = active.agreed.lock().expect("not poisoned");
+                    agreed.insert(message.clone(), now);
+                }
                 timeline.room().send_queue().set_enabled(true);
                 self.send_handle(&timeline, &args)
                     .await?
@@ -661,7 +683,7 @@ impl Engine {
                 let hush = crate::aside::receipts(&active.client).await;
                 let quietly = quietly
                     || matches!(hush, Ok(Some(false)))
-                    || crate::rooms::is_with_blocked(timeline.room()).await;
+                    || self.reads_quietly(timeline.room()).await;
                 // Without read receipts nobody else hears of it. The person's own devices have to,
                 // or what was read would count as unread for ever.
                 let kind = if quietly {
@@ -1128,6 +1150,19 @@ impl Engine {
         rooms::remember_contact(room, shown).await
     }
 
+    /// Whoever gets nothing from the user doesn't see either when they look into the chat: somebody who is blocked, whose
+    /// identity changed, or whom nobody let in.
+    pub(crate) async fn reads_quietly(&self, room: &Room) -> bool {
+        if rooms::is_with_blocked(room).await {
+            return true;
+        }
+        let Ok(members) = rooms::members_soon(room).await else {
+            return false;
+        };
+        let fine = self.is_as_it_should_be(room, members).await;
+        fine.is_err_and(|error| !error.is_for_now())
+    }
+
     /// A message can wait for a connection, and the chat can change meanwhile.
     /// So the same questions are asked again at the moment it goes out.
     pub(crate) fn guard_sending(&self, client: &matrix_sdk::Client) {
@@ -1143,9 +1178,12 @@ impl Engine {
             });
         }));
         let engine = self.clone();
-        client.set_send_guard(Box::new(move |room, belongs_to| {
+        client.set_send_guard(Box::new(move |room, belongs_to, message| {
             let engine = engine.clone();
             Box::pin(async move {
+                if let Some(message) = message {
+                    return engine.nobody_joined_since(&room, &message).await;
+                }
                 // The account is only being opened, or was just closed. Nobody has heard yet who went meanwhile.
                 let Ok(active) = engine.active().await else {
                     return Err(matrix_sdk::send_queue::TRY_AGAIN.to_owned());
@@ -1229,6 +1267,60 @@ impl Engine {
             sent::NEWCOMERS,
             "Someone joined after this message was sent.",
         ))
+    }
+
+    /// The same for a message that waited for the line, or for the user. “They see what is written from now on, not what
+    /// was said before”: whoever let them in was told that.
+    async fn nobody_joined_since(
+        &self,
+        room: &Room,
+        message: &TransactionId,
+    ) -> Result<Map<String, Value>, String> {
+        let fine = Ok(Default::default());
+        let Ok(active) = self.active().await else {
+            return Err(matrix_sdk::send_queue::TRY_AGAIN.to_owned());
+        };
+        // Without a queue, or with a clock that is wrong by days, nobody knows when it was written.
+        let waiting = room.send_queue().subscribe().await;
+        let waiting = waiting.map(|(waiting, _)| waiting).unwrap_or_default();
+        let one = waiting.iter().find(|one| one.transaction_id == *message);
+        let Some(matrix_sdk::send_queue::LocalEchoContent::Event {
+            serialized_event,
+            send_handle,
+            ..
+        }) = one.map(|one| &one.content)
+        else {
+            return fine;
+        };
+        let written = crate::clock::at_the_server(send_handle.created_at.get().into());
+        let is_for_two = rooms::other_person(room).await.is_some();
+        if is_for_two && active.news.is_just_over_for(written) {
+            let others = crate::trust::devices_to_tell(&active.client).await;
+            if others.map_or(true, |others| !others.is_empty()) {
+                return Err(matrix_sdk::send_queue::TRY_AGAIN.to_owned());
+            }
+        }
+        let (content, kind) = serialized_event.raw();
+        let content = content.deserialize_as_unchecked::<Value>();
+        // These are asked about in another way.
+        let is_another = |content: &Value| sent::belongs_to_another(kind, content);
+        if crate::clock::is_far_off() || content.as_ref().map_or(true, is_another) || is_for_two {
+            return fine;
+        }
+        let written = {
+            let agreed = active.agreed.lock().expect("not poisoned");
+            written.max(agreed.get(message).copied().unwrap_or(0))
+        };
+        match crate::let_in::has_somebody_joined_since(room, written).await {
+            Ok(false) => fine,
+            // The server took it already, and only the answer got lost.
+            Ok(true) if sent::is_there_already(room, message).await => fine,
+            Ok(true) => Err(sent::JOINED.to_owned()),
+            Err(error) => {
+                tracing::warn!("Who joined since a message was written isn't known: {error}");
+                Err(matrix_sdk::send_queue::TRY_AGAIN.to_owned())
+            }
+        }
     }
 
     /// Nothing is sent without encryption, to people whose identity changed
@@ -2367,7 +2459,8 @@ async fn nothing_newer_elsewhere(room: &Room, message: &EventId) -> Result<()> {
 }
 
 /// Why the guard doesn't let something go.
-pub(crate) const REFUSED: [&str; 9] = [
+pub(crate) const REFUSED: [&str; 10] = [
+    sent::JOINED,
     "not_protected",
     "identity_changed",
     "someone_else",

@@ -311,6 +311,10 @@ pub struct OlmMachineInner {
     /// Messages that just came, from devices that we can't judge yet.
     #[cfg(feature = "post-quantum")]
     new_waiting_messages: Mutex<Vec<WaitingMessage>>,
+    /// Not part of the upstream SDK. When somebody's devices were looked up
+    /// because of such messages.
+    #[cfg(feature = "post-quantum")]
+    asked_for_senders: Mutex<waiting_messages::Asked>,
 
     /// A message of this device came whose key it doesn't have.
     #[cfg(feature = "post-quantum")]
@@ -462,6 +466,8 @@ impl OlmMachine {
             own_certificate_refused: Default::default(),
             #[cfg(feature = "post-quantum")]
             new_waiting_messages: Default::default(),
+            #[cfg(feature = "post-quantum")]
+            asked_for_senders: Default::default(),
             #[cfg(feature = "post-quantum")]
             missed_own_key: Default::default(),
             #[cfg(feature = "post-quantum")]
@@ -2431,6 +2437,8 @@ impl OlmMachine {
         let mut store_transaction = self.inner.store.transaction().await;
 
         // What waited came before everything else.
+        #[cfg(feature = "post-quantum")]
+        self.look_up_senders_later(&store_transaction).await;
         #[cfg(feature = "post-quantum")]
         let mut waiting = self.waiting_messages().await?;
         #[cfg(feature = "post-quantum")]

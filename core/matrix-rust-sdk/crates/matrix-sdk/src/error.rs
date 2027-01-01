@@ -97,6 +97,11 @@ pub enum HttpError {
     /// [`Client::end()`][crate::Client::end]. Nobody knows whether it arrived.
     #[error("the client was ended")]
     Ended,
+
+    /// Not part of the upstream SDK: the server names no version of Matrix that we
+    /// know.
+    #[error("the server names no version of Matrix that is known here")]
+    NoVersion,
 }
 
 #[rustfmt::skip] // stop rustfmt breaking the `<code>` in docs across multiple lines
@@ -162,12 +167,17 @@ impl HttpError {
             // If it was a plain network error, it's either that we're
             // disconnected from the internet, or that the remote is, so retry a
             // few times.
-            HttpError::Reqwest(_) | HttpError::Ended => RetryKind::NetworkFailure,
+            HttpError::Reqwest(_) | HttpError::Ended | HttpError::NoVersion => {
+                RetryKind::NetworkFailure
+            }
 
             HttpError::Api(error) => match error.as_ref() {
                 FromHttpResponseError::Server(api_error) => RetryKind::from_api_error(api_error),
                 _ => RetryKind::Permanent,
             },
+
+            // Not part of the upstream SDK: only what was asked for first failed.
+            HttpError::Cached(error) => error.retry_kind(),
 
             HttpError::RefreshToken(error) => {
                 if error.session_rejection().is_some() {

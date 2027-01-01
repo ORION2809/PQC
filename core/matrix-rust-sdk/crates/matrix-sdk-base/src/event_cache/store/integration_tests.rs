@@ -2226,6 +2226,25 @@ impl EventCacheStoreIntegrationTests for DynEventCacheStore {
         assert!(relations.iter().any(|r| r.0.event_id() == Some(edit_eid1)));
         assert!(relations.iter().any(|r| r.0.event_id() == Some(reaction_eid1)));
 
+        // Of more edits than somebody asks for, the latest come.
+        for number in 1..=5_u32 {
+            let edit = EventFactory::new()
+                .room(room_id)
+                .sender(User::Alice)
+                .text_msg("* comté")
+                .event_id(&EventId::parse(format!("$late{number}:matrix.org")).unwrap())
+                .server_ts(ruma::MilliSecondsSinceUnixEpoch(ruma::UInt::from(4 - number % 4)))
+                .edit(eid2, RoomMessageEventContentWithoutRelation::text_plain("comté"));
+            self.save_event(room_id.into(), edit.into_event()).await.unwrap();
+        }
+        let filter = [RelationType::Replacement];
+        let latest = self.find_latest_event_relations(room_id.into(), eid2, &filter, 2);
+        let latest = latest.await.unwrap();
+        let mut latest: Vec<_> =
+            latest.iter().map(|(one, _)| one.event_id().unwrap().as_str()).collect();
+        latest.sort();
+        assert_eq!(latest, ["$late1:matrix.org", "$late4:matrix.org"]);
+
         // We can't find relations using the wrong room.
         let relations = self
             .find_event_relations(another_room_id.into(), eid1, Some(&[RelationType::Replacement]))

@@ -199,4 +199,8 @@ write(
 )
 
 for file, target in {"nginx.conf": "/etc/nginx/nginx.conf", "Caddyfile": "/etc/nacre/Caddyfile"}.items():
-    write(target, (here / file).read_text().replace("@NAME@", name).replace("@TURN@", turn))
+    text = (here / file).read_text().replace("@NAME@", name).replace("@TURN@", turn)
+    if not Path("/proc/net/if_inet6").exists():
+        # nginx doesn't start with an address that this machine can't have.
+        text = text.replace("    listen [::]:443;\n", "")
+    write(target, text)

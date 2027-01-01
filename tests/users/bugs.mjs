@@ -12478,6 +12478,18 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !seen.warning ? null : seen.after !== seen.warning || !seen.next, seen }
     },
   },
+  B1501: {
+    words: 'After a request to compare that was taken back at once, no later one shows any more, and it takes a warning away that nobody has read',
+    async run({ ann, ben, cleo }) {
+      const seen = {}, page = await tamper(ann, {}), dialog = ann.page.getByRole('dialog').first(), of = (flow, user, step, more = {}) => ({ flow, user, step, own_device: false, incoming: true, ...more }), says = async () => (await dialog.count()) ? (await dialog.innerText({ timeout: 1000 }).catch(() => '')).replace(/\s+/g, ' ').slice(0, 120) : ''; await ann.home()
+      try {
+        await page.say('trust.verification', of('gone', ben.owner.user, 'cancelled')); await wait(300); await page.say('trust.verification', of('next', cleo.owner.user, 'asked')); seen.next = await until(async () => /Cleo/.test(await says()) && says(), 5000)
+        await page.say('trust.verification', of('next', cleo.owner.user, 'compare', { emoji: [['🐶', 'Dog']] })); await wait(300); await page.say('trust.verification', of('next', cleo.owner.user, 'cancelled', { reason: 'mismatch' })); await wait(500); seen.warning = await says()
+        await page.say('trust.verification', of('other', ben.owner.user, 'asked')); await page.say('trust.verification', of('other', ben.owner.user, 'cancelled')); await wait(700); seen.after = await says()
+      } finally { await ann.reload() }
+      return { there: !seen.next || !seen.warning || seen.after !== seen.warning, seen }
+    },
+  },
   B961: {
     words: 'The details say “Not verified yet” about somebody whose pictures were different, until the server has answered',
     async run({ ann, ben, pair }) {

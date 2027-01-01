@@ -18,6 +18,8 @@ mod blocked;
 mod calls;
 mod clock;
 mod devices;
+#[cfg(test)]
+mod dice;
 mod disappearing;
 mod ended;
 mod endings;
@@ -64,7 +66,7 @@ use std::{
 use futures_util::future::BoxFuture;
 use matrix_sdk::{
     Client,
-    ruma::{OwnedRoomId, OwnedUserId},
+    ruma::{OwnedRoomId, OwnedTransactionId, OwnedUserId},
 };
 use matrix_sdk_ui::sync_service::SyncService;
 use serde::{Serialize, de::DeserializeOwned};
@@ -107,7 +109,7 @@ struct Inner {
     deleting: tokio::sync::Mutex<()>,
     short_passcode: AtomicBool,
     /// When the user last gave their password for something that only they may do.
-    proven: std::sync::Mutex<Option<Instant>>,
+    proven: std::sync::Mutex<Option<steady::Steady>>,
     /// The server has no identity of this account and doesn't take the one that this device holds.
     identity_refused: AtomicBool,
     /// The server has said whether this account has an identity.
@@ -193,6 +195,8 @@ pub(crate) struct Active {
     pub renamed: names::Renamed,
     /// Who may have the words of a message though they came after it, because the user said so.
     pub may_have: std::sync::Mutex<sent::MayHave>,
+    /// When the user said that whoever joined meanwhile may have this message, too. After a restart they're asked anew.
+    pub agreed: std::sync::Mutex<HashMap<OwnedTransactionId, u64>>,
     /// A chat was muted or not, and the server's rule doesn't say so yet.
     pub rules: Arc<tokio::sync::Notify>,
     /// Whether all that the server still has of the chats is on this device.

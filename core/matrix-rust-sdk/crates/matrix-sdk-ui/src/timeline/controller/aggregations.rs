@@ -37,7 +37,11 @@
 //! to cater for the first use case, and to never lose any aggregations in the
 //! second use case.
 
-use std::{borrow::Cow, collections::HashMap, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use as_variant::as_variant;
 use matrix_sdk::{
@@ -712,7 +716,36 @@ impl Aggregations {
         if let Some(pos) = related_events.iter().position(|agg| agg.own_id == aggregation.own_id) {
             related_events.remove(pos);
         }
+        let edit = match &aggregation.kind {
+            AggregationKind::Edit(edit) if !aggregation.is_local() => sender_of(edit),
+            _ => None,
+        };
         related_events.push(aggregation);
+        if let Some(sender) = edit {
+            for gone in without_most_edits(related_events, &sender) {
+                self.inverted_map.remove(&gone);
+            }
+        }
+    }
+
+    /// Not part of the upstream SDK: whether another reaction of this person
+    /// counts for that event. Somebody can react thousands of times, each time with
+    /// 40 KB that nobody is ever shown, and all of it would be copied with each
+    /// new one.
+    pub fn has_room_for_reaction(
+        &self,
+        target: &TimelineEventItemId,
+        key: &str,
+        sender: &UserId,
+    ) -> bool {
+        const LONGEST: usize = 400;
+        const MOST: usize = 50;
+
+        let all = self.related_events.get(target).into_iter().flatten();
+        let theirs = all.filter(|agg| {
+            matches!(&agg.kind, AggregationKind::Reaction { sender: one, .. } if one == sender)
+        });
+        key.len() <= LONGEST && theirs.take(MOST).count() < MOST
     }
 
     /// Is the given id one for a known aggregation to another event?
@@ -1076,6 +1109,54 @@ impl Aggregations {
             .send_handle
             .clone()
     }
+}
+
+fn sender_of(edit: &PendingEdit) -> Option<OwnedUserId> {
+    edit.edit_json.as_ref()?.get_field("sender").ok()?
+}
+
+/// Not part of the upstream SDK. All edits of a message are looked at with each
+/// new one, and a person can change one message ten thousand times. If there are
+/// too many by one of them, only their newest stays, and the last ones that came.
+/// Returns those that went.
+fn without_most_edits(all: &mut Vec<Aggregation>, sender: &UserId) -> Vec<TimelineEventItemId> {
+    const MOST: usize = 100;
+    const STAY: usize = 50;
+
+    let theirs = |agg: &Aggregation| match &agg.kind {
+        AggregationKind::Edit(edit) if !agg.is_local() => {
+            sender_of(edit).is_some_and(|one| one == *sender)
+        }
+        _ => false,
+    };
+    let places: Vec<usize> = (0..all.len()).filter(|at| theirs(&all[*at])).collect();
+    if places.len() <= MOST {
+        return Vec::new();
+    }
+    #[cfg(feature = "post-quantum")]
+    let newest = {
+        let changes = places.iter().filter_map(|at| match &all[*at].kind {
+            AggregationKind::Edit(edit) => edit.edit_json.as_ref(),
+            _ => None,
+        });
+        matrix_sdk_base::crypto::olm::newest_of(changes).map(|newest| places[newest])
+    };
+    #[cfg(not(feature = "post-quantum"))]
+    let newest = None;
+
+    let go: HashSet<usize> =
+        places[..places.len() - STAY].iter().copied().filter(|at| Some(*at) != newest).collect();
+    let mut gone = Vec::new();
+    let mut at = 0;
+    all.retain(|agg| {
+        let goes = go.contains(&at);
+        at += 1;
+        if goes {
+            gone.push(agg.own_id.clone());
+        }
+        !goes
+    });
+    gone
 }
 
 /// The latest reaction with the given key sent by `sender` among

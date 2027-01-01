@@ -869,6 +869,16 @@ impl<'a, 'o> TimelineEventHandler<'a, 'o> {
     fn handle_reaction(&mut self, relates_to: OwnedEventId, reaction_key: String) {
         let target = TimelineEventItemId::EventId(relates_to);
 
+        if matches!(self.ctx.flow, Flow::Remote { .. })
+            && !self.meta.aggregations.has_room_for_reaction(
+                &target,
+                &reaction_key,
+                &self.ctx.sender,
+            )
+        {
+            return;
+        }
+
         let aggregation = self.new_aggregation(AggregationKind::Reaction {
             key: reaction_key,
             sender: self.ctx.sender.clone(),

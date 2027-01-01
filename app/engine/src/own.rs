@@ -720,7 +720,7 @@ struct New {
     asked: u8,
     /// How many parts were read, by who sent them and when.
     #[serde(default)]
-    read: BTreeMap<String, usize>,
+    read: BTreeMap<String, Parts>,
     /// Others were there before it.
     #[serde(default)]
     has_others: bool,
@@ -771,14 +771,12 @@ async fn note_part(client: &Client, by: &str, round: u64, last: Last) -> Result<
         let to_ask = serde_json::to_vec(&to_ask)?;
         store.set_custom_value(ASK_SINCE, to_ask).await?;
     }
-    let (parts, _) = last;
     let new = store.get_custom_value(NEW).await?;
     let Some(mut new) = new.and_then(|new| serde_json::from_slice::<New>(&new).ok()) else {
         return Ok(());
     };
     let read = new.read.entry(format!("{by} {round}")).or_default();
-    *read += 1;
-    if parts.is_some_and(|parts| *read >= parts) {
+    if read.add(last) {
         store.remove_custom_value(NEW).await?;
         return Ok(());
     }
@@ -999,7 +997,7 @@ struct ToAsk {
     heard: BTreeSet<String>,
     /// As with [`New::read`].
     #[serde(default)]
-    read: BTreeMap<String, usize>,
+    read: BTreeMap<String, Parts>,
     /// When one was asked last, and how often they were asked once more.
     #[serde(default)]
     at: Option<Moment>,
@@ -1010,9 +1008,46 @@ struct ToAsk {
 /// How many parts there were, if this was the last one, and since when it says what was deleted.
 type Last = (Option<usize>, Option<u64>);
 
+/// How many were read. The server can hand out the last one before others, so what that one says is kept.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[serde(from = "NotedParts")]
+struct Parts {
+    read: usize,
+    last: Last,
+}
+
+/// Until 2 January 2027 it was only the number.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum NotedParts {
+    Read(usize),
+    All { read: usize, last: Last },
+}
+
+impl From<NotedParts> for Parts {
+    fn from(noted: NotedParts) -> Self {
+        match noted {
+            NotedParts::Read(read) => Self {
+                read,
+                ..Self::default()
+            },
+            NotedParts::All { read, last } => Self { read, last },
+        }
+    }
+}
+
+impl Parts {
+    /// One more was read. Says whether those were all.
+    fn add(&mut self, (parts, since): Last) -> bool {
+        self.read += 1;
+        self.last = (self.last.0.or(parts), self.last.1.or(since));
+        self.last.0.is_some_and(|parts| self.read >= parts)
+    }
+}
+
 impl ToAsk {
     /// Says whether there's something to note.
-    fn read_a_part(&mut self, by: &str, round: u64, (parts, since): Last) -> bool {
+    fn read_a_part(&mut self, by: &str, round: u64, last: Last) -> bool {
         if self.heard.contains(by) {
             return false;
         }
@@ -1022,9 +1057,8 @@ impl ToAsk {
             return false;
         }
         let read = self.read.entry(name).or_default();
-        *read += 1;
-        let all = parts.is_some_and(|parts| *read >= parts);
-        if all && since.is_some_and(|since| since <= self.since) {
+        let all = read.add(last);
+        if all && read.last.1.is_some_and(|since| since <= self.since) {
             self.heard.insert(by.to_owned());
         }
         true
@@ -1931,25 +1965,49 @@ async fn keep_for_later(
     let early = early.and_then(|early| serde_json::from_slice::<Early>(&early).ok());
     let mut early = early.unwrap_or_default();
     early.entry(room).or_default().extend(deletions);
-    let mut too_many = early.values().map(Vec::len).sum::<usize>();
-    while too_many > MOST_EARLY {
-        tracing::warn!(
-            "Another device knows of too many deleted messages in chats that aren't here"
-        );
-        // The oldest of them go.
-        let mut times: Vec<_> = early.values().flatten().map(|one| one.at).collect();
-        times.sort_unstable();
-        let until = times[too_many - MOST_EARLY - 1];
-        early
-            .values_mut()
-            .for_each(|all| all.retain(|one| one.at > until));
-        early.retain(|_, all| !all.is_empty());
-        too_many = early.values().map(Vec::len).sum();
-    }
+    make_room(&mut early, MOST_EARLY);
     store
         .set_custom_value(EARLY, serde_json::to_vec(&early)?)
         .await?;
     Ok(())
+}
+
+/// The oldest go, of whoever has the most of them in one chat. So nobody pushes out what others deleted.
+fn make_room(early: &mut Early, most: usize) {
+    let mut of: BTreeMap<(OwnedRoomId, OwnedUserId), Vec<_>> = BTreeMap::new();
+    for (room, all) in &*early {
+        for one in all {
+            let of = of.entry((room.clone(), one.by.clone())).or_default();
+            of.push((one.at, one.redaction.clone()));
+        }
+    }
+    let all: usize = of.values().map(Vec::len).sum();
+    if all <= most {
+        return;
+    }
+    tracing::warn!("Another device knows of too many deleted messages in chats that aren't here");
+    // So many of each stay that all of them fit.
+    let (mut each, mut too_many) = (0, most + 1);
+    while each < too_many {
+        let next = (each + too_many).div_ceil(2);
+        if of.values().map(|of| of.len().min(next)).sum::<usize>() <= most {
+            each = next;
+        } else {
+            too_many = next - 1;
+        }
+    }
+    let gone: BTreeSet<_> = of
+        .into_iter()
+        .flat_map(|((room, _), mut of)| {
+            of.sort_unstable();
+            of.truncate(of.len().saturating_sub(each));
+            of.into_iter().map(move |(_, one)| (room.clone(), one))
+        })
+        .collect();
+    for (room, all) in &mut *early {
+        all.retain(|one| !gone.contains(&(room.clone(), one.redaction.clone())));
+    }
+    early.retain(|_, all| !all.is_empty());
 }
 
 async fn hear_early_deletions(client: &Client) -> Result<()> {
@@ -2067,6 +2125,37 @@ mod tests {
     use matrix_sdk::ruma::UserId;
 
     use super::*;
+
+    #[test]
+    fn nobody_pushes_out_what_somebody_else_deleted() {
+        let one = |by: &str, n: u32| -> Deletion {
+            let event = format!("${by}{n}");
+            serde_json::from_value(json!({
+                "event": event, "redaction": format!("{event}r"), "by": format!("@{by}:x"),
+                "reason": "", "at": 1000 + n,
+            }))
+            .unwrap()
+        };
+        let room: OwnedRoomId = "!a:x".try_into().unwrap();
+        let mut early = Early::new();
+        let all = early.entry(room.clone()).or_default();
+        all.extend((0..3).map(|n| one("ann", n)));
+        all.extend((10..60).map(|n| one("spam", n)));
+        make_room(&mut early, 53);
+        assert_eq!(early[&room].len(), 53);
+        make_room(&mut early, 20);
+        let left = &early[&room];
+        let of = |by: &str| left.iter().filter(|one| one.by == by).collect::<Vec<_>>();
+        assert_eq!((of("@ann:x").len(), of("@spam:x").len()), (3, 17));
+        // The newest of them.
+        assert!(
+            of("@spam:x")
+                .iter()
+                .all(|one| u64::from(one.at.get()) > 1042)
+        );
+        make_room(&mut early, 0);
+        assert!(early.is_empty());
+    }
 
     /// The device that says so can be in the wrong hands.
     #[test]
@@ -2430,5 +2519,66 @@ mod tests {
             ..Known::default()
         };
         assert!(serde_json::to_string(&known).unwrap().len() < 45_000);
+    }
+
+    mod order {
+        use crate::dice::Dice;
+        use matrix_sdk::ruma::user_id;
+
+        use super::super::{AsWhom, People, ToAsk, Told, take_in_people};
+
+        /// Each device says it at a time of its own, and the server hands that out as it likes.
+        #[test]
+        fn as_whom_the_others_know_somebody_hangs_on_no_order() {
+            let mut dice = Dice(0x51ce_0051);
+            let bob = user_id!("@bob:x");
+            for case in 0..3_000 {
+                let some = 2 + dice.roll(10);
+                let all: Vec<_> = (1..=some)
+                    .map(|said| {
+                        let whom = AsWhom {
+                            name: dice.one_of(&["one", "two", "three"]).to_owned(),
+                            by_user: dice.roll(2) == 0,
+                            since: 1 + dice.roll(4),
+                            checked: false,
+                            earlier: Vec::new(),
+                            through: Vec::new(),
+                        };
+                        (dice.one_of(&["PHONE", "TABLET", "PC"]), said, whom)
+                    })
+                    .collect();
+                let mut hears = || {
+                    let mut told = Told::new();
+                    for (by, said, whom) in dice.shuffled(&all) {
+                        let people = People::from([(bob.to_owned(), whom)]);
+                        take_in_people(&mut told, by, said, people, 100);
+                    }
+                    let words = &told[bob];
+                    // When it came first, and what was said before, hangs on what this device has heard.
+                    let last = words.0.iter().map(|(by, all)| {
+                        let last = all.last().expect("none is empty");
+                        (by.clone(), last.said, last.whom.clone())
+                    });
+                    (last.collect::<Vec<_>>(), words.best().cloned())
+                };
+                assert_eq!(hears(), hears(), "{case}: {all:?}");
+            }
+        }
+
+        /// Everything that another device says comes in parts, and the last one says how many there are.
+        #[test]
+        fn whether_all_parts_are_here_hangs_on_no_order() {
+            for last_at in 0..4 {
+                let mut to_ask = ToAsk::anew(None, 10, 50);
+                for part in 0..4 {
+                    let last = match part == last_at {
+                        true => (Some(4), Some(9)),
+                        false => (None, None),
+                    };
+                    to_ask.read_a_part("PHONE key", 1, last);
+                }
+                assert!(to_ask.heard.contains("PHONE key"), "{last_at}");
+            }
+        }
     }
 }

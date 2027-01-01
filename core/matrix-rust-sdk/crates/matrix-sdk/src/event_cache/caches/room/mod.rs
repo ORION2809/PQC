@@ -250,6 +250,15 @@ impl RoomEventCache {
         self.inner.state.read().await?.find_event_with_relations(event_id, filter).await
     }
 
+    /// Not part of the upstream SDK: an event, and only its latest edits.
+    #[cfg(feature = "experimental-search")]
+    pub(crate) async fn find_event_with_latest_edits(
+        &self,
+        event_id: &EventId,
+    ) -> Result<Option<(Event, Vec<Event>)>> {
+        self.inner.state.read().await?.find_event_with_latest_edits(event_id).await
+    }
+
     /// Try to find the related events for an event by ID in this room.
     ///
     /// You can filter which types of related events to retrieve using `filter`.

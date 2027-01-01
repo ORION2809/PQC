@@ -111,9 +111,9 @@ export function PersonRow({ person, end, disabled, onClick }: { person: Person; 
 }
 
 /** Whether the one who was found is the one who was typed, and not somebody whose name begins the same. */
-const isMeant = (query: string, people: Person[] | null) => {
-  const [, name] = /^[@＠]([^\s:@＠]+)$/.exec(query.trim()) ?? []
-  return !name || people?.[0]?.user_id.startsWith(`@${name.toLowerCase()}:`) === true
+const isMeant = (query: string, { user_id }: Person) => {
+  const typed = query.trim().toLowerCase().replace('＠', '@')
+  return typed.includes(user_id.slice(1).toLowerCase()) || typed === `@${shortName(user_id)}`.toLowerCase()
 }
 
 /** A group that somebody was putting together when the window went, and nobody had said that it's over. */
@@ -177,16 +177,18 @@ export function NewChat({ onClose }: { onClose: () => void }) {
     setGroup((all) => (all!.some((one) => one.user_id === person.user_id) ? all!.filter((one) => one.user_id !== person.user_id) : [...all!, person]))
   }
   /** With the keyboard, when it's clear who is meant. */
-  const only = () => {
+  const only = (before = false) => {
     // Whoever pastes an address and presses Enter at once doesn't wait for the answer.
     // A name can bring up somebody else, and they'd be written to without having stood there.
     early.current = asks && !people?.length && /[@＠:]/.test(query) ? query : null
     if (!query.trim() || busy || lost || more || people?.length !== 1) return
     const [person] = people
+    // Of other words somebody has to see first who was found.
+    if (before && !isMeant(query, person)) return
     void (group ? toggle(person) : go(person.user_id, 'rooms.start_chat', { user: person.user_id }))
   }
   const early = useRef<string | null>(null)
-  useEffect(() => { if (!asks && early.current !== null) (early.current === query && isMeant(query, people) ? only() : (early.current = null)) }, [asks, query])
+  useEffect(() => { if (!asks && early.current !== null) (early.current === query ? only(true) : (early.current = null)) }, [asks, query])
   const create = () => name.trim() && !busy && go('group', 'rooms.start_group', { name, people: group!.map((one) => one.user_id) })
 
   if (group && naming) {

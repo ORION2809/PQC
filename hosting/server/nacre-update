@@ -13,6 +13,7 @@
 set -euo pipefail
 
 state=/var/lib/nacre
+answers=/etc/nacre/answers
 say() { echo "nacre-update: $*"; }
 ask() { curl -fsS --retry 3 --max-time 30 -H 'Accept: application/vnd.github+json' "$api/$1"; }
 
@@ -47,6 +48,15 @@ unpack() {
   mkdir -p "$to.part"
   git --git-dir="$state/repository" archive "$1" hosting app/Cargo.toml app/Cargo.lock app/call-token | tar x -C "$to.part" || return
   mv "$to.part" "$to"
+}
+
+# What is wrong with a file of answers. One line like "NACRE_KEEP_DAYS = 60" would end this program each time, and no
+# update came any more.
+# shellcheck disable=SC2069
+wrong_in() {
+  local words
+  # What the shell only remarks on doesn't count.
+  [ ! -f "$1" ] || words=$(LC_ALL=C bash -euc '. "$0"' "$1" 2>&1 > /dev/null) || echo "${words:-it ends in the middle}"
 }
 
 # apply VERSION get, or put: see the top of install.sh. 75 means that the machine is in the way.
@@ -217,7 +227,7 @@ go_back() {
 # it isn't tried again every two minutes: `nacre-update again` does.
 heed_answers() {
   local now code=0
-  now=$(cat /etc/nacre/answers 2> /dev/null | sha256sum)
+  now=$(cat "$answers" 2> /dev/null | sha256sum)
   # The version that brings this has just been put in place with them.
   [ -s "$state/answers" ] || echo "$now" > "$state/answers"
   [ "${1:-}" = again ] || [ "$now" != "$(cat "$state/answers")" ] || return 0
@@ -280,6 +290,8 @@ main() {
     [ ! -e /run/reboot-required ] || echo "Ubuntu has a new kernel or other parts that need a restart of the machine: sudo reboot. It ends calls."
     [ ! -s "$state/tries" ] || awk '{ print "Tried: " $1 ", again after " strftime("%F %T", $3) }' "$state/tries"
     sed 's/^/Refused: /' "$state/refused"
+    wrong_in "$answers" | sed 's/^/Wrong in the answers, so the ones from before count: /'
+    [ ! -e "$state/mend" ] || echo "The newest version didn't work, and the one before isn't back in place yet. It's tried again every two minutes"
     ! is_held || held
     return
   fi
@@ -297,10 +309,24 @@ main() {
     fi
   fi
   rm -f "$state/held"
-  if [ -f /etc/nacre/answers ]; then
+  local wrong
+  wrong=$(wrong_in "$answers")
+  if [ -n "$wrong" ] && [ ! -f "$state/answers.good" ]; then
+    say "Something is wrong in $answers: $wrong"
+    return 1
+  elif [ -n "$wrong" ]; then
+    [ "$wrong" = "$(cat "$state/answers.wrong" 2> /dev/null)" ] ||
+      say "Something is wrong in $answers, so the answers from before go on counting: $wrong"
+    echo "$wrong" > "$state/answers.wrong"
+    answers=$state/answers.good
+  else
+    rm -f "$state/answers.wrong"
+    [ ! -f "$answers" ] || install -m 600 "$answers" "$state/answers.good"
+  fi
+  if [ -f "$answers" ]; then
     set -a
-    # shellcheck disable=SC1091
-    . /etc/nacre/answers
+    # shellcheck disable=SC1090
+    . "$answers"
     set +a
   fi
   source=${NACRE_SOURCE:-https://github.com/ORION2809/PQC}
@@ -386,7 +412,7 @@ main() {
   fi
   echo "$want" > "$state/version"
   rm -f "$state/tries" "$state/mend" "$state/putting" "$state/turned"
-  cat /etc/nacre/answers 2> /dev/null | sha256sum > "$state/answers"
+  cat "$answers" 2> /dev/null | sha256sum > "$state/answers"
   # This one, the one before it, and nothing else.
   for old in "$state"/releases/*; do
     [[ $old == */$want || $old == */${have:-none} ]] || rm -rf "$old"

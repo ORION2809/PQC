@@ -1326,6 +1326,34 @@ impl OtherUserIdentityData {
         Some(self.master_key().get_first_key()?.to_base64())
     }
 
+    /// The same key as the server showed it, and what we signed of it before.
+    ///
+    /// A server that was put back to a copy has lost that, and it could also leave
+    /// it out. The person would seem to have another identity then, although
+    /// nothing of it has changed.
+    #[cfg(feature = "post-quantum")]
+    fn with_our_signature(
+        &self,
+        mut master_key: MasterPubkey,
+        own: Option<&UserSigningPubkey>,
+    ) -> MasterPubkey {
+        let Some(own) = own else { return master_key };
+        let before = &self.master_key;
+        if master_key.keys() != before.keys()
+            || own.verify_master_key(&master_key).is_ok()
+            || own.verify_master_key(before).is_err()
+        {
+            return master_key;
+        }
+        for (key_id, _) in own {
+            if let Some(signature) = before.signatures().get_signature(own.user_id(), key_id) {
+                let signatures = &mut master_key.as_mut().signatures;
+                signatures.add_signature(own.user_id().to_owned(), key_id.clone(), signature);
+            }
+        }
+        master_key
+    }
+
     /// Update the identity with a new master key and self signing key.
     ///
     /// # Arguments
@@ -1345,6 +1373,9 @@ impl OtherUserIdentityData {
         maybe_verified_own_user_signing_key: Option<&UserSigningPubkey>,
     ) -> Result<bool, SignatureError> {
         master_key.verify_subkey(&self_signing_key)?;
+        #[cfg(feature = "post-quantum")]
+        let master_key =
+            self.with_our_signature(master_key, maybe_verified_own_user_signing_key);
 
         // We update the identity with the new master and self signing key, but
         // we keep the previous pinned master key. This identity will have a pin
@@ -2370,6 +2401,40 @@ pub(crate) mod tests {
             identity.filter_devices_to_request(devices, unknown_device_id),
             [second_device_id]
         );
+    }
+
+    /// The server was put back to a copy from before we compared with them.
+    #[cfg(feature = "post-quantum")]
+    #[async_test]
+    async fn test_a_server_without_our_signature_changes_nobody() {
+        use test_json::keys_query_sets::IdentityChangeDataSet as DataSet;
+
+        let my_user_id = user_id!("@me:localhost");
+        let machine = OlmMachine::new(my_user_id, device_id!("ABCDEFGH")).await;
+        machine.bootstrap_cross_signing(false).await.unwrap();
+        let my_id = machine.get_identity(my_user_id, None).await.unwrap().unwrap().own().unwrap();
+        let sees = async |response| {
+            machine.mark_request_as_sent(&TransactionId::new(), &response).await.unwrap();
+            let them = machine.get_identity(DataSet::user_id(), None).await.unwrap().unwrap();
+            them.other().unwrap()
+        };
+        let is_signed = |them: &OtherUserIdentity| {
+            my_id.inner.user_signing_key().verify_master_key(&them.inner.master_key).is_ok()
+        };
+        let them = sees(DataSet::key_query_with_identity_b()).await;
+        assert!(!is_signed(&them));
+        let signed = simulate_key_query_response_for_verification(
+            them.verify().await.unwrap(),
+            my_id.clone(),
+            my_user_id,
+            DataSet::user_id(),
+            DataSet::master_signing_keys_b(),
+            DataSet::self_signing_keys_b(),
+        );
+        assert!(is_signed(&sees(signed).await));
+        assert!(is_signed(&sees(DataSet::key_query_with_identity_b()).await));
+        // Another identity doesn't get it.
+        assert!(!is_signed(&sees(DataSet::key_query_with_identity_a()).await));
     }
 
     #[async_test]

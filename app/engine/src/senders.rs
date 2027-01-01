@@ -124,6 +124,26 @@ async fn change_asked(
     Ok(())
 }
 
+/// One of each chat, then the next of each. Whoever fills a chat with keys takes no place from another chat.
+fn take_turns(keys: &mut Vec<(OwnedRoomId, String)>) {
+    keys.sort();
+    let (mut before, mut at) = (None, 0);
+    let mut turns: Vec<_> = std::mem::take(keys)
+        .into_iter()
+        .map(|one| {
+            at = if before.as_ref() == Some(&one.0) {
+                at + 1
+            } else {
+                0
+            };
+            before = Some(one.0.clone());
+            (at, one)
+        })
+        .collect();
+    turns.sort();
+    keys.extend(turns.into_iter().map(|(_, one)| one));
+}
+
 /// Each of the user's other devices is asked about the same keys until it has answered. The server keeps the question
 /// for one that is away. Returns when there's something to ask again.
 async fn ask(client: &Client) -> Result<Option<Duration>> {
@@ -132,7 +152,7 @@ async fn ask(client: &Client) -> Result<Option<Duration>> {
     if keys.is_empty() {
         return Ok(None);
     }
-    keys.sort();
+    take_turns(&mut keys);
     keys.truncate(MOST);
     let mut hash = Sha256::new();
     for (room, key) in &keys {
@@ -344,6 +364,21 @@ async fn ask_when_needed(account: Weak<Active>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chat_with_many_keys_leaves_places_for_the_others() {
+        let room = |name: &str| -> OwnedRoomId { name.try_into().unwrap() };
+        let many = (0..50).map(|n| (room("!a:x"), format!("{n:02}")));
+        let mut keys: Vec<_> = many.collect();
+        keys.push((room("!b:x"), "one".to_owned()));
+        keys.push((room("!c:x"), "one".to_owned()));
+        let all: BTreeSet<_> = keys.iter().cloned().collect();
+        take_turns(&mut keys);
+        assert_eq!(keys.iter().cloned().collect::<BTreeSet<_>>(), all);
+        assert_eq!(keys.len(), 52);
+        let first: Vec<_> = keys[..4].iter().map(|(room, _)| room.as_str()).collect();
+        assert_eq!(first, ["!a:x", "!b:x", "!c:x", "!a:x"]);
+    }
 
     #[test]
     fn the_others_are_asked_until_they_have_answered() {

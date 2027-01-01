@@ -232,12 +232,16 @@ impl Steady {
 /// If it belongs to an earlier message, it says how and to which one, like
 /// `m.replace` or `m.annotation`. What it answers then goes into the content.
 ///
+/// With the name that the message has before it's sent, it's asked once the key
+/// is where it should be: may those who are here have what was written then?
+///
 /// See [`Client::set_send_guard`].
 #[cfg(feature = "post-quantum")]
 pub type SendGuard = Box<
     dyn Fn(
             Room,
             Option<(String, OwnedEventId)>,
+            Option<ruma::OwnedTransactionId>,
         ) -> futures_core::future::BoxFuture<
             'static,
             Result<serde_json::Map<String, serde_json::Value>, String>,
@@ -712,6 +716,20 @@ impl ClientInner {
         let _ = join!(init_event_cache, init_thread_subscription_catchup);
 
         client
+    }
+}
+
+/// Whether a server names a version of Matrix that its addresses can be known
+/// by.
+///
+/// Not part of the upstream SDK. Every answer with a list counts there, also an
+/// empty one.
+fn knows_a_version(supported: &SupportedVersions) -> bool {
+    let versions = &supported.versions;
+    if cfg!(feature = "post-quantum") {
+        versions.iter().any(|version| *version >= MatrixVersion::V1_3)
+    } else {
+        true
     }
 }
 
@@ -2909,7 +2927,16 @@ impl Client {
             }
         };
 
-        let response = match self.fetch_supported_versions(failsafe).await {
+        let response = self.fetch_supported_versions(failsafe).await.and_then(|response| {
+            // Not part of the upstream SDK, which keeps that for a day, and has no address
+            // for most requests then, not even for a new access token.
+            if knows_a_version(&response.supported_versions()) {
+                Ok(response)
+            } else {
+                Err(HttpError::NoVersion)
+            }
+        });
+        let response = match response {
             Ok(response) => {
                 *supported_versions_guard = Ok(());
                 TtlValue::new(response)
@@ -2997,6 +3024,9 @@ impl Client {
             .and_then(|value| value.into_supported_versions())
         {
             let stored = stored.map(|response| response.supported_versions());
+            if !knows_a_version(stored.data()) {
+                return Ok(None);
+            }
 
             // Copy the data from the store in the in-memory cache.
             supported_versions_cache.set_value(stored.clone());
@@ -5742,6 +5772,21 @@ pub(crate) mod tests {
         );
     }
 
+    /// An answer without any version isn't kept: no request would have an address.
+    #[cfg(feature = "post-quantum")]
+    #[async_test]
+    async fn test_a_server_without_versions_isnt_remembered() {
+        let server = MatrixMockServer::new().await;
+        let none = server.mock_versions().ok_json(json!({ "versions": [] }));
+        none.up_to_n_times(1).mount().await;
+        let client = server.client_builder().no_server_versions().build().await;
+        assert!(client.supported_versions().await.is_err());
+        // What was asked at the sign-in is answered by then. Whoever asks meanwhile gets the same answer.
+        sleep(Duration::from_millis(200)).await;
+        server.mock_versions().ok().mount().await;
+        assert!(client.server_versions().await.unwrap().contains(&MatrixVersion::V1_3));
+    }
+
     #[async_test]
     async fn test_supported_versions_caching() {
         let server = MatrixMockServer::new().await;
@@ -6775,7 +6820,7 @@ pub(crate) mod tests {
 
         server
             .mock_versions()
-            .with_versions(vec!["v1.1"])
+            .with_versions(vec!["v1.1", "v1.3"])
             .ok()
             .named("versions")
             .expect(1)

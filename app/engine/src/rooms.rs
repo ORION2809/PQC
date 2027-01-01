@@ -1,7 +1,7 @@
 //! The chat list, making and changing chats, and people.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::{
         Arc, LazyLock, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
@@ -1192,6 +1192,14 @@ impl Engine {
                         // Mostly the word comes with it. Later its key can still come, or the line.
                         for wait in [3, 12, 60] {
                             tokio::time::sleep(Duration::from_secs(wait)).await;
+                            // Somebody set it once more. Each look brings a few messages around it from the server,
+                            // and a contact can change it every few seconds, all day.
+                            let now = disappearing_event(&room).await;
+                            if now.is_none_or(|now| now["event_id"].as_str() != Some(id.as_str()))
+                                || !timer::may_catch_up(room.room_id())
+                            {
+                                return;
+                            }
                             if !matches!(timer::is_behind(&room, &setting).await, Ok(true)) {
                                 return;
                             }
@@ -1219,11 +1227,20 @@ impl Engine {
             let Some(id) = id.and_then(|id| EventId::parse(id).ok()) else {
                 return;
             };
-            if matches!(timer::is_behind(&room, &setting(&event)).await, Ok(true))
-                && matches!(timer::catch_up(&room, &id).await, Ok(Some(true)))
-                && let Some(active) = weak.upgrade()
+            if !matches!(timer::is_behind(&room, &setting(&event)).await, Ok(true))
+                || !timer::may_catch_up(room.room_id())
             {
-                engine.somebody_has_a_name(&active);
+                return;
+            }
+            match timer::catch_up(&room, &id).await {
+                Ok(Some(true)) => {
+                    if let Some(active) = weak.upgrade() {
+                        engine.somebody_has_a_name(&active);
+                    }
+                }
+                // This person can have accepted to be in it again on another device.
+                Ok(_) => timer::begin_again(room).await,
+                Err(error) => tracing::info!("Who set the time is looked at later: {error}"),
             }
         });
     }
@@ -1281,7 +1298,9 @@ impl Engine {
             let (mut whole, mut only_some) = (Instant::now(), false);
             let mut tried = BTreeSet::new();
             loop {
-                let many = client.joined_rooms().len() / FEW_CHATS;
+                // A stranger can have left thousands of invitations.
+                let many = client.joined_rooms().len() + client.invited_rooms().len();
+                let many = many / FEW_CHATS;
                 let pause = ALL_AGAIN * u32::try_from(many).unwrap_or(1).clamp(1, 15);
                 let mut changed = BTreeSet::new();
                 // Whoever lags behind doesn't know which chats changed.
@@ -2087,6 +2106,52 @@ async fn tell_apart(client: &Client, rooms: &mut [Value]) {
     }
 }
 
+/// The invitations for which the server is asked next whether anybody is still there, see [`is_left_over`]. A new one a
+/// few times, and then seldom: a stranger can send thousands, and all of them are looked at whenever something changes.
+pub(crate) fn to_ask_about(invited: &[OwnedRoomId]) -> BTreeSet<OwnedRoomId> {
+    /// How often, and when last.
+    type Asked = BTreeMap<OwnedRoomId, (u8, Instant)>;
+    static ASKED: std::sync::Mutex<Asked> = std::sync::Mutex::new(BTreeMap::new());
+    next_to_ask(
+        &mut ASKED.lock().expect("not poisoned"),
+        invited,
+        Instant::now(),
+    )
+}
+
+fn next_to_ask(
+    asked: &mut BTreeMap<OwnedRoomId, (u8, Instant)>,
+    invited: &[OwnedRoomId],
+    now: Instant,
+) -> BTreeSet<OwnedRoomId> {
+    const AT_ONCE: usize = 10;
+    const SOON: u8 = 4;
+    let later = match invited.len() {
+        ..=20 => Duration::from_secs(5 * 60),
+        _ => Duration::from_secs(6 * 60 * 60),
+    };
+    if asked.len() > 2 * invited.len() + 100 {
+        asked.retain(|room, _| invited.contains(room));
+    }
+    let known = |room: &OwnedRoomId| asked.get(room).copied();
+    let mut next: Vec<_> = invited
+        .iter()
+        .map(|room| (known(room), room))
+        .filter(|(known, _)| {
+            known
+                .is_none_or(|(often, at)| often < SOON || now.saturating_duration_since(at) > later)
+        })
+        .collect();
+    next.sort_by_key(|(known, _)| *known);
+    let next = next.into_iter().take(AT_ONCE);
+    let next: BTreeSet<_> = next.map(|(_, room)| room.clone()).collect();
+    for room in &next {
+        let (often, at) = asked.entry(room.clone()).or_insert((0, now));
+        (*often, *at) = (often.saturating_add(1), now);
+    }
+    next
+}
+
 /// An invitation into a chat for two that nobody is in any more: whoever asked has deleted it since, or both had
 /// started one, and they went over to this user's. Nobody can take it back, and it leads nowhere.
 pub(crate) async fn is_left_over(room: &Room) -> bool {
@@ -2224,12 +2289,15 @@ pub(crate) async fn list(
 }
 
 /// Anybody with an account can send thousands of them, and the whole list goes out at every change. The next ones come
-/// up as these are answered.
+/// up as these are answered. Those of people with whom the user has a chat always have room.
 fn only_some_invitations(rooms: &mut Vec<Value>) {
     /// Of one person. One more than the screen shows, so that it knows that there are more.
     const OF_ONE: usize = 4;
     const OF_ALL: usize = 60;
     let (mut of, mut all) = (HashMap::<String, usize>::new(), 0);
+    let chats = rooms.iter().filter(|room| room["invited"] != true);
+    let contacts = chats.filter_map(|room| Some(room["contact"].as_str()?.to_owned()));
+    let contacts: HashSet<_> = contacts.collect();
     rooms.retain(|room| {
         if room["invited"] != true {
             return true;
@@ -2237,6 +2305,9 @@ fn only_some_invitations(rooms: &mut Vec<Value>) {
         let who = room["inviter"]["user_id"].as_str().unwrap_or_default();
         let of = of.entry(who.to_owned()).or_default();
         *of += 1;
+        if contacts.contains(who) {
+            return *of <= OF_ONE;
+        }
         all += usize::from(*of <= OF_ONE);
         *of <= OF_ONE && all <= OF_ALL
     });
@@ -4427,6 +4498,29 @@ mod tests {
     use matrix_sdk::ruma::user_id;
     use serde_json::json;
 
+    /// A stranger sends one invitation after the other, and each leads to another look at all of them.
+    #[test]
+    fn the_server_isnt_asked_about_thousands_of_invitations() {
+        use std::time::{Duration, Instant};
+        let room = |number| matrix_sdk::ruma::RoomId::parse(format!("!{number}:x")).unwrap();
+        let all: Vec<_> = (0..2000).map(room).collect();
+        let (mut asked, mut times) = (Default::default(), 0);
+        let now = Instant::now();
+        for _ in 0..100 {
+            times += super::next_to_ask(&mut asked, &all, now).len();
+        }
+        assert_eq!(times, 1000);
+        // A new one comes first. And each one a few times, until it's late.
+        let (new, mut all) = (room(5000), all[..20].to_vec());
+        all.push(new.clone());
+        assert!(super::next_to_ask(&mut asked, &all, now).contains(&new));
+        let often = (0..50).map(|_| super::next_to_ask(&mut asked, &all, now).len());
+        assert!(often.sum::<usize>() < 80);
+        assert!(super::next_to_ask(&mut asked, &all, now).is_empty());
+        let later = now + Duration::from_secs(7 * 60 * 60);
+        assert_eq!(super::next_to_ask(&mut asked, &all, later).len(), 10);
+    }
+
     #[test]
     fn another_group_is_no_correction_of_the_one_before() {
         let (ann, ben) = (user_id!("@ann:x").to_owned(), user_id!("@ben:x").to_owned());
@@ -4515,6 +4609,9 @@ mod tests {
         rooms.push(one("@ann:x", true));
         rooms.extend((0..200).map(|n| one(&format!("@spam{n}:x"), true)));
         rooms.push(one("", false));
+        // Somebody the user knows, further down.
+        rooms.push(json!({ "invited": false, "contact": "@cid:x" }));
+        rooms.push(one("@cid:x", true));
         super::only_some_invitations(&mut rooms);
         let of = |who: &str| {
             rooms
@@ -4523,8 +4620,14 @@ mod tests {
                 .count()
         };
         assert_eq!(
-            (of("@spam:x"), of("@ann:x"), of(""), rooms.len()),
-            (4, 1, 1, 61)
+            (
+                of("@spam:x"),
+                of("@ann:x"),
+                of(""),
+                of("@cid:x"),
+                rooms.len()
+            ),
+            (4, 1, 1, 1, 63)
         );
         assert_eq!(super::shortened("ä".repeat(60_000)).chars().count(), 256);
         assert_eq!(super::shortened("Garden".to_owned()), "Garden");

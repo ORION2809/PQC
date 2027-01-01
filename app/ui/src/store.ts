@@ -947,6 +947,11 @@ listen('trust.verification', (next: Verification) => {
   // later than that this one's is gone. Or somebody's app was closed, and they ask once more.
   const crossed = now?.step === 'cancelled' && takenBack?.flow === now.flow && performance.now() - takenBack.at < 5000 && now.user === next.user
   if (now && now.flow !== next.flow && next.step === 'asked' && !crossed) return void (asksNext = next)
+  // Taken back before anybody saw it. If it stood here unseen, nothing could come after it, and a warning stays.
+  if (next.step === 'cancelled' && next.incoming && now?.flow !== next.flow) {
+    if (asksNext?.flow === next.flow) asksNext = null
+    return void putAway.delete(next.flow)
+  }
   if (over(next) && asksNext?.flow === next.flow) asksNext = null
   // The one that waits comes as soon as nothing stands there any more.
   if (next.step === 'cancelled' && putAway.delete(next.flow)) return now && now.flow !== next.flow ? undefined : verification.set(null)

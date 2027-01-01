@@ -7,7 +7,7 @@ import { callWords, setting } from '../notes'
 import { COMES_BY_ITSELF, DRAWN_SMALL, heardUntil, hold as keep, mediaUrl, playUrl, plays, askedLast, quietSince, useSame, silence, useDeletedThere, useNotHere, VoiceRecorder, letGo } from '../media'
 import { shownName } from '../pictures'
 import { calledThen, direction, elsewhere, fileName, INDIC, links, pieces, plainName, steady, unpiled } from '../names'
-import { attempt, beingWritten, isGoneFor, notToBeSent, saves, say, today, useStore , fileKey } from '../store'
+import { attempt, beingWritten, isGoneFor, notToBeSent, saves, say, today, useStore } from '../store'
 import { APPLE_TOUCH, openLink, saveFile } from '../system'
 import type { FileInfo, Item, Quote } from '../types'
 import { Avatar, Confirm, IconButton, Menu, modal, spot, useHold, useNear } from './basics'
@@ -33,6 +33,7 @@ const PROBLEMS: Record<string, string> = {
   not_protected: 'Not sent: this chat isn’t encrypted.',
   someone_else: 'Not sent: this chat is for two, and someone else is in it now.',
   not_let_in: 'Not sent: someone is in this group whom nobody you know let in.',
+  joined_since: 'Not sent: someone joined this group since you wrote it. “Try again” sends it to them, too.',
   contact_left: 'Not sent: they aren’t in this chat any more.',
   contact_blocked: 'Not sent: you blocked them.',
   needs_update: 'Not sent yet: they have to update Nacre first.',
@@ -587,7 +588,8 @@ function Sound({ file, voice, sent }: { file: FileInfo; voice: boolean; sent: bo
   const audio = useRef<HTMLAudioElement | null>(null)
   const [playing, setPlaying] = useState(false)
   useStays(playing)
-  const place = fileKey(file.source)
+  // Without its key: this can be written down once more while the app locks.
+  const place = 'file' in file.source ? file.source.file.url : file.source.url
   const [at, setAt] = useState(() => heardUntil.get(place) ?? 0)
   /** Files from elsewhere don't say how long they are. */
   const [found, setFound] = useState(0)

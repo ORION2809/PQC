@@ -121,6 +121,8 @@ starts `nacre-update`, which does the first setup the same way as every later up
   `/var/lib/synapse` if the photos and files matter, which aren't in the copy. Only root can read them. Keep them as safe as the
   server, and delete older ones there too. With them a new machine takes over, see
   [Moving to another machine](#moving-to-another-machine).
+  On the other computer, with your server's name (it says so if one of the last two isn't there, which is fine):
+  `ssh ubuntu@chat.example.com 'sudo tar c -C / var/backups/nacre etc/nacre var/lib/nacre/removed var/lib/nacre/closed' > nacre.tar`
   If no new one can be made, the newest stays for two weeks, and
   `sudo nacre-check` says so. `sudo nacre-restore` goes back to the newest one, see
   [Going back to a copy](#going-back-to-a-copy) before you do it in any other way.
@@ -268,7 +270,8 @@ since then are gone, and those people have to start again. A password that was c
 old one again. A device that was removed since then is back, but its sign-in isn't: remove it again. An account that `nacre-person` closed since then
 is closed again at once, and invite codes from before don't count any more. Who had closed theirs in the app can't sign
 in to it either, and `nacre-restore` names them, so that you can remove them. Whoever started
-over since then has to do it once more, or their contacts go on with the identity from before.
+over since then has to do it once more, or their contacts go on with the identity from before. Whoever made a new
+recovery key since then is asked by the app to make another one: the one that they wrote down opens nothing now.
 
 ### Moving to another machine
 

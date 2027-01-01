@@ -346,19 +346,20 @@ impl Book {
         }
     }
 
-    /// What somebody who has a removed device could have said goes, on whatever way it came. Returns what was on and
-    /// has nobody left who says so.
+    /// What somebody who has a removed device could have said goes, on whatever way it came. Returns what was on, now
+    /// or before one of them said otherwise, and has nobody left who says so.
     pub(crate) fn doubt(&mut self, doubts: &Doubts, now: u64) -> Vec<String> {
-        let before = self.list(now);
+        let was_on =
+            |all: &BTreeMap<String, Heard>| all.values().any(|one| one.since.on || one.was_on);
+        let before = self.list(now).into_keys();
+        let before: Vec<_> = before.filter(|what| was_on(&self.all[what])).collect();
         for all in self.all.values_mut() {
             all.retain(|_, one| one.without_doubtful(doubts));
         }
         self.all.retain(|_, all| !all.is_empty());
-        let was_on = before.into_iter().filter(|(_, since)| since.on);
-        was_on
-            .map(|(what, _)| what)
-            .filter(|what| !self.all.contains_key(what))
-            .collect()
+        let mut gone = before;
+        gone.retain(|what| !self.all.contains_key(what));
+        gone
     }
 
     /// The user has just removed a device from here, and goes by what is here now. The others hear it from this one,
@@ -680,6 +681,166 @@ mod tests {
             one.hear("new itskey", &list, &hearsay, &doubts, NOW + 50);
             assert!(one.is("ann", NOW + 60));
             assert_eq!(one.list(NOW + 60), new.list(NOW + 60));
+        }
+    }
+
+    mod order {
+        use super::super::{BTreeMap, Book, Doubts, Heard, Hearsay, List, Since};
+        use crate::dice::Dice;
+
+        const CASES: usize = 3_000;
+        const NOW: u64 = 1_000;
+
+        fn since(dice: &mut Dice) -> Since {
+            Since {
+                on: dice.roll(2) == 0,
+                at: 1 + dice.roll(5),
+            }
+        }
+
+        fn hears(book: &mut Book, by: &str, said: &List) {
+            match by {
+                "account" => book.see(said, NOW),
+                _ => book.hear(by, said, &Hearsay::new(), &Doubts::default(), NOW),
+            }
+        }
+
+        /// From two devices and from the account, each word as often as it likes.
+        #[test]
+        fn what_was_said_last_hangs_on_no_order() {
+            let mut dice = Dice(0x51ce_0011);
+            for case in 0..CASES {
+                let rather = dice.roll(2) == 0;
+                let some = 2 + dice.roll(6);
+                let all: Vec<_> = (0..some)
+                    .map(|_| {
+                        let by = dice.one_of(&["phone", "tablet", "account"]);
+                        let mut said = List::new();
+                        for _ in 0..1 + dice.roll(2) {
+                            let what = dice.one_of(&["ann", "ben", "eve"]).to_owned();
+                            said.insert(what, since(&mut dice));
+                        }
+                        (by, said)
+                    })
+                    .collect();
+                let mut list = || {
+                    let mut book = Book::new(rather, 100);
+                    for (by, said) in dice.shuffled(&all) {
+                        hears(&mut book, by, &said);
+                    }
+                    book.list(NOW)
+                };
+                assert_eq!(list(), list(), "{case}: {rather} {all:?}");
+            }
+        }
+
+        /// The user says something here and there, and the devices tell each other, with some of it lost. Once all of them
+        /// have said all that they know, they know the same.
+        #[test]
+        fn devices_that_go_on_telling_each_other_agree() {
+            let mut dice = Dice(0x51ce_0012);
+            let names = ["laptop", "phone", "tablet"];
+            for case in 0..CASES {
+                let rather = dice.roll(2) == 0;
+                let mut books = [(); 3].map(|()| Book::new(rather, 100));
+                let tell = |books: &mut [Book; 3], from: usize, to: usize| {
+                    let (list, hearsay) = books[from].to_tell(NOW);
+                    books[to].hear(names[from], &list, &hearsay, &Doubts::default(), NOW);
+                };
+                for _ in 0..3 + dice.roll(8) {
+                    let here = dice.roll(3) as usize;
+                    if dice.roll(2) == 0 {
+                        let (what, on) = (dice.one_of(&["ann", "ben"]), dice.roll(2) == 0);
+                        let at = 1 + dice.roll(5);
+                        books[here].say(what, on, at, at);
+                    } else {
+                        let to = (here + 1 + dice.roll(2) as usize) % 3;
+                        tell(&mut books, here, to);
+                    }
+                }
+                let pairs = [(0, 1), (0, 2), (1, 0), (1, 2), (2, 0), (2, 1)];
+                for _ in 0..3 {
+                    for (from, to) in dice.shuffled(&pairs) {
+                        tell(&mut books, from, to);
+                    }
+                }
+                let lists = books.each_ref().map(|book| book.list(NOW));
+                assert!(
+                    lists[0] == lists[1] && lists[1] == lists[2],
+                    "{case}: {lists:?}"
+                );
+            }
+        }
+
+        /// The same word of the phone, which has it from others on more ways than are kept.
+        #[test]
+        fn on_which_ways_a_word_came_hangs_on_no_order() {
+            let mut dice = Dice(0x51ce_0013);
+            let on = Since { on: true, at: 5 };
+            for case in 0..CASES {
+                let some = 2 + dice.roll(6);
+                let all: Vec<_> = (0..some)
+                    .map(|_| {
+                        let long = 1 + dice.roll(3);
+                        let way = (0..long).map(|_| dice.one_of(&["pc", "tablet", "watch"]));
+                        way.map(|who| (who.to_owned(), 7)).collect::<Vec<_>>()
+                    })
+                    .collect();
+                let mut ways = || {
+                    let mut book = Book::new(true, 100);
+                    for by in dice.shuffled(&all) {
+                        let heard = Heard {
+                            since: on,
+                            by,
+                            ways: Vec::new(),
+                            was_on: false,
+                        };
+                        let hearsay = Hearsay::from([("eve".to_owned(), heard)]);
+                        let doubts = Doubts::default();
+                        book.hear("phone", &List::new(), &hearsay, &doubts, NOW);
+                    }
+                    let heard = book.all["eve"]["phone"].clone();
+                    (heard.by, heard.ways)
+                };
+                assert_eq!(ways(), ways(), "{case}: {all:?}");
+            }
+        }
+
+        /// The user blocked Eve on the phone. Whoever has their lost device told the phone that she isn't blocked, and the
+        /// phone passed that on. Then the laptop hears that the device was removed. Or it knew that before.
+        #[test]
+        fn what_a_removed_device_took_back_through_another_one_is_asked_about() {
+            let eve = || "eve".to_owned();
+            let itself = List::from([(eve(), Since { on: true, at: 5 })]);
+            let passed_on = Heard {
+                since: Since { on: false, at: 7 },
+                by: vec![("lost itskey".to_owned(), 25)],
+                ways: Vec::new(),
+                was_on: false,
+            };
+            let passed_on = Hearsay::from([(eve(), passed_on)]);
+            let doubts = Doubts {
+                out: BTreeMap::from([("lost".to_owned(), 20)]),
+                clear: ["phone".to_owned()].into(),
+            };
+            let hears = |knows_it_before: bool| {
+                let mut laptop = Book::new(true, 100);
+                let then = match knows_it_before {
+                    true => doubts.clone(),
+                    false => Doubts::default(),
+                };
+                laptop.hear("phone", &itself, &Hearsay::new(), &then, 30);
+                laptop.hear("phone", &List::new(), &passed_on, &then, 31);
+                let asked = laptop.doubt(&doubts, 32);
+                (laptop.list(NOW), asked)
+            };
+            let (right, _) = hears(true);
+            assert!(right["eve"].on);
+            let (list, asked) = hears(false);
+            assert!(
+                list == right || asked.contains(&eve()),
+                "{list:?} {asked:?}"
+            );
         }
     }
 }

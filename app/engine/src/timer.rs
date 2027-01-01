@@ -59,7 +59,7 @@ impl Said {
         let seconds = if self.seconds == 0 {
             u64::MAX
         } else {
-            self.seconds
+            self.seconds.min(u64::MAX - 1)
         };
         (self.at, u64::MAX - seconds)
     }
@@ -273,7 +273,7 @@ pub(crate) async fn begin_again(room: Room) {
         }
         // The server can show a chat as an invitation that this user never left.
         if !matches!(
-            crate::let_in::was_let_in_since(&room, known.at).await,
+            crate::let_in::was_asked_back_since(&room, known.at).await,
             Ok(true)
         ) {
             continue;
@@ -410,6 +410,24 @@ pub(crate) fn what_counts(server: Option<AtTheServer>, said: Option<Said>) -> Op
     [server, said].into_iter().flatten().min()
 }
 
+/// Not more than some times in an hour for each chat.
+pub(crate) fn may_catch_up(room: &RoomId) -> bool {
+    use matrix_sdk::ruma::OwnedRoomId;
+    use std::{
+        collections::BTreeMap,
+        time::{Duration, Instant},
+    };
+    const MOST: u32 = 20;
+    static LATELY: std::sync::Mutex<BTreeMap<OwnedRoomId, (Instant, u32)>> =
+        std::sync::Mutex::new(BTreeMap::new());
+    let mut lately = LATELY.lock().expect("not poisoned");
+    lately.retain(|_, (since, _)| since.elapsed() < Duration::from_secs(60 * 60));
+    let now = (Instant::now(), 0);
+    let (_, often) = lately.entry(room.to_owned()).or_insert(now);
+    *often += 1;
+    *often <= MOST
+}
+
 /// The server has a newer setting than what people said here, as far as this device knows. Whoever set
 /// it said so right before that, and this device may have been away then. Without it messages would go
 /// too early for as long as nobody writes who may set it. Without any word there, nothing is known.
@@ -529,5 +547,55 @@ mod tests {
             assert!(more.is_news(Some(less), now) && !less.is_news(Some(more), now));
         }
         assert!(!said(now + 3_600_000).is_news(None, now));
+    }
+
+    mod order {
+        use super::super::{CLOCKS_DIFFER, Said, held_in};
+        use crate::dice::Dice;
+
+        const NOW: u64 = 1_000;
+
+        /// As in `hear`, without the store.
+        fn last(words: Vec<Said>) -> Option<Said> {
+            let mut known: Option<Said> = None;
+            for said in words {
+                if said.is_news(known.as_ref(), NOW) {
+                    known = Some(said);
+                }
+            }
+            known
+        }
+
+        #[test]
+        fn how_long_messages_stay_hangs_on_no_order() {
+            let mut dice = Dice(0x51ce_0031);
+            for case in 0..5_000 {
+                let some = 2 + dice.roll(5);
+                let mut all: Vec<_> = (0..some)
+                    .map(|_| Said {
+                        seconds: dice.one_of(&[0, 60, 3_600, 86_400]),
+                        at: 1 + dice.roll(4),
+                    })
+                    .collect();
+                if dice.roll(4) == 0 {
+                    // From days to come: nobody believes it, whenever it comes.
+                    let at = NOW + CLOCKS_DIFFER + 1;
+                    all.push(Said { seconds: 5, at });
+                }
+                let first = last(dice.shuffled(&all));
+                assert_eq!(first, last(dice.shuffled(&all)), "{case}: {all:?}");
+                assert!(first.is_some_and(|said| said.at <= NOW));
+            }
+        }
+
+        /// One who may set it says two times of the same moment. For some the messages would stay, and for others go.
+        #[test]
+        fn the_longest_time_isnt_the_same_as_none() {
+            let [stay, longest] = [0, u64::MAX].map(|seconds| Said { seconds, at: 5 });
+            let first = last(vec![stay.clone(), longest.clone()]);
+            let other = last(vec![longest, stay]);
+            let held = |said: Option<Said>| held_in(said.as_slice(), 9);
+            assert_eq!(held(first), held(other));
+        }
     }
 }

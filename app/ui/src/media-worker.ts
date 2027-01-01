@@ -11,7 +11,7 @@ import { canBeNumbered, Once, onceMore, type Stamp, stampOf } from './frames'
 
 type Frame = { data: ArrayBuffer }
 type Pipe = { person: string; track: string }
-type Data = { participantIdentity: string; trackId: string; previousTrackId?: string; operation?: string; readableStream?: ReadableStream<Frame>; writableStream?: WritableStream<Frame> }
+type Data = { participantIdentity: string; trackId: string; keyIndex?: number; previousTrackId?: string; operation?: string; readableStream?: ReadableStream<Frame>; writableStream?: WritableStream<Frame> }
 type Transformer = { options: { kind: string } & Data; readable: ReadableStream<Frame>; writable: WritableStream<Frame> }
 
 let people = new Map<string, Once>()
@@ -88,6 +88,8 @@ page.onmessage = ({ data: { kind, data } }) => {
   // The app sends no data. LiveKit would answer the server's questions by itself, with words that the server picks
   // under this device's key.
   if (kind === 'encryptDataRequest' || kind === 'decryptDataRequest') return
+  // LiveKit takes the key away a moment after it was told to, and until then old frames would still open.
+  if (kind === 'key is over') return void setTimeout(() => people.get(data.participantIdentity)?.forget(data.keyIndex!), 8_000)
   if (kind === 'heard before') return void (people = onceMore(data as unknown as Map<string, Once>))
   const { participantIdentity: person, trackId: track } = data ?? {}
   const own = { trackId: named(person, track) }

@@ -33,8 +33,6 @@ const WAITS: [Duration; 4] = [
 const FORGOTTEN: Duration = Duration::from_secs(24 * 60 * 60);
 /// Someone who started over has thousands of messages that nothing opens any more.
 const AT_MOST: usize = 300;
-/// One person's messages leave room for those of others.
-const FROM_ONE: usize = 100;
 
 pub(crate) struct Missing {
     /// With who sent the message, until the key is there.
@@ -50,6 +48,16 @@ impl Default for Missing {
             turns: Semaphore::new(2),
         }
     }
+}
+
+/// Whether one more key is looked for. One person's messages take half at most of what the others leave, so that two
+/// or three leave room for the next. The user's own always have theirs.
+fn is_room_for(from_them: usize, under_way: usize, is_ours: bool) -> bool {
+    if is_ours {
+        return from_them < AT_MOST;
+    }
+    let left = AT_MOST.saturating_sub(under_way - from_them);
+    from_them < left / 2
 }
 
 impl Missing {
@@ -112,8 +120,8 @@ impl Active {
             let from_them = from_them.count();
             // Those that were found, or looked for to the end, aren't looked for any more.
             let under_way = asked.values().filter(|(_, from)| from.is_some()).count();
-            let is_much = from_them >= FROM_ONE && sender != room.own_user_id();
-            if under_way >= AT_MOST || is_much || asked.contains_key(&key) {
+            let is_ours = sender == room.own_user_id();
+            if asked.contains_key(&key) || !is_room_for(from_them, under_way, is_ours) {
                 return;
             }
             asked.insert(key.clone(), (Instant::now(), Some(sender.to_owned())));
@@ -159,5 +167,29 @@ impl Active {
             }
             missing.is_done(&key);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_people_dont_use_up_the_search_for_keys() {
+        let (mut all, mut of) = (0, vec![]);
+        for _ in 0..4 {
+            let mut theirs = 0;
+            while is_room_for(theirs, all, false) {
+                theirs += 1;
+                all += 1;
+            }
+            of.push(theirs);
+        }
+        assert_eq!(of[0], AT_MOST / 2);
+        assert!(
+            of.iter().all(|theirs| *theirs > 10) && all < AT_MOST,
+            "{of:?}"
+        );
+        assert!(is_room_for(0, AT_MOST, true) && !is_room_for(AT_MOST, AT_MOST, true));
     }
 }

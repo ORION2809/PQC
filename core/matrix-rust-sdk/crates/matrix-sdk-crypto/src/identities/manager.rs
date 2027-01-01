@@ -24,6 +24,8 @@ use itertools::Itertools;
 use matrix_sdk_common::{executor::spawn, failures_cache::FailuresCache};
 #[cfg(feature = "experimental-x509-identity-verification")]
 use ruma::api::client::keys::upload_signatures::v3::Request as SignatureUploadRequest;
+#[cfg(feature = "post-quantum")]
+use ruma::MilliSecondsSinceUnixEpoch;
 use ruma::{
     OwnedDeviceId, OwnedServerName, OwnedTransactionId, OwnedUserId, ServerName, TransactionId,
     UserId, api::client::keys::get_keys::v3::Response as KeysQueryResponse, serde::Raw,
@@ -32,7 +34,10 @@ use tokio::sync::Mutex;
 use tracing::{Level, debug, enabled, info, instrument, trace, warn};
 
 #[cfg(feature = "post-quantum")]
-use crate::identities::certificate::{self, Fingerprint, HybridDevice};
+use crate::{
+    identities::certificate::{self, Fingerprint, HybridDevice},
+    olm::PickledCrossSigningIdentity,
+};
 #[cfg(feature = "experimental-msc4350")]
 use crate::identities::impersonation::{ImpersonatableDevices, is_impersonatable};
 #[cfg(feature = "experimental-x509-identity-verification")]
@@ -55,6 +60,18 @@ use crate::{
         requests::KeysQueryRequest,
     },
 };
+
+/// Where the private keys of our identity are kept after the server has shown
+/// another one.
+#[cfg(feature = "post-quantum")]
+const TAKEN_AWAY: &str = "taken_away_identity";
+/// Since when, and the keys.
+#[cfg(feature = "post-quantum")]
+type TakenAway = Option<(MilliSecondsSinceUnixEpoch, PickledCrossSigningIdentity)>;
+/// After that somebody has to say that the identity is still theirs: they can have
+/// started over on another device because somebody else has these keys.
+#[cfg(feature = "post-quantum")]
+const TAKEN_BACK_WITHIN: Duration = Duration::from_secs(60 * 60);
 
 enum DeviceChange {
     New(DeviceData),
@@ -280,7 +297,17 @@ impl IdentityManager {
             ..Default::default()
         };
 
+        #[cfg(feature = "post-quantum")]
+        let has_keys = match &changes.private_identity {
+            Some(private_identity) => !private_identity.is_empty().await,
+            None => false,
+        };
+
         self.store.save_changes(changes).await?;
+        #[cfg(feature = "post-quantum")]
+        if has_keys {
+            self.forget_taken_away().await;
+        }
         drop(identities_guard);
 
         // Update the sender data on any existing inbound group sessions based
@@ -701,10 +728,21 @@ impl IdentityManager {
     ) -> Option<PrivateCrossSigningIdentity> {
         let private_identity = self.store.private_identity();
         let private_identity = private_identity.lock().await;
+        #[cfg(feature = "post-quantum")]
+        let before = private_identity.pickle().await;
         let result = private_identity.clear_if_differs(identity).await;
 
         if result.any_differ() {
             info!(cleared = ?result, "Removed some or all of our private cross signing keys");
+            // The server can show another identity for a moment, or an older copy of ours.
+            // Without these keys nobody could go on with the real one after that.
+            #[cfg(feature = "post-quantum")]
+            if result.master_differs()
+                && let taken = (MilliSecondsSinceUnixEpoch::now(), before)
+                && let Err(error) = self.store.set_value(TAKEN_AWAY, &Some(taken)).await
+            {
+                warn!("The keys of our identity from before couldn't be kept: {error}");
+            }
             Some((*private_identity).clone())
         } else {
             // If the master key didn't rotate above (`clear_if_differs`), then
@@ -726,6 +764,46 @@ impl IdentityManager {
             }
 
             None
+        }
+    }
+
+    /// The server shows the identity again whose private keys went when it showed
+    /// another one. Returns whether the private identity has to be saved for that.
+    ///
+    /// Only soon after that, and only if there are no others: who has gone on with
+    /// a newer identity has given this one up.
+    #[cfg(feature = "post-quantum")]
+    async fn take_back(&self, identity: &OwnUserIdentityData) -> bool {
+        let kept = self.store.get_value::<TakenAway>(TAKEN_AWAY).await;
+        let Some((at, kept)) = kept.ok().flatten().flatten() else { return false };
+        let private_identity = self.store.private_identity();
+        let private_identity = private_identity.lock().await;
+        if !private_identity.is_empty().await {
+            return private_identity.get_public_identity_diff(identity).await.none_differ();
+        }
+        let soon = at.to_system_time().and_then(|at| at.elapsed().ok());
+        if soon.is_none_or(|passed| passed > TAKEN_BACK_WITHIN) {
+            return false;
+        }
+        let Ok(kept) = PrivateCrossSigningIdentity::from_pickle(kept) else { return false };
+        let fits = kept.has_master_key().await
+            && kept.get_public_identity_diff(identity).await.none_differ();
+        if fits {
+            info!("The server shows our identity again, and its keys are back");
+            private_identity.take_over(kept).await;
+        }
+        fits
+    }
+
+    /// The private keys that are in use have been saved. Those from before aren't
+    /// needed any more.
+    #[cfg(feature = "post-quantum")]
+    async fn forget_taken_away(&self) {
+        let kept = self.store.get_value::<TakenAway>(TAKEN_AWAY).await;
+        if kept.ok().flatten().flatten().is_some()
+            && let Err(error) = self.store.set_value(TAKEN_AWAY, &None::<()>).await
+        {
+            warn!("The keys of an identity from before stay: {error}");
         }
     }
 
@@ -796,8 +874,15 @@ impl IdentityManager {
                 #[cfg(feature = "post-quantum")]
                 let has_changed = identity.see_certificates(fingerprints) | has_changed;
                 #[cfg(feature = "post-quantum")]
+                let is_back = self.take_back(&identity).await;
+                #[cfg(feature = "post-quantum")]
                 let has_changed = self.know_own_fingerprint(&identity).await | has_changed;
                 *changed_private_identity = self.check_private_identity(&identity).await;
+                #[cfg(feature = "post-quantum")]
+                if is_back && changed_private_identity.is_none() {
+                    let private_identity = self.store.private_identity();
+                    *changed_private_identity = Some(private_identity.lock().await.clone());
+                }
                 if has_changed {
                     Ok(IdentityUpdateResult::Updated(identity.into()))
                 } else {
@@ -2077,6 +2162,50 @@ pub(crate) mod tests {
         let device = manager.store.get_device_data(our_user, device_id()).await.unwrap();
 
         assert!(device.is_some());
+    }
+
+    /// The server shows another identity of ours once, and then the real one again.
+    #[cfg(feature = "post-quantum")]
+    #[async_test]
+    async fn test_our_keys_come_back_with_our_identity() {
+        let user_id = user_id!("@example1:localhost");
+        let manager = manager_test_helper(user_id, "DEVICEID".into()).await;
+        let device_keys = manager.store.static_account().unsigned_device_keys();
+        let shows = async |private: &PrivateCrossSigningIdentity| {
+            let keys = private.as_upload_request().await;
+            let response = json!({
+                "device_keys": { user_id: { device_keys.device_id.to_string(): device_keys } },
+                "master_keys": { user_id: keys.master_key },
+                "self_signing_keys": { user_id: keys.self_signing_key },
+                "user_signing_keys": { user_id: keys.user_signing_key },
+            });
+            let response = ruma_response_from_json(&response);
+            manager.receive_keys_query_response(&TransactionId::new(), &response).await.unwrap();
+            let private = manager.store.private_identity();
+            let private = private.lock().await;
+            private.status().await.is_complete()
+        };
+        let pickle = manager.store.private_identity().lock().await.pickle().await;
+        let ours = PrivateCrossSigningIdentity::from_pickle(pickle).unwrap();
+        let other = PrivateCrossSigningIdentity::new(user_id.into());
+        let third = PrivateCrossSigningIdentity::new(user_id.into());
+
+        assert!(shows(&ours).await);
+        assert!(!shows(&other).await);
+        assert!(!shows(&third).await, "those of another one came");
+        assert!(shows(&ours).await, "ours are gone for good");
+        let identity = manager.store.get_user_identity(user_id).await.unwrap().unwrap();
+        assert!(identity.own().unwrap().is_verified());
+
+        // Whoever goes on with the other one has no use for them.
+        assert!(!shows(&other).await);
+        let private = manager.store.private_identity();
+        let pickle = other.pickle().await;
+        let keys = PrivateCrossSigningIdentity::from_pickle(pickle).unwrap();
+        private.lock().await.take_over(keys).await;
+        assert!(shows(&other).await);
+        private.lock().await.reset();
+        assert!(!shows(&ours).await, "the ones from before are still kept");
     }
 
     #[async_test]

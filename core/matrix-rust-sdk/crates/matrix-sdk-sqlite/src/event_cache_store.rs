@@ -1929,6 +1929,37 @@ impl EventCacheStore for SqliteEventCacheStore {
                     hashed_linked_chunk_id,
                     hashed_event_id,
                     filters,
+                    None,
+                    txn,
+                )
+            })
+            .await
+    }
+
+    async fn find_latest_event_relations(
+        &self,
+        room_id: &RoomId,
+        event_id: &EventId,
+        filter: &[RelationType],
+        most: usize,
+    ) -> Result<Vec<(Event, Option<Position>)>, Self::Error> {
+        let hashed_room_id = self.encryption.encode_room_id(keys::EVENTS, room_id);
+        let hashed_linked_chunk_id =
+            self.encryption.encode_linked_chunk(keys::LINKED_CHUNKS, &LinkedChunkId::Room(room_id));
+        let hashed_event_id = self.encryption.encode_event_id(keys::EVENTS, event_id);
+        let filters = Some(filter.to_owned());
+        let encryption = self.encryption.clone();
+
+        self.read()
+            .await?
+            .with_transaction(move |txn| -> Result<_> {
+                find_event_relations_transaction(
+                    &encryption,
+                    hashed_room_id,
+                    hashed_linked_chunk_id,
+                    hashed_event_id,
+                    filters,
+                    Some(most),
                     txn,
                 )
             })
@@ -2155,6 +2186,7 @@ fn find_event_relations_transaction(
     hashed_linked_chunk_id: Key,
     hashed_event_id: Key,
     filters: Option<Vec<RelationType>>,
+    most: Option<usize>,
     txn: &Transaction<'_>,
 ) -> Result<Vec<(Event, Option<Position>)>> {
     let get_rows = |row: &rusqlite::Row<'_>| {
@@ -2194,8 +2226,10 @@ fn find_event_relations_transaction(
             "SELECT events.content, event_chunks.chunk_id, event_chunks.position, events.event_id \
             FROM events \
             LEFT JOIN event_chunks ON events.event_id = event_chunks.event_id AND event_chunks.linked_chunk_id = ? \
-            WHERE events.relates_to = ? AND events.room_id = ? AND events.rel_type IN ({})",
-            host_parameters(filters.len())
+            WHERE events.relates_to = ? AND events.room_id = ? AND events.rel_type IN ({}) {}",
+            host_parameters(filters.len()),
+            most.map(|most| format!("ORDER BY +events.timestamp DESC LIMIT {most}"))
+                .unwrap_or_default()
         );
 
         // First the filters need to be stringified; because `.to_sql()` will

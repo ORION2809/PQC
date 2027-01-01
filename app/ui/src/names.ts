@@ -212,6 +212,16 @@ export const isCalled = (wanted: string, ...names: (string | null | undefined)[]
 /** The part of a text where a word stands that was looked for, for a place where only the beginning fits. */
 export function around(text: string, query: string): string {
   const bare = (typed: string) => typed.replace(/^[\p{P}\p{S}]+/u, '').replace(/[\p{P}\p{S}]+$/u, '') || typed
+  // Somebody can write thousands of words in one message, and two hundred of these. Each word by itself takes long.
+  if (text.length > 2000) {
+    const pieces = text.match(/[^]{1,1000}(?:\s|$)|[^]{1,1000}/g) ?? [], all = pieces.map(folded)
+    const typed = query.trim().split(/\s+/).map((one) => bare(folded(one))).sort((a, b) => b.length - a.length)
+    const has = (one: string) => all.findIndex((piece) => piece.includes(one))
+    const words = typed.flatMap((one) => [one, ...(one.match(/[\p{L}\p{M}\p{N}]+/gu) ?? [])])
+    const at = words.map(has).find((one) => one >= 0) ?? 0
+    const found = around(pieces[at] ?? '', query)
+    return at && !found.startsWith('…') ? `…${found.trimStart()}` : found
+  }
   const parts = text.split(/(\s+)/)
   // Of several, the longest says most: “the dentist”. One of them can stand in the name of a file.
   const typed = query.trim().split(/\s+/).map((one) => bare(folded(one))).sort((a, b) => b.length - a.length)

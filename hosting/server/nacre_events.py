@@ -10,6 +10,7 @@ with which the app makes it, or none are taken.
 """
 
 import base64
+import contextvars
 import io
 import json
 import math
@@ -19,10 +20,15 @@ import time
 
 import nacl.signing
 from canonicaljson import encode_canonical_json
+from synapse.api.errors import InteractiveAuthIncompleteError
+from synapse.api.ratelimiting import Ratelimiter
+from synapse.config.ratelimiting import RatelimitSettings
 from synapse.http.server import JsonResource
 from synapse.module_api import DirectServeJsonResource, parse_json_object_from_request
 from synapse.module_api.errors import Codes, SynapseError
+from synapse.rest.client.login import LoginRestServlet
 from synapse.spam_checker_api import RegistrationBehaviour
+from synapse.types import UserID
 from synapse.util.async_helpers import Linearizer
 
 CALL = "org.matrix.msc3401.call.member"
@@ -164,6 +170,13 @@ LONGEST_IDENTITY, MOST_IDENTITIES, IDENTITIES_LOOKED_AT = 16 * 1024, 20, 500
 # write there before they have it. With its certificate that's 22 KB, and a key for one chat is 7.
 UPLOAD = re.compile(r"/_matrix/client/[^/]+/keys/upload(/.*)?")
 LONGEST_DEVICE, LONGEST_KEY, MOST_DEVICES = 64 * 1024, 16 * 1024, 100
+# All devices of one person together, and how often in an hour they may say something else of themselves: one of them, and
+# all that are approved. Everybody in their chats gets all of it each time.
+LONGEST_DEVICES, MOST_CHANGES = 2_500_000, (6, 40)
+# How much anybody may send to one other person's devices in an hour: a key for one chat is 7 KB. First without a look
+# whether they share a chat, and with one. It comes before everything else there, and nobody can block it.
+TO_ONE, TO_ONE_IN_A_CHAT, MOST_TO = 2_000_000, 20_000_000, 5_000
+SEND = re.compile(r"/_matrix/client/[^/]+/sendToDevice/([^/]*)(/.*)?")
 # The app has nothing that reports, and Synapse keeps whatever anybody writes there, of any length.
 REPORT = re.compile(r"/_matrix/client/[^/]+/(rooms|users)/[^/]+/report(/.*)?")
 # The password is asked for once more there.
@@ -216,6 +229,65 @@ async def was_approved(api, user, device):
     return bool(await api._store.db_pool.simple_select_list(SIGNATURES, signed, ("key_id",), "nacre_was_approved"))
 
 
+# From where the question comes that is being answered.
+FROM = contextvars.ContextVar("nacre_from", default="")
+# Sign-ins for one person from networks where they haven't been lately, all together: so many at once, and then as Synapse
+# has it for each. Synapse remembers the networks for a week, see settings.py.
+MOST_TRIES = 100
+LATELY = 7 * 24 * 60 * 60 * 1000
+# Whoever comes to a new network has so many of their own there on each day, also while somebody uses up the others.
+OWN_TRIES = 3
+MOST_NETWORKS = 50_000
+
+
+class Tries:
+    """Wrong passwords at a sign-in, and right ones, count for the network that they come from. All of them together count
+    only against those from where this person hasn't been lately."""
+
+    def __init__(self, api, each, name):
+        self.api, self.each, self.own = api, each, {}
+        whole = RatelimitSettings(name, per_second=each.rate_hz, burst_count=MOST_TRIES)
+        self.all = Ratelimiter(api._store, api._hs.get_clock(), whole)
+
+    def has_own(self, user, takes):
+        """Of IPv6 a large part counts as one here, because anybody gets many networks there."""
+        network, now = FROM.get(), time.monotonic()
+        where = (user, ":".join(network.split(":")[:3]) if ":" in network else network)
+        since, taken = self.own.get(where, (now, 0))
+        if now - since > 24 * 60 * 60:
+            since, taken = now, 0
+        if takes:
+            # The newest stand last.
+            self.own.pop(where, None)
+            self.own[where] = since, taken + 1
+            while len(self.own) > MOST_NETWORKS:
+                del self.own[next(iter(self.own))]
+        return taken < OWN_TRIES
+
+    async def is_known(self, user):
+        try:
+            seen = await self.api._store.get_user_ip_and_agents(UserID.from_string(user), int(time.time() * 1000) - LATELY)
+        except SynapseError:
+            return False
+        return any((one["ip"] if isinstance(one, dict) else one.ip) == FROM.get() for one in seen)
+
+    async def ratelimit(self, requester, key, update=True):
+        await self.each.ratelimit(requester, (key, FROM.get()), update=update)
+        if await self.is_known(key):
+            return
+        if self.has_own(key, update):
+            if update:
+                await self.all.can_do_action(requester, key)
+        else:
+            await self.all.ratelimit(requester, key, update=update)
+
+    async def can_do_action(self, requester, key):
+        if not await self.is_known(key):
+            self.has_own(key, True)
+            await self.all.can_do_action(requester, key)
+        return await self.each.can_do_action(requester, (key, FROM.get()))
+
+
 class Events:
     def __init__(self, config, api):
         self.api = api
@@ -224,17 +296,20 @@ class Events:
         self.approved = {}
         # When each proof was from that a device signed in with last, and what those that nobody approved have sent.
         self.proofs, self.spent = {}, {}
+        self.most_spent = 50_000
         # How often somebody took keys of which device.
         self.claimed = {}
         # Which ones were used before that, nobody knows.
         self.began = int(time.time())
         self.noting = Linearizer(name="nacre_sign_ins", clock=api._hs.get_clock())
+        self.guessing = Linearizer(name="nacre_guesses", clock=api._hs.get_clock())
         self.starting_over = Linearizer(name="nacre_identities", clock=api._hs.get_clock())
         # Only for tests: a device whose name begins like that may do everything.
         self.free = config.get("free")
         render = JsonResource._async_render
 
         async def after_a_look(resource, request):
+            FROM.set(request.get_client_ip_if_available())
             starts_over = await self.look_who_asks(request)
             if not starts_over:
                 return await render(resource, request)
@@ -258,6 +333,23 @@ class Events:
         self.devices = api._hs.get_device_handler()
         self.delete_devices, self.devices.delete_devices = self.devices.delete_devices, self.with_proofs
         store = api._store
+        auth = api._hs.get_auth_handler()
+        # Synapse counts wrong passwords for each person. Whoever has a stolen phone could keep its owner from removing it
+        # with that, and whoever knows somebody's address keep them from signing in.
+        auth._failed_uia_attempts_ratelimiter._get_key = lambda requester, key: (requester.user.to_string(), requester.device_id)
+        self.check_password, auth.validate_user_via_ui_auth = auth.validate_user_via_ui_auth, self.count_the_wrong
+        self.wrong = auth._failed_uia_attempts_ratelimiter
+        auth._failed_login_attempts_ratelimiter = Tries(api, auth._failed_login_attempts_ratelimiter, "nacre_guesses")
+        made = LoginRestServlet.__init__
+
+        def also_by_network(servlet, hs):
+            made(servlet, hs)
+            # Whoever knows the password could use these up as well.
+            servlet._account_ratelimiter = Tries(api, servlet._account_ratelimiter, "nacre_sign_ins")
+
+        LoginRestServlet.__init__ = also_by_network
+        self.members = api._hs.get_room_member_handler()
+        self.count_invite, self.members.ratelimit_invite = self.members.ratelimit_invite, self.only_of_members
         self.set_keys, store.set_e2e_device_keys = store.set_e2e_device_keys, self.since_the_first
 
     async def only_one(self, user, device, name, where_from, provider=None):
@@ -375,7 +467,9 @@ class Events:
         """Somebody who knows a password gets in, and reads no message. Without this they could empty the backup, sign out
         the other devices, which then delete their chats, take people out of groups, and say what was read."""
         path = request.path.decode("ascii", "replace")
-        if request.method in (b"GET", b"HEAD", b"OPTIONS") or not path.startswith(("/_matrix/client/", "/_matrix/media/")):
+        # nginx asks so before it takes a file.
+        stores = request.getHeader("X-Nacre-Stores")
+        if request.method in (b"GET", b"HEAD", b"OPTIONS") and not stores or not path.startswith(("/_matrix/client/", "/_matrix/media/")):
             return
         auth = self.api._hs.get_auth()
         if BEFORE_APPROVAL.fullmatch(path) or not auth.has_access_token(request):
@@ -402,6 +496,8 @@ class Events:
             # Not before that: whoever has only the password would use up what the owner may take.
             if takes_keys:
                 self.leave_some(request, user)
+            if sends := SEND.fullmatch(path):
+                await self.is_not_much(request, user, sends[1])
             return starts_over
         if await self.is_about_itself(path, request, user, device):
             return starts_over
@@ -426,8 +522,33 @@ class Events:
         is_long = is_long or any(len(name) + len(json.dumps(key)) > LONGEST_KEY for some in keys for name, key in some.items())
         if is_long:
             raise SynapseError(413, "Keys aren't that long", Codes.TOO_LARGE)
-        if of_device and not await self.keys_of(user, device):
+        if not of_device:
+            return
+        if "unsigned" in of_device:
+            # Nobody has signed that, and with another word there each time it would be news each time.
+            del of_device["unsigned"]
+            request.content = io.BytesIO(json.dumps(asked).encode())
+        known = await self.keys_of(user, device)
+        if known:
+            if of_device == {name: what for name, what in known.items() if name != "unsigned"}:
+                return
+            by_all = await self.is_approved(user, device)
+            for_each, for_all = MOST_CHANGES
+            if not self.fits((user, "changes", device), 1, for_each) or by_all and not self.fits((user, "changes", None), 1, for_all):
+                raise SynapseError(429, "This device has changed often enough for now", Codes.LIMIT_EXCEEDED, {"retry_after_ms": 10 * 60 * 1000})
+        else:
             await self.make_room(user)
+        rows = await self.api._store.db_pool.simple_select_list("e2e_device_keys_json", {"user_id": user}, ("ts_added_ms", "device_id", "key_json"), "nacre_all_keys")
+        others = {one: len(of) for _, one, of in sorted(rows) if one != device}
+        # As in `make_room`: whoever knows only the password could keep the owner's new phone out.
+        for one in list(others):
+            if sum(others.values()) + len(json.dumps(of_device)) <= LONGEST_DEVICES:
+                return
+            if not await self.was_ever_approved(user, one):
+                await self.devices.delete_devices(user, [one])
+                del others[one]
+        if others and sum(others.values()) + len(json.dumps(of_device)) > LONGEST_DEVICES:
+            raise SynapseError(403, "This account has too many devices. Remove some of them", Codes.RESOURCE_LIMIT_EXCEEDED)
 
     async def since_the_first(self, user_id, device_id, time_now, device_keys):
         """Synapse notes when a device changed its keys last. Somebody could make all of theirs younger than the owner's
@@ -525,6 +646,46 @@ class Events:
                 return by, signature
         return None
 
+    async def is_not_much(self, request, user, kind):
+        """Nobody can keep somebody else's line full with words that no app understands. Takes those out of the question who
+        have had enough: if it failed, whoever sends the key of a chat could write to nobody there any more."""
+        wrong = SynapseError(400, "Those aren't messages", Codes.BAD_JSON)
+        try:
+            asked = json.loads(request.content.read())
+            messages = asked["messages"]
+            # Synapse passes over some of what it doesn't understand, and delivers the rest.
+            if len(kind) > 300 or len(messages) > 300 or not all(isinstance(of, dict) for of in messages.values()):
+                raise wrong
+            lengths = {to: self.length_of(of, kind) for to, of in messages.items() if to != user}
+        except (AttributeError, KeyError, TypeError, ValueError):
+            raise wrong from None
+        finally:
+            request.content.seek(0)
+        enough = [to for to, length in lengths.items() if not await self.takes_more(user, to, length)]
+        if enough:
+            for to in enough:
+                del messages[to]
+            request.content = io.BytesIO(json.dumps(asked).encode())
+
+    @staticmethod
+    def length_of(messages, kind):
+        """With what Synapse keeps beside each of them. A star stands for all devices of somebody."""
+        length, many = len(json.dumps(messages)), len(messages)
+        return (length + many * (PER_WORD + len(kind))) * (20 if "*" in messages else 1)
+
+    async def takes_more(self, user, to, length):
+        # Nobody needs a count of their own before one person has sent a lot, nor can anybody make up any number of names.
+        if self.fits((user, "to all"), length, TO_ONE):
+            return True
+        one = (user, "to", to if len(to) <= 255 else None)
+        if one not in self.spent and not self.fits((user, "to whom"), 1, MOST_TO):
+            one = (user, "to", None)
+        if self.fits(one, length, TO_ONE):
+            return True
+        # Whoever is invited gets the keys too.
+        share = await self.api._store._do_users_share_a_room_joined_or_invited(user, [to])
+        return bool(share.get(to)) and self.fits(one, length, TO_ONE_IN_A_CHAT)
+
     async def is_about_itself(self, path, request, user, device):
         """It may ask the user's other devices to approve it, and look whether a password is right."""
         kind = ABOUT_ITSELF.fullmatch(path)
@@ -590,8 +751,10 @@ class Events:
 
     def fits(self, who, length, most, lasts=60 * 60):
         now = time.monotonic()
-        if len(self.spent) > 50_000:
+        if len(self.spent) > self.most_spent:
             self.spent = {one: all for one, all in self.spent.items() if now - all[0] < (24 if "identities" in one else 1) * 60 * 60}
+            # Not at each question from then on.
+            self.most_spent = max(50_000, 2 * len(self.spent))
         began, before = self.spent.get(who, (now, 0))
         if now - began >= lasts:
             began, before = now, 0
@@ -609,15 +772,57 @@ class Events:
             raise SynapseError(400, "Somebody has that username already", Codes.USER_IN_USE)
         return RegistrationBehaviour.ALLOW
 
+    async def count_the_wrong(self, requester, request, body, *args, **more):
+        """Synapse means to count them, but only asks again. So whoever has a stolen phone could try passwords without an end.
+        And it takes the password of anybody here, before it says that this isn't who asks."""
+        said = body.get("auth")
+        if isinstance(said, dict) and "type" in said:
+            # Synapse prefers the forms from before to this one.
+            who = said.get("identifier")
+            is_plain = isinstance(who, dict) and who.get("type") == "m.id.user" and not {"user", "medium", "address"} & said.keys()
+            name = who.get("user") if is_plain else None
+            if type(name) is not str or self.api.get_qualified_user_id(name).lower() != requester.user.to_string().lower():
+                raise SynapseError(403, "That isn't you", Codes.FORBIDDEN)
+        # A hundred at once would all be in before the first one counts.
+        async with self.guessing.queue((requester.user.to_string(), requester.device_id)):
+            try:
+                return await self.check_password(requester, request, body, *args, **more)
+            except InteractiveAuthIncompleteError as again:
+                if again.result.get("errcode") == Codes.FORBIDDEN:
+                    await self.wrong.can_do_action(requester)
+                raise
+
+    async def only_of_members(self, requester, room, invited):
+        """Synapse counts an invitation for the chat and for who is invited before it looks who invites. Anybody who knows the
+        name of a chat could see to it that nobody else gets in."""
+        if requester is not None and room:
+            user = requester.user.to_string()
+            membership, _ = await self.api._store.get_local_current_membership_for_user_in_room(user, room)
+            if membership != "join":
+                raise SynapseError(403, "You aren't in this chat", Codes.FORBIDDEN)
+            # Synapse looks at this one last.
+            await self.members._invites_per_issuer_limiter.ratelimit(requester, update=False)
+            lately = [at for at in self.invited.get((user, room), []) if time.monotonic() - at < 60 * 60]
+            if len(lately) >= MOST_INVITED and not await self.leads(user, room):
+                raise SynapseError(403, "Too many for now", Codes.LIMIT_EXCEEDED)
+            # It would count made-up ones first.
+            if await self.api.check_user_exists(invited) != invited:
+                await self.members._invites_per_issuer_limiter.can_do_action(requester)
+                raise SynapseError(403, "Nobody here has that address", Codes.NOT_FOUND)
+        await self.count_invite(requester, room, invited)
+
+    async def leads(self, user, room):
+        state = await self.api.get_room_state(room, [("m.room.power_levels", None), ("m.room.create", None)])
+        levels, made = state.get(("m.room.power_levels", "")), state.get(("m.room.create", ""))
+        # Whoever made it stands in no list.
+        return bool(made and made.sender == user or levels and levels.content.get("users", {}).get(user) == 100)
+
     async def may_invite(self, inviter, invited, room):
         """Somebody whom no member's app names stops the chat for everybody until they're asked about. So nobody can make
         people up, and whoever is no admin can't go on with it all day."""
         if await self.api.check_user_exists(invited) != invited:
             return Codes.NOT_FOUND
-        state = await self.api.get_room_state(room, [("m.room.power_levels", None), ("m.room.create", None)])
-        levels, made = state.get(("m.room.power_levels", "")), state.get(("m.room.create", ""))
-        # Whoever made it stands in no list.
-        if made and made.sender == inviter or levels and levels.content.get("users", {}).get(inviter) == 100:
+        if await self.leads(inviter, room):
             return "NOT_SPAM"
         now = time.monotonic()
         recent = [at for at in self.invited.pop((inviter, room), []) if now - at < 60 * 60]
