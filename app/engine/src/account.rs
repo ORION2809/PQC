@@ -259,6 +259,11 @@ impl Engine {
                 Some(json!({ "ahead": crate::clock::ahead() }))
             }
             // A phone lets an app run on only for a moment once it isn't shown.
+            "account.heard_it_went_back" => {
+                let active = self.active().await?;
+                self.heard_it_went_back(&active).await?;
+                done()
+            }
             "app.rest" => {
                 empty_logs(self.store_dir()).await;
                 if let Ok(active) = self.active().await {
@@ -1264,14 +1269,16 @@ impl Engine {
             device_id: Some(meta.device_id.clone()),
             refresh_token: true,
         });
-        if !saved.again {
+        let knew = saved.again;
+        if !knew {
             saved.again = true;
             self.0.vault.save(&self.key().await?, "session", &saved)?;
         }
         let answer = match client.send(request).await.map_err(wrong_password) {
             Ok(answer) => answer,
             Err(error) => {
-                if !error.may_have_worked() {
+                // An earlier one may have worked all the same.
+                if !error.may_have_worked() && !knew {
                     saved.again = false;
                     self.0.vault.save(&self.key().await?, "session", &saved)?;
                 }
@@ -1675,12 +1682,14 @@ impl Engine {
     }
 
     /// What was deleted shouldn't stay in the logs of the databases.
-    fn empty_logs_now_and_then(&self, active: &Active) {
-        let store = self.store_dir();
+    fn empty_logs_now_and_then(&self, active: &Arc<Active>) {
+        let (engine, weak) = (self.clone(), Arc::downgrade(active));
         active.spawn(async move {
             loop {
                 tokio::time::sleep(LOGS_LAST).await;
-                empty_logs(store.clone()).await;
+                empty_logs(engine.store_dir()).await;
+                let Some(active) = weak.upgrade() else { return };
+                engine.look_if_from_a_copy(&active).await;
             }
         });
     }
@@ -1690,8 +1699,8 @@ impl Engine {
     async fn wipe(&self) -> Result<()> {
         self.close().await;
         let mut gone = Ok(());
-        // First, see `open_saved`. Should it stay all the same, whoever opens the app hears that its data is damaged,
-        // and there's nothing of it any more.
+        // First, see `open_saved`. Should it stay all the same, everything else goes, and it's tried again at the next
+        // start.
         for wait in [0, 200, 500, 1000] {
             tokio::time::sleep(Duration::from_millis(wait)).await;
             match std::fs::remove_file(self.signed_in()) {
@@ -1820,9 +1829,8 @@ impl Engine {
                     }
                     // The user can still remove it from another device.
                     Some(Became::Copied) => {
-                        if !saved.copied && !saved.again {
+                        if !saved.copied && engine.note_copy(&saved).await {
                             saved.copied = true;
-                            engine.note_copy(&saved).await;
                         }
                         tokio::time::sleep(Duration::from_secs(15 * 60)).await;
                     }
@@ -1837,19 +1845,24 @@ impl Engine {
     }
 
     /// Whoever is asked for the password should know why.
-    async fn note_copy(&self, saved: &SavedSession) {
+    async fn note_copy(&self, ended: &SavedSession) -> bool {
         let _guard = self.0.switching.lock().await;
-        if !self.is_still(saved).await {
-            return;
-        }
+        let saved = self.saved_session().await;
+        let Some(mut saved) =
+            saved.filter(|now| now.session.tokens == ended.session.tokens && !now.again)
+        else {
+            return false;
+        };
+        (saved.ended, saved.copied) = (true, true);
         let kept =
-            async { Ok::<_, Error>(self.0.vault.save(&self.key().await?, "session", saved)?) };
+            async { Ok::<_, Error>(self.0.vault.save(&self.key().await?, "session", &saved)?) };
         if let Err(error) = kept.await {
             tracing::warn!("It isn't noted that there's a second copy: {error}");
         }
         if let Ok(state) = self.state().await {
             self.emit("app.state", state);
         }
+        true
     }
 
     /// Is this the session that is saved now? The user may have signed out or in again.
@@ -2293,15 +2306,15 @@ async fn is_there(server: &url::Url, saved: &SavedSession) -> Option<Option<bool
         .await
         .ok()?;
     let status = answer.status();
-    if status == 429 || status.is_server_error() {
-        return None;
-    }
     let text = answer.text().await.ok()?;
-    let answer = serde_json::from_str::<Answer>(&text).ok();
-    if answer.is_none() {
-        tracing::info!("The server doesn't know whether it still has the device: {status}");
+    if status == 200 {
+        let answer: Answer = serde_json::from_str(&text).ok()?;
+        return Some(Some(answer.there));
     }
-    Some(answer.filter(|_| status == 200).map(|answer| answer.there))
+    tracing::info!("The server doesn't say whether it still has the device: {status}");
+    // Whatever else stands in the way, like a proxy, says nothing about the device.
+    let is_unknown = [404, 405].contains(&status.as_u16()) || text.contains("M_UNRECOGNIZED");
+    is_unknown.then_some(None)
 }
 
 /// When the server was last put back from a copy, if ever, and what time it is there. Nothing when

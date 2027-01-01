@@ -163,8 +163,8 @@ async fn of_two_copies_only_the_one_with_the_password_stays() {
         .await;
     assert_eq!(state["phase"], "ready");
     owner.sees(&room, "only here").await;
-    // And from then on it's the only one.
-    for _ in 0..60 {
+    // And from then on it's the only one. The other one may be waiting for news just then.
+    for _ in 0..150 {
         if is_out(other).await {
             break;
         }

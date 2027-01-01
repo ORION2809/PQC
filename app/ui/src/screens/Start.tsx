@@ -631,7 +631,7 @@ export function SignInAgain() {
   const [leaving, setLeaving] = useState(false)
   return (
     <Frame title="Sign in again." lead={copied
-      ? <>A second copy of this app used the sign-in of {shortName(account)}, or this one was put back to an older state. Your password opens your chats here, and signs the other copy out. If you copied or restored nothing, somebody may have your chats: change your password, sign out here, sign in again as a new device, and get new keys with “Someone saw my recovery key” in the settings.</>
+      ? <>A second copy of this app used the sign-in of {shortName(account)}, or this one was put back to an older state. Your password opens your chats here, and signs the other copy out. If you copied or restored nothing, somebody may have your chats. Sign in here first then, change your password, sign out, sign in again as a new device, and get new keys with “Someone saw my recovery key” in the settings.</>
       : <>The server ended the session of {shortName(account)}. Your chats are still on this device. They open with your password.</>}>
       <form className="stack" onSubmit={async (event) => {
         event.preventDefault()

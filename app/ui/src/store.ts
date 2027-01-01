@@ -806,7 +806,12 @@ listen('calls.ringing', (ring: Ringing) => ringing.set((all) => {
 }))
 /** Stays until somebody signs in: the chats that were here are gone, and nobody asked for it on this device. */
 export const signedOutByServer = kept<{ had_lock: boolean; was_deleting?: boolean } | null>('signed-out-by-server', null)
-listen('account.went_back', () => say('This app was put back to an older state, or a second copy of it is in use. If you copied or restored nothing, somebody may have your chats: change your password, sign out here, sign in again as a new device, and get new keys with “Someone saw my recovery key” in the settings.', 'error'))
+/** It comes every minute until somebody was there to read it. */
+listen('account.went_back', () => {
+  if (document.hidden || !document.hasFocus() || app.get().phase !== 'ready') return
+  say('This app was put back to an older state, or a second copy of it is in use. If you copied or restored nothing, somebody may have your chats: change your password, sign out here, sign in again as a new device, and get new keys with “Someone saw my recovery key” in the settings.', 'error')
+  run('account.heard_it_went_back').catch(() => {})
+})
 listen('account.still_listed', () => say(STILL_LISTED, 'error'))
 listen('account.signed_out_by_server', ({ had_lock, was_deleting }: { had_lock?: boolean; was_deleting?: boolean }) => signedOutByServer.set({ had_lock: Boolean(had_lock), was_deleting: Boolean(was_deleting) }))
 

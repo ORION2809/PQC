@@ -17,6 +17,8 @@ use crate::{
 const LAST_ONLINE: &[u8] = b"nacre.last_online";
 /// The same by the clock of this device and by the server's, each for itself.
 const LAST_BY_BOTH: &[u8] = b"nacre.absence.both";
+/// This app turned out to be put back to an older state, and nobody has read that yet.
+const WENT_BACK: &[u8] = b"nacre.went_back";
 /// From when until when this device was away, while it isn't known yet how long the server keeps messages.
 const AWAY: &[u8] = b"nacre.away";
 const ABSENCES: &[u8] = b"nacre.absences";
@@ -104,15 +106,18 @@ impl Engine {
         }
     }
 
-    async fn look_how_long(&self, active: &Arc<Active>) {
-        let store = active.client.state_store();
-        // What came in the lost time is gone from the server, and nobody else says who was removed then.
+    /// To be called every minute as well: it shows at any time.
+    pub(crate) async fn look_if_from_a_copy(&self, active: &Active) {
         let told = async {
-            let encryption = active.client.encryption();
+            let (encryption, store) = (active.client.encryption(), active.client.state_store());
             if encryption.is_from_a_copy().await? {
                 let since = now().saturating_sub(DAY);
                 crate::own::note_absence(&active.client, since).await?;
+                store.set_custom_value(WENT_BACK, vec![1]).await?;
                 encryption.told_that_its_from_a_copy().await?;
+            }
+            // Until somebody was there to read it.
+            if store.get_custom_value(WENT_BACK).await?.is_some() {
                 self.emit("account.went_back", json!({}));
             }
             Ok::<_, crate::error::Error>(())
@@ -122,6 +127,18 @@ impl Engine {
                 "The others aren't asked about the lost time, it's tried again: {error}"
             );
         }
+    }
+
+    pub(crate) async fn heard_it_went_back(&self, active: &Active) -> Result<()> {
+        let store = active.client.state_store();
+        store.remove_custom_value(WENT_BACK).await?;
+        Ok(())
+    }
+
+    async fn look_how_long(&self, active: &Arc<Active>) {
+        let store = active.client.state_store();
+        // What came in the lost time is gone from the server, and nobody else says who was removed then.
+        self.look_if_from_a_copy(active).await;
         let last = store.get_custom_value(LAST_ONLINE).await.ok().flatten();
         let last = last.and_then(|last| serde_json::from_slice::<u64>(&last).ok());
         // Both clocks have to say so. The one here can be set to any day for a moment, and the server

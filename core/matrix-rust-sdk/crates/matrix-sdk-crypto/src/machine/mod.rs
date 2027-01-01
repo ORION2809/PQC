@@ -156,6 +156,8 @@ const WENT_BACK: &str = "went-back";
 /// When that was noted the last time, in milliseconds.
 #[cfg(feature = "post-quantum")]
 const WENT_BACK_AT: &str = "went-back-at";
+#[cfg(feature = "post-quantum")]
+const A_DAY: u64 = 24 * 60 * 60 * 1000;
 
 /// A builder object to help creating an [`OlmMachine`] instance.
 pub struct OlmMachineBuilder {
@@ -1684,7 +1686,28 @@ impl OlmMachine {
     /// To be called once everything has new keys.
     #[cfg(feature = "post-quantum")]
     pub async fn goes_on(&self) -> StoreResult<()> {
+        // What this device wrote before says nothing new from now on.
+        self.note_when_it_went_back(0).await?;
         self.store().remove_custom_value(WENT_BACK).await
+    }
+
+    /// The clock here can be behind, so the time of the message that showed it
+    /// counts too. But that is the server's word.
+    #[cfg(feature = "post-quantum")]
+    async fn note_when_it_went_back(&self, sent: u64) -> StoreResult<()> {
+        let now = u64::from(MilliSecondsSinceUnixEpoch::now().get());
+        let known = self.when_it_went_back().await?.unwrap_or_default();
+        let at = sent.max(known).clamp(now, now.saturating_add(A_DAY));
+        self.store().set_custom_value(WENT_BACK_AT, at.to_be_bytes().to_vec()).await
+    }
+
+    /// Nothing if it's far ahead: the clock here was wrong then.
+    #[cfg(feature = "post-quantum")]
+    async fn when_it_went_back(&self) -> StoreResult<Option<u64>> {
+        let now = u64::from(MilliSecondsSinceUnixEpoch::now().get());
+        let noted = self.store().get_custom_value(WENT_BACK_AT).await?;
+        let noted = noted.and_then(|at| at.try_into().ok()).map(u64::from_be_bytes);
+        Ok(noted.filter(|at| *at <= now.saturating_add(A_DAY)))
     }
 
     /// A message of our own that was encrypted with a key which this store still
@@ -1723,9 +1746,7 @@ impl OlmMachine {
             && content.device_id.as_deref() == Some(self.device_id())
             && !self.inner.missed_own_key.load(Ordering::Relaxed)
         {
-            const DAY: u64 = 24 * 60 * 60 * 1000;
-            let noted = self.store().get_custom_value(WENT_BACK_AT).await?;
-            let noted = noted.and_then(|at| at.try_into().ok()).map(u64::from_be_bytes);
+            let noted = self.when_it_went_back().await?;
             let sent = u64::from(event.origin_server_ts.get());
             if noted.is_some_and(|noted| sent <= noted)
                 || self.inner.missed_own_key.swap(true, Ordering::Relaxed)
@@ -1733,10 +1754,7 @@ impl OlmMachine {
                 return Ok(());
             }
             self.note_that_store_went_back().await?;
-            let now = u64::from(MilliSecondsSinceUnixEpoch::now().get());
-            // The clock here can be behind. But the time is the server's word.
-            let at = sent.clamp(now, now.saturating_add(DAY));
-            self.store().set_custom_value(WENT_BACK_AT, at.to_be_bytes().to_vec()).await?;
+            self.note_when_it_went_back(sent).await?;
         }
         Ok(())
     }
