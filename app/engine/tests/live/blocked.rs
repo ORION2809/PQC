@@ -414,6 +414,8 @@ async fn a_new_device_leaves_the_rules_of_the_others() {
     tokio::time::sleep(Duration::from_secs(40)).await;
     let there = hand.ask("GET", &rule, json!(null)).await;
     assert_eq!(there["rule_id"], json!(room), "{there:#}");
+    let list = phone.run("rooms.list", json!({})).await;
+    assert_eq!(list["rooms"][0]["muted"], true, "{list:#}");
 }
 
 /// The app can't look at what she signed right now, and the server's own list says something else.

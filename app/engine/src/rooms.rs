@@ -879,7 +879,7 @@ impl Engine {
                     // Another device can have said both just now, and one of them comes first.
                     let since = *wrong.entry(id.to_owned()).or_insert_with(Instant::now);
                     if since.elapsed() >= RULE_FOLLOWS
-                        && (muted || aside::may_unmute(&room).await)
+                        && (muted || aside::rule_is_wrong(&room))
                         && let Err(error) = mute_at_the_server(&settings, &room, muted).await
                     {
                         tracing::warn!("A chat's rule still says something else: {error}");
@@ -962,7 +962,7 @@ impl Engine {
         active.spawn(async move {
             use matrix_sdk_ui::room_list_service::State;
             let Some(true) = (match account.upgrade() {
-                Some(active) => Some(!has_list_come(&active).await),
+                Some(active) => Some(!has_list_come(&active.client).await),
                 None => None,
             }) else {
                 return;
@@ -1679,8 +1679,8 @@ pub(crate) async fn room_list(active: &Active) -> Result<Value> {
 /// means nothing.
 const LIST_CAME: &[u8] = b"nacre.list.came";
 
-async fn has_list_come(active: &Active) -> bool {
-    let store = active.client.state_store();
+pub(crate) async fn has_list_come(client: &Client) -> bool {
+    let store = client.state_store();
     // If the disk can't say, it's as it was.
     !matches!(store.get_custom_value(LIST_CAME).await, Ok(None))
 }
@@ -1909,7 +1909,7 @@ pub(crate) async fn list(
     rooms.sort_by_key(|room| std::cmp::Reverse(room["at"].as_u64().unwrap_or(0)));
     only_some_invitations(&mut rooms);
     tell_apart(&active.client, &mut rooms).await;
-    let comes = rooms.is_empty() && !has_list_come(active).await;
+    let comes = rooms.is_empty() && !has_list_come(&active.client).await;
     Ok(json!({ "rooms": rooms, "order": order, "comes": comes }))
 }
 
@@ -2070,8 +2070,7 @@ async fn summary(room: &Room) -> Value {
     } else {
         None
     };
-    // Not what the server says of it.
-    let muted = aside::is(room, What::Muted);
+    let muted = aside::is_muted(room);
 
     let blocked = match &contact {
         Some(contact) => {

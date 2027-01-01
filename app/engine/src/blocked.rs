@@ -268,7 +268,9 @@ enum Done {
 }
 
 /// Take what the user's other devices said, and see that the server has the same.
-async fn settle(client: &Client) -> Result<Done> {
+///
+/// `is_removing` if the user is just removing a device here. Until that's done, what the account has counts.
+async fn settle(client: &Client, is_removing: bool) -> Result<Done> {
     let Some(own) = client.user_id() else {
         return Ok(Done::Later);
     };
@@ -286,7 +288,7 @@ async fn settle(client: &Client) -> Result<Done> {
     }
     // Whoever has a device that was removed can go on signing such lists. The others say it encrypted then.
     let is_any_out = crate::devices::is_any_out(client).await?
-        || !crate::devices::on_their_way_out(client).await?.is_empty();
+        || !is_removing && !crate::devices::on_their_way_out(client).await?.is_empty();
     // The others say by themselves what they know, if there are any.
     let is_new = crate::own::is_being_told(client).await?
         && !crate::trust::devices_to_tell(client).await?.is_empty();
@@ -327,7 +329,7 @@ async fn settle(client: &Client) -> Result<Done> {
 
 /// Before a device is removed: what it signed doesn't count any more then, nor what any other one did.
 pub(crate) async fn take_in_note(client: &Client) {
-    if let Err(error) = settle(client).await {
+    if let Err(error) = settle(client, true).await {
         tracing::warn!("The list in the account wasn't read before a device was removed: {error}");
     }
 }
@@ -439,7 +441,7 @@ impl Engine {
             loop {
                 let Some(active) = weak.upgrade() else { return };
                 Engine::look_whether_blocked(&active).await;
-                let settled = settle(&active.client).await;
+                let settled = settle(&active.client, false).await;
                 drop(active);
                 let asks = matches!(settled, Ok(Done::Asks));
                 // Also once another device has said it.

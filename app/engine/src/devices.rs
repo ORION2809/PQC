@@ -513,7 +513,7 @@ pub(crate) async fn are_gone(active: &Active, devices: &[Device]) -> Result<()> 
 }
 
 /// So long a removal waits for what the others noted.
-const NOTES: std::time::Duration = std::time::Duration::from_secs(10);
+const NOTES: std::time::Duration = std::time::Duration::from_secs(6);
 
 /// Removes devices from the account with `remove`. From then on they get nothing from here, whatever
 /// the server says about them: the news of it takes a moment, and the server could keep it back. It
@@ -526,22 +526,36 @@ pub(crate) async fn remove(
     ids: &[OwnedDeviceId],
     remove: impl Future<Output = Result<()>>,
 ) -> Result<()> {
-    // What stands in the account counts for nothing once a device was removed. Somebody can have signed in just now
-    // to do that.
-    let notes = async {
-        crate::blocked::take_in_note(&active.client).await;
-        crate::aside::take_in_note(&active.client).await;
-        crate::let_in::take_in_notes(&active.client).await;
-    };
-    if !is_any_out(&active.client).await? && tokio::time::timeout(NOTES, notes).await.is_err() {
-        tracing::warn!("A device is removed before everything was read that the account says");
-    }
     let now = Now::begin(active, ids);
     // The app can be closed before the answer comes, and the server decides when it does.
-    let began = crate::disappearing::now();
-    let begun = ids.iter().map(|id| (id.clone(), Some(began)));
-    change_removing(&active.client, |all| all.extend(begun)).await?;
+    let begin = async || {
+        let began = crate::disappearing::now();
+        let begun = ids.iter().map(|id| (id.clone(), Some(began)));
+        change_removing(&active.client, |all| all.extend(begun)).await?;
+        Ok::<_, crate::Error>(began)
+    };
+    let mut began = begin().await?;
     crate::calls::look_again(active).await;
+    // What stands in the account counts for nothing once a device was removed. Somebody can have signed in just now
+    // to do that.
+    if !is_any_out(&active.client).await? {
+        // Of the groups it's here already, if their list is.
+        let notes = async {
+            while !crate::rooms::has_list_come(&active.client).await {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+            crate::let_in::take_in_notes(&active.client).await;
+            tokio::join!(
+                crate::blocked::take_in_note(&active.client),
+                crate::aside::take_in_note(active)
+            );
+        };
+        if tokio::time::timeout(NOTES, notes).await.is_err() {
+            tracing::warn!("A device is removed before everything was read that the account says");
+        }
+        // Or all of that would be from after it.
+        began = begin().await?;
+    }
     let done = remove.await;
     if let Err(error) = &done
         && !error.may_have_worked()

@@ -200,6 +200,21 @@ impl Waiting {
     }
 }
 
+/// How long it has been waiting for room on the disk.
+struct NoSpace {
+    pause: Duration,
+    files: usize,
+}
+
+impl Default for NoSpace {
+    fn default() -> Self {
+        Self {
+            pause: Duration::from_secs(15),
+            files: 0,
+        }
+    }
+}
+
 /// Whether so much fits on the disk. No system says it in the same way, so it's tried.
 async fn has_space(dir: &std::path::Path, size: u64) -> bool {
     let test = dir.join("space.tmp");
@@ -509,6 +524,7 @@ impl Engine {
         // What didn't get here, because there was no connection or too much on one day.
         let (engine, weak) = (self.clone(), Arc::downgrade(active));
         active.spawn(async move {
+            let mut no_space = NoSpace::default();
             loop {
                 // As soon as there's a connection. Somebody can have the app open for a minute only.
                 let Some(mut state) = weak.upgrade().map(|active| active.sync.state()) else {
@@ -557,7 +573,7 @@ impl Engine {
                         online = running(&now);
                     }
                 };
-                let space = engine.space_again(&weak);
+                let space = engine.space_again(&weak, &mut no_space);
                 tokio::select! {
                     () = tokio::time::sleep(Duration::from_secs(60 * 60)) => (),
                     () = broke => (),
@@ -569,26 +585,40 @@ impl Engine {
 
     /// Waits until something fits on the disk that didn't before. Somebody who made room wouldn't see their own photo
     /// for an hour otherwise.
-    async fn space_again(&self, active: &Weak<Active>) {
-        let mut pause = Duration::from_secs(15);
+    async fn space_again(&self, active: &Weak<Active>, no_space: &mut NoSpace) {
         loop {
-            tokio::time::sleep(pause).await;
+            tokio::time::sleep(no_space.pause).await;
             let Some(active) = active.upgrade() else {
                 return;
             };
-            let smallest = active
+            let today = active.fetched_today().await;
+            let sizes = active
                 .look_at_waiting(|all| {
-                    let all = all.iter().filter(|one| one.no_space && !one.gone);
-                    all.map(|one| one.size.unwrap_or(LIMITS.file)).min()
+                    let all = all
+                        .iter()
+                        .filter(|one| one.no_space && !one.gone && !one.is_too_much(&today));
+                    all.map(|one| one.size.unwrap_or(LIMITS.file))
+                        .collect::<Vec<_>>()
                 })
                 .await;
             drop(active);
-            let Some(size) = smallest else { continue };
-            if has_space(&self.store_dir(), size.min(LIMITS.file)).await {
+            let Some(size) = sizes.iter().min().copied() else {
+                *no_space = NoSpace::default();
+                continue;
+            };
+            // One of them came since.
+            if sizes.len() < no_space.files {
+                *no_space = NoSpace::default();
+            }
+            no_space.files = sizes.len();
+            // To find out writes as much as the file has, and to fetch it in vain costs the user's data.
+            no_space.pause = (no_space.pause * 2).min(Duration::from_secs(60 * 60));
+            // Goes on by itself, or what it writes would stay.
+            let dir = self.store_dir();
+            let fits = tokio::spawn(async move { has_space(&dir, size.min(LIMITS.file)).await });
+            if fits.await.unwrap_or(false) {
                 return;
             }
-            // To find out writes as much as the file has.
-            pause = (pause * 2).min(Duration::from_secs(30 * 60));
         }
     }
 

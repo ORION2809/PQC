@@ -491,30 +491,30 @@ impl Book {
     }
 }
 
-/// As whom others know somebody.
-#[derive(Default)]
-struct Names<'a> {
-    all: Vec<&'a String>,
-    /// Those whose invitation this user accepted.
-    by_hosts: Vec<&'a String>,
-    /// These, and whom this user let in.
-    by_known: Vec<&'a String>,
-}
-
 impl Book {
-    fn names_of(&self, user: &UserId) -> Names<'_> {
-        let by = |known: &dyn Fn(&OwnedUserId) -> bool| {
-            let who = self.who.iter().filter(|(place, _)| {
-                let from = UserId::parse(place.as_str());
-                from.is_ok_and(|from| from != *user && self.words.has(&from) && known(&from))
-            });
-            who.filter_map(|(_, who)| who.get(user)).collect()
-        };
-        Names {
-            all: self.said_of(user),
-            by_hosts: by(&|from| self.hosts.contains(from)),
-            by_known: by(&|from| self.hosts.contains(from) || self.mine.contains(from)),
+    /// Whether whoever invited this user knows somebody as `now`, and who says something else.
+    fn told_by_host(
+        &self,
+        user: &UserId,
+        fits: impl Fn(&String) -> bool,
+    ) -> (bool, Vec<OwnedUserId>) {
+        let (mut by_host, mut others) = (false, Vec::new());
+        for (place, who) in &self.who {
+            let Ok(from) = UserId::parse(place.as_str()) else {
+                continue;
+            };
+            if let Some(name) = who.get(user)
+                && from != *user
+                && self.words.has(&from)
+            {
+                if !fits(name) {
+                    others.push(from);
+                } else if self.hosts.contains(&from) {
+                    by_host = true;
+                }
+            }
         }
+        (by_host, others)
     }
 
     /// The chat was here before there were books, and these are in it.
@@ -1455,7 +1455,13 @@ pub(crate) async fn may_set(room: &Room, user: &UserId, what: StateEventType) ->
 
 /// The same, or the name or picture that the server shows now is theirs and the same one. Whoever gave it can have
 /// stopped being an admin since, while this device was away.
-async fn may_have_set(room: &Room, user: &UserId, what: StateEventType, says: &str) -> bool {
+async fn may_have_set(
+    room: &Room,
+    user: &UserId,
+    what: StateEventType,
+    says: &str,
+    at: u64,
+) -> bool {
     if may_set(room, user, what.clone()).await {
         return true;
     }
@@ -1467,17 +1473,15 @@ async fn may_have_set(room: &Room, user: &UserId, what: StateEventType, says: &s
     let Some(RawAnySyncOrStrippedState::Sync(there)) = there else {
         return false;
     };
-    is_theirs(
-        &there.deserialize_as_unchecked().unwrap_or_default(),
-        user,
-        field,
-        says,
-    )
+    let there = there.deserialize_as_unchecked().unwrap_or_default();
+    is_theirs(&there, user, field, says, at)
 }
 
-fn is_theirs(there: &Value, user: &UserId, field: &str, says: &str) -> bool {
+fn is_theirs(there: &Value, user: &UserId, field: &str, says: &str, at: u64) -> bool {
+    // What they sign later, they sign without being an admin.
+    let until = there["origin_server_ts"].as_u64().unwrap_or(0) + CLOCKS_DIFFER;
     let shows = there["content"][field].as_str().unwrap_or_default();
-    there["sender"] == user.as_str() && shows.trim() == says
+    there["sender"] == user.as_str() && shows.trim() == says && at <= until
 }
 
 /// This user took them out.
@@ -2506,15 +2510,17 @@ async fn learn_from(
         let again = again || latest.into_iter().flatten().max() > Some(now);
         let named = match said.named {
             Some(named) if named.at <= now && named.is_fine() => {
-                let may = may_have_set(room, &user, StateEventType::RoomName, &named.name).await;
+                let what = StateEventType::RoomName;
+                let may = may_have_set(room, &user, what, &named.name, named.at).await;
                 (may || book.hosts.contains(&user)).then_some((named, may))
             }
             _ => None,
         };
         let pictured = match said.pictured {
             Some(one) if one.at <= now && one.picture.is_fine() => {
+                let what = StateEventType::RoomAvatar;
                 let shows = one.picture.clone().address().unwrap_or_default();
-                let may = may_have_set(room, &user, StateEventType::RoomAvatar, &shows).await;
+                let may = may_have_set(room, &user, what, &shows, one.at).await;
                 (may || book.hosts.contains(&user)).then_some((one, may))
             }
             _ => None,
@@ -2856,7 +2862,7 @@ async fn known_as(room: &Room, book: &Book) -> Result<Who> {
         }
     }
     let there = who.keys().cloned().collect();
-    for user in known_otherwise_in(room, book, there).await? {
+    for user in known_otherwise_in(room, book, there, true).await? {
         who.remove(&user);
     }
     Ok(who)
@@ -2986,25 +2992,45 @@ pub(crate) async fn known_otherwise(
 ) -> Result<Vec<OwnedUserId>> {
     let client = room.client();
     let book: Book = load(&client, &key(room)).await?;
-    known_otherwise_in(room, &book, people).await
+    known_otherwise_in(room, &book, people, false).await
 }
 
 /// Whether those who say who somebody is agree that it's `now`, or say what they were called `earlier`.
-///
-/// In a large group somebody is always away, and goes on saying the old name until they're back. So it's enough if
-/// whoever invited this user says so and none of those whom this user knows from before says anything else: whoever
-/// invites somebody could show them a group that isn't there at all.
-fn is_said_by_all(names: &Names, now: &String, earlier: &[String]) -> bool {
-    let fits = |name: &&String| *name == now || earlier.contains(name);
-    let all_fit = names.all.iter().all(fits);
-    let is_known = names.by_hosts.contains(&now) && names.by_known.iter().all(fits);
-    names.all.contains(&now) && (all_fit || is_known)
+fn is_said_by_all(names: &[&String], now: &String, earlier: &[String]) -> bool {
+    let mut others = names.iter().filter(|name| **name != now);
+    names.contains(&now) && others.all(|name| earlier.contains(name))
+}
+
+/// In a large group somebody is always away, and goes on saying the old name until they're back. So for a question it's
+/// enough if whoever invited this user says so, and nobody else whom the user knows says anything different: whoever
+/// invites somebody could show them a group that isn't there at all, but nobody in it whom they know.
+async fn is_said_by_host(room: &Room, book: &Book, user: &UserId, now: &String) -> Result<bool> {
+    let (by_host, others) = book.told_by_host(user, |name| name == now);
+    if !by_host {
+        return Ok(false);
+    }
+    let client = room.client();
+    for from in others {
+        if book.hosts.contains(&from)
+            || book.mine.contains(&from)
+            || client.get_dm_room(&from).is_some()
+            || accepted_as(&client, &from).await?.is_some()
+        {
+            return Ok(false);
+        }
+        let identity = client.encryption().get_user_identity(&from).await?;
+        if identity.is_some_and(|identity| identity.is_verified()) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 async fn known_otherwise_in(
     room: &Room,
     book: &Book,
     people: Vec<OwnedUserId>,
+    to_pass_on: bool,
 ) -> Result<Vec<OwnedUserId>> {
     let client = room.client();
     let told = crate::own::load(&client).await?;
@@ -3015,13 +3041,10 @@ async fn known_otherwise_in(
         }
         // What the user's own device says about them counts more than what the others say.
         let names = match told.get(&user) {
-            Some(told) => Names {
-                all: vec![told],
-                ..Names::default()
-            },
-            None => book.names_of(&user),
+            Some(told) => vec![told],
+            None => book.said_of(&user),
         };
-        if names.all.is_empty() {
+        if names.is_empty() {
             continue;
         }
         let encryption = client.encryption();
@@ -3039,6 +3062,11 @@ async fn known_otherwise_in(
         // All of them have to agree. One who helps the server could say that it's right, against those who know
         // better. Somebody may not have heard yet that they have a new one: this device saw the earlier ones.
         if is_said_by_all(&names, &now, &identity.earlier()) {
+            continue;
+        }
+        // To pass a name on, all have to agree.
+        let is_asked = !to_pass_on && !told.contains_key(&user);
+        if is_asked && is_said_by_host(room, book, &user, &now).await? {
             continue;
         }
         if accepted_as(&client, &user).await? != Some(now) {
@@ -3106,6 +3134,10 @@ pub(crate) async fn known(room: &Room, all: bool) -> Result<(Vec<Known>, Told)> 
 /// only just signed in takes it in before it removes one, or nobody would tell it any more who is in its groups.
 pub(crate) async fn take_in_notes(client: &Client) {
     for room in client.joined_rooms() {
+        // Nobody has a say in who is in a chat for two.
+        if !matches!(rooms::with_whom(&room).await, Ok(None)) {
+            continue;
+        }
         if let Err(error) = learn_from(&room, BTreeMap::new(), None).await {
             tracing::warn!("Who is in a group has to be found out without the note: {error}");
         }
@@ -4467,25 +4499,25 @@ mod tests {
     #[test]
     fn a_name_that_still_stands_is_from_whoever_gave_it() {
         let [ann, ben] = ["@ann:x", "@ben:x"].map(|id| UserId::parse(id).unwrap());
-        let there = json!({ "sender": ann, "content": { "name": "Allotment" } });
-        assert!(super::is_theirs(&there, &ann, "name", "Allotment"));
-        assert!(!super::is_theirs(&there, &ann, "name", "Something else"));
-        assert!(!super::is_theirs(&there, &ben, "name", "Allotment"));
-        assert!(!super::is_theirs(&json!(null), &ann, "name", ""));
+        let there = json!({
+            "sender": ann,
+            "origin_server_ts": 1_000_000,
+            "content": { "name": "Allotment" },
+        });
+        let is = |user, says, at| super::is_theirs(&there, user, "name", says, at);
+        assert!(is(&ann, "Allotment", 1_000_010));
+        assert!(!is(&ann, "Something else", 1_000_010));
+        assert!(!is(&ben, "Allotment", 1_000_010));
+        // Signed when they weren't an admin any more.
+        assert!(!is(&ann, "Allotment", 1_000_001 + CLOCKS_DIFFER));
+        assert!(!super::is_theirs(&json!(null), &ann, "name", "", 0));
     }
 
     /// One who helps the server says that somebody false is right, and Ann knows better.
     #[test]
     fn one_word_doesnt_outweigh_the_others() {
         let [right, wrong] = ["right", "wrong"].map(str::to_owned);
-        let agree = |all: &[&String], now, earlier: &[String]| {
-            let all = all.to_vec();
-            let names = super::Names {
-                all,
-                ..Default::default()
-            };
-            super::is_said_by_all(&names, now, earlier)
-        };
+        let agree = super::is_said_by_all;
         assert!(agree(&[&right, &right], &right, &[]));
         assert!(!agree(&[&wrong, &right], &wrong, &[]));
         assert!(!agree(&[&right], &wrong, &[]));
@@ -4503,24 +4535,20 @@ mod tests {
     /// Mia has started over, and Max has been away since. Nia has only just come.
     #[test]
     fn whoever_invited_somebody_tells_them_who_the_others_are() {
-        let [ann, max, mia, zoe] =
-            ["@ann:x", "@max:x", "@mia:x", "@zoe:x"].map(|id| UserId::parse(id).unwrap());
-        let [new, old] = ["new", "old"].map(str::to_owned);
+        let [ann, max, mia] = ["@ann:x", "@max:x", "@mia:x"].map(|id| UserId::parse(id).unwrap());
         let mut book = Book::default();
-        for user in [&ann, &max, &mia, &zoe] {
+        for user in [&ann, &max, &mia] {
             book.words.let_in(user);
         }
-        book.who
-            .insert(max.to_string(), Who::from([(mia.clone(), old.clone())]));
-        book.who
-            .insert(ann.to_string(), Who::from([(mia.clone(), new.clone())]));
-        assert!(!super::is_said_by_all(&book.names_of(&mia), &new, &[]));
+        for (user, name) in [(&max, "old"), (&ann, "new")] {
+            let who = Who::from([(mia.clone(), name.to_owned())]);
+            book.who.insert(user.to_string(), who);
+        }
+        let told = |book: &Book, now: &str| book.told_by_host(&mia, |name| name == now);
+        assert_eq!(told(&book, "new"), (false, vec![max.clone()]));
         book.hosts.insert(ann.clone());
-        assert!(super::is_said_by_all(&book.names_of(&mia), &new, &[]));
-        assert!(!super::is_said_by_all(&book.names_of(&mia), &old, &[]));
-        // Nia let Max in herself, so his word counts as much.
-        book.mine.insert(max);
-        assert!(!super::is_said_by_all(&book.names_of(&mia), &new, &[]));
+        assert_eq!(told(&book, "new"), (true, vec![max]));
+        assert_eq!(told(&book, "old"), (false, vec![ann]));
     }
 
     /// Mia and Max were taken out. Max let Mia in again just before that, and only some have heard of it.
