@@ -51,7 +51,7 @@ mod trust;
 pub mod vault;
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{
         Arc,
