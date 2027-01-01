@@ -203,6 +203,8 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
   useLayoutEffect(() => {
     const field = box.current
     if (wroteIn.room === room.id && performance.now() - wroteIn.at < 5000 && document.activeElement === document.body) field?.focus()
+    // Whoever opens a chat wants to write. But it can load slowly, and somebody with the keyboard is in its details by then.
+    if (!matchMedia('(pointer: coarse)').matches && !document.activeElement?.closest('.conversation, .details, dialog, .menu')) field?.focus()
     // By itself the cursor stands in front of a draft, and what somebody types on would go there.
     if (field && document.activeElement === field) field.setSelectionRange(field.value.length, field.value.length)
     return () => { if (box.current && document.activeElement === box.current) wroteIn = { room: room.id, at: performance.now() } }
@@ -648,7 +650,6 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
             aria-controls={suggestions.length ? 'suggestions' : undefined}
             aria-activedescendant={suggestions.length ? `suggestion-${choice}` : undefined}
             onFocus={() => { spot.current = { text: '', at: 0 } }}
-            autoFocus={!matchMedia('(pointer: coarse)').matches}
           />
           <IconButton icon={Smile} label="Emoji" onClick={() => setEmoji(!emoji)} aria-expanded={emoji} />
         </div>

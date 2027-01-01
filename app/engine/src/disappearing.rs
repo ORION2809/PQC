@@ -19,7 +19,8 @@ use matrix_sdk::{
     Room,
     deserialized_responses::TimelineEvent,
     ruma::{
-        EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, RoomId, events::relation::RelationType, serde::Raw,
+        EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, RoomId,
+        events::relation::RelationType, serde::Raw,
     },
     send_queue::LocalEchoContent,
 };

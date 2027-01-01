@@ -126,12 +126,14 @@ export async function underWay<T>(what: string, work: Promise<T>): Promise<T | u
   const slow = window.setTimeout(() => say(what), 1500)
   return attempt(work.finally(() => clearTimeout(slow)))
 }
+/** What the lock stopped. While it's closed, the engine has no account, and says “Sign in first.” to what comes after that. */
+export const isOfTheLock = (error: unknown) => app.get().phase === 'locked' && ['locked', 'signed_out'].includes(code(error) ?? '')
 export async function attempt<T>(work: Promise<T>): Promise<T | undefined> {
   try {
     return await work
   } catch (error) {
     // On the lock screen nobody asked for anything. What got lost is said afterwards.
-    if (!(code(error) === 'locked' && app.get().phase === 'locked')) say(words(error), 'error')
+    if (!isOfTheLock(error)) say(words(error), 'error')
     return undefined
   }
 }
@@ -321,6 +323,8 @@ let choosing = false
 /** The app locked while somebody looked for files in the system's own window. What they choose there reaches nobody any more. */
 export const leftChoosing = () => { choosing = true }
 export const forwardLeft = () => void forwardsLeft++
+let invitesLeft = 0
+export const inviteLeft = () => void invitesLeft++
 /** The files that are on their way to be saved. Once they're here they have no name: no lock stops them any more. */
 export const saves = new Map<string, { name: string }>()
 export const leftBehind = (count: number) => void (leftByLock += count)
@@ -339,12 +343,13 @@ app.subscribe(() => {
   if (phase === 'ready' && voicesLeft) say(voicesLeft === 1 ? `A voice message wasn’t sent, because ${shutBy}.` : `${voicesLeft} voice messages weren’t sent, because ${shutBy}.`, 'error')
   if (phase === 'ready' && changesLeft) say(`A message still says what it said before: ${shutBy} before your change was saved.`, 'error')
   if (phase === 'ready' && forwardsLeft) say(`${forwardsLeft === 1 ? 'A message wasn’t' : `${forwardsLeft} messages weren’t`} forwarded, because ${shutBy}.`, 'error')
+  if (phase === 'ready' && invitesLeft) say(`${invitesLeft === 1 ? 'One person wasn’t' : `${invitesLeft} people weren’t`} invited, because ${shutBy}. Add them again.`, 'error')
   if (phase === 'ready' && savesLeft.length) say(savesLeft.length === 1 ? `“${savesLeft[0]}” wasn’t saved, because ${shutBy}. Save it again.` : `${savesLeft.length} files weren’t saved, because ${shutBy}. Save them again.`, 'error')
   if (phase === 'ready' && choosing) say(`Files that you chose weren’t taken over, because ${shutBy}. Choose them again.`, 'error')
   if (phase === 'ready' && passwordWords) say(passwordWords, 'error')
   if (phase === 'ready') sayTried()
   if (phase === 'ready' || phase === 'signed_out') {
-    leftByLock = voicesLeft = changesLeft = forwardsLeft = 0
+    leftByLock = voicesLeft = changesLeft = forwardsLeft = invitesLeft = 0
     savesLeft = []
     passwordWords = ''
     choosing = false

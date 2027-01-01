@@ -403,7 +403,12 @@ impl Engine {
                 let Ok(active) = self.active().await else {
                     // The server ended the session before. What's left goes.
                     self.key().await?;
+                    let was_there = self.saved_session().await.is_some();
                     self.wipe().await?;
+                    // Pressed once more, while signing out took long: it's done by now.
+                    if !was_there {
+                        return Ok(Some(json!({ "still_listed": false, "asked": false })));
+                    }
                     // Nobody has told the server, and it may still have the device in the list.
                     return Ok(Some(json!({ "still_listed": true, "asked": false })));
                 };
@@ -611,6 +616,10 @@ impl Engine {
             "account.delete" => {
                 let WithPassword { password } = parse(args)?;
                 let _guard = self.0.switching.lock().await;
+                // Pressed once more, while it took long: the account is gone by now.
+                if self.active().await.is_err() && self.saved_session().await.is_none() {
+                    return Ok(done());
+                }
                 let active = self.active().await?;
                 crate::rooms::hand_all_over(&active.client, &password).await?;
                 let auth = password_auth(&active.client, &password, None);

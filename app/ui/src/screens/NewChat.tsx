@@ -4,7 +4,8 @@ import { Avatar, Button, Dialog, Empty, Field, onEnter, Row } from '../parts/bas
 import { code, run, words } from '../engine'
 import { shortName } from '../format'
 import { asWritten, isCalled } from '../names'
-import { app, connection, openChat, rooms, say, useStore } from '../store'
+import { app, connection, isOfTheLock, ofAccount, openChat, rooms, say, useStore } from '../store'
+import { closedByApp } from '../system'
 import type { Person } from '../types'
 
 /** Who fits, or nobody known yet, and why the server didn't say. */
@@ -91,11 +92,15 @@ export function PersonRow({ person, end, disabled, onClick }: { person: Person; 
   )
 }
 
+/** A group that somebody was putting together when the window went, and nobody had said that it's over. */
+let unfinished: { group: Person[]; name: string } | null = null
+ofAccount.push(() => { unfinished = null })
+
 export function NewChat({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = useState('')
-  const [group, setGroup] = useState<Person[] | null>(null)
+  const [group, setGroup] = useState<Person[] | null>(unfinished?.group ?? null)
   const [naming, setNaming] = useState(false)
-  const [name, setName] = useState('')
+  const [name, setName] = useState(unfinished?.name ?? '')
   const [busy, setBusy] = useState<string | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const { people, lost, more } = usePeople(query)
@@ -105,8 +110,16 @@ export function NewChat({ onClose }: { onClose: () => void }) {
   const closed = useRef(false)
   useEffect(() => {
     closed.current = false
+    unfinished = null
     return () => void (closed.current = true)
   }, [])
+  const keep = () => { unfinished = group && group.length > 1 ? { group, name } : null }
+  /** A press beside the window, “Back”, a call or a notification. What was picked is there again the next time. */
+  const aside = () => {
+    if (naming && !closedByApp() && !busy) return setNaming(false)
+    if (!busy) keep()
+    onClose()
+  }
   async function go(id: string, command: string, args: object) {
     if (busy) return
     setBusy(id)
@@ -119,7 +132,10 @@ export function NewChat({ onClose }: { onClose: () => void }) {
       void openChat(room)
     } catch (error) {
       const said = code(error) === 'not_found' ? 'Nobody has that address.' : words(error)
-      if (closed.current) return say(said, 'error')
+      if (closed.current) {
+        if (app.get().phase === 'ready' && id === 'group') keep()
+        return isOfTheLock(error) ? undefined : say(said, 'error')
+      }
       setProblem(said)
       setBusy(null)
     }
@@ -135,7 +151,7 @@ export function NewChat({ onClose }: { onClose: () => void }) {
 
   if (group && naming) {
     return (
-      <Dialog title="Name the group" onClose={onClose} footer={
+      <Dialog title="Name the group" onClose={onClose} onAside={aside} footer={
         <>
           <Button look="plain" disabled={!!busy} onClick={() => setNaming(false)}>Back</Button>
           <Button look="main" disabled={!name.trim()} busy={busy === 'group'} onClick={create}>Create group</Button>
@@ -148,8 +164,8 @@ export function NewChat({ onClose }: { onClose: () => void }) {
     )
   }
   return (
-    <Dialog title={group ? 'New group' : 'New chat'} onClose={onClose} footer={group && (
-      <Button look="main" wide disabled={!group.length || !!busy} onClick={() => setNaming(true)}>Next <ArrowRight size={17} aria-hidden /></Button>
+    <Dialog title={group ? 'New group' : 'New chat'} onClose={onClose} onAside={aside} footer={group && (
+      <Button look="main" wide disabled={!group.length || !!busy} onClick={() => { setProblem(null); setNaming(true) }}>Next <ArrowRight size={17} aria-hidden /></Button>
     )}>
       <div className="search">
         <Search size={17} aria-hidden />

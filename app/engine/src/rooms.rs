@@ -177,6 +177,13 @@ impl Engine {
                     return Err(Error::new("yourself", "That’s your own address."));
                 }
                 must_not_be_blocked(client, &user).await?;
+                // One in which they talk needs no server, and doesn't wait for another chat that is being begun.
+                if let Some((room, true)) = chat_with(client, &user).await
+                    && crate::gone::has_messages(&room).await
+                {
+                    self.out_of_the_archive(&active, &room).await?;
+                    return Ok(Some(json!({ "room": room.room_id() })));
+                }
                 let mut last = active.starting.lock().await;
                 let just_made = last.as_ref().filter(|(with, _, at)| {
                     *with == user && at.elapsed() < Duration::from_secs(20)
@@ -190,32 +197,8 @@ impl Engine {
                 {
                     existing = None;
                 }
-                // Two people can have two: both had begun one. The one where both are is the one where
-                // they talk, and of two of these the one that was used last.
-                let mut best = (false, 0_u64);
-                let known = existing.is_some();
-                for room in client.joined_rooms() {
-                    if known {
-                        break;
-                    }
-                    // The server keeps the list of who a chat is with. So what this device wrote down
-                    // comes first, and then who is really in it.
-                    if other_person(&room).await.as_ref() == Some(&user)
-                        && room.encryption_state().is_encrypted()
-                        && is_for_two(&room).await
-                        && !has_left(&room, &user).await
-                    {
-                        let member = room.get_member_no_sync(&user).await.ok().flatten();
-                        let joined =
-                            member.is_some_and(|it| *it.membership() == MembershipState::Join);
-                        let at = room
-                            .latest_event_timestamp()
-                            .map_or(0, |at| at.get().into());
-                        if existing.is_none() || (joined, at) > best {
-                            best = (joined, at);
-                            existing = Some(room);
-                        }
-                    }
+                if existing.is_none() {
+                    existing = chat_with(client, &user).await.map(|(room, _)| room);
                 }
                 // Nobody has said anything there, and this person has asked back meanwhile.
                 if let Some(ours) = existing.clone()
@@ -2904,6 +2887,36 @@ async fn has_a_twin(room: &Room, user: &UserId, name: Option<&str>) -> bool {
         let theirs = names::of(room, member.user_id(), own_name(member));
         member.user_id() != user && theirs.is_some_and(|theirs| looks::fold(&theirs) == name)
     })
+}
+
+/// The chat of these two, and whether both are in it.
+///
+/// Two people can have two: both had begun one. The one where both are is the one where they talk, and
+/// of two of these the one that was used last.
+async fn chat_with(client: &Client, user: &UserId) -> Option<(Room, bool)> {
+    let mut best = None::<(bool, u64, Room)>;
+    for room in client.joined_rooms() {
+        // The server keeps the list of who a chat is with. So what this device wrote down comes first,
+        // and then who is really in it.
+        if other_person(&room).await.as_deref() == Some(user)
+            && room.encryption_state().is_encrypted()
+            && is_for_two(&room).await
+            && !has_left(&room, user).await
+        {
+            let member = room.get_member_no_sync(user).await.ok().flatten();
+            let joined = member.is_some_and(|it| *it.membership() == MembershipState::Join);
+            let at = room
+                .latest_event_timestamp()
+                .map_or(0, |at| at.get().into());
+            if best
+                .as_ref()
+                .is_none_or(|(both, last, _)| (joined, at) > (*both, *last))
+            {
+                best = Some((joined, at, room));
+            }
+        }
+    }
+    best.map(|(both, _, room)| (room, both))
 }
 
 async fn preview(room: &Room) -> (Value, Option<u64>) {

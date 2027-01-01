@@ -212,7 +212,8 @@ export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
   }, [inSettings])
   const { busy, key } = useStore(newRecovery)
   useSecretOnScreen(key !== null)
-  const [asking, setAsking] = useState(false)
+  /** For which one the password is asked: whoever said already that the old key is lost isn't asked about that again. */
+  const [asking, setAsking] = useState<false | 'with' | 'without'>(false)
   const [oldBackup, setOldBackup] = useState(false)
   const [checking, setChecking] = useState(false)
   const [typed, setTyped] = useState('')
@@ -242,7 +243,7 @@ export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
     } catch (error) {
       // Once it began, the old key may be gone, so a new one has to be made. When the app locked meanwhile, the engine knows whether it had begun.
       if (code(error) !== 'recovery') recoveryKept.set(before)
-      if (code(error) === 'needs_proof') setAsking(true)
+      if (code(error) === 'needs_proof') setAsking(withoutOld ? 'without' : 'with')
       else if (code(error) === 'old_backup') setOldBackup(true)
       else say(words(error), 'error')
     }
@@ -263,7 +264,7 @@ export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
         {offline && hasChats && !busy && <button type="button" className="link" onClick={() => { recoveryLater.set(true); onDone?.(false) }}>Look at your chats until there’s a connection</button>}
         {!inSettings && !busy && <SignOut noKey />}
         {has && <KeptBefore onClose={() => setHas(false)} onKept={(state) => { setHas(false); recoveryKept.set(true); app.set(state); onDone?.(true) }} />}
-        {asking && <Prove title="Make a new recovery key" action="Go on" onDone={(proven) => { setAsking(false); if (proven) void create() }} />}
+        {asking && <Prove title="Make a new recovery key" action="Go on" onDone={(proven) => { setAsking(false); if (proven) void create(asking === 'without') }} />}
         {oldBackup && <OldBackup onClose={() => setOldBackup(false)} onOpened={() => setOldBackup(false)} onLost={() => { setOldBackup(false); void create(true) }} />}
       </Frame>
     )
@@ -571,6 +572,8 @@ export function StartOver({ seen, lost, doubt, onClose }: { seen?: boolean; lost
   const [isNew, setIsNew] = useState(false)
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
+  /** What the server says against the new password stands at that one. */
+  const [ofNext, setOfNext] = useState(false)
   const held = useHeld(busy)
   const calling = usePart(call, Boolean)
   const here = useRef(true)
@@ -581,6 +584,7 @@ export function StartOver({ seen, lost, doubt, onClose }: { seen?: boolean; lost
         <Cancel busy={busy} onClose={onClose} />
         <Button look="danger" busy={busy} disabled={!password || (stranger && !isNew && (next.length < 10 || next !== again))} onClick={async () => {
           setBusy(true)
+          let changing = stranger && !isNew
           // The next screen shows the new recovery key. In the settings it would take this one away too early.
           if (!seen) recoveryKept.set(false)
           try {
@@ -589,6 +593,7 @@ export function StartOver({ seen, lost, doubt, onClose }: { seen?: boolean; lost
               await run('account.change_password', { old: password, new: next, sign_out_others: false })
               // If the rest doesn't work, it's tried again with this one.
               now = next
+              changing = false
               setPassword(next)
               setIsNew(true)
             }
@@ -596,6 +601,7 @@ export function StartOver({ seen, lost, doubt, onClose }: { seen?: boolean; lost
             recoveryKept.set(false)
           } catch (error) {
             recoveryKept.set(true)
+            setOfNext(changing && ['weak_password', 'same'].includes(code(error)))
             setProblem(code(error) === 'wrong_password' ? `That isn’t your password.${stranger ? ' If you changed it a moment ago, it’s the new one.' : ''}` : words(error))
             setBusy(false)
             // Whoever has closed this would take the old keys for worthless.
@@ -614,10 +620,10 @@ export function StartOver({ seen, lost, doubt, onClose }: { seen?: boolean; lost
       {calling && <p>Your call ends.</p>}
       <p>Everyone you write with is told that your security identity changed. Tell them yourself too, so that they know it was you. Whoever you compared pictures with counts as not verified again.</p>
       <ReadAlong />
-      <Field label="Your password" error={problem}>
+      <Field label="Your password" error={ofNext ? null : problem}>
         {(id) => <input id={id} type="password" value={password} onChange={(event) => { setPassword(event.target.value); setProblem(null) }} autoComplete="current-password" autoFocus />}
       </Field>
-      {stranger && !isNew && <Field label="New password" hint="At least 10 characters. Somebody else knows the one you have.">{(id) => <input id={id} type="password" value={next} minLength={10} maxLength={512} onChange={(event) => setNext(event.target.value)} autoComplete="new-password" />}</Field>}
+      {stranger && !isNew && <Field label="New password" error={ofNext ? problem : null} hint="At least 10 characters. Somebody else knows the one you have.">{(id) => <input id={id} type="password" value={next} minLength={10} maxLength={512} onChange={(event) => { setNext(event.target.value); setProblem(null) }} autoComplete="new-password" />}</Field>}
       {stranger && !isNew && <Field label="Again" error={again && next !== again ? 'The two passwords aren’t the same.' : null}>{(id) => <input id={id} type="password" value={again} onChange={(event) => setAgain(event.target.value)} autoComplete="new-password" />}</Field>}
     </Dialog>
   )
