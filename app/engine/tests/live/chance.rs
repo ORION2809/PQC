@@ -225,7 +225,7 @@ async fn lies_by_chance(server: &str, seed: u64) {
 
     let mut dice = Dice(seed.wrapping_mul(0xd134_2543_de82_ef95) | 1);
     let mut written: Vec<(String, String, String)> = Vec::new();
-    let (mut after, mut fine) = (Vec::new(), 0);
+    let (mut after, mut fine, mut did_all) = (Vec::new(), 0, Vec::new());
     let steps = 60;
     for step in 0..steps {
         if step == steps / 2 {
@@ -285,6 +285,7 @@ async fn lies_by_chance(server: &str, seed: u64) {
             .await
             .unwrap_or_else(|_| panic!("{command} never came back (seed {seed}, step {step})"));
         fine += usize::from(did.is_ok());
+        did_all.push(format!("{step}: {command} by {at} {user} {text}"));
         if step >= steps / 2 && *room == crew && at == 0 {
             after.push(text);
         }
@@ -294,9 +295,16 @@ async fn lies_by_chance(server: &str, seed: u64) {
                 for room in &rooms {
                     for (by, text) in shown(device, room).await {
                         let is_right = written.contains(&(room.clone(), by.clone(), text.clone()));
+                        let whose = written.iter().find(|(.., one)| *one == text);
+                        if !is_right {
+                            let open = json!({ "room": room });
+                            let open = device.engine.dispatch("timeline.open", open);
+                            println!("{:#}", Box::pin(open).await.unwrap_or_default());
+                            println!("{did_all:#?}");
+                        }
                         assert!(
                             is_right,
-                            "{reader} sees “{text}” by {by} in {room} (seed {seed}, step {step})"
+                            "{reader} sees “{text}” by {by} in {room}, really {whose:?}, the two are in {two} (seed {seed}, step {step})"
                         );
                         let is_hidden = *reader == carol_id && after.contains(&text);
                         assert!(!is_hidden, "Carol reads “{text}” (seed {seed})");

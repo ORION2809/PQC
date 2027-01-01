@@ -168,6 +168,8 @@ fits(sets("m.room.name", {"name": "x" * 2000}) == 403, "a group has no name of 2
 status, sent = ask("PUT", f"{here}/state/m.room.encryption/", {"algorithm": "m.megolm.v1.aes-sha2"}, ann["access_token"])
 fits(status == 200, "a chat is encrypted", sent)
 fits(ask("PUT", f"{here}/redact/{sent['event_id']}/1", {}, ann["access_token"])[0] == 403, "and nobody deletes that")
+fits(ask("PUT", f"{here}/redact/{sent['event_id']}/2", {"reason": "x" * 5000}, ann["access_token"])[0] in (403, 413), "nor is a deletion a place for anything else")
+fits({ask("POST", f"{here}/report{more}", {"reason": "x"}, ann["access_token"])[0] for more in ("", "/$x")} == {404}, "nobody reports anything here, which would be kept for good")
 fits(ask("POST", f"{here}/kick", {"user_id": ben["user_id"], "reason": "x" * 9000}, ann["access_token"])[0] == 413, "nobody is taken out with 9,000 words")
 fits(ask("POST", f"{here}/upgrade", {"new_version": "12"}, ann["access_token"])[0] == 404, "nobody ends a chat for all the others")
 fits(ask("POST", f"{CLIENT}/createRoom", {}, ann["access_token"])[0] == 403, "no group begins open to those who were taken out")
@@ -286,6 +288,15 @@ status, answer = ask("POST", f"{CLIENT}/keys/device_signing/upload", identity, b
 fits(status == 200, "somebody has an identity", answer)
 half = {"master_key": part(secrets.token_bytes(32), "master")}
 fits(ask("POST", f"{CLIENT}/keys/device_signing/upload", half, ben["access_token"])[0] == 400, "and nobody half of one")
+identity_of = lambda who: ask("POST", f"{CLIENT}/keys/query", {"device_keys": {who["user_id"]: []}}, who["access_token"])[1]["master_keys"]
+before, twice = identity_of(ben), secrets.token_bytes(32)
+uia = {"auth": {"type": "m.login.password", "identifier": login["identifier"], "password": login["password"]}}
+odd = {"master_key": part(twice, "master"), "self_signing_key": signed_by(twice, ben["user_id"], part(twice, "self_signing")), "user_signing_key": signed_by(twice, ben["user_id"], part(secrets.token_bytes(32), "user_signing"))}
+fits(ask("POST", f"{CLIENT}/keys/device_signing/upload", odd | uia, ben["access_token"])[0] == 400 and identity_of(ben) == before, "nor one of which Synapse could store only a half")
+odd["self_signing_key"] = signed_by(twice, ben["user_id"], part(signs, "self_signing"))
+fits(ask("POST", f"{CLIENT}/keys/device_signing/upload", odd | uia, ben["access_token"])[0] == 400 and identity_of(ben) == before, "nor one with a key from before")
+odd["master_key"] |= {"x": "x" * 20_000}
+fits(ask("POST", f"{CLIENT}/keys/device_signing/upload", odd | uia, ben["access_token"])[0] == 413, "nor an endless one")
 _, thief = come(login)
 # The same keys as before, or it would be another device.
 own = ask("POST", f"{CLIENT}/keys/query", {"device_keys": {ben["user_id"]: []}}, ben["access_token"])[1]["device_keys"][ben["user_id"]][ben["device_id"]]
@@ -295,6 +306,11 @@ status, answer = ask("POST", f"{CLIENT}/keys/signatures/upload", approval, ben["
 fits(status == 200 and not answer["failures"], "which approves their phone", answer)
 backup = {"algorithm": "io.github.orion2809.megolm_backup.v1.xchacha20-poly1305", "auth_data": {}}
 fits(ask("POST", f"{CLIENT}/room_keys/version", backup, ben["access_token"])[0] == 200, "the phone may do everything")
+made_up = {"devices": [f"no{i}" for i in range(3000)]}
+before = int(subprocess.run(["runuser", "-u", "synapse", "--", "psql", "-qAtX", "-d", "synapse", "-c", "select count(*) from device_lists_stream"], check=True, capture_output=True, text=True, cwd="/").stdout)
+fits(ask("POST", f"{CLIENT}/delete_devices", uia | made_up, ben["access_token"])[0] == 200, "devices that nobody has can be removed")
+after = int(subprocess.run(["runuser", "-u", "synapse", "--", "psql", "-qAtX", "-d", "synapse", "-c", "select count(*) from device_lists_stream"], check=True, capture_output=True, text=True, cwd="/").stdout)
+fits(after - before < 50, "and the server writes nothing down for them", after - before)
 # Somebody who knows an address, and wants to see when that person is online.
 few = {f"signed_curve25519:AAAB{i}": {"key": f"few{i}", "signatures": {ben["user_id"]: {"ed25519:x": "x"}}} for i in range(30)}
 status, answer = ask("POST", f"{CLIENT}/keys/upload", {"one_time_keys": few}, ben["access_token"])
@@ -310,7 +326,11 @@ made_up = of_device(secrets.token_bytes(32), thief)
 made_up["signatures"][ben["user_id"]][f"ed25519:{signed(signs, '')[0]}"] = signed(master, "x")[1]
 fits(ask("POST", f"{CLIENT}/keys/upload", {"device_keys": made_up}, thief["access_token"])[0] == 200, "a made-up approval is taken")
 may = lambda method, path, body: ask(method, f"{CLIENT}/{path}", body, thief["access_token"])[0]
-uia = {"auth": {"type": "m.login.password", "identifier": login["identifier"], "password": login["password"]}}
+few = {f"signed_curve25519:AAAD{i}": {"key": f"few{i}", "signatures": {ben["user_id"]: {"ed25519:x": "x"}}} for i in range(40)}
+ask("POST", f"{CLIENT}/keys/upload", {"one_time_keys": few}, ben["access_token"])
+take = {"one_time_keys": {ben["user_id"]: {ben["device_id"]: "signed_curve25519"}}}
+took = [ask("POST", f"{CLIENT}/keys/claim", take, thief["access_token"]) for _ in range(30)]
+fits({status for status, _ in took} == {200} and sum(bool(answer["one_time_keys"]) for _, answer in took) == 21, "nobody with only the password takes all keys of the owner's phone", sum(bool(answer.get("one_time_keys")) for _, answer in took))
 fits(may("GET", "account/whoami", None) == 200 and may("POST", "keys/query", {"device_keys": {}}) == 200, "a device that nobody approved can look")
 fits(may("POST", "delete_devices", uia | {"devices": []}) == 200, "and whether the password is right")
 fits(may("PUT", "sendToDevice/m.dummy/1", {"messages": {ben["user_id"]: {"*": {}}}}) == 200, "and ask the others to approve it")

@@ -247,8 +247,11 @@ where
                         });
 
                         // Ensure item is updated if it exists anywhere else in
-                        // the store
-                        for items in &mut self.items.values_mut() {
+                        // the store, in the same room: see below.
+                        let room_id = linked_chunk_id.room_id();
+                        for (_, items) in
+                            self.items.iter_mut().filter(|(id, _)| id.room_id() == room_id)
+                        {
                             items.entry(item.id()).and_modify(|e| e.0 = item.clone());
                         }
 
@@ -274,8 +277,12 @@ where
                     existing.item = Either::Item(item_id.clone());
 
                     // Ensure item is updated if it exists anywhere else in the
-                    // store
-                    for items in &mut self.items.values_mut() {
+                    // store. Not part of the upstream SDK: in the same room only.
+                    // The homeserver could give one ID to events of two rooms.
+                    let room_id = linked_chunk_id.room_id();
+                    for (_, items) in
+                        self.items.iter_mut().filter(|(id, _)| id.room_id() == room_id)
+                    {
                         items.entry(item_id.clone()).and_modify(|e| e.0 = item.clone());
                     }
                 }
