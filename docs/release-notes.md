@@ -5,16 +5,16 @@ Nacre Chat is an app for chats and calls on a server that you or someone you kno
 ## If you run the server
 
 1. [Set up your own server](https://orion2809.github.io/PQC/self-host-encrypted-chat/) on one Ubuntu 24.04 machine.
-2. Make an invite code for each person with `sudo nacre-invite`.
+2. Make an invite code for each person with `sudo nacre-invite 1 168`. It holds for a week.
 3. Send your people three things: your server's name, their code, and this address, which always has the newest app: <https://github.com/ORION2809/PQC/releases/latest/download/Nacre-android.apk>
 
 ## If someone invited you
 
 1. On your Android phone (Android 10 or later, 64-bit, as nearly all phones since 2018 are; a few cheap ones aren't, and Android says there that the app isn't compatible), download **Nacre-android.apk** (about 40 MB) below and open it.
-2. Android asks whether your browser may install apps. Allow it, and press *Install* when it asks again. If Play Protect says that it doesn't know the app, look at the fingerprint below first, then choose to install it anyway. Afterwards you can take the browser's permission away again. In some countries Android refuses apps from developers whom Google doesn't know, until you switch on a setting for experienced users. That takes a day.
-3. Type the server's name and your invite code. Keep the recovery key that you get: nobody can reset it for you.
+2. Android asks whether your browser may install apps. Allow it, and press *Install* when it asks again. If Play Protect says that it doesn't know the app, look at the fingerprint below first, then choose to install it anyway. Afterwards you can take the browser's permission away again. In some countries Android refuses apps from developers whom Google doesn't know, until you switch on a setting for experienced users. That takes a day. Choose it for good there and not for seven days, or Android refuses the next version.
+3. Type the server's name and press *Create account*. The app then asks for your invite code. Keep the recovery key that you get: nobody can reset it for you.
 
-**You have an older version already?** Install this one over it. Your chats stay. Don't remove the old app first, because it holds your only copy of older messages.
+**You have an older version already?** Install this one over it. Your chats stay. Don't remove the old app first, because it holds your only copy of older messages. If Android refuses the new one, switch on that setting for experienced users again.
 
 ## Is it the right file?
 
@@ -25,6 +25,7 @@ Nacre Chat is an app for chats and calls on a server that you or someone you kno
 ## What to expect
 
 - Messages and files leave the server after 30 days, unless whoever runs it chose otherwise. Your phone keeps them, except for files that you didn't open in that time, if they're over 25 MB or very many came at once.
+- On your phone it's called Nacre.
 - Nothing arrives after you swipe the app away, until you open it again.
 - The app can't talk to Element, Signal or anything else.
 - This version was installed and used for chats and video calls on emulators with Android 10 to 16 before it came here.@UPDATED@

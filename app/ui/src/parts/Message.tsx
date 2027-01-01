@@ -298,6 +298,8 @@ function Body({ item, nameOf, early }: { item: Item; nameOf: (user: string) => s
       return <span className="body"><Clock3 size={14} aria-hidden /> {item.other_identity ? 'Written with another security identity than the one you know this person by. It opens once you say that it’s them.' : early ? 'Written around the time you were added, so this device may not have got its key. Ask for it again if you need it.' : 'This device doesn’t have the key for this message.'}</span>
     case 'unprotected':
       return <span className="body"><LockKeyholeOpen size={14} aria-hidden /> Something arrived here without encryption. Nacre doesn’t show it, because anyone on the way could have written it.</span>
+    case 'emptied':
+      return <span className="body"><Clock3 size={14} aria-hidden /> The server no longer has what was written here.</span>
     case 'message':
       break
     default:
@@ -374,9 +376,10 @@ function FileView({ kind, file, at, sent }: { kind: string; file: FileInfo; at: 
 
 /** The server forgets files. One that didn't come by itself would be gone then. */
 function Away({ at }: { at: number }) {
-  const [days, setDays] = useState<number | null>(null)
-  useEffect(() => { run<{ days: number | null }>('account.server_keeps').then((answer) => setDays(answer.days), () => {}) }, [])
-  if (days && at < Date.now() - days * 86_400_000) return <small className="away">Not on this device. The server deleted it {counted(days, 'day')} after it was sent.</small>
+  // By the server's clock: this device's can be wrong.
+  const [{ days, now }, setKeeps] = useState<{ days: number | null; now: number }>({ days: null, now: 0 })
+  useEffect(() => { run<{ days: number | null; now: number }>('account.server_keeps').then(setKeeps, () => {}) }, [])
+  if (days && at < now - days * 86_400_000) return <small className="away">Not on this device. The server deleted it {counted(days, 'day')} after it was sent.</small>
   return <small className="away">Not on this device yet.{days ? ` The server deletes it ${counted(days, 'day')} after it was sent, so open it before that.` : ' It comes when you open it.'}</small>
 }
 

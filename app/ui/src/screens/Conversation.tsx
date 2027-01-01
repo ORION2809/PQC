@@ -1118,7 +1118,8 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
   }
 
   const absent = useStore(absences)
-  const quietSince = sinceThen(absent, shown.at(-1))
+  // Nothing came there any more after they left.
+  const quietSince = room.over ? undefined : sinceThen(absent, shown.at(-1))
   const { missing, late, moved } = useWithheld(room.id, items)
   // Once for all rows: each look goes through the messages from the beginning.
   const gaps = new Map<number | undefined, Missing[]>()

@@ -686,6 +686,15 @@ listen('app.state', (state: AppState) => {
   isSignedOut(state, before)
 })
 listen('app.connection', connection.set)
+/** The server's certificate doesn't fit the date of this device. With a wrong date nothing else connects either. */
+export const wrongDate = new Store(false)
+connection.subscribe(() => { if (connection.get() === 'online') wrongDate.set(false) })
+let saidDate = false
+listen('app.wrong_date', ({ connects }: { connects: boolean }) => {
+  if (!connects) return wrongDate.set(true)
+  if (!saidDate) say('The date or time of this device is wrong. Until you set it right, messages can disappear too early or too late.', 'error')
+  saidDate = true
+})
 /** Something on the way to this server opens the connection, and the user hasn't said yet what then. */
 export const readAlong = new Store<string | null>(null)
 /** Who said no isn't asked again until the next start, or until they sign in there. */

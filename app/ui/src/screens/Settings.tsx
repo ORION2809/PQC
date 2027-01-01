@@ -44,7 +44,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
           <span><b>{profile?.name ?? shortName(state.user_id!)}</b><small>{state.user_id}</small></span>
           <ChevronRight size={18} aria-hidden />
         </button>
-        {next && <Row icon={Download} title={`Version ${next} is out`} hint={`You have ${mine}. Install it over this one, and your chats stay. Don’t remove this one for it: that deletes them.`} onClick={() => void attempt(openLink(DOWNLOAD))} />}
+        {next && <Row icon={Download} title={`Version ${next} is out`} hint={`You have ${mine}. Install it over this one, and your chats stay. Don’t remove this one for it: that deletes them. Finish calls first, and wait until files have gone out.`} onClick={() => void attempt(openLink(DOWNLOAD))} />}
         {([
           ['protection', ShieldCheck, 'Protection', 'What is encrypted, and what isn’t'],
           ['devices', Laptop, 'Devices', 'Where you’re signed in'],

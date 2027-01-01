@@ -131,6 +131,26 @@ pub(crate) async fn is_read_along_to(typed: &Url) -> bool {
     }
 }
 
+/// Whether the server's certificate is over or begins later, going by the date of this device. Mostly it's the
+/// date that is wrong.
+pub(crate) async fn is_out_of_date(server: &Url) -> bool {
+    if server.scheme() != "https" {
+        return false;
+    }
+    let Err(error) = strict_client().get(server.clone()).send().await else {
+        return false;
+    };
+    let mut next: Option<&dyn StdError> = Some(&error);
+    while let Some(error) = next {
+        let words = error.to_string();
+        if words.contains("certificate expired") || words.contains("certificate not valid yet") {
+            return true;
+        }
+        next = error.source();
+    }
+    false
+}
+
 fn is_about_the_certificate(error: &dyn StdError) -> bool {
     let mut next = Some(error);
     while let Some(error) = next {

@@ -951,6 +951,16 @@ fn marks_as_unread(event: &Raw<AnySyncTimelineEvent>, user_id: &UserId) -> bool 
         return false;
     }
 
+    // The server has taken out what was written, and nobody can tell whether it was a message.
+    if event_type == MessageLikeEventType::RoomEncrypted
+        && event.get_field::<serde_json::Map<String, serde_json::Value>>("content").is_ok_and(
+            |content| content.is_some_and(|content| content.is_empty()),
+        )
+    {
+        tracing::trace!("not interesting because emptied");
+        return false;
+    }
+
     // Filter out redacted events.
     if is_redacted(event) {
         tracing::trace!("not interesting because redacted");

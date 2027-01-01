@@ -5,7 +5,7 @@ import { run } from '../engine'
 import { gist, OVER, shortName, when } from '../format'
 import { around, direction, isCalled } from '../names'
 import { missedCall } from '../notes'
-import { searched, app, asked, attempt, connection, followed, leftOver, markedHere, ofAccount, openChat, openRoom, readReceipts, rooms, stillWaits, today, typing, useOne, useStore } from '../store'
+import { searched, app, asked, attempt, connection, followed, leftOver, markedHere, ofAccount, openChat, openRoom, readReceipts, rooms, stillWaits, today, typing, useOne, useStore, wrongDate } from '../store'
 import type { Content, RoomSummary } from '../types'
 import { sameNames, whose, wrote } from '../whose'
 import type { Sheet } from './Home'
@@ -23,6 +23,7 @@ function hit(content: Content, wanted: string, me: string | undefined) {
 export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   const list = useStore(rooms)
   const online = useStore(connection)
+  const outOfDate = useStore(wrongDate)
   const state = useStore(app)
   useStore(today)
   const [filter, setFilter] = useState<Filter>('all')
@@ -137,7 +138,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
         </div>
       )}
       {online === 'offline' && (
-        <p className="offline"><WifiOff size={15} aria-hidden /> {navigator.onLine ? 'The server can’t be reached. Messages are sent once it can.' : 'Offline. Messages are sent when you’re back.'}</p>
+        <p className="offline"><WifiOff size={15} aria-hidden /> {outOfDate ? 'The server can’t be reached, because its certificate doesn’t fit the date of this device. Check the date and time here.' : navigator.onLine ? 'The server can’t be reached. Messages are sent once it can.' : 'Offline. Messages are sent when you’re back.'}</p>
       )}
       <span className="unseen" role="status">{wanted && upToDate && found ? (shown.length + found.length ? `${shown.length} ${shown.length === 1 ? 'chat' : 'chats'}, ${found.length} ${found.length === 1 ? 'message' : 'messages'}` : 'No hits') : ''}</span>
       <div className="list-scroll" onFocus={(event) => { had.current = { one: event.target, at: rowsOf(pane.current).indexOf(event.target) } }}>

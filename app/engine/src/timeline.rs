@@ -196,7 +196,7 @@ impl Reader {
             Some(event) if !is(&["membership", "state"]) => {
                 crate::gone::is_from_before(Some(until), event, Some(came))
             }
-            _ => is(&["undecryptable", "deleted"]) && disappearing::sane(came) <= until,
+            _ => is(&["undecryptable", "deleted", "emptied"]) && disappearing::sane(came) <= until,
         }
     }
 }
@@ -2372,6 +2372,11 @@ pub(crate) fn content(content: &TimelineItemContent, reader: &Reader) -> Value {
                 "person_name": new.filter(|new| theirs.as_deref() == Some(new.trim())),
             })
         }
+        // The server keeps the shell of the newest message of each chat, and takes out what was written.
+        TimelineItemContent::FailedToParseMessageLike {
+            event_type: matrix_sdk::ruma::events::MessageLikeEventType::RoomEncrypted,
+            ..
+        } => json!({ "kind": "emptied" }),
         _ => json!({ "kind": "unsupported" }),
     }
 }

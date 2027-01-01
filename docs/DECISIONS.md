@@ -815,3 +815,5 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 918 | “Cancel” while a file is being handed over takes that file back too | It went out after the window had closed |
 | 919 | A message that somebody is led to (by a quote or the search) is said to a screen reader, and gets the keyboard unless they write or type just then | It only lit up for a moment, and whoever can't see that heard nothing |
 | 920 | Several messages that come at once are said as “3 new messages” with the newest one, and what comes while a window lies over the chat is said when that closes | Only the last one was said, or none |
+| 921 | The shell that the server keeps of a chat's newest message says “The server no longer has what was written here”, and doesn't count as unread | A new device said that its version can't show it, and people looked for an update |
+| 922 | If the server's certificate doesn't fit the date of this device, the app says to check the date. A clock that is wrong by more than a day is said once | It said for ever that the server can't be reached, or messages were gone as soon as they came |

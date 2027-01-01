@@ -371,7 +371,7 @@ impl Engine {
             "account.server_keeps" => {
                 let active = self.active().await?;
                 let days = self.server_kept(&active).await;
-                Some(json!({ "days": days }))
+                Some(json!({ "days": days, "now": crate::clock::there() }))
             }
             // The newest version of the app that people can get, if the server says so.
             "app.newest" => {
@@ -1006,12 +1006,10 @@ impl Engine {
             // An address that was typed in full is only asked with the first question.
             if known.is_none()
                 && let Ok(client) = &client
-                && let Err(matrix_sdk::HttpError::Reqwest(error)) = client.server_versions().await
-                && error.is_timeout()
+                && let Err(error) = client.server_versions().await
+                && is_timeout(&error)
             {
-                return Err(ClientBuildError::Http(matrix_sdk::HttpError::Reqwest(
-                    error,
-                )));
+                return Err(ClientBuildError::Http(error));
             }
             client
         };
@@ -1231,7 +1229,7 @@ impl Engine {
                 keep(None);
                 return Err(Error::new(
                     "needs_invite_code",
-                    "That invite code doesn’t work.",
+                    "That invite code doesn’t work. It may be used up or too old, so ask for a new one.",
                 ));
             }
             let flows: Vec<Vec<&str>> = info
@@ -2218,6 +2216,8 @@ impl Engine {
                     let look = async {
                         if crate::http::is_read_along(&server).await {
                             engine.emit("app.read_along", server.host_str().unwrap_or_default());
+                        } else if crate::http::is_out_of_date(&server).await {
+                            engine.emit("app.wrong_date", json!({ "connects": false }));
                         }
                         tokio::time::sleep(Duration::from_secs(60)).await;
                     };
@@ -2629,6 +2629,14 @@ fn is_short(passcode: &str) -> bool {
 
 fn not_proven() -> Error {
     Error::new("needs_proof", "Enter your password first.")
+}
+
+fn is_timeout(error: &matrix_sdk::HttpError) -> bool {
+    match error {
+        matrix_sdk::HttpError::Reqwest(error) => error.is_timeout(),
+        matrix_sdk::HttpError::Cached(error) => is_timeout(error),
+        _ => false,
+    }
 }
 
 fn code_of(error: &matrix_sdk::HttpError) -> String {

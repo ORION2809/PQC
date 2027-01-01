@@ -338,8 +338,9 @@ jobs:
         with: { name: signed, path: out, retention-days: 7 }
 
   draft:
-    needs: [ready, phones, versions, sign]
-    if: ${{ !cancelled() && needs.phones.result == 'success' && (needs.versions.result == 'success' || (needs.versions.result == 'skipped' && needs.ready.outputs.before == '')) && (inputs.trial || needs.sign.result == 'success') }}
+    needs: [ready, phones, versions, sign, proven]
+    # The notes tell people how to check where the file comes from, so that has to work by then.
+    if: ${{ !cancelled() && needs.phones.result == 'success' && (inputs.trial || needs.proven.result == 'success') && (needs.versions.result == 'success' || (needs.versions.result == 'skipped' && needs.ready.outputs.before == '')) && (inputs.trial || needs.sign.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions: { contents: write, actions: read }
@@ -349,6 +350,12 @@ jobs:
         with: { ref: "${{ needs.ready.outputs.commit }}" }
       - env: { GH_TOKEN: "${{ github.token }}" }
         run: gh run download "$GITHUB_RUN_ID" --name "${{ inputs.trial && 'throwaway' || 'signed' }}" --dir in
+      # This run can have waited for weeks, and another one have given the number away meanwhile.
+      - name: Nobody has this version yet
+        if: ${{ !inputs.trial }}
+        run: |
+          given=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[]|select((.draft|not) and .tag_name==\"v$VERSION\").tag_name")
+          if [ -n "$given" ]; then echo "v$VERSION is out already. Start a new run."; exit 1; fi
       - name: The file that was signed, and no other
         if: ${{ !inputs.trial }}
         env: { SUM: "${{ needs.sign.outputs.sum }}" }
