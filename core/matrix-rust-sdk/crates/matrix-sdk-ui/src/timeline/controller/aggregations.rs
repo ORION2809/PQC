@@ -1245,7 +1245,8 @@ fn edit_item(
                 TimelineItemContent::MsgLike(content.with_kind(MsgLikeKind::Message(new_msg))),
                 edit_json,
             );
-            if is_local_echo && item.edit_send_state.is_none() {
+            // A message that is shown with its new words already has the old ones here.
+            if is_local_echo && item.edit_send_state.is_none() && item.unedited_kind.is_none() {
                 new_item.unedited_kind = Some(Box::new(MsgLikeKind::Message(msg.clone())));
             }
             *item = Cow::Owned(new_item);

@@ -805,7 +805,7 @@ listen('calls.ringing', (ring: Ringing) => ringing.set((all) => {
   return others.some((one) => one.room === ring.room) ? [ring, ...others] : [...others, ring]
 }))
 /** Stays until somebody signs in: the chats that were here are gone, and nobody asked for it on this device. */
-export const signedOutByServer = kept<{ had_lock: boolean; was_deleting?: boolean } | null>('signed-out-by-server', null)
+export const signedOutByServer = kept<{ had_lock: boolean; was_deleting?: boolean; server?: string } | null>('signed-out-by-server', null)
 /** It comes every minute until somebody was there to read it. */
 listen('account.went_back', () => {
   if (document.hidden || !document.hasFocus() || app.get().phase !== 'ready') return
@@ -813,7 +813,7 @@ listen('account.went_back', () => {
   run('account.heard_it_went_back').catch(() => {})
 })
 listen('account.still_listed', () => say(STILL_LISTED, 'error'))
-listen('account.signed_out_by_server', ({ had_lock, was_deleting }: { had_lock?: boolean; was_deleting?: boolean }) => signedOutByServer.set({ had_lock: Boolean(had_lock), was_deleting: Boolean(was_deleting) }))
+listen('account.signed_out_by_server', ({ had_lock, was_deleting }: { had_lock?: boolean; was_deleting?: boolean }) => signedOutByServer.set({ had_lock: Boolean(had_lock), was_deleting: Boolean(was_deleting), server: app.get().server }))
 
 /** Goes up then, so that an answer to an earlier question isn't kept. */
 let life = 0

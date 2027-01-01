@@ -16,7 +16,7 @@ const message = (c, g) => `${words(g.owner.words, c.dice)} #${c.book.token(c.dic
 const others = (c, g) => Object.values(c.people).filter((one) => one !== g.owner && one.ready)
 
 /** What a round wants to hear about. */
-export const hooks = { strange: () => {} }
+export const hooks = { strange: () => {}, came: null }
 /** Opens the chat and waits until it can be written to. */
 async function at(g, room) {
   if (!(await g.enter(room))) throw new Skip('the chat isn’t in the list any more')
@@ -160,7 +160,11 @@ export const MOVES = {
       if (!(left === draft || left?.endsWith(`\n${draft}`))) return { finding: 'draft-lost-in-edit', words: 'A half-written message is lost when one message is being changed and another one is picked', seen: { left, draft } }
     },
   },
-  delete: { often: 2, plan: async (g, c) => { const one = await own(g, c, (one) => one.own); return one && { room: one.room, event: one.event } }, async go(g, { room, event }) { await at(g, room); await g.menu(event, 'Delete for everyone'); await g.button('Delete').click(); await until(async () => !(await g.look()).dialogs.length, 12_000) } },
+  delete: { often: 2, plan: async (g, c) => { const one = await own(g, c, (one) => one.own); return one && { room: one.room, event: one.event } }, async go(g, { room, event }) { await at(g, room); await g.menu(event, 'Delete for everyone')
+    // Its time can be over while the question stands there, and then there's nothing left to delete.
+    await g.button('Delete').click().catch(async (error) => { if ((await g.messages()).some((one) => one.event === event)) throw error; throw new Skip('it disappeared by itself') })
+    await until(async () => !(await g.look()).dialogs.length, 12_000)
+  } },
   react: { often: 4, plan: async (g, c) => { const one = await own(g, c, () => true); return one && { room: one.room, event: one.event, key: c.dice.pick(EMOJI) } }, async go(g, { room, event, key }) { await at(g, room); await g.menu(event, `React with ${key}`) } },
   forward: {
     often: 1.2,
@@ -813,6 +817,33 @@ export const MOVES = {
     },
   },
   /** The device is lost: signed out from nothing, signed in on a new one with the recovery key. */
+  /** Somebody with one device gets a second one, and uses both from then on. Twice in a round at most, for the computer's sake. */
+  seconddevice: {
+    often: process.env.NACRE_SOON ? 5 : 0.15,
+    plan: async (g, c) => (hooks.came && g.owner.gadgets.length === 1 && !g.kind && g.owner.key && g.since < Date.now() - Number(process.env.NACRE_SOON || 180_000) && (hooks.bought ?? 0) < 2
+      ? { size: c.dice.pick(['phone', 'desktop', 'tablet'].filter((one) => one !== g.size)), way: c.dice.pick(['key', 'device']) } : null),
+    async go(g, { size, way }, c) {
+      hooks.bought = (hooks.bought ?? 0) + 1
+      const before = new Set(((await g.rooms()) ?? []).filter((one) => !one.invited).map((one) => one.id))
+      await g.home()
+      const one = await c.another(g.owner, size, `${g.owner.id}-${size}`, way === 'key')
+      if (way === 'device') {
+        // Both devices are in front of them, and the question comes up on the first.
+        await one.button('Use another device').click({ timeout: 20_000 })
+        await g.button('Start').click({ timeout: 40_000 })
+        const shows = await until(async () => (await one.page.getByTestId('emoji').count()) && (await g.page.getByTestId('emoji').count()), 40_000)
+        if (!shows) throw new Error('no pictures to compare on the new device')
+        await g.button('They match').click({ timeout: 8000 }); await one.button('They match').click({ timeout: 8000 }).catch(() => {})
+        await one.page.getByRole('heading', { name: 'Chats', exact: true }).waitFor({ timeout: 60_000 })
+        await g.button('Done').click({ timeout: 4000 }).catch(() => {})
+        one.since = Date.now(); one.approved = c.book.now(); one.signedIn = [one.approved]
+      }
+      g.owner.gadgets.push(one)
+      hooks.came(one)
+      const all = await until(async () => { const has = new Set(((await one.rooms()) ?? []).map((line) => line.id)); return [...before].every((id) => has.has(id)) }, 30_000, 500)
+      if (!all) return { finding: 'second-device-lacks-chats', words: 'A new device doesn’t have all the chats after half a minute', seen: { had: before.size, has: (await one.rooms())?.length ?? null } }
+    },
+  },
   newphone: { often: 0.02, plan: async (g) => (g.owner.id === 'nils' && g.since < Date.now() - 180_000 ? {} : null), async go(g, _, c) { await c.lose(g) } },
 }
 

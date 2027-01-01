@@ -161,6 +161,7 @@ Changed:
 - `crates/matrix-sdk-ui/src/timeline/mod.rs`
 - `crates/matrix-sdk-ui/src/timeline/tests/edit.rs`
 - `crates/matrix-sdk-ui/src/timeline/tests/encryption.rs`
+- `crates/matrix-sdk-ui/tests/integration/sync_service.rs`
 - `crates/matrix-sdk-ui/tests/integration/timeline/edit.rs`
 - `crates/matrix-sdk-ui/tests/integration/timeline/mod.rs`
 - `crates/matrix-sdk-ui/tests/integration/timeline/replies.rs`

@@ -78,18 +78,20 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
     leaving.add(room.id)
     // The server can take minutes, and they would be heard there until then.
     if (call.get()?.room === room.id) void leaveCall()
-    let later = false
+    let later = false, tried = false
     const left = await attempt(run('rooms.leave', { room: room.id }).then(() => true, (error) => {
       // It can go long after this, and then it was still this person who wanted it.
       const goes = code(error) === 'leaves_later'
-      later = goes || code(error) === 'offline'
-      if (!goes && (!blocked || !later)) throw error
+      tried = code(error) === 'offline'
+      later = goes || (blocked && tried)
+      if (!later) throw error
       // The engine deletes it as soon as it can.
       say(blocked ? `${info.name} is blocked. This chat goes as soon as there’s a connection.` : `You leave “${info.name}” as soon as there’s a connection.`)
       if (goes && openRoom.get() === room.id) openRoom.set(null)
       return false
     }))
-    if (!later) setTimeout(() => leaving.delete(room.id), 5000)
+    // It can have got through with its answer lost. After a minute they stayed, and hear of it when somebody removes them.
+    if (!later) setTimeout(() => leaving.delete(room.id), tried ? 60_000 : 5000)
     // On a bad line they can be in another chat by now.
     if (left && openRoom.get() === room.id) openRoom.set(null)
     over()

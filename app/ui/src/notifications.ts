@@ -177,8 +177,11 @@ function follow(room: string) {
   if (rooms.get()?.every(({ id }) => id !== room)) return
   closeWindows()
   call.set((now) => now && { ...now, small: true })
+  // In a chat that is open already, they're taken to what is new. That is a wish of its own, and opening it takes wishes away.
+  const isOpen = openRoom.get() === room
+  if (isOpen) openOrShow(room)
   followed.set((n) => n + 1)
-  openOrShow(room)
+  if (!isOpen) openOrShow(room)
 }
 
 /** A call fills the screen, and says only what is written in its own chat. */

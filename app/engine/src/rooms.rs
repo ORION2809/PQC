@@ -348,7 +348,8 @@ impl Engine {
                         "You accepted this invitation on another device. The chat is in your list now.",
                     ));
                 }
-                hand_over(&room, &[]).await;
+                // On a line where nothing comes back, everybody who leaves would wait for it.
+                hand_over_later(&room).await;
                 let heard = AtomicBool::default();
                 let _leaving = Leaving::begin(&active, &room);
                 if room.state() == RoomState::Joined {
@@ -1569,11 +1570,26 @@ const MEANS_THE_SAME: Duration = Duration::from_secs(10 * 60);
 
 static LOST: std::sync::Mutex<Option<Lost>> = std::sync::Mutex::new(None);
 
+/// Somebody opened the group that came after all, so they know of it. What they make next is another one.
+pub(crate) fn is_found(client: &Client, room: &RoomId) {
+    let mut lost = LOST.lock().expect("not poisoned");
+    let here = lost.as_ref().and_then(|lost| lost.is_here(client));
+    if here.is_some_and(|here| here.room_id() == room) {
+        lost.take();
+    }
+}
+
 fn keep_lost(lost: Lost) {
     *LOST.lock().expect("not poisoned") = Some(lost);
 }
 
 impl Lost {
+    /// Whether these are another name for the same people, or other people under the same name. If both are others,
+    /// it's another group, and the first one stays.
+    fn is_corrected_to(&self, name: &str, people: &[OwnedUserId]) -> bool {
+        (self.name.as_deref() == Some(name)) != (self.people == people)
+    }
+
     fn is_here(&self, client: &Client) -> Option<Room> {
         client.joined_rooms().into_iter().find(|room| {
             !self.before.contains(room.room_id())
@@ -1594,7 +1610,7 @@ impl Engine {
         let Some(lost) = lost.filter(|lost| {
             lost.user.as_deref() == client.user_id()
                 && lost.at.elapsed() < MEANS_THE_SAME
-                && (lost.name.as_deref() != Some(name) || lost.people != people)
+                && lost.is_corrected_to(name, people)
         }) else {
             return Ok(());
         };
@@ -2221,6 +2237,14 @@ fn contact(room: &Room) -> Option<OwnedUserId> {
 /// Chats that somebody looks at before all of the people in them are known.
 static INCOMPLETE: std::sync::Mutex<BTreeSet<OwnedRoomId>> = std::sync::Mutex::new(BTreeSet::new());
 
+struct WaitsForAll(OwnedRoomId);
+
+impl Drop for WaitsForAll {
+    fn drop(&mut self) {
+        INCOMPLETE.lock().expect("not poisoned").remove(&self.0);
+    }
+}
+
 impl Engine {
     /// The page asks again when it hears of it.
     fn say_when_all_are_known(&self, active: &Arc<Active>, room: &Room) {
@@ -2229,7 +2253,10 @@ impl Engine {
             return;
         }
         let (engine, account, room) = (self.clone(), Arc::downgrade(active), room.clone());
+        // Also when the app locks meanwhile, and this ends in the middle.
+        let waits = WaitsForAll(id);
         active.spawn(async move {
+            let _waits = waits;
             // With a connection it's here in a moment, and without one nobody can do anything.
             for wait in [1, 2, 4, 8, 15, 30, 60, 60, 60, 120, 120, 300, 300, 600] {
                 tokio::time::sleep(Duration::from_secs(wait)).await;
@@ -2242,7 +2269,6 @@ impl Engine {
                     break;
                 }
             }
-            INCOMPLETE.lock().expect("not poisoned").remove(&id);
         });
     }
 }
@@ -3500,6 +3526,22 @@ fn setting(event: &Value) -> timer::AtTheServer {
 mod tests {
     use matrix_sdk::ruma::user_id;
     use serde_json::json;
+
+    #[test]
+    fn another_group_is_no_correction_of_the_one_before() {
+        let (ann, ben) = (user_id!("@ann:x").to_owned(), user_id!("@ben:x").to_owned());
+        let lost = super::Lost {
+            user: None,
+            name: Some("Family".to_owned()),
+            people: vec![ann.clone()],
+            before: Default::default(),
+            at: std::time::Instant::now(),
+        };
+        assert!(lost.is_corrected_to("The family", std::slice::from_ref(&ann)));
+        assert!(lost.is_corrected_to("Family", &[ann.clone(), ben.clone()]));
+        assert!(!lost.is_corrected_to("Family", &[ann]));
+        assert!(!lost.is_corrected_to("Work", &[ben]));
+    }
 
     #[test]
     fn the_list_of_chats_holds_only_what_its_line_shows() {

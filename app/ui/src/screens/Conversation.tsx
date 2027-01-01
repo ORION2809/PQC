@@ -576,8 +576,12 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
     const wait = setTimeout(done, NEW_COMES_WITHIN)
     const kinds = ['wheel', 'touchmove', 'keydown', 'pointerdown'] as const
     for (const kind of kinds) view.addEventListener(kind, done, { passive: true })
+    // Nor is whoever writes already, below the messages.
+    const whole = view.closest('.conversation')
+    whole?.addEventListener('input', done)
     return () => {
       clearTimeout(wait)
+      whole?.removeEventListener('input', done)
       for (const kind of kinds) view.removeEventListener(kind, done)
       setLacks(false)
     }
@@ -762,6 +766,7 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
     // Whoever writes wants to see it.
     if (wrote && last.state !== 'sent') {
       wantedEvent.set(null)
+      jumping.current?.abort()
       setAtEnd(true)
     } else if (news.length) setMissed((count) => count + news.length)
   }, [last && keyOf(last), arrived && keyOf(arrived)])
@@ -774,7 +779,8 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
   useEffect(() => { if (atEnd) setMissed(0) }, [atEnd])
 
   // What waited to be sent can come first, and what others wrote meanwhile then goes above it.
-  const both = arrived && [arrived, shown.findLast((item) => item.event && countsAsUnread(item))].map((item) => item && keyOf(item)).join(' ')
+  // And an older one can name this person since it was changed.
+  const both = arrived && [...[arrived, shown.findLast((item) => item.event && countsAsUnread(item))].map((item) => item && keyOf(item)), room.mentions ?? 0].join(' ')
   useEffect(() => {
     if (lacks) return
     const read = () => {
@@ -840,13 +846,15 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
     return true
   }
   // An answer can point to a message that isn't drawn, or one that isn't loaded yet.
+  const jumping = useRef<AbortController | null>(null)
   const jump = useCallback((event: string) => {
     // Only the last one that was pressed counts.
     wantedEvent.set(null)
+    jumping.current?.abort()
     if (!show(event, matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth')) return wantedEvent.set(event)
     // What comes on the way, a message or a picture, ends the scrolling, and the place at the end would be kept.
     const view = box.current!
-    const own = new AbortController()
+    const own = (jumping.current = new AbortController())
     for (const kind of ['wheel', 'touchstart', 'pointerdown', 'keydown']) view.addEventListener(kind, () => own.abort(), { signal: own.signal, passive: true })
     setTimeout(() => {
       if (own.signal.aborted) return
@@ -875,6 +883,9 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
   /** To the first new one that nobody has got to yet, or else to the end. */
   const down = () => {
     wantedEvent.set(null)
+    // The press before this one, or a quote that was tapped just now, would take them back up. So would older ones that come.
+    jumping.current?.abort()
+    setUnsure(false)
     // Whoever went to an older message first hasn't seen where the new ones begin.
     const line = shown.findIndex((item) => keyOf(item) === newFrom)
     const row = line < 0 ? null : box.current!.querySelector(`[data-event="${CSS.escape(shown[line].event ?? '')}"]`)

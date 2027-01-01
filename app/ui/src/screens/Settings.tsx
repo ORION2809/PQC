@@ -588,6 +588,8 @@ function AccountPage() {
         // A slip in it would show only at the next sign-in, and there's no way back then.
         if (next !== again) return setProblem({ code: 'different', text: 'The two passwords aren’t the same.' })
         setBusy(true)
+        // Without a connection nothing goes out at all.
+        const cut = connection.get() === 'offline'
         try {
           const stay = await run('account.change_password', { old, new: next, sign_out_others: others }).then(() => null, (error) => {
             if (code(error) !== 'others_stay') throw error
@@ -599,7 +601,7 @@ function AccountPage() {
           setAgain('')
           setProblem(null)
         } catch (error) {
-          const unknown = ['offline', 'server', 'internal', 'locked', 'signed_out'].includes(code(error)) && 'The server didn’t say whether your password is changed. Try both at the next sign-in, or change it once more.'
+          const unknown = !(code(error) === 'offline' && cut) && ['offline', 'server', 'internal', 'locked', 'signed_out'].includes(code(error)) && 'The server didn’t say whether your password is changed. Try both at the next sign-in, or change it once more.'
           setProblem({ code: code(error), text: unknown || words(error) })
           // Whoever has left this page would take the new one for theirs.
           if (!here.current) saidLater(unknown || (code(error) === 'others_out' ? words(error) : `Your password isn’t changed. ${words(error)}`), code(error) === 'locked')

@@ -797,25 +797,38 @@ impl<'a, 'o> TimelineEventHandler<'a, 'o> {
 
     /// If this is one of our own messages, with the words from before it was
     /// rewritten, it shows the new ones: the edit is about to be sent.
-    fn as_rewritten(&self, content: TimelineItemContent) -> TimelineItemContent {
-        let Flow::Remote { txn_id: Some(txn_id), .. } = &self.ctx.flow else { return content };
+    ///
+    /// The second one is what it really holds then. It's shown again if the edit
+    /// is refused.
+    fn as_rewritten(
+        &self,
+        content: TimelineItemContent,
+    ) -> (TimelineItemContent, Option<MsgLikeKind>) {
+        let Flow::Remote { txn_id: Some(txn_id), .. } = &self.ctx.flow else {
+            return (content, None);
+        };
         if self.ctx.sender != self.meta.own_user_id {
-            return content;
+            return (content, None);
         }
         // It can come more than once until then, from the store and with the next sync.
-        let Some(new) = self.meta.rewritten.get(txn_id) else { return content };
+        let Some(new) = self.meta.rewritten.get(txn_id) else { return (content, None) };
         // The server says which one it is. It can't have the new words shown with
         // another message.
         if !content.as_message().is_some_and(|it| new.before.iter().any(|one| one == it.body())) {
-            return content;
+            return (content, None);
         }
-        TimelineItemContent::message(
+        let shown = TimelineItemContent::message(
             new.msgtype.clone(),
             new.mentions.clone(),
             content.thread_root(),
             content.in_reply_to(),
             content.thread_summary(),
-        )
+        );
+        let original = match content {
+            TimelineItemContent::MsgLike(content) => Some(content.kind),
+            _ => None,
+        };
+        (shown, original)
     }
 
     /// Whoever shows the timeline asks for the details of the replied-to event
@@ -1101,7 +1114,7 @@ impl<'a, 'o> TimelineEventHandler<'a, 'o> {
         content: TimelineItemContent,
         recycled_timeline_id: Option<TimelineUniqueId>,
     ) {
-        let content = self.as_rewritten(content);
+        let (content, original) = self.as_rewritten(content);
         let sender = self.ctx.sender.to_owned();
         let sender_profile = TimelineDetails::from_initial_value(self.ctx.sender_profile.clone());
 
@@ -1166,6 +1179,7 @@ impl<'a, 'o> TimelineEventHandler<'a, 'o> {
             kind,
             is_room_encrypted,
         );
+        item.unedited_kind = original.map(Box::new);
 
         // An event the server already redacted carries the redaction in its
         // `unsigned.redacted_because`; keep its reason like a pending one's.

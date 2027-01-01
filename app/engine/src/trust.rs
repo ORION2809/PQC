@@ -1594,15 +1594,12 @@ impl Engine {
     /// The signature that approves this device goes through the server. Wait
     /// until it's back, so that the interface doesn't show the old state.
     async fn start_over(&self, client: &Client, password: &str) -> Result<()> {
-        if let Err(error) = bring_what_is_left(client).await {
-            account::check_password(client, password).await?;
-            return Err(error);
-        }
+        // First, or whoever mistyped it would wait for the whole backup to hear of it.
+        account::check_password(client, password).await?;
+        bring_what_is_left(client).await?;
         // An earlier try may have got through without an answer. One more identity would alarm
         // everyone once more.
-        if client.encryption().resume_cross_signing_reset().await? {
-            account::check_password(client, password).await?;
-        } else {
+        if !client.encryption().resume_cross_signing_reset().await? {
             let made = self.new_identity(client, password).await;
             made.map_err(account::wrong_password)?;
         }

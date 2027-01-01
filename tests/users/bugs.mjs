@@ -10470,6 +10470,115 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !/all your devices/.test(seen.asks) || !seen.said, seen }
     },
   },
+  B795: {
+    words: 'Someone reads further up and has the menu of a message open when the connection comes back after a while: the menu closes under their finger',
+    async run({ ann, ben }, c) {
+      const room = await longChat(c, ann, ben, 'Held menu', 120), seen = {}; await ann.enter(room); await until(async () => (await ann.messages()).length > 20, 10_000); await wait(1000)
+      for (let n = 0; n < 5; n++) { await ann.page.locator('.timeline').hover(); await ann.page.mouse.wheel(0, -900); await wait(250) }
+      const before = await reading(ann); await ann.page.locator('.bubble', { hasText: before.text }).first().click({ button: 'right' }); const menu = ann.page.locator('.menu'); await menu.waitFor()
+      ann.engine.line.set('cut'); await wait(1500); await sayMany(ben, room, 'Meanwhile', 160); ann.engine.line.set('good')
+      if (!await until(async () => /^Meanwhile/.test((await ann.rooms())?.find((one) => one.id === room)?.preview?.content.text ?? ''), 45_000)) return { there: null, seen: 'no news' }
+      await wait(3000); seen.stands = await menu.count()
+      // What is picked there still goes to that message.
+      if (seen.stands) { await menu.getByRole('menuitem', { name: 'React with 👍' }).click(); seen.came = Boolean(await until(async () => (await ask(ben, 'timeline.open', { room })).items?.some((one) => one.text === before.text && JSON.stringify(one.reactions ?? '').includes('👍')), 15_000)) }
+      return { there: !seen.stands || !seen.came, seen }
+    },
+  },
+  B796: {
+    words: 'The answer to “Create group” gets lost, and the group is there all the same. Somebody makes another one with other people right after that: the first one disappears',
+    async run({ ann, ben, cleo }) {
+      const n = Date.now() % 10000, [first, second] = [`Family ${n}`, `Work ${n}`], seen = {}, has = async (g, name) => (await g.rooms())?.some((one) => one.name === name)
+      const { line } = ann.engine; line.set('unheard'); const lost = line.counts.unheard ?? 0
+      const made = ask(ann, 'rooms.start_group', { name: first, people: [ben.owner.user] }); await until(async () => (line.counts.unheard ?? 0) > lost, 10_000, 20); line.set('cut'); seen.said = (await made).error ?? null; line.set('good')
+      if (!seen.said || !await until(() => has(ann, first), 30_000)) return { there: null, seen }
+      seen.second = (await ask(ann, 'rooms.start_group', { name: second, people: [cleo.owner.user] })).room ?? null; await until(() => has(ann, second), 10_000); await wait(3000)
+      Object.assign(seen, { stays: await has(ann, first), asked: await has(ben, first) }); return { there: !seen.second ? null : !seen.stays || !seen.asked, seen }
+    },
+  },
+  B797: {
+    words: 'Someone taps a quote and presses the arrow to the end right after that: a second later they’re taken up to the quoted message again',
+    async run({ ann, ben }, c) {
+      const room = await longChat(c, ann, ben, 'Up and down', 60), seen = {}; await wait(800)
+      const event = (await ask(ben, 'timeline.open', { room })).items.find((one) => one.text === 'Idea 25')?.event; await ask(ben, 'timeline.send', { room, text: 'about that one', reply_to: event, mentions: [] })
+      const quote = ann.page.locator('.message').last().locator('.quoted'); if (!event || !await until(async () => quote.count(), 15_000)) return { there: null, seen: { event } }
+      const below = () => ann.page.evaluate(() => { const view = document.querySelector('.timeline'); return Math.round(view.scrollHeight - view.scrollTop - view.clientHeight) })
+      await wait(600); await quote.click(); await ann.page.locator('.to-end').click({ timeout: 4000 }); seen.pressed = true; await wait(2500); seen.below = await below(); return { there: seen.below > 60, seen }
+    },
+  },
+  B798: {
+    words: 'An older message of the chat that is open is changed and names its reader: the “@” stays in the list for as long as they look at it',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ann.owner, [ben.owner], `Named ${Date.now() % 1000}`), seen = {}, mentions = async () => (await ben.rooms())?.find((one) => one.id === room)?.mentions
+      await ask(ann, 'timeline.open', { room }); await ask(ann, 'timeline.send', { room, text: 'who can come', mentions: [] }); await ask(ann, 'timeline.send', { room, text: 'on Sunday', mentions: [] }); await ben.enter(room)
+      const event = await until(async () => { const all = await ben.messages(); return all.at(-1)?.text === 'on Sunday' && all.find((one) => one.text === 'who can come')?.event }, 15_000); await wait(1500)
+      const named = until(async () => (await mentions()) > 0, 15_000, 30); await ask(ann, 'timeline.edit', { room, event, text: `@${ben.owner.name} can you come`, mentions: [ben.owner.user] })
+      await until(async () => (await ben.messages()).some((one) => /can you come/.test(one.text)), 15_000); await wait(4000); seen.mentions = await mentions(); seen.named = Boolean(await named)
+      return { there: !seen.named && !seen.mentions ? null : seen.mentions > 0, seen }
+    },
+  },
+  B799: {
+    words: 'Someone stands far up in a chat, and presses the notification of its new messages: nothing moves',
+    async run({ ann, ben }, c) {
+      const room = await longChat(c, ann, ben, 'Far up', 230), seen = {}; await settings(ann, 'Notifications'); await listens(ann); await ann.home(); await ann.enter(room); await wait(1000)
+      try {
+        // Through a quote: then only what is around the old message is drawn.
+        const old = await ask(ben, 'timeline.search', { query: 'Idea 12', room }), event = (old.results ?? []).find((one) => JSON.stringify(one).includes('"Idea 12"'))?.event
+        if (!event) return { there: null, seen: { old: JSON.stringify(old).slice(0, 300) } }
+        await ask(ben, 'timeline.open', { room }); await ask(ben, 'timeline.send', { room, text: 'about that one', reply_to: event, mentions: [] }); const quote = ann.page.locator('.message').last().locator('.quoted')
+        if (!await until(async () => quote.count(), 15_000)) return { there: null, seen: 'no quote' }
+        await wait(600); await quote.click(); await until(async () => /^Idea \d\d?$/.test((await reading(ann)).text ?? ''), 30_000); await wait(1500)
+        seen.before = await reading(ann); await ann.page.evaluate(() => { document.hasFocus = () => false }); await sayMany(ben, room, 'Fresh', 4)
+        if (!await until(() => ann.page.evaluate(() => window.notes.length), 15_000)) return { there: null, seen: { ...seen, no: 'notification' } }
+        await wait(2500); seen.notes = await ann.page.evaluate(() => window.notes.map((one) => one.body)); await ann.page.evaluate(() => { delete document.hasFocus; window.notes.at(-1)?.onclick() }); await wait(3000); seen.after = await reading(ann)
+        seen.shows = await ann.page.evaluate(() => { const view = document.querySelector('.timeline').getBoundingClientRect(); return [...document.querySelectorAll('.bubble')].some((one) => /^Fresh/.test(one.innerText) && one.getBoundingClientRect().top < view.bottom && one.getBoundingClientRect().bottom > view.top) })
+        return { there: !seen.shows, seen }
+      } finally { await ann.page.evaluate(() => { delete document.hasFocus }); await ann.home() }
+    },
+  },
+  B800: {
+    words: 'Somebody mistypes the password under “Someone saw my recovery key” on a slow line: they hear of it only when the whole backup has come',
+    async run(_, c) {
+      const g = (c.people.vera ?? await c.add('vera', ['phone'])).gadgets[0], began = Date.now(); g.engine.line.late = { path: /\/room_keys\/keys/, ms: 25_000 }
+      try { const answer = await ask(g, 'trust.start_over', { password: 'not that one 12' }), took = Date.now() - began; return { there: !answer?.error ? null : took > 12_000, seen: { code: answer?.code, took } } } finally { g.engine.line.late = null }
+    },
+  },
+  B801: {
+    words: 'Somebody signs in on a new device and out again without approving it: it warns of messages that nobody could open again, and there are none',
+    async run(_, c) {
+      const vera = c.people.vera ?? await c.add('vera', ['phone']), one = await c.another(vera, 'small', `vera-new-${Date.now() % 1000}`, false)
+      const now = await ask(one, 'account.unsent'); await one.close(); return { there: now.keys_behind === undefined ? null : now.keys_behind, seen: now }
+    },
+  },
+  B802: {
+    words: 'The app was started anew since the sign-in, and then the device is removed on another one: the page that asks for the sign-in has forgotten the server',
+    async run(_, c) {
+      const wim = c.people.wim ?? await c.add('wim', ['phone', 'desktop']), [first, second] = wim.gadgets, seen = {}; await second.crash(300); await until(async () => (await second.look()).heading === 'home', 40_000)
+      const device = (await ask(second, 'trust.devices')).devices.find((one) => one.this).id; seen.gone = (await ask(first, 'trust.remove_device', { device, password: PASSWORD })).error ?? true
+      const field = second.page.getByLabel('Server'); if (!await until(async () => field.count(), 40_000)) return { there: null, seen: { ...seen, ...await second.look() } }
+      await wait(800); seen.server = await field.inputValue(); await c.signIn(second); return { there: !seen.server, seen }
+    },
+  },
+  B803: {
+    words: 'A reaction waits for the connection, and its reader signs out of their only device meanwhile: the app tries to send it without a pause',
+    async run({ ann }, c) {
+      const xavi = c.people.xavi ?? await c.add('xavi', ['phone']), [his] = xavi.gadgets, room = await c.together(ann.owner, [xavi]), seen = {}, { line } = ann.engine
+      await ask(his, 'timeline.open', { room }); await ask(his, 'timeline.send', { room, text: 'see you', mentions: [] }); await ask(ann, 'timeline.open', { room })
+      const event = await until(async () => (await ask(ann, 'timeline.open', { room })).items?.find((one) => one.text === 'see you')?.event, 20_000); if (!event) return { there: null, seen: 'nothing came' }
+      line.set('cut'); await wait(1500); seen.reacted = (await ask(ann, 'timeline.react', { room, event, key: '👍' })).error ?? true; seen.out = (await ask(his, 'account.logout', {})).error ?? true; await wait(1500)
+      line.set('good'); await wait(8000); const before = line.counts.asked; await wait(10_000); seen.asked = line.counts.asked - before; return { there: seen.asked > 60, seen }
+    },
+  },
+  B804: {
+    words: 'Somebody changes their password without a connection: the app says that the server didn’t say whether it’s changed, and nothing ever went there',
+    async run({ ann }) {
+      const { page } = ann, seen = {}; ann.engine.line.set('cut')
+      try {
+        if (!await until(() => page.evaluate(() => window.ear.online === 'offline'), 40_000)) return { there: null, seen: 'not offline' }
+        await settings(ann, 'Account'); await page.getByLabel('Password now').fill(PASSWORD); await page.getByLabel('New password').fill('the words of day 1'); await page.getByLabel('Again').fill('the words of day 1'); await ann.button('Change password').click()
+        seen.said = await until(async () => (await page.locator('.settings .field-error, .settings [role=alert]').allTextContents()).join(' ') || null, 30_000); return { there: !seen.said ? null : /didn’t say/.test(seen.said), seen }
+      } finally { ann.engine.line.set('good'); await ann.home() }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

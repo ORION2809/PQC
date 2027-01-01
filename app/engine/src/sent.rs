@@ -156,6 +156,8 @@ impl Engine {
         let mut updates = active.client.send_queue().subscribe();
         let (engine, weak) = (self.clone(), Arc::downgrade(active));
         active.spawn(async move {
+            // What is refused at once each time would go round without a pause otherwise.
+            let mut tried = None::<std::time::Instant>;
             loop {
                 match updates.recv().await {
                     Ok(news) => {
@@ -176,7 +178,13 @@ impl Engine {
                             RoomSendQueueUpdate::SendError {
                                 is_recoverable: false,
                                 ..
-                            } => engine.send_refused(&active, None).await,
+                            } => {
+                                let again = tried.is_none_or(|tried| tried.elapsed() > LOOK_AGAIN);
+                                if again {
+                                    tried = Some(std::time::Instant::now());
+                                }
+                                engine.look_at_refused(&active, None, again).await;
+                            }
                             _ => (),
                         }
                     }
@@ -204,6 +212,11 @@ impl Engine {
     /// told that nothing is sent until then, so what waited there for that word goes now, messages
     /// too. What waited because of a stranger in a group goes as soon as there's none.
     pub(crate) async fn send_refused(&self, active: &Active, accepted: Option<&UserId>) {
+        self.look_at_refused(active, accepted, true).await;
+    }
+
+    /// Without `again` it's only said which changes don't go any more, and the rest waits for the next look.
+    async fn look_at_refused(&self, active: &Active, accepted: Option<&UserId>, again: bool) {
         let store = active.client.state_store();
         for id in store
             .load_rooms_with_unsent_requests()
@@ -222,7 +235,8 @@ impl Engine {
             let is_back = |one: &QueuedRequest| {
                 one.is_wedged() && matches!(one.kind, QueuedRequestKind::TakeBack { .. })
             };
-            if waiting.iter().any(is_back)
+            if again
+                && waiting.iter().any(is_back)
                 && let Ok(members) = rooms::members(&room).await
                 && self.is_as_it_should_be(&room, members).await.is_ok()
             {
@@ -301,7 +315,7 @@ impl Engine {
                     self.emit("timeline.not_changed", news);
                 }
             }
-            if refused.is_empty() {
+            if !again || refused.is_empty() {
                 continue;
             }
             let Ok(members) = rooms::members(&room).await else {

@@ -444,8 +444,13 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
   // Only the last press counts.
   const press = ++presses
   const small = moves && Boolean(call.get()?.small)
+  // The app goes over by itself, and nobody chose another side of the phone to be seen.
+  const side = moves ? facing : undefined
+  const isSharing = moves && shared.length > 0
   if (call.get()) await goodbye()
   if (press !== presses) return
+  facing = side
+  if (isSharing) say('The call moved on. Your screen isn’t shared any more.')
   // The last goodbye can take a while on a slow line. Meanwhile the window stands there, and can be closed.
   const before = leaving
   Object.assign(wanted, { mic, camera: video })
@@ -461,11 +466,16 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
   try {
     await before
     if (over()) return
-    const [ticket] = await Promise.all([run<Ticket>('calls.join', { room: chat.id, video, call: answers?.call ?? into, from: answers?.from, rings }), headsetAllowed()])
+    // It rings there already while this person is still asked about the headset, and can be declined by then.
+    const joined = run<Ticket>('calls.join', { room: chat.id, video, call: answers?.call ?? into, from: answers?.from, rings }).then((ticket) => {
+      if (over()) return ticket
+      started = ticket.started ?? false
+      call.set((now) => now && { ...now, calls: started })
+      ring = ticket.ring ?? ring
+      return ticket
+    })
+    const [ticket] = await Promise.all([joined, headsetAllowed()])
     if (over()) return
-    started = ticket.started ?? false
-    call.set((now) => now && { ...now, calls: started })
-    ring = ticket.ring ?? ring
     void nameThem(chat.id).then((people) => {
       if (over() || !people) return
       const other = chat.direct && people.find((person) => !person.me)

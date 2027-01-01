@@ -9,6 +9,9 @@ printf '[Timer]\nOnBootSec=\nOnUnitInactiveSec=\nOnActiveSec=1week\n' > /etc/sys
 systemctl daemon-reload
 systemctl restart nacre-update.timer
 while systemctl is-active -q nacre-update.service; do sleep 1; done
+# What runs at night holds the same lock, and around three it can begin in the middle of this. An update would only go
+# away then, and every step here wants to see what it does.
+nacre-update() { flock -w 900 /run/nacre-update.lock true; command nacre-update "$@"; }
 name=$(< /etc/nacre/name)
 work=$(mktemp -d)
 git clone -q -b deployment /srv/PQC "$work"

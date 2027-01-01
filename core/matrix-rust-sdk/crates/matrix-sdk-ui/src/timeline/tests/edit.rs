@@ -559,6 +559,13 @@ async fn test_rewritten_while_it_was_sent() {
     let shown = items.iter().filter_map(|item| item.as_event()?.content().as_message());
     assert_eq!(shown.map(|it| it.body().to_owned()).collect::<Vec<_>>(), ["at five"]);
 
+    // The edit is refused, and the message says again what the others have.
+    let edit = timeline.handle_local_event(local_edit(event_id, "at five")).await;
+    assert!(timeline.controller.discard_local_echo(&edit).await);
+    let items = timeline.controller.items().await;
+    let shown = items.iter().filter_map(|item| item.as_event()?.content().as_message());
+    assert_eq!(shown.map(|it| it.body().to_owned()).collect::<Vec<_>>(), ["at fvie"]);
+
     // A server can't put those words into another message.
     let txn_id = timeline.handle_local_event(message("no")).await;
     assert!(timeline.controller.replace_local_echo(&txn_id, message("yes")).await);
