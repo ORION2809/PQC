@@ -116,6 +116,8 @@ async function act(g, name, args) {
     if (result?.note) write({ kind: 'note', gadget: g.name, move: name, note: result.note })
   } catch (error) {
     if (error instanceof Skip) return write({ kind: 'skip', gadget: g.name, move: name, why: error.message })
+    // It was deleted, or its time was over, while somebody had their finger on it. Whether anything is missing is compared later.
+    if (args.event && await g.messages().then((all) => all.length > 0 && !all.some((one) => one.event === args.event), () => false)) { await g.tidy().catch(() => {}); return write({ kind: 'skip', gadget: g.name, move: name, why: 'the message went meanwhile' }) }
     const words = error.message.replace(/\u001b\[\d+m/g, '').split('\n').filter(Boolean).filter((line, at, all) => at < 5 || at > all.length - 5).join(' | ').slice(0, 900)
     const seen = await g.look().catch((problem) => ({ problem: String(problem) }))
     const quiet = quietBefore && calm() && !seen.blocked && !seen.changed && !seen.incoming && !(name === 'accept' && seen.waiting?.length) && g.engine.line.mode === 'good'
@@ -175,16 +177,19 @@ async function live(g, end) {
 }
 
 // ----------------------------------------------------------------------------------- bad luck
+/** What a line does less often, see stack.mjs: a Wi-Fi with its own page, a server that is ill or wants fewer requests,
+ *  connections that died without a word, and answers, news or files that don't come while everything else does. */
+const RARER = [['portal', 1.5], ['stale', 2], ['ill', 1], ['toofast', 1], ['lost', 1.5], ['deaf', 1], ['halfway', 1], ['nonews', 1], ['files', 1], ['nohistory', 0.5]]
 async function trouble(end) {
   const dice = new Dice(`${options.seed} trouble`)
   const much = Number(options.trouble)
   if (!much) return
-  const all = Object.values(people).flatMap((one) => one.gadgets)
   while (Date.now() < end) {
     await wait(dice.between(4000, 16_000) / much)
     if (resting) continue
+    const all = Object.values(people).flatMap((one) => one.gadgets)
     const g = dice.pick(all)
-    const what = dice.weigh([['cut', 5], ['lossy', 5], ['slow', 3], ['hang', 3], ['moved', 3], ['gate', 2], ['sluggish', 3], ['full', 0.8], ['server', 1], ['killserver', 0.7], ['media', 1.2]])
+    const what = dice.weigh([['cut', 5], ['lossy', 5], ['slow', 3], ['hang', 3], ['moved', 3], ['gate', 2], ['sluggish', 3], ['full', 0.8], ['server', 1], ['killserver', 0.7], ['media', 1.2], ...RARER])
     const ms = dice.between(3000, 25_000)
     write({ kind: 'trouble', what, gadget: g.name, ms })
     counts[`trouble: ${what}`] = (counts[`trouble: ${what}`] ?? 0) + 1
@@ -192,7 +197,7 @@ async function trouble(end) {
   }
 }
 async function misfortune(what, g, ms) {
-  if (['cut', 'lossy', 'slow', 'hang', 'moved', 'gate'].includes(what)) {
+  if (['cut', 'lossy', 'slow', 'hang', 'moved', 'gate'].includes(what) || RARER.some(([name]) => name === what)) {
     g.engine.line.set(what)
     g.troubled = Date.now()
     // The others go on meanwhile, so nobody waits for this one.
@@ -311,23 +316,27 @@ try {
     await act(first, 'newgroup', { name: 'Everyone', who: others.map((g) => g.owner.user) })
     for (const g of others.slice(0, 6)) if (!(g instanceof Phone)) await act(g, 'newchat', { who: opener.pick(Object.values(people).filter((one) => one !== g.owner)).user })
     const end = Date.now() + Number(options.minutes) * 60_000
-    const all = Object.values(people).flatMap((one) => one.gadgets)
-    const lives = [...all.map((g) => live(g, end)), trouble(end), badLines(end)]
+    const everyone = () => Object.values(people).flatMap((one) => one.gadgets)
+    const lives = [...everyone().map((g) => live(g, end)), trouble(end), badLines(end)]
+    hooks.came = (g) => { write({ kind: 'note', gadget: g.name, note: 'a new device' }); lives.push(live(g, end)) }
     let day = 0
     for (let round = 1; Date.now() < end; round++) {
       await wait(Math.min(Number(options.every) * 60_000, Math.max(0, end - Date.now())))
       if (Date.now() < end) await rest(`round ${round}`)
       if (day < Number(options.days)) {
         // A night passes for everyone at once.
+        // A device that begins later would live in the day before.
+        hooks.came = null
         day++
         write({ kind: 'trouble', what: 'day', days: day })
         world.clock(day * 86_400)
         book.ahead += 86_400_000
-        for (const g of all) { g.skew += 86_400; await g.page.evaluate((skew) => window.shiftClock(skew), g.skew * 1000).catch(() => {}) }
+        for (const g of everyone()) { g.skew += 86_400; await g.page.evaluate((skew) => window.shiftClock(skew), g.skew * 1000).catch(() => {}) }
         lastTrouble = Date.now()
       }
     }
-    await Promise.all(lives)
+    // Somebody can have got a new device meanwhile.
+    for (const one of lives) await one
   }
   await rest('at the end')
 } catch (error) {

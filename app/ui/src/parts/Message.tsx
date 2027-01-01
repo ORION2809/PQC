@@ -113,7 +113,9 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, w
     busy(mine, 1)
     return () => busy(mine, -1)
   }, [busy])
-  useEffect(() => (deleting || forwarding ? stay() : undefined), [deleting, forwarding, stay])
+  // Also while a menu is open: the chat can be loaded anew just then, and it would close under somebody's finger.
+  const isBusy = Boolean(deleting || forwarding || menu || who)
+  useEffect(() => (isBusy ? stay() : undefined), [isBusy, stay])
   const hold = useHold(({ x, y, target }) => isMessage && setMenu({ x, y, link: linkAt(target) }))
   const which = { room, event: item.event ?? undefined, transaction: item.transaction ?? undefined }
   const cancel = async () => {

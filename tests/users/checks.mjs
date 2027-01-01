@@ -50,6 +50,8 @@ export async function check({ world, book, people, note, shots }) {
   }
   await wait(4000)
 
+  /** How many times a device was asked for a chat's details. */
+  let asked = 0
   // Something can still be on its way at the first look. What is wrong at the second one, a good
   // while later, stays wrong.
   const early = found
@@ -279,6 +281,7 @@ export async function check({ world, book, people, note, shots }) {
       if (g.kind || inIt.get(g.owner.user) !== 'join') continue
       const info = await g.page.evaluate((room) => window.ear.run('rooms.info', { room }).catch((error) => ({ error: error.code ?? error.message })), room).catch(() => null)
       if (!info?.people) { if (info?.error) add('no-details', 'The details of a chat can’t be opened', { room, device: g.name, seen: info }); continue }
+      asked++
       const has = info.people.map((one) => one.user_id).sort()
       if (info.complete !== false && String(has) !== String(should)) add('people-differ', 'The details of a chat name other people than the server', { room, device: g.name, seen: { missing: should.filter((user) => !has.includes(user)), tooMany: has.filter((user) => !should.includes(user)) } })
       if (info.complete !== false) details.push([g.name, String(info.people.filter((one) => one.admin && !one.invited).map((one) => one.user_id).sort()), info.disappearing ?? 0])
@@ -315,7 +318,7 @@ export async function check({ world, book, people, note, shots }) {
     }
   }
   }
-  note?.({ checked: found.length, rooms, notes: book.notes.size })
+  note?.({ checked: found.length, rooms, details: asked, notes: book.notes.size })
   // A picture of the first of each kind.
   const kinds = new Set()
   for (const one of found) {

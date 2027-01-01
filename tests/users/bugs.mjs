@@ -10470,6 +10470,20 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !/all your devices/.test(seen.asks) || !seen.said, seen }
     },
   },
+  B795: {
+    words: 'Someone reads further up and has the menu of a message open when the connection comes back after a while: the menu closes under their finger',
+    async run({ ann, ben }, c) {
+      const room = await longChat(c, ann, ben, 'Held menu', 120), seen = {}; await ann.enter(room); await until(async () => (await ann.messages()).length > 20, 10_000); await wait(1000)
+      for (let n = 0; n < 5; n++) { await ann.page.locator('.timeline').hover(); await ann.page.mouse.wheel(0, -900); await wait(250) }
+      const before = await reading(ann); await ann.page.locator('.bubble', { hasText: before.text }).first().click({ button: 'right' }); const menu = ann.page.locator('.menu'); await menu.waitFor()
+      ann.engine.line.set('cut'); await wait(1500); await sayMany(ben, room, 'Meanwhile', 160); ann.engine.line.set('good')
+      if (!await until(async () => /^Meanwhile/.test((await ann.rooms())?.find((one) => one.id === room)?.preview?.content.text ?? ''), 45_000)) return { there: null, seen: 'no news' }
+      await wait(3000); seen.stands = await menu.count()
+      // What is picked there still goes to that message.
+      if (seen.stands) { await menu.getByRole('menuitem', { name: 'React with 👍' }).click(); seen.came = Boolean(await until(async () => (await ask(ben, 'timeline.open', { room })).items?.some((one) => one.text === before.text && JSON.stringify(one.reactions ?? '').includes('👍')), 15_000)) }
+      return { there: !seen.stands || !seen.came, seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })
