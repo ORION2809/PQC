@@ -4060,8 +4060,9 @@ async fn a_message_that_ends_without_a_line_goes_from_the_chats_record() {
     let gone = json!({ "errcode": "M_UNKNOWN", "error": "gone" });
     between.set(move |_| Some((502, gone.clone())));
     let bob = bob.starts_again().await;
+    // The chat keeps its place in the list, by the time of what ended.
     bob.until("its end", "rooms.list", json!({}), |list| {
-        newest(list, "The tide is out")
+        list["rooms"][0]["preview"]["content"] == json!({ "kind": "disappeared" })
     })
     .await;
 }

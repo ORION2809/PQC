@@ -1722,6 +1722,53 @@ impl Encryption {
         Ok(olm.store().share_only_with(devices).await?)
     }
 
+    /// Not part of the upstream SDK: the room keys that don't say who sent them,
+    /// by their rooms. Another device of this user can know it.
+    #[cfg(feature = "post-quantum")]
+    pub async fn sessions_without_sender(&self) -> Result<Vec<(ruma::OwnedRoomId, String)>, Error> {
+        let olm = self.client.olm_machine().await;
+        let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
+        Ok(olm.store().sessions_without_sender().await?)
+    }
+
+    /// Not part of the upstream SDK: who sent these, as far as this device has
+    /// them from the sender.
+    #[cfg(feature = "post-quantum")]
+    pub async fn senders_of(
+        &self,
+        sessions: &[(ruma::OwnedRoomId, String)],
+    ) -> Result<Vec<matrix_sdk_base::crypto::store::SenderOf>, Error> {
+        let olm = self.client.olm_machine().await;
+        let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
+        Ok(olm.store().senders_of(sessions).await?)
+    }
+
+    /// Not part of the upstream SDK: another device of this user says so.
+    #[cfg(feature = "post-quantum")]
+    pub async fn take_senders_from(
+        &self,
+        who: &DeviceId,
+        all: Vec<matrix_sdk_base::crypto::store::SenderOf>,
+    ) -> Result<usize, Error> {
+        let olm = self.client.olm_machine().await;
+        let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
+        Ok(olm.store().take_senders_from(who, all).await?)
+    }
+
+    /// Not part of the upstream SDK: what that one has said since then, in
+    /// milliseconds since 1970 by the clock of this device, doesn't count.
+    #[cfg(feature = "post-quantum")]
+    pub async fn doubt_senders_from_device(
+        &self,
+        who: &DeviceId,
+        since: u64,
+    ) -> Result<usize, Error> {
+        let since = MilliSecondsSinceUnixEpoch(since.try_into().unwrap_or(ruma::UInt::MAX));
+        let olm = self.client.olm_machine().await;
+        let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
+        Ok(olm.store().doubt_senders_from_device(who, since).await?)
+    }
+
     /// Not part of the upstream SDK: the devices of our own that
     /// [`Encryption::keep_out`] was said of.
     pub async fn who_is_kept_out(&self) -> Result<Vec<OwnedDeviceId>, Error> {

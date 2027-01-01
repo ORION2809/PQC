@@ -638,6 +638,7 @@ async fn whole_backup(client: &Client) -> Result<usize, BackupError> {
     };
     // If a device was removed that had it, what comes from there says nothing about who wrote a message.
     let count = backup.restore_whatever_it_is().await?;
+    crate::senders::look();
     if is_half {
         return Ok(count);
     }
@@ -1121,6 +1122,7 @@ impl Engine {
                 crate::devices::are_known(&active, &devices).await?;
                 // If the backup counts again.
                 self.bring_history(&active);
+                crate::senders::look();
                 // What it said until now counted for nothing, and it has told it only once.
                 let since = crate::disappearing::now().saturating_sub(33 * 24 * 60 * 60 * 1000);
                 crate::own::note_absence(&active.client, since).await?;

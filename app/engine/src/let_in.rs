@@ -112,6 +112,8 @@ const JUST_CAME: Duration = Duration::from_secs(20);
 const ASK_SOON: Duration = Duration::from_secs(20);
 /// How long each one leaves it to the others to say it, when somebody has gone whose words it was.
 const ONE_BY_ONE: Duration = Duration::from_secs(4);
+/// Who really comes and goes in a group does it less often.
+const AGAIN_AN_HOUR: usize = 3;
 /// Before the same words are sent once more, because they haven't come back from the server.
 const SEND_AGAIN: Duration = Duration::from_secs(30);
 
@@ -3517,6 +3519,52 @@ fn is_my_turn(room: &Room, book: &Book) -> bool {
     false
 }
 
+/// Whether this device says once more that somebody is in, for the sake of the number alone. Whoever raises
+/// that again and again would see each time whether this app is there. Later it says so by itself.
+fn may_say_it_again(room: &Room) -> bool {
+    type Said = HashMap<(OwnedUserId, OwnedRoomId), (Again, bool)>;
+    static SAID: LazyLock<std::sync::Mutex<Said>> = LazyLock::new(Default::default);
+    let place = (room.own_user_id().to_owned(), room.room_id().to_owned());
+    let mut all = SAID.lock().expect("not poisoned");
+    let (said, is_waiting) = all.entry(place.clone()).or_default();
+    let Some(wait) = said.wait(Instant::now()) else {
+        return true;
+    };
+    if !std::mem::replace(is_waiting, true) {
+        let client = room.client().downgrade();
+        tokio::spawn(async move {
+            tokio::time::sleep(wait).await;
+            if let Some((_, is_waiting)) = SAID.lock().expect("not poisoned").get_mut(&place) {
+                *is_waiting = false;
+            }
+            let Some(room) = client.get().and_then(|client| client.get_room(&place.1)) else {
+                return;
+            };
+            if let Err(error) = Box::pin(tell(&room)).await {
+                tracing::info!("The others don't know yet how often somebody was let in: {error}");
+            }
+        });
+    }
+    false
+}
+
+/// When something was said lately.
+#[derive(Default)]
+struct Again(Vec<Instant>);
+
+impl Again {
+    /// How long it has to wait. Nothing if it may be said now, and then it counts as said.
+    fn wait(&mut self, now: Instant) -> Option<Duration> {
+        const WITHIN: Duration = Duration::from_secs(60 * 60);
+        self.0.retain(|at| now - *at < WITHIN);
+        if self.0.len() >= AGAIN_AN_HOUR {
+            return Some(WITHIN - (now - self.0[0]));
+        }
+        self.0.push(now);
+        None
+    }
+}
+
 /// None of those who say it may, and this user may.
 async fn is_lost(room: &Room, what: StateEventType, say_it: &[OwnedUserId]) -> bool {
     for user in say_it {
@@ -3635,11 +3683,14 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
         said.iter()
             .any(|(user, name)| who.get(user).is_some_and(|now| now != name))
     };
-    let to_say = is_old(&said.who)
+    // That somebody was let in often is nothing new for the others, and the answer to it shows that this app runs.
+    let mut is_often = false;
+    let mut to_say = is_old(&said.who)
         || book.mine.iter().any(|user| {
-            let nameless = !said.who.contains_key(user);
-            let unheard = said.words.most(user) < book.words.most(user);
-            book.words.has(user) && who.contains_key(user) && (unheard || nameless)
+            let is_there = book.words.has(user) && who.contains_key(user);
+            let unheard = is_there && said.words.most(user) < book.words.most(user);
+            is_often |= unheard && said.words.has(user);
+            unheard && !said.words.has(user) || is_there && !said.who.contains_key(user)
         })
         // Another device of this user let them in, and this one has written its words over that one's since.
         || book.words.inside.keys().any(|user| {
@@ -3657,6 +3708,7 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
             .any(|user| said.words.has(user) && !book.words.has(user))
         || book.named_here && said.named != book.named
         || book.pictured_here && said.pictured != book.pictured;
+    to_say = to_say || is_often && may_say_it_again(room);
     // A device that hasn't heard yet what the group is called doesn't take that away from the others. It
     // doesn't say it to the group either.
     let (named, pictured) = (book.named.clone(), book.pictured.clone());
@@ -4001,9 +4053,20 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        Book, By, CLOCKS_DIFFER, Known, MOST, MOST_OUT, Named, Out, Pictured, Said, Who, Words,
+        Again, Book, By, CLOCKS_DIFFER, Duration, Instant, Known, MOST, MOST_OUT, Named, Out,
+        Pictured, Said, Who, Words,
     };
     use crate::names::Picture;
+
+    #[test]
+    fn a_number_alone_is_said_three_times_an_hour() {
+        let (mut said, start) = (Again::default(), Instant::now());
+        let mut after = |minutes: u64| said.wait(start + Duration::from_secs(60 * minutes));
+        assert_eq!([0, 1, 10].map(&mut after), [None; 3]);
+        assert_eq!(after(20), Some(Duration::from_secs(40 * 60)));
+        assert_eq!(after(60), None);
+        assert_eq!(after(60), Some(Duration::from_secs(60)));
+    }
 
     #[test]
     fn whoever_went_is_out_until_somebody_lets_them_in_again() {

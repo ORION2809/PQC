@@ -10,6 +10,7 @@ with which the app makes it, or none are taken.
 """
 
 import base64
+import io
 import json
 import math
 import re
@@ -150,6 +151,11 @@ SHARES, LITTLE, LEAST = 20, {"keys": 500_000, "words": 20_000}, {"keys": 100_000
 # What nacre-guard counts for each of them beside what stands in it.
 PER_KEY, PER_WORD = 200, 500
 IDENTITY = re.compile(r"/_matrix/client/[^/]+/keys/device_signing/upload/?")
+# Each time somebody takes one of a device's keys the app brings new ones once it's online, and only then. Whoever takes
+# them all sees that, of anybody whose address they know, and new chats begin with the one key that is used again.
+CLAIM = re.compile(r"/_matrix/client/[^/]+/keys/claim/?")
+# The app takes one for each device, and a second one only when something went wrong. In an hour.
+MOST_CLAIMS, MOST_CLAIMED = 20, 20_000
 # The password is asked for once more there.
 WITH_PASSWORD = re.compile(r"/_matrix/client/[^/]+/(account/password|delete_devices)/?")
 # Nothing else the app says "forbidden" to means that it can be tried again later.
@@ -208,6 +214,8 @@ class Events:
         self.approved = {}
         # When each proof was from that a device signed in with last, and what those that nobody approved have sent.
         self.proofs, self.spent = {}, {}
+        # How often somebody took keys of which device.
+        self.claimed = {}
         # Which ones were used before that, nobody knows.
         self.began = int(time.time())
         self.noting = Linearizer(name="nacre_sign_ins", clock=api._hs.get_clock())
@@ -351,6 +359,11 @@ class Events:
         if who.app_service_id or self.free and device.startswith(self.free):
             return
         user = who.user.to_string()
+        if CLAIM.fullmatch(path):
+            self.leave_some(request, user)
+        elif path.endswith("/keys/claim"):
+            # There one question takes as many as it likes. The app doesn't use it.
+            raise SynapseError(404, "Not here", Codes.UNRECOGNIZED)
         if IDENTITY.fullmatch(path):
             self.is_whole(request)
         # Whoever has the password can start over, and then the owner's own devices are those that nobody approved.
@@ -359,6 +372,27 @@ class Events:
         if await self.is_approved(user, device) or await self.is_about_itself(path, request, user, device):
             return
         raise SynapseError(403, "Approve this device first", NOT_APPROVED)
+
+    def leave_some(self, request, user):
+        """Takes those devices out of the question from which this person has had enough keys. The app says then that
+        nobody there can read it right now, as when there are none left."""
+        try:
+            asked = json.loads(request.content.read())
+            began = time.monotonic() - 60 * 60
+            mine = self.claimed.setdefault(user, {})
+            for one in [one for one, times in mine.items() if times[-1] < began]:
+                del mine[one]
+            for whose, devices in asked["one_time_keys"].items():
+                for device in list(devices) if whose != user else []:
+                    times = [at for at in mine.get((whose, device), []) if at > began]
+                    if len(times) >= MOST_CLAIMS or not times and len(mine) >= MOST_CLAIMED:
+                        del devices[device]
+                    else:
+                        mine[whose, device] = [*times, time.monotonic()]
+            request.content = io.BytesIO(json.dumps(asked).encode())
+        except (AttributeError, KeyError, TypeError, ValueError):
+            # Synapse says what is wrong with it.
+            request.content.seek(0)
 
     def is_whole(self, request):
         """Synapse takes a part of an identity, too. The rest would be one from before, which belongs to another: nobody new

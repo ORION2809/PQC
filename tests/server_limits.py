@@ -293,8 +293,18 @@ plain = {name: own[name] for name in ("user_id", "device_id", "algorithms", "key
 approval = {ben["user_id"]: {ben["device_id"]: signed_by(signs, ben["user_id"], plain)}}
 status, answer = ask("POST", f"{CLIENT}/keys/signatures/upload", approval, ben["access_token"])
 fits(status == 200 and not answer["failures"], "which approves their phone", answer)
-backup = {"algorithm": "m.megolm_backup.v1.curve25519-aes-sha2", "auth_data": {}}
+backup = {"algorithm": "io.github.orion2809.megolm_backup.v1.xchacha20-poly1305", "auth_data": {}}
 fits(ask("POST", f"{CLIENT}/room_keys/version", backup, ben["access_token"])[0] == 200, "the phone may do everything")
+# Somebody who knows an address, and wants to see when that person is online.
+few = {f"signed_curve25519:AAAB{i}": {"key": f"few{i}", "signatures": {ben["user_id"]: {"ed25519:x": "x"}}} for i in range(30)}
+status, answer = ask("POST", f"{CLIENT}/keys/upload", {"one_time_keys": few}, ben["access_token"])
+fits(status == 200, "a device brings keys that are used once", answer)
+take = {"one_time_keys": {ben["user_id"]: {ben["device_id"]: "signed_curve25519"}}}
+took = [ask("POST", f"{CLIENT}/keys/claim", take, ann["access_token"]) for _ in range(25)]
+fits({status for status, _ in took} == {200} and sum(bool(answer["one_time_keys"]) for _, answer in took) == 20, "one person takes only twenty of them in an hour")
+fits(ask("POST", f"{CLIENT}/keys/claim", take, cid["access_token"])[1]["one_time_keys"], "and the others still get theirs")
+at_once = {"one_time_keys": {ben["user_id"]: {ben["device_id"]: ["signed_curve25519"] * 50}}}
+fits(ask("POST", "/_matrix/client/unstable/org.matrix.msc3983/keys/claim", at_once, ann["access_token"])[0] in (403, 404), "nor many with one question")
 # It can read which key has to sign, and say anything about its own.
 made_up = of_device(secrets.token_bytes(32), thief)
 made_up["signatures"][ben["user_id"]][f"ed25519:{signed(signs, '')[0]}"] = signed(master, "x")[1]
@@ -333,7 +343,7 @@ for i in range(20):
     fits(ask("PUT", f"{CLIENT}/sendToDevice/m.dummy/s{i}", {"messages": {ben["user_id"]: {ben["device_id"]: {}}}}, more["access_token"])[0] == 200, "each sign-in takes a share")
     ask("POST", f"{CLIENT}/keys/upload", {"one_time_keys": {f"odd:B{i}": "x"}}, more["access_token"])
     ask("POST", f"{CLIENT}/logout", {}, more["access_token"])
-_, tablet = come(login | {"device_id": "NEWPHONE"})
+_, tablet = new_phone = come(login | {"device_id": "NEWPHONE"})
 of_new = lambda method, path, body: ask(method, f"{CLIENT}/{path}", body, tablet["access_token"])[0]
 fits(of_new("POST", "keys/upload", {"device_keys": of_device(secrets.token_bytes(32), tablet), "one_time_keys": {"odd:AAAA": long}}) == 200, "the owner's new phone still says its keys")
 fits(of_new("PUT", "sendToDevice/m.dummy/new", {"messages": {ben["user_id"]: {ben["device_id"]: {"it": long[:5_000]}}}}) == 200, "and asks the others to approve it")
@@ -493,7 +503,7 @@ for one in ("synapse", "livekit", "caddy", "nacre-ticket"):
 
 # Nothing of this is to be left for the tests after it.
 _, proof = ask("POST", f"{CLIENT}/user/{ben['user_id']}/openid/request_token", {}, ben["access_token"])
-for one in (ann, ben):
+for one in (ann, ben, new_phone[1]):
     ask("POST", f"{CLIENT}/logout", {}, one["access_token"])
 found = ticket(ben, proof["access_token"])
 fits(found[0] in (401, 403), "a device that was signed out gets into no call with an older proof", found)
