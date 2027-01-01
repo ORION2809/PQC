@@ -702,6 +702,7 @@ impl InboundGroupSession {
                 "content",
                 "room_id",
                 crate::SIGNED_DELETIONS,
+                crate::NAMED_DELETIONS,
                 crate::olm::AFTER,
                 crate::olm::WRITTEN,
             ]

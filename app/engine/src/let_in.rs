@@ -1540,7 +1540,7 @@ pub(crate) async fn picture(room: &Room, server: Option<String>) -> Option<Strin
     let Some(Pictured { picture, .. }) = book.pictured else {
         return server;
     };
-    crate::names::lies_there(room.own_user_id(), &picture);
+    crate::names::lies_there(room.own_user_id(), room.room_id(), &picture);
     picture.address()
 }
 

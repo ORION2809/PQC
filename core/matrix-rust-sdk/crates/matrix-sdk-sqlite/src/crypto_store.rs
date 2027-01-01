@@ -43,7 +43,7 @@ use ruma::{
     DeviceId, MilliSecondsSinceUnixEpoch, OwnedDeviceId, RoomId, TransactionId, UserId,
     events::secret::request::SecretName,
 };
-use rusqlite::{OptionalExtension, named_params, params_from_iter};
+use rusqlite::{OptionalExtension, named_params};
 use tokio::{
     fs,
     sync::{Mutex, OwnedMutexGuard},
@@ -105,6 +105,12 @@ impl EncryptableStore for SqliteCryptoStore {
 }
 
 impl SqliteCryptoStore {
+    /// How the room and the ID of each room key stand here.
+    fn keys_of(&self, ids: &[(&RoomId, &str)]) -> Vec<(Key, Key)> {
+        let encode = |one: &[u8]| self.encode_key("inbound_group_session", one);
+        ids.iter().map(|(room, id)| (encode(room.as_bytes()), encode(id.as_bytes()))).collect()
+    }
+
     /// Create an `SqliteCryptoStore` struct without trying to create the
     /// database or migrate to a newer version. This is only for use internally,
     /// and for testing.
@@ -327,7 +333,7 @@ impl SqliteCryptoStore {
     }
 }
 
-const DATABASE_VERSION: u8 = 19;
+const DATABASE_VERSION: u8 = 20;
 
 /// Key for the dehydrated device pickle key, also known as the dehydration key,
 /// in the key/value table. The value is persisted, so it keeps the old name.
@@ -335,7 +341,7 @@ const DEHYDRATED_DEVICE_PICKLE_KEY: &str = "dehydrated_device_pickle_key";
 
 /// Small: nearly all are in the backup, and those aren't in here.
 const INDEX_OF_WHAT_ISNT_BACKED_UP: &str = "CREATE INDEX IF NOT EXISTS nacre_not_backed_up \
-    ON inbound_group_session (session_id) WHERE backed_up = FALSE";
+    ON inbound_group_session (backed_up) WHERE backed_up = FALSE";
 
 /// Not part of the upstream SDK: how the name of a custom value begins, see
 /// `SqliteCryptoStore::custom_name`.
@@ -642,6 +648,21 @@ pub(crate) async fn run_migrations(
         .await?;
     }
 
+    if max_version.is_some_and(|max_version| max_version < 20) {
+        return Ok(());
+    }
+
+    if version < 20 {
+        debug!("Upgrading database to version 20");
+        conn.with_immediate_transaction(|txn| {
+            txn.execute_batch(include_str!(
+                "../migrations/crypto_store/020_keys_of_each_room.sql"
+            ))?;
+            txn.set_db_version(20)
+        })
+        .await?;
+    }
+
     Ok(())
 }
 
@@ -735,7 +756,7 @@ impl SqliteConnectionExt for rusqlite::Connection {
         self.execute(
             "INSERT INTO inbound_group_session (session_id, room_id, data, backed_up, sender_key, sender_data_type) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT (session_id) DO UPDATE SET data = ?3, \
+             ON CONFLICT (room_id, session_id) DO UPDATE SET data = ?3, \
              backed_up = CASE WHEN backed_up = 2 THEN 2 ELSE ?4 END, sender_key = ?5, sender_data_type = ?6",
             (session_id, room_id, data, backed_up, sender_key, sender_data_type),
         )?;
@@ -814,7 +835,7 @@ impl SqliteConnectionExt for rusqlite::Connection {
         self.execute(
             "INSERT INTO direct_withheld_info (session_id, room_id, data)
             VALUES (?1, ?2, ?3)
-            ON CONFLICT (session_id) DO UPDATE SET room_id = ?2, data = ?3",
+            ON CONFLICT (room_id, session_id) DO UPDATE SET data = ?3",
             (session_id, room_id, data),
         )?;
         Ok(())
@@ -898,13 +919,15 @@ trait SqliteObjectCryptoStoreExt: SqliteAsyncConnExt {
 
     async fn get_inbound_group_session(
         &self,
+        room_id: Key,
         session_id: Key,
-    ) -> Result<Option<(Vec<u8>, Vec<u8>, bool)>> {
+    ) -> Result<Option<(Vec<u8>, bool)>> {
         Ok(self
             .query_one(
-                "SELECT room_id, data, backed_up FROM inbound_group_session WHERE session_id = ?",
-                (session_id,),
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                "SELECT data, backed_up FROM inbound_group_session \
+                 WHERE room_id = ?1 AND session_id = ?2",
+                (room_id, session_id),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .await
             .optional()?)
@@ -1001,44 +1024,43 @@ trait SqliteObjectCryptoStoreExt: SqliteAsyncConnExt {
             .await?)
     }
 
-    async fn mark_inbound_group_sessions_as_backed_up(&self, session_ids: Vec<Key>) -> Result<()> {
-        if session_ids.is_empty() {
+    async fn mark_inbound_group_sessions_as_backed_up(&self, ids: Vec<(Key, Key)>) -> Result<()> {
+        if ids.is_empty() {
             // We are not expecting to be called with an empty list of sessions
             warn!("No sessions to mark as backed up!");
             return Ok(());
         }
 
-        self.chunk_large_query_over(session_ids, None, move |txn, session_ids| {
-            // Safety: host parameters are not generated using any user input
-            // except the number of session IDs, so it is safe from injection.
-            let query = format!(
+        self.with_transaction(move |txn| {
+            let mut mark = txn.prepare(
                 "UPDATE inbound_group_session SET backed_up = TRUE \
-                     WHERE backed_up != 2 AND session_id IN ({})",
-                session_ids.host_parameters()
-            );
-            txn.prepare(&query)?.execute(params_from_iter(session_ids))?;
-            Ok(Vec::<()>::new())
+                     WHERE backed_up != 2 AND room_id = ?1 AND session_id = ?2",
+            )?;
+            for id in ids {
+                mark.execute(id)?;
+            }
+            Ok::<_, Error>(())
         })
-        .await?;
-
-        Ok(())
+        .await
     }
 
     /// For a backup each of them counts as one that is there, and that stays so
     /// for the next one: `2` in place of `TRUE`.
-    async fn leave_inbound_group_sessions_out_of_backups(&self, ids: Vec<Key>) -> Result<()> {
-        self.chunk_large_query_over(ids, None, move |txn, ids| {
-            // Safety: see above.
-            let query = format!(
-                "UPDATE inbound_group_session SET backed_up = 2 where session_id IN ({})",
-                ids.host_parameters()
-            );
-            txn.prepare(&query)?.execute(params_from_iter(ids))?;
-            Ok(Vec::<()>::new())
+    async fn leave_inbound_group_sessions_out_of_backups(
+        &self,
+        ids: Vec<(Key, Key)>,
+    ) -> Result<()> {
+        self.with_transaction(move |txn| {
+            let mut leave_out = txn.prepare(
+                "UPDATE inbound_group_session SET backed_up = 2 \
+                 WHERE room_id = ?1 AND session_id = ?2",
+            )?;
+            for id in ids {
+                leave_out.execute(id)?;
+            }
+            Ok::<_, Error>(())
         })
-        .await?;
-
-        Ok(())
+        .await
     }
 
     async fn reset_inbound_group_session_backup_state(&self) -> Result<()> {
@@ -1532,17 +1554,12 @@ impl CryptoStore for SqliteCryptoStore {
         session_id: &str,
     ) -> Result<Option<InboundGroupSession>> {
         let session_id = self.encode_key("inbound_group_session", session_id);
-        let Some((room_id_from_db, value, backed_up)) =
-            self.read().await?.get_inbound_group_session(session_id).await?
+        let room_id = self.encode_key("inbound_group_session", room_id.as_bytes());
+        let Some((value, backed_up)) =
+            self.read().await?.get_inbound_group_session(room_id, session_id).await?
         else {
             return Ok(None);
         };
-
-        let room_id = self.encode_key("inbound_group_session", room_id.as_bytes());
-        if *room_id != room_id_from_db {
-            warn!("expected room_id for session_id doesn't match what's in the DB");
-            return Ok(None);
-        }
 
         Ok(self.readable_inbound_group_session(value, backed_up))
     }
@@ -1629,12 +1646,7 @@ impl CryptoStore for SqliteCryptoStore {
         Ok(self
             .write()
             .await?
-            .mark_inbound_group_sessions_as_backed_up(
-                session_ids
-                    .iter()
-                    .map(|(_, s)| self.encode_key("inbound_group_session", s))
-                    .collect(),
-            )
+            .mark_inbound_group_sessions_as_backed_up(self.keys_of(session_ids))
             .await?)
     }
 
@@ -1642,8 +1654,7 @@ impl CryptoStore for SqliteCryptoStore {
         &self,
         room_and_session_ids: &[(&RoomId, &str)],
     ) -> Result<()> {
-        let ids = room_and_session_ids.iter();
-        let ids = ids.map(|(_, id)| self.encode_key("inbound_group_session", id)).collect();
+        let ids = self.keys_of(room_and_session_ids);
         Ok(self.write().await?.leave_inbound_group_sessions_out_of_backups(ids).await?)
     }
 
@@ -1982,12 +1993,16 @@ impl CryptoStore for SqliteCryptoStore {
             .await
     }
 
-    async fn delete_room_key(&self, _room_id: &RoomId, session_id: &str) -> Result<()> {
+    async fn delete_room_key(&self, room_id: &RoomId, session_id: &str) -> Result<()> {
+        let room_id = self.encode_key("inbound_group_session", room_id.as_bytes());
         let session_id = self.encode_key("inbound_group_session", session_id);
 
         self.write()
             .await?
-            .execute("DELETE FROM inbound_group_session WHERE session_id = ?1", (session_id,))
+            .execute(
+                "DELETE FROM inbound_group_session WHERE room_id = ?1 AND session_id = ?2",
+                (room_id, session_id),
+            )
             .await?;
         Ok(())
     }

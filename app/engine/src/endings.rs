@@ -11,7 +11,7 @@ use std::{
 
 use matrix_sdk::{
     Client,
-    ruma::{EventId, OwnedEventId},
+    ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId},
 };
 
 use crate::disappearing::Ending;
@@ -19,7 +19,35 @@ use crate::disappearing::Ending;
 /// The whole list as earlier versions kept it, and the first half of the name of each part.
 const STORE_KEY: &str = "nacre.disappearing";
 
-type List = BTreeMap<OwnedEventId, Ending>;
+/// Two chats can have an event of the same ID, if the server wants it.
+pub(crate) type Which = (OwnedRoomId, OwnedEventId);
+type List = BTreeMap<Which, Ending>;
+
+/// How a list is written. Each of them says itself in which chat it is.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Written {
+    All(Vec<(OwnedEventId, Ending)>),
+    /// By earlier versions.
+    Once(BTreeMap<OwnedEventId, Ending>),
+}
+
+fn read_list(saved: &[u8]) -> Option<List> {
+    let all = match serde_json::from_slice(saved).ok()? {
+        Written::All(all) => all,
+        Written::Once(all) => all.into_iter().collect(),
+    };
+    let all = all.into_iter();
+    Some(
+        all.map(|(id, ending)| ((ending.room.clone(), id), ending))
+            .collect(),
+    )
+}
+
+fn to_write(list: &List) -> Vec<u8> {
+    let all: Vec<_> = list.iter().map(|((_, id), ending)| (id, ending)).collect();
+    serde_json::to_vec(&all).unwrap_or_default()
+}
 
 #[derive(Default)]
 pub(crate) struct Kept {
@@ -51,7 +79,7 @@ impl Kept {
                 saved = client.state_store().get_custom_value(name).await;
             }
             let saved = saved.map_err(drop)?;
-            Ok::<_, ()>(saved.and_then(|saved| serde_json::from_slice::<List>(&saved).ok()))
+            Ok::<_, ()>(saved.and_then(|saved| read_list(&saved)))
         };
         let mut kept = Self::default();
         for part in 0..=u8::MAX {
@@ -62,7 +90,7 @@ impl Kept {
             }
         }
         if let Ok(Some(earlier)) = read(STORE_KEY.as_bytes()).await {
-            for (id, ending) in earlier {
+            for ((_, id), ending) in earlier {
                 kept.insert(id, ending);
             }
             if kept.save(client).await {
@@ -85,7 +113,7 @@ impl Kept {
             let store = client.state_store();
             let written = match self.parts.get(&part).filter(|list| !list.is_empty()) {
                 Some(list) => {
-                    let list = serde_json::to_vec(list).unwrap_or_default();
+                    let list = to_write(list);
                     store.set_custom_value(&name_of(part), list).await
                 }
                 None => store.remove_custom_value(&name_of(part)).await,
@@ -98,24 +126,31 @@ impl Kept {
         self.unsaved.is_empty()
     }
 
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (&OwnedEventId, &Ending)> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&Which, &Ending)> {
         self.parts.values().flatten()
     }
 
-    pub(crate) fn get(&self, id: &EventId) -> Option<&Ending> {
-        self.parts.get(&part_of(id))?.get(id)
+    pub(crate) fn get(&self, room: &RoomId, id: &EventId) -> Option<&Ending> {
+        let list = self.parts.get(&part_of(id))?;
+        list.get(&(room.to_owned(), id.to_owned()))
     }
 
     pub(crate) fn insert(&mut self, id: OwnedEventId, ending: Ending) {
         let part = part_of(&id);
-        self.parts.entry(part).or_default().insert(id, ending);
+        self.parts
+            .entry(part)
+            .or_default()
+            .insert((ending.room.clone(), id), ending);
         self.unsaved.insert(part);
     }
 
-    pub(crate) fn remove(&mut self, id: &EventId) {
+    pub(crate) fn remove(&mut self, room: &RoomId, id: &EventId) {
         let part = part_of(id);
         let list = self.parts.get_mut(&part);
-        if list.and_then(|list| list.remove(id)).is_some() {
+        if list
+            .and_then(|list| list.remove(&(room.to_owned(), id.to_owned())))
+            .is_some()
+        {
             self.unsaved.insert(part);
         }
     }
@@ -133,6 +168,9 @@ impl Kept {
 
 #[cfg(test)]
 mod tests {
+    use matrix_sdk::ruma::{event_id, room_id};
+    use serde_json::json;
+
     use super::*;
 
     #[test]
@@ -143,5 +181,29 @@ mod tests {
         assert_eq!(part("$a"), part("$a"));
         let parts: BTreeSet<_> = (0..4000).map(|n| part(&format!("$message{n}"))).collect();
         assert!(parts.len() > 250, "they're spread out: {}", parts.len());
+    }
+
+    /// The server gives messages of two chats the same ID.
+    #[test]
+    fn the_end_of_one_message_isnt_the_end_of_another() {
+        let ending = |room: &str, at| -> Ending {
+            serde_json::from_value(json!({ "room": room, "at": at, "own": false })).unwrap()
+        };
+        let [here, there] = [room_id!("!here:x"), room_id!("!there:x")];
+        let id = event_id!("$same");
+        let mut kept = Kept::default();
+        kept.insert(id.to_owned(), ending("!here:x", 1));
+        assert!(kept.get(there, id).is_none());
+        kept.insert(id.to_owned(), ending("!there:x", 2));
+        let list = &kept.parts[&part_of(id)];
+        assert_eq!(list.len(), 2);
+        let read = read_list(&to_write(list)).unwrap();
+        assert!(read.keys().eq(list.keys()));
+        kept.remove(there, id);
+        assert!(kept.get(here, id).is_some());
+
+        let earlier = json!({ "$same": { "room": "!here:x", "at": 1, "own": false } });
+        let read = read_list(earlier.to_string().as_bytes()).unwrap();
+        assert!(read.contains_key(&(here.to_owned(), id.to_owned())));
     }
 }

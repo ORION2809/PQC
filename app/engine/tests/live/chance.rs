@@ -5,7 +5,10 @@
 //!
 //! `NACRE_TEST_SEED` says where to begin, and `NACRE_TEST_ROUNDS` how many times.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::{
+    collections::BTreeSet,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 use super::{forger::Liar, *};
 
@@ -167,6 +170,20 @@ async fn shown(who: &Device, room: &str) -> Vec<(String, String)> {
     said.collect()
 }
 
+/// As far back as the chat goes on this device.
+async fn all_shown(who: &Device, room: &str) -> Vec<(String, String)> {
+    let mut all = shown(who, room).await;
+    for _ in 0..10 {
+        code(who, "timeline.older", json!({ "room": room })).await;
+        let more = shown(who, room).await;
+        if more.len() <= all.len() {
+            break;
+        }
+        all = more;
+    }
+    all
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_that_lies_by_chance_shows_nobody_anything_false() {
     let Some(server) = server() else { return };
@@ -225,6 +242,8 @@ async fn lies_by_chance(server: &str, seed: u64) {
 
     let mut dice = Dice(seed.wrapping_mul(0xd134_2543_de82_ef95) | 1);
     let mut written: Vec<(String, String, String)> = Vec::new();
+    // What each device has shown, and what its writer took back or changed since, or tried to.
+    let (mut seen, mut may_go) = (BTreeSet::new(), BTreeSet::new());
     let (mut after, mut fine, mut did_all) = (Vec::new(), 0, Vec::new());
     let steps = 60;
     for step in 0..steps {
@@ -269,7 +288,11 @@ async fn lies_by_chance(server: &str, seed: u64) {
         let items = open["items"].as_array().cloned().unwrap_or_default();
         let last = mine.last().and_then(|text| find(&items, text).cloned());
         written.push((room.clone(), user.clone(), text.clone()));
-        let (command, args) = match (dice.roll(8), last) {
+        let did = dice.roll(8);
+        if let (0 | 1, Some(last)) = (did, &last) {
+            may_go.insert(last["text"].as_str().unwrap_or_default().to_owned());
+        }
+        let (command, args) = match (did, last) {
             (0, Some(last)) => (
                 "timeline.edit",
                 json!({ "room": room, "event": last["event"], "text": text }),
@@ -291,9 +314,21 @@ async fn lies_by_chance(server: &str, seed: u64) {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
         if step % 10 == 9 {
-            for (device, reader) in &people {
+            for (at, (device, reader)) in people.iter().enumerate() {
                 for room in &rooms {
-                    for (by, text) in shown(device, room).await {
+                    let now = all_shown(device, room).await;
+                    let missing: Vec<&(usize, String, String)> = seen
+                        .iter()
+                        .filter(|(who, place, ..)| (*who, place) == (at, room))
+                        .filter(|(.., text)| !may_go.contains(text))
+                        .filter(|(.., text)| !now.iter().any(|(_, one)| one == text))
+                        .collect();
+                    assert!(
+                        missing.is_empty(),
+                        "gone from what {reader} had: {missing:?} (seed {seed}, step {step})\n{did_all:#?}"
+                    );
+                    seen.extend(now.iter().map(|(_, text)| (at, room.clone(), text.clone())));
+                    for (by, text) in now {
                         let is_right = written.contains(&(room.clone(), by.clone(), text.clone()));
                         let whose = written.iter().find(|(.., one)| *one == text);
                         if !is_right {

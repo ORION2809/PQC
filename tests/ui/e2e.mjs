@@ -1555,7 +1555,8 @@ await step(['P5', 'C2'], 'Someone whom the server slips into a chat for two is s
   await mira.button('Close details').click()
   await M.getByRole('textbox', { name: 'Message', exact: true }).fill('')
   await mira.say('Only for Tomás, again')
-  await tomas.chat('Mira').click()
+  // Its chat moves to the top of the list with it, and a tap a moment earlier hits the one that was there.
+  await tomas.page.locator('.chat-list .chat-row', { hasText: 'Only for Tomás, again' }).click()
   await tomas.sees('Only for Tomás, again')
   await tomas.button('Back to chats').click()
   // Very many things that no app shows, sent by anybody in the chat, don't make it look empty.

@@ -446,19 +446,25 @@ type Held = Arc<Mutex<Option<Vec<Value>>>>;
 /// A server that holds back what is for one device alone as long as the first one of these has a list, and passes on
 /// what is in the second one.
 fn holds(line: &Liar) -> (Held, Arc<Mutex<Vec<Value>>>) {
+    let (held, freed, mut change) = holding();
+    line.tell(move |_, answer| change(answer));
+    (held, freed)
+}
+
+/// The same for a server that lies about something else, too.
+pub(crate) fn holding() -> (Held, Arc<Mutex<Vec<Value>>>, impl FnMut(&mut Value) + Send) {
     let held: Held = Arc::default();
     let freed: Arc<Mutex<Vec<Value>>> = Arc::default();
     let (hold, free) = (held.clone(), freed.clone());
-    let last = Mutex::new(Value::Null);
-    line.tell(move |_, answer| {
+    let mut last = Value::Null;
+    let change = move |answer: &mut Value| {
         if answer["extensions"].is_object() {
             // Nothing is there when nothing came.
             let notes = &mut answer["extensions"]["to_device"];
-            let mut last = last.lock().unwrap();
             if notes["next_batch"].is_string() {
-                *last = notes["next_batch"].clone();
+                last = notes["next_batch"].clone();
             } else if last.is_string() {
-                *notes = json!({ "next_batch": *last, "events": [] });
+                *notes = json!({ "next_batch": last, "events": [] });
             }
         }
         if let Some(Value::Array(notes)) = answer.pointer_mut("/extensions/to_device/events") {
@@ -468,8 +474,8 @@ fn holds(line: &Liar) -> (Held, Arc<Mutex<Vec<Value>>>) {
                 notes.splice(..0, free.lock().unwrap().drain(..));
             }
         }
-    });
-    (held, freed)
+    };
+    (held, freed, change)
 }
 
 /// The tablet makes a new key for the backup and gives it to a device that is lost a moment later. The server keeps

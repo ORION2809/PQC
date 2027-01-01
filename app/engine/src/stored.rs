@@ -442,7 +442,7 @@ impl Active {
     /// A message that was deleted takes its files along, and its edits, which hold the newest words.
     /// Whoever deletes it sends that for each of them too, but maybe it never gets here.
     async fn forget_rest_of(&self, room: &Room, message: &EventId) {
-        self.forget_files_of(message).await;
+        self.forget_files_of(room.room_id(), message).await;
         self.drop_what_waits_for(room, message).await;
         let emptied = async {
             let mut rest = edits_of(room, message).await?;

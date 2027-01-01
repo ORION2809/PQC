@@ -650,9 +650,19 @@ would then drop the message, and it may be the only copy (section 6a). So a dele
 the field for its reason:
 
 ```
-reason:  "io.github.orion2809.deletion.1:" || base64(Ed25519 signature)
-signed:  "io.github.orion2809.nacre/deletion/1" || "\n" || user || "\n" || room || "\n" || event
+reason:  "io.github.orion2809.deletion.2:" || base64(Ed25519 signature) || " " || name || ...
+signed:  "io.github.orion2809.nacre/deletion/2" || "\n" || user || "\n" || room || "\n" || event || "\n" || name || ...
 ```
+
+A name is the session and the index that the message was encrypted with, which the server sees anyway. It's
+there because the server numbers the events: it can show someone two messages under each other's number,
+and the deletion of one of them would take the other. A device takes a message away only if it has one of
+these names. There's more than one if the message went out more than once. A device that couldn't open the
+message signs without names, as version 1 did (`deletion.1:`, `deletion/1`), and that only says the number.
+The server has all of those that were ever made, and could show one again with a new message under the old
+number. So next to the mark below stands `"io.github.orion2809.named_deletions": true`, and then a deletion
+without names doesn't count. The names of a message that can't be opened yet can still be read from it, and
+a deletion without them waits until it's open.
 
 The key is the person's self-signing key. All their approved devices have it, and it stays when a device
 goes. The signature of an identity that isn't the one that was known doesn't count until the new one is
@@ -683,9 +693,7 @@ start gets no signature, or the server could have any message deleted on all dev
 
 What the server can still do: hold a deletion back, and drop a message that a device hasn't seen yet, which the chat then says (8c). It
 can also take a message and say that it refused it. The app then shows "Not sent", and whoever writes it anew can't know
-that the others may get the first one, too. It
-also numbers the events. If it shows someone two messages under each other's number, and their sender
-then deletes one of them, the other goes. A device that was removed keeps the key until its owner starts
+that the others may get the first one, too. A device that was removed keeps the key until its owner starts
 over with a new identity, so together with the server it can sign deletions. Like messages in a group,
 deletions are signed with Ed25519 alone. Whoever breaks that and also controls the server could delete, and
 still read nothing.

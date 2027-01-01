@@ -3804,10 +3804,7 @@ impl Room {
             Some(reason) => Some(reason.to_owned()),
             // The post-quantum mode proves to the others that it was us.
             #[cfg(feature = "post-quantum")]
-            None => match self.client.olm_machine().await.as_ref() {
-                Some(machine) => machine.sign_deletion(self.room_id(), event_id).await,
-                None => None,
-            },
+            None => self.sign_deletion(event_id).await,
             #[cfg(not(feature = "post-quantum"))]
             None => None,
         };
@@ -3817,6 +3814,42 @@ impl Room {
         );
 
         self.client.send(request).await
+    }
+
+    /// The reason of a deletion, which proves that it was us who deleted the
+    /// message that this device has under this ID.
+    #[cfg(feature = "post-quantum")]
+    async fn sign_deletion(&self, event_id: &EventId) -> Option<String> {
+        let here = match self.client.event_cache() {
+            Some(cache) => match cache.room(self.room_id()).await {
+                Ok((cache, _drop_handles)) => cache.find_event(event_id).await.ok().flatten(),
+                Err(_) => None,
+            },
+            None => None,
+        };
+        let here = match here {
+            Some(here) => Some(here),
+            // What was sent just now isn't there if nobody looked at the chat since the start.
+            None => self.event(event_id, None).await.ok(),
+        };
+        let names = here.as_ref().map(crate::event_cache::names_here);
+        self.sign_deletion_with(event_id, names.unwrap_or_default()).await
+    }
+
+    /// The same for an event that we know already.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) async fn sign_deletion_of(
+        &self,
+        event_id: &EventId,
+        here: &TimelineEvent,
+    ) -> Option<String> {
+        self.sign_deletion_with(event_id, crate::event_cache::names_here(here)).await
+    }
+
+    #[cfg(feature = "post-quantum")]
+    async fn sign_deletion_with(&self, event_id: &EventId, names: Vec<String>) -> Option<String> {
+        let machine = self.client.olm_machine().await;
+        machine.as_ref()?.sign_deletion(self.room_id(), event_id, names).await
     }
 
     /// Tell the others about a deletion inside the encryption, if the server
@@ -3840,11 +3873,7 @@ impl Room {
         } else {
             return Ok(false);
         }
-        let proof = match self.client.olm_machine().await.as_ref() {
-            Some(machine) => machine.sign_deletion(self.room_id(), event_id).await,
-            None => None,
-        };
-        let Some(reason) = proof else { return Ok(false) };
+        let Some(reason) = self.sign_deletion(event_id).await else { return Ok(false) };
         let content = serde_json::json!({ "event_id": event_id, "reason": reason });
         self.send_raw(crate::event_cache::TOLD_DELETION, content).await?;
         Ok(true)

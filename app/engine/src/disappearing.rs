@@ -29,7 +29,10 @@ use matrix_sdk_ui::sync_service::State as SyncState;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::{Active, Engine, Error, Result, endings::Kept};
+use crate::{
+    Active, Engine, Error, Result,
+    endings::{Kept, Which},
+};
 
 /// Inside the encrypted message: seconds until it disappears.
 pub(crate) const EXPIRES_IN: &str = "io.github.orion2809.expires_in";
@@ -44,7 +47,7 @@ const NOT_SOON: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Ending {
-    room: OwnedRoomId,
+    pub(crate) room: OwnedRoomId,
     /// Milliseconds since 1970.
     at: u64,
     own: bool,
@@ -117,62 +120,62 @@ pub(crate) struct Endings {
     list: tokio::sync::Mutex<Option<Kept>>,
     changed: tokio::sync::Notify,
     /// What someone is taking back right now.
-    at_work: std::sync::Mutex<HashSet<OwnedEventId>>,
+    at_work: std::sync::Mutex<HashSet<Which>>,
     /// Held while the server is asked what it did while this device was away.
     online: Arc<tokio::sync::Mutex<()>>,
     /// Held while the server is asked to delete what has gone from here.
     server: Arc<tokio::sync::Mutex<()>>,
     /// When to ask it again.
-    again: std::sync::Mutex<HashMap<OwnedEventId, Instant>>,
+    again: std::sync::Mutex<HashMap<Which, Instant>>,
     /// Since when this run of the app doubts that they're over.
-    doubted: std::sync::Mutex<HashMap<OwnedEventId, Instant>>,
+    doubted: std::sync::Mutex<HashMap<Which, Instant>>,
 }
 
 impl Endings {
-    fn is_at_work(&self, id: &EventId) -> bool {
-        self.at_work.lock().expect("not poisoned").contains(id)
+    fn is_at_work(&self, which: &Which) -> bool {
+        self.at_work.lock().expect("not poisoned").contains(which)
     }
 
     /// How long until the server is asked again, or nothing if it's time.
-    fn when(&self, id: &EventId) -> Option<Duration> {
+    fn when(&self, which: &Which) -> Option<Duration> {
         let again = self.again.lock().expect("not poisoned");
-        let left = again.get(id)?.saturating_duration_since(Instant::now());
+        let left = again.get(which)?.saturating_duration_since(Instant::now());
         (!left.is_zero()).then_some(left)
     }
 
     /// How long this run of the app has doubted that it's over.
-    fn doubted(&self, id: &EventId) -> Duration {
+    fn doubted(&self, which: &Which) -> Duration {
         let mut doubted = self.doubted.lock().expect("not poisoned");
-        let since = doubted.entry(id.to_owned()).or_insert_with(Instant::now);
+        let since = doubted.entry(which.clone()).or_insert_with(Instant::now);
         since.elapsed()
     }
 
-    fn is_sure_of(&self, id: &EventId) {
-        self.doubted.lock().expect("not poisoned").remove(id);
+    fn is_sure_of(&self, which: &Which) {
+        self.doubted.lock().expect("not poisoned").remove(which);
     }
 
-    fn note_when(&self, id: &EventId, again: Option<Duration>) {
+    fn note_when(&self, which: &Which, again: Option<Duration>) {
         let mut all = self.again.lock().expect("not poisoned");
         match again {
-            Some(again) => drop(all.insert(id.to_owned(), Instant::now() + again)),
-            None => drop(all.remove(id)),
+            Some(again) => drop(all.insert(which.clone(), Instant::now() + again)),
+            None => drop(all.remove(which)),
         }
     }
 }
 
-struct AtWork<'a>(&'a Endings, &'a EventId);
+struct AtWork<'a>(&'a Endings, Which);
 
 impl<'a> AtWork<'a> {
-    fn on(endings: &'a Endings, id: &'a EventId) -> Self {
+    fn on(endings: &'a Endings, which: Which) -> Self {
         let mut all = endings.at_work.lock().expect("not poisoned");
-        all.insert(id.to_owned());
-        Self(endings, id)
+        all.insert(which.clone());
+        Self(endings, which)
     }
 }
 
 impl Drop for AtWork<'_> {
     fn drop(&mut self) {
-        self.0.at_work.lock().expect("not poisoned").remove(self.1);
+        self.0.at_work.lock().expect("not poisoned").remove(&self.1);
     }
 }
 
@@ -480,31 +483,32 @@ impl Engine {
             .change_endings(|all| {
                 let mut later = Vec::new();
                 let now = now();
-                for (id, ending) in all.iter() {
+                for (which, ending) in all.iter() {
                     if ending.at <= now || ending.is_surely_over(latest) {
-                        due.push((id.clone(), ending.clone()));
+                        due.push((which.clone(), ending.clone()));
                         continue;
                     }
                     wait = wait.min(Duration::from_millis(ending.at - now));
                     if ending.doubt.is_some() {
-                        later.push((id.clone(), ending.clone()));
+                        later.push((which.clone(), ending.clone()));
                     }
                 }
                 tell = !later.is_empty();
-                for (id, mut ending) in later {
+                for (which, mut ending) in later {
                     ending.doubt = None;
                     // The hour begins anew with the next doubt.
-                    active.endings.is_sure_of(&id);
-                    all.insert(id, ending);
+                    active.endings.is_sure_of(&which);
+                    all.insert(which.1, ending);
                 }
             })
             .await;
-        for (id, mut ending) in due {
-            if active.endings.is_at_work(&id) {
+        for (which, mut ending) in due {
+            let id = &which.1;
+            if active.endings.is_at_work(&which) {
                 continue;
             }
             if ending.unclear && !crate::clock::is_far_off() {
-                active.reckon_anew(&id, &mut ending).await;
+                active.reckon_anew(id, &mut ending).await;
                 if let Some(left) = ending.at.checked_sub(now()).filter(|left| *left > 0) {
                     wait = wait.min(Duration::from_millis(left));
                     continue;
@@ -513,24 +517,24 @@ impl Engine {
             // What is emptied here can't be brought back. A clock that is wrong for a moment, with
             // a battery that was empty or a date set by hand, is no reason for that.
             let before = ending.doubt;
-            let ran = active.endings.doubted(&id);
+            let ran = active.endings.doubted(&which);
             if ending.is_doubtful(now(), crate::clock::there_for_sure(), latest, ran) {
                 if ending.doubt != before {
-                    active.put_ending(&id, Some(ending)).await;
+                    active.put_ending(&which.0, id, Some(ending)).await;
                     tell = true;
                 }
                 wait = wait.min(TRY_AGAIN);
                 continue;
             }
-            active.endings.is_sure_of(&id);
+            active.endings.is_sure_of(&which);
             let Some(room) = active.client.get_room(&ending.room) else {
-                active.forget_files_of(&id).await;
-                gone.push(id);
+                active.forget_files_of(&ending.room, id).await;
+                gone.push(which);
                 continue;
             };
             // First everything goes from this device. The server can take half a minute for each.
             if !ending.if_begun && !ending.emptied {
-                match active.empty_and_note(&room, &id, &mut ending).await {
+                match active.empty_and_note(&room, id, &mut ending).await {
                     Ok(()) => (),
                     Err(error) => {
                         tracing::warn!("A message that is over is still here: {error}");
@@ -539,9 +543,9 @@ impl Engine {
                     }
                 }
             }
-            match active.endings.when(&id) {
+            match active.endings.when(&which) {
                 Some(later) => wait = wait.min(later),
-                None => at_the_server.push((room, id, ending)),
+                None => at_the_server.push((room, which, ending)),
             }
         }
         // Not here, or what ends meanwhile would wait for it.
@@ -556,12 +560,14 @@ impl Engine {
             let (engine, weak) = (self.clone(), Arc::downgrade(active));
             active.spawn(async move {
                 let _turn = turn;
-                for (room, id, ending) in at_the_server {
+                for (room, which, ending) in at_the_server {
                     let Some(active) = weak.upgrade() else { return };
-                    let again = engine.end_at_the_server(&active, &room, &id, ending).await;
-                    active.endings.note_when(&id, again);
+                    let again = engine
+                        .end_at_the_server(&active, &room, &which.1, ending)
+                        .await;
+                    active.endings.note_when(&which, again);
                     if again.is_none() {
-                        active.change_endings(|all| all.remove(&id)).await;
+                        active.put_ending(&which.0, &which.1, None).await;
                     }
                 }
                 if let Some(active) = weak.upgrade() {
@@ -571,7 +577,7 @@ impl Engine {
         }
         if !gone.is_empty() {
             active
-                .change_endings(|all| gone.iter().for_each(|id| all.remove(id)))
+                .change_endings(|all| gone.iter().for_each(|(room, id)| all.remove(room, id)))
                 .await;
         }
         if tell && let Ok(list) = crate::rooms::room_list(active).await {
@@ -644,7 +650,7 @@ impl Engine {
             }
             ending.edits = left;
             if (ending.told, ending.edits.len()) != before {
-                active.put_ending(id, Some(ending)).await;
+                active.put_ending(room.room_id(), id, Some(ending)).await;
             }
             return next.filter(|_| goes_on);
         }
@@ -656,7 +662,7 @@ impl Engine {
             Err(error) if error.code == TOLD_NOBODY => {
                 ending.untold = true;
                 let at = ending.at;
-                active.put_ending(id, Some(ending)).await;
+                active.put_ending(room.room_id(), id, Some(ending)).await;
                 (now().saturating_sub(at) < 30 * DAY).then_some(NOT_SOON)
             }
             Err(error) => {
@@ -672,7 +678,7 @@ impl Active {
     /// earlier. That it isn't over yet, the server's clock says anyway.
     pub(crate) async fn reckon_endings_anew(&self) {
         self.change_endings(|all| {
-            let earlier = |(id, ending): (&OwnedEventId, &Ending)| {
+            let earlier = |((_, id), ending): (&Which, &Ending)| {
                 let at = crate::clock::here(ending.there?);
                 let ending = ending.clone();
                 (at < ending.at).then(|| (id.clone(), Ending { at, ..ending }))
@@ -697,9 +703,9 @@ impl Active {
     /// Take what a message said off this device, with its edits and files.
     async fn empty_here(&self, room: &Room, id: &EventId, ending: &mut Ending) -> Result<()> {
         if !ending.taken_back {
-            crate::ended::remember(&self.client, id, ending.at).await;
+            crate::ended::remember(room, id, ending.at).await;
         }
-        let are_gone = self.forget_files_of(id).await;
+        let are_gone = self.forget_files_of(room.room_id(), id).await;
         self.drop_what_waits_for(room, id).await;
         for edit in edits_of(room, id).await? {
             if !ending.edits.contains(&edit) {
@@ -740,7 +746,8 @@ impl Active {
         };
         (ending.at, ending.there) = (at, Some(there));
         (ending.unclear, ending.doubt) = (false, None);
-        self.put_ending(id, Some(ending.clone())).await;
+        self.put_ending(&ending.room, id, Some(ending.clone()))
+            .await;
     }
 
     /// A change that got here when this device's clock said that its message is over. It ends the way the
@@ -749,7 +756,7 @@ impl Active {
         let Some((at, there)) = ends(first) else {
             return;
         };
-        if self.ending_of(edit).await.is_some() {
+        if self.ending_of(room.room_id(), edit).await.is_some() {
             return;
         }
         let ending = Ending {
@@ -766,14 +773,14 @@ impl Active {
             untold: false,
             told: false,
         };
-        self.put_ending(edit, Some(ending)).await;
+        self.put_ending(room.room_id(), edit, Some(ending)).await;
         self.endings.changed.notify_one();
     }
 
     /// Call `save_endings` after the last one.
     pub(crate) async fn remember_ending<T>(&self, room: &Room, id: &EventId, event: &Raw<T>) {
         let Some(at) = expires_at(event) else { return };
-        if self.ending_of(id).await.is_some() {
+        if self.ending_of(room.room_id(), id).await.is_some() {
             return;
         }
         let json: Value = event.deserialize_as_unchecked().unwrap_or_default();
@@ -797,7 +804,7 @@ impl Active {
             untold: false,
             told: false,
         };
-        crate::ended::remember(&self.client, id, ending.at).await;
+        crate::ended::remember(room, id, ending.at).await;
         let newest = (id, there, ending.at);
         crate::ended::remember_newest(&self.client, &ending.room, newest).await;
         self.with_endings(async |all| all.insert(id.to_owned(), ending))
@@ -822,11 +829,12 @@ impl Active {
             untold: false,
             told: false,
         };
-        let at_work = AtWork::on(&self.endings, id);
+        let at_work = AtWork::on(&self.endings, (room.room_id().to_owned(), id.to_owned()));
         rest.edits = edits_of(room, id).await?;
         // If it can't be written down, it's still worth a try.
-        let before = self.ending_of(id).await;
-        self.put_ending(id, Some(rest.clone())).await;
+        let before = self.ending_of(room.room_id(), id).await;
+        self.put_ending(room.room_id(), id, Some(rest.clone()))
+            .await;
         let is_gone = is_deleted_here(room, id).await;
         let result = delete_on_the_server(room, id, is_gone, &rest.edits, true).await;
         if result.is_ok() {
@@ -834,7 +842,7 @@ impl Active {
         }
         match &result {
             Ok(true) => {
-                self.forget_files_of(id).await;
+                self.forget_files_of(room.room_id(), id).await;
                 // The server can keep the news of it back. What was said goes from here all the same.
                 let left = match self.empty_here(room, id, &mut rest).await {
                     Ok(()) => None,
@@ -843,26 +851,26 @@ impl Active {
                         Some(rest)
                     }
                 };
-                self.put_ending(id, left).await;
+                self.put_ending(room.room_id(), id, left).await;
             }
             Ok(false) => {
-                self.forget_files_of(id).await;
+                self.forget_files_of(room.room_id(), id).await;
             }
             Err(error) if error.code == TOLD_NOBODY => {
-                self.forget_files_of(id).await;
+                self.forget_files_of(room.room_id(), id).await;
                 if let Err(error) = self.empty_here(room, id, &mut rest).await {
                     tracing::warn!("A deleted message is still here: {error}");
                 }
                 // It goes on from there, also with what didn't work here.
                 rest.untold = true;
-                self.put_ending(id, Some(rest)).await;
+                self.put_ending(room.room_id(), id, Some(rest)).await;
             }
             // An answer that didn't get here says nothing about what the server did.
             Err(error) if error.may_have_worked() && before.is_none() => {
                 rest.if_begun = true;
-                self.put_ending(id, Some(rest)).await;
+                self.put_ending(room.room_id(), id, Some(rest)).await;
             }
-            Err(_) => self.put_ending(id, before).await,
+            Err(_) => self.put_ending(room.room_id(), id, before).await,
         }
         drop(at_work);
         self.endings.changed.notify_one();
@@ -886,7 +894,7 @@ impl Active {
             untold: false,
             told: false,
         };
-        self.put_ending(id, Some(late)).await;
+        self.put_ending(room.room_id(), id, Some(late)).await;
         self.endings.changed.notify_one();
     }
 
@@ -928,10 +936,10 @@ impl Active {
         }
     }
 
-    async fn put_ending(&self, id: &EventId, ending: Option<Ending>) {
+    async fn put_ending(&self, room: &RoomId, id: &EventId, ending: Option<Ending>) {
         self.change_endings(|all| match ending {
             Some(ending) => all.insert(id.to_owned(), ending),
-            None => all.remove(id),
+            None => all.remove(room, id),
         })
         .await;
     }
@@ -943,8 +951,9 @@ impl Active {
             .await;
     }
 
-    async fn ending_of(&self, id: &EventId) -> Option<Ending> {
-        self.with_endings(async |all| all.get(id).cloned()).await
+    async fn ending_of(&self, room: &RoomId, id: &EventId) -> Option<Ending> {
+        self.with_endings(async |all| all.get(room, id).cloned())
+            .await
     }
 
     /// Returns whether all of it is saved.

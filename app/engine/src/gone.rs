@@ -502,7 +502,7 @@ impl Active {
             let mut old = cache.stored_events(id).await.map_err(internal)?;
             old.retain(|event| is_message(event) && is_old(event) && !is_deleted(event.raw()));
             for event in &old {
-                self.forget_all_of(event).await;
+                self.forget_all_of(room, event).await;
             }
             let old: Vec<OwnedEventId> = old
                 .iter()
@@ -569,7 +569,7 @@ impl Active {
             match cache.stored_events(room.room_id()).await {
                 Ok(events) => {
                     for event in events {
-                        self.forget_all_of(&event).await;
+                        self.forget_all_of(room, &event).await;
                     }
                 }
                 // Better the chat without its files than not at all.

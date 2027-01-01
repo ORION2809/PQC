@@ -1378,6 +1378,39 @@ macro_rules! cryptostore_integration_tests {
                 assert!(store.get_outbound_group_session(stays).await.unwrap().is_some());
             }
 
+            /// Whoever has a room key can send it on as one of another room. That one
+            /// must not take the place of the first.
+            #[async_test]
+            async fn test_one_session_id_in_two_rooms() {
+                let dir = "one_session_id_in_two_rooms";
+                let (account, store) = get_loaded_store(dir).await;
+                let [room, other] = [room_id!("!room:localhost"), room_id!("!other:localhost")];
+                let (_, key) = account.create_group_session_pair_with_defaults(room).await;
+                let id = key.session_id().to_owned();
+                let mut passed_on = key.export().await;
+                passed_on.room_id = other.to_owned();
+                let passed_on = InboundGroupSession::from_export(&passed_on).unwrap();
+
+                for one in [key.clone(), passed_on] {
+                    let changes = Changes { inbound_group_sessions: vec![one], ..Default::default() };
+                    store.save_changes(changes).await.unwrap();
+                }
+                assert_eq!(store.get_inbound_group_session(room, &id).await.unwrap(), Some(key.clone()));
+                assert_eq!(store.get_inbound_group_session(other, &id).await.unwrap().unwrap().room_id(), other);
+
+                // What happens to the one leaves the other alone.
+                store.mark_inbound_group_sessions_as_backed_up("1", &[(other, &id)]).await.unwrap();
+                let waiting = store.inbound_group_sessions_for_backup("1", 10).await.unwrap();
+                assert_eq!(waiting, [key.clone()]);
+                store.delete_room_key(other, &id).await.unwrap();
+                assert!(store.get_inbound_group_session(other, &id).await.unwrap().is_none());
+
+                drop(store);
+                let store = get_store(dir, None, false).await;
+                store.load_account().await.unwrap();
+                assert_eq!(store.get_inbound_group_session(room, &id).await.unwrap(), Some(key));
+            }
+
             #[async_test]
             async fn test_one_deleted_key_leaves_the_others() {
                 let dir = "one_deleted_key";

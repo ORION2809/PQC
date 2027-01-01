@@ -23,7 +23,7 @@ use matrix_sdk::{
         MediaRetentionPolicy,
     },
     ruma::{
-        EventId, OwnedEventId, OwnedMxcUri, OwnedUserId, UserId,
+        EventId, OwnedEventId, OwnedMxcUri, OwnedRoomId, OwnedUserId, RoomId, UserId,
         events::room::{
             MediaSource,
             message::{
@@ -40,7 +40,7 @@ use tokio::{
     sync::{Mutex, Notify, Semaphore},
 };
 
-use crate::{Active, Engine, Error, Result, disappearing::now};
+use crate::{Active, Engine, Error, Result, disappearing::now, rooms::place_of};
 
 /// How long a file may take without a single new byte. A whole file has no limit, since nobody
 /// knows how big it is or how slow the line. But a connection can die without a word, and then a
@@ -102,7 +102,7 @@ const WAITING: &[u8] = b"nacre.files.waiting";
 const FETCHED: &[u8] = b"nacre.files.fetched";
 /// Messages that are gone, while a file of theirs couldn't be removed.
 const STILL_HERE: &[u8] = b"nacre.files.still_here";
-/// Followed by the message: which files it names.
+/// Followed by the message, see `Whose::key`: which files it names.
 const OF_MESSAGE: &str = "nacre.files.of.";
 /// Followed by the file: the message that it came with.
 const CAME_WITH: &str = "nacre.files.came_with.";
@@ -231,12 +231,43 @@ async fn has_space(dir: &std::path::Path, size: u64) -> bool {
     fits
 }
 
+/// A message. Two chats can have one with the same ID, if the server wants it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(untagged)]
+enum Whose {
+    In(OwnedRoomId, OwnedEventId),
+    /// As earlier versions wrote it down.
+    Somewhere(OwnedEventId),
+}
+
+impl Whose {
+    fn is(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::In(..), Self::In(..)) => self == other,
+            _ => self.event() == other.event(),
+        }
+    }
+
+    fn event(&self) -> &EventId {
+        match self {
+            Self::In(_, event) | Self::Somewhere(event) => event,
+        }
+    }
+
+    fn key(&self) -> String {
+        match self {
+            Self::In(room, event) => format!("{OF_MESSAGE}{}", place_of(room, event)),
+            Self::Somewhere(event) => format!("{OF_MESSAGE}{event}"),
+        }
+    }
+}
+
 /// Everyone in a chat knows where its files are and can name them again in a message of their own.
 /// So a file belongs to the first message that named it. If that one goes, it stays only as long as somebody
 /// else's message names it too.
 #[derive(Serialize, Deserialize)]
 struct CameWith {
-    message: OwnedEventId,
+    message: Whose,
     /// When the server got the message.
     at: u64,
     /// Who wrote it, if that was remembered.
@@ -269,11 +300,23 @@ impl CameWith {
         is_new
     }
 
+    /// Says whether an earlier version wrote this message down without its chat.
+    fn put_in_its_chat(&mut self, message: &Whose) -> bool {
+        let mut changed = self.message != *message && self.message.is(message);
+        if changed {
+            self.message = message.clone();
+        }
+        for one in &mut self.also {
+            changed |= one.put_in_its_chat(message);
+        }
+        changed
+    }
+
     /// This message goes. What is left of it if another one still names the file, or if it's a later one of the
     /// same person: then the file stays as it is.
-    fn without(mut self, message: &EventId) -> Option<Self> {
-        self.also.retain(|one| one.message != message);
-        if self.message != message {
+    fn without(mut self, message: &Whose) -> Option<Self> {
+        self.also.retain(|one| !one.message.is(message));
+        if !self.message.is(message) {
             return Some(self);
         }
         let mut also = std::mem::take(&mut self.also).into_iter();
@@ -332,7 +375,7 @@ pub(crate) struct Files {
     fetched: Mutex<()>,
     owners: Mutex<()>,
     /// Like STILL_HERE, for when not even that could be saved.
-    still_here: std::sync::Mutex<BTreeSet<OwnedEventId>>,
+    still_here: std::sync::Mutex<BTreeSet<Whose>>,
     turns: Semaphore,
     /// What is on its way right now, so that whoever wants it too waits for that one.
     on_its_way: std::sync::Mutex<BTreeMap<String, Weak<Mutex<()>>>>,
@@ -648,7 +691,7 @@ impl Engine {
         let at = event.origin_server_ts.get().into();
         let files: Vec<_> = sources.iter().map(|one| one.source.clone()).collect();
         let is_new = active
-            .claim_files(&event.event_id, at, &event.sender, files)
+            .claim_files(room.room_id(), &event.event_id, at, &event.sender, files)
             .await;
         if !is_new {
             // The server sends some messages twice.
@@ -1000,24 +1043,28 @@ impl Active {
     /// Says whether that wasn't known yet.
     async fn claim_files(
         &self,
+        room: &RoomId,
         message: &EventId,
         at: u64,
         by: &UserId,
         files: Vec<MediaSource>,
     ) -> bool {
-        let key = format!("{OF_MESSAGE}{message}");
+        let whose = Whose::In(room.to_owned(), message.to_owned());
         let _guard = self.files.owners.lock().await;
-        let Ok(before) = self.saved_for_sure::<OfMessage>(key.as_bytes()).await else {
+        let Ok((key, before)) = self.files_named_by(&whose).await else {
             return false;
         };
-        if let Some(OfMessage::Files(_)) = before {
+        if let Some(OfMessage::Files(known)) = &before {
+            if key != whose.key() && known.iter().map(name).eq(files.iter().map(name)) {
+                self.put_in_its_chat(&whose, &key, known).await;
+            }
             return false;
         }
         for file in &files {
             let key = format!("{CAME_WITH}{}", name(file));
             let own = Some(by) == self.client.user_id();
             let this = CameWith {
-                message: message.to_owned(),
+                message: whose.clone(),
                 at,
                 by: Some(by.to_owned()),
                 also: vec![],
@@ -1044,8 +1091,39 @@ impl Active {
         true
     }
 
+    /// What is written down of a message, and where that stands or is to stand.
+    async fn files_named_by(&self, message: &Whose) -> Result<(String, Option<OfMessage>)> {
+        let key = message.key();
+        let known: Option<OfMessage> = self.saved_for_sure(key.as_bytes()).await?;
+        if known.is_none() {
+            let earlier = Whose::Somewhere(message.event().to_owned()).key();
+            if let Some(known) = self.saved_for_sure(earlier.as_bytes()).await? {
+                return Ok((earlier, Some(known)));
+            }
+        }
+        Ok((key, known))
+    }
+
+    /// An earlier version wrote down which files came with a message, but not in which chat that is. This
+    /// message names just these.
+    async fn put_in_its_chat(&self, message: &Whose, earlier: &str, files: &[MediaSource]) {
+        for file in files {
+            let key = format!("{CAME_WITH}{}", name(file));
+            let Ok(Some(mut first)) = self.saved_for_sure::<CameWith>(key.as_bytes()).await else {
+                continue;
+            };
+            if first.put_in_its_chat(message) {
+                self.save(key.as_bytes(), &first).await;
+            }
+        }
+        self.save(message.key().as_bytes(), &OfMessage::Files(files.to_vec()))
+            .await;
+        let store = self.client.state_store();
+        let _ = store.remove_custom_value(earlier.as_bytes()).await;
+    }
+
     /// The same for a message that didn't just arrive.
-    pub(crate) async fn claim_files_in(&self, event: &EventTimelineItem) {
+    pub(crate) async fn claim_files_in(&self, room: &RoomId, event: &EventTimelineItem) {
         // As it was sent. An edit is a message of its own, and a later one.
         let first = event.original_json();
         let first =
@@ -1057,12 +1135,12 @@ impl Active {
         if !files.is_empty() {
             let files = files.into_iter().map(|one| one.source).collect();
             let at = event.timestamp().get().into();
-            self.claim_files(id, at, event.sender(), files).await;
+            self.claim_files(room, id, at, event.sender(), files).await;
         }
     }
 
     /// Everything that is kept about a message apart from the message itself, which is going too.
-    pub(crate) async fn forget_all_of(&self, event: &TimelineEvent) {
+    pub(crate) async fn forget_all_of(&self, room: &Room, event: &TimelineEvent) {
         let Some(id) = event.event_id() else { return };
         // A message from before this was remembered, or that nobody has looked at yet.
         let content = event.raw().get_field::<RoomMessageEventContent>("content");
@@ -1072,12 +1150,12 @@ impl Active {
             if !files.is_empty() {
                 let at = event.timestamp().map_or(0, |at| at.get().into());
                 if let Some(by) = event.sender() {
-                    self.claim_files(&id, at, &by, files).await;
+                    self.claim_files(room.room_id(), &id, at, &by, files).await;
                 }
             }
         }
-        self.forget_files_of(&id).await;
-        crate::ended::forget(&self.client, &id).await;
+        self.forget_files_of(room.room_id(), &id).await;
+        crate::ended::forget(room, &id).await;
     }
 
     /// Whether a message here names this file.
@@ -1102,13 +1180,17 @@ impl Active {
     }
 
     /// Says whether all of them are gone.
-    pub(crate) async fn forget_files_of(&self, message: &EventId) -> bool {
-        let key = format!("{OF_MESSAGE}{message}");
+    pub(crate) async fn forget_files_of(&self, room: &RoomId, message: &EventId) -> bool {
+        let message = Whose::In(room.to_owned(), message.to_owned());
+        self.forget_files(&message).await
+    }
+
+    async fn forget_files(&self, message: &Whose) -> bool {
         let store = self.client.state_store();
         let _guard = self.files.owners.lock().await;
         // Those that couldn't be removed. What is known of them stays, so that they go the next time.
         let mut left_here = Vec::new();
-        let Ok(known) = self.saved_for_sure::<OfMessage>(key.as_bytes()).await else {
+        let Ok((key, known)) = self.files_named_by(message).await else {
             self.is_still_here(message).await;
             return false;
         };
@@ -1156,14 +1238,14 @@ impl Active {
         false
     }
 
-    async fn is_still_here(&self, message: &EventId) {
+    async fn is_still_here(&self, message: &Whose) {
         let (mut later, is_sure) = self.still_here().await;
-        later.insert(message.to_owned());
+        later.insert(message.clone());
         self.note_still_here(later, is_sure).await;
     }
 
     /// And whether that's all of them.
-    async fn still_here(&self) -> (BTreeSet<OwnedEventId>, bool) {
+    async fn still_here(&self) -> (BTreeSet<Whose>, bool) {
         let saved = self.saved_for_sure(STILL_HERE).await;
         let is_sure = saved.is_ok();
         let mut all: BTreeSet<_> = saved.ok().flatten().unwrap_or_default();
@@ -1172,7 +1254,7 @@ impl Active {
         (all, is_sure)
     }
 
-    async fn note_still_here(&self, all: BTreeSet<OwnedEventId>, is_sure: bool) {
+    async fn note_still_here(&self, all: BTreeSet<Whose>, is_sure: bool) {
         // Those that can't be read right now would be written over.
         if is_sure {
             self.save(STILL_HERE, &all).await;
@@ -1185,7 +1267,7 @@ impl Active {
         let (before, _) = self.still_here().await;
         let mut gone = BTreeSet::new();
         for message in before {
-            if self.forget_files_of(&message).await {
+            if self.forget_files(&message).await {
                 gone.insert(message);
             }
         }
@@ -1208,12 +1290,12 @@ mod tests {
     #[test]
     fn a_file_stays_as_long_as_somebody_elses_message_names_it() {
         let named = |message: &str, at, by: &str| CameWith {
-            message: message.try_into().unwrap(),
+            message: Whose::Somewhere(message.try_into().unwrap()),
             at,
             by: Some(by.try_into().unwrap()),
             also: vec![],
         };
-        let id = |name: &str| OwnedEventId::try_from(name).unwrap();
+        let id = |name: &str| Whose::Somewhere(name.try_into().unwrap());
         let (alice, bob) = ("@alice:example.org", "@bob:example.org");
         let mut file = named("$alices", 10, alice);
         assert!(file.hear(named("$bobs", 5, bob)));
@@ -1232,6 +1314,27 @@ mod tests {
         let file = file.without(&id("$bobs")).unwrap();
         assert_eq!(file.message, id("$alices"));
         assert!(file.without(&id("$alices")).is_none());
+    }
+
+    /// The server gives a message of another chat the same ID, and empties that one.
+    #[test]
+    fn a_file_belongs_to_a_message_of_its_own_chat() {
+        let of = |room: &str| Whose::In(room.try_into().unwrap(), "$same".try_into().unwrap());
+        let (here, there) = (of("!here:x"), of("!there:x"));
+        assert_ne!(here.key(), there.key());
+        let mut file: CameWith =
+            serde_json::from_value(json!({ "message": here, "at": 1 })).unwrap();
+        file = file.without(&there).unwrap();
+        assert!(file.without(&here).is_none());
+        // Written down by an earlier version, and then the message showed up in its chat.
+        let mut file: CameWith =
+            serde_json::from_value(json!({ "message": "$same", "at": 1 })).unwrap();
+        assert!(file.put_in_its_chat(&here));
+        assert!(!file.put_in_its_chat(&there));
+        assert!(file.without(&there).is_some());
+        let file: CameWith =
+            serde_json::from_value(json!({ "message": "$same", "at": 1 })).unwrap();
+        assert!(file.without(&here).is_none());
     }
 
     #[test]

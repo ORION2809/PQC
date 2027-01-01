@@ -1385,7 +1385,8 @@ impl Encryption {
     }
 
     /// Not part of the upstream SDK: whether this user signed the deletion of an
-    /// event, going by the reason that came with it.
+    /// event, going by the reason that came with it. It's about one that came here
+    /// without its words, so nobody can say which message it was.
     #[cfg(feature = "post-quantum")]
     pub async fn is_deletion_signed(
         &self,
@@ -1396,7 +1397,7 @@ impl Encryption {
     ) -> bool {
         let olm = self.client.olm_machine().await;
         let Some(olm) = olm.as_ref() else { return false };
-        olm.is_deletion_signed(user_id, room_id, event_id, reason).await
+        olm.is_deletion_signed(user_id, room_id, event_id, &Default::default(), reason).await
     }
 
     /// Not part of the upstream SDK: forget one of them. The backup may have it

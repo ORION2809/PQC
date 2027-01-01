@@ -181,7 +181,7 @@ pub(crate) struct Active {
     pub names: sent::Names,
     pub renamed: names::Renamed,
     /// Who may have the words of a message though they came after it, because the user said so.
-    pub may_have: std::sync::Mutex<HashMap<matrix_sdk::ruma::OwnedEventId, Vec<OwnedUserId>>>,
+    pub may_have: std::sync::Mutex<sent::MayHave>,
     /// A chat was muted or not, and the server's rule doesn't say so yet.
     pub rules: Arc<tokio::sync::Notify>,
     pub reads: reads::Reads,

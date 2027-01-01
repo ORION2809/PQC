@@ -56,6 +56,10 @@ impl From<VaultError> for Error {
     fn from(error: VaultError) -> Self {
         match error {
             VaultError::WrongPasscode => Self::new("wrong_passcode", "That passcode isn’t right."),
+            VaultError::Newer => Self::new(
+                "storage",
+                "A newer version of Nacre was used on this device. Your chats are all there. Install the newest version to open them.",
+            ),
             VaultError::Damaged => Self::new(
                 "damaged",
                 "What Nacre keeps on this device can’t be opened.",
@@ -287,10 +291,7 @@ pub(crate) fn of_a_store(error: &(dyn std::error::Error + 'static)) -> Error {
         .any(|error| error.to_string().contains("from a newer version"));
     if newer {
         tracing::warn!("{error}");
-        return Error::new(
-            "storage",
-            "A newer version of Nacre was used on this device. Your chats are all there. Install the newest version to open them.",
-        );
+        return VaultError::Newer.into();
     }
     tracing::warn!("The databases don't open right now: {error}");
     Error::new(

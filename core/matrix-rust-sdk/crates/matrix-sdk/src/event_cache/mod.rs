@@ -80,6 +80,7 @@ mod tasks;
 
 #[cfg(feature = "e2e-encryption")]
 #[cfg(feature = "post-quantum")]
+pub(crate) use known_events::names_here;
 pub use known_events::{TOLD_DELETION, waiting::Deletion};
 pub use redecryptor::{DecryptionRetryRequest, RedecryptorReport};
 

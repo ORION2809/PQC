@@ -14,22 +14,30 @@ use crate::{disappearing::on_this_device, rooms};
 const PREFIX: &str = "nacre.ended/";
 const NEWEST: &str = "nacre.newest_ending/";
 
-fn key(event: &EventId) -> Vec<u8> {
+fn key(room: &Room, event: &EventId) -> Vec<u8> {
+    format!("{PREFIX}{}", rooms::place_of(room.room_id(), event)).into_bytes()
+}
+
+/// How earlier versions wrote it down: for every chat that has an event with this ID.
+fn earlier_key(event: &EventId) -> Vec<u8> {
     format!("{PREFIX}{event}").into_bytes()
 }
 
-pub(crate) async fn remember(client: &Client, event: &EventId, at: u64) {
-    let saved = client
+pub(crate) async fn remember(room: &Room, event: &EventId, at: u64) {
+    let saved = room
+        .client()
         .state_store()
-        .set_custom_value(&key(event), at.to_string().into_bytes())
+        .set_custom_value(&key(room, event), at.to_string().into_bytes())
         .await;
     if let Err(error) = saved {
         tracing::warn!("When a message ends couldn't be saved: {error}");
     }
 }
 
-pub(crate) async fn forget(client: &Client, event: &EventId) {
-    let _ = client.state_store().remove_custom_value(&key(event)).await;
+pub(crate) async fn forget(room: &Room, event: &EventId) {
+    for key in [key(room, event), earlier_key(event)] {
+        let _ = room.client().state_store().remove_custom_value(&key).await;
+    }
 }
 
 fn newest_of(room: &RoomId) -> Vec<u8> {
@@ -115,10 +123,14 @@ pub(crate) async fn forget_newest(client: &Client, room: &RoomId) {
 }
 
 /// When this message ended or will end, in milliseconds since 1970.
-pub(crate) async fn end_of(client: &Client, event: &EventId) -> Option<u64> {
-    let saved = client.state_store().get_custom_value(&key(event)).await;
-    let saved = saved.ok().flatten()?;
-    std::str::from_utf8(&saved).ok()?.parse().ok()
+pub(crate) async fn end_of(room: &Room, event: &EventId) -> Option<u64> {
+    for key in [key(room, event), earlier_key(event)] {
+        let saved = room.client().state_store().get_custom_value(&key).await;
+        if let Some(saved) = saved.ok().flatten() {
+            return std::str::from_utf8(&saved).ok()?.parse().ok();
+        }
+    }
+    None
 }
 
 /// Gives deleted messages that had an end the same `expires_at` as before, so that the interface
@@ -132,7 +144,7 @@ pub(crate) async fn mark(room: &Room, items: impl Iterator<Item = &mut Value>) {
             && let Some(event) = item["reply"]["event"].as_str()
             && let Ok(event) = OwnedEventId::try_from(event)
         {
-            let mut end = end_of(&room.client(), &event).await;
+            let mut end = end_of(room, &event).await;
             if end.is_none()
                 && !was_open(room, &event).await
                 && let Some(times) = times_of(room, &event).await
@@ -152,7 +164,7 @@ pub(crate) async fn mark(room: &Room, items: impl Iterator<Item = &mut Value>) {
         let Some(event) = event.and_then(|id| OwnedEventId::try_from(id).ok()) else {
             continue;
         };
-        let mut end = end_of(&room.client(), &event).await;
+        let mut end = end_of(room, &event).await;
         // One that this device had open would have left its end here. Somebody took that one back.
         if end.is_none() && !was_open(room, &event).await {
             end = guess(item, how_long(room, item, &mut lasts).await);

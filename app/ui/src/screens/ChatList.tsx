@@ -173,7 +173,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
             <h2 className="list-heading">Messages</h2>
             <ul>
               {found.map((message) => (
-                <li key={message.event}>
+                <li key={`${message.room} ${message.event}`}>
                   <button type="button" className="chat-row" onClick={() => openChat(message.room, message.event)}>
                     <Avatar name={message.room_name} seed={names.get(message.room)?.contact ?? message.room} url={names.get(message.room)?.avatar} />
                     <span className="chat-main">

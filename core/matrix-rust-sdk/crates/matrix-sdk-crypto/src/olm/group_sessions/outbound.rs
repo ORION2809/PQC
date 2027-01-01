@@ -656,6 +656,12 @@ impl OutboundGroupSession {
                 skip_serializing_if = "std::ops::Not::not"
             )]
             signed_deletions: bool,
+            // The name is `NAMED_DELETIONS`.
+            #[serde(
+                rename = "io.github.orion2809.named_deletions",
+                skip_serializing_if = "std::ops::Not::not"
+            )]
+            named_deletions: bool,
             // The name is `AFTER`.
             #[serde(rename = "io.github.orion2809.after", skip_serializing_if = "Option::is_none")]
             after: Option<After<'a>>,
@@ -675,6 +681,7 @@ impl OutboundGroupSession {
             content,
             room_id: &self.room_id,
             signed_deletions: marks.signed_deletions,
+            named_deletions: marks.signed_deletions,
             after: match marks.after {
                 [] => None,
                 [name] => Some(After::One(name)),

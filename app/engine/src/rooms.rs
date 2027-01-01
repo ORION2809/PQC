@@ -2872,6 +2872,12 @@ async fn avatar(room: &Room, contact: Option<&UserId>) -> Option<String> {
     names::picture_of(room.own_user_id(), contact, of_room.or(theirs))
 }
 
+/// The name of an event for what is written down about it. Its ID alone isn't one: the server can give
+/// an event of another chat the same. The length says where the chat's ID ends.
+pub(crate) fn place_of(room: &RoomId, event: &EventId) -> String {
+    format!("{}.{room}{event}", room.as_str().len())
+}
+
 /// The newest message was deleted because its time was over.
 async fn has_ended(room: &Room) -> bool {
     let BaseLatest::Remote(event) = std::ops::Deref::deref(room).latest_event() else {
@@ -2880,7 +2886,7 @@ async fn has_ended(room: &Room) -> bool {
     let Some(id) = event.event_id() else {
         return false;
     };
-    let end = ended::end_of(&room.client(), id).await;
+    let end = ended::end_of(room, id).await;
     end.is_some_and(|end| end <= crate::disappearing::now())
 }
 

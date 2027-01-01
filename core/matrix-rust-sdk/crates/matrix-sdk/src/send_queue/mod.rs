@@ -672,7 +672,12 @@ async fn redact_own_event(
     };
 
     if same && event.sender().as_deref() == Some(room.own_user_id()) {
-        room.redact(event_id, reason, transaction_id).await?;
+        // This device may not have it under that ID yet.
+        #[cfg(feature = "post-quantum")]
+        let signed = room.sign_deletion_of(event_id, &event).await;
+        #[cfg(not(feature = "post-quantum"))]
+        let signed = None::<String>;
+        room.redact(event_id, reason.or(signed.as_deref()), transaction_id).await?;
     } else {
         debug!(%event_id, "the server doesn't have the cancelled event");
     }
@@ -1212,8 +1217,11 @@ impl RoomSendQueue {
                                         room.client().olm_machine().await.as_ref()
                                     && machine.signs_deletions().await
                                 {
-                                    use matrix_sdk_base::crypto::SIGNED_DELETIONS;
+                                    use matrix_sdk_base::crypto::{
+                                        NAMED_DELETIONS, SIGNED_DELETIONS,
+                                    };
                                     event[SIGNED_DELETIONS] = true.into();
+                                    event[NAMED_DELETIONS] = true.into();
                                 }
                                 // If the answer to an earlier try got lost, the server has the
                                 // words from that one, in another place. So all are kept.

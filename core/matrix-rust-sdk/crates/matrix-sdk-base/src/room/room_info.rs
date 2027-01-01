@@ -1491,12 +1491,21 @@ pub fn apply_redaction(
         }
     };
 
+    // Not part of the upstream SDK: which message it was. Our own deletion of it,
+    // which can go out later, says so.
+    #[cfg(feature = "e2e-encryption")]
+    let names = [matrix_sdk_crypto::olm::PLACE, matrix_sdk_crypto::olm::PLACES]
+        .map(|name| event_json.remove_entry(name));
+
     let redact_result = redact_in_place(&mut event_json, rules, Some(redacted_because));
 
     if let Err(e) = redact_result {
         warn!("Failed to redact event: {e}");
         return None;
     }
+
+    #[cfg(feature = "e2e-encryption")]
+    event_json.extend(names.into_iter().flatten());
 
     let raw = Raw::new(&event_json).expect("CanonicalJsonObject must be serializable");
     Some(raw.cast_unchecked())

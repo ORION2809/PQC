@@ -255,7 +255,7 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
       mentions.current = new Map(editing.item.mentions?.map((user) => [user, then.get(user) ?? nameOf(user)]))
       const ids = idsOf(editing.item)
       // It was changed since, on another device for example. Going on from the older words would undo that.
-      const half = ids.map((id) => halfChanged.get(id)).find(Boolean)
+      const half = ids.map((id) => halfChanged.get(id)).find((one) => one?.room === room.id)
       const fits = half && [null, editing.item.text ?? ''].includes(half.from)
       if (half && !fits) say('This message was changed since then, so your unfinished change isn’t used.')
       setText(fits ? half.text : (editing.item.text ?? ''))

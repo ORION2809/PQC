@@ -22,7 +22,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use matrix_sdk::{
     Client, Room,
     deserialized_responses::{EncryptionInfo, VerificationLevel, VerificationState},
-    ruma::{OwnedUserId, UserId, events::AnySyncTimelineEvent, serde::Raw},
+    ruma::{OwnedRoomId, OwnedUserId, RoomId, UserId, events::AnySyncTimelineEvent, serde::Raw},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -452,35 +452,36 @@ pub(crate) fn picture_of(own: &UserId, user: &UserId, server: Option<String>) ->
     }
 }
 
-/// The pictures of groups that somebody in them signed: address and hash, for each account.
-static OF_GROUPS: LazyLock<RwLock<HashMap<OwnedUserId, BTreeSet<(String, String)>>>> =
+/// The pictures of groups that somebody in them signed: group, address and hash.
+type OfGroups = BTreeSet<(OwnedRoomId, String, String)>;
+/// For each account.
+static OF_GROUPS: LazyLock<RwLock<HashMap<OwnedUserId, OfGroups>>> =
     LazyLock::new(Default::default);
 
-pub(crate) fn lies_there(own: &UserId, picture: &Picture) {
-    let place = (picture.url.clone(), picture.hash.clone());
+pub(crate) fn lies_there(own: &UserId, room: &RoomId, picture: &Picture) {
+    let place = (room.to_owned(), picture.url.clone(), picture.hash.clone());
     let mut all = OF_GROUPS.write().expect("not poisoned");
     all.entry(own.to_owned()).or_default().insert(place);
 }
 
 /// Whether these bytes are the picture of this person, or of a group, that somebody said lies there. If nobody
-/// said anything about it, there's nothing to compare. For a person only their own word counts: anybody else could
-/// say something wrong about that address, and nobody would see the face any more.
-pub(crate) fn is_that_picture(
-    own: &UserId,
-    person: Option<&UserId>,
-    url: &str,
-    bytes: &[u8],
-) -> bool {
+/// said anything about it, there's nothing to compare. For a person only their own word counts, and for a group only
+/// what was said in it: anybody else could say something wrong about that address, and nobody would see the
+/// face any more.
+pub(crate) fn is_that_picture(own: &UserId, of: Option<&str>, url: &str, bytes: &[u8]) -> bool {
     let (heard, groups) = (
         HEARD.read().expect("not poisoned"),
         OF_GROUPS.read().expect("not poisoned"),
     );
+    let person = of.and_then(|of| <&UserId>::try_from(of).ok());
+    let room = of.and_then(|of| <&RoomId>::try_from(of).ok());
     let of_person = heard.get(own).zip(person);
     let of_person = of_person.and_then(|(names, person)| names.get(person)?.picture.as_ref());
     let of_person = of_person.map(|picture| (&picture.url, &picture.hash));
     let of_groups = groups.get(own).filter(|_| person.is_none());
     let of_groups = of_groups.into_iter().flatten();
-    let of_groups = of_groups.map(|(url, hash)| (url, hash));
+    let of_groups = of_groups.filter(|(of, ..)| room.is_none_or(|room| of == room));
+    let of_groups = of_groups.map(|(_, url, hash)| (url, hash));
     let mut said = of_person
         .into_iter()
         .chain(of_groups)
@@ -535,7 +536,7 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
-    use matrix_sdk::ruma::user_id;
+    use matrix_sdk::ruma::{RoomId, UserId, room_id, user_id};
 
     use super::{HEARD, Names, Picture, Said, hear, is_that_picture, lies_there};
 
@@ -664,9 +665,14 @@ mod tests {
     fn only_the_picture_that_was_said_is_shown() {
         let own = user_id!("@own:pictures");
         let face = Picture::of("mxc://x/group", b"a group");
+        let [crew, other] = [room_id!("!crew:x"), room_id!("!other:x")];
+        let of = |room: &RoomId, url, bytes| is_that_picture(own, Some(room.as_str()), url, bytes);
         let is_that_picture = |own, url: &str, bytes| is_that_picture(own, None, url, bytes);
         assert!(is_that_picture(own, &face.url, b"anything"));
-        lies_there(own, &face);
+        lies_there(own, crew, &face);
+        assert!(!of(crew, &face.url, b"another one"));
+        // Somebody in another group said something wrong about it there.
+        assert!(of(other, &face.url, b"another one"));
         assert!(is_that_picture(own, &face.url, b"a group"));
         assert!(!is_that_picture(own, &face.url, b"another one"));
         assert!(is_that_picture(own, "mxc://x/else", b"another one"));
@@ -683,7 +689,8 @@ mod tests {
         word.picture = picture;
         assert!(hear(&mut names, eve, word, 100_000_000));
         HEARD.write().unwrap().insert(own.to_owned(), names);
-        let is_bobs = |person| is_that_picture(own, Some(person), "mxc://x/bob", b"Bob");
+        let is_bobs =
+            |person: &UserId| is_that_picture(own, Some(person.as_str()), "mxc://x/bob", b"Bob");
         assert!(is_bobs(bob));
         assert!(!is_bobs(eve));
     }
