@@ -539,11 +539,13 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
     }
   }
 
-  const add = (list: FileList | File[] | null | undefined) => {
+  /** `more`: so many that nobody even read. */
+  const add = (list: FileList | File[] | null | undefined, more = 0) => {
     if (!list?.length) return
     // Whoever drags a second photo into the window wants to send both.
     const all = [...waiting.current, ...list]
-    if (all.length > MOST_FILES) say(`${MOST_FILES} files can go at a time, so ${all.length === MOST_FILES + 1 ? 'the last one is' : `the last ${all.length - MOST_FILES} are`} left out.`, 'error')
+    const over = all.length + more - MOST_FILES
+    if (more || over > 0) say(`${MOST_FILES} files can go at a time, so ${over === 1 ? 'the last one is' : `the last ${over} are`} left out.`, 'error')
     setFiles((waiting.current = all.slice(0, MOST_FILES)))
   }
   const taker = useRef((_: File[]) => {})
@@ -575,8 +577,8 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
     }
     view.addEventListener('dragover', over)
     view.addEventListener('drop', drop)
-    const stop = watchDrops((files, unread) => {
-      add(files)
+    const stop = watchDrops((files, unread, more) => {
+      add(files, more)
       if (unread) say(`${unread === 1 ? 'One file' : `${unread} files`} can’t be read, or ${unread === 1 ? 'is' : 'are'} too large to send.`, 'error')
     })
     return () => {

@@ -784,8 +784,9 @@ document.addEventListener('visibilitychange', () => {
 })
 // A computer that slept shows the same page as before, only that its clock has jumped.
 setInterval(() => {
-  if (Date.now() - awake > LONG && !document.hidden) wake()
-  if (!document.hidden) awake = Date.now()
+  // On a computer the app goes on behind other windows. There it looks at the clock once a minute.
+  if (Date.now() - awake > (document.hidden ? 5 * LONG : LONG) && !(PHONE && document.hidden)) wake()
+  if (!(PHONE && document.hidden)) awake = Date.now()
 }, 5000)
 /** Told once for each chat and person, until the app locks or starts again. */
 const told = new Set<string>()

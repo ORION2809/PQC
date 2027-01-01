@@ -837,8 +837,15 @@ pub fn filter_timeline_event(
                     current_value_event_id,
                 ),
 
-                // The event has been redacted.
-                None => filter_continue(),
+                // The event has been redacted. Where that was done on this device alone, because its
+                // time was over, no redaction follows that would say so.
+                None => {
+                    if current_value_event_id.is_some_and(|id| **id == *message_like_event.event_id()) {
+                        filter_continue_with_erasing()
+                    } else {
+                        filter_continue()
+                    }
+                }
             }
         }
 
@@ -1104,6 +1111,27 @@ mod filter_tests {
             }
             is not a candidate
         );
+    }
+
+    #[test]
+    fn test_redacted_current_value() {
+        let user_id = user_id!("@mnt_io:matrix.org");
+        let event_id = event_id!("$ev0");
+        let event = EventFactory::new()
+            .sender(user_id)
+            .room(ruma::room_id!("!r0"))
+            .redacted(user_id, ruma::events::room::message::RedactedRoomMessageEventContent::new())
+            .event_id(event_id)
+            .into_event();
+
+        for (current, erased) in [(Some(event_id.to_owned()), true), (Some(event_id!("$ev1").to_owned()), false), (None, false)] {
+            assert_matches!(
+                filter_timeline_event(&event, current.as_ref(), user_id, None),
+                ControlFlow::Continue(FilterContinue { current_value_must_be_erased, .. }) => {
+                    assert_eq!(current_value_must_be_erased, erased);
+                }
+            );
+        }
     }
 
     #[test]

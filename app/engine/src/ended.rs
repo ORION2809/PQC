@@ -170,7 +170,15 @@ pub(crate) async fn mark(room: &Room, items: impl Iterator<Item = &mut Value>) {
         let mut end = end_of(room, &event).await;
         // One that this device had open would have left its end here. Somebody took that one back.
         if end.is_none() && !was_open(room, &event).await {
-            end = guess(item, how_long(room, item, &mut lasts).await);
+            let lasts = how_long(room, item, &mut lasts).await;
+            end = guess(item, lasts);
+            // Somebody took it back before its time. The line about that goes when the message would have,
+            // as on the devices that had it open.
+            if end.is_none()
+                && let Some(end) = end_by(item, lasts)
+            {
+                item["expires_at"] = json!(end);
+            }
         }
         if let Some(end) = end {
             item["expires_at"] = json!(end);
@@ -240,10 +248,12 @@ pub(crate) async fn is_proven(room: &Room, id: &EventId) -> bool {
 
 /// Deleted after just the time that messages last in this chat, or later: then it ended by itself.
 fn guess(item: &Value, lasts: Option<u64>) -> Option<u64> {
-    let end = item["at"]
-        .as_u64()?
-        .checked_add(lasts?.checked_mul(1000)?)?;
+    let end = end_by(item, lasts)?;
     (item["deleted_at"].as_u64()? + NEARLY >= end).then_some(end)
+}
+
+fn end_by(item: &Value, lasts: Option<u64>) -> Option<u64> {
+    item["at"].as_u64()?.checked_add(lasts?.checked_mul(1000)?)
 }
 
 #[cfg(test)]

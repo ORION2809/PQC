@@ -8,7 +8,7 @@ import { app, attempt, connection, kept, newRecovery, readAlong, recoveryInSetti
 import { shortName, counted } from '../format'
 import { AskSignOut } from '../parts/SignOut'
 import type { AppState } from '../types'
-import { clearCopy, clearOnReturn, copySecret, PHONE, saveFile } from '../system'
+import { clearCopy, clearOnReturn, copySecret, LINUX, MAC, PHONE, saveFile } from '../system'
 
 const server = kept('server', '', true)
 
@@ -667,7 +667,7 @@ export function Damaged() {
   const elsewhere = gone && !PHONE
   return (
     <Frame title="This device lost its key." lead={elsewhere ? 'Your chats are still here, but the key storage of this computer doesn’t have the key that opens them.' : 'Nacre can’t open what it keeps here. That happens when files of the app were damaged or moved to another device.'}>
-      <p>{elsewhere ? 'That happens when you sign in to another desktop than before, because it has a key storage of its own. Go back to the one that you used, and everything is there again. Otherwise clear this device, sign in with your password, and approve it with your recovery key.' : 'If you have a copy of the app’s folder from after the last change of your passcode, put it back and start Nacre again. Otherwise clear this device, sign in with your password, and approve it with your recovery key.'}</p>
+      <p>{elsewhere && !LINUX ? `That happens when ${MAC ? 'the Keychain' : 'the Credential Manager of Windows'} was reset, or the entry of Nacre in it was deleted. If you have a backup of it, put it back and press “Try again”. Otherwise clear this device, sign in with your password, and approve it with your recovery key.` : elsewhere ? 'That happens when you sign in to another desktop than before, because it has a key storage of its own. Go back to the one that you used, and everything is there again. Otherwise clear this device, sign in with your password, and approve it with your recovery key.' : 'If you have a copy of the app’s folder from after the last change of your passcode, put it back and start Nacre again. Otherwise clear this device, sign in with your password, and approve it with your recovery key.'}</p>
       <Button look="main" wide onClick={() => void refresh()}>Try again</Button>
       <Button look="danger" wide onClick={() => setSure(true)}>Clear this device</Button>
       {sure && (

@@ -172,6 +172,7 @@ impl Engine {
             "rooms.info" => {
                 let RoomArg { room } = parse(args)?;
                 let room = self.room(&active, &room)?;
+                self.hear_the_timer(&active, &room);
                 let info = info(&room).await?;
                 if info["complete"] == false {
                     self.say_when_all_are_known(&active, &room);
@@ -1175,27 +1176,43 @@ impl Engine {
                     let setting = setting(&event);
                     let weak = account.clone();
                     active.spawn(async move {
-                        // Mostly the word comes with it.
-                        tokio::time::sleep(Duration::from_secs(3)).await;
-                        if !matches!(timer::is_behind(&room, &setting).await, Ok(true)) {
-                            return;
-                        }
-                        match timer::catch_up(&room, &id).await {
-                            Ok(true) => (),
-                            Ok(false) => return,
-                            Err(error) => {
-                                tracing::info!(
-                                    "Who set how long messages stay isn't here: {error}"
-                                );
+                        // Mostly the word comes with it. Later its key can still come, or the line.
+                        for wait in [3, 12, 60] {
+                            tokio::time::sleep(Duration::from_secs(wait)).await;
+                            if !matches!(timer::is_behind(&room, &setting).await, Ok(true)) {
                                 return;
                             }
-                        }
-                        if let Some(active) = weak.upgrade() {
-                            engine.somebody_has_a_name(&active);
+                            if matches!(timer::catch_up(&room, &id).await, Ok(true)) {
+                                if let Some(active) = weak.upgrade() {
+                                    engine.somebody_has_a_name(&active);
+                                }
+                                return;
+                            }
                         }
                     });
                 }
             });
+    }
+
+    /// The same for a chat that somebody opens. Whoever set the time can have had new keys then, which
+    /// this person has only accepted since.
+    pub(crate) fn hear_the_timer(&self, active: &Arc<Active>, room: &Room) {
+        let (engine, weak, room) = (self.clone(), Arc::downgrade(active), room.clone());
+        active.spawn(async move {
+            let Some(event) = disappearing_event(&room).await else {
+                return;
+            };
+            let id = event["event_id"].as_str();
+            let Some(id) = id.and_then(|id| EventId::parse(id).ok()) else {
+                return;
+            };
+            if matches!(timer::is_behind(&room, &setting(&event)).await, Ok(true))
+                && matches!(timer::catch_up(&room, &id).await, Ok(true))
+                && let Some(active) = weak.upgrade()
+            {
+                engine.somebody_has_a_name(&active);
+            }
+        });
     }
 
     async fn list_news(&self, active: &Active, changed: Option<&BTreeSet<OwnedRoomId>>) {

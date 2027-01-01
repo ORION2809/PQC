@@ -129,6 +129,8 @@ export function useNotifications(state: AppState) {
         // More are unread, and the newest words are the old ones: there's one that can't be opened, or not yet.
         const closed = isNew && !room.invited && performance.now() - begun > BEGINS && old?.at === room.at && Math.abs(Date.now() - words.seen) > 3000
         if (closed && (at === undefined || shown.get(room.id)?.older)) lookAgain(room.id, me, room.at)
+        // After a break, others that were over before they came are still counted for a moment.
+        else if (isNew && !room.invited && room.preview?.content.kind === 'disappeared') lookAgain(room.id, me)
         else if (isNew && (room.invited || at !== (room.at ?? 0)) && isForNow(room)) announce(room, me)
         else if (isNew && room.preview?.own && room.unread > (old?.unread ?? 0)) lookAgain(room.id, me)
         // A correction makes no sound. A phone would make one, so there the first words stay.
