@@ -249,6 +249,8 @@ async fn whoever_comes_back_doesnt_learn_the_old_time_again() {
         says(&bob, &room, text).await;
         alice.sees(&room, text).await;
     }
+    // Not right after that: what the server says of the time is believed only if there can be no mistake.
+    tokio::time::sleep(std::time::Duration::from_secs(12)).await;
     let person = json!({ "room": room, "user": bob_id });
     alice.run("rooms.remove", person.clone()).await;
     bob.until("that he's out", "rooms.list", json!({}), |list| {
