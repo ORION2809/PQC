@@ -8754,10 +8754,11 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   },
   B641: {
     words: 'Somebody changes a message that was read and names you in it: “Mark as read” on that chat does nothing',
-    async run({ ann, ben, group }) {
+    async run({ ann, ben, group, second }) {
       const word = `named later ${Date.now() % 10000}`, seen = {}; await ann.enter(group); await ask(ben, 'timeline.open', { room: group }); await ask(ben, 'timeline.send', { room: group, text: word, mentions: [] }); let event
       if (!await until(async () => (event = (await ann.messages()).find((one) => one.text === word)?.event), 20_000)) return { there: null, seen }
-      await wait(1500); await ann.home(); await ask(ben, 'timeline.edit', { room: group, event, text: `${word} @Ann`, mentions: [ann.owner.user] })
+      // On a computer the chat stays open beside the list, and would be read at once.
+      await wait(1500); await ann.enter(second); await ask(ben, 'timeline.edit', { room: group, event, text: `${word} @Ann`, mentions: [ann.owner.user] })
       const named = async () => (await ann.rooms())?.find((one) => one.id === group)?.mentions; if (!await until(named, 20_000)) return { there: null, seen: { mentions: await named() } }
       await ann.page.locator(`[data-room="${group}"]`).first().click({ button: 'right' }); await ann.page.getByRole('menuitem', { name: 'Mark as read' }).click(); seen.gone = Boolean(await until(async () => !await named(), 10_000))
       return { there: !seen.gone, seen }
@@ -10488,7 +10489,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       if (!await until(async () => /^Meanwhile/.test((await ann.rooms())?.find((one) => one.id === room)?.preview?.content.text ?? ''), 45_000)) return { there: null, seen: 'no news' }
       await wait(3000); seen.stands = await menu.count()
       // What is picked there still goes to that message.
-      if (seen.stands) { const pressed = Date.now(), has = async (g) => (await wholeChat(g, room)).some((one) => one.text === before.text && JSON.stringify(one.reactions ?? '').includes('👍')); await menu.getByRole('menuitem', { name: 'React with 👍' }).click()
+      if (seen.stands) { const pressed = Date.now(), has = async (g) => { const all = await wholeChat(g, room), it = all.find((one) => one.text === before.text); seen.read = [...(seen.read ?? []), `${g.name} ${all.length} ${it ? JSON.stringify(it.reactions ?? '') : 'not among them'}`].slice(-6); return JSON.stringify(it?.reactions ?? '').includes('👍') }; await menu.getByRole('menuitem', { name: 'React with 👍' }).click(); await wait(1500); seen.said = (await ann.look()).toasts; seen.at = before.text; seen.own = (await ann.messages()).find((one) => one.text === before.text)?.reactions ?? null
         // Each look reads the whole chat, and that alone takes seconds on a slow machine.
         seen.came = Boolean(await until(() => has(ben), 45_000)); seen.after = Date.now() - pressed; if (!seen.came) { seen.mine = await has(ann); seen.toasts = (await ann.look()).toasts }
       }
