@@ -169,7 +169,7 @@ use ruma::events::sticky::StickyDurationMs;
 use ruma::{
     EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedTransactionId, RoomId,
     TransactionId, UInt, UserId,
-    api::error::ErrorKind,
+    api::error::{DeserializationError, ErrorKind, FromHttpResponseError},
     events::{
         AnyMessageLikeEventContent, Mentions, MessageLikeEventContent as _, TimelineEventType,
         reaction::ReactionEventContent,
@@ -597,12 +597,25 @@ fn is_full_disk(error: &crate::Error) -> bool {
     ["disk is full", "No space left", "disk_full"].iter().any(|full| words.contains(full))
 }
 
+/// Whether what answered with "fine" isn't a Matrix server: a Wi-Fi with a
+/// sign-in page of its own, or a proxy whose server is away, answers every
+/// request with a page. The same request goes well once that's over.
+fn is_from_elsewhere(error: &HttpError) -> bool {
+    let HttpError::Api(error) = error else { return false };
+    matches!(
+        &**error,
+        FromHttpResponseError::Deserialization(DeserializationError::Json(error))
+            if error.is_syntax() || error.is_eof()
+    )
+}
+
 /// Whether the same request can succeed later, without anyone's help.
 fn is_recoverable(error: &crate::Error) -> bool {
     match error {
         crate::Error::Http(http_err) => {
             // All transient errors are recoverable.
             matches!(http_err.retry_kind(), RetryKind::Transient { .. } | RetryKind::NetworkFailure)
+                || is_from_elsewhere(http_err)
         }
 
         // `ConcurrentRequestFailed` typically happens because
@@ -4238,7 +4251,7 @@ mod tests {
     use matrix_sdk_test::{JoinedRoomBuilder, SyncResponseBuilder, TestRoom, User, async_test};
     use ruma::{
         MilliSecondsSinceUnixEpoch, TransactionId, UInt,
-        api::error::UnknownTokenErrorData,
+        api::error::{DeserializationError, FromHttpResponseError, UnknownTokenErrorData},
         event_id,
         events::{AnyMessageLikeEventContent, room::message::RoomMessageEventContent},
     };
@@ -4319,6 +4332,24 @@ mod tests {
         assert!(is_recoverable(&said(TRY_AGAIN)));
         // Someone has to look at this one.
         assert!(!is_recoverable(&said("identity_changed")));
+    }
+
+    #[test]
+    fn test_a_page_in_place_of_an_answer_is_tried_again() {
+        let answered = |body: &str| {
+            let error = serde_json::from_str::<OneField>(body).unwrap_err();
+            let error = FromHttpResponseError::Deserialization(DeserializationError::Json(error));
+            crate::Error::Http(Box::new(crate::HttpError::Api(Box::new(error))))
+        };
+        #[derive(Debug, serde::Deserialize)]
+        struct OneField {
+            #[allow(dead_code)]
+            event_id: String,
+        }
+        assert!(is_recoverable(&answered("<!doctype html><title>Welcome</title>")));
+        assert!(is_recoverable(&answered("")));
+        // That's the server, and it says the same the next time.
+        assert!(!is_recoverable(&answered("{}")));
     }
 
     #[async_test]

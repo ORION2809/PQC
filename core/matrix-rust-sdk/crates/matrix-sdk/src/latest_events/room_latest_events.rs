@@ -148,6 +148,14 @@ impl RoomLatestEventsWriteGuard {
         self.inner.per_thread.remove(thread_id);
     }
 
+    /// Not part of the upstream SDK: some of what the send queue said was
+    /// missed, so it's asked for all it holds at the next update.
+    pub fn ask_send_queue_again(&mut self) {
+        let inner = &mut *self.inner;
+        inner.for_the_room.ask_send_queue_again();
+        inner.per_thread.values_mut().for_each(LatestEvent::ask_send_queue_again);
+    }
+
     /// Update the latest events for the room and its threads, based on the
     /// event cache data.
     pub async fn update_with_event_cache(&mut self) {

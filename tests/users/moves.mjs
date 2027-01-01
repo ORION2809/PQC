@@ -603,6 +603,7 @@ export const MOVES = {
         await settings(g, 'Devices')
         await g.page.locator('.settings .card').nth(await g.page.evaluate((id) => window.ear.run('trust.devices').then(({ devices }) => devices.toSorted((a, b) => Number(b.this) - Number(a.this)).findIndex((one) => one.id === id)), id)).getByRole('button', { name: 'Remove' }).click()
         await g.page.getByLabel('Your password').fill(c.password(g.owner))
+        ;(g.owner.removals ??= []).push(Date.now())
         await g.button('Remove').last().click()
         const gone = await until(async () => g.page.evaluate((id) => window.ear.run('trust.devices').then((all) => !all.devices.some((one) => one.id === id)), id), 30_000, 1000)
         await shut(g)

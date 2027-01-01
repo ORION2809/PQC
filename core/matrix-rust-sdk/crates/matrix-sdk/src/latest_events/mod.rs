@@ -462,6 +462,13 @@ enum LatestEventQueueUpdate {
         /// The notable update reasons.
         reasons: RoomInfoNotableUpdateReasons,
     },
+
+    /// Not part of the upstream SDK: updates of the [`SendQueue`] were missed,
+    /// so nobody knows what still waits there.
+    SendQueueMissed {
+        /// The ID of a room that they can have been about.
+        room_id: OwnedRoomId,
+    },
 }
 
 /// The task responsible to listen to the [`EventCache`], the [`SendQueue`] and
@@ -540,6 +547,10 @@ async fn listen_to_updates(
                     });
                 }
             } else if lagged(&send_queue_generic_update) {
+                for room_id in registered_rooms.read().await.keys() {
+                    let _ = latest_event_queue_sender
+                        .send(LatestEventQueueUpdate::SendQueueMissed { room_id: room_id.clone() });
+                }
                 look_at_all_rooms(registered_rooms, latest_event_queue_sender).await;
             } else {
                 warn!("`send_queue_generic_updates` channel has been closed");
@@ -668,6 +679,16 @@ async fn compute_latest_events(
                 };
 
                 room_latest_events.update_with_event_cache().await;
+            }
+
+            LatestEventQueueUpdate::SendQueueMissed { room_id } => {
+                let ControlFlow::Break(mut room_latest_events) =
+                    room_latest_events_write_guard(registered_rooms, room_id).await
+                else {
+                    continue;
+                };
+
+                room_latest_events.ask_send_queue_again();
             }
 
             LatestEventQueueUpdate::SendQueue { room_id, update } => {
@@ -1251,7 +1272,8 @@ mod tests {
             match update {
                 LatestEventQueueUpdate::EventCache { room_id } => looked_at.push(room_id),
                 LatestEventQueueUpdate::RoomInfo { room_id, .. } => membership.push(room_id),
-                LatestEventQueueUpdate::SendQueue { .. } => panic!("nothing was sent"),
+                LatestEventQueueUpdate::SendQueue { .. }
+                | LatestEventQueueUpdate::SendQueueMissed { .. } => panic!("nothing was sent"),
             }
         }
         looked_at.sort();

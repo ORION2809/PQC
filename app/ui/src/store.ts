@@ -249,6 +249,13 @@ export function dropVoice(room: string, voice: Voice) {
 const letWait = (room: string, voice: Voice) => voicesOf(room, [...(unsentVoices.get()[room] ?? []), voice])
 /** Files that someone chose, and hadn't sent yet when a call or a notification took them away from it. */
 export const unsentFiles = new Map<string, { files: File[]; caption: string; original: boolean } & Answers>()
+/** The message that they answer isn't there any more. Files that stand on the screen hear of it from their text box. */
+export function answersNothing(room: string, event: string) {
+  const voices = unsentVoices.get()[room] ?? []
+  if (voices.some((one) => one.reply_to === event)) voicesOf(room, voices.map((one) => (one.reply_to === event ? { ...one, reply_to: null } : one)))
+  const files = unsentFiles.get(room)
+  if (files?.reply_to === event) unsentFiles.set(room, { ...files, reply_to: null })
+}
 /** Files that are on their way to the engine. */
 export const goingOut = new Set<unknown>()
 /** Until the engine has it, closing the app or signing out asks first. */
@@ -346,7 +353,8 @@ export async function keepVoice(room: string, voice: VoiceRecorder, reply_to?: s
   if (rooms.get()?.find((one) => one.id === room)?.over) return say('Your voice message isn’t sent, because nothing can be sent to this chat any more.', 'error')
   letWait(room, { ...ready, reply_to })
   // A phone ends apps that nobody looks at, and what somebody said is only kept in memory.
-  say(PHONE ? 'Your voice message isn’t sent. It waits in its chat as long as Nacre is open.' : 'Your voice message isn’t sent. It waits in its chat.')
+  const until = app.get().has_passcode ? ' until Nacre locks or is closed' : PHONE ? ' as long as Nacre is open' : ''
+  say(`Your voice message isn’t sent. It waits in its chat${until}.`)
 }
 /** Messages the engine didn't take, as they stand at the top of their chat's text box. `number`: in which order they were sent. */
 const refused = new Map<string, { number: number; words: string }[]>()
@@ -730,8 +738,17 @@ function listOf({ rooms: list, order, comes }: List) {
     const was = before.get(room.id)
     return was && JSON.stringify(was) === JSON.stringify(room) ? was : room
   })
+  for (const room of all) if (room.over && before.has(room.id) && !before.get(room.id)!.over) nothingGoesThere(room)
   const now = rooms.get()
   if (now?.length !== all.length || all.some((room, index) => room !== now[index])) rooms.set(all)
+}
+/** Somebody was taken out of a group. What still waited there has no button any more, and the app would ask about it at each end. */
+function nothingGoesThere(room: RoomSummary) {
+  const voices = unsentVoices.get()[room.id]?.length ?? 0, files = unsentFiles.get(room.id)?.files.length ?? 0
+  voicesOf(room.id, [])
+  unsentFiles.delete(room.id)
+  const what = [voices && (voices === 1 ? 'a voice message' : `${voices} voice messages`), files && (files === 1 ? 'a file' : `${files} files`)].filter(Boolean).join(' and ')
+  if (what) say(`You’re no longer in ${room.name}, so this isn’t sent: ${what}.`, 'error')
 }
 /** What was said and written in a chat goes from the memory of this window with it. */
 function forgetWordsOf(room: string) {

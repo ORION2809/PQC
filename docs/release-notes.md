@@ -24,7 +24,7 @@ Nacre Chat is an app for chats and calls on a server that you or someone you kno
 
 ## What to expect
 
-- Messages and files leave the server after 30 days, unless whoever runs it chose otherwise. Your phone keeps them.
+- Messages and files leave the server after 30 days, unless whoever runs it chose otherwise. Your phone keeps them, except for files over 25 MB that you didn't open in that time.
 - Nothing arrives after you swipe the app away, until you open it again.
 - The app can't talk to Element, Signal or anything else.
 - This version was installed, used for chats and video calls, and updated on emulators with Android 10 to 16 before it came here, also with someone who still had the version before it.

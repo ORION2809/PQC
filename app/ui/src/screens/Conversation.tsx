@@ -10,7 +10,7 @@ import { countsAsUnread, gist, inOneLine, isBubble, people, day, keysOf, withDay
 import { twins } from '../names'
 import { goesInOrOut, howCallsEnded } from '../ended'
 import { inView, isCovered, OPEN_WINDOWS } from '../system'
-import { type Absence, absences, answerOf, app, attempt, cameAsleep, chats, connection, draftOf, followed, identities, keepAnswer, keyNews, keepDraft, lastSleep, leftOver, loadOlder, markRead, NEW_AT_MOST, notToBeSent, openChat, openRoom, say, shorten, stillWaits, today, typing, useOne, usePart, useStore, waitingVoice, waitsThere, wantedEvent, rooms } from '../store'
+import { type Absence, absences, answerOf, answersNothing, app, attempt, cameAsleep, chats, connection, draftOf, followed, identities, keepAnswer, keyNews, keepDraft, lastSleep, leftOver, loadOlder, markRead, NEW_AT_MOST, notToBeSent, openChat, openRoom, say, shorten, stillWaits, today, typing, useOne, usePart, useStore, waitingVoice, waitsThere, wantedEvent, rooms } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
 
@@ -131,6 +131,7 @@ function OpenChat({ room }: { room: RoomSummary }) {
   useWhenGone(editing?.item, asItIs, () => {
     if (editing!.kind === 'edit') setCut(Date.now())
     setEditing(null)
+    if (editing!.kind === 'reply' && editing!.item.event) answersNothing(room.id, editing!.item.event)
     if (editing!.kind === 'edit') say('The message that you were changing isn’t here any more, so there’s nothing to change.')
     else if (!editing!.quiet || draftOf(room.id).trim()) say('The message that you answer isn’t here any more. Your words go without it.')
   })

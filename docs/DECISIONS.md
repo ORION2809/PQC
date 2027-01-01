@@ -664,3 +664,7 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 830 | Lines are only cut off at the beginning of an answer when they name an account the way old Matrix apps did | Those wrote the quote into the text, and the library took every line away that looked a little like it: somebody’s own first lines went with it |
 | 831 | What a library or the system says about its own failure goes into the log, and the screen says “That didn’t work. Try again.” | “missing field `text`” or “os error 5” helps nobody who reads it |
 | 832 | Taking somebody out of a group without a connection says that they’re out, and not that the server can’t be reached | It counts on all devices at once, whenever the server hears of it |
+| 833 | A page in place of the server’s answer, as from a Wi-Fi with its own sign-in, counts as “not reached”: the message waits and goes by itself | Each message written at that moment was “Not sent” for good, until somebody pressed “Try again” |
+| 834 | How long files are fetched goes by what the server says about itself, asked once a day, and is 30 days where it says nothing | A server that keeps them for 90 days gave a new phone the messages of the second month without their pictures |
+| 835 | Whoever is taken out of a group loses the voice message or the files that waited there, and the app says so | There was no button for them any more, and the app asked about them at each end |
+| 836 | While somebody records a voice message, an incoming call only knocks softly | The melody was heard over their words |

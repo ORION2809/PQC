@@ -22,7 +22,11 @@ const AWAY: &[u8] = b"nacre.away";
 const ABSENCES: &[u8] = b"nacre.absences";
 /// For how many days the server kept messages when it was last asked. Nothing if it said that it keeps all.
 const KEEPS: &[u8] = b"nacre.server_keeps";
+/// When it was asked.
+const ASKED: &[u8] = b"nacre.server_keeps.asked";
 const DAY: u64 = 24 * 60 * 60 * 1000;
+/// What a server keeps that says nothing about it.
+const USUAL: u64 = 30;
 /// After so long the user's other devices are asked, whatever the server says about how long it keeps messages.
 const LONG: u64 = 7 * DAY;
 /// More of them help nobody.
@@ -56,7 +60,37 @@ fn long_ago(before: Option<(u64, u64)>, now: (u64, u64)) -> Option<u64> {
     is_long.then_some(if is_known { here.min(there) } else { here })
 }
 
+impl Active {
+    /// For so long the server has the files of a message, in milliseconds, as far as this device knows.
+    pub(crate) async fn files_last(&self) -> u64 {
+        let store = self.client.state_store();
+        let known = store.get_custom_value(KEEPS).await.ok().flatten();
+        let days = known.and_then(|days| serde_json::from_slice::<Option<u32>>(&days).ok());
+        days.flatten().map_or(USUAL, u64::from) * DAY
+    }
+}
+
 impl Engine {
+    /// Files of a server that keeps them longer, or not as long, are fetched accordingly. Asked once a day.
+    async fn look_how_long_files_last(&self, active: &Active) {
+        let store = active.client.state_store();
+        let last = store.get_custom_value(ASKED).await.ok().flatten();
+        let last = last.and_then(|last| serde_json::from_slice::<u64>(&last).ok());
+        if last.is_some_and(|last| now().abs_diff(last) < DAY) {
+            return;
+        }
+        self.server_kept(active).await;
+        // It didn't answer, and is asked again the next time.
+        if !matches!(store.get_custom_value(KEEPS).await, Ok(Some(_))) {
+            return;
+        }
+        if let Err(error) = save_one(active, ASKED, &now()).await {
+            tracing::warn!(
+                "Couldn't note when the server was asked how long it keeps files: {error}"
+            );
+        }
+    }
+
     /// For how many days the server keeps messages, if it says so.
     pub(crate) async fn server_keeps(&self, active: &Active) -> Result<Option<u32>> {
         let address = active.client.homeserver();
@@ -95,6 +129,7 @@ impl Engine {
     /// This device is online. To be called when it gets there, and now and then while it is.
     pub(crate) async fn note_online(&self, active: &Arc<Active>) {
         self.look_how_long(active).await;
+        self.look_how_long_files_last(active).await;
         match crate::own::ask_what_happened(&active.client).await {
             Ok(true) => self.emit("trust.nobody_tells", serde_json::json!({})),
             Ok(false) => (),

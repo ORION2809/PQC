@@ -27,8 +27,6 @@ use crate::{
     disappearing::{edits_of, is_deleted, is_deleted_here, is_over, on_this_device},
 };
 
-/// The server has no files of older messages.
-pub(crate) const FILES_LAST: u64 = 30 * 24 * 60 * 60 * 1000;
 /// Whether everything that was stored before this existed was looked at.
 const LOOKED: &[u8] = b"nacre.stored.looked";
 
@@ -253,8 +251,9 @@ impl Engine {
         if event.encryption_info().is_some()
             && !is_over(raw)
             && let Ok(message) = raw.deserialize_as_unchecked::<OriginalSyncRoomMessageEvent>()
+            // The server has no files of older messages.
             && crate::clock::surely_now().saturating_sub(message.origin_server_ts.get().into())
-                < FILES_LAST
+                < active.files_last().await
         {
             self.keep_files_of(active, &message, room).await;
         }

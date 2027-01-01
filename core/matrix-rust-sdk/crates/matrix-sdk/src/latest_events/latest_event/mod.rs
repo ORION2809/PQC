@@ -111,6 +111,13 @@ impl LatestEvent {
         }
     }
 
+    /// Not part of the upstream SDK: a message whose end was missed would stand
+    /// there as one that is being sent until the next start.
+    pub fn ask_send_queue_again(&mut self) {
+        self.buffer_of_values_for_local_events = BufferOfValuesForLocalEvents::new();
+        self.is_from_before = true;
+    }
+
     /// Update the inner latest event value, based on the event cache
     /// (specifically with the [`RoomEventCache`]), if and only if there is no
     /// local latest event value waiting.
@@ -886,6 +893,40 @@ mod tests_latest_event {
         assert_matches!(latest_event.current_value.get().await, LatestEventValue::Remote(value) => {
             assert_eq!(value.event_id(), Some(event_id!("$after")));
         });
+    }
+
+    /// A message was sent, and more was said at once than the channel holds.
+    #[async_test]
+    async fn test_what_was_sent_while_nobody_listened_is_not_being_sent_for_good() {
+        let room_id = room_id!("!r0");
+        let me = user_id!("@me:localhost");
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let f = EventFactory::new().room(room_id).sender(me);
+        let room = server
+            .sync_room(
+                &client,
+                JoinedRoomBuilder::new(room_id)
+                    .add_timeline_event(f.text_msg("said").event_id(event_id!("$said"))),
+            )
+            .await;
+        let (cache, _drop_handles) = client.event_cache().unwrap().room(room_id).await.unwrap();
+        let mut latest_event = With::inner(LatestEvent::new(
+            &WeakRoom::new(client.downgrade(), room_id.to_owned()),
+            None,
+        ));
+        let queue = client.send_queue().for_room(room);
+        let transaction_id = OwnedTransactionId::from("txnid0");
+        let content = new_local_echo_content(&queue, &transaction_id, "said");
+        let update = RoomSendQueueUpdate::NewLocalEvent(LocalEcho { transaction_id, content });
+        latest_event.update_with_send_queue(&update, &cache, me, None).await;
+        latest_event.update_with_event_cache(&cache, me, None).await;
+        assert_matches!(latest_event.current_value.get().await, LatestEventValue::LocalIsSending(_));
+
+        // The queue holds nothing any more.
+        latest_event.ask_send_queue_again();
+        latest_event.update_with_event_cache(&cache, me, None).await;
+        assert_matches!(latest_event.current_value.get().await, LatestEventValue::Remote(_));
     }
 
     #[async_test]

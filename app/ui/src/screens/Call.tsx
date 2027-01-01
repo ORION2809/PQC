@@ -7,6 +7,7 @@ import { listen, run } from '../engine'
 import { length } from '../format'
 import { app, attempt, connection, markRead, openChat, ringing, rooms, say, stopRinging, usePart, useStore } from '../store'
 import { endCall, showCall } from '../notifications'
+import { VoiceRecorder } from '../media'
 import { closeWindows, guardPresses, headsetAllowed, inView, OPEN_WINDOWS } from '../system'
 import type { Ringing, RoomInfo } from '../types'
 
@@ -92,7 +93,9 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
     }
   }, [seen])
   const busy = usePart(call, (now) => now !== null)
-  useRing(below || !seen ? null : busy ? 'knock' : 'in')
+  // It would be heard in a voice message that somebody speaks at this moment.
+  const [speaking] = useState(() => VoiceRecorder.running > 0)
+  useRing(below || !seen ? null : busy || speaking ? 'knock' : 'in')
   useEffect(() => {
     const chat = () => rooms.get()?.find((one) => one.id === ring.room)
     const tell = () => { const about = chat(); return Boolean(about && showCall(about, ring.video ? 'Video call' : 'Voice call', true)) }

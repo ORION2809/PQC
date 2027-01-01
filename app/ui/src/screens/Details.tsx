@@ -212,7 +212,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
           }
           over()
         }}>
-          <p>You won’t see messages or invitations from <span className="mono">{asking.blocks.user_id}</span>, here or anywhere else, and they can’t call you. You can unblock them here or in Settings.</p>
+          <p>You won’t see messages or invitations from <span className="mono">{asking.blocks.user_id}</span>, here or anywhere else, and they can’t call you. You can unblock them here or in Settings. What they write until then doesn’t come later.</p>
           <p>They aren’t told that you blocked them. They stay in the group, still see what you write in it, and hear and see you in its calls.</p>
         </Confirm>
       )}

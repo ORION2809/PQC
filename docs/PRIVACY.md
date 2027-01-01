@@ -63,10 +63,11 @@ one name after the other for long enough, can find out which names are taken.
 ### How long it stays there
 
 A server set up with [hosting/](../hosting) deletes messages and files 30 days after they were sent,
-whether everyone has them or not. The devices keep theirs until they're signed out. What somebody deletes, or what
+whether everyone has them or not. The devices keep theirs until they're signed out, except for large files that nobody opened in that time. What somebody deletes, or what
 disappears, goes from the devices at once. Its locked text goes from the server about a day later, and a locked
 file after the 30 days. The nightly copies of the database are two
-days old at most, so after 32 days nothing that anyone sent is left, in any copy. If no new copy can be made, because the disk
+days old at most, and the one from before an update three days. Keys that waited, locked, for a device that was away
+stay a day or two longer than messages. So after 36 days nothing that anyone sent is left, in any copy. If no new copy can be made, because the disk
 is full for example, the newest one stays until there is one, and two weeks at most.
 
 Who was in which call and when, and the names, descriptions and pictures that a chat had before, go with
