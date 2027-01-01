@@ -4545,7 +4545,7 @@ mod tests {
         assert!(!said.words.has(&eve) && said.words.has(&ann) && said.words.has(&zoe));
         // The server brings Eve in, and this user looks only then.
         let all = BTreeSet::from([ann.clone(), eve.clone(), zoe.clone()]);
-        book.forget_whom_nobody_saw(&all, true, |_| false, at(1));
+        book.forget_whom_nobody_saw(&all, true, |_| false, at(2));
         // Also if the same is said once more.
         book.hear(known(), false, now, now, "PHONE itskey");
         assert!(!book.words.has(&eve) && !book.mine.contains(&eve));
