@@ -2085,7 +2085,11 @@ async fn without_a_device(room: &Room, all: &[InCall]) -> HashSet<Member> {
         let device = encryption.get_device(&member.user, &member.device).await;
         // If it can't be read right now, nobody knows.
         if matches!(device, Ok(None)) {
-            gone.insert(member.clone());
+            // Or whoever it is hasn't been asked about here yet, right after this person came into the group.
+            let theirs = encryption.get_user_devices(&member.user).await;
+            if theirs.is_ok_and(|theirs| theirs.keys().next().is_some()) {
+                gone.insert(member.clone());
+            }
         }
     }
     gone

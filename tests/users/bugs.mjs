@@ -11228,6 +11228,33 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       await ann.tidy(); await ann.home(); await ann.enter(group); await ann.field.waitFor({ timeout: 10_000 }); await wait(500); seen.writes = await ann.page.evaluate(() => document.activeElement?.getAttribute('aria-label')); return { there: seen.before ? !seen.after || seen.writes !== 'Message' : null, seen }
     },
   },
+  B861: {
+    words: 'Somebody was in a chat before its timer was set. They open it again and press Send at once: the message goes out without the time after which it disappears',
+    async run({ ann, ben, pair, group }) {
+      const seen = {}; await ann.enter(pair); await wait(800); await ann.enter(group); await wait(300); await ask(ben, 'timeline.open', { room: pair })
+      if ((await ask(ben, 'rooms.change', { room: pair, disappearing: 3600 })).error) return { there: null, seen: 'no timer' }
+      await until(async () => (await ask(ann, 'rooms.info', { room: pair })).disappearing === 3600, 20_000); const other = await tamper(ann, { 'rooms.info': { wait: 4000 } })
+      try { await ann.enter(pair); await ann.field.fill('goes at once'); await ann.button('Send').last().click(); seen.sent = Boolean(await until(async () => (await ask(ann, 'timeline.open', { room: pair })).items.some((one) => one.text === 'goes at once' && one.event), 15_000)) } finally { await other.honest() }
+      const item = (await ask(ann, 'timeline.open', { room: pair })).items.findLast((one) => one.text === 'goes at once'); seen.dies = item?.expires_at ?? item?.expires ?? null; seen.keys = item && Object.keys(item).filter((key) => /exp|dis|ends/.test(key)); await ask(ben, 'rooms.change', { room: pair, disappearing: 0 })
+      return { there: seen.sent ? !seen.dies : null, seen }
+    },
+  },
+  B862: {
+    words: 'After a voice message was spoken or thrown away on a computer, what somebody types next goes nowhere: the text box doesn’t have the keyboard',
+    async run({ ann, pair }) {
+      const seen = {}, { page } = ann; await ann.enter(pair); await ann.field.fill(''); await ann.button('Record a voice message').first().click(); await until(async () => (await ann.look()).recording, 8000); await wait(700)
+      await ann.button('Throw away').last().click(); await ann.field.waitFor({ timeout: 8000 }); await wait(400); await page.keyboard.type('and then'); seen.box = await ann.field.inputValue(); await ann.field.fill(''); return { there: seen.box !== 'and then', seen }
+    },
+  },
+  B863: {
+    words: 'Somebody with a new security identity, which the one who adds them hasn’t looked at, is added to a group: all others are asked about a stranger, and can’t write',
+    async run(_, c) {
+      const [kai, lea, max] = [await c.add(`kai${Date.now() % 10000}`, ['desktop']), await c.add(`lea${Date.now() % 10000}`, ['phone']), await c.add(`max${Date.now() % 10000}`, ['phone'])], g = kai.gadgets[0], seen = {}
+      await c.together(kai, [lea]); const room = await c.together(kai, [max], `Climbing ${Date.now() % 1000}`); await wait(1500); await startsOver(lea.gadgets[0])
+      if (!await until(async () => (await ask(g, 'trust.contact', { user: lea.user })).changed !== undefined || true, 5000)) return { there: null, seen }
+      await wait(8000); seen.said = (await ask(g, 'rooms.invite', { room, user: lea.user })).error ?? 'invited'; return { there: !/new security identity/.test(JSON.stringify(seen.said)), seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

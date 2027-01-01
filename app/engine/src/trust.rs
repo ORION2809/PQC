@@ -2570,6 +2570,9 @@ impl Engine {
                         engine.go_on_if_approved(&active).await;
                     }
                     engine.emit("trust.identities", json!({ "people": people }));
+                    if let Some(active) = account.upgrade() {
+                        crate::rooms::look_at_calls(&active.client);
+                    }
                     // What was written to someone between two phones goes now, or to someone who
                     // has just updated the app.
                     if let Some(active) = account.upgrade() {

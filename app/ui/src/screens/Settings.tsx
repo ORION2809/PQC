@@ -234,7 +234,7 @@ export function NewDevices() {
   if (phase !== 'ready') return null
   if (page) {
     return (
-      <Dialog key={page} title={TITLES[page]} onClose={() => { setPage(null); if (closedByApp()) return; if (ofSignIns) setLaterToo(signedIn); else setLater(which); setOfSignIns(false) }} wide>
+      <Dialog key={page} title={TITLES[page]} onClose={() => { setPage(null); setOfSignIns(false); setRemoves(false); if (closedByApp()) return; if (ofSignIns) setLaterToo(signedIn); else setLater(which) }} wide>
         {page === 'devices' ? <DevicesPage onAccount={() => setPage('account')} /> : <AccountPage onDevices={removes ? () => setPage('devices') : undefined} />}
       </Dialog>
     )

@@ -4046,6 +4046,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "webkit2gtk",
+ "webview2-com",
  "windows-sys 0.61.2",
 ]
 

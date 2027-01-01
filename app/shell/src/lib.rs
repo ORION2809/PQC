@@ -238,6 +238,59 @@ fn to_front(app: &AppHandle) {
 
 /// The system can end the page's process when the memory runs out, or it can crash. The window would stay empty then,
 /// and nothing would ring or be announced any more, because the page does that. A Mac does this by itself.
+#[cfg(windows)]
+fn page_comes_back(app: &AppHandle) {
+    use std::{cell::Cell, time::Instant};
+    use webview2_com::{
+        Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_PROCESS_FAILED_KIND,
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+        },
+        ProcessFailedEventHandler,
+    };
+
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let again = window.clone();
+    let _ = window.with_webview(move |window| {
+        let last = Cell::new(None::<Instant>);
+        let gone = ProcessFailedEventHandler::create(Box::new(move |view, said| {
+            let (Some(view), Some(said)) = (view, said) else {
+                return Ok(());
+            };
+            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+            // SAFETY: both are alive as long as this runs, and it runs on the thread that they belong to.
+            unsafe { said.ProcessFailedKind(&mut kind)? };
+            let is_over = last
+                .get()
+                .is_none_or(|last: Instant| last.elapsed().as_secs() > 15);
+            if kind != COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+                return Ok(());
+            }
+            last.set(Some(Instant::now()));
+            if is_over {
+                // SAFETY: as above.
+                unsafe { view.Reload()? };
+            } else {
+                let window = again.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(15));
+                    let _ = window.reload();
+                });
+            }
+            Ok(())
+        }));
+        let mut token = 0;
+        // SAFETY: Tauri calls this on the window's own thread.
+        if let Ok(view) = unsafe { window.controller().CoreWebView2() } {
+            // SAFETY: as above.
+            let _ = unsafe { view.add_ProcessFailed(&gone, &mut token) };
+        }
+    });
+}
+
+/// As above, for Linux.
 #[cfg(target_os = "linux")]
 fn page_comes_back(app: &AppHandle) {
     use std::{cell::Cell, time::Instant};
@@ -251,9 +304,12 @@ fn page_comes_back(app: &AppHandle) {
         view.inner().connect_web_process_terminated(move |view, _| {
             // One that goes right after the start would do so for ever.
             let is_over = last.get().is_none_or(|last| last.elapsed().as_secs() > 15);
+            last.set(Some(Instant::now()));
             if is_over {
-                last.set(Some(Instant::now()));
                 view.reload();
+            } else {
+                let view = view.clone();
+                gtk::glib::timeout_add_seconds_local_once(15, move || view.reload());
             }
         });
     });
@@ -419,7 +475,7 @@ pub fn run() {
                 let app = _app.clone();
                 let _ = _app.notification().on_action(move |_| to_front(&app));
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             if matches!(_event, tauri::RunEvent::Ready) {
                 page_comes_back(_app);
             }

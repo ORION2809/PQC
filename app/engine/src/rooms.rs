@@ -261,9 +261,10 @@ impl Engine {
                 }
                 // Each is a question to the server. One after the other, forty take half a minute on a phone.
                 for some in people.chunks(8) {
-                    let asked = some
-                        .iter()
-                        .map(|person| self.must_be_reachable(&active, person));
+                    let asked = some.iter().map(|person| async {
+                        self.must_be_reachable(&active, person).await?;
+                        self.must_be_clear(&active, person).await
+                    });
                     for answer in join_all(asked).await {
                         match answer {
                             Err(error) if ["offline", "slow_down"].contains(&error.code) => {
@@ -518,6 +519,7 @@ impl Engine {
                 let RoomUser { room, user } = parse(args)?;
                 must_not_be_blocked(client, &user).await?;
                 self.must_be_reachable(&active, &user).await?;
+                self.must_be_clear(&active, &user).await?;
                 let room = self.room(&active, &room)?;
                 may_be_so_many(room.active_members_count())?;
                 // First, or the others would hear of someone whom nobody let in.
@@ -879,6 +881,20 @@ impl Engine {
             ));
         }
         Ok(())
+    }
+
+    /// Nobody can say of somebody with a new identity who that is, before the user has looked at it. So nobody else in the
+    /// group could be told that they belong there, and the whole group would be held up.
+    async fn must_be_clear(&self, active: &Active, user: &UserId) -> Result<()> {
+        if !self.identity_changed(&active.client, user).await? {
+            return Ok(());
+        }
+        Err(Error::new(
+            "identity_changed",
+            format!(
+                "{user} has a new security identity. Open your chat with them, compare pictures or say that it’s fine, and then add them."
+            ),
+        ))
     }
 
     /// Keeps which chats are muted the same as in the account's rules. The library writes it down
@@ -1779,6 +1795,17 @@ const GOES_ON: Duration = Duration::from_secs(180);
 static SLOW: std::sync::Mutex<BTreeSet<OwnedRoomId>> = std::sync::Mutex::new(BTreeSet::new());
 static CAUGHT_UP: std::sync::Mutex<Vec<OwnedRoomId>> = std::sync::Mutex::new(Vec::new());
 static CATCHES_UP: tokio::sync::Notify = tokio::sync::Notify::const_new();
+/// Somebody's devices changed. Whoever lost the one they were in a call with isn't in it any more, see
+/// `without_a_device`, and nothing in the chat says so.
+pub(crate) fn look_at_calls(client: &Client) {
+    let rooms = client.joined_rooms().into_iter();
+    let calls = rooms.filter(|room| room.has_active_room_call());
+    let calls: Vec<_> = calls.map(|room| room.room_id().to_owned()).collect();
+    if !calls.is_empty() {
+        CAUGHT_UP.lock().expect("not poisoned").extend(calls);
+        CATCHES_UP.notify_one();
+    }
+}
 /// An admin says in the group that they're about to leave it.
 const GOES: &str = "io.github.orion2809.goes";
 /// For so long that counts, in milliseconds.
