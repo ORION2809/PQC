@@ -1489,7 +1489,8 @@ mod tests {
         for one in [&mut phone, &mut tablet] {
             assert!(one.doubt_told(&out).is_none() && one.is_checked());
         }
-        assert_eq!(tablet.heard_from().unwrap(), [("OLD".to_owned(), at(10)), ("PHONE".to_owned(), at(50))]);
+        let both = [("OLD".to_owned(), at(10)), ("PHONE".to_owned(), at(50))];
+        assert_eq!(tablet.heard_from().unwrap(), both);
         // It turns out that somebody else had it before that already.
         let out = BTreeMap::from([("OLD".to_owned(), at(9))]);
         for one in [&mut phone, &mut tablet] {
