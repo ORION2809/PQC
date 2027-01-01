@@ -2177,7 +2177,8 @@ pub(crate) async fn was_in_one_since(room: &Room, then: u64) -> bool {
             .flatten()
             .as_deref()
             == Some(room.own_user_id())
-            && came_at(&event) >= Some(then)
+            // Two people can call each other, and then the first one was in it before the other one's call came.
+            && came_at(&event).is_some_and(|at| at.saturating_add(SAME_MOMENT) >= then)
     })
 }
 

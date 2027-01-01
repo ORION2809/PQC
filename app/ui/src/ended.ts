@@ -32,6 +32,10 @@ export function howCallsEnded(items: Item[], me: string, goingOn: boolean, direc
     const last = end === items.length
     const other = met(at)
     const moves = items.slice((other < 0 ? at : other) + 1, end).filter(goesInOrOut)
+    // Also whoever called first went in a moment before the note of it.
+    for (let before = other - 1; before >= 0 && items[before].kind !== 'call' && items[other].at - items[before].at < 10_000; before--) {
+      if (goesInOrOut(items[before]) && goesIn(items[before])) moves.unshift(items[before])
+    }
     // Whoever calls goes in a moment before the note of it. That belongs to the next call, and isn't an answer to this one.
     const next = items[end]
     while (direct && next && moves.length && goesIn(moves.at(-1)!) && moves.at(-1)!.sender === next.sender && next.at - moves.at(-1)!.at < 10_000) moves.pop()

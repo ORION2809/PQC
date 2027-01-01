@@ -45,22 +45,23 @@ use matrix_sdk_base::{
         thread::ThreadInfo,
     },
     linked_chunk::lazy_loader::LazyLoaderError,
-    sync::RoomUpdates,
+    sync::{JoinedRoomUpdate, RoomUpdates, Timeline},
     task_monitor::BackgroundTaskHandle,
 };
-use ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId};
+use ruma::{EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, uint};
 use tokio::sync::{
     OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock,
     broadcast::{Receiver, Sender, channel},
     mpsc,
 };
-use tracing::{debug, error, info, instrument, trace};
+use tracing::{debug, error, info, instrument, trace, warn};
 
 use crate::{
     Client,
     client::{ClientInner, WeakClient},
     event_cache::caches::room::LinkedChunkUpdateSender,
     paginators::PaginatorError,
+    room::{MessagesOptions, Room},
 };
 
 pub(crate) mod back_pagination_queue;
@@ -662,6 +663,66 @@ impl EventCache {
             queue.fill_gap(room_id, &event_id);
         }
         Ok(true)
+    }
+
+    /// Not part of the upstream SDK: a server may look only at the newest events
+    /// of a room when it makes an answer. If all of those are from people whom
+    /// the user ignores, Synapse leaves the room out, and what the others wrote
+    /// before them is never told. That happens when much came at once, so this is
+    /// for the first moments after a break.
+    pub(crate) async fn look_behind_ignored_users(&self) {
+        let Some(client) = self.inner.client.get() else { return };
+        let ignored = client.base_client().get_ignore_user_list().await.unwrap_or_default();
+        if ignored.is_empty() {
+            return;
+        }
+        for room in client.joined_rooms() {
+            let mut is_there = false;
+            for user in &ignored {
+                is_there |= matches!(room.get_member_no_sync(user).await, Ok(Some(_)));
+            }
+            if !is_there {
+                continue;
+            }
+            if let Err(error) = self.look_behind(&room, &ignored).await {
+                warn!(room_id = ?room.room_id(), "Couldn't ask what was left out: {error}");
+            }
+        }
+    }
+
+    async fn look_behind(
+        &self,
+        room: &Room,
+        ignored: &[OwnedUserId],
+    ) -> std::result::Result<(), crate::Error> {
+        let mut options = MessagesOptions::backward();
+        options.limit = uint!(30);
+        options.filter.not_senders = ignored.to_vec();
+        let newest = room.messages(options).await?;
+        let (cache, _keep) = self.room(room.room_id()).await?;
+        let mut known = Vec::new();
+        for event in &newest.chunk {
+            let Some(event_id) = event.event_id() else { continue };
+            known.push(cache.find_event(event_id).await?.is_some());
+        }
+        // What is missing before the first saved event is known to be missing.
+        let has_known_ones_around = match known.iter().rposition(|known| *known) {
+            Some(oldest) => known[..oldest].contains(&false),
+            None => !known.is_empty(),
+        };
+        let is_left_out = has_known_ones_around
+            || known.contains(&false) && !self.has_gaps(room.room_id()).await?;
+        if !is_left_out {
+            return Ok(());
+        }
+        info!(room_id = ?room.room_id(), "The server left out what others wrote");
+        // As if it had said so itself.
+        let timeline = Timeline { limited: true, prev_batch: Some(newest.start), events: vec![] };
+        let update = JoinedRoomUpdate { timeline, ..Default::default() };
+        let mut updates = RoomUpdates::default();
+        updates.joined.insert(room.room_id().to_owned(), update);
+        self.inner.handle_room_updates(updates).await?;
+        Ok(())
     }
 
     /// What the store alone can say. The caches of a room keep its newest events

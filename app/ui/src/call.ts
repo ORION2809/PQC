@@ -900,8 +900,9 @@ async function connect(ticket: Ticket) {
     if (track.track) track.track.mediaStreamTrack.enabled = false
     void mute(Track.Source.Microphone, room.localParticipant.setMicrophoneEnabled(false)).catch(() => {})
   })
-  room.on(RoomEvent.ParticipantDisconnected, () => {
-    if (call.get()?.direct) void endWhenAlone(room)
+  room.on(RoomEvent.ParticipantDisconnected, (_, why) => {
+    // Nobody hung up when a line breaks. The server takes them off the list after half a minute, and they can be back right then.
+    if (call.get()?.direct) void endWhenAlone(room, why === DisconnectReason.CLIENT_INITIATED ? 0 : 60_000)
     // Whoever still waits for the first one goes on waiting, also when their own laptop leaves.
     else if (call.get()?.since) void leaveWhenLeft(room)
   })
@@ -1021,8 +1022,9 @@ async function joinAgain() {
       if (live.room.state === ConnectionState.Disconnected) throw new Error('The new connection broke')
       void checkPictures(live.room, [])
       void onceMore(live.room, without, before)
-      // The other one can have left meanwhile, and this new connection never saw them.
-      void endWhenAlone(live.room)
+      // The other one can have left meanwhile, and this new connection never saw them. Or their line broke as well, and
+      // their app goes back on the list within ten seconds.
+      void endWhenAlone(live.room, 12_000)
       if (!wasAlone) void leaveWhenOver(live.room)
       // They were left alone before the break, and the one who counted the minutes went with the old connection.
       else if (!call.get()?.direct && call.get()?.since) void leaveWhenLeft(live.room)
@@ -1102,7 +1104,7 @@ async function checkPictures(room: Room, before: string[]) {
 }
 
 /** A call between two people is over when one leaves, but not when their connection breaks for a moment. */
-async function endWhenAlone(room: Room) {
+async function endWhenAlone(room: Room, patience = 0) {
   const now = call.get(), me = userOf(room.localParticipant.identity)
   // It still rings at the other one's. Their own line can have broken, or their phone handed it over to their laptop.
   if (awaits === turn && !now?.since) return
@@ -1112,8 +1114,10 @@ async function endWhenAlone(room: Room) {
     // Not how many: right after a break this device may not be among them again yet.
     if (!there.some(({ user }) => user !== me)) {
       if (live?.room !== room) return
-      say('The call ended.')
-      return leaveCall()
+      if (performance.now() - (aloneSince ??= performance.now()) >= patience) {
+        say('The call ended.')
+        return leaveCall()
+      }
     }
     if (live?.room === room && performance.now() - (aloneSince ??= performance.now()) > COMES_BACK) {
       say('The call was cut off.', 'error')
@@ -1340,14 +1344,18 @@ export const canShareScreen = Boolean(navigator.mediaDevices?.getDisplayMedia) &
 const darkIfOff = (camera: LocalTrack) => !wanted.camera && camera.mediaStreamTrack.stop()
 export async function flipCamera() {
   const { room } = live ?? {}
-  const camera = room?.localParticipant.getTrackPublication(Track.Source.Camera)?.videoTrack
-  if (!room || !camera) return
+  const camera = room?.localParticipant.getTrackPublication(Track.Source.Camera)?.videoTrack, at = turn
+  if (!room || !camera) {
+    // The connection is just being made anew, and the camera opens with it.
+    if (call.get() && wanted.camera) facing = facing === 'environment' ? 'user' : 'environment'
+    return
+  }
   const { resolution } = VideoPresets.h720
   const next = camera.mediaStreamTrack.getSettings().facingMode === 'user' ? 'environment' : 'user'
   await camera.restartTrack({ resolution, facingMode: next }).then(() => {
     darkIfOff(camera)
     // Whoever has hung up since begins the next call with the usual one.
-    if (live?.room === room) facing = next
+    if (turn === at) facing = next
   }, async (error) => {
     if (live?.room !== room) return
     say(whyNot('camera', error), 'error')

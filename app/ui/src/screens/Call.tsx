@@ -4,6 +4,7 @@ import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 're
 import { Avatar, Button, Dialog, holdsWindow, layers, letterOf } from '../parts/basics'
 import { call, type Call, canShareScreen, choose, chosen, devices, flipCamera, joinCall, leaveCall, type Seat, setCamera, setLoud, setMic, setScreen } from '../call'
 import { listen, run } from '../engine'
+import { missedCall } from '../notes'
 import { length } from '../format'
 import { app, attempt, connection, markRead, openChat, ringing, rooms, say, stopRinging, usePart, useStore } from '../store'
 import { endCall, GOES_ON, showCall, SYSTEM_KEEPS_THEM } from '../notifications'
@@ -120,6 +121,19 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
       if (about?.direct === false && ringing.get().some((one) => one.room === ring.room)) return
       // In a group the others can be in it, and then nobody has missed it yet.
       const goesOn = about?.direct === false && talking
+      // They can have answered on another device while this one slept or had no connection. The list knows that, sometimes a moment later.
+      if (about?.direct && !missedCall(about)) {
+        const until = Date.now() + 8000
+        const look = setInterval(() => {
+          const now = chat()
+          if (now && missedCall(now) && !ringing.get().some((one) => one.room === ring.room)) { clearInterval(look); speak(now, false) }
+          else if (Date.now() > until) { clearInterval(look); endCall(ring.room) }
+        }, 300)
+        return
+      }
+      speak(about, goesOn)
+    }
+    const speak = (about: ReturnType<typeof chat>, goesOn: boolean) => {
       say(goesOn ? `The call in ${ring.room_name} goes on. You can still join it.` : `Missed call from ${ring.room_name}`)
       if (inView()) endCall(ring.room)
       else if (about) showCall(about, goesOn ? GOES_ON : 'Missed call')
