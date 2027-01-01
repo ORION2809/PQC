@@ -1190,3 +1190,58 @@ async fn whoever_takes_somebody_out_signs_it() {
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
 }
+
+/// Mallory says again and again that Bob was let in once more. Alice's app, which let him in, would answer each time,
+/// and nothing in the chat would show that Mallory looks whether it's there.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_finds_out_whether_an_app_is_there_by_counting() {
+    let Some(server) = server() else { return };
+    let ((alice, alice_id, _), (bob, bob_id, _), mallory) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        Anyone::new(&server)
+    );
+    let room = group(&alice, &[(&bob, &bob_id)]).await;
+    let invite = json!({ "room": room, "user": mallory.user });
+    alice.run("rooms.invite", invite).await;
+    mallory.join(&room).await;
+    all_belong(&alice, &room).await;
+    let id = matrix_sdk::ruma::RoomId::parse(&room).unwrap();
+    let hers = mallory.client.get_room(&id).unwrap();
+    let kind = matrix_sdk::ruma::events::StateEventType::from("io.github.orion2809.people");
+    let says = async || -> Value {
+        let content = hers.client().send(
+            matrix_sdk::ruma::api::client::state::get_state_event_for_key::v3::Request::new(
+                id.clone(),
+                kind.clone(),
+                alice_id.clone(),
+            ),
+        );
+        let content: Value =
+            serde_json::from_str(content.await.unwrap().into_content().json().get()).unwrap();
+        serde_json::from_str(content["words"].as_str().unwrap()).unwrap()
+    };
+    let mut last = says().await["people"][&bob_id][0].as_u64().unwrap();
+    let mut answers = 0;
+    for _ in 0..6 {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let word = json!([last + 1, 0, now.as_millis() as u64, ""]);
+        let words = json!({ "people": { &bob_id: word } }).to_string();
+        let encryption = mallory.client.encryption();
+        let signature = encryption.sign_words(&id, &words).await.unwrap();
+        let content = json!({ "words": words, "signature": signature });
+        hers.send_state_event_raw("io.github.orion2809.people", &mallory.user, content)
+            .await
+            .unwrap();
+        for _ in 0..8 {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let now = says().await["people"][&bob_id][0].as_u64().unwrap();
+            if now > last {
+                (last, answers) = (now, answers + 1);
+                break;
+            }
+        }
+    }
+    assert!((1..=3).contains(&answers), "{answers} answers");
+    all_belong(&alice, &room).await;
+}
