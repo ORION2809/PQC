@@ -2924,6 +2924,16 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
                 )
                 || crate::disappearing::edits_what_is_over(room, event.raw()).await,
         ),
+        // A change that still waits. What it changes can be over by now.
+        BaseLatest::LocalIsSending(local)
+        | BaseLatest::LocalCannotBeSent(local)
+        | BaseLatest::LocalHasBeenSent { value: local, .. } => (
+            false,
+            false,
+            false,
+            crate::disappearing::changes_what_is_over(room, local.content.raw().0, local.timestamp)
+                .await,
+        ),
         _ => (false, false, false, false),
     };
     let reader = Reader::of(room);
@@ -2988,7 +2998,11 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
                 LatestEventValueLocalState::HasBeenSent => "sent",
                 LatestEventValueLocalState::CannotBeSent => "failed",
             };
-            let content = timeline::content(&content, &reader);
+            let content = if over {
+                json!({ "kind": "disappeared" })
+            } else {
+                timeline::content(&content, &reader)
+            };
             (
                 json!({ "own": true, "state": state, "content": content }),
                 Some(timestamp.get().into()),

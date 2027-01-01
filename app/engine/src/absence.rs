@@ -129,17 +129,20 @@ impl Engine {
     }
 
     /// This device is online. To be called when it gets there, and now and then while it is.
-    pub(crate) async fn note_online(&self, active: &Arc<Active>) {
+    /// Returns whether the server said what happened meanwhile.
+    pub(crate) async fn note_online(&self, active: &Arc<Active>) -> bool {
         self.look_how_long(active).await;
         self.look_how_long_files_last(active).await;
         self.look_who_signed_in(active).await;
-        match crate::own::ask_what_happened(&active.client).await {
+        let answer = crate::own::ask_what_happened(&active.client).await;
+        match &answer {
             Ok(true) => self.emit("trust.nobody_tells", serde_json::json!({})),
             Ok(false) => (),
             Err(error) => {
                 tracing::warn!("Couldn't ask what happened meanwhile, it's tried again: {error}");
             }
         }
+        answer.is_ok()
     }
 
     /// To be called every minute as well: it shows at any time.

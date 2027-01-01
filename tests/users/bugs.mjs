@@ -11137,7 +11137,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
     },
   },
   B852: {
-    words: 'Files that come late, while the chat’s details or a call fill the phone’s screen, open a window that can’t be pressed, and neither can anything else. Only ending the app helps',
+    words: 'Files that come late, while the chat’s details fill the phone’s screen, open a window that can’t be pressed, and neither can anything else. Only ending the app helps',
     async run({ ben, pair }, c) {
       const seen = {}, files = ['late1', 'late2'].map((word) => file(c, 'text', word)), { page } = ben
       await ben.enter(pair); await ben.button('Chat details').click(); await wait(900); await page.getByTestId('files').setInputFiles(files); await until(async () => (await ben.look()).dialogs.length, 8000); await wait(900)
