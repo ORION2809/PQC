@@ -673,3 +673,4 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 839 | There’s one question at a time about people who joined since. If another change needs it too, the app says that the first one wasn’t sent, and keeps its words | The first change was gone without a word |
 | 840 | “Decline” counts as long as the app still looks for the caller, also after “Answer” | They were in the call a moment later, with the microphone on |
 | 841 | What was sent, and can’t be noted because the disk is full, isn’t sent again: only the note is tried again | A photo went out over and over, and used up what somebody pays for their connection |
+| 891 | A voice message goes when the recorder has ended, or after 3 seconds; nothing waits for the phone to close its sound | An iPhone can leave that open for good, and then the message was gone without a word when it was sent. In a trial on GitHub one never went out |
