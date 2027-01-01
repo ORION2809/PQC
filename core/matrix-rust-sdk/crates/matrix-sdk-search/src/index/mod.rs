@@ -1003,6 +1003,11 @@ mod tests {
             "alarm ⏰ ‼️ 1️⃣",
             // “Large” and “home”, once with a letter and its dot as one character, once as two.
             "\u{92C}\u{95C}\u{93E} \u{9AC}\u{9BE}\u{9A1}\u{9BC}\u{9BF}",
+            "明天用Teams开会讲PPT和iPad都可以",
+            "We don’t know it’s done today",
+            "done today, sent mail",
+            "ذهبنا إلى البيت والمدرسة",
+            "הלכנו לבית הספר",
         ];
         let ids: Vec<_> = (0..texts.len())
             .map(|n| ruma::OwnedEventId::try_from(format!("$event_{n}:localhost")).unwrap())
@@ -1086,6 +1091,23 @@ mod tests {
         }
         for typed in ["\u{9AC}\u{9BE}\u{9DC}\u{9BF}", "\u{9AC}\u{9BE}\u{9A1}\u{9BC}\u{9BF}"] {
             assert_eq!(found(typed), [14], "{typed}");
+        }
+        // Each of the words between letters that are written without spaces.
+        for typed in ["teams", "ppt", "ipad"] {
+            assert_eq!(found(typed), [15], "{typed}");
+        }
+        assert_eq!(found("pad"), Vec::<usize>::new());
+        // Both parts of a word with an apostrophe are whole.
+        for typed in ["don't", "don’t", "it's"] {
+            assert_eq!(found(typed), [16], "{typed}");
+        }
+        assert_eq!(found("don to"), [16, 17]);
+        // The article and other short words are written onto the next one.
+        for typed in ["بيت", "البيت", "مدرسة", "المدرسة"] {
+            assert_eq!(found(typed), [18], "{typed}");
+        }
+        for typed in ["בית", "ספר"] {
+            assert_eq!(found(typed), [19], "{typed}");
         }
         Ok(())
     }

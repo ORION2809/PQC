@@ -340,6 +340,7 @@ impl Engine {
                     Ok(user) => user,
                 };
                 active.is_back(&room).await?;
+                active.spawn(timer::begin_again(room.clone()));
                 self.take_back_own_later(&active, room, user);
                 done()
             }
@@ -553,6 +554,8 @@ impl Engine {
                     if !may_oneself(&room, &newest_roles(&room).await?, DISAPPEARING).await {
                         return Err(Error::new("forbidden", NOT_YOURS_TO_CHANGE));
                     }
+                    // The server takes the setting also if nobody else can hear the word for it.
+                    self.may_send(&room).await?;
                     if let Err(error) = timer::set(&room, seconds).await {
                         // The word may have got through without an answer. Then it holds, and the chat says so a bit later.
                         if error.may_have_worked() {
@@ -1182,7 +1185,7 @@ impl Engine {
                             if !matches!(timer::is_behind(&room, &setting).await, Ok(true)) {
                                 return;
                             }
-                            if matches!(timer::catch_up(&room, &id).await, Ok(true)) {
+                            if matches!(timer::catch_up(&room, &id).await, Ok(Some(true))) {
                                 if let Some(active) = weak.upgrade() {
                                     engine.somebody_has_a_name(&active);
                                 }
@@ -1207,7 +1210,7 @@ impl Engine {
                 return;
             };
             if matches!(timer::is_behind(&room, &setting(&event)).await, Ok(true))
-                && matches!(timer::catch_up(&room, &id).await, Ok(true))
+                && matches!(timer::catch_up(&room, &id).await, Ok(Some(true)))
                 && let Some(active) = weak.upgrade()
             {
                 engine.somebody_has_a_name(&active);
@@ -2624,9 +2627,14 @@ async fn time_it_as_signed(room: Room, seconds: u64) {
             let Some(id) = id.and_then(|id| EventId::parse(id).ok()) else {
                 continue;
             };
-            if let Err(error) = timer::catch_up(&room, &id).await {
-                tracing::info!("Who set how long messages stay isn't here: {error}");
-                continue;
+            match timer::catch_up(&room, &id).await {
+                Ok(Some(_)) => (),
+                // Its key can be late. Until then somebody else set it after this, as far as anybody knows.
+                Ok(None) => continue,
+                Err(error) => {
+                    tracing::info!("Who set how long messages stay isn't here: {error}");
+                    continue;
+                }
             }
         }
         if !matches!(timer::said(&room).await, Ok(Some(said)) if said.is(seconds)) {
@@ -2662,6 +2670,39 @@ async fn name_it_as_signed(room: Room) {
         }
         if let Err(error) = let_in::is_there(&room, Look::Name, Some(&name)).await {
             tracing::warn!("A group's new name is said once more: {error}");
+        }
+    }
+}
+
+/// The people said how long messages stay, and the app was closed before the server heard of it. They go by what was
+/// said. But no note in the chat says it, and whoever comes new begins with the server's older one.
+pub(crate) async fn time_as_signed_everywhere(account: Weak<Active>) {
+    let Some(rooms) = account.upgrade().map(|active| active.client.joined_rooms()) else {
+        return;
+    };
+    for room in rooms {
+        if account.strong_count() == 0 {
+            return;
+        }
+        if timer::is_ahead(&room).await.is_none() {
+            continue;
+        }
+        // Another device of this user can have set it, and isn't believed yet.
+        if crate::devices::is_any_unclear(&room.client())
+            .await
+            .unwrap_or(true)
+        {
+            return;
+        }
+        // The news of the last minute can still be on its way, and another admin can be about to say the same.
+        let wait = rand::random_range(5..20);
+        tokio::time::sleep(Duration::from_secs(wait)).await;
+        let Some(seconds) = timer::is_ahead(&room).await else {
+            continue;
+        };
+        let said = room.send_state_event_raw(DISAPPEARING, "", json!({ "seconds": seconds }));
+        if let Err(error) = crate::error::soon(said).await {
+            tracing::info!("The server keeps another time for messages: {error}");
         }
     }
 }
@@ -3631,6 +3672,16 @@ async fn set_level(room: &Room, user: &UserId, level: i64) -> Result<()> {
         },
         Err(error) => return Err(error),
     };
+    let (written, all) = ((room.clone(), user.to_owned(), own.clone()), roles.clone());
+    tokio::spawn(async move {
+        let _turn = all.lock().await;
+        let (room, user, own) = written;
+        match write_over_nobody(&room, &user, level, &own).await {
+            Ok(false) => (),
+            Ok(true) => tracing::info!("Another admin changed the roles at the same moment"),
+            Err(error) => tracing::info!("Nobody knows what this change wrote over: {error}"),
+        }
+    });
     // Another admin can have asked for the list at the same moment, and written theirs after this one.
     // Whoever is made or unmade twice in a row is looked at once, for the last wish.
     let key = (room.room_id().to_owned(), user.to_owned());
@@ -3714,11 +3765,56 @@ const NOT_YOURS_TO_CHANGE: &str = "Only an admin can change that, and you aren�
 const ROLES_SETTLE: Duration = Duration::from_secs(2);
 
 async fn change_roles(room: &Room, user: &UserId, level: i64) -> Result<OwnedEventId> {
-    let now = crate::error::soon(newest_roles(room)).await?;
-    let new = with_level(now, user, level)
-        .ok_or_else(|| Error::new("internal", "The server’s list of roles can’t be read"))?;
-    let sent = room.send_state_event_raw("m.room.power_levels", "", new);
-    Ok(crate::error::soon(sent).await?.event_id)
+    let mut now = crate::error::soon(newest_roles(room)).await?;
+    for _ in 0..3 {
+        let new = with_level(now.clone(), user, level)
+            .ok_or_else(|| Error::new("internal", "The server’s list of roles can’t be read"))?;
+        let sent = room.send_state_event_raw("m.room.power_levels", "", new);
+        match crate::error::soon(sent).await {
+            // Another admin made somebody one meanwhile. This list would take it from them, which only whoever made
+            // the group may do.
+            Err(error) if error.code == "forbidden" => {
+                let newer = crate::error::soon(newest_roles(room)).await?;
+                if newer == now {
+                    return Err(error);
+                }
+                now = newer;
+            }
+            sent => return Ok(sent?.event_id),
+        }
+    }
+    Err(Error::new(
+        "internal",
+        "Somebody else is changing the roles right now. Try again in a moment.",
+    ))
+}
+
+/// On a slow line, seconds can lie between asking for the list and writing it. Another admin who changed it
+/// meanwhile has looked already whether theirs holds, and doesn't look again. So whoever wrote over it puts it
+/// back. Returns whether that was needed.
+async fn write_over_nobody(room: &Room, user: &UserId, level: i64, own: &EventId) -> Result<bool> {
+    let event = async |id: &EventId| -> Result<Value> {
+        let ask = get_room_event::v3::Request::new(room.room_id().to_owned(), id.to_owned());
+        let answer = crate::error::soon(room.client().send(ask)).await?;
+        Ok(serde_json::from_str(answer.event.json().get())?)
+    };
+    let mine = event(own).await?;
+    let before = mine["unsigned"]["replaces_state"].as_str();
+    let Some(before) = before.and_then(|id| EventId::parse(id).ok()) else {
+        return Ok(false);
+    };
+    let before = event(&before).await?["content"].take();
+    let both = with_level(before, user, level);
+    let Some(both) = both.filter(|both| *both != mine["content"]) else {
+        return Ok(false);
+    };
+    // Somebody has put it right by now, or changed it again.
+    if crate::error::soon(newest_roles(room)).await? != mine["content"] {
+        return Ok(false);
+    }
+    let sent = room.send_state_event_raw("m.room.power_levels", "", both);
+    crate::error::soon(sent).await?;
+    Ok(true)
 }
 
 /// Whether somebody gave this person another role after `own`, and not just wrote a list that they had
@@ -4195,7 +4291,7 @@ pub(crate) async fn disappearing(room: &Room) -> Option<u64> {
     timer::what_counts(disappearing_at_the_server(room).await, said)
 }
 
-async fn disappearing_at_the_server(room: &Room) -> Option<timer::AtTheServer> {
+pub(crate) async fn disappearing_at_the_server(room: &Room) -> Option<timer::AtTheServer> {
     disappearing_event(room).await.as_ref().map(setting)
 }
 

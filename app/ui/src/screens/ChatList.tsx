@@ -37,7 +37,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   useEffect(() => followed.subscribe(() => setMenu(null)), [])
   const open = useStore(openRoom)
   const wanted = useDeferredValue(query.trim().toLowerCase())
-  const { found, more, coming, failed, short, slow } = useSearch(wanted)
+  const { found, more, coming, behind, failed, short, slow } = useSearch(wanted)
 
   const invitation = useStore(asked)
   const allInvites = list?.filter((room) => room.invited) ?? []
@@ -191,7 +191,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
           </>
         )}
         {list && !shown.length && !(wanted ? allInvites.some(isWanted) : invites.length) && found?.length === 0 && (
-          <Nothing filter={filter} archived={Boolean(list?.some((room) => room.archived))} groups={Boolean(list?.some((room) => room.archived && !room.direct))} searching={Boolean(wanted)} short={short} coming={coming} failed={failed} onNew={() => onSheet('new')} />
+          <Nothing filter={filter} archived={Boolean(list?.some((room) => room.archived))} groups={Boolean(list?.some((room) => room.archived && !room.direct))} searching={Boolean(wanted)} short={short} coming={coming} behind={behind} failed={failed} onNew={() => onSheet('new')} />
         )}
       </div>
       {menu && <RoomMenu {...menu} onClose={() => setMenu(null)} />}
@@ -205,8 +205,8 @@ const isNamed = (room: RoomSummary) => !room.direct && !room.muted && (room.ment
 const isUnread = (room: RoomSummary) => room.unread > 0 || room.marked_unread || isNamed(room) || missedCall(room) !== null
 
 /** `null` as long as nobody knows. Then nobody can say that nothing was found. */
-function useSearch(query: string): { found: Found[] | null; more: boolean; coming: boolean; failed: boolean; short: boolean; slow: boolean } {
-  const [answer, setAnswer] = useState<{ query: string; results: Found[]; more?: boolean; coming?: boolean; failed?: boolean }>({ query: '', results: [] })
+function useSearch(query: string): { found: Found[] | null; more: boolean; coming: boolean; behind: boolean; failed: boolean; short: boolean; slow: boolean } {
+  const [answer, setAnswer] = useState<{ query: string; results: Found[]; more?: boolean; coming?: boolean; behind?: boolean; failed?: boolean }>({ query: '', results: [] })
   const [tick, again] = useState(0)
   const list = useStore(rooms)
   /** The newest words, when the engine may be asked for them next (not by the clock, which can be set), and whether it's still looking. */
@@ -241,11 +241,12 @@ function useSearch(query: string): { found: Found[] | null; more: boolean; comin
       mine.due = performance.now() + 5000
       if (words.current !== mine) return
       // The newest messages aren't in the index yet, or after an update many. “Nothing found” would be wrong.
-      const waits = Boolean(found?.behind) && ++mine.tries < 20
-      if (waits) {
-        mine.due = performance.now() + 1500
+      if (found?.behind) {
+        // After an update all messages are looked through once more, and in a large account that takes its time.
+        const soon = ++mine.tries < 20
+        if (soon) mine.due = performance.now() + 1500
         nextRound((n) => n + 1)
-        if (!found!.results.length) return void (mine.again = false)
+        if (soon && !found.results.length) return void (mine.again = false)
       }
       setAnswer((before) => (found ? { query, ...found } : { ...(before.query === query ? before : { query, results: [] }), failed: true }))
       if (!found) mine.due = performance.now() + 5000
@@ -271,7 +272,7 @@ function useSearch(query: string): { found: Found[] | null; more: boolean; comin
     const wait = setTimeout(() => setSlow(true), 1000)
     return () => clearTimeout(wait)
   }, [query, open])
-  return useMemo(() => ({ short, slow, found: short ? [] : answer.query === query ? results : null, more: Boolean(!short && answer.more), coming: Boolean(!short && answer.coming), failed: Boolean(!short && answer.query === query && answer.failed) }), [query, answer, results, slow])
+  return useMemo(() => ({ short, slow, found: short ? [] : answer.query === query ? results : null, more: Boolean(!short && answer.more), coming: Boolean(!short && answer.coming), behind: Boolean(!short && answer.behind), failed: Boolean(!short && answer.query === query && answer.failed) }), [query, answer, results, slow])
 }
 
 const rowsOf = (pane: HTMLElement | null) => [...(pane?.querySelectorAll<HTMLElement>('.list-scroll .chat-row') ?? [])]
@@ -425,9 +426,10 @@ function Skeleton() {
   )
 }
 
-function Nothing({ filter, archived, groups, searching, short, coming, failed, onNew }: { filter: Filter; archived: boolean; groups: boolean; searching: boolean; short: boolean; coming: boolean; failed: boolean; onNew: () => void }) {
+function Nothing({ filter, archived, groups, searching, short, coming, behind, failed, onNew }: { filter: Filter; archived: boolean; groups: boolean; searching: boolean; short: boolean; coming: boolean; behind: boolean; failed: boolean; onNew: () => void }) {
   if (searching && failed) return <Empty icon={Search} title="The search doesn’t work right now">It’s tried again in a moment.</Empty>
   if (searching && short) return <Empty icon={Search} title="No chat has that in its name">Type one more letter, and the messages are searched too.</Empty>
+  if (searching && behind) return <Empty icon={Search} title="Nothing found yet">Your messages are still being prepared for the search.</Empty>
   if (searching && coming && connection.get() === 'online') return <Empty icon={Search} title="Nothing found yet">Older messages are still coming onto this device.</Empty>
   if (searching) return <Empty icon={Search} title="Nothing found">Search looks through the messages on this device.</Empty>
   if (filter === 'unread') return <Empty title="You’ve read everything" />

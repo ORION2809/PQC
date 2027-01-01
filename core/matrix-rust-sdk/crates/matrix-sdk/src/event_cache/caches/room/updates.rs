@@ -143,11 +143,19 @@ pub struct LinkedChunkUpdateSender {
 /// Not part of the upstream SDK: who has yet to look at how many batches of
 /// events of a room.
 #[cfg(feature = "experimental-search")]
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Batches {
     app: usize,
     index: usize,
+    /// Which events are in them. Nothing if it isn't known, or if they're too
+    /// many: then it can be any event of the room.
+    events: Option<Vec<OwnedEventId>>,
 }
+
+/// So many events are looked up one by one after a start. With more of them it
+/// takes as long to go through the whole room.
+#[cfg(feature = "experimental-search")]
+const MOST_EVENTS: usize = 300;
 
 /// Not part of the upstream SDK: the rooms with events that were stored, or
 /// are about to be, and that the app hasn't looked at yet, or the search index
@@ -166,6 +174,28 @@ struct Unseen {
 #[cfg(feature = "experimental-search")]
 impl Unseen {
     const KEY: &[u8] = b"stored_events_unseen";
+
+    fn key_of(room_id: &RoomId) -> Vec<u8> {
+        [Self::KEY, b".", room_id.as_bytes()].concat()
+    }
+
+    /// Which events of a room weren't looked at when the process ended.
+    async fn load_events(&self, room_id: &RoomId) -> Option<Vec<OwnedEventId>> {
+        let client = self.client.get()?;
+        let saved = client.state_store().get_custom_value(&Self::key_of(room_id)).await;
+        serde_json::from_slice::<Option<_>>(&saved.ok()??).ok()?
+    }
+
+    async fn save_events(&self, room_id: &RoomId, events: &Option<Vec<OwnedEventId>>) {
+        let Some(client) = self.client.get() else { return };
+        let events = serde_json::to_vec(events).expect("a list of names");
+        let store = client.state_store();
+        if let Err(error) = store.set_custom_value_no_read(&Self::key_of(room_id), events).await {
+            tracing::warn!("Couldn't note which events are being stored: {error}");
+            // What stands there now belongs to another time.
+            let _ = store.remove_custom_value(&Self::key_of(room_id)).await;
+        }
+    }
 
     async fn load(&self) -> Vec<OwnedRoomId> {
         let Some(client) = self.client.get() else { return vec![] };
@@ -204,8 +234,10 @@ impl LinkedChunkUpdateSender {
 
     /// To be called before events of a room are stored. Each call needs
     /// [`Self::send_to_search_index`] or [`Self::stored_nothing`] afterwards.
+    ///
+    /// `events`: which ones, if all of them can be found in the store afterwards.
     #[cfg(feature = "experimental-search")]
-    pub async fn will_store(&self, room_id: &RoomId) {
+    pub async fn will_store(&self, room_id: &RoomId, events: Option<Vec<OwnedEventId>>) {
         if self.stored_events_sender.receiver_count() == 0 {
             return;
         }
@@ -214,6 +246,18 @@ impl LinkedChunkUpdateSender {
         let batches = rooms.entry(room_id.to_owned()).or_default();
         batches.app += 1;
         batches.index += 1;
+        let knew_them = is_new || batches.events.is_some();
+        if is_new {
+            batches.events = events;
+        } else if let Some(before) = &mut batches.events {
+            match events {
+                Some(more) if before.len() + more.len() <= MOST_EVENTS => before.extend(more),
+                _ => batches.events = None,
+            }
+        }
+        if knew_them {
+            self.unseen.save_events(room_id, &batches.events).await;
+        }
         if is_new {
             self.unseen.save(&rooms).await;
         }
@@ -222,13 +266,13 @@ impl LinkedChunkUpdateSender {
     /// There was nothing to store after all, or it couldn't be stored.
     #[cfg(feature = "experimental-search")]
     pub async fn stored_nothing(&self, room_id: &RoomId) {
-        self.are_done(room_id, Batches { app: 1, index: 1 }).await;
+        self.are_done(room_id, Batches { app: 1, index: 1, events: None }).await;
     }
 
     /// Whoever subscribed is done with one batch of events of this room.
     #[cfg(feature = "experimental-search")]
     pub async fn has_seen(&self, room_id: &RoomId) {
-        self.are_done(room_id, Batches { app: 1, index: 0 }).await;
+        self.are_done(room_id, Batches { app: 1, index: 0, events: None }).await;
     }
 
     /// The rooms that whoever subscribed isn't done with, and with how many
@@ -246,19 +290,25 @@ impl LinkedChunkUpdateSender {
     /// The same as [`Self::has_seen`] for several batches.
     #[cfg(feature = "experimental-search")]
     pub async fn has_seen_all(&self, room_id: &RoomId, batches: usize) {
-        self.are_done(room_id, Batches { app: batches, index: 0 }).await;
+        self.are_done(room_id, Batches { app: batches, index: 0, events: None }).await;
     }
 
     /// The search index has so many batches of events of this room.
     #[cfg(feature = "experimental-search")]
     pub async fn has_indexed(&self, room_id: &RoomId, batches: usize) {
-        self.are_done(room_id, Batches { app: 0, index: batches }).await;
+        self.are_done(room_id, Batches { app: 0, index: batches, events: None }).await;
     }
 
     /// Whether nobody has anything left to do for this room.
     #[cfg(all(test, feature = "experimental-search"))]
     pub async fn is_done_with(&self, room_id: &RoomId) -> bool {
         !self.unseen.rooms.lock().await.contains_key(room_id)
+    }
+
+    /// As if the process had ended.
+    #[cfg(all(test, feature = "experimental-search"))]
+    pub async fn forget_what_is_under_way(&self) {
+        self.unseen.rooms.lock().await.clear();
     }
 
     #[cfg(feature = "experimental-search")]
@@ -285,7 +335,10 @@ impl LinkedChunkUpdateSender {
     pub async fn index_again(&self, all: Vec<OwnedRoomId>) {
         let mut rooms = self.unseen.rooms.lock().await;
         for room in &all {
-            rooms.entry(room.clone()).or_default().index += 1;
+            let batches = rooms.entry(room.clone()).or_default();
+            batches.index += 1;
+            batches.events = None;
+            self.unseen.save_events(room, &None).await;
         }
         self.unseen.save(&rooms).await;
         for room in all {
@@ -293,22 +346,37 @@ impl LinkedChunkUpdateSender {
         }
     }
 
-    /// The rooms that weren't looked at when the process ended. The search
-    /// index gets all of their events once more.
+    /// The rooms that weren't looked at when the process ended, and which of
+    /// their events, if that's known.
     ///
-    /// They stay on the list, with one more batch each.
+    /// They stay on the list, with one more batch each. Each needs
+    /// [`Self::send_to_search_index`], [`Self::stored_nothing`] or
+    /// [`Self::index_all_of`] now.
     #[cfg(feature = "experimental-search")]
-    pub async fn unseen_from_before(&self) -> Vec<OwnedRoomId> {
+    pub async fn unseen_from_before(&self) -> Vec<(OwnedRoomId, Option<Vec<OwnedEventId>>)> {
         let mut rooms = self.unseen.rooms.lock().await;
-        let before = self.unseen.load().await;
-        for room in &before {
+        let mut before = Vec::new();
+        for room in self.unseen.load().await {
+            // Something new can have come already, and what was noted with it replaced the older note.
+            let is_new = !rooms.contains_key(&room);
+            let events = if is_new { self.unseen.load_events(&room).await } else { None };
             let batches = rooms.entry(room.clone()).or_default();
             batches.app += 1;
             batches.index += 1;
-            // Nothing in particular means all.
-            let _ = self.search_index_sender.send((room.clone(), Vec::new()));
+            batches.events = events.clone();
+            if !is_new {
+                self.unseen.save_events(&room, &None).await;
+            }
+            before.push((room, events));
         }
         before
+    }
+
+    /// One batch of this room is all that is stored of it.
+    #[cfg(feature = "experimental-search")]
+    pub fn index_all_of(&self, room_id: OwnedRoomId) {
+        // Nothing in particular means all.
+        let _ = self.search_index_sender.send((room_id, Vec::new()));
     }
 
     /// Send an update to all the observers.

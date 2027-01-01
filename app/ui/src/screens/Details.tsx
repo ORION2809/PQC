@@ -178,7 +178,7 @@ export function Details({ room, info, problem, onChange, onClose }: { room: Room
           } },
           { icon: ShieldCheck, label: 'Verify', run: () => void underWay(`Asking ${menu.person.name ?? shortName(menu.person.user_id)} to compare pictures…`, run('trust.verify', { user: menu.person.user_id })) },
           info.can.set_roles && !menu.person.role_stays ? { icon: Crown, label: menu.person.admin ? 'No longer admin' : 'Make admin', run: () => (menu.person.admin ? setRole(menu.person, false) : setAsking({ steps: menu.person })) } : null,
-          info.can.remove && !menu.person.admin ? { icon: UserMinus, label: 'Remove from group', danger: true, run: () => setAsking(menu.person) } : null,
+          info.can.remove && !menu.person.admin ? { icon: UserMinus, label: menu.person.invited ? 'Take back the invitation' : 'Remove from group', danger: true, run: () => setAsking(menu.person) } : null,
           menu.person.blocked
             ? { icon: Ban, label: 'Unblock', run: async () => { await underWay('Unblocking…', run('people.block', { user: menu.person.user_id, on: false })); await onChange() } }
             : { icon: Ban, label: 'Block', danger: true, run: () => setAsking({ blocks: menu.person }) },
@@ -186,7 +186,7 @@ export function Details({ room, info, problem, onChange, onClose }: { room: Room
       )}
       {asking === 'leave' && (
         <Confirm title={gone ? 'Delete this chat?' : 'Leave this group?'} action={gone ? 'Delete' : 'Leave'} danger onDone={(yes) => (yes ? leave() : setAsking(null))}>
-          <p>{room.over ? 'It goes from your devices.' : info.direct ? info.people.some((one) => one.invited) ? 'It goes from your devices. The other person hasn’t accepted yet, and the invitation goes too.' : 'It goes from your devices. The other person keeps their copy, sees that you left, and can’t write to you there any more.' : 'You won’t get new messages from it, and it goes from your devices.'}{heir && ` You’re its only admin, so ${heir.name ? `${heir.name} (${heir.user_id})` : heir.user_id} becomes one.`}</p>
+          <p>{room.over ? 'It goes from your devices.' : info.direct ? info.people.some((one) => one.invited) ? 'It goes from your devices. The other person hasn’t accepted yet, and the invitation goes too.' : 'It goes from your devices. The other person keeps their copy, sees that you left, and can’t write to you there any more.' : `You won’t get new messages from it, and it goes from your devices.${info.people.length > 1 && info.people.every((one) => one.me || one.invited) ? ' Nobody else has accepted yet, and the invitations go too.' : ''}`}{heir && ` You’re its only admin, so ${heir.name ? `${heir.name} (${heir.user_id})` : heir.user_id} becomes one.`}</p>
         </Confirm>
       )}
       {asking === 'block' && other && (
@@ -221,7 +221,7 @@ export function Details({ room, info, problem, onChange, onClose }: { room: Room
         </Confirm>
       )}
       {asking && typeof asking === 'object' && 'user_id' in asking && (
-        <Confirm title={`Remove ${asking.name ?? shortName(asking.user_id)}?`} action="Remove" danger onDone={async (yes) => {
+        <Confirm title={asking.invited ? `Take back the invitation to ${asking.name ?? shortName(asking.user_id)}?` : `Remove ${asking.name ?? shortName(asking.user_id)}?`} action={asking.invited ? 'Take it back' : 'Remove'} danger onDone={async (yes) => {
           if (yes) {
             await attempt(run('rooms.remove', { room: room.id, user: asking.user_id }).catch((error) => {
               if (code(error) !== 'removed_later') throw error
@@ -231,7 +231,7 @@ export function Details({ room, info, problem, onChange, onClose }: { room: Room
           }
           over()
         }}>
-          <p><span className="mono">{asking.user_id}</span> gets no new messages from {info.name}, and everyone in it sees that you removed them.</p>
+          <p><span className="mono">{asking.user_id}</span> {asking.invited ? <>can’t join {info.name} any more, and everyone in it sees that you took the invitation back.</> : <>gets no new messages from {info.name}, and everyone in it sees that you removed them.</>}</p>
         </Confirm>
       )}
       {asking === 'rename' && <Rename now={info.name} onDone={async (name) => { if (!name || (await change({ name }))) over() }} />}

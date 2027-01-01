@@ -201,9 +201,11 @@ export const isCalled = (wanted: string, ...names: (string | null | undefined)[]
 
 /** The part of a text where a word stands that was looked for, for a place where only the beginning fits. */
 export function around(text: string, query: string): string {
-  const typed = folded(query.trim().split(/\s+/)[0] ?? '')
-  let word = typed.replace(/^[\p{P}\p{S}]+/u, '').replace(/[\p{P}\p{S}]+$/u, '') || typed
+  const bare = (typed: string) => typed.replace(/^[\p{P}\p{S}]+/u, '').replace(/[\p{P}\p{S}]+$/u, '') || typed
   const parts = text.split(/(\s+)/)
+  // Of several, the longest says most: “the dentist”. One of them can stand in the name of a file.
+  const typed = query.trim().split(/\s+/).map((one) => bare(folded(one))).sort((a, b) => b.length - a.length)
+  let word = typed.find((one) => one && parts.some((part) => hasWord(part, one))) ?? typed[0] ?? ''
   // The search goes by how a word begins. The same letters can stand in the middle of another one before it.
   const find = () => {
     if (!word) return -1

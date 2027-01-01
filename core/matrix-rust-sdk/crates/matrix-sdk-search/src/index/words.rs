@@ -214,13 +214,30 @@ pub(super) fn query(
 }
 
 /// What can stand in front of a word without a space, when letters of these scripts are written
-/// before it: “明天用Zoom”.
+/// before it: “明天用Zoom”. There can be other words before those: “用Zoom讲PPT”.
 const RIGHT_AFTER: &str = concat!(
-    "([0-9\u{0E00}-\u{0EFF}\u{1000}-\u{109F}\u{1780}-\u{17FF}\u{3040}-\u{30FF}",
-    "\u{3400}-\u{9FFF}\u{F900}-\u{FAFF}\u{20000}-\u{323AF}]*",
-    "[\u{0E00}-\u{0EFF}\u{1000}-\u{109F}\u{1780}-\u{17FF}\u{3040}-\u{30FF}",
+    "(.*[\u{0E00}-\u{0EFF}\u{1000}-\u{109F}\u{1780}-\u{17FF}\u{3040}-\u{30FF}",
     "\u{3400}-\u{9FFF}\u{F900}-\u{FAFF}\u{20000}-\u{323AF}])?"
 );
+
+/// In Arabic and Hebrew the article and some other short words are written onto the next one:
+/// “المكتبة” is “the library”, and “والمكتبة” is “and the library”.
+const WRITTEN_ONTO_IT: [(std::ops::RangeInclusive<char>, &str); 2] = [
+    ('\u{0620}'..='\u{064A}', "[وف]?(ال|بال|كال|لل|[بلك])?"),
+    ('\u{05D0}'..='\u{05EA}', "ו?[הבלמשכ]?"),
+];
+
+/// What can stand in front of this word, within what the index has as one word.
+fn in_front(word: &str) -> &'static str {
+    if word.chars().any(without_spaces) {
+        return ".*";
+    }
+    // Of a shorter one, too much would be found.
+    let is_long = word.chars().nth(2).is_some();
+    let first = word.chars().next().unwrap_or_default();
+    let onto = WRITTEN_ONTO_IT.iter().find(|(letters, _)| is_long && letters.contains(&first));
+    onto.map_or(RIGHT_AFTER, |(_, onto)| onto)
+}
 
 fn all_words(
     index: &Index,
@@ -230,8 +247,17 @@ fn all_words(
     // Cut without changing letters, because older entries weren't folded.
     let mut words = TextAnalyzer::builder(Cutter { fold: false }).filter(LowerCaser).build();
     let mut stream = words.token_stream(typed);
-    let mut all: Vec<Box<dyn Query>> = Vec::new();
+    let mut tokens = Vec::new();
     while let Some(token) = stream.next() {
+        tokens.push(token.clone());
+    }
+    // What stands between two of them, if it isn't more than a sign.
+    let sign = |one: &Token, next: &Token| {
+        let mut between = typed.get(one.offset_to..next.offset_from)?.chars();
+        between.next().filter(|sign| !sign.is_whitespace() && between.next().is_none())
+    };
+    let mut all: Vec<Box<dyn Query>> = Vec::new();
+    for (nth, token) in tokens.iter().enumerate() {
         // Whoever pastes a page into the search still gets an answer.
         if all.len() == 20 {
             break;
@@ -242,13 +268,21 @@ fn all_words(
             let mut folded = folding.token_stream(&word);
             forms.extend(folded.next().map(|token| token.text.clone()).filter(|one| *one != word));
         }
+        // Somebody can still be typing a word, or know only how it begins. But in “don't” the first
+        // part is over, and the second one is no beginning: “done today” isn't meant.
+        let after = tokens.get(nth + 1).and_then(|next| sign(token, next));
+        let before = nth.checked_sub(1).and_then(|before| sign(&tokens[before], token));
+        let is_ending = matches!(before, Some('\'' | '’')) && matches!(&*word, "t" | "s" | "d" | "m");
+        let rest = if after.is_some() || is_ending { "" } else { ".*" };
         let mut any: Vec<Box<dyn Query>> = Vec::new();
         for form in forms {
-    // Words hold letters, digits, accents or an emoji, so nothing in them
+            // Words hold letters, digits, accents or an emoji, so nothing in them
             // means something in a pattern.
-            let anywhere = if form.chars().any(without_spaces) { ".*" } else { RIGHT_AFTER };
+            let front = in_front(&form);
+            // The next part begins without a space here.
+            let rest = if form.chars().any(without_spaces) { ".*" } else { rest };
             for field in fields {
-                any.push(Box::new(RegexQuery::from_pattern(&format!("{anywhere}{form}.*"), *field)?));
+                any.push(Box::new(RegexQuery::from_pattern(&format!("{front}{form}{rest}"), *field)?));
             }
         }
         all.push(Box::new(BooleanQuery::union(any)));

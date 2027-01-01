@@ -46,7 +46,9 @@ for (const device of new Set(stuck.flatMap((one) => [one.device, one.whose]).fil
   for (const line of read(`world/logs/engine-${device}.log`).replace(/\x1b\[[0-9;]*m/g, '').split(/\n(?=\d{4}-\d\d-\d\dT)/)) {
     const found = /^\S+T(\S+?)\.\d+Z\s+(WARN|ERROR)\s+([^]*)/.exec(line)
     if (!found) continue
-    const what = found[3].replace(/\s+/g, ' ').slice(0, 330), same = what.replace(/[\d$!][\w:.-]*/g, '').slice(0, 90)
+    // What surrounds it can be longer than what it says. Two different things would look the same.
+    const whole = found[3].replace(/\s+/g, ' '), at = whole.search(/: (nacre|matrix|tantivy|eyeball|livekit)\w*(::\w+)*: /), inner = at > 60 ? `${whole.slice(at + 2, at + 260)} IN ${whole.slice(0, 200)}` : whole
+    const what = inner.slice(0, 460), same = what.replace(/[\d$!][\w:.-]*/g, '').slice(0, 90)
     const one = said.get(same)
     said.set(same, one ? { ...one, times: one.times + 1, last: found[1] } : { first: found[1], times: 1, what })
   }

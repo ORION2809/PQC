@@ -150,6 +150,23 @@ impl GroupSessionCache {
     }
 }
 
+/// Not part of the upstream SDK: a new room key, until it's in the store.
+///
+/// Sharing it can fail before that, and whoever waits for it can give up. The
+/// next message would be encrypted with it all the same, and this device could
+/// never open that message: nothing but the store has the other half. It would
+/// also take that for a sign that somebody uses a copy of it.
+#[derive(Default)]
+struct Unsaved(Option<OutboundGroupSession>);
+
+impl Drop for Unsaved {
+    fn drop(&mut self) {
+        if let Some(session) = &self.0 {
+            session.invalidate_session();
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct GroupSessionManager {
     /// Store for the encryption keys. Persists all the encryption keys so a
@@ -475,6 +492,7 @@ impl GroupSessionManager {
             let (outbound, mut inbound) = self
                 .create_outbound_group_session(room_id, encryption_settings, SenderData::unknown())
                 .await?;
+            let mut unsaved = Unsaved(Some(outbound.clone()));
 
             // Use our own device info to populate the SenderData that validates
             // the InboundGroupSession that we create as a pair to the
@@ -502,6 +520,7 @@ impl GroupSessionManager {
                 message, or the encryption settings have changed. Rotating the \
                 room key.",
             );
+            unsaved.0 = None;
 
             outbound
         } else {
@@ -746,6 +765,8 @@ impl GroupSessionManager {
             .await?;
         tracing::Span::current().record("session_id", outbound.session_id());
 
+        let mut unsaved = Unsaved(inbound.is_some().then(|| outbound.clone()));
+
         // Having an inbound group session here means that we created a new
         // group session pair, which we then need to store.
         if let Some(mut inbound) = inbound {
@@ -785,6 +806,10 @@ impl GroupSessionManager {
                 device,
             )
             .await?;
+
+        if should_rotate {
+            unsaved.0 = Some(outbound.clone());
+        }
 
         // Filter out the devices that already received this room key or have a
         // to-device message already queued up.
@@ -849,6 +874,7 @@ impl GroupSessionManager {
                 "Stored the changed sessions after encrypting an room key"
             );
         }
+        unsaved.0 = None;
 
         Ok(requests)
     }

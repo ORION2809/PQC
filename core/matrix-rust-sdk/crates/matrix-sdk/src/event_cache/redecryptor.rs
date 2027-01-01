@@ -601,7 +601,13 @@ impl EventCacheInner {
             // The next try leaves them out, as they aren't UTDs any more, and
             // nobody would ever hear of them.
             #[cfg(feature = "experimental-search")]
-            self.linked_chunk_update_sender.will_store(room_id).await;
+            {
+                let events = maybe_resolved_events
+                    .iter()
+                    .filter_map(|event| Some(event.as_resolved()?.event_id()?.to_owned()))
+                    .collect();
+                self.linked_chunk_update_sender.will_store(room_id, Some(events)).await;
+            }
             for (nth, event) in maybe_resolved_events
                 .iter()
                 .enumerate()

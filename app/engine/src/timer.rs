@@ -177,7 +177,8 @@ pub(crate) async fn start(room: &Room) -> Result<()> {
     Ok(())
 }
 
-/// This user sets it. The others hear it before the server writes down its setting.
+/// This user sets it. The others hear it before the server writes down its setting. If they can't, it
+/// doesn't hold here either: they would go by the older time, and nothing would say so.
 pub(crate) async fn set(room: &Room, seconds: u64) -> Result<()> {
     let last = said(room).await?.map_or(0, |last| last.at);
     let said = Said {
@@ -185,11 +186,7 @@ pub(crate) async fn set(room: &Room, seconds: u64) -> Result<()> {
         at: to_sign().max(last.saturating_add(1)),
     };
     let told = room.send_raw(NEW_TIMER, json!({ TIMER: &said }));
-    match crate::error::soon(told).await {
-        Err(error) if error.code == "offline" => return Err(error),
-        Err(error) => tracing::warn!("The others hear how long messages stay later: {error}"),
-        Ok(_) => (),
-    }
+    crate::error::soon(told).await?;
     note(room, said).await?;
     Ok(())
 }
@@ -208,6 +205,49 @@ pub(crate) async fn say_again(room: &Room) {
     if let Err(error) = crate::error::soon(told).await {
         tracing::info!("Somebody who was asked back hears how long messages stay later: {error}");
     }
+}
+
+/// Somebody was taken out, and has just accepted to be in it again. What was said meanwhile can't be read here,
+/// and only an admin could say it again. So they begin with what stands there, as everybody does who comes new.
+/// It counts right after what was known, so that each later word of an admin is newer.
+pub(crate) async fn begin_again(room: Room) {
+    // Nobody who is new here knows anything, and what they hear from now on holds.
+    let Ok(Some(known)) = said(&room).await else {
+        return;
+    };
+    for wait in [1, 3, 10, 30] {
+        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+        let setting = crate::rooms::disappearing_at_the_server(&room).await;
+        let (Some(setting), Ok(Some(said))) = (setting, said(&room).await) else {
+            continue;
+        };
+        if said != known {
+            return;
+        }
+        if matches!(is_behind(&room, &setting).await, Ok(true)) {
+            let now = Said {
+                seconds: setting.seconds.unwrap_or(0),
+                at: said.at.saturating_add(1),
+            };
+            if let Err(error) = note(&room, now).await {
+                tracing::warn!("The older time for messages stays in a chat: {error}");
+            }
+            return;
+        }
+    }
+}
+
+/// What holds as the people said it, if the server has an older setting that says something else.
+pub(crate) async fn is_ahead(room: &Room) -> Option<u64> {
+    let said = said(room).await.ok()??;
+    let there = crate::rooms::disappearing_at_the_server(room).await;
+    let there = there.unwrap_or(AtTheServer {
+        seconds: None,
+        at: None,
+    });
+    let is_older = there.at.is_none_or(|at| at < said.at);
+    let differs = there.seconds.unwrap_or(0) != said.seconds;
+    (is_older && differs && may_set_it_here(room).await).then_some(said.seconds)
 }
 
 /// Look at what messages say about it. Only who may set it is believed.
@@ -323,8 +363,8 @@ pub(crate) fn what_counts(server: Option<AtTheServer>, said: Option<Said>) -> Op
 
 /// The server has a newer setting than what people said here, as far as this device knows. Whoever set
 /// it said so right before that, and this device may have been away then. Without it messages would go
-/// too early for as long as nobody writes who may set it.
-pub(crate) async fn catch_up(room: &Room, setting: &EventId) -> Result<bool> {
+/// too early for as long as nobody writes who may set it. Without any word there, nothing is known.
+pub(crate) async fn catch_up(room: &Room, setting: &EventId) -> Result<Option<bool>> {
     let around = room.event_with_context(setting, false, 10u32.into(), None);
     let around = crate::error::soon(around).await?;
     let events: Vec<_> = around
@@ -335,7 +375,23 @@ pub(crate) async fn catch_up(room: &Room, setting: &EventId) -> Result<bool> {
     let events = events
         .iter()
         .map(|event| (event.raw(), event.encryption_info().map(|info| &**info)));
-    read(room, events).await
+    let said_then = events.clone().filter(|(event, _)| {
+        let content: Option<Value> = event.get_field("content").ok().flatten();
+        content.is_some_and(|content| content.get(TIMER).is_some())
+    });
+    let (words, closed) = (
+        said_then.count(),
+        events.clone().filter(|(_, info)| info.is_none()).count(),
+    );
+    let found = read(room, events).await?;
+    if !found {
+        tracing::warn!(
+            words,
+            closed,
+            "Somebody set how long messages stay, and nobody's word for it is here"
+        );
+    }
+    Ok((words > 0).then_some(found))
 }
 
 /// Whether that's worth a look.

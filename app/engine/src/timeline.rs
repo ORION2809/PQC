@@ -418,8 +418,15 @@ impl Engine {
                 }
                 let Older { room, far } = parse(args)?;
                 let timeline = self.timeline(&active, &room).await?;
-                let many = if far == Some(true) { 400 } else { 40 };
-                let older = Box::pin(timeline.paginate_backwards(many)).await;
+                let far = far == Some(true);
+                let many = if far { 400 } else { 40 };
+                let mut older = Box::pin(timeline.paginate_backwards(many)).await;
+                // What is on the device comes in the parts that it was stored in, mostly 30 messages or 128, however
+                // many are asked for. Somebody waits for one that can be fifty thousand further up.
+                let until = tokio::time::Instant::now() + Duration::from_secs(1);
+                while far && matches!(older, Ok(false)) && tokio::time::Instant::now() < until {
+                    older = Box::pin(timeline.paginate_backwards(many)).await;
+                }
                 let older = older.map_err(Error::from);
                 if older.as_ref().is_err_and(|error| error.code == "forbidden") {
                     // As for a chat that was deleted on another device.

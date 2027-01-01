@@ -316,7 +316,7 @@ export class Gadget {
     }, room).catch(() => null)
   }
   shot(path) { return this.page.screenshot({ path, timeout: 10_000 }).catch(() => {}) }
-  button(name, within = this.page) { return within.getByRole('button', { name, exact: true }) }
+  button(name, within = this.page) { return within.getByRole('button', { name, ...(typeof name === 'string' && { exact: true }) }) }
   get field() { return this.page.getByRole('textbox', { name: 'Message', exact: true }) }
 
   async reload() { await this.page.goto(this.engine.url) }
@@ -358,6 +358,8 @@ export class Gadget {
         if (now.dialogs.at(-1).startsWith('Did you add ')) { await this.page.getByRole('button', { name: /^Yes, (it’s|they’re) mine$/ }).click({ timeout: 3000 }).catch(() => {}); await until(async () => !(await this.look()).dialogs.some((one) => one.startsWith('Did you add ')), 5000, 100); continue }
         // So does this one, after somebody has started over.
         if (/^Keep th(is person|ese people) blocked\?$/.test(now.dialogs.at(-1))) { await this.button('Keep blocked').click({ timeout: 3000 }).catch(() => {}); await wait(300); continue }
+        // Something came in between when they removed one of their devices.
+        if (/^Th(is device isn|ese devices aren)’t removed yet$/.test(now.dialogs.at(-1))) { await this.button(/^Keep (it|them)$/).click({ timeout: 3000 }).catch(() => {}); await wait(300); continue }
         // Another test signed in by hand.
         if (now.dialogs.at(-1) === 'Did you sign in on another device?') { await wait(700); await this.button('Yes, that was me').click({ timeout: 3000 }).catch(() => {}); await wait(120); continue }
         if (now.dialogs.at(-1) === 'Don’t send it?' || /^Don’t send these \d+ files\?$/.test(now.dialogs.at(-1))) { await this.button('Don’t send').last().click({ timeout: 3000 }).catch(() => {}); await wait(120); continue }

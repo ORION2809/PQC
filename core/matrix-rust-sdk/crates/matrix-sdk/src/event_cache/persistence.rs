@@ -221,7 +221,13 @@ pub(super) async fn send_updates_to_store(
                 _ => false,
             }) =>
         {
-            linked_chunk_update_sender.will_store(room_id).await;
+            let events = updates.iter().flat_map(|update| match update {
+                Update::PushItems { items, .. } => items.as_slice(),
+                Update::ReplaceItem { item, .. } => std::slice::from_ref(item),
+                _ => &[],
+            });
+            let events = events.filter_map(|event| Some(event.event_id()?.to_owned())).collect();
+            linked_chunk_update_sender.will_store(room_id, Some(events)).await;
             Some(room_id.clone())
         }
         _ => None,

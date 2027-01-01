@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 use vodozemac::Ed25519Keypair;
 
 use crate::{
-    DecryptionSettings, MegolmError, OlmMachine, OlmMachineBuilder, RoomEventDecryptionResult,
+    CollectStrategy, DecryptionSettings, EncryptionSettings, MegolmError, OlmMachine, OlmMachineBuilder, RoomEventDecryptionResult,
     TrustRequirement,
     olm::{
         InboundGroupSession, NOT_THE_ONLY_ONE, OutboundGroupSession, SenderData, SenderDataType,
@@ -409,6 +409,32 @@ async fn test_a_later_message_of_our_own_shows_that_the_store_went_back() {
     read(&machine, &event(&content, machine.user_id(), "$later")).await.unwrap();
     assert!(machine.went_back().await.unwrap());
     machine.goes_on().await.unwrap();
+    assert!(!machine.went_back().await.unwrap());
+}
+
+/// A new room key that couldn't be shared isn't in the store, and was used for
+/// the next message all the same. This device could never open that one, and the
+/// app said that somebody uses a copy of it.
+#[async_test]
+async fn test_a_room_key_that_was_never_saved_encrypts_nothing() {
+    let (alice, bob) = (person(alice()).await, user_id!("@bob:localhost"));
+    let machine = OlmMachine::new(bob, device_id!("BOB")).await;
+    let share = async |sharing_strategy| {
+        let settings = EncryptionSettings { sharing_strategy, ..Default::default() };
+        machine.share_room_key(room(), [alice.user_id(), bob].into_iter(), settings).await
+    };
+    // It fails, because this device hasn't been signed by anybody.
+    share(CollectStrategy::IdentityBasedStrategy).await.unwrap_err();
+    share(CollectStrategy::AllDevices).await.unwrap();
+
+    let content = encrypt(&machine, "Hello").await;
+    let mut ours = event(&content, bob, "$ours");
+    ours["origin_server_ts"] = json!(u64::from(MilliSecondsSinceUnixEpoch::now().get()) + 1000);
+    // Its key is here. Who wrote it isn't known for sure without that signature.
+    assert_matches!(
+        read(&machine, &ours).await,
+        Err(MegolmError::SenderIdentityNotTrusted(VerificationLevel::UnsignedDevice))
+    );
     assert!(!machine.went_back().await.unwrap());
 }
 

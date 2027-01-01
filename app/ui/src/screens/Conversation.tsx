@@ -1133,8 +1133,9 @@ function AllOfIt({ room, details, items, sure, told, atStart, refused, writable,
   useEffect(() => {
     if (!wanted) return void (began.current = null)
     onceBack.current = null
-    // A quote that was tapped a moment ago would take them back.
+    // A quote that was tapped a moment ago would take them back, and so would the line above what is new.
     jumping.current?.abort()
+    setUnsure(false)
     const quietly = back.current?.event === wanted
     const at = shown.findIndex((item) => item.event === wanted)
     if (at >= 0) {

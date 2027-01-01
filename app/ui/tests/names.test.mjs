@@ -261,6 +261,8 @@ test('A message that was found shows the word that was looked for', () => {
   const text = 'We could meet at the harbour on Saturday and take the ferry, José said'
   assert.equal(around(text, 'we could'), text)
   assert.equal(around(text, 'ferry'), '…take the ferry, José said')
+  // Of several words the one that says most.
+  assert.equal(around(text, 'we ferry'), '…take the ferry, José said')
   assert.equal(around(text, 'jose'), '…the ferry, José said')
   assert.equal(around(text, 'nothing'), text)
   assert.equal(around(text, '(ferry'), '…take the ferry, José said')
