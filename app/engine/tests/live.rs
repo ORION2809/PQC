@@ -4150,6 +4150,8 @@ mod back;
 mod blocked;
 #[path = "live/calls.rs"]
 mod calls;
+#[path = "live/chance.rs"]
+mod chance;
 #[path = "live/crowd.rs"]
 mod crowd;
 #[path = "live/devices.rs"]
