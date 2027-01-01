@@ -133,6 +133,16 @@ export function useNotifications(state: AppState) {
       showUnread(0)
     }
   }, [me])
+  // Somebody knows the password, and nobody may look at the app for days.
+  const signIns = state.sign_ins?.map((one) => one.id).join()
+  useEffect(() => {
+    if (signIns && !inView()) post({ id: SIGNED_IN, name: 'Nacre' } as RoomSummary, 'Somebody signed in to your account on another device.', SIGNED_IN)
+    else if (!signIns && inApp) void remove([SIGNED_IN])
+  }, [signIns])
+  const replaced = state.phase === 'needs_approval' && state.replaced
+  useEffect(() => {
+    if (replaced && !inView()) post({ id: SIGNED_IN, name: 'Nacre' } as RoomSummary, 'Your security keys were replaced. Open Nacre to check.', SIGNED_IN)
+  }, [replaced])
   useEffect(() => {
     // What is read on another device meanwhile doesn't get here, and the old number would stand there for days.
     if (['locked', 'needs_password'].includes(state.phase)) showUnread(0)
@@ -157,6 +167,7 @@ export function useNotifications(state: AppState) {
 }
 
 const SIGN_IN = 'sign in'
+const SIGNED_IN = 'signed in'
 // Who doesn't want them any more, or not with names, means those that stand there too.
 let before = notify.get()
 notify.subscribe(() => {

@@ -247,15 +247,16 @@ fits(ask("POST", f"{CLIENT}/login", anew)[0] == 403, "whoever only knows the pas
 
 
 def with_proof(seed, at):
-    at = int(at * 1000)
+    at = int(at)
     words = "\n".join(["nacre sign-in", ben["user_id"].split(":", 1)[1], ben["user_id"], ben["device_id"], str(at)])
-    return anew | {"initial_device_display_name": f"nacre {at} {signed(seed, words)[1]}"}
+    return anew | {"initial_device_display_name": f"{at}:{signed(seed, words)[1]}"}
 
 
 fits(ask("POST", f"{CLIENT}/login", with_proof(secrets.token_bytes(32), time.time()))[0] == 403, "nor with another key")
 fits(ask("POST", f"{CLIENT}/login", with_proof(phone, time.time() - 3600))[0] == 403, "nor with what it signed an hour ago")
 fits(ask("GET", f"{CLIENT}/account/whoami", token=ben["access_token"])[0] == 200, "and the phone stays signed in meanwhile")
-before, ben = ben, ask("POST", f"{CLIENT}/login", with_proof(phone, time.time()))[1]
+before, (status, ben) = ben, ask("POST", f"{CLIENT}/login", with_proof(phone, time.time()))
+fits(status == 200, "only the phone itself can", ben)
 fits(ask("GET", f"{CLIENT}/account/whoami", token=before["access_token"])[0] == 401, "whoever signs in again on a device is the only one there")
 fits(ask("GET", f"{CLIENT}/account/whoami", token=ben["access_token"])[0] == 200, "and goes on", ben)
 

@@ -38,6 +38,7 @@ mod reactions;
 mod reads;
 mod rooms;
 mod sent;
+mod sign_ins;
 mod spent;
 mod steady;
 mod stored;

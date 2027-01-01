@@ -978,6 +978,16 @@ impl Engine {
                 Some(json!({ "devices": devices }))
             }
             // "It was me", about what `new_devices` of the state shows.
+            "trust.know_sign_ins" => {
+                #[derive(Deserialize)]
+                struct Mine {
+                    devices: BTreeSet<OwnedDeviceId>,
+                }
+                let Mine { devices } = parse(args)?;
+                crate::sign_ins::are_known(&active, &devices).await?;
+                self.emit("app.state", self.state().await?);
+                done()
+            }
             "trust.know_devices" => {
                 #[derive(Deserialize)]
                 struct Mine {

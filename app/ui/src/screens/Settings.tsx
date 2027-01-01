@@ -210,7 +210,7 @@ type Device = { id: string; name: string | null; last_seen: number | null; this:
 
 /** Whoever adds a device to someone's account reads everything from then on. So its owner is asked. */
 export function NewDevices() {
-  const { new_devices: all = [], phase, password_waits: waits } = useStore(app)
+  const { new_devices: all = [], sign_ins: signIns = [], phase, password_waits: waits } = useStore(app)
   // One that was about to be removed comes first: everybody still writes to it.
   const cut = all.filter((device) => device.cut)
   const added = cut.length ? cut : all
@@ -218,20 +218,37 @@ export function NewDevices() {
   const [page, setPage] = useState<'devices' | 'account' | null>(null)
   /** Looked at, but not answered. The next start asks again, and another device does at once. */
   const [later, setLater] = useState('')
-  const [quiet] = useQuiet(phase === 'ready' && (which || waits) ? which || 'password' : null)
+  const signedIn = signIns.map((one) => one.id).join()
+  const [quiet] = useQuiet(phase === 'ready' && (which || waits || signedIn) ? which || signedIn || 'password' : null)
   const calling = usePart(call, (now) => now?.small === false)
   // A window that went because the account did would open again for the next one.
   useEffect(() => { if (phase !== 'ready' && phase !== 'locked') setPage(null) }, [phase])
   if (phase !== 'ready') return null
   if (page) {
     return (
-      <Dialog key={page} title={TITLES[page]} onClose={() => { setPage(null); if (!closedByApp()) setLater(which) }} wide>
+      <Dialog key={page} title={TITLES[page]} onClose={() => { setPage(null); if (!closedByApp()) setLater(which || signedIn) }} wide>
         {page === 'devices' ? <DevicesPage onAccount={() => setPage('account')} /> : <AccountPage />}
       </Dialog>
     )
   }
   // Over a call nobody could hang up or mute any more. It's asked afterwards.
   if (!quiet || calling) return null
+  if (signedIn && !which && later !== signedIn) {
+    const there = signIns.some((one) => !one.gone)
+    const only = signIns.length === 1
+    return (
+      <Dialog title="Did you sign in on another device?" footer={
+        <>
+          <Button look="plain" className="danger-text" onClick={() => setPage(there ? 'devices' : 'account')}>No</Button>
+          <Button look="main" onClick={() => attempt(run('trust.know_sign_ins', { devices: signIns.map((one) => one.id) }))}>Yes, that was me</Button>
+        </>
+      }>
+        {signIns.map((one) => <Row key={one.id} icon={Laptop} title={one.name || 'Unnamed device'} hint={`${one.gone ? 'Signed out since. Came' : 'New since'} ${exactly(one.at)} · Not approved`} />)}
+        <p>Somebody signed in with your password. {only ? 'That device' : 'Those devices'} can’t read your messages, but {only ? 'it sees' : 'they see'} who you write with and when.</p>
+        <p>If it wasn’t you, {there ? `remove ${only ? 'it' : 'them'}, and then change your password` : 'change your password'}. {there ? 'Both are' : 'That’s'} in the settings, under {there ? 'Devices and Account' : 'Account'}.</p>
+      </Dialog>
+    )
+  }
   if (waits && (!which || later === which)) return (
     <Dialog title="Is your password changed?" footer={
       <>

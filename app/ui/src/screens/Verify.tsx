@@ -55,6 +55,7 @@ export function VerificationDialog() {
   }
   // The one that waits for it can be asked, too.
   const newHere = stood.current === flow.flow
+  const replaced = app.get().replaced
   const title = newHere ? 'Approve this device' : flow.own_device ? (flow.incoming && me ? 'New device' : 'Approve with another device') : `Check it’s really ${other}`
 
   /** The same for whoever hears it. The steps take each other's place, and nothing else would say so. How it ends is an alert of its own. */
@@ -68,7 +69,7 @@ export function VerificationDialog() {
         {!flow.own_device && <p className="mono">{flow.user}</p>}
         {flow.step === 'asked' && (
           <>
-            <p>{newHere ? 'Another device of yours wants to approve this one. Start, and compare the pictures on both.' : flow.own_device ? 'A device that just signed in to your account asks to be approved. If that wasn’t you, decline and change your password.' : `${other} wants to compare pictures with you. Do it together, in person or on a call.`}</p>
+            <p>{newHere ? `Another device of yours wants to approve this one. Start, and compare the pictures on both.${replaced ? ' Only go on if you hold that one in your hands: somebody replaced your security keys.' : ''}` : flow.own_device ? 'A device that just signed in to your account asks to be approved. If that wasn’t you, decline and change your password.' : `${other} wants to compare pictures with you. Do it together, in person or on a call.`}</p>
             <div className="pair">
               <Button onClick={close}>Decline</Button>
               <Button look="main" busy={busy} onClick={() => act('trust.verify_accept')}>Start</Button>

@@ -212,16 +212,16 @@ class Events:
 
     async def proves(self, user, device, name):
         """The app signs that with the key of the device. There's no place of its own for it in a sign-in, and Synapse takes
-        the name only for a new device."""
+        the name only for a new device, and up to a hundred characters."""
         keys = await self.keys_of(user, device)
         if not keys:
             return True
         known = keys.get("keys", {}).get(f"ed25519:{device}")
-        found = re.fullmatch(r"nacre ([0-9]{1,15}) ([A-Za-z0-9+/]{86})", name or "")
+        found = re.fullmatch(r"([0-9]{1,12}):([A-Za-z0-9+/]{86})", name or "")
         if not known or not found:
             return False
         at, signature = found.groups()
-        if abs(time.time() - int(at) / 1000) > PROOF_LASTS:
+        if abs(time.time() - int(at)) > PROOF_LASTS:
             return False
         return is_signed_by(known, f"nacre sign-in\n{self.api.server_name}\n{user}\n{device}\n{at}", signature)
 
@@ -255,9 +255,10 @@ class Events:
         auth = self.api._hs.get_auth()
         if BEFORE_APPROVAL.fullmatch(path) or not auth.has_access_token(request):
             return
-        who = await auth.get_user_by_req(request, allow_locked=True)
+        # Not by the request itself: that takes this only once.
+        who = await auth.get_user_by_access_token(auth.get_access_token_from_request(request))
         device = who.device_id
-        if who.app_service or not device or self.free and device.startswith(self.free):
+        if who.app_service_id or not device or self.free and device.startswith(self.free):
             return
         user = who.user.to_string()
         if await self.is_approved(user, device) or await self.is_about_itself(path, request, user, device):

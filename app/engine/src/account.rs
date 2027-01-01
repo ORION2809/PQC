@@ -857,8 +857,10 @@ impl Engine {
         };
         let client = &active.client;
         let protection = self.protection(client).await?;
+        let was_approved = self.was_approved(client, protection.phase()).await?;
         Ok(json!({
             "phase": protection.phase(),
+            "replaced": was_approved && protection.phase() == "needs_approval",
             "has_passcode": has_passcode,
             // From before six characters were asked for.
             "short_passcode": has_passcode && self.0.short_passcode.load(Ordering::SeqCst),
@@ -868,11 +870,26 @@ impl Engine {
             "recovery_made": protection.phase() == "needs_recovery" && self.made_recovery(client).await,
             "protection": protection,
             "new_devices": crate::devices::to_ask_about(client).await?,
+            "sign_ins": crate::sign_ins::to_ask_about(client).await?,
             "blocked_before": crate::blocked::unclear(client).await?,
             "password_waits": active.password_waits.load(Ordering::Relaxed),
             "connection": connection_name(&active.sync.state().get()),
             "read_along": crate::http::may_be_read_along(),
         }))
+    }
+
+    /// Whether this device was approved at any time, now included. If it isn't any more, somebody has started over.
+    async fn was_approved(&self, client: &Client, phase: &str) -> Result<bool> {
+        const WAS_APPROVED: &[u8] = b"nacre.was_approved";
+        let store = client.state_store();
+        if store.get_custom_value(WAS_APPROVED).await?.is_some() {
+            return Ok(true);
+        }
+        let is_approved = phase != "needs_approval";
+        if is_approved {
+            store.set_custom_value(WAS_APPROVED, vec![1]).await?;
+        }
+        Ok(is_approved)
     }
 
     /// What couldn't be written down says so until the app is closed.
@@ -1340,7 +1357,7 @@ impl Engine {
             client.restore_session(saved.session.clone()).await?;
             let meta = &saved.session.meta;
             // The server looks at it at once, and nobody else does.
-            let at = crate::clock::in_calls();
+            let at = crate::clock::in_calls() / 1000;
             let words = [
                 "nacre sign-in",
                 meta.user_id.server_name().as_str(),
@@ -1352,7 +1369,7 @@ impl Engine {
                 .encryption()
                 .sign_as_this_device(&words.join("\n"))
                 .await?;
-            Ok::<_, Error>(format!("nacre {at} {signature}"))
+            Ok::<_, Error>(format!("{at}:{signature}"))
         };
         let proof = Box::pin(sign).await;
         // Or it would hold what the next one opens.
@@ -1729,11 +1746,14 @@ impl Engine {
     fn empty_logs_now_and_then(&self, active: &Arc<Active>) {
         let (engine, weak) = (self.clone(), Arc::downgrade(active));
         active.spawn(async move {
-            loop {
+            for minute in 1_u64.. {
                 tokio::time::sleep(LOGS_LAST).await;
                 empty_logs(engine.store_dir()).await;
                 let Some(active) = weak.upgrade() else { return };
                 engine.look_if_from_a_copy(&active).await;
+                if minute % 15 == 0 {
+                    engine.look_who_signed_in(&active).await;
+                }
             }
         });
     }

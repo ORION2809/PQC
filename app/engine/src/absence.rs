@@ -97,6 +97,7 @@ impl Engine {
     /// This device is online. To be called when it gets there, and now and then while it is.
     pub(crate) async fn note_online(&self, active: &Arc<Active>) {
         self.look_how_long(active).await;
+        self.look_who_signed_in(active).await;
         match crate::own::ask_what_happened(&active.client).await {
             Ok(true) => self.emit("trust.nobody_tells", serde_json::json!({})),
             Ok(false) => (),

@@ -407,8 +407,8 @@ export function Approve() {
   if (state.protection && !state.protection.identity) return <NoIdentity />
   return (
     <Frame
-      title="Approve this device."
-      lead={<>You’re signed in as {shortName(state.user_id ?? '')}. Until this device is approved, it can’t read or send anything. Whoever only has your password can’t read your messages either, but could start over in your name. Your contacts would be told.</>}
+      title={state.replaced ? 'Your security keys were replaced.' : 'Approve this device.'}
+      lead={state.replaced ? <>Somebody started over in the name of {shortName(state.user_id ?? '')}. If that was you, on another device, approve this one with that device or with the new recovery key. If it wasn’t, somebody knows your password. They can’t read your messages, and those on this device are still here. Choose “It wasn’t me”, and then change your password and sign out your other devices, in the settings under Account.</> : <>You’re signed in as {shortName(state.user_id ?? '')}. Until this device is approved, it can’t read or send anything. Whoever only has your password can’t read your messages either, but could start over in your name. Your contacts would be told.</>}
     >
       <form className="stack" onSubmit={async (event) => {
         event.preventDefault()
@@ -440,7 +440,7 @@ export function Approve() {
         setTimeout(() => setWaiting(false), 4000)
       }}><Smartphone size={18} aria-hidden /> Use another device</Button>
       <div className="pair links">
-        <button type="button" className="link" disabled={busy} onClick={() => setLost(true)}>I have neither</button>
+        <button type="button" className="link" disabled={busy} onClick={() => setLost(true)}>{state.replaced ? 'It wasn’t me' : 'I have neither'}</button>
         <SignOut />
       </div>
       {lost && <StartOver lost doubt={doubt} onClose={() => setLost(false)} />}

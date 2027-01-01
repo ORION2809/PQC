@@ -38,6 +38,10 @@ export type AppState = {
   /** The user lets something on the way to the server open the connection. */
   read_along?: boolean
   /** Approved an hour ago or earlier, and the user hasn't said yet that they know them. */
+  /** This device was approved before, and somebody has made new keys since. */
+  replaced?: boolean
+  /** Somebody signed in with the password, and nobody approved that device. */
+  sign_ins?: { id: string; name: string | null; at: number; gone?: boolean }[]
   /** After starting over: whom this person had blocked, as only the server says. */
   blocked_before?: string[]
   /** The app was closed while the password was being changed. */
