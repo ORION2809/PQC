@@ -621,12 +621,16 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
     const wait = setTimeout(done, NEW_COMES_WITHIN)
     const kinds = ['wheel', 'touchmove', 'keydown', 'pointerdown'] as const
     for (const kind of kinds) view.addEventListener(kind, done, { passive: true })
-    // Nor is whoever writes already, below the messages.
+    // Nor is whoever writes already, below the messages. Not at once: everything would be drawn anew before the text
+    // box hears of it, and what they typed would be gone.
     const whole = view.closest('.conversation')
-    whole?.addEventListener('input', done)
+    let writes = 0
+    const wrote = () => void (writes ||= window.setTimeout(done))
+    whole?.addEventListener('input', wrote)
     return () => {
       clearTimeout(wait)
-      whole?.removeEventListener('input', done)
+      clearTimeout(writes)
+      whole?.removeEventListener('input', wrote)
       for (const kind of kinds) view.removeEventListener(kind, done)
       setLacks(false)
     }
