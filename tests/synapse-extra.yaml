@@ -22,6 +22,8 @@ rc_invites:
   per_user: {per_second: 1000, burst_count: 1000}
 modules:
   - module: nacre_events.Events
+    # Tests that do by hand what an app never would.
+    config: {free: BYHAND}
 experimental_features:
   msc3266_enabled: true
   msc4222_enabled: true

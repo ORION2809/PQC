@@ -86,6 +86,33 @@ def picture():
     return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", head) + part(b"IDAT", zlib.compress(bytes(65 * 64))) + part(b"IEND", b"")
 
 
+# With Synapse's own Python, because this machine's has nothing that signs. Each line is a seed and the words.
+SIGNS = """import base64, json, sys, nacl.signing
+plain = lambda data: base64.b64encode(data).decode().rstrip("=")
+key = nacl.signing.SigningKey(base64.b64decode(sys.argv[1]))
+print(json.dumps([plain(bytes(key.verify_key)), plain(key.sign(sys.stdin.buffer.read()).signature)]))"""
+
+
+def signed(seed, words):
+    """The key that belongs to this seed, and its signature."""
+    args = ["/opt/synapse/bin/python", "-c", SIGNS, base64.b64encode(seed).decode()]
+    return json.loads(subprocess.run(args, input=words.encode(), check=True, capture_output=True).stdout)
+
+
+def signed_by(seed, user, thing, name=None):
+    plain = json.dumps(thing, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    key, signature = signed(seed, plain)
+    return thing | {"signatures": {user: {f"ed25519:{name or key}": signature}}}
+
+
+def of_device(seed, who):
+    user, device = who["user_id"], who["device_id"]
+    curve = signed(secrets.token_bytes(32), "")[0]
+    keys = {f"curve25519:{device}": curve, f"ed25519:{device}": signed(seed, "")[0]}
+    thing = {"user_id": user, "device_id": device, "algorithms": ["m.olm.v1.curve25519-aes-sha2"], "keys": keys}
+    return signed_by(seed, user, thing, device)
+
+
 def guard(**changed):
     who = pwd.getpwnam("synapse")
     words = subprocess.run(["nacre-guard"], check=True, capture_output=True, text=True, user=who.pw_uid, group=who.pw_gid, cwd="/", env=os.environ | changed)
@@ -211,10 +238,65 @@ fits(ask("POST", UPLOAD, picture(), ann["access_token"])[0] == 200, "with room o
 fits(there(ben, "NEVERSEEN1") == (200, {"there": False}), "a device that was removed isn't")
 fits(ask("POST", "/_nacre/device", {"user": 1, "device": []})[0] == 400, "and what isn't a question gets no answer")
 # A copy of somebody's app would go on beside them in no list, also after they've changed the password.
-anew = {"type": "m.login.password", "identifier": {"type": "m.id.user", "user": ben["user_id"]}, "password": "a long pass phrase", "device_id": ben["device_id"]}
-before, ben = ben, ask("POST", f"{CLIENT}/login", anew)[1]
+login = {"type": "m.login.password", "identifier": {"type": "m.id.user", "user": ben["user_id"]}, "password": "a long pass phrase"}
+anew = login | {"device_id": ben["device_id"]}
+phone = secrets.token_bytes(32)
+status, answer = ask("POST", f"{CLIENT}/keys/upload", {"device_keys": of_device(phone, ben)}, ben["access_token"])
+fits(status == 200, "a device says which keys it has", answer)
+fits(ask("POST", f"{CLIENT}/login", anew)[0] == 403, "whoever only knows the password can't sign in as somebody's phone")
+
+
+def with_proof(seed, at):
+    at = int(at * 1000)
+    words = "\n".join(["nacre sign-in", ben["user_id"].split(":", 1)[1], ben["user_id"], ben["device_id"], str(at)])
+    return anew | {"initial_device_display_name": f"nacre {at} {signed(seed, words)[1]}"}
+
+
+fits(ask("POST", f"{CLIENT}/login", with_proof(secrets.token_bytes(32), time.time()))[0] == 403, "nor with another key")
+fits(ask("POST", f"{CLIENT}/login", with_proof(phone, time.time() - 3600))[0] == 403, "nor with what it signed an hour ago")
+fits(ask("GET", f"{CLIENT}/account/whoami", token=ben["access_token"])[0] == 200, "and the phone stays signed in meanwhile")
+before, ben = ben, ask("POST", f"{CLIENT}/login", with_proof(phone, time.time()))[1]
 fits(ask("GET", f"{CLIENT}/account/whoami", token=before["access_token"])[0] == 401, "whoever signs in again on a device is the only one there")
 fits(ask("GET", f"{CLIENT}/account/whoami", token=ben["access_token"])[0] == 200, "and goes on", ben)
+
+# Now Ben has an identity, and it approves the phone. Somebody else signs in with his password on a device of theirs.
+master, signs, others = (secrets.token_bytes(32) for _ in range(3))
+part = lambda seed, usage: {"user_id": ben["user_id"], "usage": [usage], "keys": {f"ed25519:{signed(seed, '')[0]}": signed(seed, "")[0]}}
+identity = {
+    "master_key": part(master, "master"),
+    "self_signing_key": signed_by(master, ben["user_id"], part(signs, "self_signing")),
+    "user_signing_key": signed_by(master, ben["user_id"], part(others, "user_signing")),
+}
+status, answer = ask("POST", f"{CLIENT}/keys/device_signing/upload", identity, ben["access_token"])
+fits(status == 200, "somebody has an identity", answer)
+_, thief = ask("POST", f"{CLIENT}/login", login)
+# The same keys as before, or it would be another device.
+own = ask("POST", f"{CLIENT}/keys/query", {"device_keys": {ben["user_id"]: []}}, ben["access_token"])[1]["device_keys"][ben["user_id"]][ben["device_id"]]
+plain = {name: own[name] for name in ("user_id", "device_id", "algorithms", "keys")}
+approval = {ben["user_id"]: {ben["device_id"]: signed_by(signs, ben["user_id"], plain)}}
+status, answer = ask("POST", f"{CLIENT}/keys/signatures/upload", approval, ben["access_token"])
+fits(status == 200 and not answer["failures"], "which approves their phone", answer)
+backup = {"algorithm": "m.megolm_backup.v1.curve25519-aes-sha2", "auth_data": {}}
+fits(ask("POST", f"{CLIENT}/room_keys/version", backup, ben["access_token"])[0] == 200, "the phone may do everything")
+may = lambda method, path, body: ask(method, f"{CLIENT}/{path}", body, thief["access_token"])[0]
+uia = {"auth": {"type": "m.login.password", "identifier": login["identifier"], "password": login["password"]}}
+fits(may("GET", "account/whoami", None) == 200 and may("POST", "keys/query", {"device_keys": {}}) == 200, "a device that nobody approved can look")
+fits(may("POST", "delete_devices", uia | {"devices": []}) == 200, "and whether the password is right")
+fits(may("PUT", "sendToDevice/m.dummy/1", {"messages": {ben["user_id"]: {"*": {}}}}) == 200, "and ask the others to approve it")
+for method, path, body, words in [
+    ("POST", "delete_devices", uia | {"devices": [ben["device_id"]]}, "but signs out no other device"),
+    ("DELETE", f"devices/{ben['device_id']}", uia, "in no way"),
+    ("POST", "account/password", uia | {"new_password": "another pass phrase"}, "changes no password"),
+    ("POST", "account/deactivate", uia | {"erase": True}, "ends no account"),
+    ("DELETE", "room_keys/version/1", {}, "deletes no backup"),
+    ("DELETE", "room_keys/keys?version=1", {}, "nor what is in it"),
+    ("PUT", f"user/{ben['user_id']}/account_data/m.secret_storage.default_key", {"key": "x"}, "nor the way to it"),
+    ("POST", "createRoom", begins, "makes no chat"),
+    ("PUT", "sendToDevice/m.dummy/2", {"messages": {ann["user_id"]: {"*": {}}}}, "and writes to nobody else"),
+    ("POST", "keys/claim", {"one_time_keys": {ann["user_id"]: {ann["device_id"]: "signed_curve25519"}}}, "nor takes their keys"),
+]:
+    fits(may(method, path, body) == 403, words, may(method, path, body))
+fits(ask("POST", f"{CLIENT}/logout", {}, thief["access_token"])[0] == 200, "and can always sign out")
 
 
 # Files have an end for each person already.

@@ -1095,12 +1095,46 @@ impl Client {
         Ok(())
     }
 
+    /// Whoever sends something broken gets a new session from this device at
+    /// once, and sees by that when it's online. That's for the user's own devices
+    /// and for those who share a chat with them, not for anybody else.
+    #[cfg(feature = "post-quantum")]
+    async fn answer_no_stranger(&self) {
+        use ruma::events::room::member::MembershipState;
+
+        let olm = self.olm_machine().await;
+        let Some(olm) = olm.as_ref() else { return };
+        for user in olm.users_to_unwedge() {
+            if Some(&*user) == self.user_id() {
+                continue;
+            }
+            let mut is_close = false;
+            if !self.is_user_ignored(&user).await {
+                for room in self.joined_rooms() {
+                    let member = room.get_member_no_sync(&user).await;
+                    // If that can't be looked up, they'd wait for nothing.
+                    is_close = member.map_or(true, |member| {
+                        member.is_some_and(|member| *member.membership() == MembershipState::Join)
+                    });
+                    if is_close {
+                        break;
+                    }
+                }
+            }
+            if !is_close {
+                olm.leave_wedged(&user);
+            }
+        }
+    }
+
     #[instrument(skip_all)]
     pub(crate) async fn send_outgoing_requests(&self) -> Result<()> {
         const MAX_CONCURRENT_REQUESTS: usize = 20;
 
         #[cfg(feature = "post-quantum")]
         self.encryption().go_on_if_store_went_back().await?;
+        #[cfg(feature = "post-quantum")]
+        self.answer_no_stranger().await;
 
         // This is needed because sometimes we need to automatically claim some
         // one-time keys to unwedge an existing Olm session.
@@ -1793,6 +1827,15 @@ impl Encryption {
 
         let identity = olm.get_identity(user_id, None).await?;
         Ok(identity.map(|i| UserIdentity::new(self.client.clone(), i)))
+    }
+
+    /// Not part of the upstream SDK: what only this device can say of itself, for
+    /// the homeserver.
+    #[cfg(feature = "post-quantum")]
+    pub async fn sign_as_this_device(&self, words: &str) -> Result<String> {
+        let olm = self.client.olm_machine().await;
+        let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
+        Ok(olm.sign_as_this_device(words).await.map_err(|error| Error::CryptoStoreError(error.into()))?)
     }
 
     /// Sign what this user says about a room, with both kinds of signatures.

@@ -608,6 +608,8 @@ impl Engine {
                     left,
                 } = parse(args)?;
                 let timeline = self.timeline(&active, &room).await?;
+                // Somebody who is blocked would see when the chat was opened, as often as they change their name there.
+                let quietly = quietly || crate::rooms::is_with_blocked(timeline.room()).await;
                 // Without read receipts nobody else hears of it. The person's own devices have to,
                 // or what was read would count as unread for ever.
                 let kind = if quietly {

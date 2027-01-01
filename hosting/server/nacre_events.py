@@ -9,10 +9,13 @@ nobody would see it, and nobody could put it right once that admin is gone. So a
 with which the app makes it, or none are taken.
 """
 
+import base64
 import json
 import re
 import time
 
+import nacl.signing
+from synapse.http.server import JsonResource
 from synapse.module_api import DirectServeJsonResource, parse_json_object_from_request
 from synapse.module_api.errors import Codes, SynapseError
 from synapse.spam_checker_api import RegistrationBehaviour
@@ -128,6 +131,27 @@ def is_as_the_app_sets_it(kind, content):
     return True
 
 
+# What a device may send while nobody has approved it. Whoever has only the password gets that far.
+BEFORE_APPROVAL = re.compile(
+    r"/_matrix/client/[^/]+/(login|register|refresh|logout|sync|org\.matrix\.simplified_msc3575/sync|user/[^/]+/filter"
+    r"|keys/(upload|query|device_signing/upload|signatures/upload))/?"
+)
+# So long ago an app may have signed that it's the device. In seconds.
+PROOF_LASTS = 15 * 60
+
+
+def is_signed_by(key, words, signature):
+    try:
+        nacl.signing.VerifyKey(unpadded(key)).verify(words.encode(), unpadded(signature))
+    except Exception:
+        return False
+    return True
+
+
+def unpadded(text):
+    return base64.b64decode(text + "=" * (-len(text) % 4), validate=True)
+
+
 class Devices(DirectServeJsonResource):
     """Whether somebody still has a device. To an app whose sign-in somebody else used up, a second copy of the same folder
     for example, Synapse says the same as to one that was removed, and that one would delete its chats."""
@@ -148,6 +172,17 @@ class Events:
     def __init__(self, config, api):
         self.api = api
         self.invited = {}
+        # For each device by whose key it was seen approved.
+        self.approved = {}
+        # Only for tests: a device whose name begins like that may do everything.
+        self.free = config.get("free")
+        render = JsonResource._async_render
+
+        async def after_a_look(resource, request):
+            await self.look_who_asks(request)
+            return await render(resource, request)
+
+        JsonResource._async_render = after_a_look
         api.register_spam_checker_callbacks(
             check_event_for_spam=self.is_bad,
             user_may_create_room=self.may_make,
@@ -164,11 +199,85 @@ class Events:
 
     async def only_one(self, user, device, name, where_from, provider=None):
         """Whoever signs in once more on a device is the only one there from then on. Synapse would let a copy of the app's
-        folder go on beside it, which no list of devices shows."""
+        folder go on beside it, which no list of devices shows.
+
+        The password alone isn't enough for that. Every contact sees what a device is called, and whoever signed in under
+        that name would end the owner's sign-in, get what is sent to it, and leave keys there that nobody can use."""
         if device:
+            if not await self.proves(user, device, name):
+                return Codes.FORBIDDEN, {"error": "Only the app on that device can sign in on it again", "nacre": "other_device"}
             await self.api._hs.get_auth_handler().delete_access_tokens_for_devices(user, [device])
             await self.forget_proofs(user)
         return "NOT_SPAM"
+
+    async def proves(self, user, device, name):
+        """The app signs that with the key of the device. There's no place of its own for it in a sign-in, and Synapse takes
+        the name only for a new device."""
+        keys = await self.keys_of(user, device)
+        if not keys:
+            return True
+        known = keys.get("keys", {}).get(f"ed25519:{device}")
+        found = re.fullmatch(r"nacre ([0-9]{1,15}) ([A-Za-z0-9+/]{86})", name or "")
+        if not known or not found:
+            return False
+        at, signature = found.groups()
+        if abs(time.time() - int(at) / 1000) > PROOF_LASTS:
+            return False
+        return is_signed_by(known, f"nacre sign-in\n{self.api.server_name}\n{user}\n{device}\n{at}", signature)
+
+    async def keys_of(self, user, device):
+        keys = await self.api._store.get_e2e_device_keys_for_cs_api([(user, device)], include_displaynames=False)
+        return keys.get(user, {}).get(device)
+
+    async def is_approved(self, user, device):
+        """Whether the user's identity has signed it. Without an identity there's nobody to ask yet."""
+        signing = await self.api._store.get_e2e_cross_signing_key(user, "self_signing")
+        if not signing:
+            return True
+        by = next(iter(signing.get("keys", {})), None)
+        if by and self.approved.get((user, device)) == by:
+            return True
+        keys = await self.keys_of(user, device)
+        # Synapse looked at the signature when it came.
+        if not keys or by not in keys.get("signatures", {}).get(user, {}):
+            return False
+        if len(self.approved) > 50_000:
+            self.approved.clear()
+        self.approved[user, device] = by
+        return True
+
+    async def look_who_asks(self, request):
+        """Somebody who knows a password gets in, and reads no message. Without this they could empty the backup, sign out
+        the other devices, which then delete their chats, take people out of groups, and say what was read."""
+        path = request.path.decode("ascii", "replace")
+        if request.method in (b"GET", b"HEAD", b"OPTIONS") or not path.startswith("/_matrix/client/"):
+            return
+        auth = self.api._hs.get_auth()
+        if BEFORE_APPROVAL.fullmatch(path) or not auth.has_access_token(request):
+            return
+        who = await auth.get_user_by_req(request, allow_locked=True)
+        device = who.device_id
+        if who.app_service or not device or self.free and device.startswith(self.free):
+            return
+        user = who.user.to_string()
+        if await self.is_approved(user, device) or await self.is_about_itself(path, request, user, device):
+            return
+        raise SynapseError(403, "Approve this device first", Codes.FORBIDDEN, {"nacre": "not_approved"})
+
+    async def is_about_itself(self, path, request, user, device):
+        """It may ask the user's other devices to approve it, and look whether a password is right."""
+        kind = re.fullmatch(r"/_matrix/client/[^/]+/(delete_devices|keys/claim|sendToDevice)(/.*)?", path)
+        if not kind:
+            return False
+        try:
+            asked = json.loads(request.content.read())
+            if kind[1] == "delete_devices":
+                return not set(asked["devices"]) - {device}
+            return not set(asked["one_time_keys" if kind[1] == "keys/claim" else "messages"]) - {user}
+        except (KeyError, TypeError, ValueError):
+            return False
+        finally:
+            request.content.seek(0)
 
     async def may_be_called(self, email, username, where_from, provider=None):
         """An address that sounds like the app or like whoever runs the server. The command line, which comes from nowhere, may still make one."""

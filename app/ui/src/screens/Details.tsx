@@ -192,7 +192,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
           else over()
         }}>
           <p>You won’t see messages or invitations from them, and they can’t call you. This chat goes from your devices, and it doesn’t come back when you unblock them in Settings.</p>
-          <p>They aren’t told that you blocked them, but they see that you left this chat. In groups that you’re both in, they still see what you write, and in calls there they hear and see you. If they’re an admin there, you still see what they call the group and the picture they give it.</p>
+          <p>They aren’t told that you blocked them, but they see that you left this chat. In groups that you’re both in, they still see what you write and what you’ve read, and in calls there they hear and see you. If they’re an admin there, you still see what they call the group and the picture they give it.</p>
         </Confirm>
       )}
       {asking && typeof asking === 'object' && 'steps' in asking && (
@@ -212,7 +212,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
           over()
         }}>
           <p>You won’t see messages or invitations from <span className="mono">{asking.blocks.user_id}</span>, here or anywhere else, and they can’t call you. You can unblock them here or in Settings.</p>
-          <p>They aren’t told that you blocked them. They stay in the group, still see what you write in it, and hear and see you in its calls.</p>
+          <p>They aren’t told that you blocked them. They stay in the group, still see what you write in it and what you’ve read, and hear and see you in its calls. A chat that you two have alone stays in your list until you leave it.</p>
         </Confirm>
       )}
       {asking && typeof asking === 'object' && 'user_id' in asking && (

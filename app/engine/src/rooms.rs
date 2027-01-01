@@ -2083,11 +2083,19 @@ async fn summary(room: &Room) -> Value {
         .flatten()
         .unwrap_or_default();
     let is_dm = long("whether a chat is for two", is_direct(room)).await;
-    let contact = if is_dm {
-        long("the other person", other_person(room)).await
-    } else {
-        None
+    let whom = long("the other person", other_person(room)).await;
+    let blocked = match &whom {
+        Some(whom) => {
+            long("whether someone is blocked", async {
+                room.client().is_user_ignored(whom).await
+            })
+            .await
+        }
+        None => false,
     };
+    // Whoever is blocked can still bring somebody else in, and it would look like a group to write to.
+    let is_dm = is_dm || blocked;
+    let contact = whom.filter(|_| is_dm);
     let inviter = if invited {
         room.invite_details().await.ok().map(|details| {
             json!({
@@ -2107,15 +2115,6 @@ async fn summary(room: &Room) -> Value {
     };
     let muted = aside::is_muted(room);
 
-    let blocked = match &contact {
-        Some(contact) => {
-            long("whether someone is blocked", async {
-                room.client().is_user_ignored(contact).await
-            })
-            .await
-        }
-        None => false,
-    };
     let left = match &contact {
         Some(contact) if !invited && !over => {
             long("whether someone has left", has_left(room, contact)).await
@@ -2123,8 +2122,10 @@ async fn summary(room: &Room) -> Value {
         _ => false,
     };
 
-    let missed = !over && is_missed_call(room, &preview, at).await;
-    let mentions = if over {
+    // Nobody is called to a chat that they've blocked.
+    let silent = over || blocked;
+    let missed = !silent && is_missed_call(room, &preview, at).await;
+    let mentions = if silent {
         0
     } else {
         room.num_unread_mentions() + u64::from(missed)
@@ -2154,7 +2155,7 @@ async fn summary(room: &Room) -> Value {
         "inviter": inviter,
         "encrypted": room.encryption_state().is_encrypted(),
         // The server takes no word any more on what was read in a chat that is over.
-        "unread": if over { 0 } else { room.num_unread_messages() },
+        "unread": if silent { 0 } else { room.num_unread_messages() },
         "mentions": mentions,
         // That one counts as a mention, and isn't one.
         "missed": missed,
@@ -2162,7 +2163,7 @@ async fn summary(room: &Room) -> Value {
         "pinned": tags.contains_key(&TagName::Favorite),
         "archived": aside::is(room, What::Archived),
         "muted": muted,
-        "in_call": !over && long("who is in a call", crate::calls::goes_on(room)).await,
+        "in_call": !silent && long("who is in a call", crate::calls::goes_on(room)).await,
         "people": room.active_members_count(),
         "preview": preview,
         "at": at.map(crate::disappearing::sane),
@@ -2203,7 +2204,7 @@ async fn whole_name(room: &Room) -> String {
     // A chat for two has the name of the other person. The app gives it no other, and one that stands on
     // the server could be somebody else's.
     if let Some(contact) = other_person(room).await
-        && is_for_two(room).await
+        && (is_for_two(room).await || room.client().is_user_ignored(&contact).await)
     {
         if let Some(name) = names::of(room, &contact, None) {
             return name;

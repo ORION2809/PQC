@@ -3850,6 +3850,26 @@ impl OlmMachine {
         Ok(signatures)
     }
 
+    /// Not part of the upstream SDK, see `SessionManager::users_to_unwedge`.
+    #[cfg(feature = "post-quantum")]
+    pub fn users_to_unwedge(&self) -> Vec<OwnedUserId> {
+        self.inner.session_manager.users_to_unwedge()
+    }
+
+    /// Not part of the upstream SDK, see `SessionManager::leave_wedged`.
+    #[cfg(feature = "post-quantum")]
+    pub fn leave_wedged(&self, user: &UserId) {
+        self.inner.session_manager.leave_wedged(user);
+    }
+
+    /// Not part of the upstream SDK: the signature of this device alone, without
+    /// the name of its key.
+    #[cfg(feature = "post-quantum")]
+    pub async fn sign_as_this_device(&self, message: &str) -> Result<String, CryptoStoreError> {
+        let cache = self.inner.store.cache().await?;
+        Ok(cache.account().await?.sign(message).to_base64())
+    }
+
     /// Get a reference to the backup related state machine.
     ///
     /// This state machine can be used to incrementally backup all room keys to

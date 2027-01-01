@@ -1658,6 +1658,8 @@ impl Engine {
             over.iter()
                 .any(|(event, by)| *event == ring.event && ends_it(by))
         };
+        // And the user can have blocked them on another device.
+        let is_over = is_over || room.client().is_user_ignored(&caller.user).await;
         if is_over || ring.until <= there_at_least() {
             tracing::info!("It rang, and that is over");
             return;

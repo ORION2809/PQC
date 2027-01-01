@@ -399,8 +399,10 @@ impl ByHand {
             token: String::new(),
             device: String::new(),
         };
+        // The server lets nobody else do by hand what an app that isn't approved never does.
+        let id = u64::from_be_bytes(random_secret()[..8].try_into().unwrap());
         let login = json!({
-            "type": "m.login.password", "password": PASSWORD,
+            "type": "m.login.password", "password": PASSWORD, "device_id": format!("BYHAND{id}"),
             "identifier": { "type": "m.id.user", "user": user },
         });
         let answer = one.ask("POST", "login", login).await;

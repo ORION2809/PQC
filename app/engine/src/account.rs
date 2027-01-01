@@ -1273,11 +1273,14 @@ impl Engine {
             "bad_server" => Error::new("offline", "The server can’t be reached."),
             _ => error,
         })?;
+        // The server takes the password alone only for a device that it doesn't know.
+        let proof = self.proof_of_this_device(&saved).await?;
         let meta = &saved.session.meta;
         let who = UserIdentifier::Matrix(meta.user_id.clone().into());
         let password = login::v3::Password::new(who, password.to_owned());
         let request = assign!(login::v3::Request::new(login::v3::LoginInfo::Password(password)), {
             device_id: Some(meta.device_id.clone()),
+            initial_device_display_name: Some(proof),
             refresh_token: true,
         });
         let knew = saved.again;
@@ -1325,6 +1328,36 @@ impl Engine {
             patiently!(encryption.request_user_identity(&user))?;
         }
         Box::pin(self.open(client)).await
+    }
+
+    /// Everybody knows what a device is called, and its name isn't enough to sign in as that one. So the app signs it
+    /// with the key of the device, see nacre_events.py.
+    async fn proof_of_this_device(&self, saved: &SavedSession) -> Result<String> {
+        let client = self
+            .client(&saved.server, saved.homeserver.as_ref())
+            .await?;
+        let sign = async {
+            client.restore_session(saved.session.clone()).await?;
+            let meta = &saved.session.meta;
+            // The server looks at it at once, and nobody else does.
+            let at = crate::clock::in_calls();
+            let words = [
+                "nacre sign-in",
+                meta.user_id.server_name().as_str(),
+                meta.user_id.as_str(),
+                meta.device_id.as_str(),
+                &at.to_string(),
+            ];
+            let signature = client
+                .encryption()
+                .sign_as_this_device(&words.join("\n"))
+                .await?;
+            Ok::<_, Error>(format!("nacre {at} {signature}"))
+        };
+        let proof = Box::pin(sign).await;
+        // Or it would hold what the next one opens.
+        client.end().await;
+        proof
     }
 
     /// Give the account a new identity that approves this device.

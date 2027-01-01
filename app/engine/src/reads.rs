@@ -326,7 +326,7 @@ impl Engine {
                 active.reads.save(&active.client).await;
                 continue;
             };
-            let kind = if quietly || hush {
+            let kind = if quietly || hush || crate::rooms::is_with_blocked(&room).await {
                 ReceiptType::ReadPrivate
             } else {
                 ReceiptType::Read

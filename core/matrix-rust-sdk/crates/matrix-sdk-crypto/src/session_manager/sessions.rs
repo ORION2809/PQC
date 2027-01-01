@@ -138,6 +138,24 @@ impl SessionManager {
         Ok(())
     }
 
+    /// Not part of the upstream SDK: whose sessions are broken and get new ones
+    /// next.
+    #[cfg(feature = "post-quantum")]
+    pub fn users_to_unwedge(&self) -> Vec<OwnedUserId> {
+        let wedged = self.wedged_devices.read();
+        wedged.iter().filter(|(_, devices)| !devices.is_empty()).map(|(user, _)| user.clone()).collect()
+    }
+
+    /// Not part of the upstream SDK: these people's sessions stay broken until
+    /// this device has something to send to them.
+    #[cfg(feature = "post-quantum")]
+    pub fn leave_wedged(&self, user: &UserId) {
+        let devices = self.wedged_devices.write().remove(user).unwrap_or_default();
+        if let Some(claims) = self.users_for_key_claim.write().get_mut(user) {
+            claims.retain(|device| !devices.contains(device));
+        }
+    }
+
     #[allow(dead_code)]
     pub fn is_device_wedged(&self, device: &DeviceData) -> bool {
         self.wedged_devices
