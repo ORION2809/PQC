@@ -492,6 +492,8 @@ function DeviceDialog({ onClose }: { onClose: () => void }) {
         {kinds.map(([kind, label]) => all[kind]?.length > 0 && (
           <label key={kind} className="field"><span>{label}</span>
             <select value={chosen(kind) ?? 'default'} onChange={async (event) => { await choose(kind, event.target.value); again((n) => n + 1) }}>
+              {/* A Mac doesn't list what the system itself uses. */}
+              {!all[kind].some(({ deviceId }) => deviceId === (chosen(kind) ?? 'default')) && <option value={chosen(kind) ?? 'default'}>The one the system uses</option>}
               {all[kind].map((device, index) => <option key={device.deviceId} value={device.deviceId}>{device.label || `${label} ${index + 1}`}</option>)}
             </select>
           </label>

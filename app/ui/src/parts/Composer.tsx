@@ -8,7 +8,7 @@ import { hush, prepare, type Ready, VoiceRecorder } from '../media'
 import { asWritten, askedFor, byName, calledThen, direction, fileName, folded, hasWord, mentionedIn } from '../names'
 import { app, attempt, draftOf, dropVoice, elsewhere, isGoingOut, halfChanged, handOver, inHand, keepAnswer, keepChange, keepDraft, keepVoice, namedIn, leftBehind, leftChoosing, putBack, rooms, say, sendVoice, unsentFiles, unsentVoices, useOne, usePart, useStore, openRoom } from '../store'
 import { CLOSED } from '../phase'
-import { closedByApp, PHONE, watchDrops, whenHidden } from '../system'
+import { closedByApp, PHONE, pastedPicture, watchDrops, whenHidden } from '../system'
 import type { Item, Person, RoomInfo, RoomSummary } from '../types'
 import { Avatar, Button, composing, Confirm, Dialog, endOfWriting, IconButton, measured, onEnter, useQuiet } from './basics'
 import { EmojiPicker } from './Emoji'
@@ -537,6 +537,8 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
     // Tables and documents bring a picture of themselves along with their words. A file that was
     // copied brings its name.
     const lines = event.clipboardData.getData('text/plain').split(/\r?\n|\r/).filter((line) => line.trim())
+    // Nothing at all: on Linux that can be a picture.
+    if (!files.length && !lines.length) return void pastedPicture().then((picture) => { if (picture && !gone.current) taker.current([picture]) })
     if (!files.length || !lines.every((line) => line.startsWith('file:') || [...files].some(({ name }) => line.endsWith(name)))) return
     event.preventDefault()
     add(files)
@@ -909,7 +911,7 @@ function SendFiles({ files, onPaste, mentionsOf, onLeft, onBack, stands, room, d
       <div className={`file-previews ${files.length === 1 ? 'one' : ''}`}>
         {files.map((file, index) => (
           <figure key={index}>
-            {previews[index] && file.type.startsWith('video/') ? <video src={previews[index]} muted playsInline preload="metadata" /> : previews[index] ? <img src={previews[index]} alt="" /> : <span className="file-icon"><Paperclip size={20} aria-hidden /></span>}
+            {previews[index] && file.type.startsWith('video/') ? <video src={previews[index]} muted playsInline preload="metadata" onLoadedMetadata={({ currentTarget: one }) => { one.currentTime = 0.1 }} /> : previews[index] ? <img src={previews[index]} alt="" /> : <span className="file-icon"><Paperclip size={20} aria-hidden /></span>}
             <figcaption><b>{file.name}</b><small>{size(file.size)}</small></figcaption>
           </figure>
         ))}

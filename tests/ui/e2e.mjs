@@ -128,7 +128,7 @@ const AXE = readFileSync(new URL('../../app/ui/node_modules/axe-core/axe.min.js'
 const scratch = passing('nacre-files')
 const file = (name) => join(scratch, name)
 // Two gradients, made for this test.
-for (const name of ['pier.jpg', 'clip.webm']) copyFileSync(new URL(`media/${name}`, import.meta.url), file(name))
+for (const name of ['pier.jpg', 'clip.webm', 'clip.mp4']) copyFileSync(new URL(`media/${name}`, import.meta.url), file(name))
 writeFileSync(file('list.txt'), 'rope\npaint\nsandpaper\n')
 
 const mira = (people.mira = await person(`mira${id}`, DESKTOP))
@@ -401,6 +401,13 @@ await step(['C6'], 'Photo with caption, video, file and voice message', async ()
     await tomas.button('Send voice message').click()
     await M.locator('.sound-play').click()
     await M.getByRole('button', { name: 'Pause' }).waitFor()
+  }
+  // An iPhone loads no picture of a video by itself. The other one saw a grey box without its length.
+  if (phone === 'iphone') {
+    const films = M.locator('.picture-button:has(.play)'), before = await films.count()
+    await T.getByTestId('files').setInputFiles(file('clip.mp4'))
+    await send(tomas)
+    await until(async () => (await films.count()) > before && (await films.last().locator('img').count()) > 0, 'a video from an iPhone comes without a picture of it', 30_000)
   }
   await T.locator('.picture-button').first().click()
   await T.locator('.viewer img').waitFor()

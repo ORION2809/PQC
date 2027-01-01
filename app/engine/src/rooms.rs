@@ -430,7 +430,7 @@ impl Engine {
                         return Err(Error::bad_request("Give the group a name."));
                     }
                     let group = other_person(&room).await.is_none();
-                    let before = let_in::name(&room).await.or_else(|| room.name());
+
                     if let Err(error) = crate::error::soon(room.set_name(name.clone())).await {
                         // The answer can have got lost, and then the server has the new name and the
                         // people in the group have the old one.
@@ -446,7 +446,6 @@ impl Engine {
                             Arc::downgrade(&active),
                             room.clone(),
                             name,
-                            before,
                         ));
                     }
                     if group {
@@ -466,11 +465,11 @@ impl Engine {
                 if let Some(picture) = picture {
                     use base64::{Engine as _, engine::general_purpose::STANDARD};
                     let group = other_person(&room).await.is_none();
-                    let before = let_in::signed_picture(&room).await;
+
                     let said = if picture.is_empty() {
                         let gone = crate::error::soon(room.remove_avatar()).await;
                         if let Err(error) = gone {
-                            self.picture_it_later(&active, &room, group, error, None, before)
+                            self.picture_it_later(&active, &room, group, error, None)
                                 .await?;
                         }
                         Picture::none()
@@ -489,7 +488,7 @@ impl Engine {
                             crate::error::soon(room.set_avatar_url(&url, Some(info.clone()))).await;
                         if let Err(error) = there {
                             let said = Some((url.clone(), info));
-                            self.picture_it_later(&active, &room, group, error, said, before)
+                            self.picture_it_later(&active, &room, group, error, said)
                                 .await?;
                         }
                         let url = url.to_string();
@@ -2514,13 +2513,7 @@ pub(crate) async fn name_as_signed_everywhere(account: Weak<Active>) {
 
 impl Engine {
     /// How long messages stay is said again until the server has it, and so is the name of a group.
-    async fn name_it_later(
-        self,
-        account: Weak<Active>,
-        room: Room,
-        name: String,
-        before: Option<String>,
-    ) {
+    async fn name_it_later(self, account: Weak<Active>, room: Room, name: String) {
         for wait in [2, 5, 10, 30, 60, 300, 900] {
             tokio::time::sleep(Duration::from_secs(wait)).await;
             let is_newest = let_in::name(&room).await.as_ref() == Some(&name);
@@ -2532,12 +2525,18 @@ impl Engine {
                 // Somebody took the role away meanwhile. The others don't count this name, and here it would stand
                 // for good.
                 Err(error) if error.code == "forbidden" => {
-                    let Some(before) = before else { return };
-                    if let Err(error) = let_in::call_it(&room, &before).await {
-                        tracing::warn!("A group keeps a name that only this device has: {error}");
-                        return;
+                    // The news of who did it, and of what else happened, comes at the same time.
+                    tokio::time::sleep(let_in::NEWS).await;
+                    match let_in::not_named(&room, &name).await {
+                        Ok(true) => (),
+                        Ok(false) => return,
+                        Err(error) => {
+                            tracing::warn!("A group has a name that only this device has: {error}");
+                            return;
+                        }
                     }
-                    self.emit("rooms.not_named", json!({ "name": before }));
+                    let name = crate::rooms::name(&room).await;
+                    self.emit("rooms.not_named", json!({ "name": name }));
                     if let Some(active) = account.upgrade()
                         && let Ok(list) = room_list(&active).await
                     {
@@ -2559,7 +2558,6 @@ impl Engine {
         group: bool,
         error: Error,
         said: Option<(matrix_sdk::ruma::OwnedMxcUri, ImageInfo)>,
-        before: Option<Picture>,
     ) -> Result<()> {
         if !group
             || !error.is_for_now()
@@ -2584,11 +2582,16 @@ impl Engine {
                 let Err(error) = told else { return };
                 if error.code == "forbidden" {
                     // See `name_it_later`.
-                    if let Err(error) = let_in::picture_as_before(&room, before).await {
-                        tracing::warn!(
-                            "A group keeps a picture that only this device has: {error}"
-                        );
-                        return;
+                    tokio::time::sleep(let_in::NEWS).await;
+                    match let_in::not_pictured(&room, url.as_deref()).await {
+                        Ok(true) => (),
+                        Ok(false) => return,
+                        Err(error) => {
+                            tracing::warn!(
+                                "A group has a picture that only this device has: {error}"
+                            );
+                            return;
+                        }
                     }
                     let name = name(&room).await;
                     engine.emit("rooms.not_pictured", json!({ "name": name }));
@@ -3243,14 +3246,33 @@ fn since(member: &RoomMember) -> impl Ord + use<> {
 /// The same, going by what the server says now. This device may not know yet that the other admin
 /// left, or gave the role up. Those in `gone` are about to leave.
 async fn heir_now(room: &Room, gone: &[OwnedUserId]) -> Option<OwnedUserId> {
-    if room.state() != RoomState::Joined || is_direct(room).await {
-        return None;
+    match after_this_one(room, gone).await {
+        After::Nobody | After::AnotherAdmin => None,
+        After::Heir(user) => Some(user),
     }
-    let members = members(room).await.ok()?;
+}
+
+/// Who looks after a group once this user has left it.
+enum After {
+    /// Or it's none of their business, or nobody knows.
+    Nobody,
+    AnotherAdmin,
+    Heir(OwnedUserId),
+}
+
+async fn after_this_one(room: &Room, gone: &[OwnedUserId]) -> After {
+    if room.state() != RoomState::Joined || is_direct(room).await {
+        return After::Nobody;
+    }
+    let Ok(members) = members(room).await else {
+        return After::Nobody;
+    };
     let there = joined_members::v3::Request::new(room.room_id().to_owned());
     let (list, there) = tokio::join!(newest_roles(room), room.client().send(there));
     let (Ok(list), Ok(there)) = (list, there) else {
-        return heir(room, &members).await;
+        return heir(room, &members)
+            .await
+            .map_or(After::Nobody, After::Heir);
     };
     let own = room.own_user_id();
     let known = |user: &UserId| members.iter().find(|member| member.user_id() == user);
@@ -3259,7 +3281,7 @@ async fn heir_now(room: &Room, gone: &[OwnedUserId]) -> Option<OwnedUserId> {
         may_change_roles(&list, user) || known(user).is_some_and(made_it)
     };
     if !may(own) {
-        return None;
+        return After::Nobody;
     }
     let mut others: Vec<_> = there.joined.into_keys().collect();
     // The server goes on showing somebody who said that they left while their line was bad.
@@ -3267,13 +3289,14 @@ async fn heir_now(room: &Room, gone: &[OwnedUserId]) -> Option<OwnedUserId> {
     let left = left.unwrap_or_default();
     others.retain(|user| user != own && !gone.contains(user) && !left.contains(user));
     if others.iter().any(|user| may(user)) {
-        return None;
+        return After::AnotherAdmin;
     }
     // Whoever is there the longest, and those last whom this device doesn't know yet.
-    others.into_iter().min_by_key(|user| {
+    let heir = others.into_iter().min_by_key(|user| {
         let known = known(user);
         (known.is_none(), known.map(since))
-    })
+    });
+    heir.map_or(After::Nobody, After::Heir)
 }
 
 /// A chat that is being left. It's tried again for a while, so nothing else begins to leave it as well.
@@ -3722,10 +3745,8 @@ pub(crate) async fn hand_over_later(room: &Room) {
 /// Whoever leaves gives their role back, once somebody else has it. Otherwise they have it again as soon as anybody
 /// lets them in, and no other admin can take it from them.
 async fn step_back(room: &Room, gone: &[OwnedUserId]) {
-    if room.state() != RoomState::Joined
-        || is_direct(room).await
-        || heir_now(room, gone).await.is_some()
-    {
+    // Alone they keep it: whoever was only asked in so far can let them in again, and nobody else has it.
+    if !matches!(after_this_one(room, gone).await, After::AnotherAdmin) {
         return;
     }
     let (own, roles) = (room.own_user_id(), roles_of(room));

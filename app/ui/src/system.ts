@@ -91,6 +91,13 @@ export async function copySecret(text: string) {
   await navigator.clipboard.writeText(text)
 }
 
+/** The web view of Linux says nothing of a picture that somebody pastes, like a screenshot. The app itself can see it. */
+export async function pastedPicture(): Promise<File | null> {
+  if (!inApp || PHONE || !/Linux/.test(navigator.userAgent)) return null
+  const bytes = await (await import('@tauri-apps/api/core')).invoke<ArrayBuffer>('pasted_picture').catch(() => null)
+  return bytes?.byteLength ? new File([bytes], 'picture.png', { type: 'image/png' }) : null
+}
+
 let asking = 0
 /** While the app asks something, Android passes on no presses through what another app lays over it. */
 export function guardPresses(more: 1 | -1) {

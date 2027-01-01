@@ -253,7 +253,15 @@ function hearNo({ room, event, by, me }: Declined) {
     })
   }
 }
-listen('calls.rings_nowhere', ({ room }: { room: string }) => call.set((now) => now?.room === room && now.calls && !now.since ? { ...now, calls: false, nowhere: true } : now))
+/** The news can come before the engine has said which ring is this call's. */
+let ringsNowhere: string | null = null
+const nobodyHearsIt = () => {
+  if (ring && ring === ringsNowhere) call.set((now) => (now?.calls && !now.since ? { ...now, calls: false, nowhere: true } : now))
+}
+listen('calls.rings_nowhere', ({ ring: which }: { ring: string }) => {
+  ringsNowhere = which
+  nobodyHearsIt()
+})
 listen('calls.cut_off', ({ call: cut }: { call: string }) => {
   if (call.get()?.call === cut) say('Nacre can’t reach the chat, so nobody can hear you until it can.', 'error')
 })
@@ -399,7 +407,9 @@ async function hear(room: Room, voices: Voices) {
     if (off && times > 3) {
       if (off.mic) (wanted.mic = false, say('Your microphone went off, so the others don’t hear you.', 'error'))
       if (off.camera) (wanted.camera = false, say('Your camera went off.', 'error'))
-      if (off.screen) (forgetShared(), say('Your screen isn’t shared any more. Share it again.', 'error'))
+      // Whoever ended it in the system, or closed the window that they shared, knows.
+      if (off.screen && shared.some(({ track }) => track.readyState === 'live')) say('Your screen isn’t shared any more. Share it again.', 'error')
+      if (off.screen) forgetShared()
     }
     const people = [room.localParticipant, ...[...room.remoteParticipants.values()].filter(belongs)]
     if (await voices.listen(people.map((person) => {
@@ -495,6 +505,7 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
       started = ticket.started ?? false
       call.set((now) => now && { ...now, calls: started })
       ring = ticket.ring ?? ring
+      nobodyHearsIt()
       return ticket
     })
     let got = Infinity
@@ -995,7 +1006,8 @@ async function joinAgain() {
 /** After a break a headset can take a moment to come back too. If it doesn't, the person has to know that nobody hears them. */
 async function onceMore(room: Room, without: { mic?: Error; camera?: Error }, before: typeof muted) {
   if (!without.mic && !without.camera) return
-  await wait(4000)
+  // Until then it isn't one that went off by itself.
+  await whileSwitching(wait(4000))
   if (live?.room !== room || recovering) return
   wishAgain(without, before)
   // While a headset opens, a microphone that is off for a second isn’t one that was turned off.
@@ -1195,11 +1207,15 @@ const later = (change: Partial<Call>) => {
   return true
 }
 
+/** What is pressed while the one before is still at work counts. */
+const pressed = { mic: 0, camera: 0 }
 export async function setMic(on: boolean) {
   if (!on) muted.mic++
+  const press = ++pressed.mic
   wanted.mic = on
   if (later({ mic: on }) && (on || !live)) return
   await attempt(whileSwitching(turnMic(live!.room, on)).catch((error) => {
+    if (on && press === pressed.mic) wanted.mic = false
     throw { message: whyNot('microphone', error) }
   }))
   look()
@@ -1207,9 +1223,11 @@ export async function setMic(on: boolean) {
 
 export async function setCamera(on: boolean) {
   if (!on) muted.camera++
+  const press = ++pressed.camera
   wanted.camera = on
   if (later({ camera: on }) && (on || !live)) return
   await attempt(whileSwitching(turnCamera(live!.room, on)).catch((error) => {
+    if (on && press === pressed.camera) wanted.camera = false
     throw { message: whyNot('camera', error) }
   }))
   look()

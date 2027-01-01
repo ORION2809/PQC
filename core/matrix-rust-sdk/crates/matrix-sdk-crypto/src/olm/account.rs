@@ -401,6 +401,13 @@ pub struct Account {
     allowance: Allowance,
 }
 
+/// How many one-time keys a new device brings along at first, and how many go out
+/// in one request after that.
+#[cfg(feature = "post-quantum")]
+const FIRST_KEYS: usize = 5;
+#[cfg(feature = "post-quantum")]
+const MORE_KEYS: usize = 15;
+
 /// How many one-time keys are made when others take them.
 ///
 /// Anybody with an account on the server can take them all, as often as they
@@ -515,6 +522,13 @@ impl Account {
         // It would be nice to do this for the fallback key as well but we can't
         // assume that the server supports fallback keys. Maybe one of these
         // days we will be able to do so.
+        //
+        // Not upstream: only a few. One with both signatures takes 7 KB, and on a
+        // slow line a request with all fifty never gets through in time. Then
+        // nobody can approve the device or write to it. The others follow.
+        #[cfg(feature = "post-quantum")]
+        account.generate_one_time_keys(FIRST_KEYS);
+        #[cfg(not(feature = "post-quantum"))]
         account.generate_one_time_keys(account.max_number_of_one_time_keys());
 
         Self {
@@ -760,7 +774,7 @@ impl Account {
         let key_count = (max_keys as u64) - count;
         let key_count: usize = key_count.try_into().unwrap_or(max_keys);
         #[cfg(feature = "post-quantum")]
-        let key_count = self.allowance.take(key_count);
+        let key_count = self.allowance.take(key_count.min(MORE_KEYS));
         if key_count == 0 {
             debug!("Too many one-time keys were taken, the next ones are made later");
             return None;
@@ -2467,7 +2481,7 @@ mod tests {
         account.update_key_counts(&BTreeMap::new(), None, false);
         assert!(account.one_time_keys().is_empty(), "no news");
         account.update_key_counts(&counts("signed_curve25519", 0), None, false);
-        assert_eq!(account.one_time_keys().len(), 50);
+        assert_eq!(account.one_time_keys().len(), super::MORE_KEYS);
     }
 
     /// Anybody can take all of them, as often as they like.
@@ -2478,19 +2492,27 @@ mod tests {
         account.mark_as_shared();
         let none = BTreeMap::from([(one_time_key_algorithm(), 0u8.into())]);
         let mut made = Vec::new();
-        for _ in 0..8 {
+        for _ in 0..17 {
             account.update_key_counts(&none, None, false);
             made.push(account.one_time_keys().len());
             account.mark_keys_as_published();
         }
-        // The first ones are there from the beginning.
-        assert_eq!(made, [50, 50, 50, 50, 50, 0, 0, 0]);
+        // The first ones are there from the beginning. Then as many as one request takes.
+        let mut right = vec![super::FIRST_KEYS];
+        right.extend([super::MORE_KEYS; 13]);
+        right.extend([0, 0, 0]);
+        assert_eq!(made, right);
         // And some later, without news from the server.
         account.allowance.since -= Duration::from_secs(30 * 60);
         account.update_key_counts(&BTreeMap::new(), None, false);
-        assert_eq!(account.one_time_keys().len(), 25);
+        assert_eq!(account.one_time_keys().len(), super::MORE_KEYS);
         account.mark_keys_as_published();
-        assert!(account.deep_clone().allowance.left < 10.0);
+        account.update_key_counts(&BTreeMap::new(), None, false);
+        // Five of the first 200 were left as well.
+        assert_eq!(account.one_time_keys().len(), super::MORE_KEYS);
+        account.mark_keys_as_published();
+        account.update_key_counts(&BTreeMap::new(), None, false);
+        assert!(account.one_time_keys().is_empty());
     }
 
     #[test]
@@ -2585,6 +2607,9 @@ mod tests {
         let device = DeviceData::from_account(&account);
 
         let (_, one_time_keys, fallback_keys) = account.keys_for_upload();
+        #[cfg(feature = "post-quantum")]
+        assert_eq!(one_time_keys.len(), super::FIRST_KEYS);
+        #[cfg(not(feature = "post-quantum"))]
         assert_eq!(one_time_keys.len(), account.max_one_time_keys());
         assert_eq!(fallback_keys.len(), 2);
 

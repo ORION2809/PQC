@@ -704,14 +704,7 @@ impl Engine {
                     let ring = self.start_ringing(&room, &call, video).await?;
                     // From here on hanging up can take it back.
                     *open.rings.lock().await = Some(ring.event.clone());
-                    let (engine, id) = (self.clone(), room.room_id().to_owned());
-                    let missed = self.tell_devices(active, &room, RING_EVENT, &ring).await;
-                    active.spawn(async move {
-                        // The chat shows that somebody called. But nothing rings there now.
-                        if missed.await.unwrap_or(false) {
-                            engine.emit("calls.rings_nowhere", json!({ "room": id }));
-                        }
-                    });
+                    self.tell_of_ring(active, &room, &ring).await;
                     Ok::<_, Error>(ring.event)
                 };
                 tokio::select! {
@@ -1433,8 +1426,19 @@ impl Engine {
         video: bool,
     ) -> Result<OwnedEventId> {
         let ring = self.start_ringing(room, call, video).await?;
-        self.tell_devices(active, room, RING_EVENT, &ring).await;
+        self.tell_of_ring(active, room, &ring).await;
         Ok(ring.event)
+    }
+
+    async fn tell_of_ring(&self, active: &Active, room: &Room, ring: &Ring) {
+        let missed = self.tell_devices(active, room, RING_EVENT, ring).await;
+        let (engine, event) = (self.clone(), ring.event.clone());
+        active.spawn(async move {
+            // The chat shows that somebody called. But nothing rings there now.
+            if missed.await.unwrap_or(false) {
+                engine.emit("calls.rings_nowhere", json!({ "ring": event }));
+            }
+        });
     }
 
     async fn start_ringing(&self, room: &Room, call: &str, video: bool) -> Result<Ring> {

@@ -475,7 +475,7 @@ async fn test_a_certificate_of_the_first_version_is_replaced() {
         server.meet(&machine).await;
     }
     assert_eq!(server.certificates, 1);
-    assert_eq!(server.keys_with_certificate, 50);
+    assert_eq!(server.keys_with_certificate, 15);
     assert!(has_certificate(&machine).await);
     assert!(machine.store().get_own_device().await.unwrap().hybrid().unwrap().signs_keys);
 }

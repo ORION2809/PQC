@@ -128,6 +128,17 @@ async fn engine(
         .await
 }
 
+/// What somebody pastes on Linux, where the web view keeps a picture to itself. Empty if it's none. The page asks only
+/// when somebody has pressed the keys for it.
+#[tauri::command]
+fn pasted_picture() -> tauri::ipc::Response {
+    #[cfg(target_os = "linux")]
+    let picture = clipboard::picture().unwrap_or_default();
+    #[cfg(not(target_os = "linux"))]
+    let picture = Vec::new();
+    tauri::ipc::Response::new(picture)
+}
+
 /// Copies the recovery key so that the system neither keeps it nor passes it on. False where it can't be told, and the
 /// page copies it by itself then.
 #[tauri::command]
@@ -414,6 +425,7 @@ pub fn run() {
             saving::save_part,
             saving::save_end,
             copy_secret,
+            pasted_picture,
             show_unread,
             #[cfg(desktop)]
             closing::in_call,
@@ -434,6 +446,7 @@ pub fn run() {
         saving::save_part,
         saving::save_end,
         copy_secret,
+        pasted_picture,
         show_unread,
         #[cfg(desktop)]
         closing::in_call,
