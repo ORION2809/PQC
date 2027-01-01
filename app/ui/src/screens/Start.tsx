@@ -4,7 +4,7 @@ import { Button, Cancel, Confirm, Dialog, Field, Mark, onEnter, useHeld } from '
 import { call } from '../call'
 import { code, run, words } from '../engine'
 import { unlock } from '../lock'
-import { app, attempt, connection, kept, newRecovery, readAlong, recoveryInSettings, recoveryKept, recoveryLater, refresh, refusedToday, rooms, say, saidLater, signedOutByServer, signOut, usedBefore, usePart, useSecretOnScreen, useStore } from '../store'
+import { app, attempt, connection, kept, newRecovery, readAlong, recoveryInSettings, recoveryKept, recoveryLater, refresh, refusedToday, rooms, say, saidLater, signedOutByServer, signOut, takeIn, usedBefore, usePart, useSecretOnScreen, useStore } from '../store'
 import { shortName, counted } from '../format'
 import { AskSignOut } from '../parts/SignOut'
 import type { AppState } from '../types'
@@ -269,7 +269,7 @@ export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
         {app.get().recovery_made && !busy && <button type="button" className="link" onClick={() => setHas(true)}>I already kept the one from before</button>}
         {offline && hasChats && !inSettings && !busy && <button type="button" className="link" onClick={() => { recoveryLater.set(true); onDone?.(false) }}>Look at your chats until there’s a connection</button>}
         {!inSettings && !busy && <SignOut noKey />}
-        {has && <KeptBefore onClose={() => setHas(false)} onKept={(state) => { setHas(false); recoveryKept.set(true); app.set(state); onDone?.(true) }} />}
+        {has && <KeptBefore onClose={() => setHas(false)} onKept={(state) => { setHas(false); recoveryKept.set(true); takeIn(state); onDone?.(true) }} />}
         {asking && <Prove title="Make a new recovery key" action="Go on" onDone={(proven) => { setAsking(false); if (proven) void create(asking === 'without') }} />}
         {oldBackup && <OldBackup onClose={() => setOldBackup(false)} onOpened={() => setOldBackup(false)} onLost={() => { setOldBackup(false); void create(true) }} />}
       </Frame>
@@ -329,7 +329,7 @@ export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
         setCopied(false)
         newRecovery.set({ busy: false, key: null })
         recoveryKept.set(true)
-        app.set(state)
+        takeIn(state)
         onDone?.(true)
       }}>
         <Field label="Last group" hint={`It has ${last.length} characters.`} error={wrong ? 'That’s not the last group. Look at your copy again.' : null}>

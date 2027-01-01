@@ -913,12 +913,15 @@ impl Active {
         }
     }
 
-    async fn save(&self, key: &[u8], value: &impl Serialize) {
+    /// Returns whether that worked.
+    async fn save(&self, key: &[u8], value: &impl Serialize) -> bool {
         let value = serde_json::to_vec(value).unwrap_or_default();
         let store = self.client.state_store();
-        if let Err(error) = store.set_custom_value(key, value).await {
+        let kept = store.set_custom_value(key, value).await;
+        if let Err(error) = &kept {
             tracing::error!("What is known about files couldn't be saved: {error}");
         }
+        kept.is_ok()
     }
 
     async fn saved<T: serde::de::DeserializeOwned>(&self, key: &[u8]) -> Option<T> {
@@ -1087,12 +1090,20 @@ impl Active {
         let Ok((key, before)) = self.files_named_by(&whose).await else {
             return false;
         };
+        // Whoever goes through the messages of a chat can be behind, and it was deleted just now.
+        if before.is_none()
+            && let Some(room) = self.client.get_room(room)
+            && crate::disappearing::is_deleted_here(&room, message).await
+        {
+            return false;
+        }
         if let Some(OfMessage::Files(known)) = &before {
             if key != whose.key() && known.iter().map(name).eq(files.iter().map(name)) {
                 self.put_in_its_chat(&whose, &key, known).await;
             }
             return false;
         }
+        let mut are_kept = true;
         for file in &files {
             let key = format!("{CAME_WITH}{}", name(file));
             let own = Some(by) == self.client.user_id();
@@ -1104,23 +1115,28 @@ impl Active {
             };
             // Without that this message would be the only one that it came with.
             let Ok(first) = self.saved_for_sure::<CameWith>(key.as_bytes()).await else {
+                are_kept = false;
                 continue;
             };
             match first {
                 Some(mut first) => {
                     if first.hear(this) {
-                        self.save(key.as_bytes(), &first).await;
+                        are_kept &= self.save(key.as_bytes(), &first).await;
                     }
                 }
                 // What is here already came with a message from before this was remembered, or was
                 // sent from here.
                 None if own || before.is_some() || !is_cached(&self.client, file).await => {
-                    self.save(key.as_bytes(), &this).await;
+                    are_kept &= self.save(key.as_bytes(), &this).await;
                 }
                 None => (),
             }
         }
-        self.save(key.as_bytes(), &OfMessage::Files(files)).await;
+        if !are_kept || !self.save(key.as_bytes(), &OfMessage::Files(files)).await {
+            // On a full disk nobody would know later what goes with the message.
+            let mut all = self.not_done.lock().expect("not poisoned");
+            all.insert(room.to_owned());
+        }
         true
     }
 
@@ -1248,7 +1264,9 @@ impl Active {
                         }
                     };
                     if let Some(left) = known.without(message) {
-                        self.save(first.as_bytes(), &left).await;
+                        if !self.save(first.as_bytes(), &left).await {
+                            left_here.push(file.clone());
+                        }
                         continue;
                     }
                     self.change_waiting(|all| all.retain(|one| !is(&one.source, file)))

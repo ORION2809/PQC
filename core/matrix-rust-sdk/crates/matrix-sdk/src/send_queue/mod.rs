@@ -3693,6 +3693,15 @@ impl QueueStorage {
         for dependent in canonicalized_dependent_requests {
             let dependent_id = dependent.own_transaction_id.clone();
 
+            // Not part of the upstream SDK: another lane can be sending the event
+            // right now, and nobody knows yet whether it gets through. What changes
+            // or takes back the local echo in that moment would be lost with it.
+            if dependent.parent_key.is_none()
+                && guard.being_sent.has(&dependent.parent_transaction_id)
+            {
+                continue;
+            }
+
             match self.try_apply_single_dependent_request(&client, dependent, new_updates).await {
                 Ok(should_remove) => {
                     if should_remove {
@@ -4559,7 +4568,7 @@ mod tests {
     use strass::assert_let;
 
     use super::{
-        RoomSendQueueUpdate, TRY_AGAIN, build_redaction_event, build_timeline_event,
+        Lane, Next, Raw, RoomSendQueueUpdate, SentRequestKey, TRY_AGAIN, build_redaction_event, build_timeline_event,
         canonicalize_dependent_requests, is_recoverable, says_the_same, while_it_moves,
     };
     use crate::{
@@ -4904,6 +4913,41 @@ mod tests {
         assert_eq!(res.len(), 2);
         assert_eq!(res[0].own_transaction_id, edit_id);
         assert_eq!(res[1].own_transaction_id, react_id);
+    }
+
+    /// While one lane sends a message, somebody cancels it, and the other lane
+    /// is done with a file. The message can get through: then it's redacted.
+    #[async_test]
+    async fn test_what_is_being_sent_is_taken_back_only_once_its_known_whether_it_was_sent() {
+        let mock = MatrixMockServer::new().await;
+        let client = mock.client_builder().build().await;
+        let room = mock.sync_default_joined_room(&client).await;
+        mock.mock_room_state_encryption().plain().mount().await;
+        client.send_queue().set_enabled(false).await;
+
+        let q = room.send_queue();
+        q.send(RoomMessageEventContent::text_plain("hello").into()).await.unwrap();
+        let queue = &q.inner.queue;
+        let store = client.state_store();
+        let next = queue.peek_next_to_send(Lane::Rest).await.unwrap();
+        let Next::Send(request, _, true) = next else { panic!("nothing to send") };
+        let id = request.transaction_id;
+        assert!(queue.cancel_event(&id, None).await.unwrap());
+
+        // The lane of the files.
+        queue.apply_dependent_requests(&mut Vec::new()).await.unwrap();
+        let waits = store.load_dependent_queued_requests(room.room_id()).await.unwrap();
+        assert_eq!(waits.len(), 1);
+
+        let sent = SentRequestKey::Event {
+            event_id: event_id!("$sent").to_owned(),
+            event: Raw::new(&RoomMessageEventContent::text_plain("hello").into()).unwrap(),
+            event_type: "m.room.message".to_owned(),
+        };
+        queue.mark_as_sent(&id, sent).await.unwrap();
+        let waits = store.load_dependent_queued_requests(room.room_id()).await.unwrap();
+        assert!(waits[0].parent_key.is_some());
+        assert!(store.load_send_queue_requests(room.room_id()).await.unwrap().is_empty());
     }
 
     #[async_test]

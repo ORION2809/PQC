@@ -53,6 +53,20 @@ use super::{
 };
 use crate::room::WeakRoom;
 
+/// Not part of the upstream SDK: a redaction that exists only here.
+#[cfg(feature = "experimental-search")]
+fn redaction_here(event_id: &EventId, sender: &ruma::UserId) -> Raw<serde_json::Value> {
+    Raw::new(&serde_json::json!({
+        "type": "m.room.redaction",
+        "event_id": "$emptied",
+        "sender": sender,
+        "origin_server_ts": ruma::MilliSecondsSinceUnixEpoch::now(),
+        "redacts": event_id,
+        "content": { "redacts": event_id },
+    }))
+    .expect("valid JSON")
+}
+
 /// The outcome of [`RoomEventCache::rfind_map_event_until_gap_by`].
 #[derive(Debug)]
 pub(crate) enum RFindMapOutcome<O> {
@@ -375,16 +389,7 @@ impl RoomEventCache {
         let mut redactions = Vec::with_capacity(events.len());
 
         for event_id in events {
-            let redaction = Raw::new(&serde_json::json!({
-                "type": "m.room.redaction",
-                // The event exists only here.
-                "event_id": "$emptied",
-                "sender": sender,
-                "origin_server_ts": ruma::MilliSecondsSinceUnixEpoch::now(),
-                "redacts": event_id,
-                "content": { "redacts": event_id },
-            }))
-            .expect("valid JSON");
+            let redaction = redaction_here(event_id, &sender);
             state.redact_our_copy(event_id, redaction.cast_ref_unchecked()).await?;
             redactions.push(Event::from_plaintext(redaction.cast_unchecked()));
         }
@@ -411,6 +416,22 @@ impl RoomEventCache {
             Some(RoomEventCacheGenericUpdate { room_id: self.inner.room_id.clone() }),
         );
 
+        Ok(())
+    }
+
+    /// Not part of the upstream SDK: a redaction that is stored here, and whose
+    /// event is still whole. The app was closed in between, or the disk was full.
+    pub async fn redact_as_stored(&self, redaction: &Event) -> Result<()> {
+        let mut state = self.inner.state.write().await?;
+        state.maybe_apply_new_redaction(redaction).await?;
+        let diffs = state.room_linked_chunk_mut().updates_as_vector_diffs();
+        state.update_sender.send(
+            RoomEventCacheUpdate::UpdateTimelineEvents(TimelineVectorDiffs {
+                diffs,
+                origin: EventsOrigin::Cache,
+            }),
+            Some(RoomEventCacheGenericUpdate { room_id: self.inner.room_id.clone() }),
+        );
         Ok(())
     }
 

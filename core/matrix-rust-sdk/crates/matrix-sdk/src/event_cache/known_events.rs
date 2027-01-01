@@ -1763,6 +1763,60 @@ pub(super) mod tests {
         assert!(cache.rooms_with_unseen_events().await.is_empty());
     }
 
+    /// Somebody was out of the room when a message was redacted, and the server
+    /// shows what it left. The message isn't loaded at that moment. Whoever keeps
+    /// its words or its files hears of it all the same.
+    #[cfg(feature = "experimental-search")]
+    #[async_test]
+    async fn test_what_was_redacted_meanwhile_goes_from_everywhere() {
+        let server = MatrixMockServer::new().await;
+        let (client, room) = room(&server).await;
+        let cache = client.event_cache().unwrap();
+        let mut stored = cache.subscribe_to_stored_events();
+        let (room_cache, _guard) = cache.room(room.room_id()).await.unwrap();
+        let (one, other) = (owned_event_id!("$one"), owned_event_id!("$other"));
+        let f = EventFactory::new().room(room.room_id()).sender(User::Alice);
+        let finds = async |word: &str| room.search(word, 5, None).await.unwrap().events.len();
+
+        let events = vec![
+            decrypted(f.text_msg("harbour").event_id(&one), User::Alice),
+            decrypted(f.text_msg("ferry").event_id(&other), User::Alice),
+        ];
+        room_cache.state().write().await.unwrap().save_events(events.clone()).await.unwrap();
+        let sender = &cache.inner.linked_chunk_update_sender;
+        sender.will_store(room.room_id()).await;
+        sender.send_to_search_index(room.room_id().to_owned(), events);
+        for _ in 0..100 {
+            if finds("harbour").await + finds("ferry").await == 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(finds("harbour").await + finds("ferry").await, 2);
+        while stored.try_recv().is_ok() {
+            cache.has_seen_stored_events(room.room_id()).await;
+        }
+
+        let left = f.redacted(User::Alice, RedactedRoomMessageEventContent::new()).event_id(&other);
+        let left = [left.into_event()];
+        room_cache.state().write().await.unwrap().redact_as_these(&left).await.unwrap();
+        let (_, told) = stored.try_recv().unwrap();
+        assert!(told.iter().any(|event| event.event_id() == Some(&*other)));
+        cache.has_seen_stored_events(room.room_id()).await;
+        for _ in 0..100 {
+            if finds("ferry").await == 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!((finds("harbour").await, finds("ferry").await), (1, 0));
+
+        // The same once more is no news, and nothing waits for anybody.
+        room_cache.state().write().await.unwrap().redact_as_these(&left).await.unwrap();
+        assert!(stored.try_recv().is_err());
+        assert!(cache.rooms_with_unseen_events().await.is_empty());
+    }
+
     /// If the app ends after something was stored and before the search index
     /// has it, the next start brings it there.
     #[cfg(feature = "experimental-search")]

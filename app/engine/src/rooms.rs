@@ -340,6 +340,7 @@ impl Engine {
                     Ok(user) => user,
                 };
                 active.is_back(&room).await?;
+                self.say_what_was_lost(&active).await;
                 self.take_back_own_later(&active, room, user);
                 done()
             }
@@ -354,6 +355,7 @@ impl Engine {
                     // This device didn't hear of it. "Decline" would leave the chat, and delete it
                     // on the other devices as well.
                     active.is_back(&room).await?;
+                    self.say_what_was_lost(&active).await;
                     self.emit("rooms.list", room_list(&active).await?);
                     return Err(Error::new(
                         "accepted_elsewhere",
@@ -3328,6 +3330,13 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
             let mut value = json!({
                 "own": is_own, "sender": sender, "name": name, "twin": is_twin, "content": content,
             });
+            // For a notification that shows it: something newer can hide that it was deleted.
+            if !is_own
+                && value["content"]["kind"] == "message"
+                && let BaseLatest::Remote(event) = std::ops::Deref::deref(room).latest_event()
+            {
+                value["event"] = json!(event.event_id());
+            }
             let mut at: u64 = timestamp.get().into();
             // New words for what was said last week don't make it today's.
             if let Some(first) = said_first(room).await {

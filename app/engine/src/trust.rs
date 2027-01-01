@@ -921,6 +921,9 @@ impl Engine {
                         ));
                     }
                 };
+                // Another device can send a newer one right now. Going back to this one would give that one up. Whoever
+                // uploads holds it for a while.
+                let turn = in_time(active.backup.lock()).await?;
                 let complete = async {
                     // While two devices write at once, one's secrets replace the other's.
                     for name in [
@@ -953,6 +956,7 @@ impl Engine {
                     .remove_custom_value(NEW_RECOVERY)
                     .await
                     .map_err(matrix_sdk::Error::from)?;
+                drop(turn);
                 let state = self.state().await?;
                 self.emit("app.state", &state);
                 Some(state)
@@ -2307,7 +2311,9 @@ impl Engine {
                 }
                 SasState::Confirmed => tell("confirmed", json!({})),
                 SasState::Done { .. } => {
-                    // The pictures matched. What counts later is the signature that says so.
+                    // The pictures matched. What counts later is the signature that says so. Waiting for it takes a
+                    // while, and another comparison can find a difference meanwhile. That one counts then.
+                    let at = crate::clock::heard_at();
                     let device = sas.other_device().device_id();
                     let signed = is_signed(&account, sas.other_user_id(), Some(device)).await;
                     if signed && let Some(active) = account.upgrade() {
@@ -2316,7 +2322,7 @@ impl Engine {
                             tracing::warn!("The other devices may not hear of this: {error}");
                         }
                         forget_told(&active.client, sas.other_user_id()).await;
-                        let noted = note_different(&active.client, sas.other_user_id(), false);
+                        let noted = note_different(&active.client, sas.other_user_id(), false, at);
                         if let Err(error) = noted.await {
                             tracing::error!("It isn't noted what a comparison said: {error}");
                             keep_writing_different(&active);
@@ -2372,7 +2378,7 @@ impl Engine {
         if Some(user) == client.user_id() {
             return Ok(());
         }
-        let noted = note_different(client, user, true).await;
+        let noted = note_different(client, user, true, crate::clock::heard_at()).await;
         // Also if the disk is full: it counts from now on, as long as the app runs.
         self.emit("trust.identities", json!({ "people": [user] }));
         if !noted? {
@@ -2907,13 +2913,13 @@ fn keep_writing_different(active: &Arc<Active>) {
     });
 }
 
-async fn note_different(client: &Client, user: &UserId, different: bool) -> Result<bool> {
+async fn note_different(client: &Client, user: &UserId, different: bool, at: u64) -> Result<bool> {
     // That it's different is said again with its new time: a word from before can still be on its way that it was the
     // same once more.
     if !different && differs(client, user).await.is_ok_and(|before| !before) {
         return Ok(false);
     }
-    let word = (different, crate::clock::heard_at());
+    let word = (different, at);
     let changed = take_in_different(client, [(user.to_owned(), word)].into()).await?;
     if (different || !changed.is_empty())
         && let Err(error) = crate::own::note_about(client, user).await

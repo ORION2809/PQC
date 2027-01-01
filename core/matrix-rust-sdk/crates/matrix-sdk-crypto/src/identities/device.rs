@@ -775,16 +775,25 @@ impl Store {
         // An answer of the server that is being looked at now would put back what
         // it found before.
         let _guard = store.identities_lock.lock().await;
-        let mut all = kept_out(&**store).await?;
+        let before = kept_out(&**store).await?;
+        let mut all = before.clone();
         all.extend(devices.iter().map(|id| (user.to_owned(), id.clone(), None)));
-        store.set_custom_value(KEPT_OUT, serde_json::to_vec(&all)?).await?;
+        // Nothing is written that is written already: the disk can be full.
+        if all != before {
+            store.set_custom_value(KEPT_OUT, serde_json::to_vec(&all)?).await?;
+        }
 
         let mut changes = Changes::default();
         for id in devices {
-            if let Some(device) = store.get_device(user, id).await? {
+            if let Some(device) = store.get_device(user, id).await?
+                && !device.is_blacklisted()
+            {
                 device.set_trust_state(LocalTrust::BlackListed);
                 changes.devices.changed.push(device);
             }
+        }
+        if changes.devices.changed.is_empty() {
+            return Ok(());
         }
         self.save_changes(changes).await
     }

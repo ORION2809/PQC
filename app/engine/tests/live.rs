@@ -6,7 +6,7 @@
 use std::{
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -48,6 +48,8 @@ struct Between {
     answer: Arc<Mutex<Meddle>>,
     /// Whether the server gets the request, and its answer is lost.
     lose: Arc<Mutex<Lose>>,
+    /// Whether what the server answers from now on is lost, also to a request from before.
+    is_cut: Arc<AtomicBool>,
 }
 type Meddle = Box<dyn Fn(&str) -> Option<(u16, Value)> + Send>;
 type Lose = Box<dyn Fn(&str) -> bool + Send>;
@@ -59,18 +61,27 @@ impl Between {
         let address = format!("http://{}", listener.local_addr().unwrap());
         let answer: Arc<Mutex<Meddle>> = Arc::new(Mutex::new(Box::new(|_| None)));
         let lose: Arc<Mutex<Lose>> = Arc::new(Mutex::new(Box::new(|_| false)));
-        let (meddle, loses) = (answer.clone(), lose.clone());
+        let is_cut = Arc::new(AtomicBool::new(false));
+        let (meddle, loses, cut) = (answer.clone(), lose.clone(), is_cut.clone());
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
-                let (server, meddle, loses) = (server.clone(), meddle.clone(), loses.clone());
-                tokio::spawn(async move { Self::pass(stream, &server, &meddle, &loses).await });
+                let (server, meddle) = (server.clone(), meddle.clone());
+                let (loses, cut) = (loses.clone(), cut.clone());
+                tokio::spawn(
+                    async move { Self::pass(stream, &server, &meddle, &loses, &cut).await },
+                );
             }
         });
         Self {
             address,
             answer,
             lose,
+            is_cut,
         }
+    }
+
+    fn cut(&self, is_cut: bool) {
+        self.is_cut.store(is_cut, Ordering::SeqCst);
     }
 
     fn lose_answers(&self, which: impl Fn(&str) -> bool + Send + 'static) {
@@ -87,6 +98,7 @@ impl Between {
         server: &str,
         meddle: &Mutex<Meddle>,
         loses: &Mutex<Lose>,
+        cut: &AtomicBool,
     ) -> std::io::Result<()> {
         let mut bytes = Vec::new();
         let end = loop {
@@ -134,6 +146,13 @@ impl Between {
             tokio::io::copy(&mut to, &mut tokio::io::sink()).await?;
             return Ok(());
         }
+        // A request for news waits for a while.
+        let mut first = Vec::new();
+        to.read_buf(&mut first).await?;
+        if cut.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        stream.write_all(&first).await?;
         tokio::io::copy(&mut to, &mut stream).await?;
         stream.shutdown().await
     }

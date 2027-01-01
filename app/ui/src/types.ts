@@ -149,7 +149,7 @@ export type RoomSummary = {
   people: number
   /** Somebody in a group has the name of whom this chat is with. */
   twin?: boolean
-  preview: { own: boolean; state?: string; sender?: string; name?: string; /** Somebody else there has that name too. */ twin?: boolean; /** When it got its newest words, if it was changed. */ changed_at?: number; content: Content } | null
+  preview: { own: boolean; state?: string; sender?: string; name?: string; /** Somebody else there has that name too. */ twin?: boolean; /** When it got its newest words, if it was changed. */ changed_at?: number; /** The message itself, if it came from somebody else. */ event?: string; content: Content } | null
   at: number | null
   /** Nothing that was written there is known here: not yet, or not any more. */
   quiet?: boolean

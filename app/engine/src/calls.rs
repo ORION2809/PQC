@@ -113,20 +113,46 @@ const NOT_THEY: &str = "its sender isn’t in the chat";
 /// This can be otherwise a moment later.
 const TOO_EARLY: [&str; 3] = [NO_CHAT, NOT_HERE, NOT_THEY];
 
-/// Whether both the user and whoever sent this are in the chat that it names.
+/// This person declined that call, or gave it up.
+fn note_over(
+    over: &std::sync::Mutex<VecDeque<(OwnedEventId, OwnedUserId)>>,
+    event: OwnedEventId,
+    by: &UserId,
+) {
+    let mut over = over.lock().expect("not poisoned");
+    // Nobody pushes out what the others said.
+    let theirs = |(_, user): &(OwnedEventId, OwnedUserId)| user == by;
+    if over.iter().filter(|one| theirs(one)).count() >= OVER_EACH
+        && let Some(oldest) = over.iter().position(theirs)
+    {
+        over.remove(oldest);
+    }
+    if over.len() == MOST_OVER {
+        over.pop_front();
+    }
+    over.push_back((event, by.to_owned()));
+}
+
+/// Whether both the user and whoever sent this are in the chat that it names. If not everyone there is known, the server
+/// is asked once.
 async fn is_in_the_chat_of(
     client: &matrix_sdk::Client,
     raw: &Raw<AnyToDeviceEvent>,
     sender: &UserId,
+    asked: &mut bool,
 ) -> bool {
     let content = raw.get_field::<Value>("content").ok().flatten();
     let room = content.and_then(|content| RoomId::parse(content["room"].as_str()?).ok());
-    let Some(room) = room.and_then(|room| client.get_room(&room)) else {
+    let room = room.and_then(|room| client.get_room(&room));
+    let Some(room) = room.filter(|room| room.state() == RoomState::Joined) else {
         return false;
     };
+    if !*asked && !room.are_members_synced() {
+        *asked = true;
+        let _ = crate::error::soon(room.sync_members()).await;
+    }
     let member = room.get_member_no_sync(sender).await.ok().flatten();
-    room.state() == RoomState::Joined
-        && member.is_some_and(|member| *member.membership() == MembershipState::Join)
+    member.is_some_and(|member| *member.membership() == MembershipState::Join)
 }
 /// Keys too. In a large group where people come and go all the time it's one every few seconds.
 const WORDS_A_MINUTE: usize = 200;
@@ -1757,8 +1783,15 @@ impl Engine {
                     continue;
                 };
                 // The news of the chat come over another connection, and can be behind the ring.
-                let is_early = kind.as_deref() == Some(RING_EVENT) && TOO_EARLY.contains(&reason);
-                let rings = &active.rings;
+                let is_early = TOO_EARLY.contains(&reason);
+                if is_early
+                    && kind.as_deref() == Some(DECLINE_EVENT)
+                    && let Ok(Some(declined)) = message.raw.get_field::<Declined>("content")
+                {
+                    note_over(&EARLY_OVER, declined.event, &info.sender);
+                }
+                let is_early = is_early && kind.as_deref() == Some(RING_EVENT);
+                let rings = &active.early_rings;
                 if !is_early || !rings.may(&info.sender, Instant::now(), RINGS_A_MINUTE, MINUTE) {
                     tracing::warn!("Ignored a call message: {reason}");
                     continue;
@@ -1766,7 +1799,10 @@ impl Engine {
                 let (engine, active, raw) = (engine.clone(), active.clone(), message.raw);
                 active.clone().spawn(async move {
                     let is_there = async {
-                        while !is_in_the_chat_of(&active.client, &raw, &info.sender).await {
+                        let mut asked = false;
+                        while !is_in_the_chat_of(&active.client, &raw, &info.sender, &mut asked)
+                            .await
+                        {
                             tokio::time::sleep(Duration::from_millis(500)).await;
                         }
                     };
@@ -1877,20 +1913,7 @@ impl Engine {
             Some(DECLINE_EVENT) => {
                 let declined: Declined =
                     raw.get_field("content").ok().flatten().ok_or(malformed)?;
-                {
-                    let mut over = OVER.lock().expect("not poisoned");
-                    // Nobody pushes out what the others said.
-                    let theirs = |(_, user): &(OwnedEventId, OwnedUserId)| *user == sender.user;
-                    if over.iter().filter(|one| theirs(one)).count() >= OVER_EACH
-                        && let Some(oldest) = over.iter().position(theirs)
-                    {
-                        over.remove(oldest);
-                    }
-                    if over.len() == MOST_OVER {
-                        over.pop_front();
-                    }
-                    over.push_back((declined.event.clone(), sender.user.clone()));
-                }
+                note_over(&OVER, declined.event.clone(), &sender.user);
                 self.emit(
                     "calls.declined",
                     json!({
@@ -1938,11 +1961,11 @@ impl Engine {
         // Meanwhile this person can have declined on another device, or the caller gave up. Whoever
         // hears that before it rings has nothing to stop.
         let ends_it = |user: &UserId| *user == caller.user || user == room.own_user_id();
-        let is_over = {
-            let over = OVER.lock().expect("not poisoned");
+        let is_over = [&OVER, &EARLY_OVER].into_iter().any(|over| {
+            let over = over.lock().expect("not poisoned");
             over.iter()
                 .any(|(event, by)| *event == ring.event && ends_it(by))
-        };
+        });
         // And the user can have blocked them on another device.
         let is_over = is_over || room.client().is_user_ignored(&caller.user).await;
         if is_over || ring.until <= there_at_least() {
@@ -2303,6 +2326,9 @@ async fn without_a_device(room: &Room, all: &[InCall]) -> HashSet<Member> {
 
 /// The calls that somebody declined or gave up, by the event that rang, and who did it.
 static OVER: std::sync::Mutex<VecDeque<(OwnedEventId, OwnedUserId)>> =
+    std::sync::Mutex::new(VecDeque::new());
+/// The same from before the news of their chat came. Anybody can say that, so they push out nothing above.
+static EARLY_OVER: std::sync::Mutex<VecDeque<(OwnedEventId, OwnedUserId)>> =
     std::sync::Mutex::new(VecDeque::new());
 const MOST_OVER: usize = 50;
 const OVER_EACH: usize = 5;

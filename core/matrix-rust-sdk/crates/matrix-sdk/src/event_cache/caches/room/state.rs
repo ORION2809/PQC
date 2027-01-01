@@ -1353,9 +1353,12 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         #[cfg(feature = "e2e-encryption")]
         let room: Option<crate::Room> = self.state.weak_room.get();
 
+        let mut redacted = Ok(());
         for event in events {
-            // Handle redaction.
-            self.maybe_apply_new_redaction(event).await?;
+            // Handle redaction. One that fails doesn't keep the others from it.
+            if let Err(error) = self.maybe_apply_new_redaction(event).await {
+                redacted = Err(error);
+            }
 
             #[cfg_attr(not(feature = "e2e-encryption"), allow(unused_mut))]
             if let Some(mut bundled_thread) = event.bundled_latest_thread_event() {
@@ -1380,7 +1383,7 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
 
         self.update_read_receipts(receipt_event).await?;
 
-        Ok(())
+        redacted
     }
 
     /// Update read receipts for all events in the room, based on the current
@@ -1544,7 +1547,7 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
     /// If the given event is a redaction, try to retrieve the to-be-redacted
     /// event in the chunk, and replace it by the redacted form.
     #[instrument(skip_all)]
-    async fn maybe_apply_new_redaction(&mut self, event: &Event) -> Result<(), EventCacheError> {
+    pub(super) async fn maybe_apply_new_redaction(&mut self, event: &Event) -> Result<(), EventCacheError> {
         // Inside of the encryption it was never looked at whether it counts.
         if event.encryption_info().is_some() {
             return Ok(());
@@ -1556,12 +1559,21 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
             return Ok(());
         };
 
-        self.redact_our_copy(&target_event_id, event.raw().cast_ref_unchecked()).await
+        self.redact_our_copy(&target_event_id, event.raw().cast_ref_unchecked()).await?;
+        Ok(())
     }
 
     /// Not part of the upstream SDK: of events that we have already, only the
     /// news that they were redacted meanwhile counts.
-    pub(super) async fn redact_as_these(&mut self, events: &[Event]) -> Result<(), EventCacheError> {
+    ///
+    /// What is only in the store changes without anybody hearing of it. So
+    /// whoever keeps more of these events, like their words for the search or
+    /// their files, is told here.
+    pub(in super::super::super) async fn redact_as_these(
+        &mut self,
+        events: &[Event],
+    ) -> Result<(), EventCacheError> {
+        let mut due = Vec::new();
         for event in events {
             let Some(event_id) = event.event_id() else { continue };
             let unsigned = event.raw().get_field::<serde_json::Value>("unsigned").ok().flatten();
@@ -1571,23 +1583,55 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
             };
             if let Ok(redaction) = ruma::serde::Raw::new(&redaction)
                 && !redaction.json().get().eq("null")
+                && let Some((_, here)) = self.find_event(event_id).await?
+                && here.raw().deserialize().is_ok_and(|here| !here.is_redacted())
             {
-                self.redact_our_copy(event_id, redaction.cast_ref_unchecked()).await?;
+                due.push((event_id.to_owned(), redaction));
             }
         }
-        Ok(())
+        if due.is_empty() {
+            return Ok(());
+        }
+
+        #[cfg(feature = "experimental-search")]
+        self.linked_chunk_update_sender.will_store(&self.state.room_id).await;
+        let mut news = Vec::new();
+        let mut result = Ok(());
+        for (event_id, redaction) in due {
+            match self.redact_our_copy(&event_id, redaction.cast_ref_unchecked()).await {
+                Ok(emptied) => news.extend(emptied.map(|emptied| (event_id, emptied))),
+                // Whoever hears of the others can still do what follows from them.
+                Err(error) => {
+                    result = Err(error);
+                    break;
+                }
+            }
+        }
+        #[cfg(feature = "experimental-search")]
+        if news.is_empty() {
+            self.linked_chunk_update_sender.stored_nothing(&self.state.room_id).await;
+        } else {
+            let own = self.state.own_user_id.clone();
+            let news = news.into_iter().flat_map(|(event_id, emptied)| {
+                let redaction = super::redaction_here(&event_id, &own);
+                [Event::from_plaintext(redaction.cast_unchecked()), emptied]
+            });
+            self.linked_chunk_update_sender
+                .send_to_search_index(self.state.room_id.clone(), news.collect());
+        }
+        result
     }
 
     /// Replace what we have of an event by its redacted form, if we knew about
-    /// it.
+    /// it. Returns that form if it's news.
     pub(super) async fn redact_our_copy(
         &mut self,
         target_event_id: &EventId,
         redaction: &ruma::serde::Raw<SyncRoomRedactionEvent>,
-    ) -> Result<(), EventCacheError> {
+    ) -> Result<Option<Event>, EventCacheError> {
         let Some((location, mut target_event)) = self.find_event(target_event_id).await? else {
             trace!("redacted event is missing from the linked chunk");
-            return Ok(());
+            return Ok(None);
         };
 
         let target_event_raw = target_event.raw();
@@ -1596,7 +1640,7 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         if let Ok(deserialized) = target_event_raw.deserialize()
             && deserialized.is_redacted()
         {
-            return Ok(());
+            return Ok(None);
         }
 
         if let Some(redacted_event) =
@@ -1612,9 +1656,10 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
             target_event.replace_raw(redacted_event.cast_unchecked());
 
             self.replace_event_at(location, target_event.clone()).await?;
+            return Ok(Some(target_event));
         }
 
-        Ok(())
+        Ok(None)
     }
 
     /// Try to locate the events in the linked chunk corresponding to the given

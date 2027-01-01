@@ -27,7 +27,9 @@ use tokio::sync::broadcast::error::RecvError;
 
 use crate::{
     Active, Engine,
-    disappearing::{edits_of, is_deleted, is_deleted_here, is_over, on_this_device, reactions_to},
+    disappearing::{
+        edits_of, internal, is_deleted, is_deleted_here, is_over, on_this_device, reactions_to,
+    },
     rooms,
 };
 
@@ -352,9 +354,25 @@ impl Engine {
         };
         match cache.stored_events(room.room_id()).await {
             Ok(events) => {
+                let mut deleted = Vec::new();
                 for event in &events {
-                    // Whatever could be deleted has been.
-                    self.look_at(active, room, event).await;
+                    let Some(message) = self.look_at(active, room, event).await else {
+                        continue;
+                    };
+                    // It counted when it was stored. The app can have been closed before the message went.
+                    if is_whole_here(room, &message).await {
+                        let again = redact_as_stored(active, room, event).await;
+                        if let Err(error) = again {
+                            tracing::warn!("A deleted message is still here: {error}");
+                            active.is_not_done_with(room);
+                        }
+                        deleted.push(message);
+                    }
+                }
+                for message in deleted {
+                    if is_deleted_here(room, &message).await {
+                        active.forget_rest_of(room, &message).await;
+                    }
                 }
                 true
             }
@@ -415,6 +433,32 @@ async fn forget_once_deleted(active: Weak<Active>, room: Room, mut messages: Vec
             return;
         }
     }
+    let Some(active) = active.upgrade() else {
+        return;
+    };
+    for message in messages {
+        // On a full disk, for example.
+        if is_whole_here(&room, &message).await {
+            active.is_not_done_with(&room);
+        }
+    }
+}
+
+/// Whether this device has a message, and it isn't deleted.
+async fn is_whole_here(room: &Room, message: &EventId) -> bool {
+    let here = on_this_device(room, message).await;
+    here.is_some_and(|here| !is_deleted(here.raw()))
+}
+
+async fn redact_as_stored(
+    active: &Active,
+    room: &Room,
+    redaction: &TimelineEvent,
+) -> crate::Result<()> {
+    let cache = active.client.event_cache();
+    let cache = cache.ok_or_else(|| internal("There’s no event cache"))?;
+    let (cache, _guard) = cache.room(room.room_id()).await.map_err(internal)?;
+    cache.redact_as_stored(redaction).await.map_err(internal)
 }
 
 impl Active {

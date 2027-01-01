@@ -5,14 +5,14 @@ import { people, shortName } from '../format'
 import { code, run } from '../engine'
 import { mediaUrl, sentOn, stillOf, toBase64 } from '../media'
 import { isCalled } from '../names'
-import { app, attempt, forwardLeft, isGoingOut, deviceNow, rooms, say, useStore } from '../store'
+import { app, attempt, forwardLeft, isGoingOut, deviceNow, isGoneFor, rooms, say, useStore } from '../store'
 import { closedByApp } from '../system'
 import type { Item } from '../types'
 import { sameNames, whose } from '../whose'
 import { Avatar, Dialog, Empty } from './basics'
 
 /** Forwarding encrypts the message again for the other chat. It says that it was forwarded, not who wrote it. */
-export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => void }) {
+export function ForwardDialog({ item, room: from, onClose }: { item: Item; room: string; onClose: () => void }) {
   const now = useStore(rooms) ?? []
   // In the order of when it opened. Otherwise a message that arrives moves another chat under the finger.
   const [order] = useState(() => now.map((room) => room.id))
@@ -58,8 +58,17 @@ export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => vo
     let locked = false
     const sent = await attempt(isGoingOut((async () => {
       await run('timeline.need', { room })
+      // One that isn't loaded any more can have been deleted without this window hearing of it.
+      const stillThere = async () => {
+        if (!gone.current && item.event && await isGoneFor(from, item.event)) {
+          gone.current = true
+          say('That message isn’t here any more.')
+        }
+        return !isGone()
+      }
+      if (!await stillThere()) return false
       if (item.type === 'text' || !item.file) {
-        if (isGone() || closed.current) return false
+        if (closed.current) return false
         went.current = true
         await run('timeline.send', { room, text: item.text, forwarded: true })
       } else {
@@ -72,7 +81,7 @@ export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => vo
         }
         const data = await toBase64(bytes)
         const still = await stillOf(bytes)
-        if (isGone() || closed.current) return false
+        if (!await stillThere() || closed.current) return false
         went.current = true
         await run('timeline.send_file', { room, name: file, mime: info?.mimetype ?? 'application/octet-stream', data, caption: item.text, width: info?.w, height: info?.h, duration: info?.duration, waveform: waveform?.map((level) => level / 1024), ...still, forwarded: true })
       }

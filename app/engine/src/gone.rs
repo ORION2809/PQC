@@ -105,6 +105,10 @@ struct Gone {
     /// server can make one device believe it of any chat. So nothing of it goes anywhere else.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     had_nothing: bool,
+    /// This person was asked back and is in it again, and the other devices haven't heard yet that it was deleted
+    /// before that.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    back: bool,
 }
 
 impl Gone {
@@ -134,7 +138,9 @@ struct Word {
 type All = BTreeMap<OwnedRoomId, Gone>;
 
 async fn all(client: &Client) -> All {
-    for_sure(client).await.unwrap_or_default()
+    let mut all = for_sure(client).await.unwrap_or_default();
+    all.retain(|_, one| !one.back);
+    all
 }
 
 /// If it can't be read right now, it isn't empty: whoever changes it would forget all the others, and
@@ -154,6 +160,9 @@ impl Gone {
     /// Whether it's still needed, or could come back.
     fn counts(&self, now: u64) -> bool {
         let one = self;
+        if one.back {
+            return one.tell.is_some() && now < one.at + LONGEST;
+        }
         let done = one.done.is_some_and(|done| now > done + LATE);
         now < one.heard.unwrap_or(0).max(one.at) + LONGEST
             && (one.tell.is_some() || !done || !one.unlocked)
@@ -260,7 +269,8 @@ pub(crate) async fn declined_since(
     since: u64,
 ) -> Result<BTreeMap<OwnedRoomId, u64>> {
     let gone = for_sure(client).await?.into_iter();
-    let gone = gone.filter(|(_, one)| one.had_nothing && !one.never_here && one.at >= since);
+    let gone =
+        gone.filter(|(_, one)| one.had_nothing && !one.never_here && !one.back && one.at >= since);
     Ok(gone.map(|(id, one)| (id, one.at)).collect())
 }
 
@@ -296,7 +306,7 @@ impl Active {
 
     /// The person is in this chat again, so an older word about it doesn't count any more.
     pub(crate) async fn is_back(&self, room: &Room) -> Result<()> {
-        if let Some(gone) = all(&self.client).await.remove(room.room_id()) {
+        if let Some(mut gone) = all(&self.client).await.remove(room.room_id()) {
             // It was deleted on another device, and this one hears of it only now. What was said
             // until then goes here too, although the chat goes on.
             if gone.is_news()
@@ -307,16 +317,33 @@ impl Active {
                 tracing::warn!("What was deleted elsewhere is still here: {error}");
                 return Ok(());
             }
+            // Nor does what waited here since before that go out into the chat that began anew.
+            if gone.is_news() && !gone.had_nothing {
+                self.lose_what_waited(room, gone.at).await;
+            }
             // The keys from before went from here, and they're still in the backup.
             if !gone.unlocked && !gone.keys.is_empty() {
                 self.change_keys_left(|left| {
                     let left = left.entry(room.room_id().to_owned());
-                    left.or_default().extend(gone.keys);
+                    left.or_default().extend(std::mem::take(&mut gone.keys));
                 })
                 .await?;
             }
-            self.change_gone(|gone| drop(gone.remove(room.room_id())))
-                .await?;
+            self.change_gone(|all| {
+                // Another word can have come while all that went.
+                let is_it = |now: &Gone| (now.at, now.since) == (gone.at, gone.since);
+                let Some(now) = all.get_mut(room.room_id()).filter(|now| is_it(now)) else {
+                    return;
+                };
+                // What was said before that still has to go from the other devices. Not if this person never left it.
+                if now.tell.is_some() && !now.had_nothing && now.next != NOT_YET {
+                    now.back = true;
+                    now.next = 0;
+                } else {
+                    all.remove(room.room_id());
+                }
+            })
+            .await?;
         }
         Ok(())
     }
@@ -403,6 +430,7 @@ impl Active {
             by: None,
             never_here: false,
             had_nothing: room.state() == RoomState::Invited,
+            back: false,
         }
     }
 
@@ -660,6 +688,8 @@ impl Active {
     /// someone asks this person back while the server does that, it forgets the invitation as well,
     /// for good, and no device ever hears of it.
     async fn clear(&self, room: &Room, first: bool) -> Result<()> {
+        // What people signed about it goes below.
+        let name = rooms::name(room).await;
         // First what nobody comes back to once the chat is gone: the app can end right after that.
         let until = all(&self.client)
             .await
@@ -702,7 +732,8 @@ impl Active {
                 Err(error) => tracing::warn!("The files of a chat stay: {error}"),
             }
         }
-        self.forget_what_waits_in(room).await;
+        self.forget_what_waits_in(room, None, (!first).then_some(name))
+            .await;
         self.forget_endings_in(room.room_id()).await;
         // The server may have forgotten it already, or someone asked this person back just now.
         if !first || room.state() == RoomState::Joined || room.forget().await.is_err() {
@@ -715,11 +746,16 @@ impl Active {
         Ok(())
     }
 
-    /// What was never sent lies here with its files, and nothing else knows of those.
-    async fn forget_what_waits_in(&self, room: &Room) {
+    /// What was never sent lies here with its files, and nothing else knows of those. All of it, or what was written
+    /// until then. The user hears of it with this name of the chat, if it was another device that deleted it.
+    async fn forget_what_waits_in(&self, room: &Room, until: Option<u64>, tell: Option<String>) {
         let Ok((echoes, _)) = room.send_queue().subscribe().await else {
             return;
         };
+        if echoes.is_empty() {
+            return;
+        }
+        let mut messages = 0;
         for echo in echoes {
             let LocalEchoContent::Event {
                 serialized_event,
@@ -729,20 +765,63 @@ impl Active {
             else {
                 continue;
             };
+            let written = crate::clock::at_the_server(send_handle.created_at.get().into());
+            if until.is_some_and(|until| written > until) {
+                continue;
+            }
+            let is_message = is_message_of_its_own(&serialized_event);
             let (content, _) = serialized_event.raw();
             let content = content.deserialize_as_unchecked::<RoomMessageEventContent>();
-            if let Err(error) = send_handle.abort().await {
-                tracing::warn!("Something that waited in a chat stays: {error}");
+            match send_handle.abort().await {
+                Ok(is_gone) => messages += usize::from(is_gone && is_message),
+                Err(error) => tracing::warn!("Something that waited in a chat stays: {error}"),
             }
             if let Ok(content) = content {
                 self.forget_cancelled_files(&content.msgtype).await;
             }
         }
+        // Nobody else knows of them any more.
+        if let Some(name) = tell.filter(|_| messages > 0) {
+            let more = Lost {
+                name,
+                waited: messages,
+            };
+            if let Err(error) = self.change_lost(|lost| lost.push(more)).await {
+                tracing::warn!("Nobody hears that something wasn't sent: {error}");
+            }
+        }
+    }
+
+    async fn change_lost(&self, change: impl FnOnce(&mut Vec<Lost>)) -> Result<()> {
+        static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let _turn = TURN.lock().await;
+        let store = self.client.state_store();
+        let saved = store.get_custom_value(LOST).await?;
+        let mut lost: Vec<Lost> = saved
+            .and_then(|saved| serde_json::from_slice(&saved).ok())
+            .unwrap_or_default();
+        change(&mut lost);
+        if lost.is_empty() {
+            store.remove_custom_value(LOST).await?;
+        } else {
+            store
+                .set_custom_value(LOST, serde_json::to_vec(&lost)?)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// The chat was deleted on another device then, and goes on. What was written here before that, and never sent,
+    /// belongs to the chat that was deleted.
+    pub(crate) async fn lose_what_waited(&self, room: &Room, until: u64) {
+        let name = rooms::name(room).await;
+        self.forget_what_waits_in(room, Some(until), Some(name))
+            .await;
     }
 
     /// Tell this person's other devices what was deleted, unless they know.
     pub(crate) async fn tell_what_is_gone(&self) -> Result<()> {
-        let gone = all(&self.client).await;
+        let gone = for_sure(&self.client).await?;
         for (room, one) in gone {
             let Some(tries) = one.tell.filter(|_| crate::clock::surely_now() >= one.next) else {
                 continue;
@@ -782,7 +861,9 @@ impl Active {
                 }
             }
             self.change_gone(|gone| {
-                if let Some(one) = gone.get_mut(&room) {
+                // It can have been deleted once more meanwhile.
+                let is_it = |now: &&mut Gone| (now.at, now.since) == (one.at, one.since);
+                if let Some(one) = gone.get_mut(&room).filter(is_it) {
                     one.tell = left;
                     if let Some(pause) = pause {
                         one.told += u8::from(all_know);
@@ -868,6 +949,7 @@ impl Active {
                         (known.told, known.next) = (0, 0);
                         known.heard = Some(crate::clock::written_down());
                         known.by = Some(by.to_owned());
+                        known.back = false;
                     }
                     continue;
                 }
@@ -893,6 +975,7 @@ impl Active {
                     by: Some(by.to_owned()),
                     never_here: false,
                     had_nothing,
+                    back: false,
                 };
                 gone.insert(room, word);
             }
@@ -902,7 +985,7 @@ impl Active {
 
     /// Take the chats away that this person deleted. Says whether the list of chats changed. In `lost`
     /// is what waited here to be sent, and goes with a chat that another device deleted.
-    async fn drop_deleted(&self, lost: &mut Vec<Lost>) -> Result<bool> {
+    async fn drop_deleted(&self) -> Result<bool> {
         let client = &self.client;
         // Looked up first, so that nothing that happens meanwhile is judged by an older answer.
         let mut gone = all(client).await;
@@ -995,23 +1078,13 @@ impl Active {
                 (RoomState::Joined | RoomState::Left | RoomState::Banned, true) => {
                     // Deleted here, and the app was closed before the server heard it.
                     let first = gone[id].tell.is_some() && gone[id].done.is_none();
-                    let waited = if first { 0 } else { waits_in(&room).await };
-                    let name = match waited {
-                        0 => String::new(),
-                        _ => rooms::name(&room).await,
-                    };
                     // The answer got lost when it was left, or the app was closed then.
                     if first && let Err(error) = self.forget_its_place(&room).await {
                         tracing::info!("A deleted chat can still count as muted: {error}");
                     }
                     // One that can't be cleared now doesn't keep the others here.
                     match self.clear(&room, first).await {
-                        Ok(()) => {
-                            if waited > 0 {
-                                lost.push(Lost { name, waited });
-                            }
-                            self.gone_now(&room).await?;
-                        }
+                        Ok(()) => self.gone_now(&room).await?,
                         Err(error) => tracing::warn!("Couldn't clear a deleted chat: {error}"),
                     }
                     changed = true;
@@ -1200,14 +1273,22 @@ impl Engine {
         });
     }
 
+    /// What was never sent, and went with a chat.
+    pub(crate) async fn say_what_was_lost(&self, active: &Active) {
+        let mut all = Vec::new();
+        if let Err(error) = active.change_lost(|lost| all.append(lost)).await {
+            tracing::warn!("It's said once more that something wasn't sent: {error}");
+        }
+        for one in all {
+            self.emit("rooms.not_sent", serde_json::json!(one));
+        }
+    }
+
     pub(crate) async fn look_for_deleted(&self, active: &Active) {
-        let mut lost = Vec::new();
-        let looked = active.drop_deleted(&mut lost).await;
+        let looked = active.drop_deleted().await;
+        self.say_what_was_lost(active).await;
         if let Err(error) = active.forget_keys_left().await {
             tracing::info!("Older keys of a chat stay in the backup for now: {error}");
-        }
-        for one in lost {
-            self.emit("rooms.not_sent", serde_json::json!(one));
         }
         match looked {
             Ok(true) => match rooms::room_list(active).await {
@@ -1298,6 +1379,7 @@ mod tests {
             by: None,
             never_here: false,
             had_nothing: false,
+            back: false,
         };
         assert!(word(now - 200 * day, Some(now)).counts(now));
         assert!(!word(now - 200 * day, None).counts(now));
@@ -1306,26 +1388,32 @@ mod tests {
 }
 
 /// Messages that never went, in a chat that this person left on another device.
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct Lost {
     name: String,
     waited: usize,
 }
 
-async fn waits_in(room: &Room) -> usize {
-    let Ok((waiting, _)) = room.send_queue().subscribe().await else {
-        return 0;
-    };
-    let is_message = |one: &LocalEcho| match &one.content {
-        LocalEchoContent::Event {
-            serialized_event, ..
-        } => {
-            let (content, kind) = serialized_event.raw();
-            let content = content.deserialize_as_unchecked::<Value>();
-            kind == "m.room.message"
-                && content.is_ok_and(|it| !crate::sent::belongs_to_another(kind, &it))
+/// If something still waits in this chat from before another device deleted it: when that was.
+pub(crate) async fn waits_from_before(room: &Room) -> Option<u64> {
+    let all = all(&room.client()).await;
+    let gone = all.get(room.room_id())?;
+    let until = (gone.is_news() && !gone.had_nothing).then_some(gone.at)?;
+    let (waiting, _) = room.send_queue().subscribe().await.ok()?;
+    let is_old = |one: &LocalEcho| match &one.content {
+        LocalEchoContent::Event { send_handle, .. } => {
+            crate::clock::at_the_server(send_handle.created_at.get().into()) <= until
         }
         _ => false,
     };
-    waiting.iter().filter(|one| is_message(one)).count()
+    waiting.iter().any(is_old).then_some(until)
 }
+
+fn is_message_of_its_own(event: &matrix_sdk::store::SerializableEventContent) -> bool {
+    let (content, kind) = event.raw();
+    let content = content.deserialize_as_unchecked::<Value>();
+    kind == "m.room.message" && content.is_ok_and(|it| !crate::sent::belongs_to_another(kind, &it))
+}
+
+/// The user hasn't heard of these yet.
+const LOST: &[u8] = b"nacre.gone.lost";

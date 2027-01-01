@@ -10,7 +10,7 @@ import { countsAsUnread, gist, inOneLine, isBubble, people, day, keysOf, withDay
 import { twins } from '../names'
 import { goesInOrOut, howCallsEnded } from '../ended'
 import { inView, isCovered, isHere, OPEN_WINDOWS, PHONE, RETURNED } from '../system'
-import { type Absence, absences, heardOf, keepHeard, lifeNow, answerOf, answersNothing, app, attempt, cameAsleep, chats, connection, draftOf, followed, identities, keepAnswer, keyNews, keepDraft, lastSleep, leftOver, loadOlder, markedHere, markRead, NEW_AT_MOST, notToBeSent, openChat, openRoom, say, shorten, stillWaits, today, typing, useOne, usePart, useStore, waitingVoice, waitsThere, wantedEvent, rooms } from '../store'
+import { type Absence, absences, heardOf, keepHeard, lifeNow, answerOf, answersNothing, app, attempt, cameAsleep, chats, connection, draftOf, followed, identities, isGoneFor, keepAnswer, keyNews, keepDraft, lastSleep, leftOver, loadOlder, markedHere, markRead, NEW_AT_MOST, notToBeSent, openChat, openRoom, say, shorten, stillWaits, today, typing, useOne, usePart, useStore, waitingVoice, waitsThere, wantedEvent, rooms } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
 
@@ -157,13 +157,15 @@ function OpenChat({ room }: { room: RoomSummary }) {
   if (its && !its.event && asItIs?.event && asItIs.transaction === its.transaction) sentAs.current = asItIs
   useEffect(() => notToBeSent.subscribe(() => setEditing((now) => (now && !now.item.event && now.item.transaction === notToBeSent.get() ? null : now))), [])
   const [cut, setCut] = useState(0)
-  useWhenGone(editing?.item, asItIs, () => {
+  const itsGone = () => {
     if (editing!.kind === 'edit') setCut(Date.now())
     setEditing(null)
     if (editing!.kind === 'reply' && editing!.item.event) answersNothing(room.id, editing!.item.event)
     if (editing!.kind === 'edit') say('The message that you were changing isn’t here any more, so there’s nothing to change.')
     else if (!editing!.quiet || draftOf(room.id).trim()) say('The message that you answer isn’t here any more. Your words go without it.')
-  })
+  }
+  useWhenGone(editing?.item, asItIs, itsGone)
+  useGoneAside(room.id, () => (its && !asItIs ? [its] : []), itsGone)
   // A half-written answer is still one when its writer comes back.
   const answers = editing?.kind === 'reply' ? editing.item.event : null
   const changing = editing?.kind === 'edit'
@@ -529,6 +531,21 @@ function useWhenGone(item: Item | undefined, its: Item | undefined, then: () => 
   }, [item, deleted, end])
 }
 
+/** After a break only the newest messages are loaded, and nothing says so when one of the others is deleted. So whoever
+ *  is still busy with one asks now and then. */
+function useGoneAside(room: string, aside: () => Item[], then: (event: string) => void) {
+  const now = useRef({ aside, then })
+  now.current = { aside, then }
+  useEffect(() => {
+    const timer = setInterval(() => {
+      for (const { event } of now.current.aside()) {
+        if (event) void isGoneFor(room, event).then((gone) => { if (gone && now.current.aside().some((one) => one.event === event)) now.current.then(event) })
+      }
+    }, 5000)
+    return () => clearInterval(timer)
+  }, [room])
+}
+
 const visible = (now: number, direct: boolean) => (item: Item) =>
   item.kind !== 'hidden' &&
   // The words at the beginning stand for it, and nothing is above them.
@@ -612,6 +629,8 @@ function Timeline({ room, details, items, sure, told, atStart, refused, writable
   // with two looks at the clock it could be neither, and stayed until something else happened.
   const now = Date.now()
   useStore(today)
+  const [goneAside, setGoneAside] = useState<string[]>([])
+  useGoneAside(room.id, () => [...inUse.current.values()].map(({ item }) => item).filter(({ event }) => event && !goneAside.includes(event) && !items.some((one) => one.event === event)), (event) => setGoneAside((all) => [...all, event]))
   const shown = withDays(withoutTheirRoles(withoutSetup(items.filter(visible(now, room.direct)), room.direct)), (id, at) => ({ id, at, kind: 'day', event: null }) as Item)
   // Whoever comes back wants to go on where they stopped. If all that is new fits on the screen, that
   // is the end. Otherwise it's the first of the new ones, and the chat counts as read at its end.
@@ -1234,7 +1253,9 @@ function Timeline({ room, details, items, sure, told, atStart, refused, writable
   const withThoseAside = (list: ReactNode[]) => {
     for (const { item: before } of [...inUse.current.values()].sort((a, b) => b.item.at - a.item.at)) {
       // It can have been deleted meanwhile.
-      const item = shown.find((one) => one.event === before.event) ?? before
+      // Its windows close by that, and say why.
+      const item: Item = items.find((one) => one.event === before.event) ?? (goneAside.includes(before.event!) ? { ...before, kind: 'deleted' } : before)
+      if (item.kind === 'hidden') continue
       if ((item.expires_at && item.expires_at <= now) || drawn.some((one) => one.event === item.event)) continue
       const day = new Date(item.at).toDateString()
       const next = drawn.findIndex((one) => one.at > item.at && (one.kind !== 'day' || new Date(one.at).toDateString() !== day))

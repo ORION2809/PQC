@@ -251,6 +251,12 @@ struct RoomArg {
 }
 
 #[derive(Deserialize)]
+struct One {
+    room: OwnedRoomId,
+    event: OwnedEventId,
+}
+
+#[derive(Deserialize)]
 struct Open {
     room: OwnedRoomId,
     /// Only with the newest messages, also if more of them are loaded. A chat that is open all the
@@ -359,6 +365,25 @@ impl Engine {
                     self.close_old(&active, &mut timelines);
                 }
                 done()
+            }
+            // Whoever answers, looks at or passes on a message that isn't loaded any more doesn't see that it goes.
+            "timeline.is_gone" => {
+                let One { room, event } = parse(args)?;
+                let room = self.room(&active, &room)?;
+                let here = crate::disappearing::on_this_device(&room, &event).await;
+                let gone = here.as_ref().is_some_and(|here| {
+                    let raw = here.raw();
+                    crate::disappearing::is_deleted(raw) || crate::disappearing::is_over(raw)
+                });
+                // A change has no time of its own.
+                let gone = gone
+                    || match &here {
+                        Some(here) => {
+                            crate::disappearing::edits_what_is_over(&room, here.raw()).await
+                        }
+                        None => false,
+                    };
+                Some(json!(gone))
             }
             "timeline.close" => {
                 let RoomArg { room } = parse(args)?;
@@ -1120,6 +1145,19 @@ impl Engine {
                         let _ = rooms::members(&room).await;
                         let _ = room.mark_devices_unknown().await;
                     }
+                }
+                // Another device deleted this chat, and it goes on. What waited here since before that isn't sent any
+                // more. It can only go once the queue has put it down.
+                if let Some(until) = crate::gone::waits_from_before(&room).await {
+                    let (engine, account) = (engine.clone(), Arc::downgrade(&active));
+                    active.spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        if let Some(active) = account.upgrade() {
+                            active.lose_what_waited(&room, until).await;
+                            engine.say_what_was_lost(&active).await;
+                        }
+                    });
+                    return Err(matrix_sdk::send_queue::TRY_AGAIN.to_owned());
                 }
                 let fine = async {
                     let members = rooms::members(&room).await?;

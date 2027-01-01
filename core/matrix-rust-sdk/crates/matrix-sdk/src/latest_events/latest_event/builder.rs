@@ -502,6 +502,10 @@ impl Builder {
     }
 }
 
+/// Not part of the upstream SDK: in the words of an edit that waits, the message
+/// that they are for.
+const CHANGES: &str = "nacre.changes";
+
 /// Not part of the upstream SDK: what the latest event says with this edit, if
 /// it's one of the latest event. It keeps its time. The latest event can be
 /// changed already, by an edit that still waits.
@@ -549,7 +553,11 @@ fn new_words(
         return None;
     }
 
-    let new_content = serialized.raw().0.get_field("m.new_content").ok()??;
+    let mut new_content: serde_json::Value =
+        serialized.raw().0.get_field("m.new_content").ok()??;
+    // They say for which message they are. It can be over while they wait.
+    new_content.as_object_mut()?.insert(CHANGES.to_owned(), serde_json::json!(event_id));
+    let new_content = ruma::serde::Raw::new(&new_content).ok()?.cast_unchecked();
     let value = LatestEventValue::LocalIsSending(LocalLatestEventValue {
         timestamp: current.timestamp()?,
         content: SerializableEventContent::from_raw(new_content, "m.room.message".to_owned()),
@@ -578,7 +586,9 @@ fn same_words(
         return None;
     };
     let words: serde_json::Value = serialized.raw().0.get_field("m.new_content").ok()??;
-    let shown_words: serde_json::Value = shown.content.raw().0.deserialize_as_unchecked().ok()?;
+    let mut shown_words: serde_json::Value =
+        shown.content.raw().0.deserialize_as_unchecked().ok()?;
+    shown_words.as_object_mut()?.remove(CHANGES);
     (words == shown_words)
         .then(|| (event_id.clone(), LatestEventValue::LocalIsSending(shown.clone())))
 }
@@ -3773,6 +3783,9 @@ mod builder_tests {
             assert_matches!(&value, LatestEventValue::LocalIsSending(local) => {
                 let content = local.content.raw().0.get_field::<String>("body").unwrap();
                 assert_eq!(content.unwrap(), body);
+                let changes = local.content.raw().0.get_field::<ruma::OwnedEventId>(super::CHANGES);
+                let changes = changes.unwrap();
+                assert_eq!(changes.as_deref(), Some(sent));
             });
             assert_eq!(value.timestamp(), time);
         }

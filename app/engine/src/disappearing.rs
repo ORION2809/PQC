@@ -285,7 +285,11 @@ pub(crate) async fn changes_what_is_over<T>(
     content: &Raw<T>,
     at: MilliSecondsSinceUnixEpoch,
 ) -> bool {
-    let content: Value = content.deserialize_as_unchecked().unwrap_or_default();
+    let mut content: Value = content.deserialize_as_unchecked().unwrap_or_default();
+    // The list of chats has only the new words, with the message that they are for.
+    if let Some(first) = content["nacre.changes"].as_str() {
+        content["m.relates_to"] = json!({ "rel_type": "m.replace", "event_id": first });
+    }
     match Raw::new(&json!({ "content": content, "origin_server_ts": at })) {
         Ok(event) => edits_what_is_over(room, &event).await,
         Err(_) => false,
@@ -746,6 +750,19 @@ impl Active {
 
     /// Empties it here, and remembers that it's done.
     async fn empty_and_note(&self, room: &Room, id: &EventId, ending: &mut Ending) -> Result<()> {
+        // Its edits are written down first. Once they're empty, nothing says any more that they belong to it, and the
+        // app can be closed in the middle.
+        let before = ending.edits.len();
+        for edit in edits_of(room, id).await? {
+            if !ending.edits.contains(&edit) {
+                ending.edits.push(edit);
+            }
+        }
+        if ending.edits.len() != before {
+            let ending = ending.clone();
+            self.change_endings(|all| all.insert(id.to_owned(), ending))
+                .await;
+        }
         self.empty_here(room, id, ending).await?;
         let ending = ending.clone();
         self.change_endings(|all| all.insert(id.to_owned(), ending))

@@ -140,6 +140,8 @@ pub(crate) struct Active {
     pub call: Mutex<Option<Arc<calls::OpenCall>>>,
     pub joining: calls::Joining,
     pub rings: calls::Lately,
+    /// Those that came before the news of their chat.
+    pub early_rings: calls::Lately,
     pub call_words: calls::Lately,
     pub comparisons: calls::Lately,
     /// One device that nobody knows yet is looked up after the other.

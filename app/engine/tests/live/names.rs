@@ -73,7 +73,7 @@ async fn nobody_speaks_under_the_name_of_somebody_else() {
     is_called(&alice, &room, &carol_id, "carol").await;
     // Also above their messages, and in the list of chats.
     says(&bob, &room, "I have two").await;
-    let seen = alice.sees(&room, "I have two").await;
+    let seen = alice.sees_whatever_is_missing(&room, "I have two").await;
     assert_eq!(seen["name"], "bob");
     alice
         .until("the name", "rooms.list", json!({}), |list| {

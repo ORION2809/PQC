@@ -6,7 +6,7 @@ import { sameNames, whose, wrote } from './whose'
 import { inApp } from './engine'
 import { unmarked } from './names'
 import { hasPassed } from './shown'
-import { app, awoke, connection, followed, notify, openOrShow, openRoom, recoveryKept, ringing, rooms, signedOutByServer, Store, usePart, verification } from './store'
+import { app, awoke, connection, followed, isGoneFor, notify, openOrShow, openRoom, recoveryKept, ringing, rooms, signedOutByServer, Store, usePart, verification } from './store'
 import { APPLE_TOUCH, closeWindows, inView, isHere, isCovered, PHONE } from './system'
 import type { AppState, RoomSummary } from './types'
 
@@ -72,7 +72,12 @@ export function useNotifications(state: AppState) {
       // Words that were deleted, or read on another device, don't stay on the screen.
       for (const [id, one] of shown) {
         const room = list.find((room) => room.id === id)
-        if (!hasPassed(one.at, room)) continue
+        if (!hasPassed(one.at, room)) {
+          // Something else can be the newest by now, a call for example, and the one that it shows was deleted.
+          const { event } = one
+          if (event && room?.preview?.event !== event) void isGoneFor(id, event).then((gone) => { if (gone && shown.get(id) === one) takeBack(id) })
+          continue
+        }
         // The newest was deleted, and the one before it still waits to be read.
         const older = room && !room.invited && room.unread > 0 && (room.at ?? 0) < one.at && room.preview?.content.kind === 'message' && isForNow(room)
         // The new one takes its place.
@@ -325,11 +330,11 @@ function show(room: RoomSummary, me: string, quiet = false) {
       ? `${room.preview?.content.kind === 'message' ? wrote(room, room.preview) : ''}${gist(room.preview?.content, me, room.preview?.sender, room.preview?.name)}`
       : 'New message'
   const close = post(room, body, room.id, quiet)
-  if (close) shown.set(room.id, { at: room.at ?? 0, changed: room.preview?.changed_at, close })
+  if (close) shown.set(room.id, { at: room.at ?? 0, changed: room.preview?.changed_at, event: room.preview?.event, close })
 }
 
 /** The last notification of each chat, and when what it says was written. */
-const shown = new Map<string, { at: number; changed?: number; older?: boolean; close: () => void }>()
+const shown = new Map<string, { at: number; changed?: number; event?: string; older?: boolean; close: () => void }>()
 
 function takeBack(room: string) {
   shown.get(room)!.close()

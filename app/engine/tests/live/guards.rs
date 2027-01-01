@@ -304,7 +304,8 @@ async fn an_answer_stays_with_its_question() {
         register(&liar.address, "carol")
     );
     let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
-    line.set(|_| Some((502, json!({}))));
+    // Carol hears nothing for now, not even as the answer to what she asked before.
+    line.cut(true);
     let hand = ByHand::new(&server, &bob_id).await;
     let mut asked = Vec::new();
     for text in ["Do you like cake?", "Shall we sell the house?"] {
@@ -342,7 +343,7 @@ async fn an_answer_stays_with_its_question() {
         }
         swap(answer, &[(&one.0, &other.1), (&other.0, &one.1)]);
     });
-    line.set(|_| None);
+    line.cut(false);
     let shown = carol.sees_whatever_is_missing(&room, "Yes!").await;
     assert_eq!(shown["reply"]["content"]["kind"], "another", "{shown:#}");
     let shown = shown.to_string();
@@ -829,6 +830,54 @@ async fn a_key_stays_while_its_messages_may_be_missing() {
     between.set(|_| None);
     let missed = finds(&|item| item["text"] == "Missed").await;
     assert!(missed, "its key is gone");
+}
+
+/// Bob deletes a chat on his phone and begins it again, while his laptop has no connection. What he wrote there before
+/// doesn't go out into the new one.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_waited_in_a_deleted_chat_isnt_sent_into_the_next_one() {
+    let Some(server) = server() else { return };
+    let line = Between::new(&server).await;
+    let ((alice, _, _), (phone, bob_id, recovery)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let laptop = super::fresh::signs_in(&line.address, &bob_id, &recovery).await;
+    let room = group(&alice, &[(&phone, &bob_id)]).await;
+    let send = json!({ "room": room, "text": "Welcome" });
+    alice.run("timeline.send", send).await;
+    laptop.sees(&room, "Welcome").await;
+
+    line.set(|_| Some((502, json!({}))));
+    line.cut(true);
+    let send = json!({ "room": room, "text": "From before" });
+    laptop.run("timeline.send", send).await;
+    sleep(ARRIVED).await;
+    phone.run("rooms.leave", json!({ "room": room })).await;
+    let back = json!({ "room": room, "user": bob_id });
+    alice.run("rooms.invite", back).await;
+    phone
+        .until("the invite", "rooms.list", json!({}), |list| {
+            let rooms = list["rooms"].as_array().unwrap();
+            rooms
+                .iter()
+                .any(|one| one["id"] == *room && one["invited"] == true)
+        })
+        .await;
+    phone.run("rooms.accept", json!({ "room": room })).await;
+    line.cut(false);
+    line.set(|_| None);
+
+    let send = json!({ "room": room, "text": "Hello again" });
+    alice.run("timeline.send", send).await;
+    laptop.sees(&room, "Hello again").await;
+    sleep(ARRIVED * 4).await;
+    for (who, one) in [
+        ("Alice", &alice),
+        ("the phone", &phone),
+        ("the laptop", &laptop),
+    ] {
+        let open = one.run("timeline.open", json!({ "room": room })).await;
+        assert!(!open.to_string().contains("From before"), "{who}: {open:#}");
+    }
 }
 
 /// Bob is asked back into a chat that he was removed from. A server that says the invitation is over

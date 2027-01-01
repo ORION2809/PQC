@@ -673,6 +673,9 @@ function isSignedOut(state: AppState, before: AppState['phase']) {
   if (state.user_id && ['signed_out', 'starting'].includes(before)) signedOutByServer.set(null)
 }
 
+/** Whether a message was deleted, or its time is over. What isn't loaded any more doesn't change on the screen. */
+export const isGoneFor = (room: string, event: string) => run<boolean>('timeline.is_gone', { room, event }).catch(() => false)
+
 let shutting = 0
 /** The lock screen is there from now on, and what the engine still says until it has locked opens nothing again. It can
  * take some seconds. What isn't sent yet goes only then: if it can't lock, the app stays open. */
@@ -687,8 +690,15 @@ export function shutUntil(lock: Promise<unknown>) {
   }, () => void shutting--)
 }
 
+/** Also an answer that was under way when the person locked the app opens nothing again. */
+const isOld = (state: AppState) => !states.isNews(state.order) || (shutting > 0 && !CLOSED.includes(state.phase))
+/** What a command says of the app once it's done. */
+export function takeIn(state: AppState) {
+  if (!isOld(state)) app.set(state)
+}
+
 listen('app.state', (state: AppState) => {
-  if (!states.isNews(state.order) || (shutting && !CLOSED.includes(state.phase))) return
+  if (isOld(state)) return
   if (state.protection?.certificate_shown === false && app.get().protection?.certificate_shown !== false) say('Your server doesn’t show your security keys to others. New contacts can’t write to you.', 'error')
   const before = app.get().phase
   app.set(state)
@@ -1042,7 +1052,7 @@ export async function refresh() {
   })
   if (!answer) return
   newPage = false
-  if (states.isNews(answer.order)) {
+  if (!isOld(answer)) {
     const before = app.get().phase
     app.set(answer)
     isSignedOut(answer, before)

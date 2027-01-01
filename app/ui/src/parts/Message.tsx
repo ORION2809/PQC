@@ -1,5 +1,5 @@
 import { Ban, Check, CheckCheck, Clock3, Copy, CornerUpLeft, Ellipsis, FileText, Forward, Hourglass, LockKeyholeOpen, Pause, Pencil, Phone, PhoneMissed, Play, RotateCcw, ShieldAlert, SmilePlus, Trash2, TriangleAlert, UserRound, Video } from 'lucide-react'
-import { type MouseEvent, type ReactNode, type SyntheticEvent, createContext, memo, useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { type MouseEvent, type ReactNode, type SyntheticEvent, createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { code, run } from '../engine'
 import { clock, exactly, FILE_WORDS, gist, isOnlyEmoji, length, machine, membership, membershipOfMany, profileChange, size, thumbnail, shortName, counted } from '../format'
@@ -7,7 +7,7 @@ import { callWords, setting } from '../notes'
 import { COMES_BY_ITSELF, DRAWN_SMALL, hold as keep, mediaUrl, playUrl, plays, askedLast, quietSince, useSame, silence, useDeletedThere, useNotHere, VoiceRecorder, letGo } from '../media'
 import { shownName } from '../pictures'
 import { calledThen, direction, elsewhere, fileName, links, pieces, plainName, steady, unpiled } from '../names'
-import { attempt, beingWritten, notToBeSent, saves, say, today, useStore } from '../store'
+import { attempt, beingWritten, isGoneFor, notToBeSent, saves, say, today, useStore } from '../store'
 import { APPLE_TOUCH, openLink, saveFile } from '../system'
 import type { FileInfo, Item, Quote } from '../types'
 import { Avatar, Confirm, IconButton, Menu, modal, spot, useHold, useNear } from './basics'
@@ -91,6 +91,8 @@ type Props = {
 /** After a break in the connection the older messages leave the list for a moment. Those that somebody is busy with
  *  stay where they are, see `aside`. */
 export const Busy = createContext<(item: Item, by: 1 | -1) => void>(() => {})
+/** The message that a file is in. */
+const Within = createContext<{ room: string; item: Item } | null>(null)
 const InRow = createContext<() => () => void>(() => () => {})
 function useStays(open: boolean) {
   const stay = useContext(InRow)
@@ -124,6 +126,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, w
   const cancel = async () => {
     if ((await attempt(run<{ cancelled: boolean }>('timeline.cancel', which)))?.cancelled) notToBeSent.set(item.transaction ?? null)
   }
+  const within = useMemo(() => ({ room, item }), [room, item])
   // Deleted at that moment: nothing in the menu is about it any more.
   const isOver = item.kind !== 'message'
   useEffect(() => { if (isOver) setMenu(null) }, [isOver])
@@ -142,7 +145,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, w
   const waits = isMessage && !item.event && item.state !== 'failed'
 
   return (
-    <InRow.Provider value={stay}>
+    <Within.Provider value={within}><InRow.Provider value={stay}>
     <div className={aside ? 'message aside' : 'message'} role="article" aria-label={`${item.own ? 'You' : name}, ${clock(item.at)}`} data-own={item.own} data-first={firstOfGroup} data-last={lastOfGroup} data-event={aside ? undefined : (item.event ?? undefined)} data-state={item.state}>
       {!item.own && !direct && <span className="message-avatar">{lastOfGroup && <Avatar name={name} seed={item.sender} url={item.avatar} size={30} />}</span>}
       <div className="message-column">
@@ -240,9 +243,9 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, w
           <p>The message goes from the devices in this chat as soon as they’re online. One that stays away for a month can keep it. Whoever was removed from the chat before keeps it. The server keeps a locked copy a little longer, of files until it deletes them anyway. Someone may have read or copied it already.</p>
         </Confirm>
       )}
-      {forwarding && <ForwardDialog item={item} onClose={() => setForwarding(false)} />}
+      {forwarding && <ForwardDialog item={item} room={room} onClose={() => setForwarding(false)} />}
     </div>
-    </InRow.Provider>
+    </InRow.Provider></Within.Provider>
   )
 })
 
@@ -392,10 +395,11 @@ function FileBox({ kind, file, sent, away }: { kind: string; file: FileInfo; sen
 }
 
 function SavedAs({ file, sent, shown }: { file: FileInfo; sent: boolean; shown?: boolean }) {
+  const within = useContext(Within)
   // The end stays on the screen, because it says what kind of file it is.
   const signs = [...file.name], end = signs.slice(0, Math.max(0, signs.length - 12)).join('').length
   return (
-    <button type="button" className="file" disabled={!sent} onClick={() => save(file, shown)}>
+    <button type="button" className="file" disabled={!sent} onClick={() => save(file, shown, within)}>
       <span className="file-icon"><FileText size={20} aria-hidden /></span>
       <span><b title={file.name}><span>{file.name.slice(0, end)}</span><span>{file.name.slice(end)}</span></b><small>{file.info?.size ? size(file.info.size) : 'File'}</small></span>
     </button>
@@ -403,7 +407,7 @@ function SavedAs({ file, sent, shown }: { file: FileInfo; sent: boolean; shown?:
 }
 
 /** Large files take a while on a slow line, and nobody would know that something happens. */
-export async function save(file: FileInfo, shown = false) {
+export async function save(file: FileInfo, shown = false, within: { room: string; item: Item } | null = null) {
   const key = JSON.stringify(file.source)
   const words = `Loading “${fileName(file.name)}”. That can take a moment.`
   if (saves.has(key)) return say(words)
@@ -423,6 +427,9 @@ export async function save(file: FileInfo, shown = false) {
   if (url && isOn()) await attempt((async () => {
     const bytes = await (await fetch(url)).blob()
     mine.name = ''
+    // Its sender can have deleted it while it came.
+    const { event, expires_at: end } = within?.item ?? {}
+    if ((end && end <= Date.now()) || (within && event && await isGoneFor(within.room, event))) return say('That message isn’t here any more.')
     const name = shown ? shownName(file.name, new Uint8Array(await bytes.slice(0, 1024).arrayBuffer())) : file.name
     let writes: ReturnType<typeof setTimeout> | undefined
     // Whoever closes the app in the middle has half a film.
@@ -502,6 +509,7 @@ function Viewer({ kind, file, onClose: over }: { kind: string; file: FileInfo; o
   const stage = useRef<HTMLDivElement>(null)
   /** How wide it is while someone looks at it closely. */
   const [wide, setWide] = useState<number | null>(null)
+  const within = useContext(Within)
   /** Closer to where they pressed, or back. A long screenshot gets as wide as the window. */
   function closer(event: MouseEvent<HTMLImageElement>) {
     event.stopPropagation()
@@ -558,7 +566,7 @@ function Viewer({ kind, file, onClose: over }: { kind: string; file: FileInfo; o
       onTouchStart={stay} onTouchMove={stay} onTouchEnd={stay} onMouseDown={stay} onDoubleClick={stay} onContextMenu={(event) => { stay(event); event.preventDefault() }}>
       <header onClick={(event) => event.stopPropagation()}>
         <span>{file.name}</span>
-        <button type="button" onClick={() => save(file, true)}>Save</button>
+        <button type="button" onClick={() => save(file, true, within)}>Save</button>
         <button type="button" onClick={onClose}>Close</button>
       </header>
       {url && !unknown ? kind === 'image' ? <div ref={stage} className="viewer-stage" data-large={Boolean(wide)} tabIndex={0} onKeyDown={(event) => {

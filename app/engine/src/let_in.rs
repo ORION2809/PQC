@@ -1530,9 +1530,16 @@ pub(crate) async fn note_what_it_starts_with(client: &Client) -> Result<()> {
     if is_noted || store.get_custom_value(STARTED).await?.is_some() {
         return Ok(());
     }
-    let all = client.joined_rooms().into_iter();
-    let all: BTreeSet<_> = all.map(|room| room.room_id().to_owned()).collect();
-    save(client, STARTS_WITH, &Some(all)).await
+    let mut all = StartsWith::new();
+    for room in client.joined_rooms() {
+        // Who is in it as well. If this device doesn't know everyone, it has to ask the server.
+        let there = match room.are_members_synced() {
+            true => Some(here_by_now(&room).await?),
+            false => None,
+        };
+        all.insert(room.room_id().to_owned(), there);
+    }
+    save(client, STARTS_WITH, &all).await
 }
 
 /// The chats that this device had before anyone signed whom they let in. Only once: the server could
@@ -1546,21 +1553,20 @@ pub(crate) async fn start(client: &Client) -> Result<()> {
     {
         return Ok(());
     }
-    let begins_with: Option<BTreeSet<OwnedRoomId>> = load(client, STARTS_WITH).await?;
-    let begins_with = begins_with.unwrap_or_default();
-    let rooms = client.joined_rooms().into_iter();
-    for room in rooms.filter(|room| begins_with.contains(room.room_id())) {
+    let mut begins_with: StartsWith = match load(client, STARTS_WITH).await? {
+        Noted::People(all) => all,
+        Noted::Chats(all) => all.into_iter().map(|room| (room, None)).collect(),
+    };
+    for room in client.joined_rooms() {
+        let Some(there) = begins_with.remove(room.room_id()) else {
+            continue;
+        };
         // Nobody noted yet whom a chat for two is with if nothing was written there from here. With a book it
         // would be a group from now on.
         if crate::rooms::note_if_for_two(&room).await? {
             start_timer(&room).await;
             continue;
         }
-        // What this device had before it asks the server again. If it doesn't know everyone, it has to ask.
-        let there = match room.are_members_synced() {
-            true => Some(here_by_now(&room).await?),
-            false => None,
-        };
         // What another device noted counts more, if it turns out that it was one of the user's.
         let is_noted = own_note(&room).await?.is_some();
         // This can have failed at the first start, for example because the disk was full. What is known of a
@@ -1578,8 +1584,29 @@ pub(crate) async fn start(client: &Client) -> Result<()> {
         .await?;
         start_timer(&room).await;
     }
-    save(client, STARTED, &true).await
+    save(client, STARTED, &true).await?;
+    client
+        .state_store()
+        .remove_custom_value(STARTS_WITH)
+        .await?;
+    Ok(())
 }
+
+/// An earlier version wrote down only the chats.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Noted {
+    People(StartsWith),
+    Chats(BTreeSet<OwnedRoomId>),
+}
+
+impl Default for Noted {
+    fn default() -> Self {
+        Self::People(StartsWith::new())
+    }
+}
+
+type StartsWith = BTreeMap<OwnedRoomId, Option<Vec<(OwnedUserId, Option<u64>)>>>;
 
 async fn start_timer(room: &Room) {
     if let Err(error) = crate::timer::start(room).await {

@@ -1089,6 +1089,10 @@ impl SymmetricBackup {
         let given = Zeroizing::new(key.to_base64().to_string());
         let before = {
             let _turn = TURN.lock().await;
+            // While the server took its time, this device can have gone over to a newer one.
+            if self.is_over(key).await? {
+                return Err(BackupError::GivenUp);
+            }
             let before = self.state().await?;
             let state = State {
                 // What was said of the key stands, whatever the server calls the version.

@@ -897,7 +897,9 @@ impl Engine {
 
     async fn unlock(&self, passcode: Option<&str>) -> Result<()> {
         let _guard = self.0.switching.lock().await;
-        if self.0.key.read().await.is_none() {
+        // Also if it's open already, for example because only the answer to the last try failed.
+        let is_locked = self.0.key.read().await.is_none();
+        if is_locked || self.0.vault.has_passcode().unwrap_or(true) {
             let engine = self.clone();
             let short = passcode.is_some_and(is_short);
             let passcode = passcode.map(ToOwned::to_owned);
@@ -911,9 +913,12 @@ impl Engine {
             && let Err(error) = self.open_saved().await
         {
             // Not half open: the next try asks for the passcode again. Nor does the account run on behind it.
-            if self.0.vault.has_passcode()? {
+            if self.0.vault.has_passcode().unwrap_or(true) {
                 self.close().await;
                 *self.0.key.write().await = None;
+                let locked = || json!({ "phase": "locked", "has_passcode": true });
+                let state = self.state().await.unwrap_or_else(|_| locked());
+                self.emit("app.state", state);
             }
             return Err(error);
         }
@@ -950,7 +955,13 @@ impl Engine {
             .await?;
         self.look_what_is_gone(&client, &saved).await?;
         Box::pin(client.restore_session(saved.session)).await?;
-        Box::pin(self.open(client.clone())).await?;
+        if let Err(error) = Box::pin(self.open(client.clone())).await {
+            // The next try opens another one on the same files.
+            if self.0.active.read().await.is_none() {
+                client.end().await;
+            }
+            return Err(error);
+        }
         if known {
             self.watch_address(&saved.server).await;
         } else {
@@ -1910,6 +1921,7 @@ impl Engine {
             call: Default::default(),
             joining: Default::default(),
             rings: Default::default(),
+            early_rings: Default::default(),
             call_words: Default::default(),
             comparisons: Default::default(),
             strangers: Default::default(),

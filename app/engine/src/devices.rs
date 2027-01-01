@@ -243,16 +243,21 @@ pub(crate) async fn is_out(client: &Client, user: &UserId, device: &DeviceId) ->
 }
 
 /// Those of these devices of the user that may hear something now, and the names of the others: they were
-/// removed since somebody looked, or may be on their way out.
+/// removed since somebody looked, or may be on their way out. Or the one that approved them was removed meanwhile, and
+/// the user hasn't said yet whether they're theirs.
 pub(crate) async fn may_hear<'a>(
     client: &Client,
     devices: Vec<&'a Device>,
 ) -> Result<(Vec<&'a Device>, Vec<OwnedDeviceId>)> {
     let leaving = on_their_way_out(client).await?;
+    let unclear = unclear(client).await?;
     let (mut may, mut not) = (Vec::new(), Vec::new());
     for device in devices {
         let id = device.device_id();
-        if leaving.iter().any(|one| one == id) || is_out(client, device.user_id(), id).await {
+        if leaving.iter().any(|one| one == id)
+            || unclear(&mark(device))
+            || is_out(client, device.user_id(), id).await
+        {
             not.push(id.to_owned());
         } else {
             may.push(device);

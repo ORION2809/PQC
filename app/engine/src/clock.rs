@@ -44,29 +44,61 @@ pub(crate) fn usually_ahead() -> i64 {
     })
 }
 
-/// That, and since when another one is told, if that's so.
-static USUAL: Mutex<Option<(i64, Option<Instant>)>> = Mutex::new(None);
+/// Another difference than the usual one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Another {
+    told: i64,
+    /// For how long, before the app was opened this time, and since when.
+    before: Duration,
+    since: Instant,
+}
+
+impl Another {
+    fn now(told: i64) -> Self {
+        Self {
+            told,
+            before: Duration::ZERO,
+            since: Instant::now(),
+        }
+    }
+
+    fn lasts(&self) -> Duration {
+        self.before + self.since.elapsed()
+    }
+}
+
+/// That, and another one that is told now, if that's so.
+static USUAL: Mutex<Option<(i64, Option<Another>)>> = Mutex::new(None);
 const A_LOT: u64 = 60 * 60 * 1000;
 const A_WHILE: Duration = Duration::from_secs(60 * 60);
-/// That difference, and for how many milliseconds another one has been told.
+/// That difference, and another one that is told, for how many milliseconds.
 const USUAL_KEY: &[u8] = b"nacre.clock.usual";
 
 /// Called every few seconds with what the server says, and by how much the clock here was set back.
+///
+/// The usual one stays as it is also while another one is close to it. The server could lead it anywhere otherwise, in
+/// small steps.
 fn usual(
-    before: Option<(i64, Option<Instant>)>,
+    before: Option<(i64, Option<Another>)>,
     told: i64,
     set_back: i64,
-) -> (i64, Option<Instant>) {
-    let Some((usual, since)) = before else {
+) -> (i64, Option<Another>) {
+    let Some((usual, another)) = before else {
         return (told, None);
     };
-    let usual = usual.saturating_add(set_back);
+    // The clock here may have been right only after that, and going forward isn't told.
+    let moved = usual.saturating_add(set_back);
+    let usual = match moved.abs_diff(told) < usual.abs_diff(told) {
+        true => moved,
+        false => usual,
+    };
     if usual.abs_diff(told) <= A_LOT {
-        return (told, None);
+        return (usual, None);
     }
-    match since {
-        Some(since) if since.elapsed() >= A_WHILE => (told, None),
-        since => (usual, since.or_else(|| Some(Instant::now()))),
+    match another.filter(|another| another.told.abs_diff(told) <= A_LOT) {
+        Some(another) if another.lasts() >= A_WHILE => (told, None),
+        Some(another) => (usual, Some(another)),
+        None => (usual, Some(Another::now(told))),
     }
 }
 
@@ -314,14 +346,15 @@ pub(crate) async fn start(client: &Client) {
     // What the server told last counts only once it has said so for an hour, also if the app was closed meanwhile.
     let usual = client.state_store().get_custom_value(USUAL_KEY).await;
     if let Ok(Some(usual)) = usual
-        && let Ok((usual, another_for)) = serde_json::from_slice::<(i64, Option<u64>)>(&usual)
+        && let Ok((usual, another)) = serde_json::from_slice::<(i64, serde_json::Value)>(&usual)
     {
-        let since = another_for.map(|so_long| {
-            let now = Instant::now();
-            now.checked_sub(Duration::from_millis(so_long))
-                .unwrap_or(now)
+        // An earlier version wrote only for how long it has been another one.
+        let another = serde_json::from_value::<(i64, u64)>(another).ok();
+        let another = another.map(|(told, so_long)| Another {
+            before: Duration::from_millis(so_long),
+            ..Another::now(told)
         });
-        *USUAL.lock().expect("not poisoned") = Some((usual, since));
+        *USUAL.lock().expect("not poisoned") = Some((usual, another));
     }
     let latest = client.state_store().get_custom_value(LATEST_KEY).await;
     if let Ok(Some(latest)) = latest
@@ -371,9 +404,9 @@ pub(crate) fn watch(active: &Arc<Active>) {
             }
             let usual = *USUAL.lock().expect("not poisoned");
             // In steps, so that it isn't written each time.
-            let usual = usual.map(|(usual, since)| {
-                let steps = since.map(|since| since.elapsed().as_secs() / 300 * 300_000);
-                (usual / A_LITTLE * A_LITTLE, steps)
+            let usual = usual.map(|(usual, another)| {
+                let steps = |another: Another| another.lasts().as_secs() / 30 * 30_000;
+                (usual, another.map(|another| (another.told, steps(another))))
             });
             if let Some(usual) = usual.filter(|usual| usual_saved != Some(*usual)) {
                 let bytes = serde_json::to_vec(&usual).unwrap_or_default();
@@ -478,13 +511,24 @@ mod tests {
     fn a_server_cant_change_the_time_from_one_answer_to_the_next() {
         let hour = 3_600_000;
         assert_eq!(usual(None, 5 * hour, 0), (5 * hour, None));
-        assert_eq!(usual(Some((0, None)), 70_000, 0), (70_000, None));
-        let (stays, since) = usual(Some((0, None)), 20 * hour, 0);
-        assert!(stays == 0 && since.is_some());
-        let long_ago = Instant::now().checked_sub(A_WHILE);
-        if long_ago.is_some() {
-            assert_eq!(usual(Some((0, long_ago)), 20 * hour, 0), (20 * hour, None));
+        assert_eq!(usual(Some((0, None)), 70_000, 0), (0, None));
+        let (stays, another) = usual(Some((0, None)), 20 * hour, 0);
+        assert!(stays == 0 && another.is_some());
+        let long = another.map(|another| Another {
+            before: A_WHILE,
+            ..another
+        });
+        assert_eq!(usual(Some((0, long)), 20 * hour, 0), (20 * hour, None));
+        // Not yet another one again.
+        assert_eq!(usual(Some((0, long)), 10 * hour, 0).0, 0);
+        // Set forward and back again and again.
+        assert_eq!(usual(Some((0, None)), 0, 50 * 60_000), (0, None));
+        // Nor does it get there in small steps.
+        let mut now = Some((0, None));
+        for step in 1..50 {
+            now = Some(usual(now, step * hour / 2, 0));
         }
+        assert_eq!(now.unwrap().0, 0);
         // The user set the clock here back by five hours.
         assert_eq!(usual(Some((0, None)), 5 * hour, 5 * hour), (5 * hour, None));
     }

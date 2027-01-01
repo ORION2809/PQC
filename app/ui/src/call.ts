@@ -828,7 +828,15 @@ async function connect(ticket: Ticket) {
   sending = Math.max(sending, ticket.made)
   await keys.set(ticket.identity, ticket.index, ticket.key)
   known = beside(known, ticket)
-  for (const key of known) await keys.set(key.identity, key.index, key.key)
+  for (const key of known) {
+    await keys.set(key.identity, key.index, key.key)
+    // Somebody can have been taken out meanwhile, or have a new key.
+    const now = known.find((one) => one.identity === key.identity && one.index === key.index)
+    if (!now) await keys.drop(key.identity, key.index)
+    else if (now.key !== key.key) await keys.set(now.identity, now.index, now.key)
+  }
+  // Those that came meanwhile, and the newest key of this device last, because it sends with that one.
+  for (const key of known.filter((one) => one.identity === ticket.identity)) await keys.set(key.identity, key.index, key.key)
   gone()
 
   const changes = [
