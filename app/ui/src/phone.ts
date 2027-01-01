@@ -165,6 +165,10 @@ if (APPLE_TOUCH && '__TAURI_INTERNALS__' in window) {
   new MutationObserver(soon).observe(root, { attributeFilter: ['data-theme'], childList: true, subtree: true })
   call.subscribe(soon)
   soon()
+  // The app lies under a cover until it's sure that no chat shows that the lock should have closed. The lock looks at
+  // the same moment, and what it says is drawn with the next picture but one.
+  const ready = () => requestAnimationFrame(() => requestAnimationFrame(() => void import('@tauri-apps/api/core').then(({ invoke }) => invoke('page_is_ready')).catch(() => {})))
+  document.addEventListener('visibilitychange', () => document.hidden || setTimeout(ready))
 }
 
 if (shieldScreenHere) {

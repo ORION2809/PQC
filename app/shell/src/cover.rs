@@ -3,14 +3,15 @@
 //! An iPhone takes a picture of every app that goes to the background. It shows it in the list of
 //! open apps and keeps it in a file. That picture mustn't show a chat.
 
-use std::{ptr::NonNull, sync::Mutex};
+use std::{ptr::NonNull, sync::Mutex, time::Duration};
 
 use block2::RcBlock;
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSNotificationName};
 use objc2_ui_kit::{
     UIApplication, UIApplicationDidEnterBackgroundNotification,
-    UIApplicationWillEnterForegroundNotification, UIBackgroundTaskIdentifier, UIColor, UIDevice,
+    UIApplicationState, UIApplicationWillEnterForegroundNotification, UIBackgroundTaskIdentifier,
+    UIColor, UIDevice,
     UIStatusBarStyle, UIView, UIViewAutoresizing,
 };
 
@@ -43,12 +44,35 @@ pub fn install() {
     });
     on(back, |main| {
         is_finished(main);
-        for window in windows(main) {
-            if let Some(cover) = window.viewWithTag(TAG) {
-                cover.removeFromSuperview();
-            }
-        }
+        // The page only now sees how long the app was away. Until it has locked, a chat would show. It says when it's
+        // ready, and if it hangs or is gone the cover goes all the same.
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(1));
+            dispatch2::DispatchQueue::main().exec_async(uncover);
+        });
     });
+}
+
+fn uncover() {
+    let Some(main) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = UIApplication::sharedApplication(main);
+    // They can have left again meanwhile.
+    if app.applicationState() == UIApplicationState::Background {
+        return;
+    }
+    for window in windows(main) {
+        if let Some(cover) = window.viewWithTag(TAG) {
+            cover.removeFromSuperview();
+        }
+    }
+}
+
+/// The page has looked whether it has to lock, and has drawn that.
+#[tauri::command]
+pub fn page_is_ready(app: tauri::AppHandle) {
+    let _ = app.run_on_main_thread(uncover);
 }
 
 /// An iPhone stops an app a few seconds after it was left, and a message that was just sent would wait until it's

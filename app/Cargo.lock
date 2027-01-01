@@ -4022,6 +4022,7 @@ version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "block2",
+ "dispatch2",
  "gtk",
  "keyring",
  "libc",
@@ -4044,6 +4045,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "webkit2gtk",
  "windows-sys 0.61.2",
 ]
 

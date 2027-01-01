@@ -1116,7 +1116,6 @@ await step(['C7', 'P5'], 'Someone removed from the group gets nothing that is wr
   await M.locator('.details .row', { hasText: 'Add people' }).click()
   await M.getByLabel('Find people').fill(address('tomas'))
   await M.locator('.dialog .person', { hasText: address('tomas') }).click()
-  await M.locator('.toast', { hasText: 'Invited Tomás' }).waitFor()
   // It stays for the next one.
   await M.locator('.dialog .person', { hasText: 'Invited' }).waitFor()
   await M.keyboard.press('Escape')

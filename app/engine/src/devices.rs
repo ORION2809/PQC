@@ -111,8 +111,14 @@ const VOUCHED: &[u8] = b"nacre.own_devices.vouched";
 struct Known(BTreeMap<String, Option<u64>>);
 
 impl Known {
-    /// What was there when this device began to look is no news.
-    fn look(known: Option<Self>, approved: Vec<String>, now: u64) -> Self {
+    /// What was there when this device began to look is no news. `is_out` says which ones the user has removed: nobody is
+    /// asked about those any more, and the day on which they came says nothing about another one.
+    fn look(
+        known: Option<Self>,
+        approved: Vec<String>,
+        now: u64,
+        is_out: impl Fn(&str) -> bool,
+    ) -> Self {
         let Some(Self(mut all)) = known else {
             return Self(approved.into_iter().map(|one| (one, None)).collect());
         };
@@ -121,7 +127,8 @@ impl Known {
             *since = now.min(*since);
         }
         // Whoever signs in as another one every now and then doesn't get out of the question.
-        let since = all.values().flatten().min().copied().unwrap_or(now);
+        let open = all.iter().filter(|(mark, _)| !is_out(mark));
+        let since = open.filter_map(|(_, since)| *since).min().unwrap_or(now);
         for one in approved {
             all.entry(one).or_insert(Some(since));
         }
@@ -1254,7 +1261,9 @@ async fn look(active: &Active) -> Result<Next> {
     let before = saved(client).await?;
     let first = before.is_none();
     let had = before.as_ref().map(|known| known.0.clone());
-    let mut known = Known::look(before, devices.iter().map(mark).collect(), moment());
+    let out = kept_out(client).await?;
+    let is_out = |mark: &str| out.contains::<DeviceId>(id_in(mark).into());
+    let mut known = Known::look(before, devices.iter().map(mark).collect(), moment(), is_out);
     if first {
         crate::own::has_just_come(client, devices.iter().map(mark).collect()).await?;
         put(client, FIRST, &known.0.keys().collect::<Vec<_>>()).await?;
@@ -1392,7 +1401,11 @@ impl Engine {
                         .as_array()
                         .is_some_and(|all| !all.is_empty());
                     // Also once there's nothing to ask any more, because the device has gone by itself.
-                    if asks || asked {
+                    let was_asking = match account.upgrade() {
+                        Some(active) => crate::sign_ins::was_asking(&active.client).await,
+                        None => false,
+                    };
+                    if asks || asked || was_asking {
                         engine.emit("app.state", state);
                     }
                     asked = asks;
@@ -1486,9 +1499,11 @@ mod tests {
     /// A thief who signs in as another device every now and then.
     #[test]
     fn the_question_doesnt_begin_anew_with_the_next_device() {
-        let known = Known::look(Some(Known::default()), vec!["a".to_owned()], 1000);
-        let known = Known::look(Some(known), vec!["b".to_owned()], 2000);
-        let known = Known::look(Some(known), vec!["c".to_owned()], 3000);
+        let known = Known::look(Some(Known::default()), vec!["a".to_owned()], 1000, |_| {
+            false
+        });
+        let known = Known::look(Some(known), vec!["b".to_owned()], 2000, |_| false);
+        let known = Known::look(Some(known), vec!["c".to_owned()], 3000, |_| false);
         let added = ["a", "b", "c"].map(|one| known.added(one));
         assert_eq!(added, [Some(1000); 3]);
     }
@@ -1497,7 +1512,7 @@ mod tests {
     fn what_was_there_first_is_compared_with_what_the_others_know() {
         let marks = |all: &[&str]| all.iter().map(ToString::to_string).collect::<Marks>();
         let first = marks(&["phone", "tablet", "thief"]);
-        let mut known = Known::look(None, first.iter().cloned().collect(), 1000);
+        let mut known = Known::look(None, first.iter().cloned().collect(), 1000, |_| false);
         let mut left = first;
         known.compare(
             &mut left,
@@ -1521,34 +1536,56 @@ mod tests {
     #[test]
     fn a_device_is_news_until_the_user_knows_it() {
         let names = |all: &[&str]| all.iter().map(ToString::to_string).collect::<Vec<_>>();
-        let known = Known::look(None, names(&["phone"]), 1000);
+        let known = Known::look(None, names(&["phone"]), 1000, |_| false);
         assert_eq!(known.added("phone"), None);
-        let known = Known::look(Some(known), names(&["phone", "thief"]), 2000);
+        let known = Known::look(Some(known), names(&["phone", "thief"]), 2000, |_| false);
         assert_eq!(
             (known.added("phone"), known.added("thief")),
             (None, Some(2000))
         );
         // It stays, also when the server hides the device for a while.
-        let known = Known::look(Some(known), names(&["phone"]), 3000);
-        let mut known = Known::look(Some(known), names(&["phone", "thief"]), 4000);
+        let known = Known::look(Some(known), names(&["phone"]), 3000, |_| false);
+        let mut known = Known::look(Some(known), names(&["phone", "thief"]), 4000, |_| false);
         assert_eq!(known.added("thief"), Some(2000));
         // A clock that was set back doesn't put the question off for years.
-        known = Known::look(Some(known), names(&["thief"]), 500);
+        known = Known::look(Some(known), names(&["thief"]), 500, |_| false);
         assert_eq!(known.added("thief"), Some(500));
         known.0.insert("thief".to_owned(), None);
-        let known = Known::look(Some(known), names(&["phone", "thief"]), 5000);
+        let known = Known::look(Some(known), names(&["phone", "thief"]), 5000, |_| false);
         assert_eq!(known.added("thief"), None);
         // Signed out, and back again.
-        let mut known = Known::look(Some(known), names(&["phone", "new"]), 6000);
+        let mut known = Known::look(Some(known), names(&["phone", "new"]), 6000, |_| false);
         known.gone(&names(&["thief", "new"]));
-        let known = Known::look(Some(known), names(&["phone", "thief", "new"]), 7000);
+        let known = Known::look(Some(known), names(&["phone", "thief", "new"]), 7000, |_| {
+            false
+        });
         let added = ["phone", "thief", "new"].map(|one| known.added(one));
         // The question about "new" is still open, and the other one came after it.
         assert_eq!(added, [None, Some(6000), Some(6000)]);
-        assert_eq!(Known::look(None, Vec::new(), 1).0.len(), 0);
+        assert_eq!(Known::look(None, Vec::new(), 1, |_| false).0.len(), 0);
         assert_eq!(
-            Known::look(Some(Known::default()), names(&["new"]), 7).added("new"),
+            Known::look(Some(Known::default()), names(&["new"]), 7, |_| false).added("new"),
             Some(7)
         );
+    }
+
+    /// One that was removed in March makes nobody believe that the tablet of today has been there since.
+    #[test]
+    fn a_removed_one_gives_no_other_its_day() {
+        let names = |all: &[&str]| all.iter().map(|one| (*one).to_owned()).collect::<Vec<_>>();
+        let known = Known::look(None, names(&["phone"]), 1000, |_| false);
+        let known = Known::look(Some(known), names(&["phone", "lost"]), 2000, |_| false);
+        let is_out = |mark: &str| mark == "lost";
+        let known = Known::look(Some(known), names(&["phone", "tablet"]), 9000, is_out);
+        assert_eq!(known.0["tablet"], Some(9000));
+        assert_eq!(known.0["lost"], Some(2000));
+        // Two that came one after the other still share one question.
+        let known = Known::look(
+            Some(known),
+            names(&["phone", "tablet", "third"]),
+            9500,
+            is_out,
+        );
+        assert_eq!(known.0["third"], Some(9000));
     }
 }

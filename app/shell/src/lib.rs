@@ -236,6 +236,29 @@ fn to_front(app: &AppHandle) {
     }
 }
 
+/// The system can end the page's process when the memory runs out, or it can crash. The window would stay empty then,
+/// and nothing would ring or be announced any more, because the page does that. A Mac does this by itself.
+#[cfg(target_os = "linux")]
+fn page_comes_back(app: &AppHandle) {
+    use std::{cell::Cell, time::Instant};
+    use webkit2gtk::WebViewExt;
+
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let _ = window.with_webview(|view| {
+        let last = Cell::new(None::<Instant>);
+        view.inner().connect_web_process_terminated(move |view, _| {
+            // One that goes right after the start would do so for ever.
+            let is_over = last.get().is_none_or(|last| last.elapsed().as_secs() > 15);
+            if is_over {
+                last.set(Some(Instant::now()));
+                view.reload();
+            }
+        });
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(target_os = "linux")]
@@ -342,6 +365,8 @@ pub fn run() {
             closing::close_app,
             #[cfg(target_os = "ios")]
             cover::phone_looks,
+            #[cfg(target_os = "ios")]
+            cover::page_is_ready,
             #[cfg(target_os = "linux")]
             dropped::read_dropped,
             driver::test_answer
@@ -360,6 +385,8 @@ pub fn run() {
         closing::close_app,
         #[cfg(target_os = "ios")]
         cover::phone_looks,
+        #[cfg(target_os = "ios")]
+        cover::page_is_ready,
         #[cfg(target_os = "linux")]
         dropped::read_dropped
     ]);
@@ -391,6 +418,10 @@ pub fn run() {
                 use tauri_plugin_notification::NotificationExt;
                 let app = _app.clone();
                 let _ = _app.notification().on_action(move |_| to_front(&app));
+            }
+            #[cfg(target_os = "linux")]
+            if matches!(_event, tauri::RunEvent::Ready) {
+                page_comes_back(_app);
             }
             #[cfg(target_os = "macos")]
             if matches!(_event, tauri::RunEvent::Ready)

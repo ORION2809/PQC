@@ -737,6 +737,16 @@ pub(crate) async fn is_being_told(client: &Client) -> Result<bool> {
     Ok(new.has_others && new.asked < ASKS_WHEN_NEW)
 }
 
+/// How long until the others are asked the next time, if anything is still to come from them.
+pub(crate) async fn next_question(client: &Client) -> Option<Duration> {
+    if matches!(is_being_told(client).await, Ok(true)) {
+        return Some(Duration::from_millis(BY_THEMSELVES));
+    }
+    let store = client.state_store();
+    let waits = store.get_custom_value(ASK_SINCE).await.ok().flatten();
+    waits.map(|_| Duration::from_secs(15 * 60))
+}
+
 /// One more part was read. Once a device has said everything, and all of it has come, this one isn't new
 /// any more.
 async fn note_part(client: &Client, by: &str, round: u64, last: Last) -> Result<()> {
@@ -1216,8 +1226,15 @@ async fn tell(client: &Client, devices: &[&Device]) -> Result<BTreeSet<OwnedDevi
     // A day more, because their clocks differ a little.
     let since = now().saturating_sub(LONG_AGO + DAY);
     parts.extend(gone_since(client, since).await?);
+    let mut devices = devices.to_vec();
     for part in as_one_round(parts, since) {
-        missed.extend(send(client, devices.to_vec(), &part).await?);
+        let not = send(client, devices.clone(), &part).await?;
+        // Without one part the rest says nothing, and all of it goes again later.
+        devices.retain(|device| !not.iter().any(|id| id == device.device_id()));
+        missed.extend(not);
+        if devices.is_empty() {
+            break;
+        }
     }
     Ok(missed)
 }

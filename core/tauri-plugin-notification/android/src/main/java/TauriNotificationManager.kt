@@ -162,7 +162,9 @@ class TauriNotificationManager(
       .setGroupSummary(notification.isGroupSummary)
     // Nacre: only a call that rings can't be wiped away, and it rings for 45 seconds. If the page locks or hangs
     // meanwhile, nobody would take the notice back.
-    if (notification.isOngoing) mBuilder.setTimeoutAfter(50_000)
+    // Up to Android 14 the system remembers that for the number and not for the notice, and would take away what stands
+    // there next as well, like “Missed call”. A new time takes the place of the old one.
+    mBuilder.setTimeoutAfter(if (notification.isOngoing) 50_000L else 30 * 86_400_000L)
     if (notification.largeBody != null) {
       // support multiline text
       mBuilder.setStyle(

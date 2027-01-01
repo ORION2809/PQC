@@ -436,9 +436,13 @@ impl Engine {
             loop {
                 let Some(active) = weak.upgrade() else { return };
                 let wait = engine.end_what_is_over(&active).await;
+                let question = crate::own::next_question(&active.client).await;
+                let wait = question.map_or(wait, |question| wait.min(question));
+                let pause = question.map_or(ASKED_AGAIN, |one| one.as_millis() as u64);
                 // Not here: the server can take long for it, and what ends meanwhile would stay.
                 if matches!(active.sync.state().get(), SyncState::Running)
-                    && now().abs_diff(asked.load(Ordering::Relaxed)) > ASKED_AGAIN
+                    && now().abs_diff(asked.load(Ordering::Relaxed))
+                        > pause.min(ASKED_AGAIN) - 10_000
                     && let Ok(turn) = active.endings.online.clone().try_lock_owned()
                 {
                     let (engine, weak, asked) =

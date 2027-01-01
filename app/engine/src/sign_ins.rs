@@ -150,6 +150,12 @@ pub(crate) async fn to_ask_about(client: &Client) -> Result<Vec<Value>> {
         .collect())
 }
 
+/// Whether the user was asked about one, as far as anybody knew at the last look. It can have been approved since.
+pub(crate) async fn was_asking(client: &Client) -> bool {
+    let seen = load(client).await.ok().flatten().unwrap_or_default();
+    seen.to_ask_about(clock::heard_at()).next().is_some()
+}
+
 /// By the server module, see `note_sign_in` in nacre_events.py. Another server doesn't say it.
 async fn signed_in(
     client: &Client,
@@ -216,12 +222,16 @@ impl Engine {
         {
             let _turn = active.own_devices.lock().await;
             let before = load(client).await?;
+            let asked = before
+                .as_ref()
+                .is_some_and(|before| before.to_ask_about(now).next().is_some());
             let mut seen = before.clone().unwrap_or_else(|| Seen::first(&there));
             seen.look(&there, &approved, now);
             if before.as_ref() != Some(&seen) {
                 save(client, &seen).await?;
             }
-            if seen.to_ask_about(now).next().is_none() {
+            // Also once there is nothing to ask any more: the question may stand on the screen.
+            if !asked && seen.to_ask_about(now).next().is_none() {
                 return Ok(());
             }
         }
