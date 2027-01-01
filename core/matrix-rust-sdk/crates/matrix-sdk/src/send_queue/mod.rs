@@ -622,10 +622,22 @@ fn is_from_elsewhere(error: &HttpError) -> bool {
 /// read or written right then. What takes an event back isn't dropped for that.
 fn is_from_a_store(error: &crate::Error) -> bool {
     use crate::Error;
-    matches!(
-        error,
-        Error::CryptoStoreError(_) | Error::StateStore(_) | Error::EventCacheStore(_)
-    )
+    #[cfg(feature = "e2e-encryption")]
+    let is_busy = matrix_sdk_base::crypto::CryptoStoreError::can_go_well_later;
+    match error {
+        #[cfg(feature = "e2e-encryption")]
+        Error::CryptoStoreError(error) => is_busy(error),
+        #[cfg(feature = "e2e-encryption")]
+        Error::OlmError(error) => {
+            matches!(&**error, matrix_sdk_base::crypto::OlmError::Store(error) if is_busy(error))
+        }
+        #[cfg(feature = "e2e-encryption")]
+        Error::MegolmError(error) => {
+            matches!(&**error, matrix_sdk_base::crypto::MegolmError::Store(error) if is_busy(error))
+        }
+        Error::StateStore(error) => error.can_go_well_later(),
+        _ => false,
+    }
 }
 
 /// Whether the same request can succeed later, without anyone's help.
@@ -1211,7 +1223,7 @@ impl RoomSendQueue {
                 queue.mark_as_not_being_sent(&txn_id, Duration::ZERO).await;
 
                 match result {
-                    Err(err) if is_recoverable(&err) => {
+                    Err(err) if is_recoverable(&err) || is_from_a_store(&err) => {
                         locally_enabled.store(false, Ordering::SeqCst);
                         warn!(txn_id = %txn_id, "Couldn't ask for a cancelled event yet: {err}");
                         let _ = global_error_sender.send(SendQueueRoomError {

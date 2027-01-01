@@ -75,16 +75,15 @@ fn for_long(before: (u64, u64), now: (u64, u64)) -> bool {
 /// Whether this device was away for over a week after that was written. What a wrong clock wrote down a minute ago can look
 /// as old.
 pub(crate) async fn was_long_since(client: &Client, written: u64) -> Result<bool> {
-    let store = client.state_store();
     // In this order, since they are written down the other way round.
-    let both = store.get_custom_value(LAST_BY_BOTH).await?;
+    let both = crate::error::kept(client, LAST_BY_BOTH).await?;
     let both = both.and_then(|one| serde_json::from_slice::<(u64, u64)>(&one).ok());
     let there = crate::clock::there_for_sure().unwrap_or(0);
     let now = (now(), there.max(crate::clock::latest()));
     if both.is_some_and(|before| for_long(before, now)) {
         return Ok(true);
     }
-    let long = store.get_custom_value(LAST_LONG).await?;
+    let long = crate::error::kept(client, LAST_LONG).await?;
     let back = long.and_then(|back| serde_json::from_slice::<u64>(&back).ok());
     Ok(back.is_some_and(|back| written < back))
 }
@@ -209,11 +208,10 @@ impl Engine {
     }
 
     async fn look_how_long(&self, active: &Arc<Active>) {
-        let store = active.client.state_store();
         // What came in the lost time is gone from the server, and nobody else says who was removed then.
         self.look_if_from_a_copy(active).await;
         // Otherwise "now" would be written over it, and nobody would hear that something can be missing.
-        let Ok(last) = store.get_custom_value(LAST_ONLINE).await else {
+        let Ok(last) = crate::error::kept(&active.client, LAST_ONLINE).await else {
             return tracing::warn!("When this device was online last can't be read now");
         };
         let last = last.and_then(|last| serde_json::from_slice::<u64>(&last).ok());
@@ -259,8 +257,7 @@ impl Engine {
     /// for asking the other devices it's enough if one of the clocks says that it was long. That shows nothing and
     /// costs them an answer.
     async fn ask_if_either_says_so(&self, active: &Active, last: Option<u64>, now: (u64, u64)) {
-        let store = active.client.state_store();
-        let Ok(before) = store.get_custom_value(LAST_BY_BOTH).await else {
+        let Ok(before) = crate::error::kept(&active.client, LAST_BY_BOTH).await else {
             return tracing::warn!("When this device was online last can't be read now");
         };
         let before = before.and_then(|one| serde_json::from_slice::<(u64, u64)>(&one).ok());

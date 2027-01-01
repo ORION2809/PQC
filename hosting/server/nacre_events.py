@@ -27,6 +27,7 @@ from synapse.http.server import JsonResource
 from synapse.module_api import DirectServeJsonResource, parse_json_object_from_request
 from synapse.module_api.errors import Codes, SynapseError
 from synapse.rest.client.login import LoginRestServlet
+from synapse.rest.client.room import RoomEventContextServlet, RoomEventServlet
 from synapse.spam_checker_api import RegistrationBehaviour
 from synapse.types import UserID
 from synapse.util.async_helpers import Linearizer
@@ -348,9 +349,22 @@ class Events:
             servlet._account_ratelimiter = Tries(api, servlet._account_ratelimiter, "nacre_sign_ins")
 
         LoginRestServlet.__init__ = also_by_network
+        for one in (RoomEventServlet, RoomEventContextServlet):
+            one.on_GET = self.only_who_is_in(one.on_GET)
         self.members = api._hs.get_room_member_handler()
         self.count_invite, self.members.ratelimit_invite = self.members.ratelimit_invite, self.only_of_members
         self.set_keys, store.set_e2e_device_keys = store.set_e2e_device_keys, self.since_the_first
+
+    def only_who_is_in(self, answer):
+        """Somebody who is only invited is shown as that, and doesn't read along. The other ways are shut in the Caddyfile."""
+        async def on_GET(servlet, request, room_id, event_id):
+            who = await servlet.auth.get_user_by_req(request, allow_guest=True)
+            what, _ = await self.api._store.get_local_current_membership_for_user_in_room(who.user.to_string(), room_id)
+            if what == "invite":
+                raise SynapseError(403, "Accept the invitation first", Codes.FORBIDDEN)
+            return await answer(servlet, request, room_id, event_id)
+
+        return on_GET
 
     async def only_one(self, user, device, name, where_from, provider=None):
         """Whoever signs in once more on a device is the only one there from then on. Synapse would let a copy of the app's

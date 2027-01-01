@@ -173,11 +173,16 @@ impl OlmMachine {
             warn!(?event_id, "Somebody deleted another message with the same ID");
             return false;
         }
-        let identity = super::until_the_store_answers(
-            || self.inner.store.get_user_identity(user_id),
-            |_| true,
-        );
-        let identity = match identity.await {
+        let mut identity = self.inner.store.get_user_identity(user_id).await;
+        // Only for a moment: whoever asks may have the room's events locked. Deletions wait.
+        for wait in [50, 300, 1_500] {
+            if !identity.as_ref().is_err_and(|error| error.can_go_well_later()) {
+                break;
+            }
+            matrix_sdk_common::sleep::sleep(std::time::Duration::from_millis(wait)).await;
+            identity = self.inner.store.get_user_identity(user_id).await;
+        }
+        let identity = match identity {
             Ok(Some(identity)) => identity,
             Ok(None) => return false,
             Err(error) => {

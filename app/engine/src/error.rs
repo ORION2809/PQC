@@ -67,6 +67,23 @@ where
     ask().await
 }
 
+/// Something that this device keeps. What can't be read right now is an error. What is damaged stays so, and counts as
+/// nothing: otherwise nothing that asks for it would ever go on.
+pub(crate) async fn kept(
+    client: &matrix_sdk::Client,
+    key: &[u8],
+) -> std::result::Result<Option<Vec<u8>>, matrix_sdk_base::StoreError> {
+    let store = client.state_store();
+    let ask = async || match store.get_custom_value(key).await {
+        Err(error) if !error.can_go_well_later() => {
+            tracing::error!("Something that was kept is damaged: {error}");
+            Ok(None)
+        }
+        answer => answer,
+    };
+    patiently(ask).await
+}
+
 impl From<VaultError> for Error {
     fn from(error: VaultError) -> Self {
         match error {

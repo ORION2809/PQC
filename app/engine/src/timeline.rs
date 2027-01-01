@@ -627,10 +627,14 @@ impl Engine {
                 let timeline = self.timeline_to_write(&active, &args.room).await?;
                 self.may_queue(timeline.room()).await?;
                 // Now they may have it, whoever joined until now.
-                if let Some(message) = &args.transaction {
-                    active.agrees(timeline.room(), message).await;
-                }
+                let goes = match &args.transaction {
+                    Some(message) => active.agrees(timeline.room(), message).await,
+                    None => false,
+                };
                 timeline.room().send_queue().set_enabled(true);
+                if goes {
+                    return Ok(done());
+                }
                 self.send_handle(&timeline, &args)
                     .await?
                     .unwedge()
@@ -1321,8 +1325,11 @@ impl Engine {
         // It shows today's date to those who get it. And what the user said since on another device, such as that they
         // deleted this chat, can be gone from the server.
         let is_old = late_from.saturating_add(TOO_LATE) < crate::let_in::right_now();
-        let was_away = crate::absence::was_long_since(&active.client, late_from);
-        let Ok(is_late) = was_away.await.map(|was_away| is_old && was_away) else {
+        let is_late = match is_old {
+            true => crate::absence::was_long_since(&active.client, late_from).await,
+            false => Ok(false),
+        };
+        let Ok(is_late) = is_late else {
             return Err(matrix_sdk::send_queue::TRY_AGAIN.to_owned());
         };
         if is_late && !sent::is_there_already(room, message).await {

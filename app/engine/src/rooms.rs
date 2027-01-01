@@ -727,6 +727,13 @@ impl Engine {
                 }
                 // Another admin can have taken them out while this one was asked. The server doesn't mind,
                 // and they would be an admin as soon as anybody asks them back.
+                // They would stay one if they say no, and be one at once if anybody asks them again months later.
+                if admin && is_only_invited(&room, &user).await {
+                    return Err(Error::new(
+                        "not_here",
+                        "They haven’t accepted the invitation yet. They can be an admin once they’re here.",
+                    ));
+                }
                 if admin && let_in::is_out(&room, &user).await {
                     return Err(Error::new(
                         "not_here",

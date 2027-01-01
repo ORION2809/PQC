@@ -2149,12 +2149,18 @@ impl Encryption {
         for room in self.client.rooms() {
             // One that can't be read right now would be used on. One that can never be read is
             // used by nobody.
-            for wait in [100, 1_000, 3_000] {
-                match olm.discard_room_key(room.room_id()).await {
-                    Ok(_) => break,
-                    Err(error) => warn!("A room key isn't replaced yet: {error}"),
+            let mut replaced = olm.discard_room_key(room.room_id()).await;
+            for wait in [100, 500, 2_000] {
+                if !replaced.as_ref().is_err_and(CryptoStoreError::can_go_well_later) {
+                    break;
                 }
                 matrix_sdk_common::sleep::sleep(Duration::from_millis(wait)).await;
+                replaced = olm.discard_room_key(room.room_id()).await;
+            }
+            match replaced {
+                Err(error) if error.can_go_well_later() => return Err(error.into()),
+                Err(error) => warn!("The key of a room is damaged: {error}"),
+                Ok(_) => (),
             }
         }
         olm.goes_on().await?;

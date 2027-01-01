@@ -1092,3 +1092,5 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 1241 | The app and docs/PRIVACY.md say what stays after an account is deleted, whose copies last longer, and when a deletion doesn’t get through | People act on these words |
 | 1242 | What can’t be read for a moment is tried again and isn’t taken for nothing, also where a message goes out, a chat is deleted, a time ends or a session is over | One busy moment of the disk could delete a chat that the user is back in, or send a waiting message to somebody who joined later |
 | 1243 | Whoever can’t find out whether read receipts are on sends none | One can’t be taken back |
+| 1244 | Keys that came for an invitation go after 33 days from the device and the backup, whether it’s accepted, turned down or left lying | They stayed in the backup for good |
+| 1245 | Nobody is made an admin before they have accepted, and the server lets nobody read along who is only invited | They would be an admin at once when somebody asks them back months later |

@@ -126,12 +126,12 @@ pub(crate) async fn agreed(client: &Client) -> std::sync::Mutex<Agreed> {
 
 impl Active {
     /// The user wants this message to go out after all. All that waits in the chat for the same reason goes with it, in the
-    /// order in which it was written. The caller sends off the message itself.
-    pub(crate) async fn agrees(&self, room: &Room, message: &TransactionId) {
+    /// order in which it was written. Returns whether the message itself goes now.
+    pub(crate) async fn agrees(&self, room: &Room, message: &TransactionId) -> bool {
         let mut all = wait_because_of(room).await;
         let this = all.iter().find(|(one, _, _)| one == message);
         let Some(why) = this.map(|(_, _, why)| why.clone()) else {
-            return;
+            return false;
         };
         all.retain(|(_, _, one)| *one == why);
         let now = crate::let_in::right_now();
@@ -149,11 +149,14 @@ impl Active {
         if let Err(error) = store.set_custom_value(AGREED, agreed).await {
             tracing::warn!("That a message may go isn't known after the next start: {error}");
         }
-        for (one, handle, _) in all.iter().filter(|(one, _, _)| one != message) {
-            if let Err(error) = handle.unwedge().await {
-                tracing::warn!("{one} goes on waiting: {error}");
+        let mut goes = false;
+        for (one, handle, _) in &all {
+            match handle.unwedge().await {
+                Ok(()) => goes |= one == message,
+                Err(error) => tracing::warn!("{one} goes on waiting: {error}"),
             }
         }
+        goes
     }
 }
 

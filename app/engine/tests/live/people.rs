@@ -1150,6 +1150,11 @@ async fn what_waited_doesnt_go_to_somebody_who_joined_since() {
     alice.sees(&room, "About Carol").await;
     // One press is enough for all that waited for this.
     carol.sees(&room, "And more").await;
+    // In the order in which they were written.
+    let chat = carol.run("timeline.open", json!({ "room": room })).await;
+    let all = chat["items"].as_array().unwrap();
+    let at = |text: &str| all.iter().position(|one| one["text"] == *text).unwrap();
+    assert!(at("About Carol") < at("And more"), "{chat:#}");
 }
 
 /// One member could leave entry after entry in a group, and every new device would have to fetch all of them.

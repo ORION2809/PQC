@@ -108,6 +108,17 @@ static UNKNOWN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 type Unknown = BTreeMap<OwnedRoomId, u64>;
 
+/// The keys of chats that somebody was asked into, and since when each is known.
+const INVITED_KEY: &[u8] = b"nacre.keys_of_invitations";
+type Invited = BTreeMap<OwnedRoomId, BTreeMap<String, u64>>;
+
+async fn invited(client: &Client) -> Result<Invited> {
+    let saved = crate::error::kept(client, INVITED_KEY).await?;
+    Ok(saved
+        .and_then(|saved| serde_json::from_slice(&saved).ok())
+        .unwrap_or_default())
+}
+
 /// Returns those that there's no room left for: whose first key came longest ago. A new one can be the key of an
 /// invitation that is about to come.
 async fn note_unknown(
@@ -326,6 +337,65 @@ impl Active {
         Ok(())
     }
 
+    /// Somebody who is asked into a chat gets its keys from then on, and nothing tells when one of them opens nothing any
+    /// more. So it's noted when each was seen first. To be called before such a chat goes, too: the keys go from here
+    /// with it, and nobody would know which ones to take out of the backup.
+    pub(crate) async fn note_keys_of_invitation(&self, room: &RoomId) -> Result<()> {
+        let keys = self.client.encryption().room_keys_sent_here(room).await?;
+        let _turn = UNKNOWN.lock().await;
+        let mut all: Invited = invited(&self.client).await?;
+        let now = crate::clock::written_down();
+        let known = all.entry(room.to_owned()).or_default();
+        let before = known.len();
+        for key in keys {
+            if known.len() < UNKNOWN_AT_ONCE {
+                known.entry(key).or_insert(now);
+            }
+        }
+        if known.len() != before {
+            save(&self.client, INVITED_KEY, &all).await?;
+        }
+        Ok(())
+    }
+
+    /// The server has nothing any more that these keys of invitations open, whether somebody has said yes, no or nothing.
+    async fn drop_keys_of_invitations(&self, now: u64) -> Result<()> {
+        for room in self.client.invited_rooms() {
+            self.note_keys_of_invitation(room.room_id()).await?;
+        }
+        let all = {
+            let _turn = UNKNOWN.lock().await;
+            invited(&self.client).await?
+        };
+        let (mut done, mut left) = (Invited::new(), UNKNOWN_AT_ONCE);
+        for (room, keys) in all {
+            let here = self.client.get_room(&room);
+            let gone = match here.map(|room| room.state()) {
+                // They came. What its messages need is looked at like that of every chat.
+                Some(RoomState::Joined | RoomState::Left | RoomState::Banned) => keys,
+                _ => {
+                    let mut old = keys;
+                    old.retain(|_, since| now.saturating_sub(*since) > unknown_for());
+                    let some: Vec<_> = old.keys().take(left).cloned().collect();
+                    old.retain(|key, _| some.contains(key));
+                    left -= some.len();
+                    self.drop_keys(&room, &some).await?;
+                    old
+                }
+            };
+            done.insert(room, gone);
+        }
+        let _turn = UNKNOWN.lock().await;
+        let mut all = invited(&self.client).await?;
+        for (room, gone) in done {
+            if let Some(keys) = all.get_mut(&room) {
+                keys.retain(|key, _| !gone.contains_key(key));
+            }
+        }
+        all.retain(|room, keys| !keys.is_empty() || self.client.get_room(room).is_some());
+        save(&self.client, INVITED_KEY, &all).await
+    }
+
     async fn drop_unknown_keys(&self, now: u64) -> Result<()> {
         let all: Unknown = saved(&self.client, UNKNOWN_KEY).await;
         // Those go in another way.
@@ -379,6 +449,9 @@ impl Active {
         }
         if let Err(error) = self.drop_unknown_keys(now).await {
             tracing::info!("Keys of chats that aren't here stay for now: {error}");
+        }
+        if let Err(error) = self.drop_keys_of_invitations(now).await {
+            tracing::info!("Keys of invitations stay for now: {error}");
         }
         let mut all = divide(&self.client, all).await?;
         let backup = encryption.symmetric_backup().version().await?;

@@ -177,7 +177,7 @@ export function Details({ room, info, problem, onChange, onClose }: { room: Room
             if (made && waits()) void openChat(made.room)
           } },
           { icon: ShieldCheck, label: 'Verify', run: () => void underWay(`Asking ${menu.person.name ?? shortName(menu.person.user_id)} to compare pictures…`, run('trust.verify', { user: menu.person.user_id })) },
-          info.can.set_roles && !menu.person.role_stays ? { icon: Crown, label: menu.person.admin ? 'No longer admin' : 'Make admin', run: () => (menu.person.admin ? setRole(menu.person, false) : setAsking({ steps: menu.person })) } : null,
+          info.can.set_roles && !menu.person.role_stays && (menu.person.admin || !menu.person.invited) ? { icon: Crown, label: menu.person.admin ? 'No longer admin' : 'Make admin', run: () => (menu.person.admin ? setRole(menu.person, false) : setAsking({ steps: menu.person })) } : null,
           info.can.remove && !menu.person.admin ? { icon: UserMinus, label: menu.person.invited ? 'Take back the invitation' : 'Remove from group', danger: true, run: () => setAsking(menu.person) } : null,
           menu.person.blocked
             ? { icon: Ban, label: 'Unblock', run: async () => { await underWay('Unblocking…', run('people.block', { user: menu.person.user_id, on: false })); await onChange() } }
@@ -235,7 +235,7 @@ export function Details({ room, info, problem, onChange, onClose }: { room: Room
           }
           over()
         }}>
-          <p><span className="mono">{asking.user_id}</span> {asking.invited ? <>can’t join {info.name} any more, and everyone in it sees that you took the invitation back.</> : <>gets no new messages from {info.name}, and everyone in it sees that you removed them.</>}</p>
+          <p><span className="mono">{asking.user_id}</span> {asking.invited ? <>can’t join {info.name} any more, and everyone in it sees that you took the invitation back. What was written since they were invited they may have read.</> : <>gets no new messages from {info.name}, and everyone in it sees that you removed them.</>}</p>
         </Confirm>
       )}
       {asking === 'rename' && <Rename now={info.name} onDone={async (name) => { if (!name || (await change({ name }))) over() }} />}
@@ -349,7 +349,7 @@ function Invite({ room, already, onClose }: { room: string; already: Person[]; o
   }
   return (
     <Dialog title="Add people" onClose={onClose}>
-      <p>They see what is written from now on, not what was said before.</p>
+      <p>They can read what is written from now on, also before they accept, and not what was said before.</p>
       <div className="search"><input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Name or @name:server" aria-label="Find people" autoFocus autoCapitalize="none" autoCorrect="off" spellCheck={false} /></div>
       {/* Only the answer got lost, and they were added after all. */}
       {Object.entries(refused).filter(([user]) => !already.some((one) => one.user_id === user)).map(([user, { name, why }]) => <p key={user} className="field-error" role="alert">{name} wasn’t added. {why}</p>)}

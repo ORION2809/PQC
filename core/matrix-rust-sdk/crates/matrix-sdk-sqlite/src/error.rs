@@ -149,6 +149,24 @@ pub enum Error {
     InsufficientDiskSpace { required: u64, available: u64 },
 }
 
+impl Error {
+    /// Not part of the upstream SDK: what was read is no use, and never will be.
+    fn is_damaged(&self) -> bool {
+        matches!(
+            self,
+            Self::Decode(_)
+                | Self::DecodeString(_)
+                | Self::DecodeStr(_)
+                | Self::DecodeRuma(_)
+                | Self::Json(_)
+                | Self::Encryption(_)
+                | Self::Pickle(_)
+                | Self::Unpickle
+                | Self::InvalidData { .. }
+        )
+    }
+}
+
 macro_rules! impl_from {
     ( $ty:ty => $enum:ident::$variant:ident ) => {
         impl From<$ty> for $enum {
@@ -183,7 +201,17 @@ impl_from!(matrix_sdk_store_encryption::Error => Error::Encryption);
 #[cfg(feature = "crypto-store")]
 impl From<Error> for CryptoStoreError {
     fn from(e: Error) -> Self {
-        CryptoStoreError::backend(e)
+        match e {
+            Error::Json(e) => CryptoStoreError::Serialization(e),
+            Error::Pickle(e) => CryptoStoreError::Pickle(e),
+            // Not part of the upstream SDK, where nobody can tell what is damaged from what can't be
+            // read right now.
+            e if e.is_damaged() => {
+                tracing::error!("Something in the crypto store is damaged: {e}");
+                CryptoStoreError::UnpicklingError
+            }
+            e => CryptoStoreError::backend(e),
+        }
     }
 }
 
@@ -194,6 +222,7 @@ impl From<Error> for StateStoreError {
             Error::Json(e) => StateStoreError::Json(e),
             Error::Encryption(e) => StateStoreError::Encryption(e),
             Error::Redaction(e) => StateStoreError::Redaction(e),
+            e if e.is_damaged() => StateStoreError::InvalidData { details: e.to_string() },
             e => StateStoreError::backend(e),
         }
     }
@@ -206,6 +235,7 @@ impl From<Error> for EventCacheStoreError {
             Error::Encryption(e) => EventCacheStoreError::Encryption(Arc::new(e)),
             Error::InvalidData { details } => EventCacheStoreError::InvalidData { details },
             Error::Json(e) => EventCacheStoreError::Serialization(Arc::new(e)),
+            e if e.is_damaged() => EventCacheStoreError::InvalidData { details: e.to_string() },
             e => EventCacheStoreError::backend(e),
         }
     }

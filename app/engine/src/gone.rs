@@ -588,7 +588,12 @@ impl Active {
             return Ok(0);
         };
         let events = crate::error::patiently(|| cache.stored_events(room.room_id())).await;
-        let events = events.map_err(internal)?.into_iter();
+        let events = match events {
+            // Nobody will ever read it, and the chat goes all the same.
+            Err(error) if !error.can_go_well_later() => Vec::new(),
+            events => events.map_err(internal)?,
+        };
+        let events = events.into_iter();
         let events = events.filter(|event| event.encryption_info().is_some());
         Ok(events.filter_map(|event| sent(&event)).max().unwrap_or(0))
     }
@@ -740,6 +745,12 @@ impl Active {
         self.forget_what_waits_in(room, None, (!first).then_some(name))
             .await;
         self.forget_endings_in(room.room_id()).await;
+        // Nothing was said there, so its keys go from the backup only when nobody can need them any more.
+        if until.is_none()
+            && let Err(error) = self.note_keys_of_invitation(room.room_id()).await
+        {
+            tracing::warn!("The backup keeps keys of an invitation: {error}");
+        }
         // The server may have forgotten it already, or someone asked this person back just now.
         if !first || room.state() == RoomState::Joined || room.forget().await.is_err() {
             room.forget_here().await?;
@@ -1117,7 +1128,12 @@ impl Active {
                 (RoomState::Left, false)
                     if rooms::was_only_an_invitation(&room).await && !has_messages(&room).await =>
                 {
-                    match room.forget().await {
+                    let forgets = async {
+                        self.note_keys_of_invitation(&id).await?;
+                        room.forget().await?;
+                        Ok::<_, crate::Error>(())
+                    };
+                    match forgets.await {
                         Ok(()) => changed = true,
                         Err(error) => tracing::info!("An old invitation stays: {error}"),
                     }
@@ -1440,10 +1456,11 @@ pub(crate) async fn waits_from_before(room: &Room, has_news: bool) -> Option<Wai
         _ => None,
     };
     let oldest = waiting.iter().filter_map(written).min()?;
-    let Ok(mut all) = for_sure(&room.client()).await else {
+    let client = room.client();
+    if crate::error::kept(&client, STORE_KEY).await.is_err() {
         return Some(Waits::WhoKnows);
-    };
-    all.retain(|_, one| !one.back);
+    }
+    let all = all(&client).await;
     let gone = all.get(room.room_id());
     // By a clock that is wrong by days everything here would be from before.
     let is_from_then = |gone: &&Gone| oldest <= gone.at && !crate::clock::is_far_off();

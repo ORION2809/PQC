@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 import zlib
 from pathlib import Path
 
@@ -138,7 +139,12 @@ _, room = ask("POST", f"{CLIENT}/createRoom", begins | {"invite": [ben["user_id"
 here = f"{CLIENT}/rooms/{room['room_id'].replace('!', '%21')}"
 said = ask("GET", f"{here}/state/m.room.member/{ben['user_id']}", token=ann["access_token"])
 fits(said[0] == 200 and not {"displayname", "avatar_url"} & said[1].keys(), "an invitation doesn't say what they're called either", said)
+_, first = ask("PUT", f"{here}/state/m.room.encryption/", {"algorithm": "m.megolm.v1.aes-sha2"}, ann["access_token"])
+for way in ("event", "context"):
+    at = f"{here}/{way}/{urllib.parse.quote(first['event_id'])}"
+    fits(ask("GET", at, token=ann["access_token"])[0] == 200 and ask("GET", at, token=ben["access_token"])[0] == 403, f"nobody reads along who is only invited, by {way}")
 ask("POST", f"{CLIENT}/join/{room['room_id'].replace('!', '%21')}", {}, ben["access_token"])
+fits(ask("GET", at, token=ben["access_token"])[0] == 200, "and once they're in, they do")
 fits(ask("GET", profile, token=ann["access_token"])[0] == 200, "in a chat with that person they are")
 _, levels = ask("GET", f"{here}/state/m.room.power_levels/", token=ann["access_token"])
 sets = lambda kind, content: ask("PUT", f"{here}/state/{kind}/", content, ann["access_token"])[0]

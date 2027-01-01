@@ -1063,17 +1063,25 @@ struct EventCacheInner {
 /// Whether the same thing can go well a moment later. What is damaged or can't
 /// be read stays like that.
 fn can_go_well_later(error: &EventCacheError) -> bool {
-    !matches!(
-        error,
-        EventCacheError::RoomNotFound { .. }
-            | EventCacheError::LinkedChunkLoader(_)
-            | EventCacheError::Storage(
-                EventCacheStoreError::InvalidData { .. }
-                    | EventCacheStoreError::Encryption(_)
-                    | EventCacheStoreError::Codec(_)
-                    | EventCacheStoreError::Serialization(_)
-            )
-    )
+    error.can_go_well_later()
+}
+
+impl EventCacheError {
+    /// Not part of the upstream SDK: whether the same thing can go well a
+    /// moment later. What is damaged stays like that.
+    pub fn can_go_well_later(&self) -> bool {
+        !matches!(
+            self,
+            EventCacheError::RoomNotFound { .. }
+                | EventCacheError::LinkedChunkLoader(_)
+                | EventCacheError::Storage(
+                    EventCacheStoreError::InvalidData { .. }
+                        | EventCacheStoreError::Encryption(_)
+                        | EventCacheStoreError::Codec(_)
+                        | EventCacheStoreError::Serialization(_)
+                )
+        )
+    }
 }
 
 impl EventCacheInner {

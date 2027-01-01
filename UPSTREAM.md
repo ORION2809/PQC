@@ -118,6 +118,7 @@ Changed:
 - `crates/matrix-sdk-crypto/src/session_manager/group_sessions/share_strategy.rs`
 - `crates/matrix-sdk-crypto/src/session_manager/sessions.rs`
 - `crates/matrix-sdk-crypto/src/store/crypto_store_wrapper.rs`
+- `crates/matrix-sdk-crypto/src/store/error.rs`
 - `crates/matrix-sdk-crypto/src/store/integration_tests.rs`
 - `crates/matrix-sdk-crypto/src/store/memorystore.rs`
 - `crates/matrix-sdk-crypto/src/store/mod.rs`

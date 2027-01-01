@@ -877,6 +877,60 @@ async fn a_one_time_key_needs_both_signatures() {
     assert_eq!(other.addressed(), phone);
 }
 
+/// Somebody who is asked into a group gets its keys from then on. If they say no, these don't stay in their backup for good.
+#[tokio::test(flavor = "multi_thread")]
+async fn keys_of_an_invitation_that_was_turned_down_dont_stay() {
+    let Some(server) = server() else { return };
+    // In place of half a day and of a month. SAFETY: the tests run one after the other.
+    unsafe {
+        std::env::set_var("NACRE_SPARE_KEYS", "3000");
+        std::env::set_var("NACRE_UNKNOWN_KEYS", "9000");
+    }
+    let (bob, bob_id, _) = register(&server, "bob").await;
+    unsafe { std::env::remove_var("NACRE_SPARE_KEYS") };
+    let (alice, alice_id, _) = register(&server, "alice").await;
+    tokio::join!(
+        has_certificate(&server, &alice_id),
+        has_certificate(&server, &bob_id)
+    );
+    let group = json!({ "name": "Choir", "people": [bob_id] });
+    let room = alice.run("rooms.start_group", group).await["room"].clone();
+    let room = room.as_str().unwrap().to_owned();
+    bob.until("the invitation", "rooms.list", json!({}), |list| {
+        let rooms = list["rooms"].as_array().unwrap();
+        rooms
+            .iter()
+            .any(|one| one["id"] == *room && one["invited"] == true)
+    })
+    .await;
+    alice
+        .run(
+            "timeline.send",
+            json!({ "room": room, "text": "Who sings?" }),
+        )
+        .await;
+    let hers = ByHand::new(&server, &bob_id).await;
+    let comes_to = async |wanted: bool| {
+        for _ in 0..80 {
+            let version = hers.ask("GET", "room_keys/version", Value::Null).await;
+            let version = version["version"].as_str().unwrap();
+            let path = format!("room_keys/keys?version={version}");
+            let all = hers.ask("GET", &path, Value::Null).await;
+            let keys = all["rooms"][&room]["sessions"].as_object();
+            if keys.is_some_and(|keys| !keys.is_empty()) == wanted {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        false
+    };
+    assert!(comes_to(true).await, "the backup has it while he's asked");
+    bob.run("rooms.leave", json!({ "room": room })).await;
+    let goes = comes_to(false).await;
+    unsafe { std::env::remove_var("NACRE_UNKNOWN_KEYS") };
+    assert!(goes, "and then it goes");
+}
+
 /// Whoever shares a chat with somebody can send them keys of chats that there never were. They would stay for good, here
 /// and in the backup.
 #[tokio::test(flavor = "multi_thread")]

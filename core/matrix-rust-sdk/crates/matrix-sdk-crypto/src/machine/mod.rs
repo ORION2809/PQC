@@ -2538,11 +2538,15 @@ impl OlmMachine {
                     sync_changes.changed_devices.changed.iter().map(|u| u.as_ref()),
                 )
             },
-            |_| true,
+            CryptoStoreError::can_go_well_later,
         );
-        changed.await.inspect_err(|e| {
+        if let Err(e) = changed.await {
             error!(error = ?e, "Error marking a tracked user as changed");
-        })?;
+            // What is damaged mustn't hold up everything for ever.
+            if e.can_go_well_later() {
+                return Err(e.into());
+            }
+        }
 
         for raw_event in sync_changes.to_device_events {
             let processed_event = Box::pin(self.receive_to_device_event(
@@ -4421,6 +4425,7 @@ where
     static SILENT: std::sync::Mutex<Option<ruma::time::Instant>> = std::sync::Mutex::new(None);
     let silent = || SILENT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
+    let begun = ruma::time::Instant::now();
     let mut wait = Duration::from_millis(250);
     loop {
         let error = match ask().await {
@@ -4431,7 +4436,9 @@ where
             }
         };
         let since = *silent().get_or_insert_with(ruma::time::Instant::now);
-        if since.elapsed() >= Duration::from_secs(50) {
+        // Another part of it can answer all the time.
+        let limit = Duration::from_secs(50);
+        if since.elapsed() >= limit || begun.elapsed() >= limit {
             return Err(error);
         }
         warn!(?error, "The store couldn't be read, trying again");

@@ -751,7 +751,7 @@ function AccountPage({ onDevices }: { onDevices?: () => void }) {
           setAsking(null)
         }}>
           {calling && <p>Your call ends.</p>}
-          <p>Your account and your backup go, and your chats on this device. Your other devices delete theirs once Nacre is opened there with a connection. Others keep what you sent them. The server keeps your address and its public keys, and your name in groups for as long as these are there. A group whose only admin you are gets another one. This can’t be undone, and nobody can use the address again.</p>
+          <p>Your account and your backup go, and your chats on this device. Your other devices delete theirs once Nacre is opened there with a connection. Others keep what you sent them. The server keeps your address and its public keys, and your name in groups for as long as these are there. In a group whose only admin you are, another member becomes admin. This can’t be undone, and nobody can use the address again.</p>
         </OneField>
       )}
     </div>

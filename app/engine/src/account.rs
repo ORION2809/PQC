@@ -996,7 +996,7 @@ impl Engine {
                     "has_passcode": has_passcode,
                     "account": saved.session.meta.user_id,
                     "copied": saved.copied,
-                    "read_along": saved.read_along.unwrap_or_else(crate::http::chosen).is_some(),
+                    "read_along": saved.read_along.clone().unwrap_or_else(crate::http::chosen).is_some(),
                 }),
                 // An account that is saved but couldn't be opened isn't gone. The page tries again.
                 Some(_) => json!({ "phase": "starting", "has_passcode": has_passcode }),
@@ -2219,7 +2219,18 @@ impl Engine {
                 let user = saved.session.meta.user_id.to_string();
                 *self.0.ended.lock().expect("not poisoned") = Some(user);
             }
-            self.emit("app.state", self.state().await?);
+            let state = self.state().await.unwrap_or_else(|error| {
+                // The file with the session can't be read right now. The account is closed all the same.
+                tracing::warn!("What the app shows now can't be read: {error}");
+                json!({
+                    "phase": "needs_password",
+                    "has_passcode": self.0.vault.has_passcode().unwrap_or(false),
+                    "account": saved.session.meta.user_id,
+                    "copied": saved.copied,
+                    "read_along": saved.read_along.clone().unwrap_or_else(crate::http::chosen).is_some(),
+                })
+            });
+            self.emit("app.state", state);
             self.watch_end(saved);
         }
         Ok(())

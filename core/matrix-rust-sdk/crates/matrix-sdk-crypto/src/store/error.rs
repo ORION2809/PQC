@@ -89,6 +89,12 @@ pub enum CryptoStoreError {
 }
 
 impl CryptoStoreError {
+    /// Not part of the upstream SDK: whether the same thing can go well a
+    /// moment later. What is damaged stays like that.
+    pub fn can_go_well_later(&self) -> bool {
+        matches!(self, Self::Backend(_) | Self::Io(_))
+    }
+
     /// Create a new [`Backend`][Self::Backend] error.
     ///
     /// Shorthand for `StoreError::Backend(Box::new(error))`.
