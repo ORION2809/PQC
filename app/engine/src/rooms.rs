@@ -3,7 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     sync::{
-        Arc, LazyLock, Mutex,
+        Arc, LazyLock, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -463,6 +463,8 @@ impl Engine {
                             let_in::tell_later(&active, &room);
                         }
                         active.spawn(name_it_as_signed(room.clone()));
+                        // The server's news of it comes later, or not at all without a connection.
+                        self.emit("rooms.list", room_list(&active).await?);
                     }
                 }
                 if let Some(topic) = topic {
@@ -703,8 +705,10 @@ impl Engine {
             "rooms.mark_unread" => {
                 let Flag { room, on } = parse(args)?;
                 let room = self.room(&active, &room)?;
+                // First here, or what was read just before takes the mark off again.
+                active.reads.marked(&room).await;
                 active.reads.flag(&room, on).await?;
-                active.reads.marked(&room);
+                self.emit("rooms.list", room_list(&active).await?);
                 done()
             }
             "people.search" => {
@@ -1027,11 +1031,15 @@ impl Engine {
         if !aside::is(room, What::Archived) {
             return Ok(());
         }
-        let _ = room.remove_tag(archived()).await;
         match aside::set(active, room.room_id(), What::Archived, false).await {
             Ok(()) => self.emit("rooms.list", room_list(active).await?),
             Err(error) => tracing::info!("A chat stays in the archive: {error}"),
         }
+        // On a bad line the server takes its time with this, and nobody has to wait for it.
+        let room = room.clone();
+        active.spawn(async move {
+            let _ = room.remove_tag(archived()).await;
+        });
         Ok(())
     }
 
@@ -2419,6 +2427,39 @@ async fn name_it_as_signed(room: Room) {
     }
 }
 
+/// A group that was renamed without a connection, and the app was closed before the server heard of it. Those who are
+/// in the group read the right name. Whoever is asked into it would read the old one.
+pub(crate) async fn name_as_signed_everywhere(account: Weak<Active>) {
+    let Some(rooms) = account.upgrade().map(|active| active.client.joined_rooms()) else {
+        return;
+    };
+    for room in rooms {
+        if account.strong_count() == 0 {
+            return;
+        }
+        let Some(name) = let_in::name(&room).await else {
+            continue;
+        };
+        if room.name().is_some_and(|there| there.trim() == name)
+            || other_person(&room).await.is_some()
+            || !let_in::may_set(&room, room.own_user_id(), StateEventType::RoomName).await
+        {
+            continue;
+        }
+        // The news of the last minute can still be on its way, and another admin can be about to say the same.
+        let wait = rand::random_range(5..20);
+        tokio::time::sleep(Duration::from_secs(wait)).await;
+        if let_in::name(&room).await.as_ref() != Some(&name)
+            || room.name().is_some_and(|there| there.trim() == name)
+        {
+            continue;
+        }
+        if let Err(error) = crate::error::soon(room.set_name(name)).await {
+            tracing::info!("The server keeps another name for a group: {error}");
+        }
+    }
+}
+
 /// How long messages stay is said again until the server has it, and so is the name of a group.
 async fn name_it_later(room: Room, name: String) {
     for wait in [2, 5, 10, 30, 60, 300, 900] {
@@ -3057,7 +3098,8 @@ impl Drop for Leaving {
 /// one. What this device knows can be older than what it did itself a moment ago, or than what another
 /// admin did while it had no connection, and that would be undone.
 async fn set_level(room: &Room, user: &UserId, level: i64) -> Result<()> {
-    let mut wishes = ROLES.lock().await;
+    let roles = roles_of(room);
+    let mut wishes = roles.lock().await;
     let own = change_roles(room, user, level).await?;
     // Another admin can have asked for the list at the same moment, and written theirs after this one.
     // Whoever is made or unmade twice in a row is looked at once, for the last wish.
@@ -3066,13 +3108,13 @@ async fn set_level(room: &Room, user: &UserId, level: i64) -> Result<()> {
         .insert(key.clone(), (level, Instant::now(), own))
         .is_none()
     {
-        let room = room.clone();
+        let (room, roles) = (room.clone(), roles.clone());
         tokio::spawn(async move {
             for _ in 0..8 {
                 // The other one looks again as well, and shouldn't do it at the same moment.
                 let apart = Duration::from_millis(rand::random_range(0..2000));
                 tokio::time::sleep(ROLES_SETTLE + apart).await;
-                let mut wishes = ROLES.lock().await;
+                let mut wishes = roles.lock().await;
                 let Some((level, since, own)) = wishes.get(&key).cloned() else {
                     return;
                 };
@@ -3119,27 +3161,34 @@ async fn set_level(room: &Room, user: &UserId, level: i64) -> Result<()> {
                     return;
                 }
             }
-            ROLES.lock().await.remove(&key);
+            roles.lock().await.remove(&key);
         });
     }
     Ok(())
 }
 
-/// Roles that were given a moment ago. One change after the other, too.
-static ROLES: tokio::sync::Mutex<
-    BTreeMap<(OwnedRoomId, OwnedUserId), (i64, Instant, OwnedEventId)>,
-> = tokio::sync::Mutex::const_new(BTreeMap::new());
+type Roles = tokio::sync::Mutex<BTreeMap<(OwnedRoomId, OwnedUserId), (i64, Instant, OwnedEventId)>>;
+
+/// Roles that were given a moment ago in this group. One change after the other, too. But no group waits for
+/// another: somebody can be about to leave it as its only admin.
+fn roles_of(room: &Room) -> Arc<Roles> {
+    static ALL: std::sync::Mutex<BTreeMap<OwnedRoomId, Arc<Roles>>> =
+        std::sync::Mutex::new(BTreeMap::new());
+    let mut all = ALL.lock().expect("not poisoned");
+    all.entry(room.room_id().to_owned()).or_default().clone()
+}
+
 /// What the server would say as well.
 const NOT_YOURS_TO_CHANGE: &str = "Only an admin can change that, and you aren’t one any more.";
 /// By then, whoever changed the list at the same moment has written theirs.
 const ROLES_SETTLE: Duration = Duration::from_secs(2);
 
 async fn change_roles(room: &Room, user: &UserId, level: i64) -> Result<OwnedEventId> {
-    let now = newest_roles(room).await?;
+    let now = crate::error::soon(newest_roles(room)).await?;
     let new = with_level(now, user, level)
         .ok_or_else(|| Error::new("internal", "The server’s list of roles can’t be read"))?;
     let sent = room.send_state_event_raw("m.room.power_levels", "", new);
-    Ok(sent.await?.event_id)
+    Ok(crate::error::soon(sent).await?.event_id)
 }
 
 /// Whether somebody gave this person another role after `own`, and not just wrote a list that they had
@@ -3349,7 +3398,8 @@ pub(crate) async fn put_right(room: &Room) -> Result<()> {
     }
     if are_wrong {
         // Not while this user changes a role.
-        let _turn = ROLES.lock().await;
+        let roles = roles_of(room);
+        let _turn = roles.lock().await;
         let now = newest_roles(room).await?;
         let good = as_it_should_be(now.clone(), mine, &gone);
         if good != now {

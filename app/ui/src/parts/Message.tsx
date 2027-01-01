@@ -7,7 +7,7 @@ import { callWords, setting } from '../notes'
 import { DRAWN_SMALL, hold as keep, mediaUrl, playUrl, plays, askedLast, quietSince, useSame, silence, useNotHere, VoiceRecorder } from '../media'
 import { shownName } from '../pictures'
 import { calledThen, direction, elsewhere, fileName, links, pieces, plainName, steady, unpiled } from '../names'
-import { attempt, notToBeSent, saves, say, today, useStore } from '../store'
+import { attempt, beingWritten, notToBeSent, saves, say, today, useStore } from '../store'
 import { APPLE_TOUCH, openLink, saveFile } from '../system'
 import type { FileInfo, Item, Quote } from '../types'
 import { Avatar, Confirm, IconButton, Menu, modal, spot, useHold, useNear } from './basics'
@@ -190,6 +190,9 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, w
           </div>
         )}
         {item.warning && isMessage && <p className="warning"><ShieldAlert size={13} aria-hidden /> {WARNINGS[item.warning] ?? 'Something about this message couldn’t be checked.'}</p>}
+        {item.state === 'waiting' && item.problem && (
+          <p className="warning"><Clock3 size={13} aria-hidden /> {(PROBLEMS[item.problem] ?? PROBLEMS.other).replace(/^Not sent( yet)?/, 'The others don’t have your change yet')}</p>
+        )}
         {item.state === 'failed' && (
           <p className="warning failed" role="alert">
             <TriangleAlert size={13} aria-hidden /> {PROBLEMS[item.problem ?? 'other']}
@@ -270,7 +273,8 @@ function onWord(x: number, y: number) {
 
 function Delivery({ item, read }: { item: Item; read: boolean }) {
   if (item.state === 'failed') return <TriangleAlert size={13} aria-label="Not sent" />
-  if (item.state !== 'sent') return <>{item.state === 'sending' && item.uploaded ? <span>{item.uploaded}%</span> : null}<Clock3 size={12} aria-label={item.state === 'waiting' ? 'Waiting for a connection' : 'Sending'} /></>
+  const waits = item.problem ? 'Not sent yet' : item.state === 'waiting' ? 'Waiting for a connection' : 'Sending'
+  if (item.state !== 'sent') return <>{item.state === 'sending' && item.uploaded ? <span>{item.uploaded}%</span> : null}<Clock3 size={12} aria-label={waits} /></>
   return read ? <CheckCheck size={14} className="read" aria-label="Read" /> : <Check size={14} aria-label="Sent" />
 }
 
@@ -414,8 +418,8 @@ export async function save(file: FileInfo, shown = false) {
     const name = shown ? shownName(file.name, new Uint8Array(await bytes.slice(0, 1024).arrayBuffer())) : file.name
     let writes: ReturnType<typeof setTimeout> | undefined
     // Whoever closes the app in the middle has half a film.
-    const begins = () => { writes = setTimeout(() => say(`Saving “${fileName(file.name)}”. That can take a moment.`), 1500) }
-    if (await saveFile(name, bytes, false, begins).finally(() => clearTimeout(writes))) say(APPLE_TOUCH ? 'Saved in Files.' : 'Saved.')
+    const begins = () => { beingWritten.add(mine); writes = setTimeout(() => say(`Saving “${fileName(file.name)}”. That can take a moment.`), 1500) }
+    if (await saveFile(name, bytes, false, begins).finally(() => { clearTimeout(writes); beingWritten.delete(mine) })) say(APPLE_TOUCH ? 'Saved in Files.' : 'Saved.')
   })())
   setTimeout(() => isOn() && saves.delete(key), stopped ? 5000 : 0)
 }

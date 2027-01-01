@@ -8,6 +8,7 @@ import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.util.Log
@@ -45,9 +46,16 @@ object Ring {
         }
     }
 
+    /** The next one can begin to ring just when this one is over. */
+    private fun later(wait: Long, then: () -> Unit): Runnable = object : Runnable {
+        override fun run() = synchronized(Ring) { if (end === this) then() }
+    }.also { clock.postDelayed(it, wait) }
+
     /** Whatever goes wrong here, the call still shows, and the phone's own sound for it comes with the notice. */
     @Synchronized
-    fun set(context: Context, on: Boolean) {
+    fun set(context: Context, on: Boolean): Unit = set(context, on, SystemClock.elapsedRealtime() + LONGEST)
+
+    private fun set(context: Context, on: Boolean, until: Long) {
         val audio = context.getSystemService(AudioManager::class.java)
         val shaker = context.getSystemService(Vibrator::class.java)
         end?.let(clock::removeCallbacks)
@@ -61,12 +69,13 @@ object Ring {
                 return
             }
             // Somebody has the phone at their ear, in a call of the phone's own or of another app. The notice says who calls.
-            if (audio.mode == AudioManager.MODE_IN_CALL || audio.mode == AudioManager.MODE_IN_COMMUNICATION) return
+            // That call can end while this one still rings, and after one of the app's own the microphone closes a moment later.
+            if (audio.mode == AudioManager.MODE_IN_CALL || audio.mode == AudioManager.MODE_IN_COMMUNICATION) {
+                if (SystemClock.elapsedRealtime() < until) end = later(500) { set(context.applicationContext, true, until) }
+                return
+            }
             audio.requestAudioFocus(focus)
-            end = object : Runnable {
-                // The next one can begin to ring just when this one is over.
-                override fun run() = synchronized(Ring) { if (end === this) set(context.applicationContext, false) }
-            }.also { clock.postDelayed(it, LONGEST) }
+            end = later(maxOf(0, until - SystemClock.elapsedRealtime())) { set(context.applicationContext, false) }
             // The phone itself leaves this out when it's set to silent, or never to shake for calls.
             shaker.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 400, 250, 400, 1150), 0), how)
             plays = AudioTrack.Builder()

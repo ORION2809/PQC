@@ -1747,6 +1747,7 @@ impl Engine {
         self.watch_files(&active).await;
         self.watch_what_is_stored(&active);
         self.fill_what_is_missing(&active);
+        self.tell_the_new_name(&active);
         self.watch_sent(&active);
         self.empty_logs_now_and_then(&active);
         active.sync.start().await;

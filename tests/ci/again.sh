@@ -1,8 +1,8 @@
 #!/bin/bash
-# again.sh COMMAND...: once more, up to four times, when the command failed only because a server
+# again.sh COMMAND...: once more, up to five times, when the command failed only because a server
 # that hands out libraries was busy or didn't answer. Everything else fails at once.
 out=$(mktemp)
-for pause in 30 60 120 0; do
+for pause in 30 60 120 240 0; do
   "$@" 2>&1 | tee "$out"
   code=${PIPESTATUS[0]}
   [ "$code" = 0 ] && exit 0

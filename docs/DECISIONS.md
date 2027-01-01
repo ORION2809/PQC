@@ -724,3 +724,11 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 845 | The notification about a sign-in stays when the app locks, and the one that is pressed opens no chat | A locked app doesn’t know of the sign-in, which says nothing. And there is no such chat |
 | 846 | Whoever saves a file while the app locks hears after unlocking that it wasn’t saved | It’s like that for messages, files and forwards |
 | 847 | When the first of the new messages disappears, the line “New” stands above the next one | The others are still new |
+| 848 | “Mark as unread” counts from the press on, also over what was read a moment before and hasn’t been told yet | It was lost at the next start, or when a slow answer came |
+| 849 | A group that was renamed without a connection is named again at the server after the next start | Whoever is asked into it later reads the server’s name |
+| 850 | Who has to hear of a new name or picture is written down. The 20 newest chats hear of it at once, the others one every four seconds | The server takes one message every two seconds, and the user wants to write meanwhile. In a quiet chat the others would read the old name for months |
+| 851 | One group’s roles don’t wait for another’s, and only keys that are still looked for count towards the limit of 300 | Somebody could leave a group as its only admin meanwhile. After 300 keys that nobody has, no other was looked for until the next day |
+| 852 | A change that’s held back says so under the message | “Waiting for a connection” stood there although a new identity was the reason |
+| 853 | “Quit” on a Mac asks first in a call and while files go out, and on every computer closing asks while a file is being saved | The system’s own “Quit” ends the app at once |
+| 854 | On Android the screen goes dark at the ear in a call without pictures, a second call rings as soon as the first is over, and music stops for a voice message | A cheek pressed buttons, and the ring was looked at once only |
+| 855 | A phone asks for one place to save at a time | With two questions one file got the other’s place |

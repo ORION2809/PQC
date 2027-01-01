@@ -1,6 +1,7 @@
 package io.github.orion2809.nacre
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.NotificationManager
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -14,6 +15,7 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PersistableBundle
+import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
@@ -148,6 +150,7 @@ class MainActivity : TauriActivity() {
 
     override fun onDestroy() {
         Ring.set(this, false)
+        atEar(false)
         CallService.set(this, call = false, stay = false, offline = false)
         // Not when the phone is turned, or the app is made anew for another reason.
         if (!isChangingConfigurations) CallService.sayClosed(this)
@@ -191,14 +194,29 @@ class MainActivity : TauriActivity() {
         .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
         .build()
 
+    private val near by lazy {
+        val power = getSystemService(PowerManager::class.java)
+        val level = PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK
+        if (power.isWakeLockLevelSupported(level)) power.newWakeLock(level, "nacre:ear").apply { setReferenceCounted(false) } else null
+    }
+
+    @SuppressLint("WakelockTimeout")
+    @Synchronized
+    private fun atEar(on: Boolean) {
+        try {
+            if (on) near?.acquire() else if (near?.isHeld == true) near?.release(PowerManager.RELEASE_FLAG_WAIT_FOR_NO_PROXIMITY)
+        } catch (problem: RuntimeException) {
+            Log.w("Nacre", "The screen stays as it is at the ear", problem)
+        }
+    }
+
     /** What the page may call. */
     inner class Screen {
         @JavascriptInterface
         fun records(on: Boolean) {
             val audio = getSystemService(AudioManager::class.java)
             if (!on) audio.abandonAudioFocusRequest(speaks)
-            // A call has quieted the others already.
-            else if (audio.mode == AudioManager.MODE_NORMAL) audio.requestAudioFocus(speaks)
+            else audio.requestAudioFocus(speaks)
         }
 
         /** Which chat the person wants to see, or nothing. Only once. */
@@ -243,6 +261,10 @@ class MainActivity : TauriActivity() {
             }
             return true
         }
+
+        /** In a call without pictures the screen goes dark at the ear, so that a cheek presses nothing. */
+        @JavascriptInterface
+        fun ear(on: Boolean) = atEar(on)
 
         /** While someone speaks a voice message or looks at somebody in a call. */
         @JavascriptInterface

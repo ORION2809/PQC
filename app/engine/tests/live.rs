@@ -4149,6 +4149,8 @@ mod back;
 mod blocked;
 #[path = "live/calls.rs"]
 mod calls;
+#[path = "live/crowd.rs"]
+mod crowd;
 #[path = "live/devices.rs"]
 mod devices;
 #[path = "live/forger.rs"]

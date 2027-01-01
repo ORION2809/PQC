@@ -270,6 +270,8 @@ export function isGoingOut<T>(work: Promise<T>) {
 }
 /** Chats in whose text box somebody has picked files or speaks right now. */
 export const inHand = new Set<unknown>()
+/** Files that are being written where somebody wanted them. Half a film is left otherwise. */
+export const beingWritten = new Set<unknown>()
 /** What only this page knows, and what is gone when the app ends. */
 export const wouldLose = () => inHand.size > 0 || goingOut.size > 0 || unsentFiles.size > 0 || Object.keys(unsentVoices.get()).length > 0
 export async function sendVoice(room: string, voice: Voice, about: Answers & { disappearing?: number }) {

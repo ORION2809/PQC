@@ -51,6 +51,15 @@ impl Default for Missing {
     }
 }
 
+impl Missing {
+    fn is_done(&self, key: &(OwnedRoomId, String)) {
+        let mut asked = self.asked.lock().expect("not poisoned");
+        if let Some((_, from)) = asked.get_mut(key) {
+            *from = None;
+        }
+    }
+}
+
 /// The key that is missing for this message.
 fn missing(item: &TimelineItem) -> Option<(&UserId, &str)> {
     let event = item.as_event()?;
@@ -100,8 +109,10 @@ impl Active {
                 .values()
                 .filter(|(_, from)| from.as_deref() == Some(sender));
             let from_them = from_them.count();
+            // Those that were found, or looked for to the end, aren't looked for any more.
+            let under_way = asked.values().filter(|(_, from)| from.is_some()).count();
             let is_much = from_them >= FROM_ONE && sender != room.own_user_id();
-            if asked.len() >= AT_MOST || is_much || asked.contains_key(&key) {
+            if under_way >= AT_MOST || is_much || asked.contains_key(&key) {
                 return;
             }
             asked.insert(key.clone(), (Instant::now(), Some(sender.to_owned())));
@@ -120,13 +131,7 @@ impl Active {
                     let found = backup.restore_one(room, session).await;
                     drop(turn);
                     match found.map_err(Error::from) {
-                        Ok(true) => {
-                            let mut asked = missing.asked.lock().expect("not poisoned");
-                            if let Some((_, from)) = asked.get_mut(&key) {
-                                *from = None;
-                            }
-                            return;
-                        }
+                        Ok(true) => return missing.is_done(&key),
                         Ok(false) => break,
                         Err(error) => {
                             tracing::info!("The backup didn't give a key: {error}");
@@ -138,6 +143,7 @@ impl Active {
                     tokio::time::sleep(Duration::from_secs(later)).await;
                 }
             }
+            missing.is_done(&key);
         });
     }
 }
