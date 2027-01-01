@@ -2044,8 +2044,31 @@ async fn everyone_in_calls(room: &Room) -> Result<Vec<InCall>> {
         let is_out = user == room.own_user_id() && out.contains(device);
         joined.contains(user) && !intruders.contains(user) && !strangers.contains(user) && !is_out
     });
+    let gone = without_a_device(room, &all).await;
+    all.retain(|one| !gone.contains(&one.member));
     all.sort_by(|a, b| (a.since, &a.member).cmp(&(b.since, &b.member)));
     Ok(all)
+}
+
+/// Whose device isn't among its owner's any more. Somebody who loses a phone in a call and removes it says no
+/// goodbye there, and the server takes its own back with the device: the call would go on for hours. The list
+/// of somebody's devices can be a moment behind, so whoever just came counts.
+async fn without_a_device(room: &Room, all: &[InCall]) -> HashSet<Member> {
+    const KNOWN_BY_THEN: u64 = 2 * 60 * 1000;
+    let client = room.client();
+    let (encryption, now) = (client.encryption(), crate::clock::there());
+    let mut gone = HashSet::new();
+    for InCall { since, member, .. } in all {
+        if Some(&*member.user) == client.user_id() || since.saturating_add(KNOWN_BY_THEN) > now {
+            continue;
+        }
+        let device = encryption.get_device(&member.user, &member.device).await;
+        // If it can't be read right now, nobody knows.
+        if matches!(device, Ok(None)) {
+            gone.insert(member.clone());
+        }
+    }
+    gone
 }
 
 /// The calls that somebody declined or gave up, by the event that rang, and who did it.

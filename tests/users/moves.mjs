@@ -195,6 +195,8 @@ export const MOVES = {
       if (room === other) return
       await at(g, room)
       await g.field.fill(text)
+      // Words that change a message aren't a draft.
+      const { editing } = await g.look()
       await wait(pause)
       await g.enter(other)
       await wait(300)
@@ -205,7 +207,7 @@ export const MOVES = {
       const late = !kept && (await until(async () => (await g.look()).draft === text, 3000))
       const saved = kept ? undefined : await g.page.evaluate((room) => window.ear.run('timeline.open', { room }).then(({ draft }) => draft, String), room).catch(String)
       await g.field.fill('')
-      if (!kept) return { finding: 'draft-lost', words: 'A half-written message is gone after a look into another chat', seen: { draft, text, pause, saved, late: Boolean(late) } }
+      if (!kept) return { finding: 'draft-lost', words: 'A half-written message is gone after a look into another chat', seen: { draft, text, pause, saved, editing, late: Boolean(late) } }
     },
   },
   attach: {

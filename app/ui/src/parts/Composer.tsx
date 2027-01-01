@@ -39,6 +39,7 @@ function lateFiles(room: RoomSummary, files: File[]) {
 }
 let written = 0
 
+const CHANGE_WAITS = 'Your change isn’t saved yet. It waits there until you choose “Edit” again.'
 const CHANGED_ELSEWHERE = 'You changed this message on another device meanwhile. Look at it there above. If you save again, your words here replace it.'
 
 export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, called }: { room: RoomSummary; /** When the message that somebody was changing went away. */ cut: number; info: RoomInfo | null; editing: Editing; asItIs?: Item; onEditing: (editing: Editing) => void; nameOf: (user: string) => string; called: (user: string, name?: string | null) => string }) {
@@ -208,7 +209,7 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
     if (editing && was?.kind === 'edit' && !again && text.trim() && text !== was.item.text) {
       // The server can have it since, and then it has another name.
       keepChange(nameOfItem(shown.current && isSame(shown.current, was.item) ? shown.current : was.item), room.id, text, was.item.text ?? '', mentions.current)
-      say('Your change isn’t saved yet. It waits there until you choose “Edit” again.')
+      say(CHANGE_WAITS)
     }
     // “Edit” again, on the message that is being changed: what stands in the box goes on.
     const goesOnHere = again && text !== was!.item.text && !halfChanged.has(nameOfItem(editing.item))
@@ -254,7 +255,10 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
   useEffect(() => () => {
     latest.current.here = false
     const { editing, text, asItIs } = latest.current
-    if (editing?.kind === 'edit' && text.trim() && text !== editing.item.text) keepChange(nameOfItem(asItIs ?? editing.item), room.id, text, editing.item.text ?? '', mentions.current)
+    if (editing?.kind === 'edit' && text.trim() && text !== editing.item.text) {
+      keepChange(nameOfItem(asItIs ?? editing.item), room.id, text, editing.item.text ?? '', mentions.current)
+      if (halfChanged.has(nameOfItem(asItIs ?? editing.item))) say(CHANGE_WAITS)
+    }
     if (!(editing?.kind === 'edit' ? kept.current : text).trim()) namedIn(room.id).clear()
     keepDraft(room.id, latest.current.editing?.kind === 'edit' ? kept.current : latest.current.text, 0)
     if (typed.current) run('timeline.typing', { room: room.id, on: false }).catch(() => {})
