@@ -351,6 +351,7 @@ function FullCall({ now }: { now: Call }) {
     <section ref={box} tabIndex={-1} className="call" data-pictures={anyPicture} data-voice={!anyPicture && others.length <= 1} role="dialog" aria-label={`Call with ${now.name}`} data-testid="call" data-status={now.status}>
       <header>
         <button type="button" className="call-small" onClick={() => call.set({ ...now, small: true })} aria-label="Make the call small"><ChevronDown size={22} aria-hidden /></button>
+        <span className="unseen" role="status">{unread > 0 && (unread === 1 ? '1 new message' : `${unread} new messages`)}</span>
         {unread > 0 && <button type="button" className="call-unread" onClick={() => { call.set({ ...now, small: true }); void openChat(now.room) }}><MessageCircle size={15} aria-hidden /> {unread === 1 ? '1 new message' : `${unread} new messages`}</button>}
         <div className="call-head">
           <b>{now.name}</b>
