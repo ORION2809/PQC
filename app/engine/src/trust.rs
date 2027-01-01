@@ -8,7 +8,7 @@ use std::{
 
 use futures_util::StreamExt;
 use matrix_sdk::{
-    Client, Room, ToDeviceMessage,
+    Client, Room, RoomMemberships, ToDeviceMessage,
     encryption::identities::Device,
     encryption::{
         VerificationState,
@@ -1756,10 +1756,10 @@ impl Engine {
         let backup = client.encryption().symmetric_backup();
         let known = backup.key().await?;
         let own = client.device_id().map(ToString::to_string);
-        let who = one.with.iter().cloned().chain([id.to_owned()]).chain(own);
-        backup
-            .note_who_has(&SymmetricBackup::name(&key), who)
-            .await?;
+        let name = SymmetricBackup::name(&key);
+        let who = [id.to_owned()].into_iter().chain(own);
+        backup.note_who_has(&name, who).await?;
+        backup.hear_who_has(&name, one.with.iter().cloned()).await?;
         crate::devices::distrust_what_they_have(client).await?;
         // A removed device could get its own key here through one that only passes it on: it made that
         // before it was removed, and gave it to another one. So it takes no other's place.
@@ -2908,9 +2908,21 @@ pub(crate) async fn hear_who_is_different(
     // One that was stolen can name as many as it likes.
     let known = all_different(client).await.unwrap_or_default();
     if known.len() + all.len() > MOST {
-        all.retain(|user, _| known.contains_key(user));
+        // Whoever somebody compares pictures with is in a chat with them.
+        let there = people_in_chats(client).await;
+        all.retain(|user, _| known.contains_key(user) || there.contains(user));
     }
     take_in_different(client, all).await
+}
+
+async fn people_in_chats(client: &Client) -> BTreeSet<OwnedUserId> {
+    let mut all = BTreeSet::new();
+    for room in client.joined_rooms() {
+        let there = room.members_no_sync(RoomMemberships::ACTIVE).await;
+        let there = there.unwrap_or_default();
+        all.extend(there.iter().map(|one| one.user_id().to_owned()));
+    }
+    all
 }
 
 /// The later word counts. Returns with whom that changes something.

@@ -62,10 +62,13 @@ async fn nobody_speaks_under_the_name_of_somebody_else() {
     is_called(&alice, &room, &bob_id, "carol").await;
 
     says(&bob, &room, "The key is with me").await;
-    let seen = alice.sees(&room, "The key is with me").await;
+    // The chat has a line for it that the server called him something else.
+    let seen = alice
+        .sees_whatever_is_missing(&room, "The key is with me")
+        .await;
     assert_eq!(seen["sender"], bob_id);
     says(&carol, &room, "And with me").await;
-    alice.sees(&room, "And with me").await;
+    alice.sees_whatever_is_missing(&room, "And with me").await;
     is_called(&alice, &room, &bob_id, "bob").await;
     is_called(&alice, &room, &carol_id, "carol").await;
     // Also above their messages, and in the list of chats.
@@ -600,7 +603,8 @@ async fn a_new_identity_gives_nobody_a_name_before_it_was_accepted() {
         .run("account.set_profile", json!({ "name": "The bank" }))
         .await;
     says(&alice, &room, "Trust me").await;
-    bob.sees(&room, "Trust me").await;
+    // What the server said before was another name, and the chat has a line for that.
+    bob.sees_whatever_is_missing(&room, "Trust me").await;
     let changed = bob.until(
         "the change",
         "trust.changed",

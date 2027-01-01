@@ -83,6 +83,8 @@ const BOOK: &str = "nacre.let_in.";
 /// The groups that this device had before it kept books are noted once.
 pub(crate) const STARTED: &[u8] = b"nacre.let_in";
 /// The people of groups that are being made, in case the app ends before the server's answer.
+/// The chats that were there when this began.
+const STARTS_WITH: &[u8] = b"nacre.let_in.starts_with";
 const BEGUN: &[u8] = b"nacre.let_in.being_made";
 /// Nobody is let in so often. A word that says so counts for nothing, for everybody alike.
 const MOST: u64 = 1 << 40;
@@ -487,6 +489,9 @@ struct Book {
     /// The chat was here before there were books: whoever is in it then belongs in it.
     #[serde(default)]
     from_before: bool,
+    /// Who was in it then, and since when, as long as another device's note counts instead.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    were_here: Vec<(OwnedUserId, Option<u64>)>,
     /// Those who were in it then.
     #[serde(default)]
     old: BTreeSet<OwnedUserId>,
@@ -680,20 +685,20 @@ impl Book {
     }
 
     /// The chat was here before there were books, and these are in it.
-    fn were_there(&mut self, there: &[RoomMember], own: &UserId) {
-        for member in there {
-            let user = member.user_id();
-            if user != own && !self.words.has(user) {
-                self.words.let_in(user);
+    fn were_there(&mut self, there: Vec<(OwnedUserId, Option<u64>)>, own: &UserId) {
+        for (user, since) in there {
+            if user != own && !self.words.has(&user) {
+                self.words.let_in(&user);
                 // They can have left while this device was away, and the news of it comes later than this.
-                match since(member) {
-                    Some(at) => self.words.at.insert(user.to_owned(), at.min(right_now())),
-                    None => self.words.at.remove(user),
+                match since {
+                    Some(at) => self.words.at.insert(user.clone(), at.min(right_now())),
+                    None => self.words.at.remove(&user),
                 };
-                self.old.insert(user.to_owned());
+                self.old.insert(user);
             }
         }
         self.from_before = false;
+        self.were_here.clear();
     }
 
     /// Those who were just there, before there were books. That's what the server said back then.
@@ -1401,6 +1406,10 @@ impl Book {
         self.take_in(&said.words.clone().until(now), &heard);
         self.settle();
         for out in out.into_iter().take(MOST_OUT) {
+            // One that isn't the user's any more could name so many that those who were there don't fit.
+            if !before.inside.contains_key(&out.user) && !before.outside.contains_key(&out.user) {
+                continue;
+            }
             let at = out.at.min(now);
             self.say_out_too(Out {
                 at,
@@ -1518,7 +1527,16 @@ pub(crate) async fn start(client: &Client) -> Result<()> {
     {
         return Ok(());
     }
-    for room in client.joined_rooms() {
+    // It can end in the middle, and go on at the next start. Chats that came since aren't from before.
+    let mut begins_with: Option<BTreeSet<OwnedRoomId>> = load(client, STARTS_WITH).await?;
+    if begins_with.is_none() {
+        let all = client.joined_rooms().into_iter();
+        begins_with = Some(all.map(|room| room.room_id().to_owned()).collect());
+        save(client, STARTS_WITH, &begins_with).await?;
+    }
+    let begins_with = begins_with.unwrap_or_default();
+    let rooms = client.joined_rooms().into_iter();
+    for room in rooms.filter(|room| begins_with.contains(room.room_id())) {
         // Nobody noted yet whom a chat for two is with if nothing was written there from here. With a book it
         // would be a group from now on.
         if crate::rooms::note_if_for_two(&room).await? {
@@ -1526,17 +1544,21 @@ pub(crate) async fn start(client: &Client) -> Result<()> {
             continue;
         }
         // What this device had before it asks the server again. If it doesn't know everyone, it has to ask.
-        let there = match room.are_members_synced() && own_note(&room).await?.is_none() {
-            true => Some(room.members_no_sync(RoomMemberships::ACTIVE).await?),
+        let there = match room.are_members_synced() {
+            true => Some(here_by_now(&room).await?),
             false => None,
         };
+        // What another device noted counts more, if it turns out that it was one of the user's.
+        let is_noted = own_note(&room).await?.is_some();
         // This can have failed at the first start, for example because the disk was full. What is known of a
         // group since then isn't from before.
         change(&room, |book| {
             if *book == Book::default() {
                 book.from_before = true;
-                if let Some(there) = &there {
-                    book.were_there(there, room.own_user_id());
+                match &there {
+                    Some(there) if is_noted => book.were_here = there.clone(),
+                    Some(there) => book.were_there(there.clone(), room.own_user_id()),
+                    None => (),
                 }
             }
         })
@@ -1550,6 +1572,15 @@ async fn start_timer(room: &Room) {
     if let Err(error) = crate::timer::start(room).await {
         tracing::warn!("How long messages stayed in a chat isn't known: {error}");
     }
+}
+
+/// The people in a group, as the server says, and since when.
+async fn here_by_now(room: &Room) -> Result<Vec<(OwnedUserId, Option<u64>)>> {
+    let there = room.members_no_sync(RoomMemberships::ACTIVE).await?;
+    let all = there.iter();
+    Ok(all
+        .map(|one| (one.user_id().to_owned(), since(one)))
+        .collect())
 }
 
 /// When the server says that they came, or left.
@@ -3061,14 +3092,22 @@ async fn learn_from(
             }
             None => false,
         };
-        if !noted && !room.are_members_synced() {
+        let were_here = book.were_here.clone();
+        if !noted && were_here.is_empty() && !room.are_members_synced() {
             let _ = crate::error::soon(room.sync_members()).await;
         }
         if noted {
-            book = change(room, |book| book.from_before = false).await?;
+            book = change(room, |book| {
+                book.from_before = false;
+                book.were_here.clear();
+            })
+            .await?;
+        } else if !were_here.is_empty() {
+            // By now the server can have put somebody else into it.
+            book = change(room, |book| book.were_there(were_here.clone(), own)).await?;
         } else if room.are_members_synced() {
-            let there = room.members_no_sync(RoomMemberships::ACTIVE).await?;
-            book = change(room, |book| book.were_there(&there, own)).await?;
+            let there = here_by_now(room).await?;
+            book = change(room, |book| book.were_there(there.clone(), own)).await?;
         }
     }
     if book == Book::default() {

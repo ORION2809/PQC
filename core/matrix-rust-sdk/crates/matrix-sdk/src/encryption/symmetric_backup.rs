@@ -523,6 +523,25 @@ impl SymmetricBackup {
         name: &str,
         devices: impl IntoIterator<Item = String>,
     ) -> Result<()> {
+        self.note_who_has_it(name, devices, usize::MAX).await
+    }
+
+    /// The same, if only another device says so. It can name as many as it likes,
+    /// and they don't keep out those that this one knows of by itself.
+    pub async fn hear_who_has(
+        &self,
+        name: &str,
+        devices: impl IntoIterator<Item = String>,
+    ) -> Result<()> {
+        self.note_who_has_it(name, devices, MOST_DEVICES).await
+    }
+
+    async fn note_who_has_it(
+        &self,
+        name: &str,
+        devices: impl IntoIterator<Item = String>,
+        most: usize,
+    ) -> Result<()> {
         if !is_name(name) {
             return Ok(());
         }
@@ -534,7 +553,7 @@ impl SymmetricBackup {
             None => BTreeSet::new(),
         };
         for device in devices.into_iter().filter(|device| device.len() <= 255) {
-            if these.len() < MOST_DEVICES {
+            if these.len() < most {
                 these.insert(device);
             }
         }
@@ -1461,6 +1480,15 @@ mod tests {
             backup.note_who_has(&other, out("LOST")).await.unwrap();
         }
         assert_eq!(backup.who_has(&SymmetricBackup::name(&two)).await.unwrap(), out("PHONE"));
+
+        // Nor does another device fill that with names, so that a removed one doesn't fit any more.
+        let name = SymmetricBackup::name(&two);
+        let many = (0..2 * MOST_DEVICES).map(|one| format!("D{one}"));
+        backup.hear_who_has(&name, many).await.unwrap();
+        assert_eq!(backup.who_has(&name).await.unwrap().len(), MOST_DEVICES);
+        backup.note_who_has(&name, out("GONE")).await.unwrap();
+        backup.distrust_what_they_have(&out("GONE")).await.unwrap();
+        assert_eq!(backup.distrusted_key().await.unwrap(), Some(name));
     }
 
     /// A new device takes what is in the backup, and hears only then that

@@ -475,7 +475,8 @@ impl Change {
         let there = there.map(shortened).unwrap_or_default();
         let before = match &self.before {
             Some(before) => before.clone(),
-            None if there.is_empty() => user.to_string(),
+            // It's their first one. Nobody knew them by another.
+            None if there.is_empty() => return None,
             None => there.clone(),
         };
         (there != self.now && before != self.now).then(|| NewName {
@@ -741,7 +742,8 @@ mod tests {
         );
         // The first one that they ever said.
         assert_eq!(before(line(None, Some("Mal"))), some("Mal"));
-        assert_eq!(before(line(None, None)), some("@mallory:x"));
+        // Nobody knew them by another one.
+        assert_eq!(before(line(None, None)), None);
         // The server has a line for it.
         assert_eq!(before(line(Some("Mallory"), Some(" Dave Jones"))), None);
     }

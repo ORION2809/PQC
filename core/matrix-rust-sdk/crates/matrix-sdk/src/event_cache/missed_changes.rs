@@ -156,7 +156,7 @@ impl EventCacheInner {
             }
 
             let mut left = BTreeSet::new();
-            let mut without_key = false;
+            let mut without_key = BTreeSet::new();
             // Whom the homeserver still ignores for our user it leaves out of
             // every answer. It can hear later than this device that they aren't
             // ignored any more.
@@ -171,14 +171,16 @@ impl EventCacheInner {
                 }
                 match self.look_for_missed_changes_of(&client, user, again).await {
                     Outcome::Done => continue,
-                    Outcome::WithoutKey => without_key = true,
+                    Outcome::WithoutKey => drop(without_key.insert(user.clone())),
                     Outcome::Failed => (),
                 }
                 left.insert(user.clone());
             }
-            tries += usize::from(without_key);
+            tries += usize::from(!without_key.is_empty());
             if tries >= TRIES_WITHOUT_KEY {
-                left.clear();
+                // The others weren't asked about yet.
+                left.retain(|user| !without_key.contains(user));
+                tries = 0;
             }
             if left != waiting {
                 waiting = left;

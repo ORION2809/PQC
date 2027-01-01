@@ -272,12 +272,14 @@ impl Store {
     }
 
     pub(crate) async fn set_last_sent(&self, room_id: &RoomId, places: &[String]) -> Result<()> {
-        // Then some of them aren't known any more.
-        if places.is_empty() || places.len() >= TRIES {
+        if places.is_empty() {
             return Ok(());
         }
+        // The one that the server took is the newest. If it refused it often enough before
+        // that, nobody would ever hear of this message otherwise.
+        let newest = &places[places.len().saturating_sub(TRIES - 1)..];
         let key = key("last-sent", &[room_id.as_bytes()]);
-        self.set_custom_value(&key, places.join(" ").into_bytes()).await
+        self.set_custom_value(&key, newest.join(" ").into_bytes()).await
     }
 
     /// The room is deleted here. Whoever knows it could see by these that this

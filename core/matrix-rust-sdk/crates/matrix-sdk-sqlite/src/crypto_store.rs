@@ -282,7 +282,9 @@ impl SqliteCryptoStore {
         }
         conn.with_immediate_transaction(move |txn| {
             for (new, old) in &changed {
-                txn.execute("UPDATE OR REPLACE kv SET key = ?1 WHERE key = ?2", (new, old))?;
+                // One that is there under its hidden name already is newer: an app from before wrote this one after that.
+                txn.execute("UPDATE OR IGNORE kv SET key = ?1 WHERE key = ?2", (new, old))?;
+                txn.execute("DELETE FROM kv WHERE key = ?1", (old,))?;
             }
             Ok::<_, Error>(())
         })

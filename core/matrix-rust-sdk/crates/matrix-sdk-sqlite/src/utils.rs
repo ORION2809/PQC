@@ -639,9 +639,10 @@ pub(crate) trait SqliteKeyValueStoreConnExt {
     /// Removes the current key and value if exists.
     fn clear_kv(&self, key: &str) -> rusqlite::Result<()>;
 
-    /// Set the version of the database.
+    /// Set the version of the database. The first apps opened one with a higher number all the same, and missed
+    /// what they didn't understand in it. They refuse one that takes two bytes.
     fn set_db_version(&self, version: u8) -> rusqlite::Result<()> {
-        self.set_kv("version", &[version])
+        self.set_kv("version", &[version, 0])
     }
 }
 
@@ -734,7 +735,7 @@ pub(crate) trait SqliteKeyValueStoreAsyncConnExt: SqliteAsyncConnExt {
 
         if kv_exists {
             match self.get_kv("version").await.map_err(OpenStoreError::LoadVersion)?.as_deref() {
-                Some([v]) => Ok(*v),
+                Some([v] | [v, 0]) => Ok(*v),
                 Some(_) => Err(OpenStoreError::InvalidVersion),
                 None => Err(OpenStoreError::MissingVersion),
             }

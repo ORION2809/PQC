@@ -280,8 +280,8 @@ async fn test_a_message_names_the_one_before_it_with_all_its_names() {
         (names(&[]), Value::Null),
         (names(&["a:1"]), json!("a:1")),
         (names(&["a:2", "a:3"]), json!(["a:2", "a:3"])),
-        // Nobody knows all of them any more, so the one before it stays.
-        (many, json!(["a:2", "a:3"])),
+        // A server that refuses it so often doesn't keep it from being named.
+        (many.clone(), json!(many[1..])),
     ]
     .into_iter()
     .enumerate()

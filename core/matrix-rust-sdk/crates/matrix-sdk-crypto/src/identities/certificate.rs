@@ -577,7 +577,8 @@ impl HybridIdentity {
 
         let mut known = self.clone();
         known.weigh_told(&note);
-        if self.heard.is_none() && known == before {
+        // One that changes nothing now can count once a later one comes.
+        if self.heard.is_none() && known == before && before.pinned == Some(note.fingerprint) {
             return false;
         }
         let heard = self.heard.get_or_insert_with(|| Heard {
@@ -639,7 +640,11 @@ impl HybridIdentity {
         } else {
             let of_it = words.iter().filter(counts).map(|word| &word.note);
             let of_it = of_it.filter(|note| Some(note.fingerprint) == known.pinned);
-            let said = of_it.max_by_key(|note| (note.by_user, note.since, &note.earlier));
+            // Whoever went on with them first knew best who they were before.
+            let first = |note: &&Note| {
+                (note.by_user, std::cmp::Reverse(note.since), note.earlier.clone())
+            };
+            let said = of_it.max_by_key(first);
             if let Some(note) = said {
                 let earlier = note.earlier.iter().rev().take(MOST_EARLIER).rev();
                 known.earlier = earlier.copied().collect();

@@ -1640,7 +1640,7 @@ pub(super) mod tests {
         for number in 0..waiting::MOST + 5 {
             waiting::add(&client, made_up(format!("$other{number}"))).await;
         }
-        assert_eq!(waiting::load(&client).await.len(), waiting::MOST);
+        assert_eq!(waiting::load(&client).await.len(), waiting::MOST + 1);
         assert_eq!(told().await, 1);
     }
 

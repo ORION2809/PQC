@@ -27,7 +27,7 @@ use matrix_sdk::{
 };
 use matrix_sdk_base::crypto::{CollectStrategy, KnownAs};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 use crate::{
@@ -1259,7 +1259,33 @@ async fn tell(client: &Client, devices: &[&Device]) -> Result<BTreeSet<OwnedDevi
 
 /// Those that it didn't reach.
 async fn send(client: &Client, devices: Vec<&Device>, known: &Known) -> Result<Vec<OwnedDeviceId>> {
+    if known.out.is_empty() {
+        let with = with_who_is_out(client, known).await?;
+        return send_as(client, devices, KIND, &with).await;
+    }
     send_as(client, devices, KIND, known).await
+}
+
+/// The newest removals go along with everything else. By itself that is said a few times only, and the server sees when:
+/// it could drop just these, and the others would go on giving a removed device everything.
+async fn with_who_is_out(client: &Client, known: &Known) -> Result<Value> {
+    const MOST: usize = 10;
+    let (out, since) = devices::who_is_out(client).await?;
+    let mut newest: Vec<_> = out.into_iter().collect();
+    newest.sort_by_key(|(_, at)| std::cmp::Reverse(*at));
+    newest.truncate(MOST);
+    let out = newest.into_iter().collect();
+    let who = Known {
+        out_since: of_these(&since, &out),
+        out_here: removed_here(&devices::removed_here(client).await?, &out),
+        out,
+        ..Known::default()
+    };
+    let (mut all, who) = (serde_json::to_value(known)?, serde_json::to_value(&who)?);
+    if let (Value::Object(all), Value::Object(who)) = (&mut all, who) {
+        all.extend(who);
+    }
+    Ok(all)
 }
 
 pub(crate) async fn send_as(
@@ -1543,7 +1569,7 @@ async fn change_told(client: &Client, change: impl FnOnce(&mut Told)) -> Result<
     Ok(())
 }
 
-/// More people than anybody knows. The device that says it can be the one that is about to be removed,
+/// More people than anybody knows, for each device. The one that says it can be the one that is about to be removed,
 /// and this is read whenever something is sent.
 const MOST_PEOPLE: usize = 10_000;
 /// Of so many devices it's known what they say about somebody.
@@ -1560,6 +1586,9 @@ fn take_in_people(all: &mut Told, by: &str, said: u64, more: People, now: u64) {
         });
         !words.0.is_empty()
     });
+    // One that names thousands who aren't there doesn't keep out what the others say.
+    let of_this = all.values().filter(|words| words.0.contains_key(by));
+    let mut of_this = of_this.count();
     for (user, known) in more {
         if known.is_never(now) {
             continue;
@@ -1570,9 +1599,11 @@ fn take_in_people(all: &mut Told, by: &str, said: u64, more: People, now: u64) {
                 .chain(&known.earlier)
                 .chain(known.through.iter().map(|(by, _)| by))
                 .all(|name| name.len() <= 100);
-        if !is_short || !all.contains_key(&user) && all.len() >= MOST_PEOPLE {
+        let is_new = !all.get(&user).is_some_and(|words| words.0.contains_key(by));
+        if !is_short || is_new && of_this >= MOST_PEOPLE {
             continue;
         }
+        of_this += usize::from(is_new);
         let words = &mut all.entry(user).or_default().0;
         if !words.contains_key(by) && words.len() >= MOST_WORDS {
             let oldest = words
@@ -1984,6 +2015,10 @@ mod tests {
             take_in_people(&mut all, &format!("D{device}"), 1, one.into(), 10);
         }
         assert_eq!(all[&user(1)].0.len(), MOST_WORDS);
+        // Nor does that keep out whom another one names.
+        let one = [(user(MOST_PEOPLE + 9), as_whom("Carol", 0))];
+        take_in_people(&mut all, "LAPTOP", 1, one.into(), 10);
+        assert!(all.contains_key(&user(MOST_PEOPLE + 9)));
     }
 
     #[test]
