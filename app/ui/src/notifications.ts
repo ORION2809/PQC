@@ -327,7 +327,9 @@ function post(room: RoomSummary, body: string, tag: string, quiet = false, stays
   if (!on || !('Notification' in window) || Notification.permission !== 'granted') return
   // Somebody can take the name of a person or a group that's in the list already.
   const twin = show_content && sameNames(rooms.get() ?? []).has(room.contact ?? room.id)
-  const title = !show_content ? 'Nacre' : twin ? `${room.name} (${whose(room)})` : room.name
+  // Nobody has said yes to whoever invites, so their name alone says nothing.
+  const from = room.invited ? room.inviter?.user_id : twin ? whose(room) : undefined
+  const title = !show_content ? 'Nacre' : from ? `${room.name} (${from})` : room.name
   // Without a name for the sound, Windows and a Mac show it in silence.
   const sound = !quiet && inApp && !PHONE && !LINUX && { sound: /Windows/.test(navigator.userAgent) ? 'Default' : 'NSUserNotificationDefaultSoundName' }
   const words = { body: LINUX ? unmarked(body) : body, ...(PHONE && !APPLE_TOUCH && { largeBody: body }), tag, silent: quiet, ...sound }

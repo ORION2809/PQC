@@ -2052,9 +2052,20 @@ async fn summary(room: &Room) -> Value {
         room.num_unread_mentions() + u64::from(is_missed_call(room, &preview, at).await)
     };
 
+    let name = long("the name of a chat", name(room)).await;
+    let own = room.own_user_id();
+    let twin = looks::passes_for_more(&name)
+        || contact.as_ref().is_some_and(|contact| {
+            if !invited {
+                names::note_contact(own, contact, &name);
+            }
+            names::is_of_somebody_else(own, contact, &name)
+        });
+
     json!({
         "id": room.room_id(),
-        "name": long("the name of a chat", name(room)).await,
+        "name": name,
+        "twin": twin,
         "avatar": long("the picture of a chat", avatar(room, contact.as_deref())).await,
         "left": left,
         "blocked": blocked,
@@ -2612,7 +2623,7 @@ async fn has_a_twin(room: &Room, user: &UserId, name: Option<&str>) -> bool {
     let Some(name) = name else {
         return false;
     };
-    if looks::passes_for_more(name) {
+    if looks::passes_for_more(name) || names::is_of_a_contact(room.own_user_id(), user, name) {
         return true;
     }
     if room.active_members_count() <= 2 {

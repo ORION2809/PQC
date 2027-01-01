@@ -144,6 +144,8 @@ impl News {
 
 /// How many different reactions of one person to one message are shown.
 const MOST_REACTIONS: usize = 20;
+/// The signs of one reaction. A family with its joiners has seven.
+const LONGEST_REACTION: usize = 12;
 
 /// Who looks at a chat, and whose messages they don't want to see.
 ///
@@ -518,7 +520,7 @@ impl Engine {
                 let timeline = self.timeline(&active, &args.room).await?;
                 self.may_queue(timeline.room()).await?;
                 let key = args.key.as_deref().unwrap_or_default();
-                if key.is_empty() || key.chars().count() > 12 {
+                if key.is_empty() || key.chars().count() > LONGEST_REACTION {
                     return Err(Error::bad_request("Pick an emoji."));
                 }
                 let id = sent::name_now(&active, &timeline, args.id()?).await;
@@ -1851,7 +1853,8 @@ fn event_json(event: &EventTimelineItem, reader: &Reader) -> Value {
             });
             (key, people)
         })
-        .filter(|(_, people)| !people.is_empty())
+        // Whoever presses one says the same, and only its beginning is shown.
+        .filter(|(key, people)| !people.is_empty() && key.chars().count() <= LONGEST_REACTION)
         .map(|(key, people)| json!({ "key": key, "mine": people.contains(&reader.own), "people": people }))
         .collect();
     let read_by: Vec<_> = event

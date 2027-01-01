@@ -125,7 +125,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, w
   const react = (key: string) => void attempt(run('timeline.react', { ...which, key }))
   const name = item.name ?? nameOf(item.sender)
 
-  if (item.kind === 'call') return ended === 'met' ? null : <CallNote item={item} words={callWords(item, name, direct, ended)} missed={direct && ended === 'missed'} />
+  if (item.kind === 'call') return ended === 'met' ? null : <CallNote item={item} words={callWords(item, direct || !item.sender ? name : called(item.sender, item.name), direct, ended)} missed={direct && ended === 'missed'} />
 
   const isMessage = item.kind === 'message'
   const bare = isMessage && item.type === 'text' && isOnlyEmoji(item.text ?? '') && !item.reply

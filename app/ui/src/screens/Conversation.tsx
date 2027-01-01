@@ -10,7 +10,7 @@ import { countsAsUnread, gist, inOneLine, isBubble, people, day, keysOf, withDay
 import { twins } from '../names'
 import { goesInOrOut, howCallsEnded } from '../ended'
 import { inView, isCovered, OPEN_WINDOWS } from '../system'
-import { type Absence, absences, answerOf, app, attempt, cameAsleep, chats, connection, draftOf, followed, identities, keepAnswer, keyNews, keepDraft, lastSleep, leftOver, loadOlder, markRead, NEW_AT_MOST, notToBeSent, openChat, openRoom, say, shorten, stillWaits, today, typing, useOne, usePart, useStore, waitingVoice, waitsThere, wantedEvent } from '../store'
+import { type Absence, absences, answerOf, app, attempt, cameAsleep, chats, connection, draftOf, followed, identities, keepAnswer, keyNews, keepDraft, lastSleep, leftOver, loadOlder, markRead, NEW_AT_MOST, notToBeSent, openChat, openRoom, say, shorten, stillWaits, today, typing, useOne, usePart, useStore, waitingVoice, waitsThere, wantedEvent, rooms } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
 
@@ -161,7 +161,9 @@ function OpenChat({ room }: { room: RoomSummary }) {
   /** Those who left still have their name in reactions, under “Read by” and where somebody named them. */
   const known = useMemo(() => new Map<string, string>([...(JSON.parse(wrote) as [string, string][]), ...names]), [names, wrote])
   const nameOf = useCallback((user: string) => known.get(user) ?? shortName(user), [known])
-  const same = useMemo(() => twins([...names, ...(JSON.parse(wrote) as [string, string][])].map(([user, name]) => ({ user, name }))), [names, wrote])
+  /** Somebody in a group can take the name of a person whom they know from elsewhere. */
+  const contacts = usePart(rooms, (list) => JSON.stringify((list ?? []).filter((one) => one.contact && !one.invited).map((one) => [one.contact, one.name])))
+  const same = useMemo(() => twins([...names, ...(JSON.parse(wrote) as [string, string][]), ...(JSON.parse(contacts) as [string, string][])].map(([user, name]) => ({ user, name }))), [names, wrote, contacts])
   /** With the address, if someone could take them for another person. */
   const called = useCallback((user: string, name?: string | null) => `${names.get(user) ?? name ?? nameOf(user)}${same.has(user) ? ` (${user})` : ''}`, [names, nameOf, same])
   const contact = info?.direct ? info.people.find((person) => !person.me) : undefined
@@ -184,9 +186,9 @@ function OpenChat({ room }: { room: RoomSummary }) {
   useEffect(() => void reload(), [memberEvents, room.direct, room.people, room.name, room.avatar, details, reload])
 
   const status = writing.length
-    ? writing.length === 1 ? `${room.direct ? '' : `${called(writing[0])} is `}typing` : `${writing.length} people are typing`
+    ? writing.length === 1 ? `${!room.direct ? `${called(writing[0])} is ` : room.contact && (room.twin || same.has(room.contact)) ? `${room.contact} · ` : ''}typing` : `${writing.length} people are typing`
     : room.direct ? `${contact?.verified ? 'Verified · ' : ''}${contact?.user_id ?? room.contact ?? ''}` : people(!info ? room.people : info.complete === false ? Math.max(room.people, info.people.length) : info.people.length, room.over)
-  const tone = writing.length ? 'writing' : wary ? 'wary' : contact?.verified ? 'safe' : ''
+  const tone = wary ? 'wary' : writing.length ? 'writing' : contact?.verified ? 'safe' : ''
 
   return (
     <>
@@ -198,7 +200,7 @@ function OpenChat({ room }: { room: RoomSummary }) {
             <span>
               <b>{room.name}</b>
               <small className={tone}>
-                {!writing.length && (wary ? <ShieldAlert size={13} aria-hidden /> : contact?.verified ? <ShieldCheck size={13} aria-hidden /> : <Shield size={13} aria-hidden />)}
+                {wary ? <ShieldAlert size={13} aria-hidden /> : writing.length ? null : contact?.verified ? <ShieldCheck size={13} aria-hidden /> : <Shield size={13} aria-hidden />}
                 {status}
                 {writing.length > 0 && <Dots />}
               </small>

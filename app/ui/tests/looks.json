@@ -59,6 +59,46 @@
   [
    "Ann",
    "Ann󠂀"
+  ],
+  [
+   "Mia K.",
+   "Mia K"
+  ],
+  [
+   "Ann-Marie",
+   "Ann‑Marie"
+  ],
+  [
+   "Ann-Marie",
+   "Ann‐Marie"
+  ],
+  [
+   "O'Brien",
+   "O’Brien"
+  ],
+  [
+   "Alice",
+   "Alice𝅙"
+  ],
+  [
+   "Alice",
+   "Alice￼"
+  ],
+  [
+   "Mia K.",
+   "Mia Kꓸ"
+  ],
+  [
+   "Marnie",
+   "Mamie"
+  ],
+  [
+   "Will",
+   "VVill"
+  ],
+  [
+   "David",
+   "clavid"
   ]
  ],
  "others": [
@@ -84,7 +124,11 @@
   ],
   [
    "Mia K.",
-   "Mia K"
+   "Mia R."
+  ],
+  [
+   "Ann | Ben",
+   "Ann Ben"
   ]
  ],
  "with_address": [
@@ -92,12 +136,27 @@
   "yоu",
   "Y o u",
   "@ann:x.org",
-  "Ann @ann:x"
+  "Ann @ann:x",
+  "You!",
+  "‍",
+  "...",
+  "Nacre",
+  "Nаcre Support",
+  "support",
+  "Adm1n",
+  "Alice left the group. Bob",
+  "Alice: Bob",
+  "The one who \"left\"",
+  "A name that goes on for so long that it is a sentence"
  ],
  "fine": [
   "Yousef",
   "ann@x.org",
   "Ann",
-  "You!"
+  "Mia K. Brown",
+  "St. John",
+  "Dr. No",
+  "Servane",
+  "J.R.R. Tolkien"
  ]
 }

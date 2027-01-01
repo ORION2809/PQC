@@ -10,8 +10,10 @@ with which the app makes it, or none are taken.
 """
 
 import json
+import re
 
 from synapse.module_api.errors import Codes, SynapseError
+from synapse.spam_checker_api import RegistrationBehaviour
 
 CALL = "org.matrix.msc3401.call.member"
 # Everything that the app keeps in a chat. Whoever may write more than others, or is one of two, could
@@ -62,6 +64,8 @@ EVENTS = {
     "m.room.tombstone": (100, 150),
     "m.room.topic": (50,),
 }
+# Folded, see `may_be_called`.
+OFFICIAL = {"support", "admin", "administrator", "moderator", "system", "server", "security", "help", "postmaster", "abuse"}
 # In bytes. The app needs less than a quarter of it.
 LONGEST_CALL = 4 * 1024
 # Each device has one that it uses again. The app keeps no more of one person either.
@@ -122,12 +126,21 @@ def is_as_the_app_sets_it(kind, content):
 class Events:
     def __init__(self, config, api):
         self.api = api
-        api.register_spam_checker_callbacks(check_event_for_spam=self.is_bad, user_may_create_room=self.may_make)
+        api.register_spam_checker_callbacks(
+            check_event_for_spam=self.is_bad, user_may_create_room=self.may_make, check_registration_for_spam=self.may_be_called
+        )
         # Synapse has no other place for these two. tests/server_limits.py notices when a new version does it otherwise.
         self.later = api._hs.get_delayed_events_handler()
         self.add_later, self.later.add = self.later.add, self.only_goodbyes
         self.devices = api._hs.get_device_handler()
         self.delete_devices, self.devices.delete_devices = self.devices.delete_devices, self.with_proofs
+
+    async def may_be_called(self, email, username, where_from, provider=None):
+        """An address that sounds like the app or like whoever runs the server. The command line, which comes from nowhere, may still make one."""
+        name = re.sub("[^a-z0-9]", "", (username or "").lower()).translate(str.maketrans("015", "ois"))
+        if where_from and ("nacre" in name or name in OFFICIAL):
+            raise SynapseError(400, "Somebody has that username already", Codes.USER_IN_USE)
+        return RegistrationBehaviour.ALLOW
 
     async def only_goodbyes(self, requester, *, event_type, state_key, content, **others):
         """Synapse sends these later in somebody's name, also when the device that asked for it was removed since.

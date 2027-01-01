@@ -96,6 +96,8 @@ def guard(**changed):
 fits("access_token" in ann and "access_token" in ben, "two people have accounts", [ann, ben])
 status, answer = person("short", "too short")
 fits(answer.get("errcode") == "M_PASSWORD_TOO_SHORT", "a new password has ten characters or more", answer)
+status, answer = person("na-cre.help")
+fits(answer.get("errcode") == "M_USER_IN_USE", "nobody gets a username that sounds like the app", answer)
 
 profile = f"{CLIENT}/profile/{ben['user_id']}"
 fits(ask("GET", profile)[0] == 401, "a name and picture aren't for strangers")

@@ -64,11 +64,27 @@ fn is_unseen(one: char) -> bool {
             | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..)
 }
 
+/// Dashes, dots, marks and quotes come in many kinds that look the same, and nobody misses one that isn't there.
+fn is_mark(one: char) -> bool {
+    one.is_ascii_punctuation() && one != '|'
+        || matches!(one, '¡' | '§' | '«' | '¶' | '·' | '»' | '¿' | '\u{2b9}'..='\u{2df}' | '\u{55a}'..='\u{55f}'
+            | '\u{5be}' | '\u{5f3}' | '\u{5f4}' | '\u{60c}' | '\u{61b}' | '\u{61f}' | '\u{66a}'..='\u{66d}'
+            | '\u{6d4}' | '\u{964}' | '\u{965}' | '\u{2010}'..='\u{2027}' | '\u{2030}'..='\u{205e}' | '\u{2212}'
+            | '\u{3001}'..='\u{3003}' | '\u{3008}'..='\u{3011}' | '\u{3014}'..='\u{301f}' | '\u{30fb}'
+            | '\u{a4f8}'..='\u{a4ff}' | '\u{fffc}' | '\u{1d159}')
+}
+
 fn folded(name: &str) -> String {
     let letters = name.chars().take(1000).nfkd().flat_map(char::to_lowercase);
-    let seen = letters.filter(|one| !is_on_any_letter(*one) && !is_unseen(*one));
-    seen.map(|one| LIKE.get(&one).copied().unwrap_or(one))
-        .collect()
+    let seen = letters.filter(|one| !is_on_any_letter(*one) && !is_unseen(*one) && !is_mark(*one));
+    let plain: String = seen
+        .map(|one| LIKE.get(&one).copied().unwrap_or(one))
+        .collect();
+    // Letters that look like one when they stand side by side.
+    plain
+        .replace("rn", "m")
+        .replace("vv", "w")
+        .replace("ci", "d")
 }
 
 /// The same for names that look the same. The list of chats asks for each member of each group whenever it's made.
@@ -88,13 +104,41 @@ pub(crate) fn fold(name: &str) -> Arc<str> {
     folded
 }
 
-/// Whether a name looks like an address, or like what the app calls the person who reads it.
+/// What the app and whoever runs the server are called.
+const OFFICIAL: [&str; 9] = [
+    "You",
+    "Support",
+    "Admin",
+    "Administrator",
+    "Moderator",
+    "System",
+    "Server",
+    "Security",
+    "Help",
+];
+
+/// Whether a name looks like a whole sentence. The lines about who came and went would say something else with it.
+fn is_sentence(name: &str) -> bool {
+    let letters: Vec<_> = name.chars().collect();
+    let is_end = |some: &[char]| {
+        some[..3].iter().all(|one| one.is_alphabetic())
+            && matches!(some[3..], ['.' | '!' | '?' | ':', ' '])
+    };
+    letters.len() > 40 || name.contains(['"', '“', '”', '„']) || letters.windows(5).any(is_end)
+}
+
+/// Whether a name looks like nothing, like an address, like the app or its operator, or like a whole sentence.
 pub(crate) fn passes_for_more(name: &str) -> bool {
     let is_address = name.starts_with('@')
         || name
             .split_once('@')
             .is_some_and(|(_, rest)| rest.contains(':'));
-    is_address || fold(name) == fold("You")
+    let all = fold(name);
+    is_address
+        || all.is_empty()
+        || all.contains(&*fold("Nacre"))
+        || OFFICIAL.iter().any(|one| fold(one) == all)
+        || is_sentence(name)
 }
 
 #[cfg(test)]
