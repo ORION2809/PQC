@@ -309,35 +309,32 @@ impl Engine {
                 }
                 let Accept { room, from, seen } = parse(args)?;
                 let room = self.room(&active, &room)?;
-                let user =
-                    match accept(client, &room, (seen || from.is_some()).then_some(from)).await {
-                        Err(error) if error.code == "invitation_over" => {
-                            self.take_away(&active, room);
-                            return Err(error);
-                        }
-                        Err(error) if error.code == "invitation_changed" => {
-                            self.emit("rooms.list", room_list(&active).await?);
-                            return Err(error);
-                        }
-                        answer => answer?,
-                    };
-                active.is_back(&room).await?;
-                // They could have archived it before they were taken out.
+                // They could have archived it before they were taken out. And if only the answer gets lost, it's their
+                // chat all the same.
                 self.out_of_the_archive(&active, &room).await?;
-                let (engine, account) = (self.clone(), Arc::downgrade(&active));
-                active.spawn(async move {
-                    let Some(user) = user else { return };
-                    // The own chat, or who is in it, can still be on its way here.
-                    for wait in [0, 3, 12] {
-                        tokio::time::sleep(Duration::from_secs(wait)).await;
-                        let Some(active) = account.upgrade() else {
-                            return;
-                        };
-                        if take_back_own(&active, &room, &user).await {
-                            engine.look_for_deleted(&active).await;
-                        }
+                let is_for_two = room.is_direct().await.unwrap_or(false);
+                let asker = from.clone().filter(|_| is_for_two);
+                let accepted =
+                    accept(client, &room, (seen || from.is_some()).then_some(from)).await;
+                let user = match accepted {
+                    Err(error) if error.code == "invitation_over" => {
+                        self.take_away(&active, room);
+                        return Err(error);
                     }
-                });
+                    Err(error) if error.code == "invitation_changed" => {
+                        self.emit("rooms.list", room_list(&active).await?);
+                        return Err(error);
+                    }
+                    Err(error) => {
+                        if error.may_have_worked() {
+                            self.take_back_own_later(&active, room, asker);
+                        }
+                        return Err(error);
+                    }
+                    Ok(user) => user,
+                };
+                active.is_back(&room).await?;
+                self.take_back_own_later(&active, room, user);
                 done()
             }
             "rooms.leave" => {
@@ -372,6 +369,9 @@ impl Engine {
                     {
                         heard.store(true, Ordering::Relaxed);
                     }
+                    // While this person may still do that.
+                    let back = take_back_invitations(&room);
+                    let _ = tokio::time::timeout(Duration::from_secs(8), back).await;
                     // The other admin can have gone in the meantime, or goes at the same moment.
                     let again = async {
                         match which_admins_go(&room).await {
@@ -387,8 +387,6 @@ impl Engine {
                         }
                     };
                     let _ = tokio::time::timeout(Duration::from_secs(8), again).await;
-                    let back = take_back_invitations(&room);
-                    let _ = tokio::time::timeout(Duration::from_secs(8), back).await;
                 }
                 // The others have heard it, and write no more until somebody who has said this is
                 // out. So a break in the middle must not leave this person in.
@@ -1097,6 +1095,24 @@ impl Engine {
             let _ = store.set_custom_value(LIST_CAME, b"yes".to_vec()).await;
             if let Ok(list) = room_list(&active).await {
                 engine.emit("rooms.list", list);
+            }
+        });
+    }
+
+    /// Both can have begun a chat with the other one, and the accepted one is enough.
+    fn take_back_own_later(&self, active: &Arc<Active>, room: Room, user: Option<OwnedUserId>) {
+        let Some(user) = user else { return };
+        let (engine, account) = (self.clone(), Arc::downgrade(active));
+        active.spawn(async move {
+            // The own chat, or who is in it, can still be on its way here.
+            for wait in [0, 3, 12, 30] {
+                tokio::time::sleep(Duration::from_secs(wait)).await;
+                let Some(active) = account.upgrade() else {
+                    return;
+                };
+                if room.state() == RoomState::Joined && take_back_own(&active, &room, &user).await {
+                    engine.look_for_deleted(&active).await;
+                }
             }
         });
     }

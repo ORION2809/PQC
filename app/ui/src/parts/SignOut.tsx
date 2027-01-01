@@ -40,11 +40,11 @@ export function AskSignOut({ noKey, onClose, onBusy }: { noKey?: boolean; onClos
         ? <p>Your chats go from this device, if it has any. You haven’t kept a recovery key yet. Without one, and without another approved device, nobody can open your messages again, and you would have to start over.</p>
         : <p>Your chats go from this device, if it has any. When you sign in again, your recovery key or another device opens the messages that the server still has. Older ones don’t come back. If you have neither at hand, nobody can open your messages again.</p>}
       <p>Signing in takes your password and your address{app.get().user_id && <>: <b>{app.get().user_id}</b></>}.</p>
-      {lost?.only_device && <p className="warning">This is your only approved device. Have your recovery key at hand before you go on.</p>}
+      {!noKey && lost?.only_device && <p className="warning">This is your only approved device. Have your recovery key at hand before you go on.</p>}
       {lost === undefined && <p role="status">Looking whether something you wrote still waits here…</p>}
       {lost === null && <p className="warning">Nacre couldn’t look whether something you wrote still waits here. It would be lost.</p>}
       {(Boolean(lost?.unsent) || waits) && <p className="warning">Something you wrote hasn’t been sent yet. It would be lost.</p>}
-      {lost?.keys_behind && <p className="warning">The server hasn’t taken the keys of your newest messages yet. If this is your only device, nobody could open those again.</p>}
+      {!noKey && lost?.keys_behind && <p className="warning">The server hasn’t taken the keys of your newest messages yet. If this is your only device, nobody could open those again.</p>}
       {SYSTEM_KEEPS_THEM && notify.get().show_content && <p>What your system’s notifications showed stays there until you clear them.</p>}
       {app.get().has_passcode && <p>App lock goes off as well. Turn it on again after you sign in.</p>}
     </Confirm>

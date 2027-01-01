@@ -190,8 +190,8 @@ function useKeeps() {
  * page do that only while it is in front, or right after a press, so it tries at each of these.
  * While they check their copy they may bring its last letters along, so then it waits for the end.
  */
-function useClearedCopy(copied: boolean, checking: boolean, done: () => void) {
-  useEffect(() => (copied && !checking ? clearOnReturn(done) : undefined), [copied, checking])
+function useClearedCopy(copied: boolean, checking: boolean, done: () => void, leaves: () => void) {
+  useEffect(() => (copied && !checking ? clearOnReturn(done, leaves) : undefined), [copied, checking])
   // The app can lock in the background, and this screen is gone before anybody comes back.
   useEffect(() => () => { if (copied) void clearCopy().catch(() => clearOnReturn()) }, [copied])
 }
@@ -224,7 +224,9 @@ export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
   const [wrong, setWrong] = useState(false)
   const [copied, setCopied] = useState(false)
   const [onlyCopied, setOnlyCopied] = useState(false)
-  useClearedCopy(copied, checking, () => setCopied(false))
+  /** They were somewhere else since, and can have pasted it there. Emptying the clipboard may have to wait for a press. */
+  const wasAway = useRef(false)
+  useClearedCopy(copied, checking, () => setCopied(false), () => { wasAway.current = true })
   const keeps = useKeeps()
   const [waits, setWaits] = useState(false)
   const [has, setHas] = useState(false)
@@ -280,16 +282,17 @@ export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
         <div className="pair">
           <Button onClick={async () => {
             if (await copySecret(key).then(() => false, () => true)) return say('That couldn’t be copied. Save it as a file, or write it down.', 'error')
+            wasAway.current = false
             setCopied(true)
             setOnlyCopied(false)
             say('Copied. Other apps can read it until you come back here.')
           }}><Copy size={17} aria-hidden /> Copy</Button>
-          <Button onClick={() => attempt(saveFile('nacre-recovery-key.txt', new Blob([`Nacre recovery key\n\n${key}\n`], { type: 'text/plain' }), true))}><Download size={17} aria-hidden /> Save file</Button>
+          <Button onClick={async () => { if (await attempt(saveFile('nacre-recovery-key.txt', new Blob([`Nacre recovery key\n\n${key}\n`], { type: 'text/plain' }), true))) say('Saved.') }}><Download size={17} aria-hidden /> Save file</Button>
         </div>
         {copied && onlyCopied && <p className="notice" role="alert"><ShieldAlert size={18} aria-hidden /> So far it’s only on the clipboard, and that will be emptied. Paste it into a password manager or a note first, or write it down. Then go on.</p>}
         <Button look="main" wide onClick={() => {
           // Nobody has left the app since, so it can't be anywhere else yet. What is on the clipboard would pass for a copy.
-          if (copied && !onlyCopied) return setOnlyCopied(true)
+          if (copied && !onlyCopied && !wasAway.current) return setOnlyCopied(true)
           if (copied) { void clearCopy().catch(() => clearOnReturn()); setCopied(false) }
           setChecking(true)
         }}>I kept it <ArrowRight size={17} aria-hidden /></Button>

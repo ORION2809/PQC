@@ -56,8 +56,10 @@ export async function saveFile(name: string, bytes: Blob, secret = false, begins
     const { invoke } = await import('@tauri-apps/api/core')
     try {
       const begin = () => invoke<number | null>('save_begin', { name: fileName(name), secret })
+      savesNow++
       const answer = asks.then(begin, begin)
-      asks = answer.catch(() => {})
+      // The news that the app is in front again can come a moment later.
+      asks = answer.catch(() => {}).finally(() => setTimeout(() => savesNow--, 500))
       const number = await answer
       if (number === null) return false
       begins?.()
@@ -109,11 +111,13 @@ export function guardPresses(more: 1 | -1) {
 }
 
 export const clearCopy = () => navigator.clipboard.writeText('')
+/** The window where a file is to be saved takes the place of the app, and nobody has gone anywhere. */
+let savesNow = 0
 
 /** Take the copy back as soon as the person was away and is here again, whatever the app shows then. */
-export function clearOnReturn(done = () => {}) {
+export function clearOnReturn(done = () => {}, leaves = () => {}) {
   let away = !inView()
-  const left = () => { away ||= !inView() }
+  const left = () => { if (!inView() && !savesNow) { away = true; leaves() } }
   const back = () => {
     if (away && inView()) clearCopy().then(() => { stop(); done() }, () => {})
   }

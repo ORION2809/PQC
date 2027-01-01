@@ -258,7 +258,7 @@ async function line(ports, seed, port = 0) {
     }
     // It arrives, but the device never hears of it. Doing it again must not do it twice.
     // `mutes`: the same for what a test names.
-    const mute = (bad && request.method !== 'GET' && dice.chance(0.2)) || Boolean(me.mutes?.test(request.url))
+    const mute = (bad && request.method !== 'GET' && dice.chance(0.2)) || Boolean(me.mutes?.test(request.url, request.method))
     // 'unheard': once each, the server makes the chat or the account or takes the new password, and its
     // answer gets lost.
     const what = me.mode === 'unheard' && request.method === 'POST' && request.url.match(/\/(createRoom|register|password|deactivate|logout|device_signing\/upload|signatures\/upload)\b/)?.[1]

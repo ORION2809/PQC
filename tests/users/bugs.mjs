@@ -2915,8 +2915,9 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       const { room } = await run(ann, 'rooms.start_group', { name: 'Nobody here', people: [ben.owner.user] })
       const { room: good } = await run(ann, 'rooms.start_group', { name: 'Somebody here', people: [ben.owner.user] })
       if (!(await until(async () => (await listed(room)) && (await listed(good)), 20_000))) return { there: null, seen: 'the invitations didn’t come' }
-      await run(ann, 'rooms.leave', { room }); await wait(1500)
-      await ben.home()
+      // An app takes its invitations back before it leaves. An older one didn't, and this can fail.
+      try { ann.engine.line.refuse = /\/kick(\?|$)/; await run(ann, 'rooms.leave', { room }) } finally { ann.engine.line.refuse = null }
+      await wait(1500); await ben.home()
       await ben.page.getByTestId('invite').filter({ hasText: 'Nobody here' }).getByRole('button', { name: 'Accept' }).click()
       const said = await until(async () => (await ben.page.getByText('isn’t good any more').count()) > 0, 8000)
       const gone = await until(async () => !(await listed(room)), 10_000)
@@ -11874,7 +11875,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
     async run({ ann, ben }) {
       const seen = {}, name = `Nobody came ${Date.now() % 10_000}`, made = await ask(ann, 'rooms.start_group', { name, people: [ben.owner.user] }), { room } = made; if (!room) return { there: null, seen: made }
       const there = async () => (await ben.rooms())?.some((one) => one.id === room); seen.came = Boolean(await until(there, 20_000)); seen.left = (await ask(ann, 'rooms.leave', { room })).error ?? true
-      seen.gone = Boolean(await until(async () => !(await there()), 15_000)); if (!seen.gone) await ask(ben, 'rooms.leave', { room })
+      seen.gone = Boolean(await until(async () => !(await there()), 15_000)); seen.left = (await ben.rooms())?.find((one) => one.id === room) ?? null; if (!seen.gone) await ask(ben, 'rooms.leave', { room })
       return { there: seen.came ? !seen.gone : null, seen }
     },
   },
@@ -11909,7 +11910,31 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       const place = () => c.world.ask(`select membership from current_state_events where room_id = '${room}' and type = 'm.room.member' and state_key = '${ann.owner.user}'`)[0]?.membership
       try { line.set('portal'); await wait(500); seen.said = (await ask(ann, 'rooms.leave', { room })).error ?? true } finally { line.set('good') }
       seen.left = Boolean(await until(async () => place() === 'leave', 60_000, 1000)); await wait(3000); seen.place = place(); seen.stays = (await ann.rooms())?.some((one) => one.id === room)
-      return { there: !seen.left || seen.stays, seen }
+      // Either they're out, or the app says that it didn't work and nothing has changed.
+      return { there: seen.said === true ? !seen.left || seen.stays : seen.left || !seen.stays, seen }
+    },
+  },
+  B917: {
+    words: 'Somebody leaves a muted group, and the server’s answer gets lost. Weeks later they’re asked back: the group is still muted, and they hear nothing of it',
+    async run({ ann, ben }, c) {
+      const seen = {}, room = await c.together(ann.owner, [ben.owner], `Quiet ${Date.now() % 10_000}`), { line } = ben.engine, mine = async () => (await ben.rooms())?.find((one) => one.id === room)
+      await ask(ben, 'rooms.mute', { room, on: true }); if (!await until(async () => (await mine())?.muted, 15_000)) return { there: null, seen: 'not muted' }
+      try { line.mutes = /\/leave(\?|$)/; void ask(ben, 'rooms.leave', { room }).catch(() => {}); await until(async () => c.world.ask(`select membership from current_state_events where room_id = '${room}' and type = 'm.room.member' and state_key = '${ben.owner.user}'`)[0]?.membership === 'leave', 30_000, 30); await ben.crash(300) } finally { line.mutes = null; line.set('good') }
+      await until(async () => (await ben.look()).heading === 'home', 30_000); seen.gone = Boolean(await until(async () => !(await mine()), 40_000)); await wait(4000)
+      for (let i = 0; i < 4 && (seen.asked = (await ask(ann, 'rooms.invite', { room, user: ben.owner.user })).error ?? true) !== true; i++) await wait(3000)
+      if (!await until(async () => (await mine())?.invited, 20_000)) return { there: null, seen }
+      await ask(ben, 'rooms.accept', { room }); await until(async () => { const now = await mine(); return now && !now.invited }, 20_000); await wait(2000); seen.muted = (await mine())?.muted ?? null
+      return { there: seen.muted !== false, seen }
+    },
+  },
+  B918: {
+    words: 'Somebody starts over without their recovery key, and the answer gets lost when the new one is made: the next try asks for the key that they have just said is lost',
+    async run({}, c) {
+      const seen = {}, g = (await c.add(`quin${Date.now() % 10_000}`, ['phone'])).gadgets[0], { line } = g.engine
+      seen.over = (await ask(g, 'trust.start_over', { password: PASSWORD })).error ?? true; if (seen.over !== true) return { there: null, seen }
+      try { line.mutes = { test: (url, method) => method === 'POST' && /\/room_keys\/version(\?|$)/.test(url) }; seen.first = (await ask(g, 'trust.create_recovery', {})).error ?? true } finally { line.mutes = null }
+      await wait(1000); const said = await ask(g, 'trust.create_recovery', {}); seen.second = said.error ?? Boolean(said.recovery_key); if (said.recovery_key) await ask(g, 'trust.recovery_kept', { recovery_key: said.recovery_key })
+      return { there: seen.first === true ? null : seen.second !== true, seen }
     },
   },
 }

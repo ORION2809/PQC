@@ -76,7 +76,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
     <Dialog title={TITLES[page]} onClose={onClose} onAside={() => (page === 'main' || closedByApp() ? onClose() : setPage('main'))} wide>
       {page !== 'main' && <IconButton icon={ArrowLeft} label="Back to settings" look="dialog-back" onClick={() => setPage('main')} />}
       <div ref={shown} className="settings" key={page}>{pages[page]()}</div>
-      {leaving && <AskSignOut noKey={!recoveryKept.get()} onClose={() => setLeaving(false)} />}
+      {leaving && <AskSignOut noKey={!recoveryKept.get() || app.get().phase === 'needs_recovery'} onClose={() => setLeaving(false)} />}
     </Dialog>
   )
 }
