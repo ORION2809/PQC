@@ -181,7 +181,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
                     <Avatar name={message.room_name} seed={names.get(message.room)?.contact ?? message.room} url={names.get(message.room)?.avatar} />
                     <span className="chat-main">
                       <span className="chat-top"><b>{message.room_name}</b>{same.has(names.get(message.room)?.contact ?? message.room) && <small className="address">{whose(names.get(message.room))}</small>}<time>{when(message.at)}</time></span>
-                      <span className="chat-bottom"><span className="preview" dir={direction(message.content.text)}>{wrote(names.get(message.room), message, message.sender === state.user_id)}{hit(message.content, wanted, state.user_id)}</span></span>
+                      <span className="chat-bottom"><span className="preview" dir={direction(message.content.text)}>{wrote(names.get(message.room), message, message.sender === state.user_id, message.content.text)}{hit(message.content, wanted, state.user_id)}</span></span>
                     </span>
                   </button>
                 </li>
@@ -305,7 +305,7 @@ const ChatRow = memo(function ChatRow({ room, twin, me, index, onMenu }: { room:
   const unread = isUnread(room)
   const named = isNamed(room)
   const hold = useHold(({ x, y }) => (!room.over || room.pinned || room.archived) && onMenu(room, x, y))
-  const who = preview?.own || preview?.content.kind === 'message' ? wrote(room, preview, preview.own) : ''
+  const who = preview?.own || preview?.content.kind === 'message' ? wrote(room, preview, preview.own, preview.content.text) : ''
   return (
     <li>
       <button

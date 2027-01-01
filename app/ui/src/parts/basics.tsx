@@ -578,3 +578,13 @@ export function NotLoaded({ problem, again }: { problem: string; again: () => vo
     </div>
   )
 }
+
+/** Among choices of which one counts, the arrows go from one to the next, as a screen reader says they do. */
+export function arrows(event: ReactKeyboardEvent<HTMLElement>) {
+  const by = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key as 'ArrowUp']
+  const all = [...event.currentTarget.querySelectorAll<HTMLElement>('[role=radio]:not(:disabled)')]
+  const at = all.indexOf(document.activeElement as HTMLElement)
+  if (!by || at < 0) return
+  event.preventDefault()
+  all[(at + by + all.length) % all.length].focus()
+}

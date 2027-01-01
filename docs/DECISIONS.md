@@ -985,3 +985,20 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 982 | As long as an index is being made again, the search says that messages are still being prepared, and looks again by itself | After half a minute it said “Nothing found”, also if the index had been damaged and begun anew |
 | 983 | Whoever changes a role looks afterwards what their list was written over, and puts back what another admin changed meanwhile | On a slow line seconds lie between asking for the list and writing it. The other admin had looked already whether theirs holds |
 | 984 | A damaged database of photos is replaced also since the app looks first how old it is | That look came before, failed on the damaged file, and the app didn't open any more, as before 480 |
+| 985 | A file's name that is written from the right is cut only before its ending, and stands in its own direction | Its halves stood in the wrong order, and a word that was cut in two got other letters |
+| 986 | “@” right after a Thai, Lao, Khmer or Burmese word asks for a name too, and so it does for who is named | These are written without spaces, as Chinese is. Nobody was named, and nothing said so |
+| 987 | File names keep a joiner after a vowel sign, an Arabic letter or an emoji, and names may have six signs on one letter | Names in Sinhala, Persian and Burmese were misspelt, also for everybody once somebody saved them |
+| 988 | After six seconds with only the sign on the screen, the app says that it gets the chats ready and should stay open | After an update the databases are written anew. Whoever closed it began at the start again |
+| 989 | When somebody answered and is off the list again before they're connected, the caller's call ends after three seconds | It rang on for up to 50 seconds, and then said that nobody answered. 826 stays: what never was answered goes on ringing |
+| 990 | The twelve seconds of 944 count from this device's own return, not since the lines broke | With both lines broken, the first one back ended the call at once |
+| 991 | “Voice call” and “Join” in another chat look first whether that call can be, for at most three seconds. Then the one that is on ends | It ended for somebody who hasn't accepted the chat, or for a call that was over |
+| 992 | Whoever presses the microphone during a call of the phone decides what it does afterwards | It went on again although they had muted themselves |
+| 993 | Whoever chose a microphone, camera or speaker can go back to the one that the system uses, also on a Mac | The list had no such entry there, so the choice held for ever |
+| 994 | App lock waits for a recording up to four hours, and for listening an hour as before | After an hour the recording was lost |
+| 995 | A film's file with sound and no picture goes out as sound | It was an empty film that nobody could play |
+| 996 | Behind a photo that is open large stands a middle grey | Black drawings without a background couldn't be seen, and on white the white ones couldn't |
+| 997 | A drawing without a background still goes out on white, as a JPEG, unless “Send the original” is on | As before, and as other apps do. The photo gets small, and nothing about the camera is left |
+| 998 | “Do not disturb” on an Android phone also holds for Nacre's own ring, unless the person lets its calls through it, and so does “None” as the sound of its calls | The phone rang for 45 seconds and hid who it was. 913 covered only what is set to silent |
+| 999 | On Android 10 and 11 the app looks once a second whether a call of the phone goes on, as long as one of its own does | Only from Android 12 on does the phone tell. Both could be heard at once |
+| 1000 | Devices that signed out again and were never answered for are asked about one by one, and stand under Devices with “It’s mine” and “Not mine” | “No” was kept only for a single one, so the question came back at every start |
+| 1001 | A search gives each message once, and a page that isn't full is the last one | A message that came in between two pages moved the one before onto the next page: it stood there twice, and the new one not at all |

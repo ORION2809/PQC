@@ -14,7 +14,7 @@ const GROUPS: [string, string][] = [
 ]
 const split = (text: string) => Array.from(new Intl.Segmenter('en', { granularity: 'grapheme' }).segment(text), ({ segment }) => segment)
 // Older signs are drawn as text unless they ask for color.
-const colored = (one: string) => (/^[\u2000-\u2BFF]$/.test(one) ? `${one}\uFE0F` : one)
+const colored = (one: string) => (/^\P{Emoji_Presentation}$/u.test(one) ? `${one}\uFE0F` : one)
 
 export function EmojiPicker({ onPick, onClose }: { onPick: (emoji: string) => void; onClose: () => void }) {
   const last = useStore(recent)

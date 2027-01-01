@@ -2,8 +2,8 @@
 
 /** They change the direction of what stands around them, or can't be seen at all. Not the joiners that emoji and some scripts need. */
 export const UNSEEN = /[\u00ad\u061c\u115f\u1160\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\u2800\u3164\ufeff\uffa0]/gu
-/** More signs on one letter than any script needs. They'd cover what stands above and below. */
-const PILED = /((?:[\u200c\u200d]*\p{M}){4})(?:[\u200c\u200d]*\p{M})+/gu
+/** More signs on one letter than any script needs, and Burmese needs five. They'd cover what stands above and below. */
+const PILED = /((?:[\u200c\u200d]*\p{M}){6})(?:[\u200c\u200d]*\p{M})+/gu
 
 /** The same for longer texts. Some scripts put a few more on one letter there. Several joiners in a row mean no more
  *  than one, and thousands of them would be looked through again from each of them on. */
@@ -157,9 +157,14 @@ const bytes = (text: string) => new TextEncoder().encode(text).length
 /** Windows and others follow what stands in these when their folder is only looked at, also to another computer, and hide what kind they are. */
 const LEADS = /\.(lnk|url|scf|pif|library-ms|searchconnector-ms|search-ms|theme|themepack|deskthemepack|website|appref-ms|settingcontent-ms|webloc|inetloc|fileloc|desktop)$/i
 
+/** After these a joiner says how the next letter is written. */
+const JOINED = /[\p{Mn}\p{Mc}\p{Script=Arabic}\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f]$/u
+
 /** The name that a sender gave a file, without anything that would pick a folder, another computer or a device. */
 export function fileName(name: string): string {
-  let plain = cut(name, 100).replace(UNSEEN, '').replace(/[\u200c\u200d\p{Cc}\p{Cs}]/gu, '').replace(/\s+/gu, ' ')
+  let plain = cut(name, 100).replace(UNSEEN, '').replace(/[\p{Cc}\p{Cs}]/gu, '').replace(/\s+/gu, ' ')
+  // Some scripts are misspelt without a joiner, and a family of emoji is three heads. Elsewhere nobody sees it.
+  plain = plain.replace(/[\u200c\u200d]+/g, (joiner, at: number) => JOINED.test(plain.slice(Math.max(0, at - 4), at)) && /^[\p{L}\p{Extended_Pictographic}]/u.test(plain.slice(at + joiner.length)) ? joiner[0]! : '')
   plain = plain.split(/[/\\]/).filter((part) => /[^\s.]/.test(part)).at(-1) ?? ''
   plain = plain.replace(/^\s*[a-z]:/i, '').replace(/[<>:"|?*]/g, '_').replace(/%([^%]+)%/g, '_$1_').replace(/^[\s.]+|[\s.]+$/g, '')
   if (RESERVED.test(plain) || /^(desktop\.ini|autorun\.inf|thumbs\.db)$/i.test(plain)) plain = `_${plain}`
@@ -234,7 +239,8 @@ export function around(text: string, query: string): string {
       else from = middle + 1
     }
     const letters = [...text.slice(0, start + to)].slice(0, -(word.length + 8))
-    if (letters.length > 16) return `…${text.slice(letters.join('').length).trimStart()}`
+    // Not in the middle of a letter: in Thai, the signs above and below it are characters of their own.
+    if (letters.length > 16) return `…${text.slice(letters.join('').length).replace(/^[\p{M}\u200c\u200d\ufe0f\p{Emoji_Modifier}]+/u, '').trimStart()}`
   }
   // Two words before it, if it isn't near the beginning anyway.
   const from = parts.slice(0, Math.max(0, at - 4)).join('').length
@@ -252,8 +258,11 @@ const EAST = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Ha
 const ENDINGS = /^(님|씨|군|양|선배|쌤|은|는|이|가|을|를|과|와|도|의|께|에게|한테|さん|さま|様|くん|君|ちゃん|先生|氏)/u
 /** A keyboard for Chinese or Japanese writes a wide one. */
 const plainAt = (text: string) => text.replaceAll('＠', '@')
+/** Between these letters nobody writes spaces, so nobody puts one before an “@” either. */
+const CLOSE = '\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Thai}\\p{Script=Lao}\\p{Script=Khmer}\\p{Script=Myanmar}'
+const ENDS_CLOSE = new RegExp(`[${CLOSE}]$`, 'u'), ASKED = new RegExp(`(?:^|[^\\p{L}\\p{M}\\p{N}/._-]|[\\ufe0f${CLOSE}])[@＠]([\\p{L}\\p{M}\\p{N}_.'\\u2019\\u02bc\\u200c\\u200d-]*)$`, 'u')
 /** The word after an “@” right before the cursor. In many scripts a vowel is a sign of its own (\p{M}). */
-export const askedFor = (before: string) => /(?:^|[^\p{L}\p{M}\p{N}/._-]|[\ufe0f\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])[@＠]([\p{L}\p{M}\p{N}_.'\u2019\u02bc\u200c\u200d-]*)$/u.exec(before)?.[1]
+export const askedFor = (before: string) => ASKED.exec(before)?.[1]
 
 /** Whether one of its words begins that way, or a part of it in the scripts that have no blanks between them. */
 export function hasWord(name: string, word: string) {
@@ -313,11 +322,11 @@ export function mentionedIn(text: string, picked: Called[], people: Called[]): s
   const found = new Set<string>()
   const lower = plainAt(text).normalize('NFC').toLowerCase()
   for (let at = lower.indexOf('@'); at >= 0; at = lower.indexOf('@', at + 1)) {
-    // In Chinese and Japanese there's no space before it.
+    // In Chinese, Japanese and Thai there's no space before it.
     const before = lower.slice(Math.max(0, at - 2), at)
     // Many addresses name an account that way: youtube.com/@sam
     if (before.endsWith('/') && /\S*[.:]\S*$/.test(lower.slice(Math.max(0, at - 200), at))) continue
-    if (/[\p{L}\p{M}\p{N}]$/u.test(before) && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]$/u.test(before)) continue
+    if (/[\p{L}\p{M}\p{N}]$/u.test(before) && !ENDS_CLOSE.test(before)) continue
     const name = names.find((one) => lower.startsWith(one, at + 1) && ends(one, lower.slice(at + 1 + one.length, at + 7 + one.length)))
     whose.get(name ?? '')?.forEach((user) => found.add(user))
   }

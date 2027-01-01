@@ -1,7 +1,7 @@
 /** Files: opening encrypted ones, and getting ones ready to send. All of it happens on the device. */
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { run } from './engine'
-import { cleaned, cleanVideo, isPlaylist, kindOf, moves, plainName, safeType, saysMore, sizeOf, scaleFor } from './pictures'
+import { cleaned, cleanVideo, isOnlySound, isPlaylist, kindOf, moves, plainName, safeType, saysMore, sizeOf, scaleFor } from './pictures'
 import { connection, fileKey as keyOf, filesAway, notHere, type FileAway } from './store'
 import { stayAwake } from './awake'
 import { APPLE_TOUCH, PHONE } from './system'
@@ -318,7 +318,12 @@ export async function prepare(file: File, original = false): Promise<{ ready: Re
       return { ready, clean: true }
     }
   }
-  const still = video ? await firstFrame(file).catch(() => null) : null
+  let still = video ? await firstFrame(file).catch(() => null) : null
+  // A recording without any picture, in the kind of file that films come in. Everybody else would get an empty film.
+  if (still && !still.width && still.duration && isOnlySound(bytes)) {
+    mime = `audio/${kind}`
+    still = { duration: still.duration }
+  }
   if ((video || sound) && !original) clean = cleanVideo(bytes)
   // A drawing (SVG), a scan or an iPhone's own format: no device shows it as it is, so it goes as a file that can be saved.
   if (picture && !['jpeg', 'png', 'gif', 'webp', 'bmp'].includes(String(kind)) && mime !== 'image/avif') {

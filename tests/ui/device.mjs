@@ -226,8 +226,14 @@ class Locator {
     await this.until(timeout, state === 'detached' ? 'it’s still there' : 'it isn’t there', async () => (state === 'detached' ? !(await this.ask('count')) : this.ask('shows')))
   }
   async until(timeout, problem, test) {
+    let asks = Date.now() + 3000
     for (const end = Date.now() + timeout * (process.env.NACRE_PHONE === 'ios' ? 3 : 1); ; await wait(200)) {
       if (await test().catch(() => false)) return
+      // The test signs in by hand here and there, and ten minutes later the app asks whether that was them.
+      if (Date.now() > asks) {
+        asks = Date.now() + 5000
+        await this.page.evaluate(() => [...document.querySelectorAll('dialog[open]')].find((one) => one.innerText.includes('Did you sign in on another device?'))?.querySelectorAll('footer button, button').forEach((one) => one.innerText.trim() === 'Yes, that was me' && one.click())).catch(() => {})
+      }
       if (Date.now() > end) {
         const page = await this.page.evaluate(() => { const all = document.body.innerText.replace(/\s+/g, ' '); return all.length > 500 ? `${all.slice(0, 150)} … ${all.slice(-350)}` : all }).catch(() => null)
         throw new Error(`${problem}: ${JSON.stringify(this.steps)} on the page “${page}”`)

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { cleaned, cleanVideo, isPlaylist, kindOf, moves, plainName, safeType, saysMore, shownName, sizeOf, scaleFor } from '../src/pictures.ts'
+import { cleaned, cleanVideo, isOnlySound, isPlaylist, kindOf, moves, plainName, safeType, saysMore, shownName, sizeOf, scaleFor } from '../src/pictures.ts'
 
 /** Three points wide and two high. All but the last two have PLACE written into them, and png, gif and webp move. */
 const PICTURES = {
@@ -187,4 +187,23 @@ test('no sound is a list of other files', () => {
   const clip = readFileSync(new URL('../../../tests/ui/media/clip.webm', import.meta.url))
   assert.ok(!isPlaylist(new Uint8Array(clip)))
   for (const first of [[0x49, 0x44, 0x33, 4], [0xff, 0xfb, 0x90], [0, 0, 0, 0x20, 0x66, 0x74, 0x79, 0x70], [0x4f, 0x67, 0x67, 0x53], [0x52, 0x49, 0x46, 0x46], [0xff, 0xf1], [...'#!AMR'].map((one) => one.charCodeAt(0))]) assert.ok(!isPlaylist(new Uint8Array(first)), String(first))
+})
+
+test('a film whose first part is 60 bytes long is no page', () => {
+  const film = (first, size) => new Uint8Array([0, 0, 0, size, ...new TextEncoder().encode(`ftyp${first}`), ...new Array(300).fill(0)])
+  assert.ok(!isPlaylist(film('isom', 60)))
+  assert.ok(!isPlaylist(film('isom', 32)))
+  assert.ok(isPlaylist(new TextEncoder().encode('<smil><body/></smil>')))
+  assert.ok(isPlaylist(new TextEncoder().encode('<  aftyp#EXTM3U')))
+})
+
+test('a recording in a film’s file counts as sound', () => {
+  const mp4 = (...kinds) => new Uint8Array([0, 0, 0, 32, ...new TextEncoder().encode(`ftypisom${kinds.map((kind) => `hdlr\0\0\0\0\0\0\0\0${kind}`).join('xx')}`), 0, 0, 0, 0])
+  assert.ok(isOnlySound(mp4('soun')))
+  assert.ok(!isOnlySound(mp4('vide', 'soun')))
+  assert.ok(!isOnlySound(mp4('vide')))
+  const webm = (...kinds) => new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0, 0, ...kinds.flatMap((kind) => [0xae, 0xd7, 0x81, 1, 0x83, 0x81, kind]), 0, 0, 0])
+  assert.ok(isOnlySound(webm(2)))
+  assert.ok(!isOnlySound(webm(1, 2)))
+  assert.ok(!isOnlySound(new Uint8Array(20)))
 })

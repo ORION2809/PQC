@@ -2,7 +2,7 @@ import { Ban, Check, CheckCheck, Clock3, Copy, CornerUpLeft, Ellipsis, FileText,
 import { type MouseEvent, type ReactNode, type SyntheticEvent, createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { code, run } from '../engine'
-import { clock, exactly, FILE_WORDS, gist, isOnlyEmoji, length, machine, membership, membershipOfMany, profileChange, size, thumbnail, shortName, counted } from '../format'
+import { clock, exactly, FILE_WORDS, gist, isOnlyEmoji, length, letters, machine, membership, membershipOfMany, profileChange, size, thumbnail, shortName, counted } from '../format'
 import { callWords, setting } from '../notes'
 import { COMES_BY_ITSELF, DRAWN_SMALL, hold as keep, mediaUrl, playUrl, plays, askedLast, quietSince, useSame, silence, useDeletedThere, useNotHere, VoiceRecorder, letGo } from '../media'
 import { shownName } from '../pictures'
@@ -397,11 +397,13 @@ function FileBox({ kind, file, sent, away }: { kind: string; file: FileInfo; sen
 function SavedAs({ file, sent, shown }: { file: FileInfo; sent: boolean; shown?: boolean }) {
   const within = useContext(Within)
   // The end stays on the screen, because it says what kind of file it is.
-  const signs = [...file.name], end = signs.slice(0, Math.max(0, signs.length - 12)).join('').length
+  const dir = direction(file.name), signs = letters(file.name)
+  // From the right only the ending stands for itself: a word that is cut in two gets other letters there.
+  const end = dir ? Math.max(0, file.name.lastIndexOf('.')) : signs.slice(0, Math.max(0, signs.length - 12)).join('').length
   return (
     <button type="button" className="file" disabled={!sent} onClick={() => save(file, shown, within)}>
       <span className="file-icon"><FileText size={20} aria-hidden /></span>
-      <span><b title={file.name}><span>{file.name.slice(0, end)}</span><span>{file.name.slice(end)}</span></b><small>{file.info?.size ? size(file.info.size) : 'File'}</small></span>
+      <span><b title={file.name} dir={dir}><span>{file.name.slice(0, end)}</span><span>{file.name.slice(end)}</span></b><small>{file.info?.size ? size(file.info.size) : 'File'}</small></span>
     </button>
   )
 }

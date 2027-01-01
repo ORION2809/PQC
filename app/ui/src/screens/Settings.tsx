@@ -1,6 +1,6 @@
 import { ArrowLeft, Bell, Camera, ChevronRight, Download, FileText, KeyRound, Laptop, LockKeyhole, LogOut, Palette, Shield, ShieldAlert, ShieldCheck, ShieldX, Trash2, UserRound, UserX } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Avatar, Button, Cancel, Confirm, Dialog, Field, onEnter, IconButton, Row, Switch, useChooser, useHeld, useQuiet, NotLoaded } from '../parts/basics'
+import { arrows, Avatar, Button, Cancel, Confirm, Dialog, Field, onEnter, IconButton, Row, Switch, useChooser, useHeld, useQuiet, NotLoaded } from '../parts/basics'
 import { code, listen, run, words } from '../engine'
 import { exactly, shortName } from '../format'
 import { lockNow } from '../lock'
@@ -241,7 +241,8 @@ export function NewDevices() {
   const { new_devices: all = [], sign_ins: signIns = [], phase, password_waits: waits } = useStore(app)
   // One that was about to be removed comes first: everybody still writes to it.
   const cut = all.filter((device) => device.cut)
-  const added = cut.length ? cut : all
+  // Of several that have signed out again, each is asked about by itself: “No” is no word about the others.
+  const added = cut.length ? cut : all.length > 1 && all.every((device) => device.gone) ? all.slice(0, 1) : all
   const which = added.map((device) => device.mark).join()
   const [page, setPage] = useState<'devices' | 'account' | null>(null)
   /** The page that was opened from “Did you sign in on another device?”. Then the other question hasn't been seen yet. */
@@ -384,10 +385,24 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
     if (one) return () => run('trust.know_devices', { devices: [one.mark] })
     return signIns.some(({ id, gone }) => id === device.id && !gone) ? () => run('trust.know_sign_ins', { devices: [device.id], mine: true }) : null
   }
+  /** They aren't in the list any more, and still wait for an answer. */
+  const left = [
+    ...added.filter((one) => one.gone && !one.cut).map((one) => ({ ...one, hint: `Signed out since. Came ${exactly(one.at)} · Code ${one.code}`, answer: (mine: boolean) => (mine ? run('trust.know_devices', { devices: [one.mark] }) : run('trust.strange_device', { device: one.mark })) })),
+    ...signIns.filter((one) => one.gone).map((one) => ({ ...one, hint: `Signed out since. Came ${exactly(one.at)} · ${one.read ? 'Was approved' : 'Not approved'}`, answer: (mine: boolean) => run('trust.know_sign_ins', { devices: [one.id], mine }) })),
+  ]
   if (!list) return problem ? <NotLoaded problem={problem} again={load} /> : <span className="spinner" />
   return (
     <div className="stack">
       {problem && <NotLoaded problem={problem} again={load} />}
+      {left.map((one) => (
+        <section className="card" key={`left ${one.id}`}>
+          <Row icon={ShieldAlert} title={one.name || 'Unnamed device'} hint={one.hint} />
+          <div className="card-actions">
+            <Button look="plain" onClick={() => attempt(one.answer(true))}>It’s mine</Button>
+            <Button look="plain" className="danger-text" onClick={async () => { if (await attempt(one.answer(false).then(() => true))) onAccount() }}>Not mine</Button>
+          </div>
+        </section>
+      ))}
       <p>Remove any device you don’t know. One that isn’t approved can’t read your messages. But if it isn’t yours, someone has your password, and sees who you write with and when. They could also start over in your name, and then sign out your devices, which delete their chats.</p>
       {[...list].sort((a, b) => Number(b.this) - Number(a.this)).map((device) => (
         <section className="card" key={device.id}>
@@ -412,7 +427,7 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
       }}>
         <p>Everyone on your server can look this name up.</p>
       </OneField>}
-      {removing && <OneField title={`Remove ${removing.name || 'this device'}?`} label="Your password" action="Remove" secret danger onDone={async (password) => {
+      {removing && <OneField title={`Remove ${removing.name || 'the unnamed device'}?`} label="Your password" action="Remove" secret danger onDone={async (password) => {
         if (password !== null) {
           const name = removing.name ? `“${removing.name}”` : 'The device'
           if (!(await attempt(run('trust.remove_device', { device: removing.id, password }).then(() => true, late(() => !here.current || open.current !== removing, `${name} isn’t removed.`, `${removing.name ? name : 'the device'} is removed. Look at the list again`))))) return
@@ -623,7 +638,7 @@ function LookPage() {
   const scale = useStore(textSize)
   return (
     <div className="stack">
-      <div className="choices three" role="radiogroup" aria-label="Theme">
+      <div className="choices three" role="radiogroup" aria-label="Theme" onKeyDown={arrows}>
         {([['system', 'Like the system'], ['light', 'Light'], ['dark', 'Dark']] as [Theme, string][]).map(([value, label]) => (
           <button key={value} type="button" role="radio" aria-checked={now === value} onClick={() => theme.set(value)}>{label}</button>
         ))}
@@ -671,6 +686,7 @@ function BlockedPage() {
 }
 
 function AccountPage({ onDevices }: { onDevices?: () => void }) {
+  const calling = usePart(call, (now) => now !== null)
   const [asking, setAsking] = useState<null | 'proof' | 'recovery' | 'seen' | 'delete'>(null)
   const deletes = useRef(asking)
   deletes.current = asking
@@ -708,14 +724,14 @@ function AccountPage({ onDevices }: { onDevices?: () => void }) {
           const unknown = !(code(error) === 'offline' && cut) && ['offline', 'server', 'internal', 'locked', 'signed_out'].includes(code(error)) && 'The server didn’t say whether your password is changed. Try both at the next sign-in, or change it once more.'
           setProblem({ code: code(error), text: unknown || words(error) })
           // Whoever has left this page would take the new one for theirs.
-          if (!here.current) saidLater(unknown || (['others_out', 'others_unclear'].includes(code(error)) ? words(error) : `Your password isn’t changed. ${words(error)}`), code(error) === 'locked')
+          if (!here.current || deletes.current) saidLater(unknown || (['others_out', 'others_unclear'].includes(code(error)) ? words(error) : `Your password isn’t changed. ${words(error)}`), code(error) === 'locked')
         }
         setBusy(false)
       }}>
         <ReadAlong />
-        <Field label="Password now" error={problem?.code === 'wrong_password' ? 'That isn’t your password.' : null}>{(id) => <input id={id} type="password" value={old} onChange={(event) => setOld(event.target.value)} autoComplete="current-password" required />}</Field>
-        <Field label="New password" hint="At least 10 characters." error={problem && !['wrong_password', 'different'].includes(problem.code) ? problem.text : null}>{(id) => <input id={id} type="password" value={next} onChange={(event) => setNext(event.target.value)} autoComplete="new-password" minLength={10} maxLength={512} required />}</Field>
-        <Field label="Again" error={problem?.code === 'different' ? problem.text : null}>{(id) => <input id={id} type="password" value={again} onChange={(event) => setAgain(event.target.value)} autoComplete="new-password" required />}</Field>
+        <Field label="Password now" error={problem?.code === 'wrong_password' ? 'That isn’t your password.' : null}>{(id) => <input id={id} type="password" value={old} onChange={(event) => { setOld(event.target.value); setProblem(null) }} autoComplete="current-password" required />}</Field>
+        <Field label="New password" hint="At least 10 characters." error={problem && !['wrong_password', 'different'].includes(problem.code) ? problem.text : null}>{(id) => <input id={id} type="password" value={next} onChange={(event) => { setNext(event.target.value); setProblem(null) }} autoComplete="new-password" minLength={10} maxLength={512} required />}</Field>
+        <Field label="Again" error={problem?.code === 'different' ? problem.text : null}>{(id) => <input id={id} type="password" value={again} onChange={(event) => { setAgain(event.target.value); setProblem(null) }} autoComplete="new-password" required />}</Field>
         <Switch label="Sign out my other devices" hint="Turn this on if someone may know your password. Those devices clear everything they hold once Nacre is opened there with a connection. If one was stolen, also choose “Someone saw my recovery key”." on={others} onChange={setOthers} />
         <Button type="submit" busy={busy}>Change password</Button>
       </form>
@@ -733,6 +749,7 @@ function AccountPage({ onDevices }: { onDevices?: () => void }) {
           say('Your account is deleted.')
           setAsking(null)
         }}>
+          {calling && <p>Your call ends.</p>}
           <p>Your account and your backup go, and your chats on this device. Your other devices delete theirs once Nacre is opened there with a connection. Others keep what you sent them. This can’t be undone, and nobody can use the address again.</p>
         </OneField>
       )}

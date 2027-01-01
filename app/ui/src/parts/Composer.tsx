@@ -34,7 +34,9 @@ function lateFiles(room: RoomSummary, files: File[]) {
   if (!files.length || CLOSED.includes(app.get().phase)) return
   if (rooms.get()?.find((one) => one.id === room.id)?.over) return say(`${files.length === 1 ? 'The file you chose isn’t' : 'The files you chose aren’t'} sent, because nothing can be sent to ${room.name} any more.`, 'error')
   const waiting = unsentFiles.get(room.id)
-  unsentFiles.set(room.id, { caption: '', original: false, ...waiting, files: [...(waiting?.files ?? []), ...files].slice(0, MOST_FILES) })
+  const all = [...(waiting?.files ?? []), ...files]
+  unsentFiles.set(room.id, { caption: '', original: false, ...waiting, files: all.slice(0, MOST_FILES) })
+  if (all.length > MOST_FILES) return say(tooMany(all.length - MOST_FILES), 'error')
   say(`${files.length === 1 ? 'The file you chose waits' : 'The files you chose wait'} in ${room.name}.`)
 }
 let written = 0
@@ -48,7 +50,7 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
   const me = useStore(app).user_id
   const [text, setText] = useState(() => draftOf(room.id))
   const [files, setFiles] = useState<File[]>(() => unsentFiles.get(room.id)?.files ?? [])
-  const [came, setCame] = useState<{ words: string } | null>(null)
+  const [came, setCame] = useState<{ words: string; reply_to?: string | null } | null>(null)
   const covered = usePart(call, (now) => now?.small === false)
   const waiting = useRef(files)
   waiting.current = files
@@ -545,7 +547,7 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
     // Whoever drags a second photo into the window wants to send both.
     const all = [...waiting.current, ...list]
     const over = all.length + more - MOST_FILES
-    if (more || over > 0) say(`${MOST_FILES} files can go at a time, so ${over === 1 ? 'the last one is' : `the last ${over} are`} left out.`, 'error')
+    if (more || over > 0) say(tooMany(over), 'error')
     setFiles((waiting.current = all.slice(0, MOST_FILES)))
   }
   const taker = useRef((_: File[]) => {})
@@ -598,7 +600,12 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
   }
   // Over everything in here: a photo can be dropped on the chat while someone speaks. A call covers it.
   const chosen = files.length > 0 && !covered && (
-    <SendFiles files={files} onPaste={onPaste} mentionsOf={mentionsOf} onLeft={setFiles} onBack={(back, words) => { setFiles((there) => [...back, ...there]); if (words.trim()) setCame({ words }) }} onCame={() => setCame(null)} came={came} stands={() => latest.current.here} room={room} disappearing={disappearing} replyTo={editing?.kind === 'reply' ? editing.item.event : null} onClose={(sent) => { unsentFiles.delete(room.id); setFiles([]); if (sent && editing?.kind === 'reply') onEditing(null) }} />
+    <SendFiles files={files} onPaste={onPaste} mentionsOf={mentionsOf} onLeft={setFiles} onBack={(back, words, reply_to, original) => {
+        // Another window stands there by now, and it may be sending what is in it.
+        if (waiting.current.length) setCame({ words, reply_to })
+        else unsentFiles.set(room.id, { files: back, caption: words, original, reply_to })
+        setFiles((there) => [...back, ...there])
+      }} onCame={() => setCame(null)} came={came} stands={() => latest.current.here} room={room} disappearing={disappearing} replyTo={editing?.kind === 'reply' ? editing.item.event : null} onClose={(sent) => { unsentFiles.delete(room.id); setFiles([]); if (sent && editing?.kind === 'reply') onEditing(null) }} />
   )
   const question = newcomers && quiet && (
     <Confirm key={newcomers.at} sudden title={newcomers.people.length === 1 ? `Send it to ${nameOf(newcomers.people[0])} too?` : `Send it to ${newcomers.people.length} more people?`} action="Send" onDone={newcomers.done}>
@@ -755,13 +762,20 @@ function Recording({ voice, onStop, onEnd }: { voice: VoiceRecorder; onStop: () 
 }
 
 const MOST_FILES = 20
+const tooMany = (over: number) => `${MOST_FILES} files can go at a time, so ${over === 1 ? 'the last one is' : `the last ${over} are`} left out.`
 
 /** `onLeft` gets the files that didn't go, so that trying again sends only those. `onBack` gets them when others may have been picked meanwhile. `onClose` hears whether any did. */
-function SendFiles({ files, came, onCame, onPaste, mentionsOf, onLeft, onBack, stands, room, disappearing, replyTo, onClose }: { files: File[]; /** Whether the text box that this belongs to is still there. */ stands: () => boolean; onPaste: (event: ClipboardEvent) => void; mentionsOf: (words: string) => string[]; onLeft: (files: File[]) => void; onBack: (files: File[], words: string) => void; /** What was written for files that came back while others were picked. */ came: { words: string } | null; onCame: () => void; room: RoomSummary; disappearing?: number; replyTo?: string | null; onClose: (sent: boolean) => void }) {
+function SendFiles({ files, came, onCame, onPaste, mentionsOf, onLeft, onBack, stands, room, disappearing, replyTo, onClose }: { files: File[]; /** Whether the text box that this belongs to is still there. */ stands: () => boolean; onPaste: (event: ClipboardEvent) => void; mentionsOf: (words: string) => string[]; onLeft: (files: File[]) => void; onBack: (files: File[], words: string, reply_to: string | null | undefined, original: boolean) => void; /** What was written for files that came back while others were picked. */ came: { words: string; reply_to?: string | null } | null; onCame: () => void; room: RoomSummary; disappearing?: number; replyTo?: string | null; onClose: (sent: boolean) => void }) {
   const [caption, setCaption] = useState(() => unsentFiles.get(room.id)?.caption ?? '')
+  const sending = useRef(false)
+  const answers = useRef(replyTo ?? unsentFiles.get(room.id)?.reply_to)
+  /** What came back from files that went out before, while these were on their way. */
+  const late = useRef<typeof came>(null)
   useEffect(() => {
     if (!came) return
+    if (sending.current) late.current = came
     setCaption((now) => [came.words, now].filter((one) => one.trim()).join('\n'))
+    if (!sending.current) answers.current ??= came.reply_to
     onCame()
   }, [came])
   const [original, setOriginal] = useState(() => unsentFiles.get(room.id)?.original ?? false)
@@ -777,8 +791,7 @@ function SendFiles({ files, came, onCame, onPaste, mentionsOf, onLeft, onBack, s
     return () => void setTimeout(() => urls.forEach((url) => url && URL.revokeObjectURL(url)), 2000)
   }, [files])
 
-  const sending = useRef(false)
-  const answers = useRef(replyTo ?? unsentFiles.get(room.id)?.reply_to)
+  
   // What they answer went away behind this window. The text box says so.
   const answered = useRef(replyTo)
   useEffect(() => {
@@ -907,16 +920,16 @@ function SendFiles({ files, came, onCame, onPaste, mentionsOf, onLeft, onBack, s
       // Only out of sight: what is left stands there again, with what was picked since.
       if (stands() && !closed.current) {
         if (!rest.length) return
-        const others = unsentFiles.has(room.id)
-        if (!others) unsentFiles.set(room.id, { files: rest, caption: words, original: anyway, reply_to: answers.current })
-        return onBack(rest, others ? words : '')
+        return onBack(rest, words, answers.current, anyway)
       }
       if (rest.length && !isShut()) say(`${rest.length === 1 ? `“${fileName(rest[0].name)}” wasn’t` : `${rest.length} files weren’t`} sent to ${room.name}. Pick ${rest.length === 1 ? 'it' : 'them'} again.`, 'error')
       return
     }
     if (!rest.length) return onClose(went.current)
     sending.current = false
-    setCaption(words)
+    setCaption([late.current?.words ?? '', words].filter((one) => one.trim()).join('\n'))
+    answers.current ??= late.current?.reply_to
+    late.current = null
     onLeft(rest)
     setDoubtful(unclear.length ? unclear : null)
     setBusy(false)

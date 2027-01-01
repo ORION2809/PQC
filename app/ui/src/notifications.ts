@@ -327,7 +327,7 @@ function show(room: RoomSummary, me: string, quiet = false) {
     : show_content && !room.preview?.own && !(closedAfter.has(room.id) && closedAfter.get(room.id) === room.at)
       // A call can have come after the message. It rings for itself, and nobody would know that somebody wrote.
       && !['call', 'disappeared'].includes(room.preview?.content.kind ?? '')
-      ? `${room.preview?.content.kind === 'message' ? wrote(room, room.preview) : ''}${gist(room.preview?.content, me, room.preview?.sender, room.preview?.name)}`
+      ? `${room.preview?.content.kind === 'message' ? wrote(room, room.preview, false, room.preview.content.text) : ''}${gist(room.preview?.content, me, room.preview?.sender, room.preview?.name)}`
       : 'New message'
   const close = post(room, body, room.id, quiet)
   if (close) shown.set(room.id, { at: room.at ?? 0, changed: room.preview?.changed_at, event: room.preview?.event, close })
