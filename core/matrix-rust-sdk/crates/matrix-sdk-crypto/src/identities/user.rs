@@ -246,14 +246,15 @@ impl UserIdentity {
     }
 
     /// The IDs of the devices of ours from which this one has that, unless it
-    /// knows it by itself.
+    /// knows it by itself, and when each of them said it, in milliseconds since
+    /// 1970 by the server's clock.
     #[cfg(feature = "post-quantum")]
-    pub fn heard_from(&self) -> Vec<String> {
-        match self {
+    pub fn heard_from(&self) -> Vec<(String, u64)> {
+        let from = match self {
             UserIdentity::Own(u) => u.inner.hybrid().heard_from(),
             UserIdentity::Other(u) => u.inner.hybrid().heard_from(),
-        }
-        .unwrap_or_default()
+        };
+        from.unwrap_or_default().into_iter().map(|(who, at)| (who, at.0.into())).collect()
     }
 
     /// Accept the identity of another user if it's still the one that was shown.
@@ -1175,8 +1176,15 @@ impl OtherUserIdentityData {
     /// communications.
     pub(crate) fn has_pin_violation(&self) -> bool {
         #[cfg(feature = "post-quantum")]
-        if self.hybrid.read().has_pin_violation() {
-            return true;
+        {
+            let hybrid = self.hybrid.read();
+            // Both master keys are in it.
+            if hybrid.fingerprint().is_some() && hybrid.known_as().is_some() {
+                return hybrid.has_pin_violation();
+            }
+            if hybrid.has_pin_violation() {
+                return true;
+            }
         }
 
         self.has_other_master_key()

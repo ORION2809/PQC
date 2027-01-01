@@ -1867,7 +1867,7 @@ impl Encryption {
     }
 
     /// These devices of this user were removed, each at its time in milliseconds
-    /// since 1970 by the clock of this one. What they have said since then about
+    /// since 1970 by the server's clock. What they have said since then about
     /// who somebody is doesn't count. Returns whose identity we know otherwise
     /// now.
     #[cfg(feature = "post-quantum")]
@@ -1884,7 +1884,8 @@ impl Encryption {
 
     /// The device `who` of this user knows this person by that fingerprint, and
     /// has that from those in `through`, if not by itself. This one heard it
-    /// first at the time `at`, in milliseconds since 1970. Returns whether this one knew somebody else until now, whom the user
+    /// first at the time `at`, in milliseconds since 1970 by the server's clock.
+    /// Returns whether this one knew somebody else until now, whom the user
     /// hasn't accepted here.
     #[cfg(feature = "post-quantum")]
     #[allow(clippy::too_many_arguments)]
@@ -1897,7 +1898,7 @@ impl Encryption {
         checked: bool,
         earlier: &[String],
         who: &str,
-        through: &[String],
+        through: &[(String, u64)],
         at: u64,
     ) -> Result<matrix_sdk_base::crypto::KnownAs> {
         match self.client.olm_machine().await.as_ref() {

@@ -676,7 +676,8 @@ async fn finish_removing(active: &Active, these: &Begun, unclear: bool) -> Resul
         .await?
         .unwrap_or_default();
     for (id, began) in these {
-        let since = known.asked_since(id).into_iter().chain(*began).min();
+        let asked = known.asked_since(id).map(crate::clock::here);
+        let since = asked.into_iter().chain(*began).min();
         if let Some(since) = since {
             let first = here.entry(id.clone()).or_insert(since);
             *first = since.min(*first);
@@ -907,6 +908,14 @@ async fn out_here(client: &Client) -> Result<BTreeMap<String, u64>> {
         .collect())
 }
 
+/// The same by the server's clock.
+pub(crate) async fn out_there(client: &Client) -> Result<BTreeMap<String, u64>> {
+    let out = out_here(client).await?.into_iter();
+    Ok(out
+        .map(|(id, at)| (id, crate::clock::at_the_server(at)))
+        .collect())
+}
+
 /// What one of these said since then doesn't count, by the server's clock.
 pub(crate) async fn doubts(client: &Client) -> Result<Doubts> {
     let out = kept_out(client).await?;
@@ -999,7 +1008,7 @@ async fn doubt_what_they_wrote(client: &Client) -> Result<()> {
             );
         }
     }
-    crate::own::doubt(client, &when).await?;
+    crate::own::doubt(client, &out_there(client).await?).await?;
     let backup = client.encryption().symmetric_backup();
     let doubted = backup.doubt_what_they_wrote(&when).await?;
     if doubted > 0 {
@@ -1044,10 +1053,6 @@ pub(crate) async fn distrust_key(client: &Client, name: &str) -> Result<()> {
     backup.note_who_has(name, out).await?;
     backup.distrust_key(name).await?;
     doubt_what_they_wrote(client).await
-}
-
-pub(crate) async fn names_of_those_out(client: &Client) -> Result<BTreeSet<String>> {
-    Ok(names_of(kept_out(client).await?))
 }
 
 fn names_of(ids: BTreeSet<OwnedDeviceId>) -> BTreeSet<String> {
@@ -1109,6 +1114,14 @@ pub(crate) async fn are_out(
 ) -> Result<()> {
     let _turn = active.own_devices.lock().await;
     let client = &active.client;
+    // This one can have seen it long before the one that says so, and nobody here has said that it's theirs.
+    let asks = saved(client).await?.unwrap_or_default();
+    for (id, at) in &all {
+        if let Some(asked) = asks.asked_since(id) {
+            let first = since.entry(id.clone()).or_insert(*at);
+            *first = asked.min(*first);
+        }
+    }
     let known = removed(client).await?;
     let denied: Denied = load(client, DENIED).await?.unwrap_or_default();
     let (denied, said): (Removed, _) = all.into_iter().partition(|(id, _)| {

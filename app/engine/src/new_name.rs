@@ -11,7 +11,7 @@ use std::{
 use matrix_sdk::{Client, ruma::OwnedRoomId};
 use matrix_sdk_ui::sync_service::State;
 use serde_json::json;
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::{Mutex, watch};
 
 use crate::{Active, Engine, Error, names::NEW_NAME};
 
@@ -21,7 +21,8 @@ const AT_ONCE: usize = 20;
 const THEN: Duration = Duration::from_secs(4);
 /// The list is read and written by both sides.
 static LIST: Mutex<()> = Mutex::const_new(());
-static NEWS: LazyLock<Notify> = LazyLock::new(Notify::new);
+/// To all accounts that are open in this process. In the tests there are many.
+static NEWS: LazyLock<watch::Sender<()>> = LazyLock::new(|| watch::Sender::new(()));
 
 async fn load(client: &Client) -> Vec<OwnedRoomId> {
     let saved = client.state_store().get_custom_value(KEY).await;
@@ -54,7 +55,7 @@ pub(crate) async fn note(client: &Client) {
         let _turn = LIST.lock().await;
         save(client, &rooms).await;
     }
-    NEWS.notify_one();
+    NEWS.send_replace(());
 }
 
 impl Engine {
@@ -62,6 +63,7 @@ impl Engine {
         let account = Arc::downgrade(active);
         active.spawn(async move {
             let mut at_once = 0;
+            let mut news = NEWS.subscribe();
             loop {
                 if !is_online(&account).await {
                     return;
@@ -72,7 +74,9 @@ impl Engine {
                 let Some(id) = load(&client).await.into_iter().next() else {
                     drop(client);
                     at_once = 0;
-                    NEWS.notified().await;
+                    if news.changed().await.is_err() {
+                        return;
+                    }
                     continue;
                 };
                 if let Some(room) = client.get_room(&id)

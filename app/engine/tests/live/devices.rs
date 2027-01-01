@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::{
     Between, ByHand, Device, PASSWORD, chat,
     forger::{Liar, each_note},
-    group, register, server,
+    register, server,
 };
 
 /// The other devices learn of it, also if the server keeps quiet about it, until the user says that

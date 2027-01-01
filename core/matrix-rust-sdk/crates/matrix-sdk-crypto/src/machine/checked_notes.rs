@@ -307,7 +307,8 @@ impl OlmMachine {
     /// as changed from now on. `checked` says that the user compared them there,
     /// and `earlier` is what [`UserIdentity::earlier`] says there. `who` is the ID
     /// of that device, and `through` what [`UserIdentity::heard_from`] says there.
-    /// We heard it first at the time `at`, in milliseconds since 1970.
+    /// We heard it first at the time `at`, in milliseconds since 1970 by the
+    /// server's clock.
     ///
     /// [`UserIdentity::fingerprint`]: crate::UserIdentity::fingerprint
     /// [`UserIdentity::known_since`]: crate::UserIdentity::known_since
@@ -322,14 +323,15 @@ impl OlmMachine {
         checked: bool,
         earlier: &[String],
         who: &str,
-        through: &[String],
+        through: &[(String, u64)],
         at: u64,
     ) -> StoreResult<KnownAs> {
         let read = |one: &str| Fingerprint::try_from(base64_decode(one).ok()?).ok();
         let Some(fingerprint) = read(fingerprint) else {
             return Ok(KnownAs::NobodyYet);
         };
-        let since = MilliSecondsSinceUnixEpoch(since.try_into().unwrap_or(UInt::MAX));
+        let time = |at: u64| MilliSecondsSinceUnixEpoch(at.try_into().unwrap_or(UInt::MAX));
+        let since = time(since);
         let store = self.store().crypto_store();
         let _guard = store.identities_lock.lock().await;
         let Some(UserIdentityData::Other(identity)) = store.get_user_identity(user).await? else {
@@ -343,8 +345,8 @@ impl OlmMachine {
             checked,
             earlier: earlier.iter().filter_map(|one| read(one)).collect(),
             who: who.to_owned(),
-            through: through.to_vec(),
-            at: MilliSecondsSinceUnixEpoch(at.try_into().unwrap_or(UInt::MAX)),
+            through: through.iter().map(|(who, at)| (who.clone(), time(*at))).collect(),
+            at: time(at),
         });
         let answer = if identity.known_as() != Some(fingerprint) {
             match identity.known_as() {
@@ -379,8 +381,8 @@ impl OlmMachine {
         self.know_otherwise(|identity| identity.doubt_notes(since)).await
     }
 
-    /// These devices of this user were removed, each at its time by the clock of
-    /// this one. What they have said since then about who somebody is doesn't
+    /// These devices of this user were removed, each at its time by the server's
+    /// clock. What they have said since then about who somebody is doesn't
     /// count, see [`Self::know_as`]. Returns the same as [`Self::doubt_notes`].
     pub async fn doubt_told(
         &self,

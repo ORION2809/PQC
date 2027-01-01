@@ -559,9 +559,10 @@ impl UserIdentity {
     }
 
     /// The IDs of the user's other devices from which this one has that, unless it
-    /// knows it by itself.
+    /// knows it by itself, and when each of them said it, in milliseconds since
+    /// 1970 by the server's clock.
     #[cfg(feature = "post-quantum")]
-    pub fn heard_from(&self) -> Vec<String> {
+    pub fn heard_from(&self) -> Vec<(String, u64)> {
         self.inner.heard_from()
     }
 
