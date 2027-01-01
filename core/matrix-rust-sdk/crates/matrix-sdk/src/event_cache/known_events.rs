@@ -588,8 +588,7 @@ pub(super) mod waiting {
                 *counts.entry(&one.sender).or_default() += 1;
             }
             let most = counts.into_iter().max_by_key(|(_, count)| *count);
-            // Another device can tell a year of them in any order. Of those that were
-            // encrypted, the times are as their sender's own devices heard them.
+            // Another device can tell a year of them in any order.
             let oldest = most.and_then(|(who, _)| {
                 let of_them = all.iter().enumerate();
                 let of_them = of_them.filter(|(_, one)| one.sender == *who && is_first(one));
@@ -638,8 +637,6 @@ pub(super) mod waiting {
                 if !has_signature(&reason) {
                     continue;
                 }
-                // The server can still pass the message on later.
-                let is_here = cache.find_event(&event).await?.is_some();
                 let told = Waiting {
                     room: room.room_id().to_owned(),
                     redaction,
@@ -650,7 +647,17 @@ pub(super) mod waiting {
                     sent: at,
                     since: now(),
                 };
-                if !is_here || self.redact_now(&client, &told).await? {
+                let waits = async {
+                    // The server can still pass the message on later.
+                    let is_here = cache.find_event(&told.target).await?.is_some();
+                    let waits = !is_here || self.redact_now(&client, &told).await?;
+                    Ok::<_, super::super::EventCacheError>(waits)
+                };
+                let waits = waits.await.unwrap_or_else(|error| {
+                    warn!("Couldn't look at a deletion: {error}");
+                    true
+                });
+                if waits {
                     waiting.push(told);
                 }
             }
@@ -661,23 +668,19 @@ pub(super) mod waiting {
             Ok(())
         }
 
-        /// The signed deletions of a room's messages since then. Of messages from
-        /// before `messages_since` the server has nothing left that it could pass on.
+        /// The signed deletions of a room's messages since then, however old the
+        /// messages are: a server can keep more than it says.
         #[cfg(feature = "experimental-search")]
         pub async fn deletions_since(
             &self,
             room: &Room,
             since: MilliSecondsSinceUnixEpoch,
-            messages_since: MilliSecondsSinceUnixEpoch,
         ) -> super::Result<Vec<Deletion>> {
             let events = self.stored_events(room.room_id()).await?;
             let client = room.client();
             let machine = client.olm_machine().await;
             let mut all = Vec::new();
             for event in &events {
-                if event.timestamp().is_some_and(|at| at < messages_since) {
-                    continue;
-                }
                 let mut deletion = Deletion::of(event);
                 // The user's own from before they started over: nobody takes that signature
                 // any more, so it gets a new one, under the same conditions.

@@ -1002,7 +1002,8 @@ trait SqliteObjectCryptoStoreExt: SqliteAsyncConnExt {
             // Safety: host parameters are not generated using any user input
             // except the number of session IDs, so it is safe from injection.
             let query = format!(
-                "UPDATE inbound_group_session SET backed_up = TRUE where session_id IN ({})",
+                "UPDATE inbound_group_session SET backed_up = TRUE \
+                     WHERE backed_up != 2 AND session_id IN ({})",
                 session_ids.host_parameters()
             );
             txn.prepare(&query)?.execute(params_from_iter(session_ids))?;
@@ -2931,6 +2932,11 @@ mod close_reopen_tests {
             .await
             .unwrap();
         assert_eq!(left().await, 1);
+        store.reset_backup_state().await.unwrap();
+        assert_eq!(left().await, 1);
+        // It was on its way up.
+        let sent = [(room, old.session_id())];
+        store.mark_inbound_group_sessions_as_backed_up("1", &sent).await.unwrap();
         store.reset_backup_state().await.unwrap();
         assert_eq!(left().await, 1);
         // Somebody had it in hand in the meantime.

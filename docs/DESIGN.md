@@ -149,7 +149,8 @@ passed on. A quoted message is held to the same rules as the message itself.
 
 One random 32-byte key per account, made on the device and kept in secret storage, which the
 recovery key opens. Making a new recovery key removes what the old one opened and makes a new backup
-key: everything on the device is uploaded again, and then the old backup is deleted. The user's other
+key: everything on the device that another one could still need is uploaded again, and then the old
+backup is deleted. The user's other
 approved devices get the new key in an encrypted message. So does a device that was approved with pictures
 and not with the recovery key: otherwise it couldn't open anything from before. One that its owner was
 asked about and hasn't confirmed, after another one was removed, gets nothing. A server that kept an old copy could still
@@ -219,7 +220,8 @@ that are deleted or have disappeared. When someone deletes a whole chat, its key
 their devices and from the backup.
 
 If the server says for how many days it keeps messages, a key also leaves the backup three days after the
-newest message that it opens was deleted there, and isn't put into a later one either. It stays on the devices, with the
+newest message that it opens was deleted there, though never in the first 33 days, and isn't put into
+a later one either. It stays on the devices, with the
 messages. No new device could get these messages any more, so the key would only help whoever kept the sealed ones and
 later finds the recovery key. Without that the backup of somebody who writes a lot would also grow by a hundred
 thousand keys a year, and a new phone would have to fetch all of them at once.

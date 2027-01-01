@@ -879,7 +879,7 @@ impl SymmetricBackup {
     pub async fn leave_out(&self, room_id: &RoomId, session_id: &str) -> Result<()> {
         let olm = self.client.olm_machine().await;
         let store = olm.as_ref().ok_or(crate::Error::NoOlmMachine)?.store();
-        // First, or it could go up again in between.
+        // First, or the next upload would take it along. None may be under way.
         store.leave_inbound_group_sessions_out_of_backups(&[(room_id, session_id)]).await?;
         self.forget_session(room_id, session_id).await
     }

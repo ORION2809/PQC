@@ -49,24 +49,28 @@ struct Spent {
     /// Those that were taken out of the backup, because the server has none of their messages any more.
     #[serde(default)]
     left_out: BTreeMap<OwnedRoomId, BTreeSet<String>>,
+    /// The name of that backup. Another device that doesn't know better can have put them into a new one.
+    #[serde(default)]
+    left_out_of: Option<String>,
 }
 
 type Needs = BTreeMap<OwnedRoomId, BTreeMap<String, OwnedEventId>>;
 
 const DAY: u64 = 24 * 60 * 60 * 1000;
-/// So many go from the backup each time that it's looked at, twice a day. It takes a question to the server for each.
+/// So many go from the backup each time that it's looked at, twice a day. It takes a few questions to the server for each.
 const LEFT_OUT_AT_ONCE: usize = 500;
 
 /// Whether the server has deleted all that a key opens, if that was last needed for a message from then.
 ///
-/// Whoever sends uses a key for one day at most, and the server deletes once a day.
+/// Whoever sends uses a key for one day at most, and the server deletes once a day. A server that says less than a
+/// month isn't taken at its word: this can't be undone, and it may say something else tomorrow.
 fn is_gone_there(newest: u64, now: u64, days: u32) -> bool {
     // So that a test doesn't take a month.
     #[cfg(debug_assertions)]
     if let Ok(short) = std::env::var("NACRE_LEAVE_OUT_KEYS") {
         return now.saturating_sub(newest) > short.parse().unwrap_or(u64::MAX);
     }
-    now.saturating_sub(newest) > (u64::from(days) + 3) * DAY
+    now.saturating_sub(newest) > (u64::from(days.max(30)) + 3) * DAY
 }
 
 /// How long a key stays, and how long to wait before the first look and between two of them.
@@ -192,8 +196,10 @@ impl Active {
         }
         let mut spent = Spent {
             looked: now,
+            left_out_of: encryption.symmetric_backup().version().await?,
             ..Spent::default()
         };
+        let is_same_backup = spent.left_out_of == before.left_out_of;
         let mut left = LEFT_OUT_AT_ONCE;
         for room in self.client.rooms() {
             // One that this user left, or that somebody else ended, can still be read here.
@@ -211,13 +217,14 @@ impl Active {
                     }
                 };
             let mut left_out = before.left_out.get(id).cloned().unwrap_or_default();
-            left_out.retain(|key| newest.contains_key(key));
+            left_out.retain(|key| is_same_backup && newest.contains_key(key));
             for (key, newest) in &newest {
                 if left == 0 || left_out.contains(key) {
                     continue;
                 }
                 if kept.is_some_and(|days| is_gone_there(*newest, now, days)) {
                     left -= 1;
+                    let _turn = self.backup.lock().await;
                     match encryption.symmetric_backup().leave_out(id, key).await {
                         Ok(()) => drop(left_out.insert(key.clone())),
                         Err(error) => {
@@ -311,5 +318,8 @@ mod tests {
         assert!(!is_gone_there(now - 33 * DAY, now, 30));
         assert!(is_gone_there(now - 33 * DAY - 1, now, 30));
         assert!(!is_gone_there(now + DAY, now, 30));
+        // A server that says one day, and a month again tomorrow.
+        assert!(!is_gone_there(now - 20 * DAY, now, 1));
+        assert!(!is_gone_there(now - 300 * DAY, now, 365));
     }
 }

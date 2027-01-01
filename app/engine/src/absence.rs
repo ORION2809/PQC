@@ -6,7 +6,6 @@
 
 use std::sync::Arc;
 
-use matrix_sdk::Client;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 
@@ -57,12 +56,6 @@ fn long_ago(before: Option<(u64, u64)>, now: (u64, u64)) -> Option<u64> {
     is_long.then_some(if is_known { here.min(there) } else { here })
 }
 
-/// For how many days the server kept messages when it was last asked.
-pub(crate) async fn kept_for(client: &Client) -> Option<u32> {
-    let known = client.state_store().get_custom_value(KEEPS).await.ok()??;
-    serde_json::from_slice(&known).ok().flatten()
-}
-
 impl Engine {
     /// For how many days the server keeps messages, if it says so.
     pub(crate) async fn server_keeps(&self, active: &Active) -> Result<Option<u32>> {
@@ -92,7 +85,10 @@ impl Engine {
                 }
                 days
             }
-            Err(_) => kept_for(&active.client).await,
+            Err(_) => {
+                let known = store.get_custom_value(KEEPS).await.ok().flatten()?;
+                serde_json::from_slice(&known).ok().flatten()
+            }
         }
     }
 

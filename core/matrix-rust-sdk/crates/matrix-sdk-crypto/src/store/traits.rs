@@ -212,9 +212,9 @@ pub trait CryptoStore: AsyncTraitDeps {
 
     /// Not part of the upstream SDK: nobody needs these sessions in a backup any
     /// more, because the server hands out none of their messages. They count as
-    /// backed up, also after
-    /// [`reset_backup_state`](Self::reset_backup_state) where the store can
-    /// tell them apart.
+    /// backed up, also after [`reset_backup_state`](Self::reset_backup_state).
+    /// A store that can't tell them apart, as by default, puts them into a later
+    /// backup again.
     async fn leave_inbound_group_sessions_out_of_backups(
         &self,
         room_and_session_ids: &[(&RoomId, &str)],
