@@ -175,7 +175,10 @@ impl OlmMachine {
         }
         let identity = match self.inner.store.get_user_identity(user_id).await {
             Ok(Some(identity)) => identity,
-            Ok(None) => return false,
+            Ok(None) => {
+                warn!(?event_id, "Nobody knows yet who deleted a message");
+                return false;
+            }
             Err(error) => {
                 warn!(?user_id, "Couldn't look up who deleted a message: {error}");
                 return false;
@@ -186,11 +189,16 @@ impl OlmMachine {
             UserIdentityData::Other(other) => !other.has_pin_violation(),
         };
         if !is_known {
+            warn!(?event_id, "Whoever deleted a message has new keys");
             return false;
         }
         let Some(key) = identity.self_signing_key().get_first_key() else { return false };
         let statement = statement(user_id, room_id, event_id, &names);
 
-        key.verify(statement.as_bytes(), &signature).is_ok()
+        let fits = key.verify(statement.as_bytes(), &signature).is_ok();
+        if !fits {
+            warn!(?event_id, names = names.len(), "The signature of a deletion doesn't fit");
+        }
+        fits
     }
 }
