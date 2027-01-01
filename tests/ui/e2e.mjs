@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { passing } from '../passing.mjs'
 import { film, share } from './camera.mjs'
 import { adb as askPhone, device, phoneAway, phoneThere } from './device.mjs'
 import { DESKTOP, person, PHONE, SERVER } from './person.mjs'
@@ -124,7 +125,7 @@ async function until(test, words, ms = 20_000) {
 }
 
 const AXE = readFileSync(new URL('../../app/ui/node_modules/axe-core/axe.min.js', import.meta.url), 'utf8')
-const scratch = mkdtempSync(join(tmpdir(), 'nacre-files-'))
+const scratch = passing('nacre-files')
 const file = (name) => join(scratch, name)
 // Two gradients, made for this test.
 for (const name of ['pier.jpg', 'clip.webm']) copyFileSync(new URL(`media/${name}`, import.meta.url), file(name))

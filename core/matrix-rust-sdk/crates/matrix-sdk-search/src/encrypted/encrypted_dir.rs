@@ -13,10 +13,11 @@
 // limitations under the License.
 
 use std::{
+    collections::HashMap,
     fs::create_dir_all,
     io::{BufWriter, Cursor, Error as IoError, Read, Write},
-    path::Path,
-    sync::Arc,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError, Weak},
 };
 
 use aes::{
@@ -30,8 +31,8 @@ use sha2::{
     digest::{FixedOutputReset, Update},
 };
 use tantivy::directory::{
-    AntiCallToken, Directory, DirectoryLock, FileHandle, FileSlice, Lock, TerminatingWrite,
-    WatchCallback, WatchHandle, WritePtr,
+    AntiCallToken, Directory, DirectoryLock, FileHandle, FileSlice, Lock, OwnedBytes,
+    TerminatingWrite, WatchCallback, WatchHandle, WritePtr,
     error::{DeleteError, LockError, OpenDirectoryError, OpenReadError, OpenWriteError},
 };
 use zeroize::Zeroizing;
@@ -111,9 +112,19 @@ pub struct EncryptedMmapDirectory {
     mmap_dir: tantivy::directory::MmapDirectory,
     encryption_key: KeyBuffer,
     mac_key: KeyBuffer,
+    /// Not part of the upstream SDK: the files that are in use already, as they
+    /// are without the encryption. A file never changes once it is written. Each
+    /// batch of messages opens all files of the index again, two or three times,
+    /// and in a long chat that was megabytes to decrypt for one word.
+    in_use: Arc<Mutex<HashMap<PathBuf, Weak<[u8]>>>>,
 }
 
 impl EncryptedMmapDirectory {
+    /// Another file can have this name from now on.
+    fn forget(&self, path: &Path) {
+        self.in_use.lock().unwrap_or_else(PoisonError::into_inner).remove(path);
+    }
+
     /// Open an encrypted mmap directory, creating it if it doesn't exist.
     ///
     /// # Arguments
@@ -144,6 +155,7 @@ impl EncryptedMmapDirectory {
             mmap_dir: tantivy::directory::MmapDirectory::open(path)?,
             encryption_key: Zeroizing::new(encryption_key.to_vec()),
             mac_key: Zeroizing::new(mac_key.to_vec()),
+            in_use: Arc::default(),
         })
     }
 }
@@ -159,6 +171,14 @@ impl Directory for EncryptedMmapDirectory {
     }
 
     fn open_read(&self, path: &Path) -> Result<FileSlice, OpenReadError> {
+        let known = {
+            let in_use = self.in_use.lock().unwrap_or_else(PoisonError::into_inner);
+            in_use.get(path).and_then(Weak::upgrade)
+        };
+        if let Some(known) = known {
+            return Ok(FileSlice::new(Arc::new(OwnedBytes::new(known))));
+        }
+
         let source = self.mmap_dir.open_read(path)?;
 
         let bytes = source
@@ -179,10 +199,17 @@ impl Directory for EncryptedMmapDirectory {
             .read_to_end(&mut decrypted)
             .map_err(|err| <IoError as IntoTvError<OpenReadError>>::into_tv_err(err, path))?;
 
-        Ok(FileSlice::from(decrypted))
+        let decrypted: Arc<[u8]> = decrypted.into();
+        {
+            let mut in_use = self.in_use.lock().unwrap_or_else(PoisonError::into_inner);
+            in_use.retain(|_, one| one.strong_count() > 0);
+            in_use.insert(path.to_path_buf(), Arc::downgrade(&decrypted));
+        }
+        Ok(FileSlice::new(Arc::new(OwnedBytes::new(decrypted))))
     }
 
     fn delete(&self, path: &Path) -> Result<(), DeleteError> {
+        self.forget(path);
         self.mmap_dir.delete(path)
     }
 
@@ -191,6 +218,7 @@ impl Directory for EncryptedMmapDirectory {
     }
 
     fn open_write(&self, path: &Path) -> Result<WritePtr, OpenWriteError> {
+        self.forget(path);
         let file = match self.mmap_dir.open_write(path)?.into_inner() {
             Ok(f) => f,
             Err(e) => {
@@ -229,6 +257,7 @@ impl Directory for EncryptedMmapDirectory {
     }
 
     fn atomic_write(&self, path: &Path, data: &[u8]) -> std::io::Result<()> {
+        self.forget(path);
         let mut encrypted = Vec::new();
         {
             let mut writer = AesWriter::<Aes256Ctr, HmacReset<Sha256>, _>::new(
@@ -371,6 +400,39 @@ mod tests {
         writer.terminate().unwrap();
 
         assert_eq!(dir.atomic_read(file).unwrap(), b"data");
+    }
+
+    /// What somebody reads already isn't decrypted once more, and nothing is
+    /// kept that nobody reads.
+    #[test]
+    fn a_file_in_use_is_decrypted_once() {
+        let tmpdir = tempdir().unwrap();
+        let file = Path::new("file");
+        let write = |dir: &EncryptedMmapDirectory, data: &[u8]| {
+            let mut writer = dir.open_write(file).unwrap();
+            writer.write_all(data).unwrap();
+            writer.terminate().unwrap();
+        };
+        let dir = EncryptedMmapDirectory::open_or_create(tmpdir.path(), "key").unwrap();
+        write(&dir, b"data");
+
+        // As tantivy does it, which only keeps the bytes.
+        let first = dir.open_read(file).unwrap().read_bytes().unwrap();
+        let second = dir.clone().open_read(file).unwrap().read_bytes().unwrap();
+        assert_eq!(&*first, b"data");
+        assert_eq!(first.as_ptr(), second.as_ptr());
+
+        drop((first, second));
+        let kept = || dir.in_use.lock().unwrap().values().filter_map(|one| one.upgrade()).count();
+        assert_eq!(kept(), 0);
+
+        // Another file with the same name.
+        let old = dir.open_read(file).unwrap();
+        dir.delete(file).unwrap();
+        assert!(dir.open_read(file).is_err());
+        write(&dir, b"more");
+        assert_eq!(&*dir.open_read(file).unwrap().read_bytes().unwrap(), b"more");
+        assert_eq!(&*old.read_bytes().unwrap(), b"data");
     }
 
     #[test]

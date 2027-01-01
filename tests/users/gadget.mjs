@@ -1,10 +1,10 @@
 // One device in someone's hand: the real interface in a window, with an ear on what it asks the engine.
-import { closeSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { closeSync, openSync, readFileSync, readSync, readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { REPO } from './stack.mjs'
 import { until, wait } from './dice.mjs'
 import { electron } from '../ui/electron.mjs'
+import { passing } from '../passing.mjs'
 
 export const SIZES = { phone: '390x844', small: '320x568', desktop: '1280x820', tablet: '820x1180' }
 
@@ -189,7 +189,7 @@ export class Gadget {
   async open() {
     const { app, page } = await electron({
       args: ['--no-sandbox', '--js-flags=--expose-gc', join(REPO, 'tests/ui/window.cjs')],
-      env: { ...process.env, LD_PRELOAD: '', LC_ALL: 'C.UTF-8', NACRE_WINDOW_DATA: (this.data ??= mkdtempSync(join(tmpdir(), 'nacre-user-'))), NACRE_WINDOW_SIZE: SIZES[this.size], NACRE_WINDOW_URL: 'about:blank' },
+      env: { ...process.env, LD_PRELOAD: '', LC_ALL: 'C.UTF-8', NACRE_WINDOW_DATA: (this.data ??= passing('nacre-user')), NACRE_WINDOW_SIZE: SIZES[this.size], NACRE_WINDOW_URL: 'about:blank' },
     })
     Object.assign(this, { app, page })
     this.page.setDefaultTimeout(12_000)

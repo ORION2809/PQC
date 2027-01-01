@@ -408,15 +408,20 @@ impl Active {
 
 impl Engine {
     pub(crate) fn watch_disappearing(&self, active: &Arc<Active>) {
+        /// Each message that ends wakes this up, and the server would get several questions for each.
+        const ASKED_AGAIN: u64 = 15 * 60 * 1000;
         let (engine, weak) = (self.clone(), Arc::downgrade(active));
         active.spawn(async move {
+            let mut asked = 0;
             loop {
                 let Some(active) = weak.upgrade() else { return };
                 let wait = engine.end_what_is_over(&active).await;
                 // Not here: the server can take long for it, and what ends meanwhile would stay.
                 if matches!(active.sync.state().get(), SyncState::Running)
+                    && now().abs_diff(asked) > ASKED_AGAIN
                     && let Ok(turn) = active.endings.online.clone().try_lock_owned()
                 {
+                    asked = now();
                     let (engine, weak) = (engine.clone(), Arc::downgrade(&active));
                     active.spawn(async move {
                         let _turn = turn;
@@ -753,7 +758,8 @@ impl Active {
             untold: false,
         };
         crate::ended::remember(&self.client, id, ending.at).await;
-        crate::ended::remember_newest(&self.client, &ending.room, there, ending.at).await;
+        let newest = (id, there, ending.at);
+        crate::ended::remember_newest(&self.client, &ending.room, newest).await;
         self.with_endings(async |all| all.insert(id.to_owned(), ending))
             .await;
         self.endings.changed.notify_one();

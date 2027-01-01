@@ -495,3 +495,20 @@ async fn test_a_forgotten_key_takes_its_copies_along() {
         assert!(copy(&bob).await.is_none() && copy(&eve).await.is_none());
     }
 }
+
+/// The disk is busy for a moment while an Olm message is opened, which the
+/// server hands out only once.
+#[async_test]
+async fn test_a_busy_store_is_asked_once_more() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let asked = AtomicUsize::new(0);
+    let ask = || async {
+        match asked.fetch_add(1, Ordering::SeqCst) {
+            0 | 1 => Err("database is locked"),
+            _ => Ok(7),
+        }
+    };
+    assert_eq!(crate::machine::until_the_store_answers(ask).await, Ok(7));
+    assert_eq!(asked.into_inner(), 3);
+}

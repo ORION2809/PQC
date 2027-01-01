@@ -6,10 +6,10 @@
 // `only` is a part of a picture's name, to redo a few.
 import { mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { mkdtempSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { electron } from './electron.mjs'
+import { passing } from '../passing.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const DEV = process.env.NACRE_DEV ?? 'http://127.0.0.1:5173'
@@ -86,7 +86,7 @@ for (const [name, size, query, theme, act] of SHOTS) {
   if (only && !name.includes(only)) continue
   const { app, page } = await electron({
     args: ['--no-sandbox', join(here, 'window.cjs')],
-    env: { ...process.env, NACRE_WINDOW_DATA: mkdtempSync(join(tmpdir(), 'nacre-window-')), NACRE_WINDOW_SIZE: size, NACRE_WINDOW_URL: `${DEV}/?${query}` },
+    env: { ...process.env, NACRE_WINDOW_DATA: passing('nacre-window'), NACRE_WINDOW_SIZE: size, NACRE_WINDOW_URL: `${DEV}/?${query}` },
   })
   try {
     page.setDefaultTimeout(15_000)

@@ -10972,6 +10972,109 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       const came = await until(async () => (await ask(ben, 'timeline.open', { room: pair })).items?.find((one) => JSON.stringify(one).includes(word)), 20_000); return { there: came ? Boolean(asked) || came.type === 'video' || came.content?.type === 'video' : null, seen: { asked, type: came?.type ?? came?.content?.type } }
     },
   },
+  B838: {
+    words: 'While somebody’s large file goes out, the list of chats doesn’t show what the others write in that chat meanwhile, and the chat stays where it was',
+    async run({ ann, ben }) {
+      const room = await c.together(ann.owner, [ben.owner], `Large one ${Date.now() % 1000}`), seen = {}, large = join(mkdtempSync(join(tmpdir(), 'large-')), 'large.bin'); writeFileSync(large, Buffer.alloc(24_000_000, 7)); await ann.enter(room); await ask(ben, 'timeline.open', { room })
+      const list = async () => (await ann.rooms()).find((one) => one.id === room)?.preview
+      try {
+        ann.engine.line.uploads = 1_000_000; await ann.page.getByTestId('files').setInputFiles(large); await ann.page.getByRole('dialog').getByRole('button', { name: 'Send', exact: true }).click(); seen.goes = Boolean(await until(async () => (await list())?.state === 'sending', 10_000)); await wait(2500)
+        await ask(ben, 'timeline.send', { room, text: 'are you there', mentions: [] }); seen.shows = Boolean(await until(async () => (await list())?.content?.text === 'are you there', 8000)); seen.meanwhile = (await ann.messages()).some((one) => one.state === 'sending')
+        ann.engine.line.uploads = 0; seen.then = Boolean(await until(async () => { const one = await list(); return one?.own && one.content?.file }, 60_000)); return { there: seen.goes && seen.meanwhile && seen.then ? !seen.shows : null, seen }
+      } finally { ann.engine.line.uploads = 0; rmSync(dirname(large), { recursive: true }) }
+    },
+  },
+  B839: {
+    words: 'Somebody corrects their last message from long ago, and the chat jumps to the top of everybody’s list as if something new had been said',
+    async run({ ann, ben }) {
+      const old = await c.together(ben.owner, [ann.owner], `Old words ${Date.now() % 1000}`), seen = {}; await ask(ben, 'timeline.open', { room: old }); await ask(ben, 'timeline.send', { room: old, text: 'see yuo', mentions: [] })
+      const find = async (g, room) => (await g.rooms()).find((one) => one.id === room); if (!await until(async () => (await find(ann, old))?.preview?.content?.text === 'see yuo', 15_000)) return { there: null, seen }
+      const first = (await find(ann, old)).at; await wait(2000); const said = (await ask(ben, 'timeline.open', { room: old })).items.find((one) => one.text === 'see yuo'); seen.edit = (await ask(ben, 'timeline.edit', { room: old, event: said.event, text: 'see you', mentions: [] })).error ?? true
+      if (!await until(async () => (await find(ann, old))?.preview?.content?.text === 'see you', 15_000)) return { there: null, seen }
+      await wait(1500); seen.later = (await find(ann, old)).at - first; seen.own = (await find(ben, old)).at - first; return { there: Math.abs(seen.later) > 500 || Math.abs(seen.own) > 500, seen }
+    },
+  },
+  B840: {
+    words: 'In an older chat somebody wrote a message that disappears, and once it has, the chat falls back in the list to where it was weeks ago',
+    async run({ ann, ben }) {
+      const room = await c.together(ben.owner, [ann.owner], `Older chat ${Date.now() % 1000}`), seen = {}; await ask(ben, 'timeline.open', { room }); await ask(ben, 'timeline.send', { room, text: 'from before', mentions: [] }); await ann.enter(room); await wait(4000)
+      const find = async () => (await ann.rooms()).find((one) => one.id === room); const first = (await find()).at; await ask(ben, 'timeline.send', { room, text: 'soon gone', mentions: [], disappearing: 10 })
+      if (!await until(async () => (await find()).preview?.content?.text === 'soon gone', 10_000)) return { there: null, seen }
+      const second = (await find()).at; if (!await until(async () => (await find()).preview?.content?.text !== 'soon gone', 30_000)) return { there: null, seen }
+      await wait(3000); const one = await find(); seen.shows = one.preview?.content; seen.by = second - first; seen.fell = second - one.at; return { there: seen.by > 2000 ? seen.fell > 1000 : null, seen }
+    },
+  },
+  B841: {
+    words: 'Somebody takes back a message that would have disappeared. When its time would have been over, the chat comes up in the list with “A message disappeared”',
+    async run({ ann, ben }) {
+      const room = await c.together(ben.owner, [ann.owner], `Taken back ${Date.now() % 1000}`), seen = {}; await ask(ben, 'timeline.open', { room }); await ask(ben, 'timeline.send', { room, text: 'from before', mentions: [] }); await ann.enter(room); await wait(4000)
+      const find = async (g) => (await g.rooms()).find((one) => one.id === room); await ask(ben, 'timeline.send', { room, text: 'by mistake', mentions: [], disappearing: 30 })
+      const said = await until(async () => (await ask(ben, 'timeline.open', { room })).items?.find((one) => one.text === 'by mistake' && one.event), 10_000); if (!said || !await until(async () => (await find(ann)).preview?.content?.text === 'by mistake', 10_000)) return { there: null, seen }
+      seen.gone = (await ask(ben, 'timeline.delete', { room, event: said.event })).error ?? true; if (!await until(async () => (await find(ann)).preview?.content?.text !== 'by mistake', 15_000)) return { there: null, seen }
+      await wait(1500); const before = [await find(ann), await find(ben)].map((one) => one.at); await wait(33_000); const after = [await find(ann), await find(ben)]; seen.kinds = after.map((one) => one.preview?.content?.kind); seen.moved = after.map((one, at) => one.at - before[at]); return { there: seen.moved.some((by) => by > 0), seen }
+    },
+  },
+  B842: {
+    words: 'Somebody looks at their chats without a connection while their new recovery key isn’t finished, and sends a photo: the wheel turns for ever, and “Cancel” loses the photo without a word',
+    async run(_, c) {
+      const name = `vic${Date.now() % 1000}`, vic = await c.add(name, ['desktop']), [desk] = vic.gadgets, seen = {}, room = await c.together(vic, [ben.owner])
+      await ask(ben, 'timeline.send', { room, text: 'still here', mentions: [] }); await wait(1500); await ask(desk, 'account.prove', { password: PASSWORD }); if (!(await ask(desk, 'trust.create_recovery')).recovery_key) return { there: null, seen: 'no key' }
+      await desk.reload(); if (!await until(async () => await desk.button('Create recovery key').count(), 15_000)) return { there: null, seen: 'it doesn’t ask' }
+      desk.engine.line.set('cut')
+      try {
+        const link = desk.page.getByRole('button', { name: /Look at your chats/ }); if (!await until(() => link.count(), 15_000)) return { there: null, seen }
+        await link.click(); await desk.enter(room); await wait(800); await desk.page.getByTestId('files').setInputFiles(file(c, 'photo', 'noline')); const dialog = desk.page.getByRole('dialog'); await dialog.getByRole('button', { name: 'Send', exact: true }).click()
+        seen.closes = Boolean(await until(async () => !await dialog.count(), 8000)); seen.waits = Boolean(await until(async () => (await desk.messages()).some((one) => one.own && one.file), 5000)); return { there: !seen.closes || !seen.waits, seen }
+      } finally { desk.engine.line.set('good') }
+    },
+  },
+  B843: {
+    words: 'Without a connection somebody begins to change a message that waits, and goes to another chat. Once the message is out, “Edit” shows the old words and the new ones are gone',
+    async run({ ann, pair, second }) {
+      const mark = `at eight ${Date.now() % 100_000}`, seen = {}; await ann.enter(pair); await wait(600); ann.engine.line.set('cut'); const mine = async () => (await ann.messages()).findLast((one) => one.text === mark)
+      try {
+        await ann.field.fill(mark); await ann.page.keyboard.press('Enter'); await ann.page.locator('.message', { hasText: mark }).last().waitFor({ timeout: 5000 }); await wait(300)
+        await ann.page.locator('.message', { hasText: mark }).last().locator('.bubble').click({ button: 'right' }); await ann.page.getByRole('menuitem', { name: 'Edit' }).click(); seen.before = !(await mine())?.event
+        await ann.field.fill(`${mark} or nine`); await ann.enter(second); await wait(500)
+      } finally { ann.engine.line.set('good') }
+      await ann.enter(pair); seen.arrived = Boolean(await until(async () => (await mine())?.event && (await mine()).state === 'sent', 40_000)); await wait(1200)
+      if (!seen.arrived) return { there: null, seen }
+      await ann.menu((await mine()).event, 'Edit'); await wait(500); seen.box = await box(ann); await ann.page.keyboard.press('Escape'); await ann.field.fill('')
+      return { there: seen.before ? seen.box !== `${mark} or nine` : null, seen }
+    },
+  },
+  B844: {
+    words: 'Half a sentence stands in the box. Somebody corrects an earlier message and holds Enter a moment too long, or presses it twice: the half sentence goes out as well',
+    async run({ ann, ben, pair }) {
+      const mark = `mistkae ${Date.now() % 100_000}`, seen = {}; await ann.enter(pair); await ann.field.fill(mark); await ann.page.keyboard.press('Enter'); const mine = await until(async () => (await ann.messages()).findLast((one) => one.text === mark && one.event), 10_000); if (!mine) return { there: null, seen }
+      for (const how of ['held', 'twice']) {
+        const half = `not finished ${how} ${Date.now() % 100_000}`; await ann.field.fill(half); await wait(200); await ann.menu(mine.event, 'Edit'); await wait(400); await ann.field.fill(`${mark} ${how}`)
+        await ann.page.keyboard.down('Enter'); await wait(60); if (how === 'twice') { await ann.page.keyboard.up('Enter'); await wait(120) } await ann.page.keyboard.down('Enter'); await ann.page.keyboard.up('Enter')
+        await wait(1500); seen[how] = { went: (await ann.messages()).some((one) => one.text === half), box: await box(ann) === half, saved: (await ann.messages()).some((one) => one.text === `${mark} ${how}`) }; await ann.field.fill('')
+      }
+      return { there: seen.held.saved && seen.twice.saved ? seen.held.went || seen.twice.went || !seen.held.box || !seen.twice.box : null, seen }
+    },
+  },
+  B845: {
+    words: 'On a slow line somebody corrects a message, sees the old words still there, and corrects it again: the box shows the old words, and the app says that another device changed it',
+    async run({ ann, pair }) {
+      const mark = `first ${Date.now() % 100_000}`, seen = {}; await ann.enter(pair); await ann.field.fill(mark); await ann.page.keyboard.press('Enter'); const mine = await until(async () => (await ann.messages()).findLast((one) => one.text === mark && one.event), 10_000); if (!mine) return { there: null, seen }
+      const slow = await tamper(ann, { 'timeline.edit': { hold: true } })
+      await ann.menu(mine.event, 'Edit'); await wait(300); await ann.field.fill(`${mark} second`); await ann.page.keyboard.press('Enter'); await wait(900); await ann.menu(mine.event, 'Edit'); await wait(400); seen.box = await box(ann)
+      await ann.field.fill(`${mark} third`); await slow.honest(); seen.came = Boolean(await until(async () => (await ann.messages()).some((one) => one.text === `${mark} second`), 10_000)); await wait(300); await ann.page.keyboard.press('Enter')
+      await wait(700); seen.blamed = (await ann.toasts?.() ?? []).some((one) => /another device/.test(JSON.stringify(one))) || /another device/.test(await ann.page.locator('body').innerText()); seen.third = Boolean(await until(async () => (await ann.messages()).some((one) => one.text === `${mark} third`), 8000)); await ann.page.keyboard.press('Escape'); await ann.field.fill('')
+      return { there: seen.came ? seen.box !== `${mark} second` || seen.blamed || !seen.third : null, seen }
+    },
+  },
+  B846: {
+    words: 'The caption of a photo gets longer than one line, and only its last few words can be read while it’s written',
+    async run({ ann, pair }) {
+      const seen = {}; await ann.enter(pair); await ann.page.getByTestId('files').setInputFiles(file(c, 'photo', 'caption')); const field = ann.page.getByRole('dialog').getByRole('textbox', { name: 'Caption' }); await field.waitFor({ timeout: 8000 })
+      const high = () => field.evaluate((one) => ({ height: one.clientHeight, all: one.scrollHeight })); seen.one = await high(); await field.fill('This is the harbour in the evening, and if you look closely you can see our boat behind the red one, where we sat for two hours. '.repeat(1)); await wait(200); seen.three = await high()
+      await field.fill('word '.repeat(300)); await wait(200); seen.most = await high(); await field.fill(''); await wait(200); seen.again = await high(); await ann.page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click()
+      return { there: seen.three.height + 2 < seen.three.all || seen.three.height <= seen.one.height || seen.most.height > seen.one.height * 5 || Math.abs(seen.again.height - seen.one.height) > 2, seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

@@ -193,7 +193,7 @@ impl SqliteCryptoStore {
 
         conn.enable_incremental_auto_vacuum().await?;
 
-        let version = conn.db_version().await?;
+        let version = conn.known_db_version(DATABASE_VERSION).await?;
         debug!("Opened sqlite store with version {}", version);
 
         let version = initialize_store(&conn, version).await?;

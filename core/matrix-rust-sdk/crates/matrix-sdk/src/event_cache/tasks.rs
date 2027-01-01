@@ -495,6 +495,10 @@ impl ToIndex {
     }
 }
 
+/// How long deletions wait for more of them.
+#[cfg(feature = "experimental-search")]
+const DELETIONS_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
+
 /// How many events are written at once, about.
 #[cfg(feature = "experimental-search")]
 const MOST_EVENTS_AT_ONCE: usize = 256;
@@ -565,6 +569,29 @@ pub(super) async fn search_indexing_task(
 
                 if todo.is_empty() {
                     continue;
+                }
+
+                // Not part of the upstream SDK: what was deleted goes from the files at
+                // once, and for that the whole index of a chat is written anew. Where
+                // messages disappear by themselves, many go one after the other.
+                let only_deletions = |one: &ToIndex| !one.all && one.events.iter().all(is_redaction);
+                let until = tokio::time::Instant::now() + DELETIONS_WAIT;
+
+                while todo.iter().all(only_deletions) && count < MOST_EVENTS_AT_ONCE {
+                    let Ok(Some(more)) =
+                        tokio::time::timeout_at(until, search_index_receiver.recv()).await
+                    else {
+                        break;
+                    };
+                    let more = ToIndex::new(more);
+                    count += more.events.len();
+                    let waits = waiting.iter_mut().find(|one| one.room_id == more.room_id);
+                    let same = todo.iter_mut().find(|one| one.room_id == more.room_id);
+
+                    match waits.or(same) {
+                        Some(same) => same.add(more),
+                        None => todo.push(more),
+                    }
                 }
 
                 (false, todo)

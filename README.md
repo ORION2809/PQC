@@ -308,7 +308,7 @@ day on the page of that run:
 |---|---|---|
 | Android | `arm64.apk` in `built-new`, unsigned. The one in `throwaway` is only for trying it out: it can never be updated | [Sign it](https://developer.android.com/tools/apksigner) with a key of your own, or Android won't install it |
 | Windows | Installers, unsigned | Windows warns before it installs them |
-| Linux | `.deb` and `.AppImage` | Nothing, but there are no calls and voice messages on Linux |
+| Linux | `.deb` and `.AppImage` | The `.AppImage` has to be allowed to run first: `chmod +x`, or its properties, *Permissions*. The `.deb`: `sudo apt install ./Nacre_*.deb`. There are no calls and voice messages on Linux |
 | iPhone, Mac | No files yet | Both need a Mac and an Apple developer account |
 
 In the app, everyone enters your server's name, for example `chat.example.com`, picks a username and types

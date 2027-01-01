@@ -42,7 +42,8 @@ releases and is given at build time. `tests/ci/same_version.sh` says whether the
 **By itself.** With the variable `RELEASES` in the repository's settings, the workflow
 [Release when ready](../.github/workflows/release-when-ready.yml) looks every Monday whether the app has
 changed since the last release and starts the newest commit that passed everything. `drafts` leaves the
-publishing to the owner, `public` doesn't. Without the variable nothing happens by itself.
+publishing to the owner, `public` doesn't. Without the variable nothing happens by itself. A release waits up to 30 days
+for *Approve*, and a later one waits behind it. A draft that was never published makes room for the next one.
 
 **How people hear of it.** Each server asks GitHub once an hour which release is the newest
 (`nacre-update`) and says it at `/.well-known/nacre/app`. The app asks there twice a day. The server can
@@ -61,7 +62,16 @@ account reaches up to 50 devices that agreed to it; the full one costs $25 once 
 ## The other systems
 
 "Release build" with *desktop* ticked gives unsigned installers for Windows and Linux. A Mac and an iPhone version
-need the Apple certificate: `tauri ios build` and `tauri build` on a Mac, in `app/shell`.
+need the Apple certificate and a Mac. In `app/shell`, after `npm ci` in `app/ui`, with the next number in place of `0.2.N`:
+
+```sh
+python3 ../licences.py && (cd ../ui && npm run build)
+../ui/node_modules/.bin/tauri build --target universal-apple-darwin --config '{"version":"0.2.N"}'
+../ui/node_modules/.bin/tauri ios init --ci
+../ui/node_modules/.bin/tauri ios build --config '{"version":"0.2.N"}'
+```
+
+Without the number every file is called 0.2.0, and a store takes each number once.
 
 ## Claims
 

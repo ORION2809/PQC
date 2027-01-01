@@ -16,6 +16,8 @@ import { EmojiPicker } from './Emoji'
 /** `quiet`: it was begun before and only came back, so nobody has just asked for the keyboard. */
 export type Editing = { kind: 'reply' | 'edit'; item: Item; quiet?: boolean } | null
 
+/** Its names, as long as it has any. */
+const idsOf = ({ event, transaction }: Item) => [event, transaction].filter((id) => !!id) as string[]
 const nameOfItem = ({ event, transaction }: Item) => event ?? transaction ?? ''
 /** One message. It gets the name that the server gives it while somebody changes it, and until then has one of its own. */
 const isSame = (one: Item, other: Item) => (!!one.event && one.event === other.event) || (!!one.transaction && one.transaction === other.transaction)
@@ -186,10 +188,20 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
     return () => looks.disconnect()
   }, [voice])
 
+  /** What messages said here before a change and after it, so that nobody takes that for another device’s. */
+  const ownWords = useRef(new Map<string, Set<string>>())
+  /** Changes that the message doesn’t show yet. */
+  const goingOut = useRef(new Map<string, string>())
+  const savedAt = useRef(-Infinity)
+  const isOwn = (item: Item, words: string) => idsOf(item).some((id) => ownWords.current.get(id)?.has(words))
+
   // While a message is being changed its text is in the box. What was there before comes back
   // afterwards, whichever way that ends: saved, stopped, or by picking “Reply”.
   useLayoutEffect(() => {
     const was = before.current
+    // This device’s last change of it is still on its way, and the message shows the older words yet.
+    const words = editing?.kind === 'edit' ? idsOf(editing.item).map((id) => goingOut.current.get(id)).find((one) => one !== undefined) : undefined
+    if (words !== undefined && editing && words !== editing.item.text) return onEditing({ ...editing, item: { ...editing.item, text: words } })
     before.current = editing
     // Another message was picked before this change was saved.
     const again = editing?.kind === 'edit' && was?.kind === 'edit' && isSame(editing.item, was.item)
@@ -201,7 +213,7 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
     // “Edit” again, on the message that is being changed: what stands in the box goes on.
     const goesOnHere = again && text !== was!.item.text && !halfChanged.has(nameOfItem(editing.item))
     if (goesOnHere) {
-      if (editing.item.text !== was!.item.text && editing.item.text !== text) say(CHANGED_ELSEWHERE)
+      if (editing.item.text !== was!.item.text && editing.item.text !== text && !isOwn(editing.item, editing.item.text ?? '')) say(CHANGED_ELSEWHERE)
     } else if (editing?.kind === 'edit') {
       if (was?.kind !== 'edit') {
         kept.current = text
@@ -211,7 +223,7 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
       // Whom it names already. With two people of one name, the words alone don't say it.
       const then = calledThen(editing.item.text ?? '', editing.item.mentions ?? [], (user) => [nameOf(user), shortName(user)], editing.item.reply?.sender)
       mentions.current = new Map(editing.item.mentions?.map((user) => [user, then.get(user) ?? nameOf(user)]))
-      const ids = [editing.item.event, editing.item.transaction].filter((id) => !!id) as string[]
+      const ids = idsOf(editing.item)
       // It was changed since, on another device for example. Going on from the older words would undo that.
       const half = ids.map((id) => halfChanged.get(id)).find(Boolean)
       const fits = half && [null, editing.item.text ?? ''].includes(half.from)
@@ -301,13 +313,20 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
       // Another device of this person's changed it while these words were written. Saved without a
       // word, they would undo that.
       const since = asItIs?.text
-      if (since !== undefined && ![editing.item.text, words].includes(since) && words !== editing.item.text) {
+      if (since !== undefined && ![editing.item.text, words].includes(since) && words !== editing.item.text && !isOwn(asItIs!, since)) {
         keepChange(nameOfItem(asItIs!), room.id, words, since, mentions.current)
         say(CHANGED_ELSEWHERE)
         return onEditing({ kind: 'edit', item: asItIs! })
       }
+      savedAt.current = performance.now()
       onEditing(null)
       if (words === editing.item.text) return
+      const ids = new Set([...idsOf(editing.item), ...(asItIs ? idsOf(asItIs) : [])])
+      for (const id of ids) {
+        ownWords.current.set(id, new Set([...(ownWords.current.get(id) ?? []), editing.item.text ?? '', words]))
+        goingOut.current.set(id, words)
+      }
+      const isThere = () => ids.forEach((id) => goingOut.current.get(id) === words && goingOut.current.delete(id))
       // After a break only the newest messages are loaded, and this one can be further up. The engine knows it.
       const named = mentions.current
       const kept = (from: string) => keepChange(nameOfItem(asItIs ?? editing.item), room.id, words, from, named)
@@ -315,6 +334,9 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
       const answered = [editing.item.reply?.sender].filter((user) => !event && user && user !== me && editing.item.mentions?.includes(user)) as string[]
       const change = { room: room.id, event, transaction, text: words, mentions: [...new Set([...mentionsOf(words), ...answered])], ...(!asItIs && { began: editing.item.text }) }
       const answer = await attempt(isGoingOut(run<{ newcomers?: string[]; changed?: string } | null>('timeline.edit', change)).then((answer) => answer ?? {}))
+      // It shows a moment after that. If it didn’t go, the older words are right.
+      if (answer && answer.changed === undefined && !answer.newcomers?.length) setTimeout(isThere, 2000)
+      else isThere()
       if (answer?.changed !== undefined) {
         kept(answer.changed)
         say(CHANGED_ELSEWHERE)
@@ -355,6 +377,8 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
       if (latest.current.here && !latest.current.editing && !latest.current.text) onEditing({ ...editing })
       return
     }
+    // The second of two quick presses on “Save”. What came back into the box isn’t finished.
+    if (performance.now() - savedAt.current < 700 && text === kept.current) return
     const mentioned = mentionsOf(words)
     const reply_to = editing?.item.event
     const picked = new Map(mentions.current)
@@ -453,7 +477,8 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
     // On a phone, Enter makes a new line and the button sends.
     if (event.key === 'Enter' && !event.shiftKey && !matchMedia('(pointer: coarse)').matches) {
       event.preventDefault()
-      void send()
+      // Held down it would send what comes into the box after that.
+      if (!event.repeat) void send()
     }
   }
 
@@ -712,6 +737,16 @@ function SendFiles({ files, onPaste, mentionsOf, onLeft, onBack, stands, room, d
     onClose(went.current || !closed.current)
   }
   const [throwing, setThrowing] = useState(false)
+  const writing = useRef<HTMLTextAreaElement>(null)
+  // As high as its words, up to four lines.
+  useLayoutEffect(() => {
+    const field = writing.current
+    if (!field) return
+    const { lineHeight, paddingTop, paddingBottom, borderTopWidth } = getComputedStyle(field)
+    const edges = parseFloat(paddingTop) + parseFloat(paddingBottom)
+    field.style.height = 'auto'
+    field.style.height = `${Math.min(field.scrollHeight, 4 * parseFloat(lineHeight) + edges) + 2 * parseFloat(borderTopWidth)}px`
+  }, [caption, doubtful, throwing])
   /** “Back”, Escape and a press beside the window. While they go out they go on without it, and what somebody has put together doesn't go by a slip. */
   const aside = () => {
     if (sending.current) {
@@ -723,10 +758,12 @@ function SendFiles({ files, onPaste, mentionsOf, onLeft, onBack, stands, room, d
     if (files.length > 1 || caption.trim()) return setThrowing(true)
     close()
   }
-  const stopped = () => closed.current || app.get().phase !== 'ready'
+  // While a recovery key isn’t finished, the chats can be open without a connection, and files wait like words do.
+  const isShut = () => CLOSED.includes(app.get().phase)
+  const stopped = () => closed.current || isShut()
   const byLock = (count: number) => {
     if (['locked', 'needs_password'].includes(app.get().phase)) leftBehind(count)
-    else if (closed.current && app.get().phase === 'ready') say(count === 1 ? 'One file wasn’t sent.' : `${count} files weren’t sent.`)
+    else if (closed.current && !isShut()) say(count === 1 ? 'One file wasn’t sent.' : `${count} files weren’t sent.`)
   }
   /** What the engine doesn't have yet would be lost with a sign-out, also when this window is closed. */
   const send = (these = files, anyway = original) => {
@@ -756,7 +793,7 @@ function SendFiles({ files, onPaste, mentionsOf, onLeft, onBack, stands, room, d
         answers.current = null
       } catch (error) {
         // The app locked while the engine was given this one.
-        if (app.get().phase !== 'ready' || code(error) === 'signed_out') return byLock(these.length - index)
+        if (isShut() || code(error) === 'signed_out') return byLock(these.length - index)
         say(files.length > 1 ? `${file.name}: ${problem(error)}` : problem(error), 'error')
         left.push(file)
         // One file can be too big, or not be there any more. Anything else stands in the way of the others as well.
@@ -775,7 +812,7 @@ function SendFiles({ files, onPaste, mentionsOf, onLeft, onBack, stands, room, d
         if (!unsentFiles.has(room.id)) unsentFiles.set(room.id, { files: rest, caption: words, original: anyway, reply_to: answers.current })
         return onBack(rest)
       }
-      if (rest.length && app.get().phase === 'ready') say(`${rest.length === 1 ? `“${fileName(rest[0].name)}” wasn’t` : `${rest.length} files weren’t`} sent to ${room.name}. Pick ${rest.length === 1 ? 'it' : 'them'} again.`, 'error')
+      if (rest.length && !isShut()) say(`${rest.length === 1 ? `“${fileName(rest[0].name)}” wasn’t` : `${rest.length} files weren’t`} sent to ${room.name}. Pick ${rest.length === 1 ? 'it' : 'them'} again.`, 'error')
       return
     }
     if (!rest.length) return onClose(went.current)
@@ -810,7 +847,7 @@ function SendFiles({ files, onPaste, mentionsOf, onLeft, onBack, stands, room, d
       <Dialog title="Send as it is?" onClose={close} onAside={aside} footer={
         <>
           <Button look="plain" busy={busy} onClick={() => send(doubtful, true)}>Send anyway</Button>
-          <Button look="main" onClick={() => without(doubtful)}>Don’t send</Button>
+          <Button look="main" onClick={() => (sending.current ? close() : without(doubtful))}>Don’t send</Button>
         </>
       }>
         <p>{one ? `“${fileName(doubtful[0].name)}” may say` : `${doubtful.length} of the files may say`} where and with which device {one ? 'it was' : 'they were'} made, and Nacre can’t take that out of {one ? 'this kind of file' : 'them'}.{went.current && doubtful.length === files.length && ' The others are on their way.'}</p>
@@ -832,7 +869,7 @@ function SendFiles({ files, onPaste, mentionsOf, onLeft, onBack, stands, room, d
           </figure>
         ))}
       </div>
-      <textarea dir="auto" rows={Math.min(4, caption.split('\n').length)} value={caption} readOnly={busy} onChange={(event) => setCaption(event.target.value)} onPaste={onPaste} placeholder="Add a caption" aria-label="Caption" enterKeyHint="send" onKeyDown={(event) => event.shiftKey || onEnter(send)(event)} autoFocus />
+      <textarea ref={writing} dir="auto" rows={1} value={caption} readOnly={busy} onChange={(event) => setCaption(event.target.value)} onPaste={onPaste} placeholder="Add a caption" aria-label="Caption" enterKeyHint="send" onKeyDown={(event) => event.shiftKey || onEnter(send)(event)} autoFocus />
       {pictures && (
         <label className="check"><input type="checkbox" checked={original} disabled={busy} onChange={(event) => setOriginal(event.target.checked)} />
           <span>Send the original<small>It keeps what the camera wrote into it, like the place and the device.</small></span></label>

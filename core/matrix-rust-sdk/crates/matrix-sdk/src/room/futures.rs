@@ -484,7 +484,13 @@ async fn prepare_message_like_event<'a>(
             let belongs_to = belongs_to(&content);
             #[cfg(feature = "post-quantum")]
             if let Some(belongs_to) = belongs_to.clone() {
-                ensure_room_encryption_ready(room).await?;
+                // In turn, as below. This can make a new room key, and whoever is about to
+                // encrypt with the one before would take it before anybody has it.
+                {
+                    let turn = room.client.locks().encrypting.of(room.room_id());
+                    let _turn = turn.lock().await;
+                    ensure_room_encryption_ready(room).await?;
+                }
                 let more = room.ask_send_guard(Some(belongs_to)).await?;
                 let mut with_more: serde_json::Map<String, serde_json::Value> =
                     content.deserialize_as_unchecked()?;

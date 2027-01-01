@@ -70,7 +70,7 @@ use super::{SessionProof, SessionTrust, session_signature::without_fields};
 #[cfg(feature = "unstable-msc3814")]
 use crate::dehydrated_devices::DehydrationError;
 #[cfg(feature = "post-quantum")]
-use crate::machine::kept::forget_oldest_sessions;
+use crate::machine::{kept::forget_oldest_sessions, until_the_store_answers};
 #[cfg(feature = "post-quantum")]
 use crate::types::HYBRID_ONE_TIME_KEY_ALGORITHM;
 #[cfg(not(feature = "post-quantum"))]
@@ -1478,7 +1478,7 @@ impl Account {
         // Not only when it can't be opened: the first message of a session that was forgotten
         // since opens once more for as long as its fallback key is there.
         #[cfg(feature = "post-quantum")]
-        if store.is_message_known(&message_hash).await? {
+        if until_the_store_answers(|| store.is_message_known(&message_hash)).await? {
             info!(?sender_key, "An Olm message got replayed");
             return Err(OlmError::ReplayedMessage(sender.to_owned(), sender_key));
         }

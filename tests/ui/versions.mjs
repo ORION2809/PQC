@@ -6,11 +6,11 @@
 //
 // Ola has the old version, Nia the new one, and Pia moves from the old to the new one. Days pass for
 // everyone at once in between, because some keys are only replaced after a day.
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { electron } from './electron.mjs'
+import { passing } from '../passing.mjs'
 import { words } from './person.mjs'
 import { stack } from '../users/stack.mjs'
 
@@ -51,7 +51,7 @@ async function newcomer(name, version) {
     await engine.up()
     if (!one.app) Object.assign(one, (version === OLD ? before : words)({ ...(await electron({
       args: ['--no-sandbox', join(here, 'window.cjs')],
-      env: { ...process.env, NACRE_WINDOW_DATA: mkdtempSync(join(tmpdir(), 'nacre-window-')), NACRE_WINDOW_SIZE: '1280x820', NACRE_WINDOW_URL: engine.url },
+      env: { ...process.env, NACRE_WINDOW_DATA: passing('nacre-window'), NACRE_WINDOW_SIZE: '1280x820', NACRE_WINDOW_URL: engine.url },
     })), problems: [], server: engine.line.url }))
     else await one.page.reload()
     one.page.setDefaultTimeout(45_000)

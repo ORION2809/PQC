@@ -1276,12 +1276,15 @@ impl OlmMachine {
                 Span::current().record("session_id", session.session_id());
                 Span::current().record("message_index", session.first_known_index());
 
-                let sender_data =
+                // The message that brought it opens only once.
+                let find = || {
                     SenderDataFinder::find_using_event(self.store(), sender_key, event, &session)
-                        .await?;
+                };
+                let sender_data = until_the_store_answers(find).await?;
                 session.sender_data = sender_data;
 
-                Ok(self.store().merge_received_group_session(session).await?)
+                let merge = || self.store().merge_received_group_session(session.clone());
+                Ok(until_the_store_answers(merge).await?)
             }
             Err(e) => {
                 Span::current().record("session_id", &content.session_id);
@@ -2539,9 +2542,14 @@ impl OlmMachine {
             .inner
             .key_request_machine
             .collect_incoming_key_requests(transaction.cache())
-            .await?;
+            .await;
 
-        changes.sessions.extend(changed_sessions);
+        match changed_sessions {
+            Ok(changed_sessions) => changes.sessions.extend(changed_sessions),
+            // Not part of the upstream SDK: whoever asked for a key asks again. The
+            // keys that came with the same answer never come once more.
+            Err(error) => warn!("Couldn't answer requests for room keys: {error}"),
+        }
         changes.next_batch_token = sync_changes.next_batch_token;
 
         Ok((events, changes))
@@ -4377,6 +4385,26 @@ fn megolm_error_to_utd_info(
 ///
 /// - because the sender device was a dehydrated device, which should never send
 ///   any to-device messages.
+/// Not part of the upstream SDK, which takes a store that can't be read at this moment for a message
+/// that can't be opened. The server hands each one out only once. So it's asked again for about a
+/// minute.
+pub(crate) async fn until_the_store_answers<T, E, F>(ask: impl Fn() -> F) -> Result<T, E>
+where
+    F: Future<Output = Result<T, E>>,
+    E: std::fmt::Debug,
+{
+    let mut wait = Duration::from_millis(250);
+    for _ in 0..8 {
+        match ask().await {
+            Ok(answer) => return Ok(answer),
+            Err(error) => warn!(?error, "The store couldn't be read, trying again"),
+        }
+        matrix_sdk_common::sleep::sleep(wait).await;
+        wait = (wait * 2).min(Duration::from_secs(20));
+    }
+    ask().await
+}
+
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum DecryptToDeviceError {
     #[error("An Olm error occurred meaning we failed to decrypt the event")]

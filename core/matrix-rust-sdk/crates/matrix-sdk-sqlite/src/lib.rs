@@ -502,6 +502,57 @@ mod tests {
 
     use super::{POOL_MINIMUM_SIZE, Secret, SqliteStoreConfig, Synchronous};
 
+    /// A store opens again, and doesn't once a later version of the app has
+    /// written it. Whoever adds a step to the migrations has to count it, too.
+    #[cfg(all(feature = "crypto-store", feature = "event-cache", feature = "state-store"))]
+    #[matrix_sdk_test::async_test]
+    async fn test_a_store_from_a_newer_version_stays_closed() {
+        use rusqlite::Connection;
+
+        use crate::{
+            OpenStoreError, SqliteCryptoStore, SqliteEventCacheStore, SqliteMediaStore,
+            SqliteStateStore,
+        };
+
+        let folder = tempfile::tempdir().unwrap();
+        for again in [false, false, true] {
+            if again {
+                for file in std::fs::read_dir(folder.path()).unwrap() {
+                    let file = file.unwrap().path();
+                    if file.extension().is_some_and(|end| end == "sqlite3") {
+                        let file = Connection::open(file).unwrap();
+                        let name = "version";
+                        let version: Vec<u8> = file
+                            .query_row("SELECT value FROM kv WHERE key = ?", [name], |row| {
+                                row.get(0)
+                            })
+                            .unwrap();
+                        file.execute(
+                            "UPDATE kv SET value = ? WHERE key = ?",
+                            (vec![version[0] + 1], name),
+                        )
+                        .unwrap();
+                    }
+                }
+            }
+            let opened = [
+                SqliteCryptoStore::open(folder.path(), None).await.map(|_| ()),
+                SqliteEventCacheStore::open(folder.path(), None).await.map(|_| ()),
+                SqliteMediaStore::open(folder.path(), None).await.map(|_| ()),
+                SqliteStateStore::open(folder.path(), None).await.map(|_| ()),
+            ];
+            for opened in opened {
+                match opened {
+                    Ok(()) => assert!(!again),
+                    Err(OpenStoreError::NewerVersion(seen, known)) => {
+                        assert!(again && seen == known + 1);
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            }
+        }
+    }
+
     #[test]
     fn test_new() {
         let store_config = SqliteStoreConfig::new(Path::new("foo"));

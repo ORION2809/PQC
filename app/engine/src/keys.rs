@@ -13,6 +13,7 @@ use std::{
 use matrix_sdk::{
     Room,
     deserialized_responses::{TimelineEvent, TimelineEventKind},
+    event_cache::DecryptionRetryRequest,
     ruma::{OwnedRoomId, OwnedUserId, UserId},
 };
 use matrix_sdk_ui::timeline::{EncryptedMessage, MsgLikeKind, TimelineItem, TimelineItemContent};
@@ -119,8 +120,18 @@ impl Active {
         }
         let backup = self.client.encryption().symmetric_backup();
         let missing = self.missing.clone();
+        let cache = self.client.event_cache().cloned();
         self.spawn(async move {
             let (room, session) = &key;
+            // The key can be here already: the app was closed, or its disk was full, before the message could be
+            // opened with it. Nobody else tries that again, and the backup only says that it has nothing new.
+            if let Some(cache) = cache {
+                cache.request_decryption(DecryptionRetryRequest {
+                    room_id: room.clone(),
+                    utd_session_ids: [session.clone()].into(),
+                    refresh_info_session_ids: Default::default(),
+                });
+            }
             for wait in WAITS {
                 tokio::time::sleep(wait).await;
                 // Without a connection nobody knows whether the backup has it.

@@ -234,6 +234,17 @@ export function keepChange(item: string, room: string, text: string, from: strin
   if (CLOSED.includes(app.get().phase)) changesLeft += Number(shut())
   else halfChanged.set(item, { room, text, from, named: named && new Map(named) })
 }
+/** Once a waiting message is sent it has another name, and nobody would find them under the old one. */
+function renameChanges(before: Item[], items: Item[]) {
+  if (!halfChanged.size) return
+  for (const { id, transaction } of before) {
+    const half = transaction && halfChanged.get(transaction)
+    if (!half) continue
+    const now = items.find((one) => one.event && (one.transaction === transaction || one.id === id))
+    if (!now || !halfChanged.delete(transaction)) continue
+    halfChanged.set(now.event!, half)
+  }
+}
 /** Changes that nobody saved before the app locked. They aren't written down, since the message can disappear. */
 let changesLeft = 0
 /** The chats are closed for now, and come back: with the passcode, or when somebody signs in again. */
@@ -600,6 +611,7 @@ function applyChanges({ room, session, changes }: Changes) {
   // loaded once more. The mark for the beginning is gone then.
   const again = changes.some(({ op }) => op === 'reset' || op === 'truncate' || op === 'remove')
   const atStart = items.some((item) => item.kind === 'start') || (chat.atStart && !again)
+  renameChanges(chat.items, items)
   patch(room, { items, atStart })
   // The one on the screen decides itself, because someone can be reading further up.
   if (room !== openRoom.get()) shorten(room)
