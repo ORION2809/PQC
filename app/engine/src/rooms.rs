@@ -791,10 +791,9 @@ impl Engine {
                 // A keyboard for Chinese or Japanese has wide signs. And many write it like a mail address.
                 let query = query.trim().replace('＠', "@").replace('：', ":");
                 let own = client.user_id().map(|own| own.server_name().to_string());
-                let like_mail = query.split_once('@').filter(|(name, server)| {
-                    !name.is_empty() && own.as_deref() == Some(&*server.to_lowercase())
-                });
-                let like_mail = like_mail.map(|(name, server)| format!("@{name}:{server}"));
+                let (like_mail, alone) = own
+                    .as_deref()
+                    .map_or((None, None), |own| in_short(&query, own));
                 let query = like_mail.as_deref().unwrap_or(&query);
                 let mut people: Vec<Value> = Vec::new();
                 let mut more = false;
@@ -850,6 +849,13 @@ impl Engine {
                                 "avatar": user.avatar_url,
                             }));
                         }
+                    }
+                    // The server tells only of those who share a chat with this person. Whether there is
+                    // somebody shows when a chat with them starts.
+                    if people.is_empty()
+                        && let Some(user) = alone.filter(|user| client.user_id() != Some(&**user))
+                    {
+                        people.push(json!({ "user_id": user, "guess": true }));
                     }
                 }
                 Some(json!({ "people": people, "more": more }))
@@ -1338,6 +1344,39 @@ fn is_unseen(one: char) -> bool {
     timeline::says_nothing(one.encode_utf8(&mut [0; 4])) && !one.is_whitespace()
 }
 
+/// A word without what stands around it in a sentence.
+fn bare(word: &str) -> &str {
+    word.trim()
+        .trim_start_matches(['<', '(', '[', '"', '“', '‘', '\''])
+        .trim_end_matches([
+            '.', ',', ';', ':', '!', '?', '>', ')', ']', '"', '”', '’', '\'',
+        ])
+}
+
+/// The address of somebody on this server that is written as one of a mail, and the one of a name that stands
+/// alone: “ann@example.org” and “@ann”.
+fn in_short(typed: &str, own: &str) -> (Option<String>, Option<OwnedUserId>) {
+    let typed: String = typed.chars().filter(|one| !is_unseen(*one)).collect();
+    let words: Vec<_> = typed
+        .split_whitespace()
+        .map(bare)
+        .filter(|word| word.contains('@') && !word.contains(':'))
+        .collect();
+    let [word] = words[..] else {
+        return (None, None);
+    };
+    match word.split_once('@') {
+        Some(("", name)) if !name.is_empty() && !name.contains('@') => {
+            let user = UserId::parse(format!("@{name}:{own}").to_lowercase());
+            (None, user.ok())
+        }
+        Some((name, server)) if !name.is_empty() && server.to_lowercase() == own => {
+            (Some(format!("@{name}:{own}")), None)
+        }
+        _ => (None, None),
+    }
+}
+
 /// The address that someone typed or pasted. A phone begins a line with a capital letter, though
 /// addresses have none, other apps pass them on as a link, and the @ is easily left out.
 fn address(typed: &str) -> Option<OwnedUserId> {
@@ -1352,12 +1391,7 @@ fn address(typed: &str) -> Option<OwnedUserId> {
         1 => words().next()?.to_owned(),
         _ => typed,
     };
-    let typed = typed
-        .trim()
-        .trim_start_matches(['<', '(', '[', '"', '“', '‘', '\''])
-        .trim_end_matches([
-            '.', ',', ';', ':', '!', '?', '>', ')', ']', '"', '”', '’', '\'',
-        ]);
+    let typed = bare(&typed);
     let typed = typed.strip_prefix("https://matrix.to/#/").unwrap_or(typed);
     let typed = typed
         .split('?')
@@ -2427,6 +2461,8 @@ async fn summary(room: &Room) -> Value {
 /// Whether the last thing in a chat is a call that nobody here has seen. It isn't one of the unread
 /// messages.
 async fn is_missed_call(room: &Room, preview: &Value, at: Option<u64>) -> bool {
+    // The chat can stand further up than the call, because of something that has disappeared since.
+    let at = preview["said"].as_u64().or(at);
     let declined = preview["content"]["declined_by"].as_array();
     preview["content"]["kind"] == "call"
         && preview["own"] != true
@@ -3415,6 +3451,11 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
     if let Some(sent) = ended::last_that_ended(room).await
         && at.is_none_or(|at| at < sent)
     {
+        // A call that nobody took isn't over because of what was written after it.
+        if is_missed_call(room, &value, at).await {
+            value["said"] = json!(at);
+            return (value, Some(sent));
+        }
         let gone = json!({ "own": false, "content": { "kind": "disappeared" } });
         return (gone, Some(sent));
     }
@@ -4216,15 +4257,27 @@ pub(crate) async fn step_back_later(room: &Room) {
 /// The same for every group, before an account goes. The password has to be right already.
 pub(crate) async fn hand_all_over(client: &Client, password: &str) -> Result<()> {
     let rooms = client.joined_rooms();
-    let heirs = join_all(rooms.iter().map(|room| heir_now(room, &[]))).await;
-    let left_alone = rooms.iter().zip(heirs);
-    let left_alone: Vec<_> = left_alone
-        .filter_map(|(room, heir)| heir.map(|_| room))
-        .collect();
-    if !left_alone.is_empty() {
-        crate::account::check_password(client, password).await?;
-        join_all(left_alone.into_iter().map(|room| hand_over(room, &[]))).await;
+    let after = join_all(rooms.iter().map(|room| after_this_one(room, &[]))).await;
+    let (mut left_alone, mut shared) = (Vec::new(), Vec::new());
+    for (room, after) in rooms.iter().zip(after) {
+        match after {
+            After::Heir(_) => left_alone.push(room),
+            After::AnotherAdmin => shared.push(room),
+            After::Nobody => (),
+        }
     }
+    if left_alone.is_empty() && shared.is_empty() {
+        return Ok(());
+    }
+    crate::account::check_password(client, password).await?;
+    join_all(left_alone.into_iter().map(|room| hand_over(room, &[]))).await;
+    // The other admin can go at the same moment, and then each would leave the group to the other.
+    let shared = join_all(shared.into_iter().map(async |room| {
+        if let Ok(gone) = Box::pin(which_admins_go(room)).await {
+            hand_over(room, &gone).await;
+        }
+    }));
+    let _ = tokio::time::timeout(Duration::from_secs(8), shared).await;
     Ok(())
 }
 
@@ -4526,7 +4579,7 @@ mod tests {
         ));
     }
 
-    use super::{address, all_at_once, may_change_roles, with_level};
+    use super::{address, all_at_once, in_short, may_change_roles, with_level};
     use crate::Error;
 
     #[test]
@@ -4588,6 +4641,28 @@ mod tests {
             "https://example.org",
         ] {
             assert_eq!(address(typed), None, "{typed}");
+        }
+        for typed in [
+            "zara@example.org",
+            " Write to me: zara@Example.org.",
+            "(zara@example.org)",
+            "\u{200b}zara@example.org",
+        ] {
+            let (found, _) = in_short(typed, "example.org");
+            assert_eq!(found.as_deref(), Some("@zara:example.org"), "{typed}");
+        }
+        for typed in ["@zara", "@Zara.", "I’m @zara there"] {
+            let (_, alone) = in_short(typed, "example.org");
+            assert_eq!(alone.unwrap(), "@zara:example.org", "{typed}");
+        }
+        for typed in [
+            "zara",
+            "@",
+            "zara@mail.example",
+            "@zara or @ben",
+            "@zara:example.org",
+        ] {
+            assert_eq!(in_short(typed, "example.org"), (None, None), "{typed}");
         }
     }
 }

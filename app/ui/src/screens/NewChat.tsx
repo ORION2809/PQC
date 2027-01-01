@@ -13,6 +13,7 @@ import type { Person } from '../types'
 export function usePeople(query: string, without: Person[] = []) {
   const [people, setPeople] = useState<Person[] | null>(null)
   const [lost, setLost] = useState<string | null>(null)
+  const [asks, setAsks] = useState(false)
   const [again, setAgain] = useState(0)
   const online = useStore(connection)
   const [more, setMore] = useState(false)
@@ -42,6 +43,7 @@ export function usePeople(query: string, without: Person[] = []) {
   }, [online, lost])
   useEffect(() => {
     setLost(null)
+    setAsks(!!wanted)
     if (!wanted) return
     let current = true
     // The answer can take long, or never come. Until then nobody stands here who wasn't looked for,
@@ -51,12 +53,15 @@ export function usePeople(query: string, without: Person[] = []) {
     setPeople(meanwhile)
     const wait = setTimeout(async () => {
       try {
-        const { people, more } = await run<{ people: Person[]; more?: boolean }>('people.search', { query: wanted })
+        const { people, more } = await run<{ people: (Person & { guess?: boolean })[]; more?: boolean }>('people.search', { query: wanted })
         // The server only knows how a name begins, and tells accents apart.
         if (current) setMore(!!more)
-        if (current) setPeople([...sought, ...people.filter(({ user_id }) => !sought.some((one) => one.user_id === user_id))])
+        // “@zo” can be the beginning of somebody who stands there already, and then nobody guesses who else it is.
+        if (current) setPeople([...sought, ...people.filter(({ user_id, guess }) => !(guess && sought.length) && !sought.some((one) => one.user_id === user_id))])
+        if (current) setAsks(false)
       } catch (error) {
         // Without an answer nobody can say that nobody was found.
+        if (current) setAsks(false)
         noAnswer.current = code(error) === 'offline' ? 3000 : isForNow(error) ? 15_000 : 0
         if (current) setLost(code(error) === 'offline' ? `${words(error)} The search starts again by itself once there’s a connection.` : isForNow(error) ? `${words(error).replace(/ Try again later\.$| Wait a little and try again\.$/, '')} The search starts again by itself in a moment.` : words(error))
       }
@@ -66,7 +71,7 @@ export function usePeople(query: string, without: Person[] = []) {
       clearTimeout(wait)
     }
   }, [wanted, again])
-  return { people, lost, more: more && !!wanted }
+  return { people, lost, asks, more: more && !!wanted }
 }
 
 /** In the place of the people, while none are there. */
@@ -106,7 +111,7 @@ export function NewChat({ onClose }: { onClose: () => void }) {
   const [name, setName] = useState(unfinished?.name ?? '')
   const [busy, setBusy] = useState<string | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
-  const { people, lost, more } = usePeople(query)
+  const { people, lost, asks, more } = usePeople(query)
   const me = useStore(app).user_id
   const server = useStore(app).user_id?.split(':').slice(1).join(':')
 
@@ -156,10 +161,14 @@ export function NewChat({ onClose }: { onClose: () => void }) {
   }
   /** With the keyboard, when it's clear who is meant. */
   const only = () => {
+    // Whoever pastes an address and presses Enter at once doesn't wait for the answer.
+    early.current = asks && !people?.length ? query : null
     if (!query.trim() || busy || lost || more || people?.length !== 1) return
     const [person] = people
     void (group ? toggle(person) : go(person.user_id, 'rooms.start_chat', { user: person.user_id }))
   }
+  const early = useRef<string | null>(null)
+  useEffect(() => { if (!asks && early.current !== null) (early.current === query ? only() : (early.current = null)) }, [asks, query])
   const create = () => name.trim() && !busy && go('group', 'rooms.start_group', { name, people: group!.map((one) => one.user_id) })
 
   if (group && naming) {
@@ -182,7 +191,7 @@ export function NewChat({ onClose }: { onClose: () => void }) {
     )}>
       <div className="search">
         <Search size={17} aria-hidden />
-        <input type="search" value={query} onChange={(event) => { setProblem(null); setQuery(event.target.value) }} onKeyDown={onEnter(only)} placeholder={`Name or @name:${server ?? 'server'}`} aria-label="Find people" autoFocus autoCapitalize="none" spellCheck={false} />
+        <input type="search" value={query} onChange={(event) => { setProblem(null); setQuery(event.target.value) }} onKeyDown={onEnter(only)} placeholder={`Name or @name:${server ?? 'server'}`} aria-label="Find people" autoFocus autoCapitalize="none" autoCorrect="off" spellCheck={false} />
       </div>
       {group && group.length > 0 && (
         <div className="picked">

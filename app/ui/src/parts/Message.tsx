@@ -4,10 +4,10 @@ import { flushSync } from 'react-dom'
 import { code, run } from '../engine'
 import { clock, exactly, FILE_WORDS, gist, isOnlyEmoji, length, letters, machine, membership, membershipOfMany, profileChange, size, thumbnail, shortName, counted } from '../format'
 import { callWords, setting } from '../notes'
-import { COMES_BY_ITSELF, DRAWN_SMALL, hold as keep, mediaUrl, playUrl, plays, askedLast, quietSince, useSame, silence, useDeletedThere, useNotHere, VoiceRecorder, letGo } from '../media'
+import { COMES_BY_ITSELF, DRAWN_SMALL, heardUntil, hold as keep, mediaUrl, playUrl, plays, askedLast, quietSince, useSame, silence, useDeletedThere, useNotHere, VoiceRecorder, letGo } from '../media'
 import { shownName } from '../pictures'
 import { calledThen, direction, elsewhere, fileName, INDIC, links, pieces, plainName, steady, unpiled } from '../names'
-import { attempt, beingWritten, isGoneFor, notToBeSent, saves, say, today, useStore } from '../store'
+import { attempt, beingWritten, isGoneFor, notToBeSent, saves, say, today, useStore , fileKey } from '../store'
 import { APPLE_TOUCH, openLink, saveFile } from '../system'
 import type { FileInfo, Item, Quote } from '../types'
 import { Avatar, Confirm, IconButton, Menu, modal, spot, useHold, useNear } from './basics'
@@ -587,7 +587,8 @@ function Sound({ file, voice, sent }: { file: FileInfo; voice: boolean; sent: bo
   const audio = useRef<HTMLAudioElement | null>(null)
   const [playing, setPlaying] = useState(false)
   useStays(playing)
-  const [at, setAt] = useState(0)
+  const place = fileKey(file.source)
+  const [at, setAt] = useState(() => heardUntil.get(place) ?? 0)
   /** Files from elsewhere don't say how long they are. */
   const [found, setFound] = useState(0)
   const total = file.info?.duration || found
@@ -601,7 +602,14 @@ function Sound({ file, voice, sent }: { file: FileInfo; voice: boolean; sent: bo
   const [waits, setWaits] = useState(false)
   useEffect(() => {
     here.current = true
-    return () => { here.current = false; audio.current?.pause(); release.current() }
+    return () => {
+      here.current = false
+      const player = audio.current
+      player?.pause()
+      if (player && !finished.current && player.currentTime > 1) heardUntil.set(place, player.currentTime * 1000)
+      else if (player) heardUntil.delete(place)
+      release.current()
+    }
   }, [])
   async function toggle() {
     // Whoever taps again because it takes a while would hear it twice.
@@ -617,6 +625,9 @@ function Sound({ file, voice, sent }: { file: FileInfo; voice: boolean; sent: bo
       if (!url || !here.current || interrupted() || !last()) return
       release.current = keep(file.source)
       const player = (audio.current = new Audio(url))
+      // They looked into another chat, and go on where they were.
+      const from = (heardUntil.get(place) ?? 0) / 1000
+      if (from) player.currentTime = from
       player.ontimeupdate = () => setAt(player.currentTime * 1000)
       player.onplay = () => {
         finished.current = false

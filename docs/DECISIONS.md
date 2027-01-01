@@ -1017,3 +1017,14 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 1014 | The app asks every six hours, when the line comes back, how large a file can be, and the last answer holds if none comes | It was asked once after the start, and some apps run for weeks |
 | 1015 | Without a connection for five minutes, and then once an hour, the app looks whether the server has moved. The new address counts from the next start | It looked only after a start, so it took two starts to get there |
 | 1016 | A call begins only once the part that opens its frames runs. If that breaks later, the call is joined once more, at most three times | It failed once in a round of the test users: the call would go on, and nobody would hear anything |
+| 1017 | Under “New chat”, Enter that is pressed before the search has answered counts once the answer shows one person, and an address with a “:” is compared from its beginning | The press was lost; and “ann:server” brought up Joann, to whom Enter would have written |
+| 1018 | “@ann” alone, and an address written as one of a mail with words or a full stop around it, are understood as somebody on this server | A server tells only of people who share a chat, so a first contact couldn't be found that way |
+| 1019 | Signs that nobody sees are taken out of the server's address, the username and the invite code, and not out of a password | They came along with what was copied, and a good invite code was called a wrong one |
+| 1020 | The copy of a recovery key is compared by its letters and digits only | Whoever kept it with dashes, or without the spaces, was told that it's wrong |
+| 1021 | A call that nobody took stays the last thing in the list, also when something that was written after it has disappeared | The list said “Message disappeared”, and nothing told of the missed call any more |
+| 1022 | A changed message goes out also with the same words, if somebody picked another person of the same name in it | The box closed as if it were saved, and the right one never heard of it |
+| 1023 | A voice message that wasn't sent keeps what it answers, and so do the words that stand beside it | Sent once more, it became the answer to whatever was being answered in writing |
+| 1024 | A voice message that was stopped goes on there after a look into another chat, until the app is closed | It began anew |
+| 1025 | A notification that is pressed while the list of chats still loads waits for it | An invitation opened as an empty chat, without “Accept” |
+| 1026 | In a call that fills the window the keys for other chats do nothing | Nobody sees which chat is open behind it, and the next words went to somebody else |
+| 1027 | When two admins delete their accounts, each says to the group that they go, as with leaving | Each left the group to the other |

@@ -84,8 +84,9 @@ export function size(bytes: number): string {
 }
 
 export const shortName = (user: string) => user.replace(/^@/, '').split(':')[0]
-/** Whether an address has this in it. Its server is the same for nearly everybody, so that part only counts for whoever types a “:”. */
-export const isAt = (wanted: string, user: string) => (wanted.includes(':') ? user : `@${shortName(user)}`).includes(wanted.toLowerCase())
+/** Whether an address has this in it. Its server is the same for nearly everybody, so that part only counts for whoever types a “:”. They mean the whole name then, and “ann:” isn't Joann. */
+export const isAt = (wanted: string, user: string) =>
+  wanted.includes(':') ? user.slice(1).startsWith(wanted.toLowerCase().replace(/^@/, '')) : `@${shortName(user)}`.includes(wanted.toLowerCase())
 /** The first letter with its accents, or a whole emoji. A flag or a family is several signs in a row. */
 const signs = new Intl.Segmenter('en', { granularity: 'grapheme' })
 /** What a person sees as one letter each. */

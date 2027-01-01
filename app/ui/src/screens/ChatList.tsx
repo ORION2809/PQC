@@ -212,7 +212,8 @@ function useSearch(query: string): { found: Found[] | null; more: boolean; comin
   /** The newest words, when the engine may be asked for them next (not by the clock, which can be set), and whether it's still looking. */
   const words = useRef({ query, due: 0, busy: false, again: false, tries: 0 })
   // On a narrow screen an open chat covers the list, and nobody sees what is found.
-  const covered = useStore(openRoom) !== null && matchMedia('(max-width: 760px)').matches
+  const opened = useStore(openRoom)
+  const covered = opened !== null && (!list || list.some(({ id }) => id === opened)) && matchMedia('(max-width: 760px)').matches
   if (words.current.query !== query) words.current = { query, due: 0, busy: false, again: false, tries: 0 }
   const [round, nextRound] = useState(0)
   // One letter finds everything, but one Chinese character is a word, and so is an emoji.
@@ -257,7 +258,9 @@ function useSearch(query: string): { found: Found[] | null; more: boolean; comin
   }, [query, short || covered ? null : list, round, covered, news])
   // Those that disappear go at their time, also when nothing else happens.
   const now = Date.now()
-  const results = useMemo(() => answer.results.filter(({ expires_at }) => !expires_at || expires_at > now), [answer, tick])
+  // And those of a chat that was deleted go with it.
+  const here = useMemo(() => new Set(list?.map(({ id }) => id)), [list])
+  const results = useMemo(() => answer.results.filter(({ room, expires_at }) => here.has(room) && (!expires_at || expires_at > now)), [answer, tick, here])
   const next = Math.min(...results.map(({ expires_at }) => expires_at || Infinity))
   useEffect(() => {
     if (next === Infinity) return

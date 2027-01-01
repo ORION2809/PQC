@@ -76,7 +76,10 @@ function drop(key: string, { url }: Kept) {
   url.then(URL.revokeObjectURL, () => {})
 }
 
+/** Where somebody stopped listening, until the app is closed. */
+export const heardUntil = new Map<string, number>()
 export function forgetMedia() {
+  heardUntil.clear()
   life++
   open.forEach((kept, key) => drop(key, kept))
   asked = false

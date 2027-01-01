@@ -103,13 +103,15 @@ export function Welcome() {
     if (creating && password !== again) return setProblem({ code: 'different', text: 'The two passwords aren’t the same.' })
     setBusy(true)
     setProblem(null)
-    server.set(address.trim())
+    // What is copied from another app can hold signs that nobody sees. In a password they stay.
+    const plain = (text: string) => text.replace(/\p{Cf}/gu, '').trim()
+    server.set(plain(address))
     try {
       await run(creating ? 'account.register' : 'account.login', {
-        server: address,
-        username,
+        server: plain(address),
+        username: plain(username),
         password,
-        ...(creating && { name: name.trim() || undefined, invite_code: invite || undefined }),
+        ...(creating && { name: name.trim() || undefined, invite_code: plain(invite) || undefined }),
       })
       signedOutByServer.set(null)
       setPassword('')
@@ -309,7 +311,9 @@ export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
         event.preventDefault()
         if (waits) return
         // Whoever brings the whole key along from their copy has shown even more.
-        if (![last, key].includes(typed.replace(/^\s*Nacre recovery key\s/i, '').trim().replace(/\s+/g, ' '))) return setWrong(true)
+        // Some keep it with dashes, or without the spaces.
+        const signs = (text: string) => text.replace(/[^a-z\d]/gi, '')
+        if (![last, key].map(signs).includes(signs(typed.replace(/^\s*Nacre recovery key\s/i, '')))) return setWrong(true)
         // First what the engine says of it: without that, the start screen would take the settings' place for a moment.
         let state: AppState
         setWaits(true)
