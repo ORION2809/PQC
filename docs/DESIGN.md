@@ -218,6 +218,12 @@ hold of a device with its passcode, or of the recovery key, can open what those 
 that are deleted or have disappeared. When someone deletes a whole chat, its keys go at once, from all
 their devices and from the backup.
 
+If the server says for how many days it keeps messages, a key also leaves the backup three days after the
+newest message that it opens was deleted there, and isn't put into a later one either. It stays on the devices, with the
+messages. No new device could get these messages any more, so the key would only help whoever kept the sealed ones and
+later finds the recovery key. Without that the backup of somebody who writes a lot would also grow by a hundred
+thousand keys a year, and a new phone would have to fetch all of them at once.
+
 ## 6c. Who belongs in a group
 
 In Matrix the server says who is in a room. It could write that Ann invited Eve and that Eve joined, and

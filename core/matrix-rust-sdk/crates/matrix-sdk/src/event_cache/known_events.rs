@@ -588,8 +588,13 @@ pub(super) mod waiting {
                 *counts.entry(&one.sender).or_default() += 1;
             }
             let most = counts.into_iter().max_by_key(|(_, count)| *count);
+            // Another device can tell a year of them in any order. Of those that were
+            // encrypted, the times are as their sender's own devices heard them.
             let oldest = most.and_then(|(who, _)| {
-                all.iter().position(|one| one.sender == *who && is_first(one))
+                let of_them = all.iter().enumerate();
+                let of_them = of_them.filter(|(_, one)| one.sender == *who && is_first(one));
+                let when = |one: &Waiting| one.told.then_some(one.sent);
+                of_them.min_by_key(|(at, one)| (when(one), *at)).map(|(at, _)| at)
             });
             if let Some(oldest) = oldest {
                 all.remove(oldest);
@@ -618,46 +623,61 @@ pub(super) mod waiting {
             }
         }
 
-        /// Another device of this user knows of a deletion that this one can't
-        /// have heard of. It only counts with the signature of whoever deleted
+        /// Another device of this user knows of deletions that this one can't
+        /// have heard of. Each only counts with the signature of whoever deleted
         /// the message.
-        pub async fn hear_of_deletion(&self, room: &Room, deletion: Deletion) -> super::Result<()> {
-            let Deletion { event, redaction, by, reason, at } = deletion;
-            if !has_signature(&reason) {
-                return Ok(());
-            }
+        pub async fn hear_of_deletions(
+            &self,
+            room: &Room,
+            deletions: Vec<Deletion>,
+        ) -> super::Result<()> {
             let (cache, _drop_handles) = self.room(room.room_id()).await?;
-            // The server can still pass the message on later.
-            let is_here = cache.find_event(&event).await?.is_some();
-            let told = Waiting {
-                room: room.room_id().to_owned(),
-                redaction,
-                sender: by,
-                target: event,
-                reason: Some(reason),
-                told: true,
-                sent: at,
-                since: now(),
-            };
             let client = room.client();
-            if !is_here || self.redact_now(&client, &told).await? {
-                add(&client, [told]).await;
+            let mut waiting = Vec::new();
+            for Deletion { event, redaction, by, reason, at } in deletions {
+                if !has_signature(&reason) {
+                    continue;
+                }
+                // The server can still pass the message on later.
+                let is_here = cache.find_event(&event).await?.is_some();
+                let told = Waiting {
+                    room: room.room_id().to_owned(),
+                    redaction,
+                    sender: by,
+                    target: event,
+                    reason: Some(reason),
+                    told: true,
+                    sent: at,
+                    since: now(),
+                };
+                if !is_here || self.redact_now(&client, &told).await? {
+                    waiting.push(told);
+                }
+            }
+            // All at once: each time the whole list is written.
+            if !waiting.is_empty() {
+                add(&client, waiting).await;
             }
             Ok(())
         }
 
-        /// The signed deletions of a room's messages since then.
+        /// The signed deletions of a room's messages since then. Of messages from
+        /// before `messages_since` the server has nothing left that it could pass on.
         #[cfg(feature = "experimental-search")]
         pub async fn deletions_since(
             &self,
             room: &Room,
             since: MilliSecondsSinceUnixEpoch,
+            messages_since: MilliSecondsSinceUnixEpoch,
         ) -> super::Result<Vec<Deletion>> {
             let events = self.stored_events(room.room_id()).await?;
             let client = room.client();
             let machine = client.olm_machine().await;
             let mut all = Vec::new();
             for event in &events {
+                if event.timestamp().is_some_and(|at| at < messages_since) {
+                    continue;
+                }
                 let mut deletion = Deletion::of(event);
                 // The user's own from before they started over: nobody takes that signature
                 // any more, so it gets a new one, under the same conditions.
@@ -1415,11 +1435,33 @@ pub(super) mod tests {
             at: MilliSecondsSinceUnixEpoch(2_000_u32.into()),
         };
         let cache = client.event_cache().unwrap();
-        cache.hear_of_deletion(&room, deletion("Because")).await.unwrap();
+        cache.hear_of_deletions(&room, vec![deletion("Because")]).await.unwrap();
         assert!(waiting::load(&client).await.is_empty());
         let signature = format!("io.github.orion2809.deletion.1:{}", "A".repeat(86));
-        cache.hear_of_deletion(&room, deletion(&signature)).await.unwrap();
+        cache.hear_of_deletions(&room, vec![deletion(&signature)]).await.unwrap();
         assert_eq!(waiting::load(&client).await.len(), 1);
+    }
+
+    /// A new device hears of a year of them, in any order, and the newest are
+    /// those that the server could still undo.
+    #[async_test]
+    async fn test_of_too_many_deletions_the_newest_wait() {
+        let server = MatrixMockServer::new().await;
+        let (client, room) = room(&server).await;
+        let signature = format!("io.github.orion2809.deletion.1:{}", "A".repeat(86));
+        let many = u32::try_from(waiting::MOST).unwrap() + 5;
+        let deletion = |number: u32| waiting::Deletion {
+            event: OwnedEventId::try_from(format!("$message{number}")).unwrap(),
+            redaction: OwnedEventId::try_from(format!("${number}")).unwrap(),
+            by: User::Bob.into(),
+            reason: signature.clone(),
+            at: MilliSecondsSinceUnixEpoch((1_000 * number).into()),
+        };
+        let all = (0..many).rev().map(deletion).collect();
+        client.event_cache().unwrap().hear_of_deletions(&room, all).await.unwrap();
+        let waits = waiting::load(&client).await;
+        assert_eq!(waits.len(), waiting::MOST);
+        assert!(waits.iter().all(|one| one.redaction.as_str()[1..].parse::<u32>().unwrap() >= 5));
     }
 
     /// The server gives one that it made up the name of the one that is still to
@@ -1446,7 +1488,7 @@ pub(super) mod tests {
             reason: signature.clone(),
             at: MilliSecondsSinceUnixEpoch(2_000_u32.into()),
         };
-        client.event_cache().unwrap().hear_of_deletion(&room, deletion).await.unwrap();
+        client.event_cache().unwrap().hear_of_deletions(&room, vec![deletion]).await.unwrap();
         let told = async || waiting::load(&client).await.iter().filter(|one| one.told).count();
         assert_eq!(told().await, 1);
         for number in 0..waiting::MOST + 5 {
@@ -1455,7 +1497,6 @@ pub(super) mod tests {
         assert_eq!(waiting::load(&client).await.len(), waiting::MOST);
         assert_eq!(told().await, 1);
     }
-
 
     /// The server gives what a redaction left of a message, and not always the
     /// redaction itself. Until its signature can be checked, it waits all the same.

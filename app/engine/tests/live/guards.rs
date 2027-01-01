@@ -690,6 +690,58 @@ async fn the_server_gets_no_deletion_by_making_something_up() {
     assert!(!sent[0].0.contains(&name[1..]), "{sent:#?}");
 }
 
+/// The server deletes messages after a month. No other device can get one of them after that, so its key leaves the
+/// backup, and stays here with the message.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_leaves_the_backup_once_the_server_has_nothing_for_it() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    between.set(|request| {
+        let asks = request.ends_with("/.well-known/nacre/keep");
+        asks.then(|| (200, json!(30)))
+    });
+    // In place of two days and of a month. SAFETY: the tests run one after the other.
+    unsafe {
+        std::env::set_var("NACRE_SPARE_KEYS", "3000");
+        std::env::set_var("NACRE_LEAVE_OUT_KEYS", "15000");
+    }
+    let ((alice, alice_id, _), (bob, bob_id, _)) = tokio::join!(
+        register(&between.address, "alice"),
+        register(&server, "bob")
+    );
+    unsafe { std::env::remove_var("NACRE_SPARE_KEYS") };
+    let room = group(&alice, &[(&bob, &bob_id)]).await;
+    let send = json!({ "room": room, "text": "It was a month ago" });
+    bob.run("timeline.send", send).await;
+    let event = alice.sees(&room, "It was a month ago").await["event"].clone();
+    let hand = ByHand::new(&server, &alice_id).await;
+    let path = format!("rooms/{room}/event/{}", event.as_str().unwrap());
+    let event = hand.ask("GET", &path, Value::Null).await;
+    let key = event["content"]["session_id"].as_str().unwrap().to_owned();
+    let is_there = async || {
+        let version = hand.ask("GET", "room_keys/version", Value::Null).await;
+        let path = format!(
+            "room_keys/keys?version={}",
+            version["version"].as_str().unwrap()
+        );
+        let all = hand.ask("GET", &path, Value::Null).await;
+        !all["rooms"][&room]["sessions"][&key].is_null()
+    };
+    let comes_to = async |wanted: bool| {
+        for _ in 0..80 {
+            if is_there().await == wanted {
+                return true;
+            }
+            sleep(Duration::from_millis(500)).await;
+        }
+        false
+    };
+    assert!(comes_to(true).await, "first it's in the backup");
+    assert!(comes_to(false).await, "and then it isn't needed there");
+    unsafe { std::env::remove_var("NACRE_LEAVE_OUT_KEYS") };
+    alice.sees(&room, "It was a month ago").await;
+}
+
 /// A key goes when nothing needs it any more. What a blocked person changes is only looked for when
 /// they're unblocked, and what came while there was no connection isn't here yet. Both need theirs.
 #[tokio::test(flavor = "multi_thread")]

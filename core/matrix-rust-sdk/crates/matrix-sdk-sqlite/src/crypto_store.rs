@@ -725,7 +725,8 @@ impl SqliteConnectionExt for rusqlite::Connection {
         self.execute(
             "INSERT INTO inbound_group_session (session_id, room_id, data, backed_up, sender_key, sender_data_type) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT (session_id) DO UPDATE SET data = ?3, backed_up = ?4, sender_key = ?5, sender_data_type = ?6",
+             ON CONFLICT (session_id) DO UPDATE SET data = ?3, \
+             backed_up = CASE WHEN backed_up = 2 THEN 2 ELSE ?4 END, sender_key = ?5, sender_data_type = ?6",
             (session_id, room_id, data, backed_up, sender_key, sender_data_type),
         )?;
         Ok(())
@@ -916,7 +917,7 @@ trait SqliteObjectCryptoStoreExt: SqliteAsyncConnExt {
             .await?;
         let backed_up = self
             .query_one(
-                "SELECT count(*) FROM inbound_group_session WHERE backed_up = TRUE",
+                "SELECT count(*) FROM inbound_group_session WHERE backed_up != FALSE",
                 (),
                 |row| row.get(0),
             )
@@ -1012,8 +1013,26 @@ trait SqliteObjectCryptoStoreExt: SqliteAsyncConnExt {
         Ok(())
     }
 
+    /// For a backup each of them counts as one that is there, and that stays so
+    /// for the next one: `2` in place of `TRUE`.
+    async fn leave_inbound_group_sessions_out_of_backups(&self, ids: Vec<Key>) -> Result<()> {
+        self.chunk_large_query_over(ids, None, move |txn, ids| {
+            // Safety: see above.
+            let query = format!(
+                "UPDATE inbound_group_session SET backed_up = 2 where session_id IN ({})",
+                ids.host_parameters()
+            );
+            txn.prepare(&query)?.execute(params_from_iter(ids))?;
+            Ok(Vec::<()>::new())
+        })
+        .await?;
+
+        Ok(())
+    }
+
     async fn reset_inbound_group_session_backup_state(&self) -> Result<()> {
-        self.execute("UPDATE inbound_group_session SET backed_up = FALSE", ()).await?;
+        self.execute("UPDATE inbound_group_session SET backed_up = FALSE WHERE backed_up != 2", ())
+            .await?;
         Ok(())
     }
 
@@ -1606,6 +1625,15 @@ impl CryptoStore for SqliteCryptoStore {
                     .collect(),
             )
             .await?)
+    }
+
+    async fn leave_inbound_group_sessions_out_of_backups(
+        &self,
+        room_and_session_ids: &[(&RoomId, &str)],
+    ) -> Result<()> {
+        let ids = room_and_session_ids.iter();
+        let ids = ids.map(|(_, id)| self.encode_key("inbound_group_session", id)).collect();
+        Ok(self.write().await?.leave_inbound_group_sessions_out_of_backups(ids).await?)
     }
 
     async fn reset_backup_state(&self) -> Result<()> {
@@ -2876,6 +2904,39 @@ mod close_reopen_tests {
         assert!(account.is_ok(), "load_account should succeed after reopen");
         // No account was saved, so this should be None.
         assert!(account.unwrap().is_none());
+    }
+
+    /// Nobody needs its messages on another device any more.
+    #[async_test]
+    async fn test_a_session_that_was_left_out_goes_into_no_backup() {
+        use matrix_sdk_crypto::{olm::Account, store::types::Changes};
+        use ruma::{device_id, room_id, user_id};
+
+        let store = new_store("left_out_of_backups").await;
+        let account = Account::with_device_id(user_id!("@alice:localhost"), device_id!("PHONE"));
+        let room = room_id!("!test:localhost");
+        let (_, old) = account.create_group_session_pair_with_defaults(room).await;
+        let (_, new) = account.create_group_session_pair_with_defaults(room).await;
+        let save = async |sessions: &[&matrix_sdk_crypto::olm::InboundGroupSession]| {
+            let inbound_group_sessions = sessions.iter().map(|one| (*one).clone()).collect();
+            let changes = Changes { inbound_group_sessions, ..Default::default() };
+            store.save_changes(changes).await.unwrap();
+        };
+        save(&[&old, &new]).await;
+        let left = async || store.inbound_group_sessions_for_backup("1", 10).await.unwrap().len();
+        assert_eq!(left().await, 2);
+
+        store
+            .leave_inbound_group_sessions_out_of_backups(&[(room, old.session_id())])
+            .await
+            .unwrap();
+        assert_eq!(left().await, 1);
+        store.reset_backup_state().await.unwrap();
+        assert_eq!(left().await, 1);
+        // Somebody had it in hand in the meantime.
+        save(&[&old]).await;
+        assert_eq!(left().await, 1);
+        assert_eq!(store.get_inbound_group_sessions().await.unwrap().len(), 2);
     }
 
     #[async_test]

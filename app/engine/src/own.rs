@@ -822,9 +822,22 @@ async fn gone_since(client: &Client, since: u64) -> Result<Vec<Known>> {
         });
     }
     if let (Some(cache), Ok(at)) = (client.event_cache(), since.try_into()) {
+        // To a device that has just signed in the server could show what somebody deleted, but for messages that are
+        // older than the server keeps them the backup has no keys either. One that was only away has its own.
+        let is_for_new = since < now().saturating_sub(300 * DAY);
+        let kept = match is_for_new {
+            true => crate::absence::kept_for(client).await,
+            false => None,
+        };
+        let messages_since = kept.map_or(0, |days| {
+            surely_now().saturating_sub((u64::from(days) + 7) * DAY)
+        });
+        let messages_since =
+            MilliSecondsSinceUnixEpoch(messages_since.try_into().unwrap_or_default());
         for room in client.joined_rooms() {
             let at = MilliSecondsSinceUnixEpoch(at);
-            let deletions = cache.deletions_since(&room, at).await.map_err(internal)?;
+            let deletions = cache.deletions_since(&room, at, messages_since);
+            let deletions = deletions.await.map_err(internal)?;
             for some in deletions.chunks(DELETIONS_AT_ONCE) {
                 parts.push(Known {
                     deletions: BTreeMap::from([(room.room_id().to_owned(), some.to_vec())]),
@@ -1281,10 +1294,8 @@ async fn hear(active: &Active, message: ToDeviceMessage) -> Result<News> {
                 keep_for_later(client, room, deletions).await?;
                 continue;
             };
-            for deletion in deletions {
-                let heard = cache.hear_of_deletion(&room, deletion).await;
-                heard.map_err(internal)?;
-            }
+            let heard = cache.hear_of_deletions(&room, deletions).await;
+            heard.map_err(internal)?;
         }
     }
     if let Some(round) = known.round {
@@ -1336,10 +1347,9 @@ async fn hear_early_deletions(client: &Client) -> Result<()> {
         return Ok(());
     }
     for room in here {
-        for deletion in early.remove(room.room_id()).unwrap_or_default() {
-            let heard = cache.hear_of_deletion(&room, deletion).await;
-            heard.map_err(internal)?;
-        }
+        let deletions = early.remove(room.room_id()).unwrap_or_default();
+        let heard = cache.hear_of_deletions(&room, deletions).await;
+        heard.map_err(internal)?;
     }
     if early.is_empty() {
         store.remove_custom_value(EARLY).await?;

@@ -210,6 +210,18 @@ pub trait CryptoStore: AsyncTraitDeps {
         room_and_session_ids: &[(&RoomId, &str)],
     ) -> Result<(), Self::Error>;
 
+    /// Not part of the upstream SDK: nobody needs these sessions in a backup any
+    /// more, because the server hands out none of their messages. They count as
+    /// backed up, also after
+    /// [`reset_backup_state`](Self::reset_backup_state) where the store can
+    /// tell them apart.
+    async fn leave_inbound_group_sessions_out_of_backups(
+        &self,
+        room_and_session_ids: &[(&RoomId, &str)],
+    ) -> Result<(), Self::Error> {
+        self.mark_inbound_group_sessions_as_backed_up("", room_and_session_ids).await
+    }
+
     /// Reset the backup state of all the stored inbound group sessions.
     ///
     /// Note: this is mostly implemented by stores that ignore the
@@ -537,6 +549,16 @@ impl<T: CryptoStore> CryptoStore for EraseCryptoStoreError<T> {
         limit: usize,
     ) -> Result<Vec<InboundGroupSession>> {
         self.0.inbound_group_sessions_for_backup(backup_version, limit).await.map_err(Into::into)
+    }
+
+    async fn leave_inbound_group_sessions_out_of_backups(
+        &self,
+        room_and_session_ids: &[(&RoomId, &str)],
+    ) -> Result<()> {
+        self.0
+            .leave_inbound_group_sessions_out_of_backups(room_and_session_ids)
+            .await
+            .map_err(Into::into)
     }
 
     async fn mark_inbound_group_sessions_as_backed_up(

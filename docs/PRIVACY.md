@@ -75,8 +75,9 @@ the messages of that time.
 What stays until the account or the chat goes: accounts and their public keys, who is and was in which chat,
 a chat's name, description and picture, when each device was last in a call there, how far each
 person has read, when the newest message of a chat was sent and
-by whom (without what it said), the sealed keys of old messages, which open nothing any more, and in
-each account one sealed note for every person whose keys a device has seen, without their name.
+by whom (without what it said), and in each account one sealed note for every person whose keys a device has
+seen, without their name. The sealed keys of messages go a few days after the messages, as soon as one of the
+person's devices is online for a while.
 IP addresses go after a week, also the last one of a device that isn't used any more. Error messages of the
 services, which can name a person or an address, go after two weeks.
 
