@@ -13,14 +13,20 @@ use std::{
 };
 
 use futures_util::StreamExt;
-use matrix_sdk::{Client, ToDeviceMessage, ruma::OwnedDeviceId, ruma::OwnedRoomId};
+use matrix_sdk::{
+    Client, ToDeviceMessage,
+    encryption::identities::Device,
+    ruma::{OwnedDeviceId, OwnedRoomId},
+};
 use matrix_sdk_base::crypto::store::SenderOf;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, watch};
 
 use crate::{
-    Active, Engine, Result, calls::Lately, devices, disappearing::internal, new_name, own, trust,
+    Active, Engine, Result, devices,
+    disappearing::{internal, now},
+    new_name, own, trust,
 };
 
 /// Which keys it's about.
@@ -30,26 +36,60 @@ const SAY: &str = "io.github.orion2809.senders";
 const ASKED: &[u8] = b"nacre.senders.asked";
 /// The devices whose word about that was taken.
 const FROM: &[u8] = b"nacre.senders.from";
-/// The server takes 64 KB at once.
+/// So many keys in one question. The server takes 64 KB at once.
 const ASKS_AT_ONCE: usize = 200;
-const ANSWERS_AT_ONCE: usize = 60;
+const BYTES_AT_ONCE: usize = 30_000;
 /// Somebody with that many has other worries.
 const MOST: usize = 20_000;
 const HOUR: Duration = Duration::from_secs(60 * 60);
-/// Messages from the user's other devices. Each can take a moment.
-const MOST_AN_HOUR: usize = 2 * MOST / ANSWERS_AT_ONCE;
+/// Questions and answers from one of the user's other devices. Each can take a moment.
+const MOST_AN_HOUR: u32 = 1000;
+/// An answer can get lost, or the app there is closed before it's whole. After so many minutes it's asked again, and
+/// once a day at last.
+const AGAIN: [u64; 4] = [10, 60, 6 * 60, 24 * 60];
+const TRIES: usize = 30;
 
 static NEWS: LazyLock<watch::Sender<()>> = LazyLock::new(|| watch::Sender::new(()));
-static LATELY: LazyLock<Lately> = LazyLock::new(Lately::default);
 
 #[derive(Serialize, Deserialize)]
 struct Question {
     keys: BTreeMap<OwnedRoomId, Vec<String>>,
+    /// The name of the whole question, with its last part.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    about: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct Answer {
     senders: Vec<SenderOf>,
+    /// That was all, to the question of this name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    about: Option<String>,
+}
+
+/// What another device was asked last.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Asked {
+    about: String,
+    at: u64,
+    tries: usize,
+    done: bool,
+}
+
+impl Asked {
+    /// How long until it's asked about that. Nothing if it isn't.
+    fn waits(&self, about: &str, now: u64) -> Option<Duration> {
+        if self.about != about {
+            return Some(Duration::ZERO);
+        }
+        if self.done || self.tries >= TRIES {
+            return None;
+        }
+        let pause = AGAIN[self.tries.saturating_sub(1).min(AGAIN.len() - 1)] * 60 * 1000;
+        // The clock can have been set back.
+        let passed = now.abs_diff(self.at);
+        Some(Duration::from_millis(pause.saturating_sub(passed)))
+    }
 }
 
 /// There may be keys now that don't say who sent them.
@@ -64,7 +104,7 @@ pub(crate) async fn ask_again(client: &Client, mark: &str) -> Result<()> {
     Ok(())
 }
 
-async fn asked(client: &Client) -> Result<BTreeMap<String, String>> {
+async fn asked(client: &Client) -> Result<BTreeMap<String, Asked>> {
     let asked = client.state_store().get_custom_value(ASKED).await?;
     Ok(asked
         .and_then(|asked| serde_json::from_slice(&asked).ok())
@@ -73,7 +113,7 @@ async fn asked(client: &Client) -> Result<BTreeMap<String, String>> {
 
 async fn change_asked(
     client: &Client,
-    change: impl FnOnce(&mut BTreeMap<String, String>),
+    change: impl FnOnce(&mut BTreeMap<String, Asked>),
 ) -> Result<()> {
     static TURN: Mutex<()> = Mutex::const_new(());
     let _turn = TURN.lock().await;
@@ -84,13 +124,13 @@ async fn change_asked(
     Ok(())
 }
 
-/// Each of the user's other devices is asked once about the same keys. The server keeps the question for one that is
-/// away.
-async fn ask(client: &Client, news: &watch::Receiver<()>) -> Result<()> {
+/// Each of the user's other devices is asked about the same keys until it has answered. The server keeps the question
+/// for one that is away. Returns when there's something to ask again.
+async fn ask(client: &Client) -> Result<Option<Duration>> {
     let keys = client.encryption().sessions_without_sender().await;
     let mut keys = keys.map_err(internal)?;
     if keys.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     keys.sort();
     keys.truncate(MOST);
@@ -100,38 +140,46 @@ async fn ask(client: &Client, news: &watch::Receiver<()>) -> Result<()> {
         hash.update(key.as_bytes());
     }
     let about = matrix_sdk_base::crypto::vodozemac::base64_encode(hash.finalize());
-    let asked = asked(client).await?;
+    let all = asked(client).await?;
+    let mut next: Option<Duration> = None;
     for device in trust::devices_to_tell(client).await? {
         let mark = devices::mark(&device);
-        if asked.get(&mark) == Some(&about) {
+        let last = all.get(&mark).cloned().unwrap_or_default();
+        let Some(mut waits) = last.waits(&about, now()) else {
             continue;
-        }
-        let mut is_missed = false;
-        for part in keys.chunks(ASKS_AT_ONCE) {
-            let mut keys: BTreeMap<_, Vec<_>> = BTreeMap::new();
-            for (room, key) in part {
-                keys.entry(room.clone()).or_default().push(key.clone());
+        };
+        if waits.is_zero() {
+            let tries = if last.about == about { last.tries } else { 0 };
+            let asked = Asked {
+                about: about.clone(),
+                at: now(),
+                tries: tries + 1,
+                done: false,
+            };
+            waits = asked.waits(&about, now()).unwrap_or(HOUR);
+            // Before the answer can come.
+            change_asked(client, |all| drop(all.insert(mark, asked))).await?;
+            let mut parts = keys.chunks(ASKS_AT_ONCE).peekable();
+            while let Some(part) = parts.next() {
+                let mut keys: BTreeMap<_, Vec<_>> = BTreeMap::new();
+                for (room, key) in part {
+                    keys.entry(room.clone()).or_default().push(key.clone());
+                }
+                let about = parts.peek().is_none().then(|| about.clone());
+                let question = Question { keys, about };
+                let missed = own::send_as(client, vec![&device], ASK, &question).await?;
+                if !missed.is_empty() {
+                    break;
+                }
             }
-            let missed = own::send_as(client, vec![&device], ASK, &Question { keys }).await?;
-            if !missed.is_empty() {
-                is_missed = true;
-                break;
-            }
         }
-        // Otherwise it's asked once more in a moment, and that can be this one.
-        if !is_missed && !news.has_changed().unwrap_or(true) {
-            change_asked(client, |asked| drop(asked.insert(mark, about.clone()))).await?;
-        }
+        next = Some(next.map_or(waits, |next| next.min(waits)));
     }
-    Ok(())
+    Ok(next)
 }
 
-async fn answer(client: &Client, message: &ToDeviceMessage) -> Result<()> {
-    let Some(by) = trust::own_device_of(client, message).await else {
-        tracing::warn!("Somebody else asks who sent a key");
-        return Ok(());
-    };
-    let Some(Question { keys }) = message.raw.get_field::<Question>("content")? else {
+async fn answer(client: &Client, by: &Device, message: &ToDeviceMessage) -> Result<()> {
+    let Some(Question { keys, about }) = message.raw.get_field::<Question>("content")? else {
         return Ok(());
     };
     let keys = keys
@@ -139,11 +187,31 @@ async fn answer(client: &Client, message: &ToDeviceMessage) -> Result<()> {
         .flat_map(|(room, keys)| keys.into_iter().map(move |key| (room.clone(), key)));
     let keys: Vec<_> = keys.take(ASKS_AT_ONCE).collect();
     let senders = client.encryption().senders_of(&keys).await;
-    for senders in senders.map_err(internal)?.chunks(ANSWERS_AT_ONCE) {
-        let answer = Answer {
-            senders: senders.to_vec(),
-        };
-        own::send_as(client, vec![&by], SAY, &answer).await?;
+    let mut parts: Vec<Vec<SenderOf>> = vec![Vec::new()];
+    let mut bytes = 0;
+    for one in senders.map_err(internal)? {
+        let long = serde_json::to_vec(&one)?.len();
+        bytes += long;
+        if bytes > BYTES_AT_ONCE {
+            parts.push(Vec::new());
+            bytes = long;
+        }
+        parts.last_mut().expect("never empty").push(one);
+    }
+    let last = parts.len() - 1;
+    for (number, senders) in parts.into_iter().enumerate() {
+        let about = about.clone().filter(|_| number == last);
+        if senders.is_empty() && about.is_none() {
+            continue;
+        }
+        let answer = Answer { senders, about };
+        if !own::send_as(client, vec![by], SAY, &answer)
+            .await?
+            .is_empty()
+        {
+            tracing::info!("It asks again who sent some keys");
+            return Ok(());
+        }
     }
     Ok(())
 }
@@ -156,13 +224,12 @@ async fn from(client: &Client) -> Result<BTreeSet<OwnedDeviceId>> {
 
 async fn hear(active: &Active, message: &ToDeviceMessage) -> Result<()> {
     let client = &active.client;
-    // Nobody is removed in between, and then what it said would stay.
+    // Or it could be removed in between, and what it said would stay.
     let _turn = active.own_devices.lock().await;
     let Some(by) = trust::own_device_of(client, message).await else {
-        tracing::warn!("Somebody else says who sent a key");
         return Ok(());
     };
-    let Some(Answer { senders }) = message.raw.get_field::<Answer>("content")? else {
+    let Some(Answer { senders, about }) = message.raw.get_field::<Answer>("content")? else {
         return Ok(());
     };
     let mut from = from(client).await?;
@@ -175,6 +242,15 @@ async fn hear(active: &Active, message: &ToDeviceMessage) -> Result<()> {
     let taken = taken.take_senders_from(by.device_id(), senders).await;
     let taken = taken.map_err(internal)?;
     tracing::info!("Another device knows who sent {taken} keys");
+    if let Some(about) = about {
+        change_asked(client, |all| {
+            let asked = all.get_mut(&devices::mark(&by));
+            if let Some(asked) = asked.filter(|asked| asked.about == about) {
+                asked.done = true;
+            }
+        })
+        .await?;
+    }
     Ok(())
 }
 
@@ -187,6 +263,8 @@ pub(crate) async fn doubt(client: &Client, out: &BTreeMap<String, u64>) -> Resul
             let doubted = doubted.map_err(internal)?;
             if doubted > 0 {
                 tracing::warn!("A removed device had said who sent {doubted} keys");
+                // The others have answered that, and it didn't count because this one had been quicker.
+                change_asked(client, BTreeMap::clear).await?;
             }
         }
     }
@@ -201,18 +279,29 @@ impl Engine {
         let account = Arc::downgrade(active);
         active.spawn(async move {
             let mut messages = pin!(messages);
+            let mut lately: BTreeMap<String, (Instant, u32)> = BTreeMap::new();
             while let Some(message) = messages.next().await {
                 let Some(active) = account.upgrade() else {
                     return;
                 };
-                let own = active.client.user_id().expect("signed in");
-                if !LATELY.may(own, Instant::now(), MOST_AN_HOUR, HOUR) {
+                let Some(by) = trust::own_device_of(&active.client, &message).await else {
+                    tracing::warn!("Somebody else asks or says who sent a key");
+                    continue;
+                };
+                let count = lately
+                    .entry(devices::mark(&by))
+                    .or_insert((Instant::now(), 0));
+                if count.0.elapsed() > HOUR {
+                    *count = (Instant::now(), 0);
+                }
+                count.1 += 1;
+                if count.1 > MOST_AN_HOUR {
                     tracing::warn!("Too much about who sent which key");
                     continue;
                 }
                 let kind = message.raw.get_field::<String>("type").ok().flatten();
                 let done = match kind.as_deref() {
-                    Some(ASK) => answer(&active.client, &message).await,
+                    Some(ASK) => answer(&active.client, &by, &message).await,
                     _ => hear(&active, &message).await,
                 };
                 if let Err(error) = done {
@@ -237,18 +326,49 @@ async fn ask_when_needed(account: Weak<Active>) {
             return;
         };
         news.mark_unchanged();
-        let asked = ask(&client, &news).await;
+        let next = ask(&client).await;
         drop(client);
-        match asked {
-            Ok(()) => {
-                if news.changed().await.is_err() {
-                    return;
-                }
-            }
-            Err(error) => {
-                tracing::info!("The others are asked later who sent some keys: {error}");
-                tokio::time::sleep(Duration::from_secs(5 * 60)).await;
-            }
+        let next = next.unwrap_or_else(|error| {
+            tracing::info!("The others are asked later who sent some keys: {error}");
+            Some(Duration::from_secs(5 * 60))
+        });
+        // An hour too long doesn't matter, and a computer that sleeps counts none of it.
+        let next = tokio::time::sleep(next.unwrap_or(HOUR).min(HOUR));
+        tokio::select! {
+            () = next => (),
+            is_there = news.changed() => if is_there.is_err() { return },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_others_are_asked_until_they_have_answered() {
+        const MINUTE: u64 = 60 * 1000;
+        let minutes = |waits: Option<Duration>| waits.map(|waits| waits.as_secs() / 60);
+        let mut asked = Asked::default();
+        assert_eq!(minutes(asked.waits("these", MINUTE)), Some(0));
+        asked = Asked {
+            about: "these".to_owned(),
+            at: MINUTE,
+            tries: 1,
+            done: false,
+        };
+        assert_eq!(minutes(asked.waits("these", 4 * MINUTE)), Some(7));
+        assert_eq!(minutes(asked.waits("these", 12 * MINUTE)), Some(0));
+        assert_eq!(minutes(asked.waits("others", MINUTE)), Some(0));
+        asked.tries = 9;
+        assert_eq!(minutes(asked.waits("these", MINUTE)), Some(24 * 60));
+        let never = Asked {
+            tries: TRIES,
+            ..asked.clone()
+        };
+        assert_eq!(never.waits("these", u64::MAX), None);
+        asked.done = true;
+        assert_eq!(asked.waits("these", u64::MAX), None);
+        assert_eq!(minutes(asked.waits("more", 0)), Some(0));
     }
 }

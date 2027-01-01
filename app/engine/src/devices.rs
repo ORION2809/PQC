@@ -794,6 +794,7 @@ async fn finish_what_was_begun(active: &Active) -> Result<()> {
         .is_some()
     {
         doubt_lists(active, &doubts(client).await?, false).await?;
+        doubt_what_they_wrote(client).await?;
         no_doubts_due(client).await?;
     }
     let noted = removed(client).await?;
@@ -1008,14 +1009,28 @@ async fn doubt_what_they_wrote(client: &Client) -> Result<()> {
             );
         }
     }
-    crate::own::doubt(client, &out_there(client).await?).await?;
-    crate::senders::doubt(client, &when).await?;
+    let strangers = strangers(client).await?;
+    let mut there = out_there(client).await?;
+    there.extend(strangers.iter().cloned().map(|id| (id, 0)));
+    crate::own::doubt(client, &there).await?;
     let backup = client.encryption().symmetric_backup();
     let doubted = backup.doubt_what_they_wrote(&when).await?;
     if doubted > 0 {
         tracing::warn!("{doubted} keys came from a backup that a removed device could write to");
     }
-    Ok(())
+    let mut when = when;
+    when.extend(strangers.into_iter().map(|id| (id, 0)));
+    // Last, because then the others are asked about all of these.
+    crate::senders::doubt(client, &when).await
+}
+
+/// Those that were there when this device came, and that the others don't know. Nothing that they ever said
+/// counts, unless the user has said that they're theirs.
+async fn strangers(client: &Client) -> Result<BTreeSet<String>> {
+    let doubted: Marks = load(client, DOUBTED).await?.unwrap_or_default();
+    let known = saved(client).await?.unwrap_or_default();
+    let strangers = doubted.iter().filter(|mark| !known.is_clear(mark));
+    Ok(strangers.map(|mark| id_in(mark).to_owned()).collect())
 }
 
 /// Whoever has a device that was removed knows the key of the backup. With the server's help they can put
@@ -1148,6 +1163,7 @@ pub(crate) async fn are_out(
     if all.is_empty() {
         if is_first || was_due {
             doubt_lists(active, &doubts(client).await?, false).await?;
+            doubt_what_they_wrote(client).await?;
         }
         return no_doubts_due(client).await;
     }
@@ -1256,6 +1272,7 @@ async fn look(active: &Active) -> Result<Next> {
             save(client, &known).await?;
             // They may have said something here already, when nobody knew better.
             doubt_lists(active, &doubts(client).await?, false).await?;
+            doubt_what_they_wrote(client).await?;
             // Not before: the next look goes by that.
             put(client, FIRST, &first).await?;
         }
