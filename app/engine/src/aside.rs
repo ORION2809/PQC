@@ -62,6 +62,14 @@ pub(crate) enum What {
 /// On, once the user doesn't want others to see what they have read.
 const RECEIPTS_OFF: &str = "receipts off";
 
+/// Whatever is no such name stands nowhere, and nobody could take it out.
+fn is_name(what: &str) -> bool {
+    let room = ["muted ", "archived "]
+        .iter()
+        .find_map(|kind| what.strip_prefix(kind));
+    what == RECEIPTS_OFF || room.is_some_and(|room| RoomId::parse(room).is_ok())
+}
+
 fn name(room: &RoomId, what: What) -> String {
     match what {
         What::Muted => format!("muted {room}"),
@@ -264,7 +272,17 @@ pub(crate) async fn all(client: &Client) -> Result<(List, Hearsay)> {
 pub(crate) async fn hear(active: &Active, by: &str, said: &List, hearsay: &Hearsay) -> Result<()> {
     let doubts = crate::devices::doubts(&active.client).await?;
     let now = clock::heard_at();
-    change_and_say(active, |book| book.hear(by, said, hearsay, &doubts, now)).await
+    let said: List = said
+        .iter()
+        .filter(|(what, _)| is_name(what))
+        .map(|(what, one)| (what.clone(), *one))
+        .collect();
+    let hearsay: Hearsay = hearsay
+        .iter()
+        .filter(|(what, _)| is_name(what))
+        .map(|(what, one)| (what.clone(), one.clone()))
+        .collect();
+    change_and_say(active, |book| book.hear(by, &said, &hearsay, &doubts, now)).await
 }
 
 /// A device was removed, by the user on this one (`is_here`) or on another one.

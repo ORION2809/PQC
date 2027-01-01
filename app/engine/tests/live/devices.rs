@@ -868,3 +868,64 @@ async fn a_removed_device_is_out_for_the_other_ones_too() {
     assert!(find(&list).unwrap()["added"].is_null(), "{list:#}");
     assert!(gets("four").await, "the phone got nothing");
 }
+
+/// Somebody has an old tablet of Alice's, with an app of their own making. It tells her phone that she removed her laptop.
+/// Once she has said that the laptop is hers, that can't be said again and again.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_device_cant_keep_two_others_apart() {
+    let Some(server) = server() else { return };
+    let (phone, alice_id, recovery) = register(&server, "alice").await;
+    let (laptop, laptop_id) = signs_in(&server, &alice_id, &recovery).await;
+    let tablet = crate::Anyone::as_another_of(&server, &alice_id, &recovery).await;
+    let of = |list: &Value, id: &str, what: &str| {
+        let mut all = list["devices"].as_array().unwrap().iter();
+        let one = all.find(|one| one["id"] == *id);
+        one.map(|one| one[what].clone()).unwrap_or_default()
+    };
+    let tablet_id = tablet.client.device_id().unwrap().to_string();
+    let both = |list: &Value| {
+        let is_there = |id| of(list, id, "approved") == true;
+        is_there(&laptop_id) && is_there(&tablet_id)
+    };
+    let list = phone.until("both", "trust.devices", json!({}), both).await;
+    let marks = [&laptop_id, &tablet_id].map(|id| of(&list, id, "mark"));
+    phone
+        .run("trust.know_devices", json!({ "devices": marks }))
+        .await;
+    let room = crate::group(&phone, &[]).await;
+    let says = async |text: &str| {
+        let send = json!({ "room": room, "text": text });
+        phone.run("timeline.send", send).await;
+        phone.sees(&room, text).await;
+    };
+    says("The first").await;
+    laptop.sees(&room, "The first").await;
+
+    let lies = async || {
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let out = json!({ "out": { &laptop_id: at.unwrap().as_millis() as u64 } });
+        tablet.tell_own("io.github.orion2809.known", out).await;
+    };
+    let is_asked = |list: &Value| of(list, &laptop_id, "added").is_number();
+    for text in ["Shut out", "Asked once more"] {
+        lies().await;
+        phone
+            .until("the question", "trust.devices", json!({}), is_asked)
+            .await;
+        says(text).await;
+        tokio::time::sleep(crate::Duration::from_secs(3)).await;
+        let list = laptop.run("timeline.open", json!({ "room": room })).await;
+        assert!(!list["items"].to_string().contains(text), "{list:#}");
+        let mine = json!({ "devices": [marks[0]] });
+        phone.run("trust.know_devices", mine).await;
+        let text = format!("It's mine, {text}");
+        says(&text).await;
+        laptop.sees(&room, &text).await;
+    }
+    lies().await;
+    tokio::time::sleep(crate::Duration::from_secs(4)).await;
+    let list = phone.run("trust.devices", json!({})).await;
+    assert!(!is_asked(&list), "{list:#}");
+    says("The last").await;
+    laptop.sees(&room, "The last").await;
+}

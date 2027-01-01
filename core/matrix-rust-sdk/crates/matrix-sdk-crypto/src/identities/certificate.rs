@@ -388,7 +388,9 @@ impl HybridIdentity {
     /// The same, and the user says that it's still the person from before.
     pub(crate) fn pin_as_the_same(&mut self) {
         let mut earlier = std::mem::take(&mut self.earlier);
-        earlier.extend(self.pinned);
+        // If two devices first saw somebody else each, nobody knows whether this one was ever
+        // them.
+        earlier.extend(self.pinned.filter(|_| !self.disputed));
         earlier.retain(|one| Some(*one) != self.fingerprint);
         let too_many = earlier.len().saturating_sub(MOST_EARLIER);
         earlier.drain(..too_many);
@@ -420,8 +422,9 @@ impl HybridIdentity {
         self.disputed = false;
         self.by_user = by_user;
         // Later than anything that was decided before, even if a clock is wrong.
+        let before = if is_never(self.since) { uint!(0) } else { self.since.0 };
         self.since = MilliSecondsSinceUnixEpoch::now()
-            .max(MilliSecondsSinceUnixEpoch(self.since.0.saturating_add(uint!(1))));
+            .max(MilliSecondsSinceUnixEpoch(before.saturating_add(uint!(1))));
     }
 
     /// The user compared the identity that the devices show now.
@@ -578,9 +581,14 @@ impl HybridIdentity {
     /// whoever is shown.
     fn weigh(&mut self, note: &Note) -> bool {
         let before = self.clone();
-        // Also if it's from days to come: two devices whose clocks differ would never agree otherwise, and
-        // whoever decides after that is later still, see `pin_as`.
+        // Also if it's from days to come: two devices whose clocks differ would never agree
+        // otherwise, and whoever decides after that is later still, see `pin_as`. But there is
+        // nothing later than the end of all times.
         let since = note.since;
+        if note.by_user && is_never(since) {
+            return false;
+        }
+        let ours = if is_never(self.since) { uint!(0) } else { self.since.0 };
 
         if self.pinned == Some(note.fingerprint) {
             self.checked = self.checked.max(note.checked);
@@ -588,7 +596,7 @@ impl HybridIdentity {
             self.disputed &= !note.by_user;
         } else if match (note.by_user, self.by_user && self.pinned.is_some()) {
             // The fingerprints are there so that two devices always agree.
-            (true, true) => (since, Some(note.fingerprint)) > (self.since, self.pinned),
+            (true, true) => (since.0, Some(note.fingerprint)) > (ours, self.pinned),
             (false, false) => match self.pinned {
                 Some(pinned) => (since, note.fingerprint) < (self.since, pinned),
                 None => !self.classical,
@@ -611,6 +619,16 @@ impl HybridIdentity {
         *self != before
     }
 }
+
+/// Whether nobody can have decided anything at that time. The limit moves with
+/// the clock, so whoever decides a moment after somebody who named the latest
+/// possible time can still be later.
+pub(crate) fn is_never(time: MilliSecondsSinceUnixEpoch) -> bool {
+    u64::from(time.0) > u64::from(MilliSecondsSinceUnixEpoch::now().0) + TOO_FAR
+}
+
+/// In milliseconds. No clock is ahead by a hundred years.
+const TOO_FAR: u64 = 3_155_760_000_000;
 
 impl Default for HybridIdentity {
     /// For what was stored without this field.
@@ -1014,7 +1032,7 @@ mod tests {
     use assert_matches::assert_matches;
     use matrix_sdk_test::async_test;
     use proptest::prelude::*;
-    use ruma::{canonical_json::to_canonical_value, device_id, serde::Raw, user_id};
+    use ruma::{UInt, canonical_json::to_canonical_value, device_id, serde::Raw, user_id};
     use serde_json::{Value, json};
     use vodozemac::Curve25519PublicKey;
 
@@ -1157,6 +1175,65 @@ mod tests {
         assert!(phone.is_checked());
         assert!(laptop.take_in(&phone.note(user).unwrap()));
         assert!(laptop.is_checked());
+    }
+
+    /// Whoever has a device of the user says that they had compared somebody
+    /// else, at the latest time there is.
+    #[test]
+    fn test_nobody_has_the_last_word_for_ever() {
+        let user = user_id!("@bob:example.org");
+        let (bob, someone) = (BTreeSet::from([[1; 32]]), BTreeSet::from([[2; 32]]));
+        let (mut phone, mut stolen) = (HybridIdentity::new(), HybridIdentity::new());
+        phone.see(&bob);
+        phone.pin_first(false);
+        stolen.see(&someone);
+        stolen.check();
+        let mut note = stolen.note(user).unwrap();
+        note.since = MilliSecondsSinceUnixEpoch(UInt::MAX);
+        assert!(!phone.take_in(&note) && !phone.has_pin_violation());
+
+        // The latest that counts, and the user says a moment later who it is.
+        let now = u64::from(MilliSecondsSinceUnixEpoch::now().0);
+        note.since = MilliSecondsSinceUnixEpoch(UInt::new(now + TOO_FAR).unwrap());
+        assert!(phone.take_in(&note) && phone.has_pin_violation());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        phone.pin();
+        let mut laptop = stolen.clone();
+        laptop.since = MilliSecondsSinceUnixEpoch(UInt::MAX);
+        assert!(!phone.take_in(&note));
+        for other in [&mut laptop, &mut stolen] {
+            assert!(other.take_in(&phone.note(user).unwrap()));
+            assert_eq!(other.pinned, Some([1; 32]));
+        }
+
+        // What an app from before had taken in.
+        phone.since = MilliSecondsSinceUnixEpoch(UInt::MAX);
+        phone.pin();
+        assert!(!is_never(phone.since));
+    }
+
+    /// This device knew Bob. A new phone was shown somebody else, and its clock
+    /// is behind. The user says that Bob is still Bob, and that other one never
+    /// was him.
+    #[test]
+    fn test_whom_nobody_was_sure_of_is_nobody_from_before() {
+        let user = user_id!("@bob:example.org");
+        let (bob, someone) = (BTreeSet::from([[1; 32]]), BTreeSet::from([[2; 32]]));
+        let (mut laptop, mut phone) = (HybridIdentity::new(), HybridIdentity::new());
+        laptop.see(&bob);
+        laptop.pin_first(false);
+        phone.see(&someone);
+        phone.pin_first(false);
+        phone.since = MilliSecondsSinceUnixEpoch(uint!(1_000_000));
+        assert!(laptop.take_in(&phone.note(user).unwrap()) && laptop.has_pin_violation());
+        laptop.pin_as_the_same();
+        assert!(laptop.earlier.is_empty() && !laptop.has_pin_violation());
+
+        // But whoever was there before a new one is.
+        laptop.see(&someone);
+        laptop.see(&BTreeSet::from([[3; 32]]));
+        laptop.pin_as_the_same();
+        assert_eq!(laptop.earlier, [[1; 32]]);
     }
 
     #[async_test]

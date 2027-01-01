@@ -19,6 +19,8 @@ const MOST_HOPS: usize = 8;
 const MOST_SOURCES: usize = 20;
 /// A chat or a person with what it's about, or a device with its key.
 const LONGEST: usize = 512;
+/// The devices that one word came through, all together.
+const LONGEST_WAY: usize = 1500;
 /// The user said it on this device. No device is called that.
 const HERE: &str = "";
 /// It was in the account, with the user's signature.
@@ -52,7 +54,11 @@ impl Heard {
 
     /// Nobody has names that are so long. Many of them wouldn't fit into a message to the other devices.
     fn fits(&self) -> bool {
-        self.by.len() < MOST_HOPS && self.by.iter().all(|(who, _)| who.len() <= LONGEST)
+        let long: usize = self.by.iter().map(|(who, _)| who.len()).sum();
+        let is_plain = |who: &str| who.len() <= LONGEST && !who.contains(char::is_control);
+        self.by.len() < MOST_HOPS
+            && long <= LONGEST_WAY
+            && self.by.iter().all(|(who, _)| is_plain(who))
     }
 }
 
@@ -95,7 +101,8 @@ pub(crate) struct Book {
     all: BTreeMap<String, BTreeMap<String, Heard>>,
     /// If two said the opposite at the same moment, this counts.
     rather: bool,
-    /// More than anybody sets.
+    /// More than anybody sets. From each of the others this one takes so many, and as many that it only heard: one
+    /// that names thousands doesn't keep out what the rest say.
     most: usize,
 }
 
@@ -176,13 +183,24 @@ impl Book {
         all.insert(HERE.to_owned(), one);
     }
 
-    fn take(&mut self, what: &str, source: &str, one: Heard, now: u64) {
-        if one.since.at > now.saturating_add(AHEAD) {
+    /// How many more this device takes from there.
+    fn left(&self, source: &str, is_hearsay: bool) -> usize {
+        let all = self.all.values().filter_map(|all| all.get(source));
+        let all = all.filter(|one| (one.by.len() > 1) == is_hearsay);
+        self.most.saturating_sub(all.count())
+    }
+
+    fn take(&mut self, what: &str, source: &str, one: Heard, now: u64, left: &mut usize) {
+        if one.since.at > now.saturating_add(AHEAD) || what.len() > LONGEST {
             return;
         }
-        // The device that says it can be the one that is about to be removed.
-        if what.len() > LONGEST || self.all.len() >= self.most && !self.all.contains_key(what) {
-            return;
+        let known = self.all.get(what);
+        if !known.is_some_and(|all| all.contains_key(source)) {
+            // The device that says it can be the one that is about to be removed.
+            let Some(one_less) = left.checked_sub(1) else {
+                return;
+            };
+            *left = one_less;
         }
         let rather = self.rather;
         let all = self.all.entry(what.to_owned()).or_default();
@@ -214,10 +232,11 @@ impl Book {
 
     /// The account has this, signed.
     pub(crate) fn see(&mut self, signed: &List, now: u64) {
+        let mut left = self.left(ACCOUNT, false);
         for (what, since) in signed {
             // Also if another device has said the same, which counts more.
             let by = vec![(ACCOUNT.to_owned(), now)];
-            self.take(what, ACCOUNT, Heard { since: *since, by }, now);
+            self.take(what, ACCOUNT, Heard { since: *since, by }, now, &mut left);
         }
     }
 
@@ -238,10 +257,15 @@ impl Book {
             (what, one)
         });
         let hearsay = hearsay.iter().map(|(what, one)| (what, one.clone()));
+        let (mut itself, mut from_others) = (self.left(by, false), self.left(by, true));
         for (what, mut one) in first_hand.chain(hearsay.filter(|(_, one)| one.fits())) {
             one.by.push((by.to_owned(), now));
             if !one.is_doubtful(doubts) {
-                self.take(what, by, one, now);
+                let left = match one.by.len() {
+                    1 => &mut itself,
+                    _ => &mut from_others,
+                };
+                self.take(what, by, one, now, left);
             }
         }
     }
@@ -265,7 +289,11 @@ impl Book {
     /// whoever said it first.
     pub(crate) fn confirm(&mut self, now: u64) {
         for (what, since) in self.list(now) {
-            self.set(&what, since);
+            // That something is off which was never on is nobody's word. The removed one can have made up thousands.
+            let was_on = self.all[&what].values().any(|one| one.since.on);
+            if since.on || was_on {
+                self.set(&what, since);
+            }
         }
     }
 
@@ -322,6 +350,44 @@ mod tests {
         assert!(doubts.is_about("lost itskey", NOW) && doubts.is_about("lost x itskey", NOW));
         assert_eq!(crate::devices::id_in("lost x itskey"), "lost x");
         assert!(!doubts.is_about("new itskey", NOW));
+    }
+
+    /// An old tablet of the user's, in somebody else's hands.
+    #[test]
+    fn a_device_that_names_thousands_doesnt_keep_the_others_out() {
+        let off = Since { on: false, at: NOW };
+        let on = Since { on: true, at: NOW };
+        let junk: List = (0..20).map(|one| (format!("junk{one:02}"), off)).collect();
+        let heard = |since, by: &[&str]| Heard {
+            since,
+            by: by.iter().map(|by| ((*by).to_owned(), NOW)).collect(),
+        };
+        let hearsay: Hearsay = (0..20)
+            .map(|one| (format!("heard{one:02}"), heard(off, &["laptop"])))
+            .collect();
+        let doubts = Doubts::default();
+        let mut phone = Book::new(true, 10);
+        phone.hear("tablet", &junk, &hearsay, &doubts, NOW);
+        assert_eq!(phone.list(NOW).len(), 20);
+        phone.say("ann", true, NOW, NOW);
+        // The phone passes that on, and the laptop takes what the user said there all the same.
+        phone.confirm(NOW);
+        let mut laptop = Book::new(true, 10);
+        laptop.hear("tablet", &junk, &hearsay, &doubts, NOW);
+        tells(&phone, "phone", &mut laptop, NOW);
+        assert!(laptop.is("ann", NOW));
+        laptop.hear(
+            "phone",
+            &List::from([("ben".to_owned(), on)]),
+            &Hearsay::new(),
+            &doubts,
+            NOW,
+        );
+        assert!(laptop.is("ben", NOW));
+        // Names that no message could carry on.
+        let long = "x".repeat(400);
+        assert!(!heard(on, &[&long, &long, &long, &long]).fits());
+        assert!(!heard(on, &["a\u{1}b"]).fits() && heard(on, &["phone", "laptop"]).fits());
     }
 
     #[test]

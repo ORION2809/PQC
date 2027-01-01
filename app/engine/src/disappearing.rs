@@ -424,6 +424,8 @@ impl Engine {
                 tell = !later.is_empty();
                 for (id, mut ending) in later {
                     ending.doubt = None;
+                    // The hour begins anew with the next doubt.
+                    active.endings.is_sure_of(&id);
                     all.insert(id, ending);
                 }
             })

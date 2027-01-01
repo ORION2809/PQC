@@ -296,7 +296,10 @@ async fn own_sender(client: &Client, message: &ToDeviceMessage) -> Option<Device
         .encryption()
         .get_device(&info.sender, info.sender_device.as_ref()?)
         .await;
-    device.ok()?.filter(|device| !device.is_blacklisted())
+    let device = device.ok()?.filter(|device| !device.is_blacklisted())?;
+    // Somebody can have compared it once more since, and that says nothing about why it was removed.
+    let is_out = crate::devices::is_out(client, device.user_id(), device.device_id()).await;
+    (!is_out).then_some(device)
 }
 
 /// All the devices of this user go on with somebody whom they accepted or compared on this one.

@@ -9,6 +9,7 @@ use std::{
 };
 
 use matrix_sdk::{Client, server_clock};
+use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
 use crate::{Active, disappearing::now};
@@ -90,6 +91,62 @@ fn earlier(latest: u64, sure: Option<u64>, now: u64) -> u64 {
     }
 }
 
+/// A moment by both clocks, for how long ago it was. Each is only compared with itself, so one that is always wrong
+/// by the same does no harm.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Moment {
+    here: u64,
+    /// Nothing if the server hasn't told the time yet.
+    there: u64,
+}
+
+impl Moment {
+    pub(crate) fn now() -> Self {
+        Self {
+            here: now(),
+            there: there_for_sure().unwrap_or(0).max(latest()),
+        }
+    }
+
+    /// For what was noted with one time only.
+    pub(crate) fn of(time: u64) -> Self {
+        Self {
+            here: time,
+            there: time,
+        }
+    }
+
+    /// How long ago that is by the clock that says more. For what it's better to do too early than never.
+    pub(crate) fn at_most(self, now: Self) -> u64 {
+        now.here
+            .saturating_sub(self.here)
+            .max(self.there(now).unwrap_or(0))
+    }
+
+    /// The same by the one that says less, for what can't be taken back.
+    pub(crate) fn at_least(self, now: Self) -> u64 {
+        let here = now.here.saturating_sub(self.here);
+        self.there(now).map_or(here, |there| there.min(here))
+    }
+
+    fn there(self, now: Self) -> Option<u64> {
+        let both_known = self.there > 0 && now.there > 0;
+        both_known.then(|| now.there.saturating_sub(self.there))
+    }
+
+    /// One that was ahead then, by years maybe, begins anew.
+    pub(crate) fn not_to_come(self, now: Self) -> Self {
+        Self {
+            here: self.here.min(now.here),
+            there: match (self.there, now.there) {
+                (0, there) => there,
+                (before, 0) => before,
+                (before, there) => before.min(there),
+            },
+        }
+    }
+}
+
 /// Up to when what others say isn't from days to come. If this device's clock is ahead, more is believed for now.
 /// Once it's right, what was believed then counts as not said, see [`is_to_come`].
 pub(crate) fn words_until() -> u64 {
@@ -112,9 +169,30 @@ fn at_least(latest: Option<(u64, Instant)>) -> u64 {
 /// Only what the server said itself, and how long that has been. What the clock here shows can be too
 /// late by minutes, from one moment to the next, and then no call would ring any more.
 fn told_for_sure() -> Option<u64> {
+    let told = at_least(server_clock::last_told());
+    let latest = latest();
+    if was_set_back(now(), latest) {
+        // Whoever holds the device could stop the time with that. The server could make it run then, but by no
+        // more than this with each start.
+        let mut first = AT_START.lock().expect("not poisoned");
+        if *first == 0 {
+            *first = latest;
+        }
+        return Some(told).filter(|told| *told <= first.saturating_add(A_MONTH));
+    }
     surely(server_clock::ahead())?;
     // The two are written one after the other, and an answer from years ahead can come in between.
-    Some(at_least(server_clock::last_told())).filter(|told| *told <= now() + 2 * TOO_FAR as u64)
+    Some(told).filter(|told| *told <= now() + 2 * TOO_FAR as u64)
+}
+
+const A_MONTH: u64 = 31 * 24 * 60 * 60 * 1000;
+/// The latest time that was known when the app started.
+static AT_START: Mutex<u64> = Mutex::new(0);
+
+/// Whether this device's clock shows a time that was over long ago. The server alone can't bring that about: it
+/// isn't believed if it says that it's later by so much.
+fn was_set_back(now: u64, latest: u64) -> bool {
+    now.saturating_add(TOO_FAR as u64 + 60_000) < latest
 }
 
 fn note_latest(there: u64) -> u64 {
@@ -157,6 +235,7 @@ pub(crate) fn at_the_server(here: u64) -> u64 {
 pub(crate) async fn start(client: &Client) {
     // That was another server's.
     *LATEST.lock().expect("not poisoned") = None;
+    *AT_START.lock().expect("not poisoned") = 0;
     let saved = client.state_store().get_custom_value(STORE_KEY).await;
     if let Ok(Some(saved)) = saved
         && let Ok(saved) = serde_json::from_slice(&saved)
@@ -167,7 +246,7 @@ pub(crate) async fn start(client: &Client) {
     if let Ok(Some(latest)) = latest
         && let Ok(latest) = serde_json::from_slice(&latest)
     {
-        note_latest(latest);
+        *AT_START.lock().expect("not poisoned") = note_latest(latest);
     }
 }
 

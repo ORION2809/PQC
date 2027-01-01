@@ -294,6 +294,7 @@ export function NewDevices() {
       </>
     }>
       {added.map((device) => <Row key={device.mark} icon={Laptop} title={device.name || 'Unnamed device'} hint={`${device.gone ? 'Signed out since. Came' : 'New since'} ${exactly(device.at)} · Code ${device.code}`} />)}
+      {there.filter((device) => device.out_by).map((device) => <p key={device.mark}>Your device “{device.out_by!.name || 'Unnamed device'}” (code {device.out_by!.code}) says that you removed {device.name ? `“${device.name}”` : 'it'}. If you didn’t, remove that one.</p>)}
       {there.length > 0 && <p>The name comes from the server. {one ? 'It’s yours if your device' : 'They’re yours if each of your devices'} shows the same code, in Settings under Devices.</p>}
       {there.length
         ? <p>{one ? 'It' : 'They'} can read your chats. If you don’t know {one ? 'it' : 'one of them'}, remove it. Then change your password and choose “Someone saw my recovery key”. Both are in Settings under Account.</p>

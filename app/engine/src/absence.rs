@@ -49,8 +49,11 @@ fn absence(last: u64, now: u64, days: u32) -> Option<Absence> {
 /// Since when this device was away, if one of the clocks says that it was for long.
 fn long_ago(before: Option<(u64, u64)>, now: (u64, u64)) -> Option<u64> {
     let (here, there) = before?;
-    let is_long = now.0.saturating_sub(here) > LONG || now.1.saturating_sub(there) > LONG;
-    is_long.then_some(here.min(there))
+    // Nothing if the server hadn't told the time by then.
+    let is_known = there > 0;
+    let is_long =
+        now.0.saturating_sub(here) > LONG || is_known && now.1.saturating_sub(there) > LONG;
+    is_long.then_some(if is_known { here.min(there) } else { here })
 }
 
 impl Engine {
@@ -107,11 +110,13 @@ impl Engine {
         let last = last.and_then(|last| serde_json::from_slice::<u64>(&last).ok());
         // Both clocks have to say so. The one here can be set to any day for a moment, and the server
         // could explain with it why messages are missing.
-        let Some(there) = crate::clock::there_for_sure() else {
+        let there = crate::clock::there_for_sure();
+        let latest = there.unwrap_or(0).max(crate::clock::latest());
+        self.ask_if_either_says_so(active, last, (now(), latest))
+            .await;
+        let Some(there) = there else {
             return;
         };
-        self.ask_if_either_says_so(active, last, (now(), there.max(crate::clock::latest())))
-            .await;
         let now = now().min(there);
         if let Some(last) = last
             && now.saturating_sub(last) > DAY
@@ -154,6 +159,11 @@ impl Engine {
                 return tracing::warn!("The other devices are asked later: {error}");
             }
         }
+        // It hasn't told the time since the start.
+        let now = match before {
+            Some((_, there)) => (now.0, now.1.max(there)),
+            None => now,
+        };
         let is_old = |(here, there): (u64, u64)| {
             now.0.abs_diff(here) > DAY / 24 || now.1.abs_diff(there) > DAY / 24
         };

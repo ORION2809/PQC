@@ -350,11 +350,23 @@ pub(crate) async fn all(client: &Client) -> Result<(List, Hearsay)> {
 pub(crate) async fn hear(active: &Active, by: &str, said: &List, hearsay: &Hearsay) -> Result<()> {
     let client = &active.client;
     let doubts = crate::devices::doubts(client).await?;
+    // Whatever isn't somebody's address stands nowhere, and nobody could take it out.
+    let is_somebody = |(user, _): &(&String, &_)| UserId::parse(user.as_str()).is_ok();
+    let said: List = said
+        .iter()
+        .filter(is_somebody)
+        .map(|(user, one)| (user.clone(), *one))
+        .collect();
+    let hearsay: Hearsay = hearsay
+        .iter()
+        .filter(|(user, _)| UserId::parse(user.as_str()).is_ok())
+        .map(|(user, one)| (user.clone(), one.clone()))
+        .collect();
     let before = load(client).await?.unwrap_or_default();
     let before = (before.list(), before.said_by_server);
     let now = clock::heard_at();
     let book = change(client, |book| {
-        book.heard.hear(by, said, hearsay, &doubts, now);
+        book.heard.hear(by, &said, &hearsay, &doubts, now);
         let known = book.heard.knows();
         book.said_by_server
             .retain(|user| !known.contains(user.as_str()));

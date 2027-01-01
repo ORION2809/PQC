@@ -61,7 +61,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     Active, Engine, Error, Result,
-    clock::{is_to_come, there, there_for_sure, to_sign, words_until},
+    clock::{Moment, is_to_come, there, there_for_sure, to_sign, words_until},
     names::Picture,
     rooms,
 };
@@ -333,6 +333,23 @@ impl Said {
 }
 
 /// What this device knows about who belongs in a chat.
+/// See [`Book::forget_whom_nobody_saw`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct OnTrust {
+    /// The mark of the device that said it.
+    by: String,
+    at: Moment,
+}
+
+/// By then whoever was let in on another device is there, or at least invited.
+const UNTIL_THEY_COME: u64 = 24 * 60 * 60 * 1000;
+
+impl OnTrust {
+    fn is_over(&self, now: Moment) -> bool {
+        self.at.at_most(now) > UNTIL_THEY_COME
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Book {
     #[serde(flatten)]
@@ -412,6 +429,9 @@ struct Book {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     through: By,
+    /// Those whom only another device of this user named, and who weren't in the chat then.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    on_trust: BTreeMap<OwnedUserId, OnTrust>,
     /// Whom this user let in on another device, until they come.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     awaited: BTreeSet<OwnedUserId>,
@@ -599,6 +619,42 @@ impl Book {
         for user in never_came.map(|(user, _)| user.clone()).collect::<Vec<_>>() {
             self.words.put_out(&user);
         }
+    }
+
+    /// One of the user's own devices can be somebody else's by now. It could name people who aren't in a group, and
+    /// the server could bring them in weeks later, long after the user has removed that device. So whoever isn't
+    /// `there` a day later is asked about like anybody else, and so are those whom one that `is_out` named.
+    fn forget_whom_nobody_saw(
+        &mut self,
+        there: &BTreeSet<OwnedUserId>,
+        is_out: impl Fn(&str) -> bool,
+        now: Moment,
+    ) {
+        for (user, named) in std::mem::take(&mut self.on_trust) {
+            if self.mine.contains(&user) {
+                continue;
+            }
+            if !named.is_over(now) && !is_out(&named.by) {
+                if !there.contains(&user) {
+                    self.on_trust.insert(user, named);
+                }
+                continue;
+            }
+            self.words.inside.remove(&user);
+            self.words.at.remove(&user);
+            self.through.remove(&user);
+            for all in [&mut self.hosts, &mut self.old, &mut self.awaited] {
+                all.remove(&user);
+            }
+            // Others may have let them in too.
+            self.read.clear();
+        }
+    }
+
+    /// Whether this person belongs here, without a look at who is there.
+    fn knows(&self, user: &UserId) -> bool {
+        let is_over = |named: &OnTrust| named.is_over(Moment::now());
+        self.words.has(user) && !self.on_trust.get(user).is_some_and(is_over)
     }
 
     /// Others named this person, and they aren't in the group. This user has nothing to do with it.
@@ -1034,7 +1090,7 @@ impl Book {
     /// What another device of this user knows. That one can have been removed a moment ago, or its
     /// clock can be wrong, so a time to come counts from it as little as from others: a name from the
     /// year 3000 would stay for good. One that's here already goes too.
-    fn hear(&mut self, known: Known, is_new: bool, now: u64, there: u64) {
+    fn hear(&mut self, known: Known, is_new: bool, now: u64, there: u64, by: Option<&OnTrust>) {
         let Known {
             mut said,
             hosts,
@@ -1047,8 +1103,17 @@ impl Book {
         }
         said.without_nameless();
         let heard = said.heard.unwrap_or_default();
+        let before = self.words.clone();
         self.take_in(&said.words.clone().until(now), &heard);
         self.settle();
+        if let Some(by) = by {
+            let new = said.words.inside.keys().chain(&hosts);
+            for user in new.filter(|user| !before.has(user)) {
+                self.on_trust
+                    .entry(user.clone())
+                    .or_insert_with(|| by.clone());
+            }
+        }
         self.hosts.extend(hosts);
         let counts = |at: u64| at <= there + CLOCKS_DIFFER;
         if let Some(named) = said.named.filter(|one| counts(one.at) && one.is_fine()) {
@@ -2113,7 +2178,20 @@ async fn ask_for_words_of(room: &Room, user: &UserId) -> Option<Result<Signed, (
 /// The book. If somebody is another one by now than when their word counted, whom they let in is out of it.
 async fn read_with_care(room: &Room) -> Result<Book> {
     let client = room.client();
-    let book: Book = load(&client, &key(room)).await?;
+    let mut book: Book = load(&client, &key(room)).await?;
+    if !book.on_trust.is_empty() {
+        let (there, now) = (everyone_there(room).await?, Moment::now());
+        let out = client.encryption().who_is_kept_out().await;
+        let out = out.map_err(crate::disappearing::internal)?;
+        let is_out = |mark: &str| {
+            let id = crate::devices::id_in(mark);
+            out.iter().any(|one| one.as_str() == id)
+        };
+        book = change(room, |book| {
+            book.forget_whom_nobody_saw(&there, is_out, now)
+        })
+        .await?;
+    }
     let by: BTreeSet<_> = book.through.values().flatten().collect();
     let by: Vec<_> = by
         .into_iter()
@@ -2525,7 +2603,7 @@ pub(crate) async fn strangers(room: &Room) -> Result<Vec<OwnedUserId>> {
 /// The same as [`belongs`], but only as far as this device knows already. Anybody can make it look.
 pub(crate) async fn is_known(room: &Room, user: &UserId) -> bool {
     let book = load::<Book>(&room.client(), &key(room)).await;
-    book.is_ok_and(|book| book.words.has(user))
+    book.is_ok_and(|book| book.knows(user))
 }
 
 /// Those of them who were let in once, and of whom it's known that they were taken out or left. The server can go on
@@ -2550,7 +2628,7 @@ pub(crate) async fn strangers_in_time(room: &Room) -> Result<Vec<OwnedUserId>> {
     let there = room.members_no_sync(RoomMemberships::ACTIVE).await?;
     let there = there.iter().map(|member| member.user_id());
     Ok(there
-        .filter(|user| *user != room.own_user_id() && !book.words.has(user))
+        .filter(|user| *user != room.own_user_id() && !book.knows(user))
         .map(ToOwned::to_owned)
         .collect())
 }
@@ -3013,16 +3091,26 @@ async fn known_as_then(room: &Room, book: &Book) -> Result<Fine> {
 }
 
 /// Another device of this user knows it.
-pub(crate) async fn hear(client: &Client, room: &RoomId, mut known: Known) -> Result<()> {
+pub(crate) async fn hear(client: &Client, room: &RoomId, mut known: Known, by: &str) -> Result<()> {
     let is_new = crate::own::is_new(client).await?;
     if was_misled(client, &mut known.said).await? {
         tracing::warn!("Another device of this user believed somebody else in a chat");
         known.without_what_was_heard();
     }
+    let by = OnTrust {
+        by: by.to_owned(),
+        at: Moment::now(),
+    };
     change_at(client, room, |book| {
-        book.hear(known, is_new, right_now(), words_until());
+        book.hear(known, is_new, right_now(), words_until(), Some(&by));
     })
     .await?;
+    // Nearly all of them are there, and that's seen right now: the app may be closed for days after this.
+    if let Some(room) = client.get_room(room)
+        && let Err(error) = read_with_care(&room).await
+    {
+        tracing::info!("Who is in a chat is looked at later: {error}");
+    }
     Ok(())
 }
 
@@ -4068,7 +4156,7 @@ mod tests {
             said,
             ..Known::default()
         };
-        laptop.hear(known, false, now, now);
+        laptop.hear(known, false, now, now, None);
         assert!(laptop.words.has(&eve));
         assert!(laptop.stay.contains(&eve) && laptop.said_so.is_empty());
     }
@@ -4093,7 +4181,7 @@ mod tests {
         assert_eq!(known().said.heard.as_ref(), Some(&heard));
 
         let mut phone = Book::default();
-        phone.hear(known(), false, now, now);
+        phone.hear(known(), false, now, now, None);
         assert!([&bob, &dora, &eve].iter().all(|user| phone.words.has(user)));
         assert_eq!(phone.through, heard);
         assert!(!phone.through.contains_key(&dora));
@@ -4107,7 +4195,7 @@ mod tests {
         let mut phone = Book::default();
         let mut known = known();
         known.without_what_was_heard();
-        phone.hear(known, false, now, now);
+        phone.hear(known, false, now, now, None);
         assert!(phone.words.has(&dora) && !phone.words.has(&eve));
 
         // The server shows the laptop the right Bob after that. Whom the false one let in isn't passed on in
@@ -4240,7 +4328,7 @@ mod tests {
         let (parts, told) = book.clone().in_parts(&nobody, None).unwrap();
         for part in parts {
             assert!(serde_json::to_string(&part).unwrap().len() < 30_000);
-            other.hear(part, false, now, now);
+            other.hear(part, false, now, now, None);
         }
         assert_eq!(other.words.inside, book.words.inside);
         assert_eq!(other.words.outside, book.words.outside);
@@ -4328,7 +4416,7 @@ mod tests {
         let mut known = Known::default();
         known.said.words.let_in(&eve);
         known.said.heard = Some([(eve.clone(), Who::new())].into());
-        other.hear(known, false, 1_000_000_000, 1_000_000_000);
+        other.hear(known, false, 1_000_000_000, 1_000_000_000, None);
         assert!(!other.words.has(&eve));
 
         // Later it turns out that Bob was somebody else.
@@ -4357,18 +4445,57 @@ mod tests {
         let name = |book: &Book| book.named.as_ref().map(|one| one.name.clone());
 
         let mut book = Book::default();
-        book.hear(known("Garden", now), false, now, now);
+        book.hear(known("Garden", now), false, now, now, None);
         assert_eq!(name(&book).as_deref(), Some("Garden"));
-        book.hear(known("For good", u64::MAX / 2), false, now, now);
+        book.hear(known("For good", u64::MAX / 2), false, now, now, None);
         assert_eq!(name(&book).as_deref(), Some("Garden"));
         assert!(book.words.at[&ann] <= now + CLOCKS_DIFFER);
         // One that an earlier version took in doesn't stay.
         book.named = known("For good", u64::MAX / 2).said.named;
-        book.hear(known("Garden", now + 1), false, now, now);
+        book.hear(known("Garden", now + 1), false, now, now, None);
         assert_eq!(name(&book).as_deref(), Some("Garden"));
     }
 
     /// The laptop got its new version later, and the server had put Eve into the group by then.
+    /// Whoever has an old tablet of this user names somebody for a group who only comes weeks later.
+    #[test]
+    fn whom_only_a_device_named_has_to_come_soon() {
+        let [ann, eve, zoe] = ["ann", "eve", "zoe"].map(|one| user(one));
+        let now = 1_800_000_000_000;
+        let words = Words {
+            inside: [&ann, &eve, &zoe].map(|one| (one.clone(), 1)).into(),
+            ..Words::default()
+        };
+        let known = Known {
+            said: Said {
+                words,
+                heard: Some(By::new()),
+                ..Said::default()
+            },
+            hosts: BTreeSet::from([eve.clone()]),
+            ..Known::default()
+        };
+        let by = OnTrust {
+            by: "TABLET itskey".to_owned(),
+            at: Moment::of(now),
+        };
+        let mut book = Book::default();
+        book.hear(known, false, now, now, Some(&by));
+        book.mine.insert(zoe.clone());
+        let at = |days: u64| Moment::of(now + days * UNTIL_THEY_COME + 1);
+        // Ann is there when it comes.
+        book.forget_whom_nobody_saw(&BTreeSet::from([ann.clone()]), |_| false, at(0));
+        assert_eq!(book.on_trust.keys().collect::<Vec<_>>(), [&eve]);
+        let mut removed = book.clone();
+        // The server brings Eve in, and this user looks only then.
+        let all = BTreeSet::from([ann.clone(), eve.clone(), zoe.clone()]);
+        book.forget_whom_nobody_saw(&all, |_| false, at(1));
+        assert!(!book.words.has(&eve) && !book.by_themselves(&eve));
+        assert!(book.words.has(&ann) && book.words.has(&zoe));
+        removed.forget_whom_nobody_saw(&all, |by| by == "TABLET itskey", at(0));
+        assert!(!removed.words.has(&eve) && removed.words.has(&ann));
+    }
+
     #[test]
     fn a_list_from_before_is_news_only_for_a_new_device() {
         let (ann, eve) = (user_id!("@ann:x").to_owned(), user_id!("@eve:x").to_owned());
@@ -4390,14 +4517,14 @@ mod tests {
         let mut phone = Book::default();
         phone.words.let_in(&ann);
         phone.old.insert(ann.clone());
-        phone.hear(known(), false, now, now);
+        phone.hear(known(), false, now, now, None);
         assert!(phone.words.has(&ann) && !phone.words.has(&eve));
         let noted = phone.words.clone();
         assert!(!laptop.for_own_devices(Some(&noted)).has(&eve));
         assert!(laptop.for_own_devices(None).has(&eve));
 
         let mut new = Book::default();
-        new.hear(known(), true, now, now);
+        new.hear(known(), true, now, now, None);
         assert!(new.words.has(&ann) && new.words.has(&eve));
         assert!(new.only_there(&eve));
     }

@@ -85,6 +85,12 @@ struct Gone {
     /// The others in the group have heard that this person goes, and write to them no more.
     #[serde(default)]
     announced: bool,
+    /// The mark of the device that said it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    by: Option<String>,
+    /// This device never had that chat. Maybe there is none of that name.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    never_here: bool,
 }
 
 impl Gone {
@@ -208,6 +214,8 @@ pub(crate) async fn since(client: &Client, since: u64) -> Result<BTreeMap<OwnedR
         for_sure(client)
             .await?
             .into_iter()
+            // Whoever knows of those says it itself.
+            .filter(|(_, one)| !one.never_here)
             .map(|(id, one)| (id, one.at)),
     );
     gone.retain(|_, at| *at >= since);
@@ -280,6 +288,8 @@ impl Active {
             unlocked: false,
             emptied: false,
             announced,
+            by: None,
+            never_here: false,
         }
     }
 
@@ -553,27 +563,38 @@ impl Active {
 
     /// Another device of this person says that a chat was deleted there.
     async fn hear_what_is_gone(&self, message: ToDeviceMessage) -> Result<()> {
-        if !trust::is_from_own_device(&self.client, &message).await {
+        let Some(by) = trust::own_device_of(&self.client, &message).await else {
             return Err(Error::bad_request("It isn’t from an approved device."));
-        }
+        };
         let Word { room, at } = message
             .raw
             .get_field("content")?
             .ok_or_else(|| Error::bad_request("It’s empty."))?;
-        self.note_what_is_gone([(room, at)]).await
+        let by = crate::devices::mark(&by);
+        self.note_what_is_gone(&by, [(room, at)]).await
     }
 
     /// To be called with what another device of this person said, and `look_for_deleted` after it.
     pub(crate) async fn note_what_is_gone(
         &self,
+        by: &str,
         all: impl IntoIterator<Item = (OwnedRoomId, u64)>,
     ) -> Result<()> {
+        let here = self.client.rooms().into_iter();
+        let here: BTreeSet<_> = here.map(|room| room.room_id().to_owned()).collect();
         self.change_gone(|gone| {
+            let of_this = gone.values().filter(|one| one.by.as_deref() == Some(by));
+            let mut left = MOST_GONE.saturating_sub(of_this.count());
             for (room, at) in all {
-                // More than anybody deletes.
-                if gone.len() >= MOST_GONE {
-                    break;
+                if gone.contains_key(&room) {
+                    continue;
                 }
+                // More than anybody deletes. But one that makes them up doesn't keep out what the others say, and
+                // what is here to be deleted goes in any case.
+                if left == 0 && !here.contains(&room) {
+                    continue;
+                }
+                left = left.saturating_sub(1);
                 gone.entry(room).or_insert(Gone {
                     // A clock that is ahead doesn't reach into the future.
                     at: at.min(words_until()),
@@ -585,6 +606,8 @@ impl Active {
                     unlocked: false,
                     emptied: false,
                     announced: false,
+                    by: Some(by.to_owned()),
+                    never_here: false,
                 });
             }
         })
@@ -711,11 +734,30 @@ impl Active {
                 _ => (),
             }
         }
+        let mut never_here = BTreeSet::new();
         for (id, one) in all(client).await {
             let back = client.get_room(&id).is_some() || there.joined_rooms.contains(&id);
+            // Whoever deleted it took the keys out of the backup, and this device has put none there. It can be one
+            // of thousands that another device has made up, and each one would cost the server a question.
+            if !back
+                && one.is_news()
+                && !one.emptied
+                && client.encryption().room_keys_here(&id).await?.is_empty()
+            {
+                never_here.insert(id);
+                continue;
+            }
             if !back && let Err(error) = self.forget_keys(&id, &one).await {
                 tracing::warn!("Keys of a deleted chat stay for now: {error}");
             }
+        }
+        if !never_here.is_empty() {
+            self.change_gone(|gone| {
+                for (_, one) in gone.iter_mut().filter(|(id, _)| never_here.contains(*id)) {
+                    (one.emptied, one.unlocked, one.never_here) = (true, true, true);
+                }
+            })
+            .await?;
         }
         // The server can hold a key back for as long as it likes.
         let gone = all(client).await;

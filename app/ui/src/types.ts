@@ -38,7 +38,7 @@ export type AppState = {
   blocked_before?: string[]
   /** The app was closed while the password was being changed. */
   password_waits?: boolean
-  new_devices?: { id: string; mark: string; code: string; name: string | null; at: number; gone?: boolean; cut?: boolean }[]
+  new_devices?: { id: string; mark: string; code: string; name: string | null; at: number; gone?: boolean; cut?: boolean; out_by?: { name: string | null; code: string } | null }[]
 }
 
 export type Content = {

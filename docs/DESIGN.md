@@ -202,7 +202,7 @@ and its files off itself, by the time that it wrote down when the message came. 
 later one of what the server says and what stands inside the encryption. With an older time from the server
 it would go before anybody has read it, and its sender's own devices would sign its deletion. A server that keeps
 deletions back can't bring anything back. If the server's clock says that it isn't over yet, or the
-device hasn't heard from the server since its own clock was set, the message is only hidden, for a day at most, and the app has to have run for an hour of that. A clock that is wrong for a moment would empty it for good otherwise. And if that clock is set
+device hasn't heard from the server since its own clock was set, the message is only hidden. That lasts a day, and the app has to have run for an hour in one go. A clock that is wrong for a moment would empty it for good otherwise. And if that clock is set
 back, the message goes all the same, two days after its end at the latest, by the time that the server told last. The
 sender's device also deletes the message for everyone, and in a two-person chat the other device
 does so an hour later if the sender's hasn't. The setting itself is a room
@@ -259,6 +259,8 @@ Each device keeps a book of who belongs in each group:
 - Whoever went can have said a moment before whom they let in, and that counts, for those who were in the group or invited
   when this device heard that they went. Who that was is settled once. It brings in nobody who comes later, and is looked for
   a day at most.
+- Whoever is in the book only by the word of another device of one's own, and wasn't in the group when that came, has to be there
+  within a day. Otherwise, or if that device is removed before, they're asked about like anybody else.
 - Each message of whoever took somebody out names them for a month, and says until when that device had heard nothing else
   (`still`). If that's ten minutes or more after the time at which somebody else is said to have let them in again, they're out: whoever took them out would have heard of it. Without this two
   members and the server could keep the first of them in the group, for some of it, after both were taken out.
@@ -411,8 +413,9 @@ nothing any more, neither keys nor secrets, whatever the server says about it la
 and also when its answer doesn't come or the app is closed before it: only a plain no leaves things as they were. It also tells the
 user's other devices, encrypted (`io.github.orion2809.known`, 8a), and once more whenever it starts, and
 they do the same. If the server still shows the device an hour later, each of them asks the user whether
-it's theirs. If the user says so, it's one of them again, so whoever has a stolen device can't use this to shut out the
-others for good. Contacts go by the server's list of devices. A server that goes on showing a lost device
+it's theirs. If the user says so, it's one of them again, and whichever device had said that it was removed can't shut it out
+any more, only make the app ask once more. The question names that device. So whoever has a stolen device can't use
+this to keep the others apart for good. Contacts go by the server's list of devices. A server that goes on showing a lost device
 keeps it in the conversation with them until its owner starts over with a new identity.
 
 Whoever holds such a device also keeps the keys of the identity that were on it. With the server's help they can approve
@@ -434,7 +437,12 @@ of the removal would carry it on. That nothing is taken from a backup is remembe
 to the backup meanwhile, and it's looked at once more right before room keys from there come in. With a key goes the list of the
 devices that have it. So each device sees by itself that a removed one has a key, also a newer one than the device had that removed it.
 What another device says about removed devices and old keys is limited in number and form, and a time that is still to come
-counts as now: the one that says so can be the one that is about to be removed.
+counts as now: the one that says so can be the one that is about to be removed. What it says about blocked people and
+deleted chats has a limit for each device, so that one can't keep out what the others say. And somebody whom only
+another device named for a group has to be there within a day (6c).
+
+What stays: as long as the user hasn't removed it, a device in the wrong hands can do what the user can, also say as whom it knows a contact,
+empty chats, or say that a device was removed which never was. That one's word takes the senders off messages that came from the backup.
 A new device that opens the backup before it has heard who was removed can't know better. So each key remembers which backup it
 came from and when. Once the device hears that somebody else could write there since then, those keys say nothing any more about
 who sent them, here and in the next backup; a copy that comes another way does. The same goes for the notes about people (8a): a removed
