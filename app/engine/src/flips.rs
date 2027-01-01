@@ -39,6 +39,9 @@ struct Flip {
     /// How far the chat was read when it was marked.
     #[serde(default)]
     read: reads::ReadTo,
+    /// Whether it was pinned at the server then.
+    #[serde(default)]
+    was: Option<bool>,
     /// The server knows it, and may not have repeated it yet.
     #[serde(skip)]
     told: bool,
@@ -158,6 +161,7 @@ impl Engine {
                 what,
                 on,
                 read: active.reads.read_to(room),
+                was: Some(room.is_favourite()).filter(|_| what == What::Pinned),
                 told: false,
                 press,
             });
@@ -173,25 +177,23 @@ impl Engine {
     pub(crate) fn tell_flips(&self, active: &Arc<Active>) {
         let mut all = active.flips.all().clone();
         all.retain(|flip| !flip.told);
-        let (marks, pins): (Vec<_>, _) =
-            all.into_iter().partition(|flip| flip.what == What::Marked);
-        for flip in pins {
-            self.tell_flip(active, flip.room, flip.what);
-        }
-        if marks.is_empty() {
+        if all.is_empty() {
             return;
         }
         let (engine, account) = (self.clone(), Arc::downgrade(active));
         active.spawn(async move {
-            // The server's first answer says what was read on another device meanwhile.
+            // The server's first answer says what was read or pinned on another device meanwhile.
             tokio::time::sleep(reads::FIRST_NEWS).await;
             let Some(active) = account.upgrade() else {
                 return;
             };
-            for flip in marks {
+            for flip in all {
                 let room = active.client.get_room(&flip.room);
-                let is_passed = |room| {
-                    flip.read.is_passed(&room) && (flip.on || !active.reads.is_from_here(&room))
+                let is_passed = |room: Room| match flip.what {
+                    What::Marked => {
+                        flip.read.is_passed(&room) && (flip.on || !active.reads.is_from_here(&room))
+                    }
+                    What::Pinned => flip.was.is_some_and(|was| was != room.is_favourite()),
                 };
                 if !room.is_some_and(is_passed) {
                     engine.tell_flip(&active, flip.room, flip.what);

@@ -4,7 +4,8 @@ set -euo pipefail
 say() { echo "nacre-guard: $*"; }
 
 # Caddy looks for these two files, see the Caddyfile. mark FILE PERCENT WORDS
-used=$(df --output=pcent /var/lib/synapse /var/lib/postgresql | tr -dc '0-9\n' | sort -n | tail -1)
+# Many tiny files use up the places for files long before the room.
+used=$(for what in pcent ipcent; do df --output=$what /var/lib/synapse /var/lib/postgresql; done | tr -dc '0-9\n' | sort -n | tail -1)
 mark() {
   local file=/run/nacre/$1
   if [ "$used" -ge "$2" ] && [ ! -e "$file" ]; then

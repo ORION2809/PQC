@@ -292,6 +292,11 @@ install -m 755 "$here/nacre-invite" "$here/nacre-network" "$here/nacre-copy" "$h
   "$here/nacre-check" "$here/nacre-update" "$here/nacre-forget" "$here/nacre-guard" \
   "$here/nacre-person" /usr/local/bin/
 install -m 644 "$here"/units/* /etc/systemd/system/
+nginx_goes=reload-or-restart
+if ! cmp -s "$here/nginx-service.conf" /etc/systemd/system/nginx.service.d/nacre.conf; then
+  install -D -m 644 "$here/nginx-service.conf" /etc/systemd/system/nginx.service.d/nacre.conf
+  nginx_goes=restart
+fi
 if ! cmp -s "$here/journald.conf" /etc/systemd/journald.conf.d/nacre.conf; then
   install -D -m 644 "$here/journald.conf" /etc/systemd/journald.conf.d/nacre.conf
   systemctl restart systemd-journald
@@ -356,7 +361,7 @@ turn restart synapse "$here/requirements.txt" /etc/nacre/synapse/*
 echo "${NACRE_VERSION:-by hand}" > /var/lib/nacre/chats
 turn restart livekit /usr/local/bin/livekit-server /etc/nacre/livekit.yaml
 turn restart nacre-ticket /usr/local/bin/nacre-call-token /etc/nacre/ticket.env
-turn reload-or-restart nginx /etc/nginx/nginx.conf
+turn "$nginx_goes" nginx /etc/nginx/nginx.conf
 # nginx can refuse new settings that its own test takes, and goes on with the old ones. Its youngest
 # process is as old as its last settings then.
 heeds() {

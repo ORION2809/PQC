@@ -2866,6 +2866,12 @@ pub(crate) async fn name_as_signed_everywhere(engine: &Engine, account: Weak<Act
         {
             return;
         }
+        // Or while this one was away, and what the others said of it is gone from the server.
+        if let_in::was_named_later(&room).await
+            && crate::own::is_back_after_long(&room.client()).await
+        {
+            continue;
+        }
         // The news of the last minute can still be on its way, and another admin can be about to say the same.
         let wait = rand::random_range(5..20);
         tokio::time::sleep(Duration::from_secs(wait)).await;

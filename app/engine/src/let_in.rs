@@ -1911,6 +1911,22 @@ pub(crate) async fn call_it(room: &Room, name: &str, is_there: bool, press: &Pre
 }
 
 /// What the group is called, if somebody in it signed that.
+/// Whether this user gave the group its name at the server after the one that is known here.
+pub(crate) async fn was_named_later(room: &Room) -> bool {
+    use matrix_sdk_base::deserialized_responses::RawAnySyncOrStrippedState::Sync;
+    let book = load::<Book>(&room.client(), &key(room)).await;
+    let known = book.ok().and_then(|book| book.named);
+    let known = known.map_or(0, |named| named.at);
+    let there = room.get_state_event(StateEventType::RoomName, "").await;
+    let Ok(Some(Sync(there))) = there else {
+        return false;
+    };
+    let at = there.get_field::<u64>("origin_server_ts").ok().flatten();
+    let by = there.get_field::<OwnedUserId>("sender").ok().flatten();
+    at.is_some_and(|at| at > known.saturating_add(CLOCKS_DIFFER))
+        && by.is_some_and(|by| by == *room.own_user_id())
+}
+
 pub(crate) async fn name(room: &Room) -> Option<String> {
     let book: Book = load(&room.client(), &key(room)).await.ok()?;
     Some(book.named?.name).filter(|name| !name.is_empty())

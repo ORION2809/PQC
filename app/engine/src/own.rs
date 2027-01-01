@@ -749,6 +749,27 @@ pub(crate) async fn is_being_told(client: &Client) -> Result<bool> {
     Ok(new.has_others && new.asked < ASKS_WHEN_NEW)
 }
 
+/// Whether this device was away for longer than the server keeps what the others said, and not all of them have said it
+/// again.
+pub(crate) async fn is_back_after_long(client: &Client) -> bool {
+    let waits = client.state_store().get_custom_value(ASK_SINCE).await;
+    waits.is_ok_and(|waits| waits.is_some())
+}
+
+/// One that said nothing for weeks is there again.
+async fn it_speaks(client: &Client, by: &str) -> Result<()> {
+    let _turn = NEW_TURN.lock().await;
+    let store = client.state_store();
+    let to_ask = store.get_custom_value(ASK_SINCE).await?;
+    if let Some(mut to_ask) = to_ask.and_then(|all| serde_json::from_slice::<ToAsk>(&all).ok())
+        && to_ask.it_speaks(by, Moment::now())
+    {
+        let to_ask = serde_json::to_vec(&to_ask)?;
+        store.set_custom_value(ASK_SINCE, to_ask).await?;
+    }
+    Ok(())
+}
+
 /// How long until the others are asked the next time, if anything is still to come from them.
 pub(crate) async fn next_question(client: &Client) -> Option<Duration> {
     if matches!(is_being_told(client).await, Ok(true)) {
@@ -756,7 +777,8 @@ pub(crate) async fn next_question(client: &Client) -> Option<Duration> {
     }
     let store = client.state_store();
     let waits = store.get_custom_value(ASK_SINCE).await.ok().flatten();
-    waits.map(|_| Duration::from_secs(15 * 60))
+    let waits = waits.and_then(|waits| serde_json::from_slice::<ToAsk>(&waits).ok())?;
+    (!waits.sleeps()).then_some(Duration::from_secs(15 * 60))
 }
 
 /// One more part was read. Once a device has said everything, and all of it has come, this one isn't new
@@ -1089,7 +1111,21 @@ impl ToAsk {
     }
 
     fn is_through(&self, mut devices: impl Iterator<Item = String>) -> bool {
-        self.again >= ONCE_MORE || devices.all(|device| self.heard.contains(&device))
+        devices.all(|device| self.heard.contains(&device))
+    }
+
+    /// Nobody is asked any more, until one of the others says anything.
+    fn sleeps(&self) -> bool {
+        self.again >= ONCE_MORE && self.tries > 0
+    }
+
+    fn it_speaks(&mut self, by: &str, now: Moment) -> bool {
+        let was_asked_lately = self.at.is_some_and(|at| at.at_most(now) < DAY);
+        if !self.sleeps() || was_asked_lately || self.heard.contains(by) {
+            return false;
+        }
+        self.tries = 0;
+        self.asked.remove(by)
     }
 
     fn anew(before: Option<Self>, since: u64, now: u64) -> Self {
@@ -1122,6 +1158,7 @@ async fn answer(client: &Client, message: &ToDeviceMessage) -> Result<()> {
         tracing::warn!("Somebody else asks what this user knows");
         return Ok(());
     };
+    it_speaks(client, &devices::mark(&by)).await?;
     let Some(Ask { since }) = message.raw.get_field::<Ask>("content")? else {
         return Ok(());
     };
@@ -1845,6 +1882,7 @@ async fn hear(active: &Active, message: ToDeviceMessage) -> Result<News> {
         tracing::warn!("Somebody else says what this user knows");
         return Ok(News::default());
     };
+    it_speaks(client, &devices::mark(&by)).await?;
     let Some(known) = message.raw.get_field::<Known>("content")? else {
         return Ok(News::default());
     };
@@ -2241,7 +2279,16 @@ mod tests {
             asks
         });
         assert_eq!(asks.count(), usize::from(ONCE_MORE));
-        assert!(to_ask.is_through(both()));
+        // But once it says anything, weeks later.
+        assert!(!to_ask.is_through(both()) && !to_ask.sleeps());
+        to_ask.tries = 1;
+        let day = |days| Moment::of(days * DAY);
+        assert!(to_ask.sleeps() && !to_ask.it_speaks("phone", to_ask.at.unwrap()));
+        assert!(to_ask.it_speaks("phone", day(200)));
+        assert!(!to_ask.asked.contains("phone") && to_ask.asked.contains("tablet"));
+        assert!(!to_ask.sleeps());
+        (to_ask.asked, to_ask.tries, to_ask.at) = (both().collect(), 1, Some(day(200)));
+        assert!(!to_ask.it_speaks("phone", day(200)), "its answer is coming");
         for round in 0..200 {
             to_ask.read_a_part("phone", round, (None, None));
         }

@@ -179,6 +179,7 @@ fits(ask("PUT", f"{here}/redact/{sent['event_id']}/1", {}, ann["access_token"])[
 fits(ask("PUT", f"{here}/redact/{sent['event_id']}/2", {"reason": "x" * 5000}, ann["access_token"])[0] in (403, 413), "nor is a deletion a place for anything else")
 fits({ask("POST", f"{here}/report{more}", {"reason": "x"}, ann["access_token"])[0] for more in ("", "/$x")} == {404}, "nobody reports anything here, which would be kept for good")
 fits(ask("POST", f"{here}/kick", {"user_id": ben["user_id"], "reason": "x" * 9000}, ann["access_token"])[0] == 413, "nobody is taken out with 9,000 words")
+fits(ask("PUT", f"{here}/kick/1", {"user_id": ben["user_id"], "reason": "x" * 9000}, ann["access_token"])[0] == 413, "in neither way")
 fits(ask("POST", f"{here}/upgrade", {"new_version": "12"}, ann["access_token"])[0] == 404, "nobody ends a chat for all the others")
 fits(ask("POST", f"{CLIENT}/createRoom", {}, ann["access_token"])[0] == 403, "no group begins open to those who were taken out")
 odd = {"initial_state": [*begins["initial_state"], {"type": "m.room.join_rules", "content": {"join_rule": "public"}}]}
@@ -546,6 +547,16 @@ fits(ask("POST", UPLOAD, picture(), ben["access_token"])[0] == 429, "one person 
 fits(ask("POST", UPLOAD, picture(), ann["access_token"])[0] == 200, "and the others still send theirs")
 for one in stalled:
     one.close()
+# Nor all that nginx has, with questions for news that never end.
+stalled = []
+for i in range(620):
+    one = socket.create_connection(("127.0.0.1", 8009), 10)
+    one.sendall(f"POST /_matrix/client/v4/sync HTTP/1.1\r\nHost: {NAME}\r\nX-Forwarded-For: 198.18.97.1\r\nAuthorization: Bearer syt_bm{i}_x\r\nContent-Type: application/json\r\nContent-Length: 90000\r\n\r\n{{".encode())
+    stalled.append(one)
+fits(b" 429 " in stalled[-1].recv(4096), "one visitor has only so many questions open")
+fits(ask("GET", f"{CLIENT}/account/whoami", None, ann["access_token"])[0] == 200, "and the others get their answers")
+for one in stalled:
+    one.close()
 
 
 # Files have an end for each person already.
@@ -642,7 +653,7 @@ for hello in (b"\x16\x03\x01", b""):
     start = time.time()
     fits(silent.recv(1) == b"" and time.time() - start < 10, "a visitor who says nothing is shown out")
 
-for one in ("synapse", "livekit", "caddy", "nacre-ticket"):
+for one in ("synapse", "livekit", "caddy", "nacre-ticket", "nginx"):
     shown = subprocess.run(["systemctl", "show", "-p", "MemoryMax,RestrictNamespaces,NoNewPrivileges", one], check=True, capture_output=True, text=True).stdout
     fits("infinity" not in shown and "RestrictNamespaces=no" not in shown, f"{one} has its own corner", shown)
 

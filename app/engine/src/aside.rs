@@ -456,12 +456,22 @@ async fn settle(client: &Client, is_removing: bool) -> Result<(Done, News)> {
             tokio::time::sleep(pause).await;
         }
     }
+    let is_back = own::is_back_after_long(client).await;
     let marks = change(client, |book| {
         if let Some(there) = signed.as_ref().filter(|_| !is_any_out) {
             book.see(there, heard_at);
         }
         if sees_nothing && !book.knows().contains(RECEIPTS_OFF) {
             book.say(RECEIPTS_OFF, true, LONG_AGO, clock::heard_at());
+        }
+        // Said on another device while this one was away. To believe it only hides more.
+        let off = signed.as_ref().filter(|_| is_back);
+        let off = off.and_then(|there| there.get(RECEIPTS_OFF).copied());
+        if let Some(off) = off.filter(|off| off.on && off.at <= heard_at) {
+            let here = book.list(heard_at).get(RECEIPTS_OFF).copied();
+            if here.is_none_or(|here| here.at < off.at) {
+                book.say(RECEIPTS_OFF, true, off.at, heard_at);
+            }
         }
     })
     .await?;

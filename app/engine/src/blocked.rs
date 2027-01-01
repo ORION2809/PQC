@@ -318,6 +318,7 @@ async fn settle(client: &Client, is_removing: bool) -> Result<Done> {
             tokio::time::sleep(pause).await;
         }
     }
+    let is_back = crate::own::is_back_after_long(client).await;
     let heard_at = clock::heard_at();
     let book = change(client, |book| {
         if let Some(signed) = there.signed.as_ref().filter(|_| !is_any_out) {
@@ -330,7 +331,12 @@ async fn settle(client: &Client, is_removing: bool) -> Result<Done> {
         }
         // Nobody else is there to say it, and this app may have been put back to an older state. Otherwise this one
         // would let somebody write again whom the user blocked since.
-        if let Some(signed) = there.signed.as_ref().filter(|_| is_any_out && is_alone) {
+        // The same if the others say nothing, and what they said is gone from the server by now.
+        if let Some(signed) = there
+            .signed
+            .as_ref()
+            .filter(|_| is_any_out && (is_alone || is_back))
+        {
             book.ask_about_newer(signed, heard_at);
         }
     })

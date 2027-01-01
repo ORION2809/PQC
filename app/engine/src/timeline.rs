@@ -76,6 +76,9 @@ const KEYS_AGAIN: Duration = Duration::from_secs(30);
 const NEWS_WAIT: Duration = Duration::from_secs(6);
 const NEWS_AGAIN: Duration = Duration::from_secs(30);
 
+/// A message that waited for so long on this device isn't sent by itself any more.
+const TOO_LATE: u64 = 7 * 24 * 60 * 60 * 1000;
+
 /// An open chat shows new names at once, and then not again for so long.
 const NAMES_PAUSE: Duration = Duration::from_secs(2);
 
@@ -625,7 +628,7 @@ impl Engine {
                 self.may_queue(timeline.room()).await?;
                 // Now they may have it, whoever joined until now.
                 if let Some(message) = &args.transaction
-                    && sent::waits_because_of(timeline.room(), message, sent::JOINED).await
+                    && sent::waits_because_of(timeline.room(), message).await
                 {
                     let now = crate::let_in::right_now();
                     let mut agreed = active.agreed.lock().expect("not poisoned");
@@ -1269,7 +1272,7 @@ impl Engine {
         ))
     }
 
-    /// The same for a message that waited for the line, or for the user. “They see what is written from now on, not what
+    /// The same for a message that waited for the line, or for the user, and whether it waited for too long. “They see what is written from now on, not what
     /// was said before”: whoever let them in was told that.
     async fn nobody_joined_since(
         &self,
@@ -1300,17 +1303,26 @@ impl Engine {
                 return Err(matrix_sdk::send_queue::TRY_AGAIN.to_owned());
             }
         }
-        let (content, kind) = serialized_event.raw();
-        let content = content.deserialize_as_unchecked::<Value>();
-        // These are asked about in another way.
-        let is_another = |content: &Value| sent::belongs_to_another(kind, content);
-        if crate::clock::is_far_off() || content.as_ref().map_or(true, is_another) || is_for_two {
-            return fine;
-        }
         let written = {
             let agreed = active.agreed.lock().expect("not poisoned");
             written.max(agreed.get(message).copied().unwrap_or(0))
         };
+        let (content, kind) = serialized_event.raw();
+        let content = content.deserialize_as_unchecked::<Value>();
+        // These are asked about in another way.
+        let is_another = |content: &Value| sent::belongs_to_another(kind, content);
+        if crate::clock::is_far_off() || content.as_ref().map_or(true, is_another) {
+            return fine;
+        }
+        // It shows today's date to those who get it. And what the user said since on another device, such as that they
+        // deleted this chat, can be gone from the server.
+        let is_late = written.saturating_add(TOO_LATE) < crate::let_in::right_now();
+        if is_late && !sent::is_there_already(room, message).await {
+            return Err(sent::WAITED.to_owned());
+        }
+        if is_for_two {
+            return fine;
+        }
         match crate::let_in::has_somebody_joined_since(room, written).await {
             Ok(false) => fine,
             // The server took it already, and only the answer got lost.
@@ -2459,8 +2471,9 @@ async fn nothing_newer_elsewhere(room: &Room, message: &EventId) -> Result<()> {
 }
 
 /// Why the guard doesn't let something go.
-pub(crate) const REFUSED: [&str; 10] = [
+pub(crate) const REFUSED: [&str; 11] = [
     sent::JOINED,
+    sent::WAITED,
     "not_protected",
     "identity_changed",
     "someone_else",

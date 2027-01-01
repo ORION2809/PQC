@@ -27,6 +27,8 @@ pub(crate) const TRIES: usize = 25;
 pub(crate) const NEWCOMERS: &str = "newcomers";
 /// A message that isn't sent, because somebody joined the group since it was written.
 pub(crate) const JOINED: &str = "joined_since";
+/// Or because it waited for a week.
+pub(crate) const WAITED: &str = "waited_long";
 /// A waiting change is older than one from another device of this person. Or its message is gone.
 pub(crate) const NEWER: &str = "newer_change";
 pub(crate) const GONE: &str = "message_gone";
@@ -105,8 +107,8 @@ impl Active {
     }
 }
 
-/// Was this message refused for that reason the last time?
-pub(crate) async fn waits_because_of(room: &Room, message: &TransactionId, why: &str) -> bool {
+/// Was this message refused the last time for what happened since it was written?
+pub(crate) async fn waits_because_of(room: &Room, message: &TransactionId) -> bool {
     let waiting = room.send_queue().subscribe().await;
     waiting.is_ok_and(|(waiting, _)| {
         waiting.iter().any(|one| {
@@ -114,7 +116,7 @@ pub(crate) async fn waits_because_of(room: &Room, message: &TransactionId, why: 
                 return false;
             };
             one.transaction_id == *message
-                && matches!(send_error, Some(QueueWedgeError::GenericApiError { msg }) if msg == why)
+                && matches!(send_error, Some(QueueWedgeError::GenericApiError { msg }) if [JOINED, WAITED].contains(&msg.as_str()))
         })
     })
 }

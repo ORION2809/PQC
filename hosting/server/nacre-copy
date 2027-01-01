@@ -40,4 +40,7 @@ end $$
 SQL
 unset PGOPTIONS
 # The limit stands inside, because runuser gives those of the system back. Synapse has no large objects.
-exec runuser -u synapse -- bash -c 'ulimit -f "$1" && exec pg_dump -B --lock-wait-timeout=60s -Fc synapse' - "$room" > "$1"
+# Whoever gets hold of a copy could go on as one of the devices in it. Nobody is signed in any more after one is put back,
+# and no invite code counts, so these stay out.
+exec runuser -u synapse -- bash -c 'ulimit -f "$1" && exec pg_dump -B --lock-wait-timeout=60s -Fc "${@:2}" synapse' - "$room" \
+  --exclude-table-data='public.'{access_tokens,refresh_tokens,open_id_tokens,registration_tokens,'ui_auth_sessions*'} > "$1"

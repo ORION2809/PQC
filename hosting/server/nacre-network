@@ -21,6 +21,18 @@ for program in iptables $([ ! -e /proc/net/if_inet6 ] || echo ip6tables); do
   # LiveKit hears calls over port 443 here once nginx has taken the TLS off, on every address.
   rule "$program" -I -p tcp ! -i lo --dport 5349 -j REJECT
 done
+# Who breaks into one of the services can't take the place of another one while that starts again, and hear passwords.
+while read -r who theirs; do
+  way=(OUTPUT -o lo -p tcp -m multiport --sports "$theirs" -m owner --uid-owner "$who" -j REJECT)
+  id "$who" > /dev/null 2>&1 || continue
+  iptables -C "${way[@]}" 2> /dev/null || iptables -A "${way[@]}" || echo "nacre-network: $who isn't kept from other services' ports"
+done <<'END'
+synapse 5349,7880,8009,8010,8090,8443,8444
+livekit 8008,8009,8010,8090,8443,8444
+nacre-ticket 5349,7880,8008,8009,8010,8443,8444
+caddy 5349,7880,8008,8009,8010,8090,8444
+www-data 5349,7880,8008,8090,8443
+END
 if [ "$outside" != "$inside" ]; then
   # A call that comes in over port 443 goes on to the machine's own public address, which many
   # clouds don't bring back.

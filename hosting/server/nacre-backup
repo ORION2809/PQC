@@ -11,6 +11,10 @@ to=/var/backups/nacre
 mkdir -p "$to"
 cd /
 flock -w 7200 9 || { echo "nacre-backup: an update has run for two hours"; exit 1; }
+# The clock was wrong when these were made. They would count as the newest for years.
+find "$to" -name 'synapse-*.dump' -newermt tomorrow | while read -r one; do
+  touch "$one" && mv -n "$one" "$to/synapse-$(date -u +%F)-$RANDOM.dump"
+done
 # The copy before last makes room first, but the newest one stays until there's a new one.
 newest=$(find "$to" -name 'synapse-*.dump' | sort | tail -1)
 find "$to" -name 'synapse-*.dump' -mmin +2100 ! -path "$newest" -delete

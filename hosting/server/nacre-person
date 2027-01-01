@@ -74,7 +74,7 @@ def back(file):
 
 if what == "note":
     at.execute("SELECT name FROM users WHERE deactivated = 1")
-    known = listed(gone) | listed(closed)
+    known = {one for file in (gone, closed) for one, until in listed(file).items() if until}
     new = [one for (one,) in at.fetchall() if one not in known and NAME.fullmatch(one)]
     at.execute("SELECT count(*) FROM users")
     if len(new) > 10 and len(new) * 4 > at.fetchone()[0]:
@@ -231,9 +231,9 @@ if what == "remove" and sure != "--yes":
 password = act(what, user)
 if what == "password":
     # So they haven't closed it, and the next copy isn't kept from them.
-    stay = [f"{at} {one}\n" for one, at in listed(closed).items() if one != user]
-    closed.truncate(0)
-    closed.write("".join(stay))
+    # The last line about somebody counts, and nobody's account is that old. Nothing is lost if this breaks off.
+    if listed(closed).get(user):
+        print(0, user, file=closed)
     print(f"The new password of {user}: {password}")
     print("Their devices stay signed in. They can change it in the app, under Settings.")
 else:
