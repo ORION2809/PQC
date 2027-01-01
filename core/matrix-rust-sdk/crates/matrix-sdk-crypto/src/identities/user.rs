@@ -253,6 +253,7 @@ impl UserIdentity {
             UserIdentity::Own(u) => u.inner.hybrid().heard_from(),
             UserIdentity::Other(u) => u.inner.hybrid().heard_from(),
         }
+        .unwrap_or_default()
     }
 
     /// Accept the identity of another user if it's still the one that was shown.
@@ -668,6 +669,17 @@ impl OtherUserIdentity {
         };
         self.verification_machine.store.inner().save_changes(changes).await?;
         Ok(())
+    }
+
+    /// Not part of the upstream SDK: as [`Self::withdraw_verification`], for
+    /// somebody whose identity didn't change. So this is no decision about who
+    /// they are.
+    pub async fn need_not_be_verified(&self) -> Result<(), CryptoStoreError> {
+        self.inner.previously_verified.store(false, Ordering::SeqCst);
+        let changed = vec![UserIdentityData::Other(self.inner.clone())];
+        let identities = IdentityChanges { changed, ..Default::default() };
+        let changes = Changes { identities, ..Default::default() };
+        self.verification_machine.store.inner().save_changes(changes).await
     }
 
     /// Test helper that marks that an identity has been previously verified and
@@ -1232,7 +1244,7 @@ impl OtherUserIdentityData {
     }
 
     /// See [`HybridIdentity::doubt_told`]. Returns `true` if that changed
-    /// anything.
+    /// anything, also if it's only from whom we have it.
     #[cfg(feature = "post-quantum")]
     pub(crate) fn doubt_told(
         &self,

@@ -450,12 +450,13 @@ impl Engine {
         active
             .change_endings(|all| {
                 let mut later = Vec::new();
+                let now = now();
                 for (id, ending) in all.iter() {
-                    if ending.at <= now() || ending.is_surely_over(latest) {
+                    if ending.at <= now || ending.is_surely_over(latest) {
                         due.push((id.clone(), ending.clone()));
                         continue;
                     }
-                    wait = wait.min(Duration::from_millis(ending.at - now()));
+                    wait = wait.min(Duration::from_millis(ending.at - now));
                     if ending.doubt.is_some() {
                         later.push((id.clone(), ending.clone()));
                     }
@@ -475,8 +476,8 @@ impl Engine {
             }
             if ending.unclear && !crate::clock::is_far_off() {
                 active.reckon_anew(&id, &mut ending).await;
-                if ending.at > now() {
-                    wait = wait.min(Duration::from_millis(ending.at - now()));
+                if let Some(left) = ending.at.checked_sub(now()).filter(|left| *left > 0) {
+                    wait = wait.min(Duration::from_millis(left));
                     continue;
                 }
             }

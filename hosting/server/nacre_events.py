@@ -432,7 +432,7 @@ class Events:
             # Each sign-in brings one of these, and together they would be too much by and by.
             if mine not in self.spent and not self.fits((user, what, ("little",)), 1, 3 * SHARES):
                 # Enough to ask another device. Nothing at all would keep the user's own new one out as well.
-                own = LEAST[what]
+                mine, own = (user, what, device, "least"), LEAST[what]
         if not self.fits(mine, length, own) and not self.fits((user, what, None), length, of_all):
             wait = {"retry_after_ms": 10 * 60 * 1000}
             raise SynapseError(429, "That's enough until somebody approves this device", Codes.LIMIT_EXCEEDED, wait)

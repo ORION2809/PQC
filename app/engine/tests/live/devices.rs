@@ -127,8 +127,12 @@ async fn a_strange_device_gets_nothing_from_the_no_on() {
                 .until("that it's gone", list, json!({}), is_gone)
                 .await;
         }
-        // One that is still there would hear of it, and could be first. So it has to be removed.
         let strange = json!({ "device": mark });
+        // Once one was removed, it's asked at once.
+        if signs_out {
+            let state = alice.run("app.state", json!({})).await;
+            assert_eq!(state["new_devices"][0]["id"], id);
+        }
         alice.run("trust.strange_device", strange).await;
         let state = alice.run("app.state", json!({})).await;
         let asked = state["new_devices"].as_array().unwrap();
@@ -136,8 +140,11 @@ async fn a_strange_device_gets_nothing_from_the_no_on() {
             assert!(asked.is_empty(), "{asked:#?}");
             continue;
         }
-        let is_asked = |one: &Value| one["id"] == id && one["cut"].is_null();
-        assert!(asked.iter().any(is_asked), "{asked:#?}");
+        // One that is still there would hear of it, and could be first. So it has to be removed.
+        let is_cut = |one: &Value| one["cut"] == true;
+        assert!(!asked.iter().any(is_cut), "{asked:#?}");
+        let found = alice.run(list, json!({})).await;
+        assert!(is_new(&found), "{found:#?}");
         let remove = json!({ "device": id, "password": PASSWORD });
         alice.run("trust.remove_device", remove).await;
         let state = alice.run("app.state", json!({})).await;

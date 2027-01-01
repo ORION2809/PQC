@@ -1739,7 +1739,7 @@ impl Encryption {
             if let Some(identity) = self.get_user_identity(&user_id).await?
                 && identity.lost_only_our_verification()
             {
-                identity.withdraw_verification().await?;
+                identity.need_not_be_verified().await?;
             }
         }
 
@@ -1883,7 +1883,8 @@ impl Encryption {
     }
 
     /// The device `who` of this user knows this person by that fingerprint, and
-    /// has that from those in `through`, if not by itself. Returns whether this one knew somebody else until now, whom the user
+    /// has that from those in `through`, if not by itself. This one heard it
+    /// first at the time `at`, in milliseconds since 1970. Returns whether this one knew somebody else until now, whom the user
     /// hasn't accepted here.
     #[cfg(feature = "post-quantum")]
     #[allow(clippy::too_many_arguments)]
@@ -1897,6 +1898,7 @@ impl Encryption {
         earlier: &[String],
         who: &str,
         through: &[String],
+        at: u64,
     ) -> Result<matrix_sdk_base::crypto::KnownAs> {
         match self.client.olm_machine().await.as_ref() {
             Some(olm) => {
@@ -1909,6 +1911,7 @@ impl Encryption {
                     earlier,
                     who,
                     through,
+                    at,
                 );
                 Ok(known.await?)
             }

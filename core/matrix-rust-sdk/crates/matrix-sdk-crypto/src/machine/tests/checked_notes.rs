@@ -420,14 +420,14 @@ async fn test_what_an_own_device_says_counts_more_than_the_first_look() {
     let (mut at, long_ago) = (0, 1_000_000);
     let mut knows = async |name: &str, by_user: bool| {
         at += 1;
-        alice.machine.know_as(bob(), name, by_user, long_ago + at, false, &[], "OTHER", &[]).await.unwrap()
+        alice.machine.know_as(bob(), name, by_user, long_ago + at, false, &[], "OTHER", &[], 1).await.unwrap()
     };
     let is_changed = async || identity(&alice, bob()).await.identity_needs_user_approval();
 
     // The same one, somebody without keys here, and no name at all.
     let eve = user_id!("@eve:localhost");
     assert_eq!(knows(&name, false).await, KnownAs::TheSame);
-    let hers = alice.machine.know_as(eve, &name, false, long_ago, false, &[], "OTHER", &[]).await.unwrap();
+    let hers = alice.machine.know_as(eve, &name, false, long_ago, false, &[], "OTHER", &[], 1).await.unwrap();
     assert_eq!(hers, KnownAs::NobodyYet);
     assert_eq!(knows("Bob", false).await, KnownAs::NobodyYet);
     assert!(!is_changed().await);
@@ -435,7 +435,7 @@ async fn test_what_an_own_device_says_counts_more_than_the_first_look() {
     // A device that has just come, and was shown somebody else.
     let real = base64_encode([7; 32]);
     let later = u64::from(MilliSecondsSinceUnixEpoch::now().get()) + 60_000;
-    let newer = alice.machine.know_as(bob(), &real, false, later, false, &[], "OTHER", &[]).await.unwrap();
+    let newer = alice.machine.know_as(bob(), &real, false, later, false, &[], "OTHER", &[], 1).await.unwrap();
     assert_eq!(newer, KnownAs::KnownBetterHere);
     assert!(!is_changed().await);
 
@@ -469,7 +469,7 @@ async fn test_no_clock_says_who_somebody_is() {
     let false_name = identity(&phone, bob.user()).await.name().unwrap();
     let hears = async |by_user: bool, since: u64| {
         let machine = &laptop.machine;
-        machine.know_as(bob.user(), &false_name, by_user, since, false, &[], "OTHER", &[]).await.unwrap()
+        machine.know_as(bob.user(), &false_name, by_user, since, false, &[], "OTHER", &[], 1).await.unwrap()
     };
     assert_eq!(hears(false, 1_000_000).await, KnownAs::SomebodyElseIsShown);
     show(&false_bob, &master_key(&false_bob).await, true, &laptop).await;
@@ -527,7 +527,7 @@ async fn test_the_notes_of_a_removed_device_change_nothing() {
         show(&bob, &signed_by(&alice, &bob).await, true, &device).await;
         assert!(!identity(&device, bob.user()).await.is_verified());
         let since = 1_000_000;
-        device.machine.know_as(bob.user(), &name, true, since, true, &[], "OTHER", &[]).await.unwrap();
+        device.machine.know_as(bob.user(), &name, true, since, true, &[], "OTHER", &[], 1).await.unwrap();
         assert!(identity(&device, bob.user()).await.is_verified());
     }
 }
@@ -564,14 +564,14 @@ async fn test_only_who_he_was_before_is_still_him() {
     assert!(by_user);
     let earlier = of_alice.earlier();
     for one in [&laptop, &tablet] {
-        let hears = one.machine.know_as(bob.user(), &name, by_user, since, checked, &earlier, "OTHER", &[]);
+        let hears = one.machine.know_as(bob.user(), &name, by_user, since, checked, &earlier, "OTHER", &[], 1);
         assert_eq!(hears.await.unwrap(), KnownAs::TheSame);
         assert_eq!(known(one).await, (name.clone(), vec![first.clone()]));
     }
 
     // Somebody who knew the new one all along doesn't take in whom another device had taken for him.
     let false_ones = [false_one];
-    let hears = laptop.machine.know_as(bob.user(), &name, true, since + 1, false, &false_ones, "THIRD", &[]);
+    let hears = laptop.machine.know_as(bob.user(), &name, true, since + 1, false, &false_ones, "THIRD", &[], 1);
     hears.await.unwrap();
     assert_eq!(known(&laptop).await.1, [first]);
 }
@@ -589,7 +589,7 @@ async fn test_a_word_from_before_stays_behind_a_note() {
     }
     let first = identity(&laptop, bob.user()).await.name().unwrap();
     let hears = async || {
-        laptop.machine.know_as(bob.user(), &first, false, 1_000_000, false, &[], "OTHER", &[]).await.unwrap()
+        laptop.machine.know_as(bob.user(), &first, false, 1_000_000, false, &[], "OTHER", &[], 1).await.unwrap()
     };
     hears().await;
     for one in [&alice, &laptop] {

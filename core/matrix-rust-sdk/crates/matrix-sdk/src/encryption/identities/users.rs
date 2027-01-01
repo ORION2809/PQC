@@ -462,6 +462,15 @@ impl UserIdentity {
         self.inner.withdraw_verification().await
     }
 
+    /// Not part of the upstream SDK: the same without accepting anybody, for
+    /// those with [`UserIdentity::lost_only_our_verification`].
+    pub(crate) async fn need_not_be_verified(&self) -> Result<(), CryptoStoreError> {
+        match &self.inner {
+            CryptoUserIdentity::Own(_) => Ok(()),
+            CryptoUserIdentity::Other(identity) => identity.need_not_be_verified().await,
+        }
+    }
+
     /// Was this identity previously verified, and is no longer?
     pub fn has_verification_violation(&self) -> bool {
         self.inner.has_verification_violation()

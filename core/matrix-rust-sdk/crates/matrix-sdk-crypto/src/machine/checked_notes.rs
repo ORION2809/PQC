@@ -307,6 +307,7 @@ impl OlmMachine {
     /// as changed from now on. `checked` says that the user compared them there,
     /// and `earlier` is what [`UserIdentity::earlier`] says there. `who` is the ID
     /// of that device, and `through` what [`UserIdentity::heard_from`] says there.
+    /// We heard it first at the time `at`, in milliseconds since 1970.
     ///
     /// [`UserIdentity::fingerprint`]: crate::UserIdentity::fingerprint
     /// [`UserIdentity::known_since`]: crate::UserIdentity::known_since
@@ -322,6 +323,7 @@ impl OlmMachine {
         earlier: &[String],
         who: &str,
         through: &[String],
+        at: u64,
     ) -> StoreResult<KnownAs> {
         let read = |one: &str| Fingerprint::try_from(base64_decode(one).ok()?).ok();
         let Some(fingerprint) = read(fingerprint) else {
@@ -342,6 +344,7 @@ impl OlmMachine {
             earlier: earlier.iter().filter_map(|one| read(one)).collect(),
             who: who.to_owned(),
             through: through.to_vec(),
+            at: MilliSecondsSinceUnixEpoch(at.try_into().unwrap_or(UInt::MAX)),
         });
         let answer = if identity.known_as() != Some(fingerprint) {
             match identity.known_as() {

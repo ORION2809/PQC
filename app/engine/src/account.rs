@@ -519,11 +519,15 @@ impl Engine {
                     if let Err(error) = gone {
                         let error = wrong_password(error);
                         gone = Err(error);
-                        if gone.as_ref().is_err_and(is_wrong)
-                            && self.sign_out_others_of(&client, &new).await.is_ok()
-                        {
-                            gone = Ok(());
-                            old.clone_from(&new);
+                        if gone.as_ref().is_err_and(is_wrong) {
+                            match self.sign_out_others_of(&client, &new).await {
+                                Ok(()) => {
+                                    gone = Ok(());
+                                    old.clone_from(&new);
+                                }
+                                Err(error) if error.may_have_worked() => gone = Err(error),
+                                Err(_) => (),
+                            }
                         }
                     }
                     if let Err(error) = gone {
@@ -1702,6 +1706,7 @@ impl Engine {
             call: Default::default(),
             joining: Default::default(),
             rings: Default::default(),
+            call_words: Default::default(),
             comparisons: Default::default(),
             strangers: Default::default(),
             news: Default::default(),
@@ -1892,12 +1897,14 @@ impl Engine {
                     Ok(SessionChange::UnknownToken(answer)) => {
                         // Not from this task, which ends with the account.
                         let engine = engine.clone();
-                        tokio::spawn(async move {
+                        let ends = tokio::spawn(async move {
                             if let Err(error) = engine.session_ended(answer.soft_logout).await {
                                 tracing::error!("Couldn't close the account: {error}");
                             }
                         });
-                        return;
+                        // If it goes on after all, the server can still end it later.
+                        let _ = ends.await;
+                        changes = changes.resubscribe();
                     }
                     Err(RecvError::Closed) => return,
                 }

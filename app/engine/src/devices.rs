@@ -999,13 +999,7 @@ async fn doubt_what_they_wrote(client: &Client) -> Result<()> {
             );
         }
     }
-    // Those without a time are from before it was noted.
-    let out = names_of(kept_out(client).await?).into_iter();
-    let out = out.map(|id| {
-        let since = when.get(&id).copied().unwrap_or_default();
-        (id, since)
-    });
-    crate::own::doubt(client, &out.collect()).await?;
+    crate::own::doubt(client, &when).await?;
     let backup = client.encryption().symmetric_backup();
     let doubted = backup.doubt_what_they_wrote(&when).await?;
     if doubted > 0 {
@@ -1026,9 +1020,11 @@ async fn look_at_backup(client: &Client) -> Result<()> {
     if let Some(key) = backup.key().await? {
         let who = backup.who_has(&SymmetricBackup::name(&key)).await?;
         if who.is_disjoint(&names_of(kept_out(client).await?)) {
+            if backup.distrusted_key().await?.is_some() {
+                // What came from there meanwhile says nothing about who wrote it.
+                crate::trust::fetch_again(client).await?;
+            }
             backup.distrust(false).await?;
-            // What came from there meanwhile says nothing about who wrote it.
-            crate::trust::fetch_again(client).await?;
         }
     }
     Ok(())
@@ -1048,6 +1044,10 @@ pub(crate) async fn distrust_key(client: &Client, name: &str) -> Result<()> {
     backup.note_who_has(name, out).await?;
     backup.distrust_key(name).await?;
     doubt_what_they_wrote(client).await
+}
+
+pub(crate) async fn names_of_those_out(client: &Client) -> Result<BTreeSet<String>> {
+    Ok(names_of(kept_out(client).await?))
 }
 
 fn names_of(ids: BTreeSet<OwnedDeviceId>) -> BTreeSet<String> {

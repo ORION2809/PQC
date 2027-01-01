@@ -396,7 +396,7 @@ await step(['C6'], 'Photo with caption, video, file and voice message', async ()
     await tomas.button('Record a voice message').click()
     check(await allowed, 'the app never asked for the microphone')
     // On a busy machine the recorder begins seconds later, and less than one isn't sent.
-    await until(async () => /0:0[2-9]|0:[1-9]/.test(await T.locator('.recording-time').innerText().catch(() => '')), 'nothing is recorded', 60_000)
+    await until(async () => /0:0[2-9]|0:[1-9]/.test(await T.locator('.recording-time').textContent().catch(() => '')), 'nothing is recorded', 60_000)
     await tomas.button('Send voice message').click()
     await M.locator('.sound-play').click()
     await M.getByRole('button', { name: 'Pause' }).waitFor()

@@ -168,16 +168,19 @@ impl AsWhom {
 type People = BTreeMap<OwnedUserId, AsWhom>;
 
 /// What the other devices say about somebody, by their IDs. Each says it for itself: it can turn out
-/// later whose one of them was.
+/// later whose one of them was. Only the last word of each counts, and the ones before are there for the case
+/// that somebody else had the device by then.
+///
+/// Without an ID it's what devices said that were removed after that.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(from = "WordsWritten")]
-struct Words(BTreeMap<String, Word>);
+struct Words(BTreeMap<String, Vec<Word>>);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Word {
     /// When it was heard here first.
     at: u64,
-    /// When it was said, by the clock there.
+    /// When it was said, by the server's clock as it was known there.
     said: u64,
     whom: AsWhom,
 }
@@ -185,7 +188,7 @@ struct Word {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum WordsWritten {
-    Each(BTreeMap<String, Word>),
+    Each(BTreeMap<String, Vec<Word>>),
     /// Until January 2027 only the best of them.
     One(AsWhom),
 }
@@ -200,7 +203,7 @@ impl From<WordsWritten> for Words {
                     said: 0,
                     whom,
                 };
-                BTreeMap::from([(String::new(), word)])
+                BTreeMap::from([(String::new(), vec![word])])
             }
         })
     }
@@ -209,7 +212,7 @@ impl From<WordsWritten> for Words {
 impl Words {
     /// Only what counts more than what the others say.
     fn best(&self) -> Option<&AsWhom> {
-        let whom = self.0.values().map(|word| &word.whom);
+        let whom = self.0.values().filter_map(|all| Some(&all.last()?.whom));
         whom.reduce(|best, one| {
             if one.counts_more_than(best) {
                 one
@@ -235,7 +238,7 @@ struct Receipts {
 struct Known {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     people: People,
-    /// When this was said about them, by the clock there.
+    /// When this was said about them, by the server's clock as it's known there.
     #[serde(skip_serializing_if = "Option::is_none")]
     said: Option<u64>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -580,7 +583,7 @@ async fn all(client: &Client) -> Result<Vec<Known>> {
     for people in in_parts(contacts(client).await?) {
         parts.push(Known {
             people,
-            said: Some(now()),
+            said: Some(crate::clock::at_the_server(now())),
             ..Known::default()
         });
     }
@@ -1405,7 +1408,7 @@ pub(crate) async fn tell_what_is_unheard(client: &Client) -> Result<()> {
     for people in in_parts(people) {
         parts.push(Known {
             people,
-            said: Some(now()),
+            said: Some(crate::clock::at_the_server(now())),
             ..Known::default()
         });
     }
@@ -1495,11 +1498,16 @@ async fn change_told(client: &Client, change: impl FnOnce(&mut Told)) -> Result<
 const MOST_PEOPLE: usize = 10_000;
 /// Of so many devices it's known what they say about somebody.
 const MOST_WORDS: usize = 8;
+/// And so many of each.
+const MOST_OF_ONE: usize = 8;
 
-/// The device with the ID `by` says this, and `said` is when, by its clock.
+/// The device with the ID `by` says this, and `said` is when.
 fn take_in_people(all: &mut Told, by: &str, said: u64, more: People, now: u64) {
     all.retain(|_, words| {
-        words.0.retain(|_, word| !word.whom.is_never(now));
+        words.0.retain(|_, all| {
+            all.retain(|word| !word.whom.is_never(now));
+            !all.is_empty()
+        });
         !words.0.is_empty()
     });
     for (user, known) in more {
@@ -1516,55 +1524,93 @@ fn take_in_people(all: &mut Told, by: &str, said: u64, more: People, now: u64) {
             continue;
         }
         let words = &mut all.entry(user).or_default().0;
-        if let Some(before) = words.get_mut(by) {
-            // It can know less than before too, if that came from a device that was removed. The server
-            // can bring what it said earlier after that.
+        if !words.contains_key(by) && words.len() >= MOST_WORDS {
+            let oldest = words
+                .iter()
+                .min_by_key(|(_, all)| all.last().map(|word| word.at));
+            let oldest = oldest.map(|(by, _)| by.clone());
+            oldest.and_then(|oldest| words.remove(&oldest));
+        }
+        let all = words.entry(by.to_owned()).or_default();
+        if let Some(before) = all.last_mut() {
             if before.whom == known {
                 before.said = before.said.max(said);
                 continue;
             }
-            if said < before.said && !known.counts_more_than(&before.whom) {
+            // It can know less than before too, if that came from a device that was removed. The server
+            // can bring what it said earlier after that.
+            if said < before.said {
                 continue;
             }
-        } else if words.len() >= MOST_WORDS {
-            let oldest = words.iter().min_by_key(|(_, word)| word.at);
-            let oldest = oldest.map(|(by, _)| by.clone());
-            oldest.and_then(|oldest| words.remove(&oldest));
+            // Whoever has it now could fill this up within minutes.
+            if all.len() > 1 && all.last().is_some_and(|last| now.abs_diff(last.at) < DAY) {
+                all.pop();
+            }
+            if all.len() >= MOST_OF_ONE {
+                all.remove(1);
+            }
         }
         let word = Word {
             at: now,
             said,
             whom: known,
         };
-        words.insert(by.to_owned(), word);
+        all.push(word);
     }
 }
 
 /// These devices of the user were removed, each at its time by the clock here. What they have said since then
 /// doesn't count, nor what the others have from them. The others hear what this one knows without that.
 pub(crate) async fn doubt(client: &Client, out: &BTreeMap<String, u64>) -> Result<()> {
-    change_told(client, |all| forget(all, out)).await?;
-    let who = client.encryption().doubt_told(out).await;
-    let who = who.map_err(internal)?;
+    let mut who = BTreeSet::new();
+    change_told(client, |all| who = forget(all, out)).await?;
+    // First what they said before. If the app is closed here, that is known already.
+    compare(client, &Vec::from_iter(who.clone())).await?;
+    let more = client.encryption().doubt_told(out).await;
+    who.extend(more.map_err(internal)?);
     if who.is_empty() {
         return Ok(());
     }
-    tracing::warn!("A removed device said who {} people are", who.len());
-    compare(client, &who).await?;
+    tracing::info!("A removed device had said who {} people are", who.len());
+    compare(client, &Vec::from_iter(who.clone())).await?;
     for user in &who {
         note_about(client, user).await?;
     }
     Ok(())
 }
 
-fn forget(all: &mut Told, out: &BTreeMap<String, u64>) {
-    all.retain(|_, words| {
-        words.0.retain(|by, word| {
-            let mut from = std::iter::once(by).chain(&word.whom.through);
-            !from.any(|one| out.get(one).is_some_and(|since| word.at >= *since))
+/// What they said until then stays, as if this device knew it itself. Returns about whom that changed anything.
+fn forget(all: &mut Told, out: &BTreeMap<String, u64>) -> BTreeSet<OwnedUserId> {
+    let mut who = BTreeSet::new();
+    all.retain(|user, words| {
+        let before = words.clone();
+        let mut stays = words.0.remove("").and_then(|mut all| all.pop());
+        words.0.retain(|by, all| {
+            all.retain_mut(|word| {
+                let mut from = std::iter::once(by).chain(&word.whom.through);
+                let goes = from.any(|one| out.get(one).is_some_and(|since| word.at >= *since));
+                word.whom.through.retain(|one| !out.contains_key(one));
+                !goes
+            });
+            if out.contains_key(by)
+                && let Some(word) = all.pop()
+                && stays
+                    .as_ref()
+                    .is_none_or(|one| word.whom.counts_more_than(&one.whom))
+            {
+                stays = Some(word);
+            }
+            !all.is_empty() && !out.contains_key(by)
         });
+        if let Some(word) = stays {
+            words.0.insert(String::new(), vec![word]);
+        }
+        if *words != before {
+            who.insert(user.clone());
+        }
         !words.0.is_empty()
     });
+    who
 }
 
 /// This device can have seen somebody else first where another one knows better. From then on that's
@@ -1579,7 +1625,8 @@ pub(crate) async fn compare(client: &Client, people: &[OwnedUserId]) -> Result<(
         };
         let encryption = client.encryption();
         let mut is_known = false;
-        for (by, word) in &words.0 {
+        for (by, all) in &words.0 {
+            let Some(word) = all.last() else { continue };
             let one = &word.whom;
             let answer = encryption.know_as(
                 user,
@@ -1590,6 +1637,7 @@ pub(crate) async fn compare(client: &Client, people: &[OwnedUserId]) -> Result<(
                 &one.earlier,
                 by,
                 &one.through,
+                word.at,
             );
             match answer.await? {
                 KnownAs::KnownBetterHere => {
@@ -1613,7 +1661,7 @@ pub(crate) async fn compare(client: &Client, people: &[OwnedUserId]) -> Result<(
     change_told(client, |all| {
         for (user, by, word) in known_better {
             if let Some(words) = all.get_mut(user)
-                && words.0.get(by) == Some(word)
+                && words.0.get(by).and_then(|all| all.last()) == Some(word)
             {
                 words.0.remove(by);
             }
@@ -1641,6 +1689,11 @@ async fn hear(active: &Active, message: ToDeviceMessage) -> Result<News> {
         return Ok(News::default());
     };
     let mut news = News::default();
+    let mut known = known;
+    // The one that says it hasn't heard yet that this one was removed.
+    let all_out = devices::names_of_those_out(client).await?;
+    let isnt_from_them = |one: &AsWhom| !one.through.iter().any(|by| all_out.contains(by));
+    known.people.retain(|_, one| isnt_from_them(one));
     let people: Vec<_> = known.people.keys().cloned().collect();
     if !people.is_empty() {
         let (from, said) = (by.device_id().as_str(), known.said.unwrap_or_default());
@@ -2125,7 +2178,7 @@ mod tests {
             4001,
         );
         // The server brings an older word once more, and that changes nothing.
-        take_in_people(&mut all, "PHONE", 4, known("first", 500, &[]), 4002);
+        take_in_people(&mut all, "PHONE", 4, known("first", 5000, &[]), 4002);
         let written = serde_json::to_string(&all).unwrap();
         all = serde_json::from_str(&written).unwrap();
         let best = |all: &Told| {
@@ -2134,8 +2187,14 @@ mod tests {
         };
         assert_eq!(best(&all).unwrap(), "false");
         let out = |id: &str, since| BTreeMap::from([(id.to_owned(), since)]);
-        forget(&mut all, &out("THIEF", 4002));
-        assert_eq!(best(&all).unwrap(), "false");
+        let (mut later, mut same) = (all.clone(), all.clone());
+        assert!(forget(&mut same, &out("LAMP", 0)).is_empty() && same == all);
+        // It was theirs until then. From then on it's what this one knows.
+        assert_eq!(forget(&mut later, &out("THIEF", 4002)).len(), 1);
+        assert_eq!(best(&later).unwrap(), "false");
+        assert!(later[&bob].0["TABLET"][0].whom.through.is_empty());
+        assert!(later[&bob].0.contains_key("") && !later[&bob].0.contains_key("THIEF"));
+        assert!(forget(&mut later, &out("THIEF", 0)).is_empty());
         forget(&mut all, &out("THIEF", 3500));
         assert_eq!(
             (best(&all).unwrap().as_str(), all[&bob].0.len()),
@@ -2144,8 +2203,14 @@ mod tests {
         // The phone had it from somebody too, and says so now.
         take_in_people(&mut all, "PHONE", 6, known("first", 500, &[]), 5000);
         assert_eq!(best(&all).unwrap(), "first");
-        forget(&mut all, &out("PHONE", 0));
-        assert!(all.is_empty());
+        // Somebody has the phone, and says as much as they like. The true word is still there.
+        for number in 0..50 {
+            let odd = known(&format!("odd {number}"), 6000 + number, &[]);
+            take_in_people(&mut all, "PHONE", 7 + number, odd, 3 * DAY + number);
+        }
+        assert_eq!(best(&all).unwrap(), "odd 49");
+        forget(&mut all, &out("PHONE", 3 * DAY));
+        assert_eq!(best(&all).unwrap(), "first");
     }
 
     #[test]
