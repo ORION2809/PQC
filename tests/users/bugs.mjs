@@ -11391,6 +11391,29 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !(/no room right now/.test(seen.says) && seen.came && seen.reaction && seen.pinned), seen }
     },
   },
+  B874: {
+    words: 'The server takes no files for a while, because its disk is nearly full. One photo then holds up every message that is written after it',
+    async run({ ann, ben, pair }) {
+      const now = Date.now() % 10000, seen = {}; await ben.enter(pair); await ann.enter(pair); ann.engine.line.set('nofiles')
+      try {
+        await ann.page.getByTestId('files').setInputFiles(file(c, 'photo', `full${now}`)); await ann.page.getByRole('dialog').getByRole('button', { name: 'Send', exact: true }).click(); await wait(1500)
+        await ann.field.fill(`after ${now}`); await ann.button('Send').click(); seen.came = Boolean(await until(async () => ben.page.locator('.bubble', { hasText: `after ${now}` }).count(), 15_000))
+        seen.says = await until(async () => ann.page.locator('.message .warning').last().innerText({ timeout: 2000 }), 10_000)
+      } finally { ann.engine.line.set('good') }
+      return { there: !(seen.came && /no room for files/.test(seen.says ?? '')), seen }
+    },
+  },
+  B875: {
+    words: 'Somebody with read receipts switched off reads a chat without a connection and marks it as unread again. Once the phone is online, the mark is gone',
+    async run(_, c) {
+      const now = Date.now() % 10000, kim = await c.add(`kia${now}`, ['phone']), leo = await c.add(`lev${now}`, ['desktop']), [phone] = kim.gadgets, [his] = leo.gadgets, room = await c.together(leo, [kim]), seen = {}, one = async () => (await phone.rooms())?.find((one) => one.id === room)
+      await ask(phone, 'account.set_receipts', { on: false }); await ask(his, 'timeline.send', { room, text: 'the first' }); await phone.enter(room); await phone.page.locator('.bubble', { hasText: 'the first' }).waitFor({ timeout: 20_000 }); await wait(3000); await phone.home()
+      await ask(his, 'timeline.send', { room, text: 'the second' }); if (!await until(async () => (await one())?.unread, 20_000)) return { there: null, seen: 'the second never came' }
+      await wait(1000); phone.engine.line.set('cut'); await wait(1500); await phone.enter(room); await phone.page.locator('.bubble', { hasText: 'the second' }).waitFor(); await wait(1500); await phone.home()
+      await ask(phone, 'rooms.mark_unread', { room, on: true }); seen.marked = (await one())?.marked_unread; phone.engine.line.set('good'); await until(async () => (await phone.look()).online === 'online', 30_000); await wait(9000)
+      seen.after = (await one())?.marked_unread; return { there: seen.marked ? !seen.after : null, seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

@@ -240,7 +240,8 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
     // missed one. Whatever else is unread stays unread. The call itself isn't counted there.
     if (!room.unread) void markRead(ring.room, { event: ring.event })
     await attempt(joinCall(room, video, { rings: false, answers: ring, mic: !twice }))
-    if (twice) say('You answered on another device too, so your microphone is off on this one.')
+    // It can have failed, or be over.
+    if (twice && call.get()?.room === ring.room) say('You answered on another device too, so your microphone is off on this one.')
   }
   return (
     <dialog ref={box} tabIndex={-1} className="incoming" onFocus={({ relatedTarget: from }) => { if (from instanceof HTMLElement && !box.current?.contains(from)) wrote.current = from }} onCancel={(event) => event.preventDefault()} onKeyDown={(event) => event.key === 'Escape' && event.preventDefault()} role="alertdialog" aria-label={`Call from ${ring.room_name}`} data-testid="incoming">

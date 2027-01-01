@@ -2078,8 +2078,7 @@ impl Engine {
                         let failure = failure.ok();
                         // The server's disk is nearly full, and that takes longer than a break.
                         let is_full = failure.as_ref().is_some_and(|failure| {
-                            let words = failure.error.to_string();
-                            words.contains("M_RESOURCE_LIMIT_EXCEEDED")
+                            crate::timeline::is_full(&failure.error.to_string())
                         });
                         let broke = failure.map(|failure| is_a_break(&failure.error));
                         let Some(active) = held.upgrade() else { return };

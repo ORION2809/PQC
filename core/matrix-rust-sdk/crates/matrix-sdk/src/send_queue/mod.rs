@@ -598,11 +598,12 @@ fn is_full_disk(error: &crate::Error) -> bool {
 }
 
 /// Whether the server takes nothing from anybody now, because its own disk is
-/// nearly full. Not when it's only that this user keeps too much there: that
+/// nearly full. Files it refuses earlier, and those don't hold up the messages
+/// after them. Not when it's only that this user keeps too much there: that
 /// takes weeks to pass.
 fn is_full_server(error: &crate::Error) -> bool {
     let words = error.to_string();
-    words.contains("M_RESOURCE_LIMIT_EXCEEDED") && words.contains("server has no room")
+    words.contains("M_RESOURCE_LIMIT_EXCEEDED") && words.contains("server has no room right now")
 }
 
 /// Whether what answered with "fine" isn't a Matrix server: a Wi-Fi with a

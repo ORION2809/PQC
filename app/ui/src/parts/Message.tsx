@@ -39,6 +39,8 @@ const PROBLEMS: Record<string, string> = {
   keys_incomplete: 'Not sent yet: their security keys are incomplete.',
   no_keys: 'Not sent yet: they have no device right now that could open it. It goes by itself once they do.',
   no_room: 'Not sent: you’ve sent as many files as the server takes from one person for now. Try again tomorrow, or when the server has deleted older ones.',
+  too_much_kept: 'Not sent: you keep as much on this server as one person may. Whoever runs the server can give you more room.',
+  no_room_for_files: 'Not sent: the server has no room for files right now. Messages still go. Try this one again later.',
   server_full: 'Not sent yet: the server has no room right now. It goes by itself once there is.',
   too_large: 'Not sent: the server doesn’t take a file this large.',
   other: 'Not sent.',

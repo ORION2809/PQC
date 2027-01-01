@@ -776,7 +776,12 @@ const lists = inOrder()
 function listOf({ rooms: list, order, comes }: List) {
   if (!lists.isNews(order) || (comes && !rooms.get())) return
   const here = new Set(list.map(({ id }) => id))
-  for (const { id } of rooms.get() ?? []) if (!here.has(id)) gone.add(id)
+  const unmarked = new Set(list.filter((room) => !room.marked_unread).map(({ id }) => id))
+  for (const { id, marked_unread } of rooms.get() ?? []) {
+    if (!here.has(id)) gone.add(id)
+    // Read since, here or on another device. The next mark can come from there.
+    if (marked_unread && unmarked.has(id)) markedHere.delete(id)
+  }
   for (const id of [...gone]) {
     if (here.has(id)) gone.delete(id)
     else {

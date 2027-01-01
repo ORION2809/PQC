@@ -11,7 +11,7 @@ use std::{
 
 use matrix_sdk::{
     Client, Room,
-    ruma::{OwnedEventId, OwnedRoomId, RoomId},
+    ruma::{OwnedRoomId, RoomId},
 };
 use matrix_sdk_ui::sync_service::State;
 use serde::{Deserialize, Serialize};
@@ -37,8 +37,8 @@ struct Flip {
     what: What,
     on: bool,
     /// How far the chat was read when it was marked.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    read: Option<OwnedEventId>,
+    #[serde(default)]
+    read: reads::ReadTo,
     /// The server knows it, and may not have repeated it yet.
     #[serde(skip)]
     told: bool,
@@ -157,7 +157,7 @@ impl Engine {
                 room: id.clone(),
                 what,
                 on,
-                read: reads::known(room),
+                read: active.reads.read_to(room),
                 told: false,
                 press,
             });
@@ -190,8 +190,7 @@ impl Engine {
             };
             for flip in marks {
                 let room = active.client.get_room(&flip.room);
-                let read = room.as_ref().and_then(reads::known);
-                if flip.read.is_none() || flip.read == read {
+                if !room.is_some_and(|room| flip.read.is_passed(&room)) {
                     engine.tell_flip(&active, flip.room, flip.what);
                     continue;
                 }

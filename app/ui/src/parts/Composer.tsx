@@ -126,7 +126,7 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
   /** A voice message that wasn't sent stands above the box, and not in its place. */
   const beside = useRef(false)
   const starting = useRef(false)
-  /** How often they have left the app. */
+  /** How often the app's window was closed while the app went on. */
   const left = useRef(0)
   async function record() {
     // A headset can take a moment. Whoever presses again meanwhile would get a second one that never ends.
@@ -135,10 +135,13 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
     hush()
     const before = inCall(), was = left.current
     const voice = await attempt(VoiceRecorder.start(() => {}))
+    // Android's own question for the microphone covers the app, and the page comes back a moment after the answer.
+    const hidden = () => PHONE && document.visibilityState === 'hidden'
+    for (let waited = 0; voice && hidden() && waited < 15; waited++) await new Promise((then) => setTimeout(then, 100))
     starting.current = false
     if (gone.current || (inCall() && !before)) return void voice?.cancel()
     // They left before the microphone was ready. It would listen to nobody, or to what isn't for anybody.
-    if (voice && was !== left.current) {
+    if (voice && (hidden() || was !== left.current)) {
       say('The microphone was ready only after you had left Nacre, so nothing is recorded. Try again.')
       return void voice.cancel()
     }
@@ -169,7 +172,7 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
   useEffect(() => whenHidden(() => waits(true)), [])
   useEffect(() => {
     if (!PHONE) return
-    const look = () => { if (document.visibilityState === 'hidden') waits(true) }
+    const look = () => { if (document.visibilityState === 'hidden') waits() }
     document.addEventListener('visibilitychange', look)
     return () => document.removeEventListener('visibilitychange', look)
   }, [])

@@ -563,9 +563,8 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
 function noWay(error: unknown) {
   if (!(error instanceof Error)) return error
   console.warn('The call couldn’t connect', error)
-  // Something answered: it's the server of the calls that is away, and not this network.
-  if (Number((error as { context?: { status?: number } }).context?.status) >= 500) return { code: 'server', message: 'The server isn’t ready for calls right now. Try again in a moment.' }
-  return { code: 'no_way', message: 'The call couldn’t connect. This network may block calls. Try another one.' }
+  // A page can't see whether nothing answered or only something that isn't the server of the calls. So it says both.
+  return { code: 'no_way', message: 'The call couldn’t connect. The server may not be ready for calls right now, or this network blocks them. Try again in a moment, or on another network.' }
 }
 
 /**

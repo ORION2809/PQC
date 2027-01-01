@@ -838,11 +838,12 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
   /** Marked as unread on another device while nobody looked at this one. Whoever comes back reads it. The news of it can come a moment after them. */
   const marked = useRef(false)
   const cameBack = useRef(0)
+  const wasAway = useRef(false)
   const [markCame, setMarkCame] = useState(0)
   useEffect(() => {
-    if (!room.marked_unread) return void (marked.current = false, markedHere.delete(room.id))
+    if (!room.marked_unread) return void (marked.current = false)
     if (markedHere.has(room.id)) return
-    marked.current = !inView() || Date.now() - cameBack.current < 10_000
+    marked.current = !inView() || Date.now() - cameBack.current < 6000
     if (marked.current && inView()) setMarkCame((n) => n + 1)
   }, [room.marked_unread])
   const both = arrived && [...[arrived, shown.findLast((item) => item.event && countsAsUnread(item))].map((item) => item && keyOf(item)), room.mentions ?? 0].join(' ')
@@ -864,8 +865,9 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
     // Whoever marks the open chat as unread and comes back to the window later, or closes the settings
     // that lay over it, hasn't read it once more.
     const back = () => {
-      if (!inView()) cameBack.current = 0
-      else if (!cameBack.current) cameBack.current = Date.now()
+      // Whoever only opens the chat was here all the time.
+      if (!inView()) wasAway.current = true
+      else if (wasAway.current) (wasAway.current = false, cameBack.current = Date.now())
       if (marked.current || !(atEnd && !covered && !wanted && !fresh && inView() && arrived && saidRead.current === both)) return read()
       away.current = false
     }

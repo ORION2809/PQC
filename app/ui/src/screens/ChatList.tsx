@@ -372,7 +372,10 @@ function Invite({ room, onDecline }: { room: RoomSummary; onDecline: () => void 
 
 function RoomMenu({ room, x, y, onClose }: { room: RoomSummary; x: number; y: number; onClose: () => void }) {
   const flip = (command: string, on: boolean) => () => void attempt(run(command, { room: room.id, on }))
-  const mark = () => { markedHere.add(room.id); flip('rooms.mark_unread', true)() }
+  const mark = () => {
+    markedHere.add(room.id)
+    void attempt(run('rooms.mark_unread', { room: room.id, on: true }).catch((error) => { markedHere.delete(room.id); throw error }))
+  }
   const unread = isUnread(room)
   return (
     <Menu
