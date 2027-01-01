@@ -4339,6 +4339,7 @@ mod tests {
                 said.words.at.insert(user.clone(), 1_798_761_600_000);
                 if number >= inside {
                     said.words.left_at(&user, 1_798_761_600_000);
+                    continue;
                 }
                 said.who.insert(user, "f".repeat(43));
             }
