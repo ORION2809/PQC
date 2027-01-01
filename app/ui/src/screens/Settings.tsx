@@ -1,6 +1,6 @@
 import { ArrowLeft, Bell, Camera, ChevronRight, Download, FileText, KeyRound, Laptop, LockKeyhole, LogOut, Palette, Shield, ShieldAlert, ShieldCheck, ShieldX, Trash2, UserRound, UserX } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Avatar, Button, Cancel, Confirm, Dialog, Field, onEnter, IconButton, Row, Switch, useChooser, useHeld, useQuiet } from '../parts/basics'
+import { Avatar, Button, Cancel, Confirm, Dialog, Field, onEnter, IconButton, Row, Switch, useChooser, useHeld, useQuiet, NotLoaded } from '../parts/basics'
 import { code, listen, run, words } from '../engine'
 import { exactly, shortName } from '../format'
 import { lockNow } from '../lock'
@@ -335,16 +335,6 @@ export function BlockedBefore() {
       <div className="people">{people.map((user) => <PersonRow key={user} person={{ user_id: user, name: null, avatar: null }} />)}</div>
       <p>Your server says you had blocked {one ? 'them' : 'them all'}. This device can’t check that. You can unblock anyone later in Settings.</p>
     </Dialog>
-  )
-}
-
-/** The server can fail once while the line is good. Nothing would ask again. */
-function NotLoaded({ problem, again }: { problem: string; again: () => void }) {
-  return (
-    <div className="stack">
-      <p role="alert">This couldn’t be loaded. {problem}</p>
-      <Button onClick={again}>Try again</Button>
-    </div>
   )
 }
 

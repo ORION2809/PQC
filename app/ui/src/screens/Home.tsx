@@ -98,7 +98,7 @@ export function Home() {
   }, [open, again, list, room])
   return (
     <div className="home" data-open={Boolean(open)}>
-      <span className="unseen" role="status">{offline && 'No connection. What you write waits until there is one.'}</span>
+      <span className="unseen" role="status">{offline && (navigator.onLine ? 'The server can’t be reached. What you write waits until it can.' : 'No connection. What you write waits until there is one.')}</span>
       <Boundary instead={(again) => <section className="chat-list"><Failed what="The list of chats" again={again} /></section>}>
         <ChatList onSheet={setSheet} />
       </Boundary>

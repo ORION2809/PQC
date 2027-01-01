@@ -11378,6 +11378,92 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       seen.says = (await ann.look()).toasts; await ann.enter(pair); await wait(500); seen.back = await ann.field.inputValue(); await ann.field.fill(''); return { there: !JSON.stringify(seen.says).includes(name), seen }
     },
   },
+  B872: {
+    words: 'The server’s disk is nearly full for a while: each message says “Not sent.” and no more, a reaction is gone without a word, a pin jumps back, and none of it goes by itself later',
+    async run({ ann, ben, pair }) {
+      const now = Date.now() % 10000, seen = {}, pinned = async () => (await ann.rooms())?.find((one) => one.id === pair)?.pinned; await ben.enter(pair); await ben.field.fill(`before ${now}`); await ben.button('Send').click()
+      await ann.enter(pair); const theirs = ann.page.locator('.bubble', { hasText: `before ${now}` }); await theirs.waitFor(); await wait(1500); const { items } = await ask(ann, 'timeline.open', { room: pair }), event = items.findLast((one) => one.text === `before ${now}`)?.event; ann.engine.line.set('full')
+      try {
+        await ann.field.fill(`waits ${now}`); await ann.button('Send').click(); await ask(ann, 'timeline.react', { room: pair, event, key: '👍' }); await ask(ann, 'rooms.pin', { room: pair, on: true }); await wait(6000)
+        seen.says = await ann.page.locator('.message', { hasText: `waits ${now}` }).locator('.warning').innerText({ timeout: 2000 }).catch(() => ''); seen.pin = await pinned()
+      } finally { ann.engine.line.set('good') }
+      seen.came = Boolean(await until(() => ben.page.locator('.bubble', { hasText: `waits ${now}` }).count(), 110_000)); seen.reaction = Boolean(await until(() => ben.page.locator('.message', { hasText: `before ${now}` }).locator('.reactions, .reaction').count(), 30_000)); seen.pinned = await pinned(); await ask(ann, 'rooms.pin', { room: pair, on: false })
+      return { there: !(/no room right now/.test(seen.says) && seen.came && seen.reaction && seen.pinned), seen }
+    },
+  },
+  B874: {
+    words: 'The server takes no files for a while, because its disk is nearly full. One photo then holds up every message that is written after it',
+    async run({ ann, ben, pair }) {
+      const now = Date.now() % 10000, seen = {}; await ben.enter(pair); await ann.enter(pair); ann.engine.line.set('nofiles')
+      try {
+        await ann.page.getByTestId('files').setInputFiles(file(c, 'photo', `full${now}`)); await ann.page.getByRole('dialog').getByRole('button', { name: 'Send', exact: true }).click(); await wait(1500)
+        await ann.field.fill(`after ${now}`); await ann.button('Send').click(); seen.came = Boolean(await until(async () => ben.page.locator('.bubble', { hasText: `after ${now}` }).count(), 15_000))
+        seen.says = await until(async () => ann.page.locator('.message .warning').last().innerText({ timeout: 2000 }), 10_000)
+      } finally { ann.engine.line.set('good') }
+      return { there: !(seen.came && /no room for files/.test(seen.says ?? '')), seen }
+    },
+  },
+  B875: {
+    words: 'Somebody with read receipts switched off reads a chat without a connection and marks it as unread again. Once the phone is online, the mark is gone',
+    async run(_, c) {
+      const now = Date.now() % 10000, kim = await c.add(`kia${now}`, ['phone']), leo = await c.add(`lev${now}`, ['desktop']), [phone] = kim.gadgets, [his] = leo.gadgets, room = await c.together(leo, [kim]), seen = {}, one = async () => (await phone.rooms())?.find((one) => one.id === room)
+      await ask(phone, 'account.set_receipts', { on: false }); await ask(his, 'timeline.send', { room, text: 'the first' }); await phone.enter(room); await phone.page.locator('.bubble', { hasText: 'the first' }).waitFor({ timeout: 20_000 }); await wait(3000); await phone.home()
+      await ask(his, 'timeline.send', { room, text: 'the second' }); if (!await until(async () => (await one())?.unread, 20_000)) return { there: null, seen: 'the second never came' }
+      await wait(1000); phone.engine.line.set('cut'); await wait(1500); await phone.enter(room); await phone.page.locator('.bubble', { hasText: 'the second' }).waitFor(); await wait(1500); await phone.home()
+      await ask(phone, 'rooms.mark_unread', { room, on: true }); seen.marked = (await one())?.marked_unread; phone.engine.line.set('good'); await until(async () => (await phone.look()).online === 'online', 30_000); await wait(9000)
+      seen.after = (await one())?.marked_unread; return { there: seen.marked ? !seen.after : null, seen }
+    },
+  },
+  B876: {
+    words: 'Somebody renames a group without a connection, and isn’t an admin any more by then. Their own devices go on showing a name that nobody else has',
+    async run(_, c) {
+      const now = Date.now() % 10000, [amy, bea] = [await c.add(`amy${now}`, ['desktop']), await c.add(`bea${now}`, ['desktop'])], [ann] = amy.gadgets, [ben] = bea.gadgets, room = await c.together(amy, [bea, await c.add(`cat${now}`, ['desktop'])], 'Dinner'), seen = {}
+      const name = async (g) => (await g.rooms())?.find((one) => one.id === room)?.name, admin = async () => (await ask(ben, 'rooms.info', { room })).people?.find((one) => one.me)?.admin
+      await ask(ann, 'rooms.set_role', { room, user: bea.user, admin: true }); if (!await until(admin, 20_000)) return { there: null, seen: 'never an admin' }
+      await wait(9000); ben.engine.line.set('cut'); await wait(1500); await ask(ann, 'rooms.set_role', { room, user: bea.user, admin: false }); seen.said = await ask(ben, 'rooms.change', { room, name: 'Friday dinner' }); seen.meanwhile = await name(ben)
+      await wait(2000); ben.engine.line.set('good'); seen.back = Boolean(await until(async () => (await name(ben)) === 'Dinner', 60_000)); seen.toast = (await ben.look()).toasts?.map((one) => one.text); seen.others = await name(ann)
+      return { there: seen.meanwhile !== 'Friday dinner' ? null : !seen.back, seen }
+    },
+  },
+  B877: {
+    words: 'An admin leaves a group. The chat says that the one who made it took their role away, and whoever adds them again later makes them an admin without knowing',
+    async run(_, c) {
+      const now = Date.now() % 10000, amy = await c.add(`ava${now}`, ['desktop']), bea = await c.add(`bob${now}`, ['desktop']), cat = await c.add(`cam${now}`, ['desktop']), [ann] = amy.gadgets, [ben] = bea.gadgets, [cam] = cat.gadgets, room = await c.together(amy, [bea, cat], 'Garden'), seen = {}
+      const people = async (g) => (await ask(g, 'rooms.info', { room })).people ?? [], admin = async (g) => (await people(g)).find((one) => one.user_id === bea.user)?.admin
+      await ask(ann, 'rooms.set_role', { room, user: bea.user, admin: true }); if (!await until(async () => (await admin(ben)) && admin(cam), 20_000)) return { there: null, seen: 'never an admin' }
+      await cam.enter(room); await wait(9000); await ask(ben, 'rooms.leave', { room }); if (!await until(async () => !(await people(cam)).some((one) => one.user_id === bea.user), 30_000)) return { there: null, seen: 'never left' }
+      await wait(5000); seen.notes = (await cam.page.locator('.timeline').innerText()).split('\n').filter((one) => /role|left/.test(one)); ann.engine.line.set('cut'); await wait(500)
+      seen.added = await ask(cam, 'rooms.invite', { room, user: bea.user }); await until(async () => (await ben.rooms())?.some((one) => one.id === room), 20_000); seen.accepted = await ask(ben, 'rooms.accept', { room })
+      await until(async () => (await people(cam)).some((one) => one.user_id === bea.user && !one.invited), 20_000); seen.again = await admin(cam); ann.engine.line.set('good')
+      return { there: seen.again === undefined ? null : seen.again || seen.notes.some((one) => /role/.test(one)), seen }
+    },
+  },
+  B878: {
+    words: 'Two people add the same one at the same moment: the chat says “was updated”, or one of them hears that the server didn’t allow it, though everybody is there',
+    async run(_, c) {
+      const now = Date.now() % 10000, amy = await c.add(`abe${now}`, ['desktop']), bea = await c.add(`bil${now}`, ['desktop']), cat = await c.add(`cob${now}`, ['desktop']), [ann] = amy.gadgets, [ben] = bea.gadgets, [cob] = cat.gadgets, room = await c.together(amy, [bea], 'Choir'), seen = {}
+      await ann.enter(room); await wait(3000); seen.said = await Promise.all([ann, ben].map((g) => ask(g, 'rooms.invite', { room, user: cat.user }))); await wait(3000)
+      await until(async () => (await cob.rooms())?.some((one) => one.id === room), 20_000); await ask(cob, 'rooms.accept', { room }); await wait(3000); seen.late = await ask(ben, 'rooms.invite', { room, user: cat.user })
+      seen.notes = (await ann.page.locator('.timeline').innerText()).split('\n').filter((one) => /updated|invited|joined/.test(one)); return { there: seen.notes.some((one) => /updated/.test(one)) || Boolean(seen.late?.error), seen }
+    },
+  },
+  B879: {
+    words: 'A call whose ring reaches none of the other one’s devices says “Ringing…” for a minute, and then that they didn’t answer',
+    async run({ ann, ben, pair }) {
+      const seen = {}, state = async () => (await ann.page.locator('.call').first().innerText({ timeout: 3000 }).catch(() => '')).replace(/\s+/g, ' '); await ann.enter(pair); await ben.home(); ann.engine.line.forgot = /\/sendToDevice\//
+      try { await ann.button('Voice call').first().click(); seen.way = []; seen.says = await until(async () => { const now = await state(), toasts = (await ann.look()).toasts?.map((one) => one.text); if (JSON.stringify(seen.way.at(-1)) !== JSON.stringify([now.slice(0, 80), toasts])) seen.way.push([now.slice(0, 80), toasts]); return /reached right now/.test(now) && now }, 20_000); seen.last = await state() } finally { ann.engine.line.forgot = null; await ann.button('Leave the call').first().click({ timeout: 3000 }).catch(() => {}) }
+      return { there: seen.says ? false : /Ringing/.test(seen.last) ? true : null, seen }
+    },
+  },
+  B880: {
+    words: 'Somebody keeps as much on the server as one person may. A reaction and a pin are gone again without a word',
+    async run({ ann, ben, pair }) {
+      const now = Date.now() % 10000, seen = {}; await ben.enter(pair); await ben.field.fill(`mine ${now}`); await ben.button('Send').click(); await ann.enter(pair); await ann.page.locator('.bubble', { hasText: `mine ${now}` }).waitFor(); await wait(1500)
+      const { items } = await ask(ann, 'timeline.open', { room: pair }), event = items.findLast((one) => one.text === `mine ${now}`)?.event, toasts = []; ann.engine.line.set('share')
+      try { await ask(ann, 'timeline.react', { room: pair, event, key: '👍' }); await ask(ann, 'rooms.pin', { room: pair, on: true }); await until(async () => { toasts.push(...((await ann.look()).toasts ?? []).map((one) => one.text)); return toasts.some((one) => /reaction/.test(one)) && toasts.some((one) => /not pinned/.test(one)) }, 15_000, 150) } finally { ann.engine.line.set('good') }
+      seen.toasts = [...new Set(toasts)]; return { there: !(seen.toasts.some((one) => /reaction/.test(one)) && seen.toasts.some((one) => /not pinned/.test(one))), seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

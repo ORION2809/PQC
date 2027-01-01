@@ -268,7 +268,7 @@ impl Engine {
                             // Whoever deleted it doesn't miss a change of it.
                             _ => None,
                         };
-                        let change = why.map(|why| (why, change_in(&serialized_event)));
+                        let change = why.map(|why| (why, Some(change_in(&serialized_event))));
                         not_changed.push((send_handle, change));
                         None
                     }
@@ -284,14 +284,14 @@ impl Engine {
                         let (content, kind) = serialized_event.raw();
                         let content = content.deserialize_as_unchecked::<Value>().ok()?;
                         if belongs_to_another(kind, &content) {
-                            let is_change = kind != "m.reaction";
                             let why = if msg == "contact_left" {
                                 "left"
                             } else {
                                 "refused"
                             };
-                            let change = is_change.then(|| (why, change_in(&serialized_event)));
-                            not_changed.push((send_handle, change));
+                            let is_change = kind != "m.reaction";
+                            let change = is_change.then(|| change_in(&serialized_event));
+                            not_changed.push((send_handle, Some((why, change))));
                         }
                         None
                     }
@@ -314,10 +314,15 @@ impl Engine {
                 .collect();
             // The message shows its old words again, and the person can change it once more. Then
             // the app asks about whoever came.
-            for (one, change) in not_changed {
-                if one.abort().await.unwrap_or(false)
-                    && let Some((why, (message, text))) = change
-                {
+            for (one, told) in not_changed {
+                if !one.abort().await.unwrap_or(false) {
+                    continue;
+                }
+                let Some((why, change)) = told else { continue };
+                if change.is_none() {
+                    self.emit("timeline.not_reacted", json!({ "room": id, "why": why }));
+                }
+                if let Some((message, text)) = change {
                     // The words with it: they stand nowhere else any more.
                     let news = json!({ "room": id, "why": why, "message": message, "text": text });
                     self.emit("timeline.not_changed", news);

@@ -1964,6 +1964,29 @@ async fn test_unrecoverable_errors() {
     assert!(client.send_queue().is_enabled());
 }
 
+/// The disk of the server is nearly full, and it takes nothing for a while. That
+/// passes. One person's own share of it is another thing.
+#[async_test]
+async fn test_a_server_without_room_is_waited_for() {
+    let mock = MatrixMockServer::new().await;
+    let client = mock.client_builder().build().await;
+    let room = mock.sync_joined_room(&client, room_id!("!a:b.c")).await;
+    client.send_queue().set_enabled(true).await;
+    let mut errors = client.send_queue().subscribe_errors();
+    mock.mock_room_state_encryption().plain().mount().await;
+
+    for (words, waits) in [
+        ("You keep as much on this server as one person may", false),
+        ("This server has no room right now", true),
+    ] {
+        let answer = json!({ "errcode": "M_RESOURCE_LIMIT_EXCEEDED", "error": words, "admin_contact": "" });
+        mock.mock_room_send().respond_with_code_and_json(403, answer).mock_once().mount().await;
+        room.send_queue().send(RoomMessageEventContent::text_plain("hello").into()).await.unwrap();
+        assert_eq!(errors.recv().await.unwrap().is_recoverable, waits, "{words}");
+    }
+    assert!(!room.send_queue().is_enabled());
+}
+
 #[async_test]
 async fn test_unwedge_unrecoverable_errors() {
     let mock = MatrixMockServer::new().await;

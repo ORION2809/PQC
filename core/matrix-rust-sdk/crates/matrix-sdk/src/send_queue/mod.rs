@@ -597,6 +597,15 @@ fn is_full_disk(error: &crate::Error) -> bool {
     ["disk is full", "No space left", "disk_full"].iter().any(|full| words.contains(full))
 }
 
+/// Whether the server takes nothing from anybody now, because its own disk is
+/// nearly full. Files it refuses earlier, and those don't hold up the messages
+/// after them. Not when it's only that this user keeps too much there: that
+/// takes weeks to pass.
+fn is_full_server(error: &crate::Error) -> bool {
+    let words = error.to_string();
+    words.contains("M_RESOURCE_LIMIT_EXCEEDED") && words.contains("server has no room right now")
+}
+
 /// Whether what answered with "fine" isn't a Matrix server: a Wi-Fi with a
 /// sign-in page of its own, or a proxy whose server is away, answers every
 /// request with a page. The same request goes well once that's over.
@@ -612,6 +621,8 @@ fn is_from_elsewhere(error: &HttpError) -> bool {
 /// Whether the same request can succeed later, without anyone's help.
 fn is_recoverable(error: &crate::Error) -> bool {
     match error {
+        error if is_full_server(error) => true,
+
         crate::Error::Http(http_err) => {
             // All transient errors are recoverable.
             matches!(http_err.retry_kind(), RetryKind::Transient { .. } | RetryKind::NetworkFailure)

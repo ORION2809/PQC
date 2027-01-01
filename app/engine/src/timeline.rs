@@ -1908,7 +1908,7 @@ fn event_json(event: &EventTimelineItem, reader: &Reader) -> Value {
             is_recoverable,
         }) => {
             if *is_recoverable {
-                ("waiting", None)
+                ("waiting", waits_for(error))
             } else {
                 ("failed", Some(problem(error)))
             }
@@ -1920,7 +1920,8 @@ fn event_json(event: &EventTimelineItem, reader: &Reader) -> Value {
             Some(EventSendState::SendingFailed {
                 error,
                 is_recoverable,
-            }) => ("waiting", (!is_recoverable).then(|| problem(error))),
+            }) if *is_recoverable => ("waiting", waits_for(error)),
+            Some(EventSendState::SendingFailed { error, .. }) => ("waiting", Some(problem(error))),
             Some(EventSendState::Sent { .. }) | None => ("sent", None),
         },
     };
@@ -2206,10 +2207,32 @@ pub(crate) fn is_refused(error: &matrix_sdk::Error) -> bool {
     REFUSED.contains(&problem(error))
 }
 
+/// Why something waits that goes by itself, if it isn't the connection.
+fn waits_for(error: &matrix_sdk::Error) -> Option<&'static str> {
+    Some(problem(error)).filter(|problem| *problem == "server_full")
+}
+
+/// The server's disk is nearly full, and it takes nothing from anybody. Files it refuses
+/// earlier, and those don't hold up what is written after them.
+pub(crate) fn is_full(words: &str) -> bool {
+    words.contains("M_RESOURCE_LIMIT_EXCEEDED") && words.contains("server has no room right now")
+}
+
 fn problem(error: &matrix_sdk::Error) -> &'static str {
     use matrix_sdk::QueueWedgeError as Wedge;
     // The code that the server gave stands in it, also after a new start.
     let words = error.to_string();
+    if is_full(&words) {
+        return "server_full";
+    }
+    if words.contains("M_RESOURCE_LIMIT_EXCEEDED") {
+        let of_files = words.contains("no room for files");
+        return if of_files {
+            "no_room_for_files"
+        } else {
+            "too_much_kept"
+        };
+    }
     if words.contains("M_USER_LIMIT_EXCEEDED") {
         return "no_room";
     }

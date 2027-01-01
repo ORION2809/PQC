@@ -1534,6 +1534,24 @@ pub(crate) async fn picture_it(room: &Room, picture: Picture) -> Result<()> {
     Ok(())
 }
 
+/// The picture that somebody signed.
+pub(crate) async fn signed_picture(room: &Room) -> Option<Picture> {
+    let book: Book = load(&room.client(), &key(room)).await.ok()?;
+    Some(book.pictured?.picture)
+}
+
+/// The server doesn't take a new picture, and the others don't count it. So the one before is back.
+pub(crate) async fn picture_as_before(room: &Room, before: Option<Picture>) -> Result<()> {
+    if let Some(before) = before {
+        return picture_it(room, before).await;
+    }
+    change(room, |book| {
+        (book.pictured, book.pictured_here) = (None, false);
+    })
+    .await?;
+    Ok(())
+}
+
 /// What the group looks like, if somebody in it signed that, or else as the server says.
 pub(crate) async fn picture(room: &Room, server: Option<String>) -> Option<String> {
     let book: Book = load(&room.client(), &key(room)).await.unwrap_or_default();
@@ -1707,7 +1725,7 @@ pub(crate) async fn nobody_asked(room: &Room, user: &UserId) -> Result<()> {
 
 /// They were let in and then couldn't be invited. The others heard of it, and the server could bring them in
 /// at any time without anybody being asked.
-pub(crate) async fn nobody_came(room: &Room, user: &UserId) {
+pub(crate) async fn nobody_came(room: &Room, user: &UserId) -> bool {
     let is_there = match their_place(room, user).await {
         Some((what, _)) => ["join", "invite"].contains(&what.as_str()),
         // No answer says nothing. Another admin can have added them.
@@ -1717,7 +1735,7 @@ pub(crate) async fn nobody_came(room: &Room, user: &UserId) {
         }
     };
     if is_there {
-        return;
+        return true;
     }
     let noted = change(room, |book| {
         if book.mine.remove(user) {
@@ -1727,11 +1745,12 @@ pub(crate) async fn nobody_came(room: &Room, user: &UserId) {
     });
     if let Err(error) = noted.await {
         tracing::warn!("Somebody who couldn't be invited still counts as let in: {error}");
-        return;
+        return false;
     }
     if let Err(error) = tell(room).await {
         tracing::info!("The others hear later that somebody wasn't invited: {error}");
     }
+    false
 }
 
 /// Whom this user took out lately. Each message says it: the server can keep one of them to itself, but

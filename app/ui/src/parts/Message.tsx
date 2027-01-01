@@ -29,7 +29,7 @@ const WARNINGS: Record<string, string> = {
 const PROBLEMS: Record<string, string> = {
   identity_changed: 'Not sent: someone’s security identity changed.',
   device_not_approved: 'Not sent: approve this device first.',
-  file_missing: 'Not sent: the file isn’t there any more.',
+  file_missing: 'Not sent: the file isn’t there any more. Remove this and choose the file again.',
   not_protected: 'Not sent: this chat isn’t encrypted.',
   someone_else: 'Not sent: this chat is for two, and someone else is in it now.',
   not_let_in: 'Not sent: someone is in this group whom nobody you know let in.',
@@ -39,6 +39,9 @@ const PROBLEMS: Record<string, string> = {
   keys_incomplete: 'Not sent yet: their security keys are incomplete.',
   no_keys: 'Not sent yet: they have no device right now that could open it. It goes by itself once they do.',
   no_room: 'Not sent: you’ve sent as many files as the server takes from one person for now. Try again tomorrow, or when the server has deleted older ones.',
+  too_much_kept: 'Not sent: you keep as much on this server as one person may. Whoever runs the server can give you more room.',
+  no_room_for_files: 'Not sent: the server has no room for files right now. Messages still go. Try this one again later.',
+  server_full: 'Not sent yet: the server has no room right now. It goes by itself once there is.',
   too_large: 'Not sent: the server doesn’t take a file this large.',
   other: 'Not sent.',
 }
@@ -191,12 +194,12 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, w
         )}
         {item.warning && isMessage && <p className="warning"><ShieldAlert size={13} aria-hidden /> {WARNINGS[item.warning] ?? 'Something about this message couldn’t be checked.'}</p>}
         {item.state === 'waiting' && item.problem && (
-          <p className="warning"><Clock3 size={13} aria-hidden /> {(PROBLEMS[item.problem] ?? PROBLEMS.other).replace(/^Not sent( yet)?/, 'The others don’t have your change yet')}</p>
+          <p className="warning"><Clock3 size={13} aria-hidden /> {(PROBLEMS[item.problem] ?? PROBLEMS.other).replace(/^Not sent( yet)?/, item.event ? 'The others don’t have your change yet' : '$&')}</p>
         )}
         {item.state === 'failed' && (
           <p className="warning failed" role="alert">
             <TriangleAlert size={13} aria-hidden /> {PROBLEMS[item.problem ?? 'other']}
-            {!over && <button type="button" onClick={() => attempt(run('timeline.retry', which))}><RotateCcw size={12} aria-hidden /> Try again</button>}
+            {!over && !['file_missing', 'too_large'].includes(item.problem ?? '') && <button type="button" onClick={() => attempt(run('timeline.retry', which))}><RotateCcw size={12} aria-hidden /> Try again</button>}
             <button type="button" onClick={cancel}>Remove</button>
           </p>
         )}

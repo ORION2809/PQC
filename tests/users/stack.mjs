@@ -207,6 +207,12 @@ async function line(ports, seed, port = 0) {
     }
     // 'nolist': only the news fail, each time.
     if (me.mode === 'nolist' && /\/sync(\?|$)/.test(request.url)) { me.counts.nolist = (me.counts.nolist ?? 0) + 1; request.resume(); return void answer.writeHead(500, { 'content-type': 'application/json' }).end('{"errcode":"M_UNKNOWN","error":"Internal server error"}') }
+    // 'full': the server's disk is nearly full, and what stands before it takes nothing.
+    if (me.mode === 'full' && ['PUT', 'POST'].includes(request.method) && /\/(send|upload|account_data|tags)\//.test(request.url)) { request.resume(); return void answer.writeHead(403, { 'content-type': 'application/json' }).end('{"errcode":"M_RESOURCE_LIMIT_EXCEEDED","error":"This server has no room right now","admin_contact":""}') }
+    // 'share': this one person keeps as much there as they may.
+    if (me.mode === 'share' && ['PUT', 'POST'].includes(request.method) && /\/(send|account_data|tags)\//.test(request.url)) { request.resume(); return void answer.writeHead(403, { 'content-type': 'application/json' }).end('{"errcode":"M_RESOURCE_LIMIT_EXCEEDED","error":"You keep as much on this server as one person may","admin_contact":""}') }
+    // 'nofiles': it's less full, and takes only files no more.
+    if (me.mode === 'nofiles' && request.method === 'POST' && /\/_matrix\/media\//.test(request.url)) { request.resume(); return void answer.writeHead(403, { 'content-type': 'application/json' }).end('{"errcode":"M_RESOURCE_LIMIT_EXCEEDED","error":"This server has no room for files right now","admin_contact":""}') }
     // 'nobackup': only the keys that go into the backup don't get there.
     if (me.mode === 'nobackup' && request.method === 'PUT' && /\/room_keys\/keys/.test(request.url)) { me.counts.nobackup = (me.counts.nobackup ?? 0) + 1; request.resume(); return void answer.writeHead(502, { 'content-type': 'text/html' }).end('<h1>Bad gateway</h1>') }
     // 'nohistory': everything but what was said before.

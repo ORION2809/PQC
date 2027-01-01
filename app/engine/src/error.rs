@@ -29,7 +29,7 @@ impl Error {
     }
     /// The server didn't answer or was in trouble. A little later it may be different.
     pub(crate) fn is_for_now(&self) -> bool {
-        ["offline", "server", "slow_down"].contains(&self.code)
+        ["offline", "server", "slow_down", "server_full"].contains(&self.code)
     }
     /// Nobody knows whether the server did it. It can have, and only its answer got lost, or was held back.
     pub(crate) fn may_have_worked(&self) -> bool {
@@ -173,7 +173,18 @@ fn from_http(error: &matrix_sdk::HttpError) -> Error {
             Error::new("slow_down", "Too many tries. Wait a little and try again.")
         }
         Some(ErrorKind::ResourceLimitExceeded { .. } | ErrorKind::UserLimitExceeded { .. }) => {
-            Error::new("no_room", "The server has no room for this right now.")
+            // What one person keeps there takes weeks to get less, and isn't for now.
+            let words = error.to_string();
+            if words.contains("server has no room") {
+                let code = if words.contains("for files") {
+                    "no_room"
+                } else {
+                    "server_full"
+                };
+                Error::new(code, "The server has no room for this right now.")
+            } else {
+                Error::new("no_room", "The server takes no more from you for now.")
+            }
         }
         Some(ErrorKind::NotFound) => Error::new("not_found", "The server doesn’t know that."),
         Some(_) if is_in_trouble(error) => trouble(),

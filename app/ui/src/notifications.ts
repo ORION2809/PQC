@@ -78,13 +78,20 @@ export function useNotifications(state: AppState) {
         // The new one takes its place.
         // On a phone it would make itself heard, also when the person has just wiped the other one away.
         if (!older || PHONE) takeBack(id)
-        else if (notify.get().show_content) show(room, me, true)
+        else if (notify.get().show_content && !SYSTEM_KEEPS_THEM) show(room, me, true)
         else one.at = room.at ?? 0
       }
       for (const [id, one] of calls) {
         const room = list.find((room) => room.id === id)
         // It counts as new a moment after it was shown, and until it was seen on any device.
         if (room?.mentions) one.counted = true
+        // “A call goes on” says what isn't true any more.
+        if (one.goesOn && room?.in_call) one.wasOn = true
+        if (one.goesOn && one.wasOn && room && !room.in_call && !ringing.get().some((ring) => ring.room === id)) {
+          endCall(id)
+          if (missedCall(room)) showCall(room, 'Missed call')
+          continue
+        }
         // The caller can have written since, and then the last thing there isn't the call any more.
         else if (((one.counted && !room?.unread) || !room) && !ringing.get().some((ring) => ring.room === id)) endCall(id)
       }
@@ -106,7 +113,7 @@ export function useNotifications(state: AppState) {
         if (known !== undefined && newer && room.unread <= known) {
           opened.delete(room.id)
           const one = shown.get(room.id)
-          if (one && !PHONE && notify.get().show_content && isForNow(room)) show(room, me, true)
+          if (one && !PHONE && !SYSTEM_KEEPS_THEM && notify.get().show_content && isForNow(room)) show(room, me, true)
           else if (one) one.at = room.at ?? 0
           continue
         }
@@ -123,7 +130,8 @@ export function useNotifications(state: AppState) {
         else if (isNew && (room.invited || at !== (room.at ?? 0)) && isForNow(room)) announce(room, me)
         else if (isNew && room.preview?.own && room.unread > (old?.unread ?? 0)) lookAgain(room.id, me)
         // A correction makes no sound. A phone would make one, so there the first words stay.
-        else if (!PHONE && !later.has(room.id) && at !== undefined && (shown.get(room.id)?.changed ?? at) < (room.preview?.changed_at ?? 0) && room.preview?.content.edited && notify.get().show_content && isForNow(room)) show(room, me, true)
+        // Windows and a Mac would show a second one beside the first.
+        else if (!PHONE && !SYSTEM_KEEPS_THEM && !later.has(room.id) && at !== undefined && (shown.get(room.id)?.changed ?? at) < (room.preview?.changed_at ?? 0) && room.preview?.content.edited && notify.get().show_content && isForNow(room)) show(room, me, true)
       }
       before = new Map(list.map((room) => [room.id, room]))
     })
@@ -136,10 +144,11 @@ export function useNotifications(state: AppState) {
   // Somebody knows the password, and nobody may look at the app for days.
   const signIns = state.sign_ins?.map((one) => one.id).join()
   const warned = useRef('')
+  const isNewOne = () => signIns!.split(',').some((id) => !warned.current.split(',').includes(id))
   const warn = () => post({ id: SIGNED_IN, name: 'Nacre' } as RoomSummary, 'Somebody signed in to your account on another device.', SIGNED_IN)
   useEffect(() => {
     if (signIns) {
-      if (signIns !== warned.current && !inView()) warn()
+      if (isNewOne() && !inView()) warn()
       warned.current = signIns
     } else if (['ready', 'signed_out'].includes(state.phase)) {
       // A locked app doesn't know of them, and that says nothing.
@@ -290,6 +299,8 @@ function show(room: RoomSummary, me: string, quiet = false) {
   const body = room.invited
     ? 'New invitation'
     : show_content && !room.preview?.own && !(closedAfter.has(room.id) && closedAfter.get(room.id) === room.at)
+      // A call can have come after the message. It rings for itself, and nobody would know that somebody wrote.
+      && room.preview?.content.kind !== 'call'
       ? `${room.preview?.content.kind === 'message' ? wrote(room, room.preview) : ''}${gist(room.preview?.content, me, room.preview?.sender, room.preview?.name)}`
       : 'New message'
   const close = post(room, body, room.id, quiet)
@@ -329,10 +340,12 @@ export function showCall(room: RoomSummary, body: string, rings = false): boolea
   // Turned off in Android's settings: it would ring, and nothing would say why.
   if (window.NacreScreen?.shows?.('calls') === false) return false
   const close = post(room, body, `call ${room.id}`, false, rings)
-  if (close) calls.set(room.id, { close, counted: false, room, body })
+  // It can be counted already, and the next thing that is heard of it is that it was read elsewhere.
+  if (close) calls.set(room.id, { close, counted: Boolean(room.mentions), room, body, goesOn: body === GOES_ON, wasOn: room.in_call })
   return Boolean(close)
 }
-const calls = new Map<string, { close: () => void; counted: boolean; room: RoomSummary; body: string; older?: boolean }>()
+const calls = new Map<string, { close: () => void; counted: boolean; room: RoomSummary; body: string; older?: boolean; goesOn?: boolean; wasOn?: boolean }>()
+export const GOES_ON = 'A call goes on. You can still join it.'
 
 /** Someone answered or declined, here or on another device. Then nothing rings any more. */
 export function endCall(room: string) {
@@ -361,7 +374,8 @@ function post(room: RoomSummary, body: string, tag: string, quiet = false, stays
   const from = room.invited ? room.inviter?.user_id : twin ? whose(room) : undefined
   const title = !show_content ? 'Nacre' : from ? `${room.name} (${from})` : room.name
   // Without a name for the sound, Windows and a Mac show it in silence.
-  const sound = !quiet && inApp && !PHONE && !LINUX && { sound: /Windows/.test(navigator.userAgent) ? 'Default' : 'NSUserNotificationDefaultSoundName' }
+  // On Linux it's the name of a sound that most desktops have.
+  const sound = !quiet && inApp && !PHONE && LINUX ? { sound: 'message-new-instant' } : !quiet && inApp && !PHONE && { sound: /Windows/.test(navigator.userAgent) ? 'Default' : 'NSUserNotificationDefaultSoundName' }
   const words = { body: LINUX ? unmarked(body) : body, ...(PHONE && !APPLE_TOUCH && { largeBody: body }), tag, silent: quiet, ...sound }
   if (!inApp) {
     const note = new Notification(title, { ...words, icon: './icon.svg' })

@@ -143,6 +143,28 @@ use crate::config::RequestConfig;
 /// Where it's noted for the app that the store was from a copy.
 #[cfg(feature = "post-quantum")]
 const WENT_BACK: &[u8] = b"went_back";
+
+/// The keys of a new device, in requests that a slow line gets through: first
+/// the device, its fallback key and a few one-time keys, then the rest. The last
+/// one comes apart, for its answer.
+#[cfg(feature = "post-quantum")]
+fn in_parts(
+    request: &upload_keys::v3::Request,
+) -> (Vec<upload_keys::v3::Request>, upload_keys::v3::Request) {
+    const FIRST: usize = 5;
+    const MORE: usize = 15;
+
+    let mut keys = request.one_time_keys.clone().into_iter().peekable();
+    let mut last = request.clone();
+    last.one_time_keys = keys.by_ref().take(FIRST).collect();
+    let mut parts = Vec::new();
+    while keys.peek().is_some() {
+        let mut next = upload_keys::v3::Request::new();
+        next.one_time_keys = keys.by_ref().take(MORE).collect();
+        parts.push(std::mem::replace(&mut last, next));
+    }
+    (parts, last)
+}
 pub use crate::error::RoomKeyImportError;
 
 /// Error type describing failures that can happen while exporting a
@@ -912,6 +934,18 @@ impl Client {
             one_time_key_count = request.one_time_keys.len(),
             "Uploading public encryption keys",
         );
+
+        // Not upstream: a one-time key with both signatures takes 7 KB, and a new
+        // device has fifty. On a slow line one request with all of them never got
+        // through in time, and nobody could approve the device or write to it. So
+        // the device itself goes first, with a few. The server takes those twice
+        // that it has already, if one of these requests fails.
+        #[cfg(feature = "post-quantum")]
+        let (parts, request) = in_parts(request);
+        #[cfg(feature = "post-quantum")]
+        for part in parts {
+            self.send(part).await?;
+        }
 
         let response = self.send(request.clone()).await?;
         self.mark_request_as_sent(request_id, &response).await?;
@@ -3349,6 +3383,47 @@ mod tests {
         let missed = tell().await.unwrap();
         assert_eq!(missed.len(), 1);
         assert_eq!(missed[0].1, id);
+    }
+
+    /// A slow line doesn't get all keys of a new device through at once.
+    #[cfg(feature = "post-quantum")]
+    #[test]
+    fn test_many_keys_go_in_parts_and_the_device_first() {
+        use ruma::api::client::keys::upload_keys;
+
+        let keys = |count: u8| {
+            let mut request = upload_keys::v3::Request::new();
+            request.one_time_keys = (0..count)
+                .map(|n| {
+                    let id = format!("signed_curve25519:K{n:03}").try_into().unwrap();
+                    (id, ruma::serde::Raw::new(&json!({})).unwrap().cast_unchecked())
+                })
+                .collect();
+            request.device_keys =
+                Some(ruma::serde::Raw::new(&json!({})).unwrap().cast_unchecked());
+            request
+        };
+        let all = keys(50);
+        let (parts, last) = super::in_parts(&all);
+        let parts: Vec<_> = parts.into_iter().chain([last]).collect();
+        assert_eq!(
+            parts.iter().map(|part| part.one_time_keys.len()).collect::<Vec<_>>(),
+            [5, 15, 15, 15]
+        );
+        assert_eq!(
+            parts.iter().map(|part| part.device_keys.is_some()).collect::<Vec<_>>(),
+            [true, false, false, false]
+        );
+        let sent: Vec<_> = parts.iter().flat_map(|part| part.one_time_keys.keys()).collect();
+        assert!(sent.into_iter().eq(all.one_time_keys.keys()));
+
+        // And a few, or none, are one request as before.
+        for count in [0, 5] {
+            let (parts, last) = super::in_parts(&keys(count));
+            assert!(parts.is_empty());
+            assert!(last.device_keys.is_some());
+            assert_eq!(last.one_time_keys.len(), usize::from(count));
+        }
     }
 
     #[async_test]

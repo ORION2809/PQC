@@ -69,11 +69,37 @@ pub(crate) struct Reads {
     kept: AtomicBool,
 }
 
+/// How far this person had read, as the server knows it, and as only this device does.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ReadTo {
+    known: Option<OwnedEventId>,
+    untold: Option<OwnedEventId>,
+}
+
+impl ReadTo {
+    /// Whether somebody has read further since on another device.
+    pub(crate) fn is_passed(&self, room: &Room) -> bool {
+        let now = known(room);
+        self.known.is_some() && now != self.known && (now.is_none() || now != self.untold)
+    }
+}
+
 pub(crate) fn known(room: &Room) -> Option<OwnedEventId> {
     room.read_receipts().latest_active.map(|last| last.event_id)
 }
 
 impl Reads {
+    pub(crate) fn read_to(&self, room: &Room) -> ReadTo {
+        let untold = self
+            .all()
+            .get(room.room_id())
+            .map(|read| read.event.clone());
+        ReadTo {
+            known: known(room),
+            untold,
+        }
+    }
+
     /// Also when the server's word on it isn't here yet.
     pub(crate) fn is_marked(&self, room: &Room) -> bool {
         let flags = self.flags.lock().expect("not poisoned");
