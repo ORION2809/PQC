@@ -466,7 +466,8 @@ export const MOVES = {
         const event = [...c.book.events].filter(([, key]) => key.endsWith(` ${token}`)).map(([id]) => id)
         const sent = [...(c.book.server?.() ?? new Map()).values()].flat().find((one) => event.includes(one.id))?.at
         const began = Date.now(), engine = [await ask()]; engine.push(`after ${Date.now() - began} ms`); await wait(20_000); engine.push(await ask())
-        return { finding: 'search-misses', words: 'Search finds nothing for a word that this person wrote themselves', seen: { word, token, stands, list, sent: sent ? c.book.now() - sent : null, engine } }
+        const own = await g.page.evaluate(([room, token]) => window.ear.run('timeline.open', { room }).then((one) => one.items.filter((item) => item.text?.includes(token)).map(({ event, state, at, expires }) => ({ event, state, at, expires })), (one) => one.message), [room, token]).catch((error) => error.message)
+        return { finding: 'search-misses', words: 'Search finds nothing for a word that this person wrote themselves', seen: { word, token, own, stands, list, sent: sent ? c.book.now() - sent : null, engine } }
       }
     },
   },

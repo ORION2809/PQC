@@ -1083,8 +1083,10 @@ impl RoomSendQueue {
             // Try to apply dependent requests now; those applying to previously
             // failed attempts (local echoes) would succeed now.
             let mut new_updates = Vec::new();
-            // One task does that. What waits for a file to be there isn't a file itself.
-            if lane == Lane::Rest
+            // What is there once a file is through can be the next part of the same one, and that goes
+            // before any other file.
+            let is_through = std::mem::take(&mut sent_one);
+            if (lane == Lane::Rest || is_through)
                 && let Err(err) = queue.apply_dependent_requests(&mut new_updates).await
             {
                 warn!("errors when applying dependent requests: {err}");
@@ -1093,7 +1095,7 @@ impl RoomSendQueue {
                 // One file can wait for another, or for what was just sent.
                 Lane::Rest => bells.files.notify_one(),
                 // It's over with one, and its message can go out.
-                Lane::Files if std::mem::take(&mut sent_one) => bells.rest.notify_one(),
+                Lane::Files if is_through => bells.rest.notify_one(),
                 Lane::Files => (),
             }
 
@@ -2066,7 +2068,12 @@ impl BeingSentInfo {
 
 /// What is being sent at the moment: no more than one of each [`Lane`].
 #[derive(Default)]
-struct BeingSent(Vec<BeingSentInfo>);
+struct BeingSent(
+    Vec<BeingSentInfo>,
+    /// When each request was first tried. On a line that breaks again and again a file begins anew
+    /// every few seconds.
+    HashMap<OwnedTransactionId, Instant>,
+);
 
 impl BeingSent {
     fn get(&self, transaction_id: &TransactionId) -> Option<&BeingSentInfo> {
@@ -2237,11 +2244,17 @@ impl QueueStorage {
                 if next.is_none() {
                     return Ok(Next::Nothing);
                 }
-                let Some(info) = guard.being_sent.get(&first.transaction_id) else {
+                // Not always the first one: an older file can be tried again meanwhile.
+                let files = queued_requests.iter().filter(|request| is_file(request));
+                let since = files
+                    .filter_map(|file| guard.being_sent.get(&file.transaction_id))
+                    .map(|info| info.since)
+                    .min();
+                let Some(since) = since else {
                     // It's about to go. Whoever sends it says so.
                     return Ok(Next::Nothing);
                 };
-                let left = FILE_GOES_FIRST.saturating_sub(info.since.elapsed());
+                let left = FILE_GOES_FIRST.saturating_sub(since.elapsed());
                 if !left.is_zero() {
                     return Ok(Next::WaitFor(left));
                 }
@@ -2264,9 +2277,18 @@ impl QueueStorage {
                     "a previous request was still active while picking a new one"
                 );
             }
+            let is_there = |id: &OwnedTransactionId| {
+                queued_requests.iter().any(|request| request.transaction_id == *id)
+            };
+            guard.being_sent.1.retain(|id, _| is_there(id));
+            let since = *guard
+                .being_sent
+                .1
+                .entry(request.transaction_id.clone())
+                .or_insert_with(Instant::now);
             guard.being_sent.0.push(BeingSentInfo {
                 transaction_id: request.transaction_id.clone(),
-                since: Instant::now(),
+                since,
                 cancel_upload: cancel_upload_tx,
             });
 

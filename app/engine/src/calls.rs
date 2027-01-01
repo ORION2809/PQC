@@ -2173,14 +2173,19 @@ pub(crate) async fn was_in_one_since(room: &Room, then: u64) -> bool {
         let RawAnySyncOrStrippedState::Sync(event) = event else {
             return false;
         };
-        event
-            .get_field::<OwnedUserId>("sender")
-            .ok()
-            .flatten()
-            .as_deref()
-            == Some(room.own_user_id())
-            // Two people can call each other, and then the first one was in it before the other one's call came.
-            && came_at(&event).is_some_and(|at| at.saturating_add(SAME_MOMENT) >= then)
+        let sender = event.get_field::<OwnedUserId>("sender").ok().flatten();
+        if sender.as_deref() != Some(room.own_user_id()) {
+            return false;
+        }
+        let Some(came) = came_at(&event) else {
+            return false;
+        };
+        // Two people can call each other, and then the first one was in it before the other one's call came. Somebody who
+        // had given up by then missed it.
+        let content = event.get_field::<Value>("content").ok().flatten();
+        let changed = event.get_field::<u64>("origin_server_ts").ok().flatten();
+        let is_in = content.is_some_and(|content| content != json!({}));
+        came >= then || came.saturating_add(SAME_MOMENT) >= then && (is_in || changed >= Some(then))
     })
 }
 
