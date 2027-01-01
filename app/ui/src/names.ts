@@ -33,9 +33,14 @@ const WORDS = new RegExp(`[\\s${MARKED}]+`, 'u')
 /** Letters that look like one when they stand side by side. */
 const pairs = (name: string) => name.replaceAll('rn', 'm').replaceAll('vv', 'w').replaceAll('ci', 'd')
 
+const allRemembered: Map<string, unknown>[] = []
+/** They're the names of this person's contacts, and nothing of those stays while the app is locked. */
+export const forgetNames = () => allRemembered.forEach((known) => known.clear())
+
 /** The list of chats asks the same of each name whenever one message comes. */
 function remembered<T>(look: (name: string) => T) {
   const known = new Map<string, T>()
+  allRemembered.push(known)
   return (name: string): T => {
     const seen = known.get(name)
     if (seen !== undefined) return seen

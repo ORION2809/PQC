@@ -243,7 +243,7 @@ pub(crate) fn is_from_before<T>(until: Option<u64>, event: &Raw<T>, came: Option
     until.is_some_and(|until| at.is_some_and(|at| at <= until))
 }
 
-fn is_message(event: &TimelineEvent) -> bool {
+pub(crate) fn is_message(event: &TimelineEvent) -> bool {
     let state = event.raw().get_field::<Value>("state_key");
     state.ok().flatten().is_none()
 }

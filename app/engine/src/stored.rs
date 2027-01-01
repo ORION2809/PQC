@@ -211,7 +211,8 @@ impl Engine {
                         let mut deleted = Vec::new();
                         if let Some(room) = active.client.get_room(&id) {
                             for event in &events {
-                                deleted.extend(engine.look_at(&active, &room, event).await);
+                                let message = engine.look_at(&active, &room, event).await;
+                                deleted.extend(message.map(|message| (message, event.clone())));
                             }
                             // Without that the next start looks at it again.
                             if !active.save_endings().await || !active.is_done_with(&id) {
@@ -415,18 +416,31 @@ impl Engine {
 
 /// Anyone can ask for a deletion, or be named as the one who did. The files and edits go when the
 /// message on this device did, which happens a moment later.
-async fn forget_once_deleted(active: Weak<Active>, room: Room, mut messages: Vec<OwnedEventId>) {
+///
+/// With each of them comes what asked for it. That is stored, so it counted. If the app was closed before the message
+/// went, or the disk was full, that is done now.
+async fn forget_once_deleted(
+    active: Weak<Active>,
+    room: Room,
+    mut messages: Vec<(OwnedEventId, TimelineEvent)>,
+) {
     for wait in [0, 1, 5, 30] {
         tokio::time::sleep(Duration::from_secs(wait)).await;
         let Some(active) = active.upgrade() else {
             return;
         };
         let mut waiting = Vec::new();
-        for message in messages {
+        for (message, asked) in messages {
+            if wait > 0
+                && is_whole_here(&room, &message).await
+                && let Err(error) = redact_as_stored(&active, &room, &asked).await
+            {
+                tracing::warn!("A deleted message is still here: {error}");
+            }
             if is_deleted_here(&room, &message).await {
                 active.forget_rest_of(&room, &message).await;
             } else {
-                waiting.push(message);
+                waiting.push((message, asked));
             }
         }
         messages = waiting;
@@ -437,9 +451,9 @@ async fn forget_once_deleted(active: Weak<Active>, room: Room, mut messages: Vec
     let Some(active) = active.upgrade() else {
         return;
     };
-    for message in messages {
-        // On a full disk, for example.
-        if is_whole_here(&room, &message).await {
+    for (message, asked) in messages {
+        // On a full disk, for example. Inside the encryption it asks for nothing.
+        if asked.encryption_info().is_none() && is_whole_here(&room, &message).await {
             active.is_not_done_with(&room);
         }
     }
@@ -448,7 +462,8 @@ async fn forget_once_deleted(active: Weak<Active>, room: Room, mut messages: Vec
 /// Whether this device has a message, and it isn't deleted.
 async fn is_whole_here(room: &Room, message: &EventId) -> bool {
     let here = on_this_device(room, message).await;
-    here.is_some_and(|here| !is_deleted(here.raw()))
+    // Of something like a name of the group a little stays.
+    here.is_some_and(|here| crate::gone::is_message(&here) && !is_deleted(here.raw()))
 }
 
 async fn redact_as_stored(

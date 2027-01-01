@@ -1,4 +1,5 @@
 /** What the interface knows, kept current by the engine's events. */
+import { forgetNames } from './names'
 import { countsAsUnread, exactly, shortName } from './format'
 import { useEffect, useSyncExternalStore } from 'react'
 import { type Change, changed } from './changes'
@@ -965,6 +966,9 @@ function forget() {
   life++
   wentBack.set(false)
   searched.set('')
+  forgetNames()
+  // Whoever unlocks it is reminded that there's no recovery key.
+  recoveryLater.set(false)
   forgetMedia()
   if (saving) clearTimeout(saving.timer)
   saving = null

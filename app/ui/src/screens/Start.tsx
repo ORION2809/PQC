@@ -270,7 +270,7 @@ export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
         </ul>
         <Button look="main" wide busy={busy} onClick={() => create()}>Create recovery key</Button>
         {app.get().recovery_made && !busy && <button type="button" className="link" onClick={() => setHas(true)}>I already kept the one from before</button>}
-        {(offline || refused) && hasChats && !inSettings && !busy && <button type="button" className="link" onClick={() => { recoveryLater.set(true); onDone?.(false) }}>{offline ? 'Look at your chats until there’s a connection' : 'Look at your chats, and try again later'}</button>}
+        {(offline || refused) && hasChats && !inSettings && !busy && <button type="button" className="link" onClick={() => { recoveryLater.set(true); if (!offline) setTimeout(remind, REMINDS); onDone?.(false) }}>{offline ? 'Look at your chats until there’s a connection' : 'Look at your chats, and try again later'}</button>}
         {!inSettings && !busy && <SignOut noKey />}
         {has && <KeptBefore onClose={() => setHas(false)} onKept={(state) => { setHas(false); recoveryKept.set(true); takeIn(state); onDone?.(true) }} />}
         {asking && <Prove title="Make a new recovery key" action="Go on" onDone={(proven) => { setAsking(false); if (proven) void create(asking === 'without') }} />}
@@ -346,6 +346,10 @@ export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
     </Frame>
   )
 }
+
+/** Without a working key the older messages are gone with the phone. So whoever put it off is asked again, but not in a call. */
+const REMINDS = 6 * 3600_000
+const remind = () => void import('../call').then(({ inCall }) => { if (inCall()) setTimeout(remind, 600_000); else recoveryLater.set(false) })
 
 /** The app was closed or locked after the key was saved, and before anybody could say so. */
 function KeptBefore({ onClose, onKept }: { onClose: () => void; onKept: (state: AppState) => void }) {

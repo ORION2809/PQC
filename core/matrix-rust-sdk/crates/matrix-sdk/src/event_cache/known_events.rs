@@ -1784,7 +1784,7 @@ pub(super) mod tests {
         ];
         room_cache.state().write().await.unwrap().save_events(events.clone()).await.unwrap();
         let sender = &cache.inner.linked_chunk_update_sender;
-        sender.will_store(room.room_id()).await;
+        sender.will_store(room.room_id(), None).await;
         sender.send_to_search_index(room.room_id().to_owned(), events);
         for _ in 0..100 {
             if finds("harbour").await + finds("ferry").await == 2 {

@@ -1594,7 +1594,7 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         }
 
         #[cfg(feature = "experimental-search")]
-        self.linked_chunk_update_sender.will_store(&self.state.room_id).await;
+        self.linked_chunk_update_sender.will_store(&self.state.room_id, None).await;
         let mut news = Vec::new();
         let mut result = Ok(());
         for (event_id, redaction) in due {

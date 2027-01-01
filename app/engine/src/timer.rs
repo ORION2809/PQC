@@ -139,9 +139,22 @@ async fn note(room: &Room, said_now: Said) -> Result<bool> {
     hear(&room.client(), room.room_id(), said_now).await
 }
 
+/// Whoever changes what was said last takes turns.
+static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// That doesn't count here any more, unless something newer was said.
+async fn unlearn(room: &Room, known: &Said) -> Result<()> {
+    let _turn = TURN.lock().await;
+    if said(room).await?.as_ref() == Some(known) {
+        let store = room.client();
+        let store = store.state_store();
+        store.remove_custom_value(&key(room.room_id())).await?;
+    }
+    Ok(())
+}
+
 /// The same if another device of this user knows it. The chat may not be here yet.
 pub(crate) async fn hear(client: &Client, room: &RoomId, said_now: Said) -> Result<bool> {
-    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _turn = TURN.lock().await;
     let before = said_in(client, room).await?;
     if !said_now.is_news(before.as_ref(), words_until()) {
@@ -209,8 +222,15 @@ pub(crate) async fn say_again(room: &Room) {
 
 /// Somebody was taken out, and has just accepted to be in it again. What was said meanwhile can't be read here,
 /// and only an admin could say it again. So they begin with what stands there, as everybody does who comes new.
-/// It counts right after what was known, so that each later word of an admin is newer.
+///
+/// Only the server says what that is, so it isn't noted as if somebody had said it: this user's messages would tell the
+/// others, and the server could switch it off for everybody. What they knew is forgotten instead, and the next word of
+/// whoever may set it counts.
 pub(crate) async fn begin_again(room: Room) {
+    // Nobody is taken out of a chat for two.
+    if crate::rooms::other_person(&room).await.is_some() {
+        return;
+    }
     // Nobody who is new here knows anything, and what they hear from now on holds.
     let Ok(Some(known)) = said(&room).await else {
         return;
@@ -224,16 +244,20 @@ pub(crate) async fn begin_again(room: Room) {
         if said != known {
             return;
         }
-        if matches!(is_behind(&room, &setting).await, Ok(true)) {
-            let now = Said {
-                seconds: setting.seconds.unwrap_or(0),
-                at: said.at.saturating_add(1),
-            };
-            if let Err(error) = note(&room, now).await {
-                tracing::warn!("The older time for messages stays in a chat: {error}");
-            }
-            return;
+        if !matches!(is_behind(&room, &setting).await, Ok(true)) {
+            continue;
         }
+        // The server can show a chat as an invitation that this user never left.
+        if !matches!(
+            crate::let_in::was_let_in_since(&room, known.at).await,
+            Ok(true)
+        ) {
+            continue;
+        }
+        if let Err(error) = unlearn(&room, &known).await {
+            tracing::warn!("The older time for messages stays in a chat: {error}");
+        }
+        return;
     }
 }
 

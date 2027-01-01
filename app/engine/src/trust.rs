@@ -3176,7 +3176,7 @@ fn secret_storage(error: impl std::fmt::Display) -> Error {
     tracing::warn!("Secret storage: {error}");
     Error::new(
         "recovery",
-        "The recovery key couldn’t be set up. Try again.",
+        "The recovery key couldn’t be set up. Try again. Until that works, the one from before may open nothing.",
     )
 }
 
