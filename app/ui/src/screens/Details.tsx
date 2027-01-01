@@ -2,11 +2,12 @@ import { Ban, Camera, Crown, Hourglass, LogOut, MessageCircle, Pencil, ShieldAle
 import { useEffect, useRef, useState } from 'react'
 import { Avatar, Button, Confirm, Dialog, Empty, Field, IconButton, Menu, onEnter, Row, useChooser } from '../parts/basics'
 import { call, leaveCall } from '../call'
-import { code, run } from '../engine'
+import { code, run, words } from '../engine'
+import { CLOSED } from '../phase'
 import { people, disappearChoices, keysMissing, disappearWords, shortName } from '../format'
 import { portrait } from '../media'
 import { byName, folded } from '../names'
-import { attempt, identities, leaving, openChat, openRoom, say, underWay, stillWaits, useStore } from '../store'
+import { app, attempt, identities, inviteLeft, isGoingOut, isOfTheLock, leaving, openChat, openRoom, say, underWay, stillWaits, useStore } from '../store'
 import type { Keys, Person, RoomInfo, RoomSummary } from '../types'
 import { NobodyYet, PersonRow, Said, usePeople } from './NewChat'
 
@@ -41,8 +42,9 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
   const [menu, setMenu] = useState<{ person: Person; x: number; y: number } | null>(null)
   const picture = useRef<HTMLInputElement>(null)
   const [looksFor, found] = useChooser()
-  /** What is on its way to the server: a new picture, or a time for messages. */
-  const [sending, setSending] = useState<'picture' | number | null>(null)
+  /** What is on its way to the server. A picture can take a minute, and the time for messages doesn't wait for that. */
+  const [picturing, setPicturing] = useState(false)
+  const [timing, setTiming] = useState<number | null>(null)
   // Whoever wrote something and left can still be blocked.
   const other = info?.direct ? (info.people.find((person) => !person.me) ?? (room.contact ? { user_id: room.contact, name: room.name } as Person : undefined)) : undefined
   const contact = useContact(other?.user_id)
@@ -53,6 +55,8 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
     panel.current?.focus()
     return () => void (before?.isConnected && document.activeElement === document.body && before.focus())
   }, [Boolean(info)])
+  // Whoever was just removed had it, and their row is gone.
+  useEffect(() => { if (!asking && !menu && document.activeElement === document.body) panel.current?.focus() }, [asking, menu])
   if (!info) {
     return (
       <aside ref={panel} tabIndex={-1} className="details" aria-label="Chat details" onKeyDown={(event) => event.key === 'Escape' && onClose()}>
@@ -108,20 +112,20 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
         <div className="details-head">
           <span className="with-camera" data-verified={Boolean(other && contact?.verified)}>
             <Avatar name={info.name} seed={room.contact ?? room.id} url={room.avatar} size={96} />
-            {!info.direct && info.can.rename && <IconButton icon={Camera} label="Change the picture" look="camera" size={16} busy={sending === 'picture'} onClick={() => looksFor(picture.current)} />}
+            {!info.direct && info.can.rename && <IconButton icon={Camera} label="Change the picture" look="camera" size={16} busy={picturing} onClick={() => looksFor(picture.current)} />}
             <input ref={picture} type="file" accept="image/*" hidden onChange={async (event) => {
               const file = event.target.files?.[0]
               found()
               // Or choosing the same one again, after it didn't work out, would say nothing.
               event.target.value = ''
               if (!file) return
-              setSending('picture')
+              setPicturing(true)
               const ready = await attempt(portrait(file))
               if (ready) await change(ready)
-              setSending(null)
+              setPicturing(false)
             }} />
           </span>
-          {!info.direct && info.can.rename && room.avatar && <button type="button" className="link" disabled={sending === 'picture'} onClick={async () => { setSending('picture'); await change({ picture: '' }); setSending(null) }}>Remove the picture</button>}
+          {!info.direct && info.can.rename && room.avatar && <button type="button" className="link" disabled={picturing} onClick={async () => { setPicturing(true); await change({ picture: '' }); setPicturing(false) }}>Remove the picture</button>}
           <h3>{info.name}{!info.direct && info.can.rename && <IconButton icon={Pencil} label="Rename" size={15} onClick={() => setAsking('rename')} />}</h3>
           {other && <p className="mono">{other.user_id}</p>}
         </div>
@@ -158,7 +162,8 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
           </section>
         )}
         <section className="card">
-          {other && <Row icon={Ban} title={`Block ${other.name ?? shortName(other.user_id)}`} danger onClick={() => setAsking('block')} />}
+          {other && room.blocked && <Row icon={Ban} title={`Unblock ${other.name ?? shortName(other.user_id)}`} onClick={async () => { await underWay('Unblocking…', run('people.block', { user: other.user_id, on: false })); await onChange() }} />}
+          {other && !room.blocked && <Row icon={Ban} title={`Block ${other.name ?? shortName(other.user_id)}`} danger onClick={() => setAsking('block')} />}
           <Row icon={LogOut} title={gone ? 'Delete chat' : 'Leave group'} danger onClick={() => setAsking('leave')} />
         </section>
       </div>
@@ -235,14 +240,14 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
           <p>New messages go from everyone’s devices this long after they were sent, read or not. The server keeps the locked text about a day longer, and locked files until it deletes them anyway. Someone can still keep a copy: a screenshot, a forwarded message, or a notification on a computer.</p>
           <div className="choices" role="radiogroup" aria-label="Keep messages for">
             {disappearChoices.map(([seconds, label]) => (
-              <button key={seconds} type="button" role="radio" aria-checked={(info.disappearing ?? 0) === seconds} disabled={sending !== null} aria-busy={sending === seconds} onClick={async () => {
+              <button key={seconds} type="button" role="radio" aria-checked={(info.disappearing ?? 0) === seconds} disabled={timing !== null} aria-busy={timing === seconds} onClick={async () => {
                 // Everybody would read that it was changed.
                 if ((info.disappearing ?? 0) === seconds) return over()
-                setSending(seconds)
+                setTiming(seconds)
                 await change({ disappearing: seconds })
-                setSending(null)
+                setTiming(null)
                 over()
-              }}>{sending === seconds && <span className="spinner" aria-hidden />} {label}</button>
+              }}>{timing === seconds && <span className="spinner" aria-hidden />} {label}</button>
             ))}
           </div>
         </Dialog>
@@ -280,6 +285,8 @@ function Rename({ now, onDone }: { now: string; onDone: (name: string | null) =>
   const [busy, setBusy] = useState(false)
   const save = async () => {
     if (busy || !name.trim()) return
+    // Everybody would read that it was changed.
+    if (name.trim() === now.trim()) return void onDone(null)
     setBusy(true)
     await onDone(name)
     setBusy(false)
@@ -296,25 +303,40 @@ function Invite({ room, already, onClose }: { room: string; already: Person[]; o
   /** One after the other: somebody who adds twenty people doesn't wait for each. */
   const [busy, setBusy] = useState<string[]>([])
   const [added, setAdded] = useState<string[]>([])
+  /** Why somebody couldn't be added. It stands there until it's tried again, since others go through after it. */
+  const [refused, setRefused] = useState<Record<string, { name: string; why: string }>>({})
+  const open = useRef(true)
+  useEffect(() => { open.current = true; return () => { open.current = false } }, [])
   const last = useRef(Promise.resolve())
   const { people: found, lost, more } = usePeople(query, already)
   const people = found?.filter((person) => added.includes(person.user_id) || !already.some((one) => one.user_id === person.user_id))
   const invite = (person: Person) => {
     const { user_id: user } = person
     if (busy.includes(user) || added.includes(user)) return
+    const name = person.name ?? shortName(user)
     setBusy((all) => [...all, user])
-    last.current = last.current.then(async () => {
-      if (await attempt(run('rooms.invite', { room, user }).then(() => true))) {
-        say(`Invited ${person.name ?? shortName(user)}`)
+    setRefused(({ [user]: _, ...others }) => others)
+    // When the app is closed, the person is asked about those that still wait.
+    last.current = isGoingOut(last.current.then(async () => {
+      try {
+        if (CLOSED.includes(app.get().phase)) return inviteLeft()
+        await run('rooms.invite', { room, user })
         setAdded((all) => [...all, user])
+        if (!open.current) say(`Invited ${name}`)
+      } catch (error) {
+        if (isOfTheLock(error)) return inviteLeft()
+        setRefused((all) => ({ ...all, [user]: { name, why: words(error) } }))
+        if (!open.current) say(`${name}: ${words(error)}`, 'error')
+      } finally {
+        setBusy((all) => all.filter((one) => one !== user))
       }
-      setBusy((all) => all.filter((one) => one !== user))
-    })
+    }))
   }
   return (
     <Dialog title="Add people" onClose={onClose}>
       <p>They see what is written from now on, not what was said before.</p>
       <div className="search"><input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Name or @name:server" aria-label="Find people" autoFocus autoCapitalize="none" /></div>
+      {Object.entries(refused).map(([user, { name, why }]) => <p key={user} className="field-error" role="alert">{name} wasn’t added. {why}</p>)}
       <Said people={people ?? null} lost={lost} query={query} more={more} />
       <div className="people">
         {people?.map((person) => (

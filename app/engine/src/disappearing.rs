@@ -8,7 +8,10 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -16,7 +19,8 @@ use matrix_sdk::{
     Room,
     deserialized_responses::TimelineEvent,
     ruma::{
-        EventId, OwnedEventId, OwnedRoomId, RoomId, events::relation::RelationType, serde::Raw,
+        EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, RoomId,
+        events::relation::RelationType, serde::Raw,
     },
     send_queue::LocalEchoContent,
 };
@@ -246,6 +250,19 @@ pub(crate) async fn edits_what_is_over<T>(room: &Room, event: &Raw<T>) -> bool {
     seconds.is_some_and(|seconds| sent + seconds * 1000 <= crate::clock::there())
 }
 
+/// The same for a change that hasn't left this device.
+pub(crate) async fn changes_what_is_over<T>(
+    room: &Room,
+    content: &Raw<T>,
+    at: MilliSecondsSinceUnixEpoch,
+) -> bool {
+    let content: Value = content.deserialize_as_unchecked().unwrap_or_default();
+    match Raw::new(&json!({ "content": content, "origin_server_ts": at })) {
+        Ok(event) => edits_what_is_over(room, &event).await,
+        Err(_) => false,
+    }
+}
+
 /// This device's own copy of a message. Asking the server for one that isn't here would tell it which
 /// messages belong together, or what someone was looking for.
 pub(crate) async fn on_this_device(room: &Room, event: &EventId) -> Option<TimelineEvent> {
@@ -415,21 +432,24 @@ impl Engine {
         const ASKED_AGAIN: u64 = 15 * 60 * 1000;
         let (engine, weak) = (self.clone(), Arc::downgrade(active));
         active.spawn(async move {
-            let mut asked = 0;
+            let asked = Arc::new(AtomicU64::new(0));
             loop {
                 let Some(active) = weak.upgrade() else { return };
                 let wait = engine.end_what_is_over(&active).await;
                 // Not here: the server can take long for it, and what ends meanwhile would stay.
                 if matches!(active.sync.state().get(), SyncState::Running)
-                    && now().abs_diff(asked) > ASKED_AGAIN
+                    && now().abs_diff(asked.load(Ordering::Relaxed)) > ASKED_AGAIN
                     && let Ok(turn) = active.endings.online.clone().try_lock_owned()
                 {
-                    asked = now();
-                    let (engine, weak) = (engine.clone(), Arc::downgrade(&active));
+                    let (engine, weak, asked) =
+                        (engine.clone(), Arc::downgrade(&active), asked.clone());
                     active.spawn(async move {
                         let _turn = turn;
                         if let Some(active) = weak.upgrade() {
-                            engine.note_online(&active).await;
+                            // What didn't work is tried again with the next look.
+                            if engine.note_online(&active).await {
+                                asked.store(now(), Ordering::Relaxed);
+                            }
                         }
                     });
                 }

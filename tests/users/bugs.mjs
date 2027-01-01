@@ -11137,7 +11137,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
     },
   },
   B852: {
-    words: 'Files that come late, while the chat’s details or a call fill the phone’s screen, open a window that can’t be pressed, and neither can anything else. Only ending the app helps',
+    words: 'Files that come late, while the chat’s details fill the phone’s screen, open a window that can’t be pressed, and neither can anything else. Only ending the app helps',
     async run({ ben, pair }, c) {
       const seen = {}, files = ['late1', 'late2'].map((word) => file(c, 'text', word)), { page } = ben
       await ben.enter(pair); await ben.button('Chat details').click(); await wait(900); await page.getByTestId('files').setInputFiles(files); await until(async () => (await ben.look()).dialogs.length, 8000); await wait(900)
@@ -11145,6 +11145,87 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       seen.box = await page.getByRole('dialog').getByLabel('Caption').fill('words', { timeout: 3000 }).then(() => true, () => false); seen.sent = await press('Send'); seen.closed = Boolean(await until(async () => !(await ben.look()).dialogs.length, 8000)); seen.covered = await page.evaluate(() => document.querySelector('.conversation').inert)
       if (!seen.closed) { await ben.reload(); await ben.enter(pair) }
       return { there: !(seen.box && seen.sent && seen.closed && seen.covered), seen }
+    },
+  },
+  B853: {
+    words: 'Somebody starts over on a computer, approves their phone from there, and makes the new recovery key on the phone: the computer goes on asking for one, and when it opens again, it deletes the phone’s without a word',
+    async run(_, c) {
+      const lia = await c.add(`lia${Date.now() % 10000}`, ['desktop']), desk = lia.gadgets[0], seen = {}
+      await settings(desk, 'Account'); await desk.page.locator('.settings .row:not([role=switch])', { hasText: 'Someone saw my recovery key' }).click(); await desk.page.getByLabel('Your password').fill(PASSWORD); await desk.button('Get new keys').click()
+      const create = desk.button('Create recovery key'); if (!await create.waitFor({ timeout: 30_000 }).then(() => true, () => false)) return { there: null, seen: { step: 'no new keys' } }
+      const phone = await c.another(lia, 'small', `lia-new-${Date.now() % 1000}`, false), pictures = (g) => g.page.getByTestId('emoji').count()
+      await phone.button('Use another device').click(); await pressing(desk, 'Start', 40_000); await until(async () => (await pictures(desk)) && pictures(phone), 40_000); await wait(700); await pressing(phone, 'They match', 5000); await pressing(desk, 'They match', 5000)
+      if (!await until(async () => (await ask(phone, 'app.state')).protection?.device_approved, 40_000)) return { there: null, seen: { step: 'not approved' } }
+      await wait(3000); const { recovery_key, error } = await ask(phone, 'trust.create_recovery'); if (!recovery_key) return { there: null, seen: { step: 'no recovery key', error } }
+      seen.kept = (await ask(phone, 'trust.recovery_kept', { recovery_key })).error ?? true; lia.key = recovery_key
+      seen.goesOn = Boolean(await until(async () => !(await create.count()), 30_000)); await desk.engine.kill(); await wait(500); await desk.engine.up(); await desk.reload(); await wait(12_000)
+      const third = await c.another(lia, 'small', `lia-third-${Date.now() % 1000}`, false); seen.opens = (await ask(third, 'trust.unlock_recovery', { recovery_key })).error ?? true
+      return { there: !(seen.goesOn && seen.opens === true), seen }
+    },
+  },
+  B854: {
+    words: '“Add people”: one of several can’t be added. That’s said for a moment, and the others push it away, so whoever looks a little later takes all for added',
+    async run({ ann, ben, cleo }, c) {
+      const { page } = ann, seen = {}, room = await c.together(ann.owner, [ben.owner], `Grows too ${Date.now() % 1000}`), dave = (await c.add(`dave${Date.now() % 10000}`, ['phone'])).owner ?? null
+      await ann.enter(room); await ann.button('Chat details').first().click(); await page.locator('.details .row', { hasText: 'Add people' }).click(); const other = await tamper(ann, { 'rooms.invite': { error: { code: 'update_first', message: 'They have no approved device yet.' } } })
+      const press = async (user) => { await page.getByLabel('Find people').fill(user); await until(async () => (await page.locator('.dialog .person').count()) === 1, 8000); await page.locator('.dialog .person').first().click() }
+      await press(cleo.owner.user); await wait(800); await other.honest(); await page.getByLabel('Find people').fill(''); await wait(8500)
+      seen.says = await page.locator('.dialog').last().innerText(); await ann.page.keyboard.press('Escape'); await ann.tidy()
+      return { there: !/approved device/.test(seen.says), seen, dave: Boolean(dave) }
+    },
+  },
+  B855: {
+    words: 'A group that somebody is putting together is gone after a notification, a call or “Back” on the phone',
+    async run({ ben, ann, cleo }) {
+      const { page } = ben, seen = {}, pick = async (user) => { await page.getByLabel('Find people').fill(user); await until(async () => (await page.locator('.dialog .person').count()) === 1, 8000); await page.locator('.dialog .person').first().click(); await wait(300) }
+      await ben.home(); await ben.button('New chat').first().click(); await page.getByRole('dialog').getByText('New group').click(); await pick(ann.owner.user); await pick(cleo.owner.user); seen.picked = await page.locator('.picked button').count()
+      await ben.button('Next').click(); await page.getByLabel('Group name').fill('Lake house'); await wait(900); await page.evaluate(() => window.nacreBack()); await wait(600); seen.back = await page.locator('.picked button').count()
+      await page.evaluate(() => window.nacreBack()); await wait(600); seen.closed = !(await ben.look()).dialogs.length; if (!seen.closed) await ben.tidy()
+      await ben.button('New chat').first().click(); await wait(600); seen.again = await page.locator('.picked button').count(); await ben.button('Close').last().click().catch(() => {}); await wait(400)
+      await ben.button('New chat').first().click(); await wait(600); seen.over = await page.locator('.picked button').count(); await ben.tidy()
+      return { there: seen.picked === 2 ? seen.back !== 2 || seen.again !== 2 || seen.over !== 0 : null, seen }
+    },
+  },
+  B856: {
+    words: 'On a bad line somebody begins a new chat, and then opens an old one from “New chat”: it waits for the other one, for a minute or longer',
+    async run({ ann, ben, pair }, c) {
+      const seen = {}, fay = await c.add(`fay${Date.now() % 10000}`, ['phone']); await ask(ann, 'timeline.open', { room: pair }); await ask(ann, 'timeline.send', { room: pair, text: 'We talk here', mentions: [] }); await wait(1000)
+      ann.engine.line.set('hang'); const first = ask(ann, 'rooms.start_chat', { user: fay.user }); await wait(800)
+      const began = Date.now(), old = ask(ann, 'rooms.start_chat', { user: ben.owner.user }); seen.room = (await Promise.race([old, wait(6000).then(() => ({}))])).room === pair; seen.took = Date.now() - began; ann.engine.line.set('good'); await Promise.all([first, old])
+      return { there: !seen.room, seen }
+    },
+  },
+  B857: {
+    words: 'The details of a chat with somebody who is blocked offer to block them once more, and that deletes the chat',
+    async run(_, c) {
+      const gus = await c.add(`gus${Date.now() % 10000}`, ['desktop']), hana = await c.add(`hana${Date.now() % 10000}`, ['phone']), g = gus.gadgets[0], seen = {}, room = await c.together(gus, [hana])
+      await ask(g, 'people.block', { user: hana.user, on: true }); await g.enter(room); await g.button('Chat details').first().click(); await wait(1000); const row = (text) => g.page.locator('.details .row', { hasText: text })
+      seen.blocks = await row(/^Block /).count(); seen.unblocks = await row(/^Unblock /).count(); if (seen.unblocks) { await row(/^Unblock /).click(); seen.after = Boolean(await until(async () => await row(/^Block /).count(), 15_000)) }
+      return { there: !seen.unblocks || seen.blocks > 0 || !seen.after, seen }
+    },
+  },
+  B858: {
+    words: '“Back” on a phone goes from any page of the settings straight out of them, and not to the list of pages',
+    async run({ ben }) {
+      const seen = {}, { page } = ben; await settings(ben, 'Account'); await wait(900); await page.evaluate(() => window.nacreBack()); await wait(600); seen.list = await page.locator('.settings .row', { hasText: 'Appearance' }).count(); await wait(500)
+      await page.evaluate(() => window.nacreBack()); await wait(600); seen.out = !(await ben.look()).dialogs.length; await ben.tidy(); return { there: !(seen.list && seen.out), seen }
+    },
+  },
+  B859: {
+    words: 'Somebody asks another device to approve this one, and the system ends the page meanwhile. When they press it again nothing happens, for ten minutes',
+    async run(_, c) {
+      const ivy = await c.add(`ivy${Date.now() % 10000}`, ['desktop']), phone = await c.another(ivy, 'small', `ivy-new-${Date.now() % 1000}`, false), seen = {}; ivy.gadgets[0].engine.line.set('cut')
+      await phone.button('Use another device').click(); seen.first = Boolean(await until(async () => (await phone.look()).dialogs.length, 15_000)); await phone.reload(); await wait(1500); seen.gone = !(await phone.look()).dialogs.length
+      await pressing(phone, 'Use another device', 10_000); seen.again = Boolean(await until(async () => (await phone.look()).dialogs.length, 10_000)); ivy.gadgets[0].engine.line.set('good')
+      return { there: seen.first && seen.gone ? !seen.again : null, seen }
+    },
+  },
+  B860: {
+    words: 'With the keyboard, while a chat loads slowly: whoever opens its details meanwhile is taken out of them, into the text box',
+    async run({ ann, pair }) {
+      const seen = {}, inside = () => ann.page.evaluate(() => Boolean(document.activeElement?.closest('.details'))); await ann.home(); const other = await tamper(ann, { 'timeline.open': { wait: 2500 } })
+      try { await ann.page.locator('.chat-list .chat-row').filter({ hasText: 'Ben' }).first().click(); await ann.button('Chat details').first().press('Enter'); seen.before = Boolean(await until(inside, 2000)); await ann.field.waitFor({ timeout: 10_000 }); await wait(500); seen.after = await inside() } finally { await other.honest() }
+      await ann.tidy(); await ann.home(); await ann.enter(pair); await wait(500); seen.writes = await ann.page.evaluate(() => document.activeElement?.getAttribute('aria-label')); return { there: seen.before ? !seen.after || seen.writes !== 'Message' : null, seen }
     },
   },
 }

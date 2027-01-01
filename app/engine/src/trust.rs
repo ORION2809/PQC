@@ -514,6 +514,8 @@ static ASKING: tokio::sync::Mutex<Option<(String, Option<OwnedDeviceId>)>> =
 
 /// There as long as a new recovery key was made and nobody said that they have it.
 const NEW_RECOVERY: &[u8] = b"nacre.recovery.new";
+/// The identity for which everything from before it was taken from the account.
+const LEFT_FOR: &[u8] = b"nacre.identity.left_old_for";
 
 /// A recovery key that was made here, and that nobody has seen yet.
 #[derive(Serialize, Deserialize)]
@@ -1309,7 +1311,20 @@ impl Engine {
                     }
                     match request.state() {
                         VerificationRequestState::Created { .. }
-                            if user != own || is_the_last(&id) => {}
+                            if user != own || is_the_last(&id) =>
+                        {
+                            // The page that showed it can have gone meanwhile.
+                            self.emit(
+                                "trust.verification",
+                                json!({
+                                    "flow": id,
+                                    "user": user,
+                                    "own_device": request.is_self_verification(),
+                                    "incoming": false,
+                                    "step": "waiting",
+                                }),
+                            );
+                        }
                         // They have asked already, so this is a yes.
                         VerificationRequestState::Requested { .. } if user != own => {
                             request
@@ -1724,6 +1739,16 @@ impl Engine {
             }
             used => used?,
         }
+        // That one comes only with a recovery key. So another device of the new identity did the last step of
+        // starting over, and nobody has to make one more here, which would make the other worthless.
+        let is_finished = one.made
+            && client
+                .encryption()
+                .has_unfinished_cross_signing_reset()
+                .await?;
+        if is_finished {
+            client.encryption().forget_cross_signing_reset().await?;
+        }
         if skipped {
             // The other device may still be filling it.
             let backup = backup.clone();
@@ -1747,6 +1772,9 @@ impl Engine {
             if came.is_err() || has_gaps {
                 self.bring_history(active);
             }
+        }
+        if is_finished {
+            self.emit("trust.recovery_elsewhere", json!({}));
         }
         backup.upload().await?;
         self.emit("app.state", self.state().await?);
@@ -1779,7 +1807,21 @@ impl Engine {
         let nothing = Raw::new(&json!({}))?.cast_unchecked();
         let kind = "m.secret_storage.default_key".into();
         client.account().set_account_data_raw(kind, nothing).await?;
+        // From here on what the server holds can be from another device that came after this.
+        if let Some(identity) = own_fingerprint(client).await? {
+            let store = client.state_store();
+            store
+                .set_custom_value(LEFT_FOR, identity.into_bytes())
+                .await?;
+        }
         self.see_own_approval(client).await
+    }
+
+    /// Whether everything from before the identity in use is gone already.
+    async fn has_left_old_identity(client: &Client) -> Result<bool> {
+        let left = client.state_store().get_custom_value(LEFT_FOR).await?;
+        let now = own_fingerprint(client).await?.map(String::into_bytes);
+        Ok(left.is_some() && left == now)
     }
 
     /// The answer to a new identity got lost, or the app ended before it came. If the server has
@@ -1804,6 +1846,10 @@ impl Engine {
                     return;
                 }
                 let resumed = match client.encryption().resume_cross_signing_reset().await {
+                    // Once more would take away the recovery key that another device has made since.
+                    Ok(true) if Self::has_left_old_identity(client).await.unwrap_or(false) => {
+                        Ok(true)
+                    }
                     Ok(true) => engine.leave_old_identity(client).await.map(|()| true),
                     result => result.map_err(Into::into),
                 };

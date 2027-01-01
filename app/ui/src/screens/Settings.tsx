@@ -72,7 +72,8 @@ export function Settings({ onClose }: { onClose: () => void }) {
     account: () => <AccountPage />,
   }
   return (
-    <Dialog title={TITLES[page]} onClose={onClose} wide>
+    // Escape, “Back” and a press beside it go one step back, not out of all pages.
+    <Dialog title={TITLES[page]} onClose={onClose} onAside={() => (page === 'main' || closedByApp() ? onClose() : setPage('main'))} wide>
       {page !== 'main' && <IconButton icon={ArrowLeft} label="Back to settings" look="dialog-back" onClick={() => setPage('main')} />}
       <div ref={shown} className="settings" key={page}>{pages[page]()}</div>
       {leaving && <AskSignOut noKey={!recoveryKept.get()} onClose={() => setLeaving(false)} />}
@@ -218,6 +219,8 @@ export function NewDevices() {
   const added = cut.length ? cut : all
   const which = added.map((device) => device.mark).join()
   const [page, setPage] = useState<'devices' | 'account' | null>(null)
+  /** The page that was opened from “Did you sign in on another device?”. Then the other question hasn't been seen yet. */
+  const [ofSignIns, setOfSignIns] = useState(false)
   /** Changing the password comes first, or whoever knows it signs in again. Then there's still a device to remove. */
   const [removes, setRemoves] = useState(false)
   /** Looked at, but not answered. The next start asks again, and another device does at once. */
@@ -231,7 +234,7 @@ export function NewDevices() {
   if (phase !== 'ready') return null
   if (page) {
     return (
-      <Dialog key={page} title={TITLES[page]} onClose={() => { setPage(null); if (!closedByApp()) { setLater(which); setLaterToo(signedIn) } }} wide>
+      <Dialog key={page} title={TITLES[page]} onClose={() => { setPage(null); if (closedByApp()) return; if (ofSignIns) setLaterToo(signedIn); else setLater(which); setOfSignIns(false) }} wide>
         {page === 'devices' ? <DevicesPage onAccount={() => setPage('account')} /> : <AccountPage onDevices={removes ? () => setPage('devices') : undefined} />}
       </Dialog>
     )
@@ -245,7 +248,7 @@ export function NewDevices() {
     return (
       <Dialog key={`in ${signedIn}`} sudden title="Did you sign in on another device?" onClose={() => setLaterToo(signedIn)} footer={
         <>
-          <Button look="plain" className="danger-text" onClick={() => { void answer(false); setRemoves(there); setPage('account') }}>No</Button>
+          <Button look="plain" className="danger-text" onClick={() => { void answer(false); setOfSignIns(true); setRemoves(there); setPage('account') }}>No</Button>
           <Button onClick={() => answer(true)}>Yes, that was me</Button>
         </>
       }>
