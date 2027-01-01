@@ -2062,20 +2062,20 @@ fn expires_at(event: &EventTimelineItem) -> Option<u64> {
 
 /// What a message of this person's says after all changes that are here.
 async fn words_now(room: &Room, message: &EventId) -> Option<String> {
-    let mut newest = disappearing::on_this_device(room, message).await?;
-    let mut words = newest.raw().get_field::<Value>("content").ok().flatten()?["body"].clone();
-    let mut first = true;
+    let first = disappearing::on_this_device(room, message).await?;
+    let mut edits = Vec::new();
     for edit in disappearing::edits_of(room, message).await.ok()? {
-        let Some(edit) = disappearing::on_this_device(room, &edit).await else {
-            continue;
-        };
-        if !first && written(&edit) < written(&newest) {
-            continue;
-        }
-        let content = edit.raw().get_field::<Value>("content").ok().flatten()?;
-        words = content["m.new_content"]["body"].clone();
-        (newest, first) = (edit, false);
+        edits.extend(disappearing::on_this_device(room, &edit).await);
     }
+    // The same one that the chat shows.
+    let newest = matrix_sdk_base::crypto::olm::newest_of(edits.iter().map(|edit| edit.raw()));
+    let content = |event: &matrix_sdk::deserialized_responses::TimelineEvent| {
+        event.raw().get_field::<Value>("content").ok().flatten()
+    };
+    let words = match newest {
+        Some(newest) => content(&edits[newest])?["m.new_content"]["body"].take(),
+        None => content(&first)?["body"].take(),
+    };
     words.as_str().map(ToOwned::to_owned)
 }
 

@@ -510,6 +510,17 @@ impl Book {
         said.map(|(_, out)| out.clone()).collect()
     }
 
+    /// The newest ones are enough, and a message shouldn't get long.
+    fn only_newest_out(&mut self) {
+        while self.out_here.len() > MOST_OUT {
+            let oldest = self.out_here.values().min_by_key(|out| out.at);
+            let Some(oldest) = oldest.map(|out| out.user.clone()) else {
+                break;
+            };
+            self.out_here.remove(&oldest);
+        }
+    }
+
     /// Whether this user took somebody out since they signed that. The messages say it for a while only, and of a few.
     fn took_out_since(&self, signed: &Words) -> bool {
         let often = |words: &Words, user| words.outside.get(user).copied().unwrap_or(0);
@@ -580,6 +591,12 @@ impl Book {
     }
 
     /// This user knows of them without anybody's word.
+    /// What somebody said until then brings in nobody any more.
+    fn went_long_ago(&self, user: &UserId) -> bool {
+        let went = self.words.gone.get(user).filter(|_| !self.words.has(user));
+        went.is_some_and(|went| crate::clock::there_at_least() >= went.saturating_add(A_GOODBYE))
+    }
+
     fn by_themselves(&self, user: &UserId) -> bool {
         [&self.mine, &self.hosts, &self.old]
             .iter()
@@ -763,7 +780,8 @@ impl Book {
     /// again. Whoever says so would have heard of that. Two who were taken out one after the other could do it with
     /// the server: the second one lets the first one in just before they go, and only some of the group hear of it.
     fn is_still_out(&mut self, user: &UserId, still: u64) {
-        if self.by_themselves(user) {
+        // Not if this user let them in. But if they're here by a newer word of others, that says nothing any more.
+        if self.by_themselves(user) && !self.through.contains_key(user) {
             return;
         }
         let heard = still.saturating_sub(HEARD_BY_THEN);
@@ -1178,6 +1196,7 @@ impl Book {
             mut said,
             hosts,
             old,
+            out,
         } = known;
         if is_new {
             self.old.extend(old);
@@ -1189,6 +1208,15 @@ impl Book {
         let before = self.words.clone();
         self.take_in(&said.words.clone().until(now), &heard);
         self.settle();
+        for mut out in out.into_iter().take(MOST_OUT) {
+            out.at = out.at.min(now);
+            out.still = None;
+            let known = self.out_here.get(&out.user);
+            if !self.words.has(&out.user) && known.is_none_or(|known| known.at < out.at) {
+                self.out_here.insert(out.user.clone(), out);
+            }
+        }
+        self.only_newest_out();
         self.note_trust(said.words.inside.keys().chain(&hosts), &before, by);
         self.hosts.extend(hosts);
         let counts = |at: u64| at <= there + CLOCKS_DIFFER;
@@ -1427,6 +1455,7 @@ async fn note_let_in(
             book.words.let_in_again(user, left, heard);
             book.out_unsure.remove(user);
             book.mine.insert(user.clone());
+            book.through.remove(user);
             book.late.remove(user);
         }
     })
@@ -1549,14 +1578,7 @@ pub(crate) async fn put_out(room: &Room, user: &UserId) -> Result<Before> {
             still: None,
         };
         book.out_here.insert(user, out);
-        // The newest ones are enough, and a message shouldn't get long.
-        while book.out_here.len() > MOST_OUT {
-            let oldest = book.out_here.values().min_by_key(|out| out.at);
-            let Some(oldest) = oldest.map(|out| out.user.clone()) else {
-                break;
-            };
-            book.out_here.remove(&oldest);
-        }
+        book.only_newest_out();
     })
     .await?;
     Ok(before)
@@ -1648,7 +1670,8 @@ pub(crate) async fn who_is_out(room: &Room) -> Vec<Out> {
         let is_here = room.get_member_no_sync(&out.user).await;
         let is_here =
             is_here.map(|here| here.is_some_and(|here| THERE.contains(here.membership())));
-        out.still = heard.filter(|_| !is_here.unwrap_or(true));
+        // After a break the list can be an old one, in which somebody who is back is still gone.
+        out.still = heard.filter(|_| room.are_members_synced() && !is_here.unwrap_or(true));
         all.push(out);
     }
     all
@@ -2438,7 +2461,7 @@ async fn learn_from(
         let next = all.iter().position(|(place, user, signed)| {
             user == own
                 || book.words.has(user)
-                || book.partly.get(place) == Some(&signed.name())
+                || book.partly.get(place) == Some(&signed.name()) && !book.went_long_ago(user)
                 || left.is_some_and(|(gone, _)| gone == user)
         });
         let Some(next) = next else { break };
@@ -3117,6 +3140,9 @@ pub(crate) struct Known {
     /// another one may have looked earlier, and asks about whoever came after that.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     old: BTreeSet<OwnedUserId>,
+    /// Whom this user took out lately, on any device. The messages of each of them say so.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    out: Vec<Out>,
 }
 
 impl Known {
@@ -3131,6 +3157,7 @@ impl Known {
         words.outside.clear();
         words.gone.clear();
         self.hosts.clear();
+        self.out.clear();
         self.said.named = None;
         self.said.pictured = None;
         self.said.heard = Some(By::new());
@@ -3197,7 +3224,8 @@ impl Book {
             let numbers = (often(inside, user), often(outside, user), only_heard(user));
             (user.clone(), numbers)
         });
-        let rest = serde_json::to_vec(&(&self.named, &self.pictured, &self.hosts))?;
+        let out = self.out_to_say(right_now());
+        let rest = serde_json::to_vec(&(&self.named, &self.pictured, &self.hosts, &out))?;
         let rest = Sha256::digest(rest)[..16]
             .iter()
             .map(|byte| format!("{byte:02x}"))
@@ -3244,6 +3272,12 @@ impl Book {
             first.said.named = self.named;
             first.said.pictured = self.pictured;
             first.hosts = self.hosts;
+            if !out.is_empty() {
+                parts.push(Known {
+                    out,
+                    ..Known::default()
+                });
+            }
         }
         Ok((parts, now))
     }
@@ -4665,8 +4699,14 @@ mod tests {
         // The user has let them in.
         let mut own = book.clone();
         own.mine.insert(mia.clone());
+        own.through.clear();
         own.is_still_out(&mia, soon + 1);
         assert!(own.words.has(&mia));
+        // Once, but it's Max's newer word by which they're here now.
+        let mut once = book.clone();
+        once.mine.insert(mia.clone());
+        once.is_still_out(&mia, soon + 1);
+        assert!(!once.words.has(&mia));
 
         book.is_still_out(&mia, soon + 1);
         assert!(!book.words.has(&mia));
@@ -4684,6 +4724,40 @@ mod tests {
         // Somebody who belongs there lets them in after that.
         book.words.take_in(&word(4, now + 1));
         assert!(book.words.has(&mia));
+    }
+
+    /// The server keeps the phone's message to itself, and after that Ann writes only on her laptop.
+    #[test]
+    fn whoever_took_somebody_out_says_so_on_each_of_their_devices() {
+        let max = UserId::parse("@max:x").unwrap();
+        let now = super::right_now();
+        let mut phone = Book::default();
+        phone.words.let_in(&max);
+        let mut laptop = phone.clone();
+        let (_, told) = phone.clone().in_parts(&super::Fine::new(), None).unwrap();
+        phone.words.put_out(&max);
+        let out = super::Out {
+            user: max.clone(),
+            at: now - 1000,
+            often: Some(1),
+            still: None,
+        };
+        phone.out_here.insert(max.clone(), out.clone());
+        let (parts, _) = phone.in_parts(&super::Fine::new(), Some(&told)).unwrap();
+        for part in parts {
+            let part = serde_json::from_str(&serde_json::to_string(&part).unwrap()).unwrap();
+            laptop.hear(part, false, now, now, "PHONE");
+        }
+        assert_eq!(laptop.out_to_say(now), [out.clone()]);
+        // Somebody let them in again since.
+        laptop.words.let_in(&max);
+        let old = Known {
+            out: vec![out],
+            ..Known::default()
+        };
+        laptop.out_here.clear();
+        laptop.hear(old, false, now, now, "PHONE");
+        assert!(laptop.out_here.is_empty());
     }
 
     /// The laptop believed somebody whom this device has never seen, and can't pass on who that was.

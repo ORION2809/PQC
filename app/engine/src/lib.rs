@@ -133,6 +133,8 @@ pub(crate) struct Active {
     /// When a check of people's keys last took too long.
     pub key_check: std::sync::Mutex<Option<Instant>>,
     pub endings: Arc<disappearing::Endings>,
+    /// The chats in which something should have gone from here, and it didn't work.
+    pub not_done: std::sync::Mutex<std::collections::BTreeSet<OwnedRoomId>>,
     /// Whoever changes the backup or uploads to it takes turns.
     pub backup: Mutex<()>,
     /// Something of the backup didn't work out, and `watch_trust` goes on with it.

@@ -37,7 +37,7 @@ use crate::{
     identities::certificate,
     store::{Result as StoreResult, caches::StoreCache},
     types::events::room::encrypted::{EncryptedToDeviceEvent, ToDeviceEncryptedEventContent},
-    verification::is_clock_right,
+    verification::{is_clock_right, latest_now},
 };
 
 /// Where they are in the store.
@@ -246,7 +246,7 @@ impl OlmMachine {
         self.inner.new_waiting_messages.lock().await.push(WaitingMessage {
             sender: event.sender.clone(),
             sender_key: content.sender_key,
-            since: MilliSecondsSinceUnixEpoch::now(),
+            since: latest_now(),
             event: raw_event.clone(),
             from_a_stranger,
         });

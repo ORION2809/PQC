@@ -69,6 +69,15 @@ pub fn set_server_ahead(milliseconds: i64) {
 /// No time zone explains more than that.
 const TOO_FAR: u64 = 26 * 60 * 60 * 1000;
 
+/// Now, by whichever clock is ahead: this one may be weeks behind until somebody
+/// sets it.
+pub(crate) fn latest_now() -> MilliSecondsSinceUnixEpoch {
+    let now = MilliSecondsSinceUnixEpoch::now();
+    let ahead = SERVER_AHEAD.load(Ordering::Relaxed).max(0);
+    UInt::new(u64::from(now.get()).saturating_add_signed(ahead))
+        .map_or(now, MilliSecondsSinceUnixEpoch)
+}
+
 /// Whether the server's clock says about the same as ours.
 pub(crate) fn is_clock_right() -> bool {
     SERVER_AHEAD.load(Ordering::Relaxed).unsigned_abs() <= TOO_FAR

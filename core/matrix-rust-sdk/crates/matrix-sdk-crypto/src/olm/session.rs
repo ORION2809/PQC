@@ -94,7 +94,8 @@ fn fill_up(message: &mut Value) -> Result<(), serde_json::Error> {
     const STEP: usize = 1024;
     /// The server takes 64 KB, and the encryption makes it a third longer.
     const LONG: usize = 40_000;
-    const LONGEST: usize = 46_080;
+    /// With all that stands around it in the first message of a session.
+    const LONGEST: usize = 45_056;
 
     message[PAD] = "".into();
     let length = serde_json::to_string(message)?.len();
@@ -468,8 +469,8 @@ mod tests {
         let with_escapes = json!({ "content": "\"ü\n" });
         assert_eq!(length_of(with_escapes), 1024);
         // Above 40,000 there's only one more step.
-        assert_eq!(length_of(json!({ "content": "a".repeat(41_000) })), 46_080);
-        assert_eq!(length_of(json!({ "content": "a".repeat(45_000) })), 46_080);
+        assert_eq!(length_of(json!({ "content": "a".repeat(41_000) })), 45_056);
+        assert_eq!(length_of(json!({ "content": "a".repeat(44_000) })), 45_056);
         let long = length_of(json!({ "content": "a".repeat(50_000) }));
         assert!(long < 50_100, "{long}");
     }

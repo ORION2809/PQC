@@ -29,7 +29,7 @@ use matrix_sdk_base::{
 };
 use matrix_sdk_common::serde_helpers::extract_redaction_target;
 use ruma::{
-    EventId, MilliSecondsSinceUnixEpoch, OwnedUserId, UserId,
+    EventId, MilliSecondsSinceUnixEpoch, OwnedUserId, RoomId, UserId,
     events::room::member::MembershipState,
     serde::Raw,
 };
@@ -182,6 +182,25 @@ pub(super) async fn keep_known_events(
     }
 
     Ok(kept)
+}
+
+/// Between [`keep_known_events`] and now, when nobody else can write any more,
+/// one of these may have been deleted or opened here. Then what was read before
+/// that would come back.
+pub(super) async fn keep_what_changed(
+    room_id: &RoomId,
+    store: &EventCacheStoreLockGuard,
+    events: &mut [Event],
+) -> Result<()> {
+    for event in events {
+        let Some(event_id) = event.event_id() else { continue };
+        let Some(here) = store.find_event(room_id, event_id).await? else { continue };
+        let is_gone = redacted_by(&here).is_some() && redacted_by(event).is_none();
+        if is_gone || here.encryption_info().is_some() && event.kind.is_utd() {
+            *event = here;
+        }
+    }
+    Ok(())
 }
 
 /// These events are going into the chat. Only that makes the messages in them
@@ -1231,6 +1250,29 @@ pub(super) mod tests {
         assert_eq!(all.len(), waiting::MOST);
         assert_eq!(all[0].redaction, "$gone0");
         assert_eq!(all.last().unwrap().redaction, "$gone99");
+    }
+
+    #[async_test]
+    async fn test_what_was_deleted_meanwhile_does_not_come_back() {
+        let server = MatrixMockServer::new().await;
+        let (client, room) = room(&server).await;
+        let (cache, _drop_handles) =
+            client.event_cache().unwrap().room(room.room_id()).await.unwrap();
+        let f = EventFactory::new().room(room.room_id());
+        let id = owned_event_id!("$message");
+        let message = decrypted(f.text_msg("ours").sender(User::Alice).event_id(&id), User::Alice);
+
+        cache.state().write().await.unwrap().save_events([message.clone()]).await.unwrap();
+        let mut kept = {
+            let state = cache.state().read().await.unwrap();
+            keep_known_events(&room, &state.store, vec![message]).await.unwrap()
+        };
+        assert_event_matches_msg(&kept[0], "ours");
+        cache.empty_our_copies(&[id]).await.unwrap();
+
+        let state = cache.state().write().await.unwrap();
+        keep_what_changed(room.room_id(), &state.store, &mut kept).await.unwrap();
+        assert!(redacted_by(&kept[0]).is_some());
     }
 
     #[async_test]

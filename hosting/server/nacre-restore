@@ -38,9 +38,15 @@ as_synapse() { runuser -u synapse -- "$@" 9>&-; }
 as_synapse pg_restore --exit-on-error --no-owner --no-privileges -d synapse_copy <&8
 # Everyone has to sign in again anyway. Someone else can have a copy of this one, and with the sign-ins
 # in it they would be those people again. So could whoever has seen an invite code that was used since.
-as_synapse psql -qX -v ON_ERROR_STOP=1 -d synapse_copy \
-  -c 'truncate public.access_tokens, public.refresh_tokens, public.open_id_tokens, public.ui_auth_sessions cascade' \
-  -c 'delete from public.registration_tokens'
+# What a broken-into Synapse left in there must not hold it up for ever.
+tables='access_tokens refresh_tokens open_id_tokens ui_auth_sessions registration_tokens'
+all=() names=''
+for one in $tables; do
+  all+=(-c "alter table public.$one disable trigger user")
+  names+="${names:+, }public.$one"
+done
+PGOPTIONS='-c search_path=pg_catalog -c lock_timeout=20s -c statement_timeout=5min' \
+  as_synapse psql -qX -v ON_ERROR_STOP=1 -d synapse_copy "${all[@]}" -c "truncate $names cascade"
 
 # Whatever happens from here on, it starts again.
 trap 'systemctl start synapse' EXIT

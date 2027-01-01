@@ -30,7 +30,9 @@ use crate::{
 /// The server has no files of older messages.
 pub(crate) const FILES_LAST: u64 = 30 * 24 * 60 * 60 * 1000;
 /// Whether everything that was stored before this existed was looked at.
-const LOOKED: &[u8] = b"nacre.stored.looked";
+///
+/// Once more since reactions go with their message: only what is empty lets its key go.
+const LOOKED: &[u8] = b"nacre.stored.looked.2";
 
 /// So long until it's looked at again whether older messages are missing, when some still are and when
 /// none are.
@@ -142,7 +144,7 @@ impl Engine {
                 }
                 // Otherwise the next start looks at them again.
                 if active.save_endings().await {
-                    for room in &unseen {
+                    for room in unseen.iter().filter(|room| active.is_done_with(room)) {
                         cache.has_seen_stored_events(room).await;
                     }
                 }
@@ -164,15 +166,20 @@ impl Engine {
                                 deleted.extend(engine.look_at(&active, &room, event).await);
                             }
                             // Without that the next start looks at it again.
-                            if !active.save_endings().await {
+                            if !active.save_endings().await || !active.is_done_with(&id) {
                                 continue;
                             }
                             if !deleted.is_empty() {
                                 let (cache, strong) = (cache.clone(), active);
                                 let active = weak.clone();
                                 strong.spawn(async move {
-                                    forget_once_deleted(active, room, deleted).await;
-                                    cache.has_seen_stored_events(&id).await;
+                                    forget_once_deleted(active.clone(), room, deleted).await;
+                                    if active
+                                        .upgrade()
+                                        .is_some_and(|active| active.is_done_with(&id))
+                                    {
+                                        cache.has_seen_stored_events(&id).await;
+                                    }
                                 });
                                 continue;
                             }
@@ -190,7 +197,8 @@ impl Engine {
                             }
                         }
                         if active.save_endings().await {
-                            for (id, batches) in rooms {
+                            let rooms = rooms.into_iter();
+                            for (id, batches) in rooms.filter(|(id, _)| active.is_done_with(id)) {
                                 cache.has_seen_batches(&id, batches).await;
                             }
                         }
@@ -359,6 +367,7 @@ impl Active {
             && let Err(error) = self.empty_copies(room, &[id.to_owned()]).await
         {
             tracing::warn!("A reaction to a message that is gone is still here: {error}");
+            self.is_not_done_with(room);
         }
         if relation["rel_type"] == "m.replace"
             && let Some(first) = relation["event_id"].as_str()
@@ -383,6 +392,7 @@ impl Active {
             }
             if let Err(error) = self.empty_copies(room, &[id.to_owned()]).await {
                 tracing::warn!("The edit of a message that is gone is still here: {error}");
+                self.is_not_done_with(room);
             }
         }
     }
@@ -402,6 +412,17 @@ impl Active {
         };
         if let Err(error) = emptied.await {
             tracing::warn!("What belongs to a deleted message is still here: {error}");
+            self.is_not_done_with(room);
         }
+    }
+
+    /// The disk was full, for example. The next start looks at this chat once more.
+    fn is_not_done_with(&self, room: &Room) {
+        let mut all = self.not_done.lock().expect("not poisoned");
+        all.insert(room.room_id().to_owned());
+    }
+
+    fn is_done_with(&self, room: &matrix_sdk::ruma::RoomId) -> bool {
+        !self.not_done.lock().expect("not poisoned").remove(room)
     }
 }

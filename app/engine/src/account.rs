@@ -1442,6 +1442,7 @@ impl Engine {
             news: Default::default(),
             key_check: Default::default(),
             endings: Default::default(),
+            not_done: Default::default(),
             backup: Default::default(),
             backup_behind: Default::default(),
             own_devices: Default::default(),

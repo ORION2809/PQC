@@ -48,7 +48,7 @@ use ruma::{
 use tracing::{debug, error, instrument, trace};
 
 #[cfg(feature = "post-quantum")]
-use super::super::super::known_events::keep_known_events;
+use super::super::super::known_events::{keep_known_events, keep_what_changed};
 #[cfg(feature = "e2e-encryption")]
 use super::super::super::redecryptor::MaybeResolvedEvent;
 use super::{
@@ -505,7 +505,8 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         self.state.unread_before = None;
 
         // Attempt to load the last chunk.
-        let linked_chunk_id = LinkedChunkId::Room(&self.state.room_id);
+        let room_id = self.state.room_id.clone();
+        let linked_chunk_id = LinkedChunkId::Room(&room_id);
 
         let store = &self.store;
         let load = async || {
@@ -535,8 +536,15 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         ) {
             error!("error when replacing the linked chunk: {err}");
 
-            self.state.room_linked_chunk.reset();
-            self.propagate_changes().await?;
+            // Emptying it would take the order of all of them from the store.
+            repair_order(store, linked_chunk_id, EventCacheError::LinkedChunkLoader(err)).await?;
+            let (full_linked_chunk_metadata, last_chunk, chunk_identifier_generator) =
+                load().await?;
+            self.state.room_linked_chunk.shrink_to_last_reloaded_chunk(
+                last_chunk,
+                chunk_identifier_generator,
+                full_linked_chunk_metadata,
+            )?;
 
             // Reset the pagination state too: pretend we never waited for the
             // initial prev-batch token, and indicate that we're not at the
@@ -983,6 +991,8 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         mut timeline: Timeline,
         read_receipt_event: &MaybeReceiptEventContent,
     ) -> Result<(bool, Vec<VectorDiff<Event>>), EventCacheError> {
+        #[cfg(feature = "post-quantum")]
+        keep_what_changed(&self.state.room_id, &self.store, &mut timeline.events).await?;
         note_news(&self.state.room_id, "sync", timeline.limited, &timeline.events);
 
         // Not part of the upstream SDK: what sync tells first and what the server

@@ -36,6 +36,7 @@ const GRACE: u64 = 60 * 60 * 1000;
 const DAY: u64 = 24 * 60 * 60 * 1000;
 const TRY_AGAIN: Duration = Duration::from_secs(30);
 const TOLD_NOBODY: &str = "told_nobody";
+const NOT_SOON: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Ending {
@@ -294,7 +295,10 @@ pub(crate) async fn reactions_to(room: &Room, event: &EventId) -> Result<Vec<Own
         .await
         .map_err(internal)?;
     let all = related.map(|(_, all)| all).unwrap_or_default();
-    let all = all.into_iter().filter(|one| !is_deleted(one.raw()));
+    // Of one that isn't open yet only the server says what it belongs to, and it would be gone for good.
+    let all = all
+        .into_iter()
+        .filter(|one| one.encryption_info().is_some() && !is_deleted(one.raw()));
     Ok(all
         .filter_map(|one| one.event_id().map(ToOwned::to_owned))
         .collect())
@@ -335,6 +339,7 @@ async fn delete_on_the_server(
             "Approve this device first.",
         ));
     }
+    let mut nobody_heard = false;
     // On a second try the message itself may be gone already.
     if !is_gone {
         let answer = room.redact(event, None, None).await.map_err(Error::from);
@@ -345,13 +350,8 @@ async fn delete_on_the_server(
                     true => room.tell_deletion_if_forgotten(event).await,
                     false => Ok(false),
                 };
-                if told.as_ref().is_err_and(crate::timeline::is_refused) {
-                    return Err(Error::new(
-                        TOLD_NOBODY,
-                        "It’s gone from this device. The others keep it: right now nothing is sent to this chat.",
-                    ));
-                }
-                told?
+                nobody_heard = told.as_ref().is_err_and(crate::timeline::is_refused);
+                nobody_heard || told?
             }
         };
         if !told {
@@ -366,6 +366,12 @@ async fn delete_on_the_server(
             tracing::info!("An earlier version couldn't be deleted yet: {error}");
             all = false;
         }
+    }
+    if nobody_heard {
+        return Err(Error::new(
+            TOLD_NOBODY,
+            "It’s gone from this device. The others hear of it once something can be sent to this chat again.",
+        ));
     }
     Ok(all)
 }
@@ -569,6 +575,10 @@ impl Engine {
             Ok(true) => None,
             Err(error) if is_final(&error) => None,
             Ok(false) => Some(TRY_AGAIN),
+            // This user has something to settle there first, and maybe never does.
+            Err(error) if error.code == TOLD_NOBODY => {
+                (now().saturating_sub(ending.at) < 30 * DAY).then_some(NOT_SOON)
+            }
             Err(error) => {
                 tracing::info!("A message couldn't be deleted yet: {error}");
                 Some(TRY_AGAIN)
@@ -756,7 +766,8 @@ impl Active {
                 if let Err(error) = self.empty_here(room, id, &mut rest).await {
                     tracing::warn!("A deleted message is still here: {error}");
                 }
-                self.put_ending(id, before).await;
+                // It goes on from there, also with what didn't work here.
+                self.put_ending(id, Some(rest)).await;
             }
             // An answer that didn't get here says nothing about what the server did.
             Err(error) if error.may_have_worked() && before.is_none() => {

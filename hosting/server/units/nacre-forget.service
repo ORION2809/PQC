@@ -4,13 +4,13 @@ After=synapse.service
 
 [Service]
 Type=oneshot
-# An hour for the lock, and what it does takes minutes. No update gets in meanwhile.
-TimeoutStartSec=2h
+# Two hours for the lock, and what it does takes minutes. No update gets in meanwhile.
+TimeoutStartSec=4h
 User=synapse
 # Not while an update or nacre-restore moves databases about. Only root may open that file, because
 # whoever holds it stops every update. So this service gets it opened.
 OpenFile=/run/nacre-update.lock:lock:append
-ExecStart=/bin/sh -c 'flock -w 3600 3 && exec timeout -k 60 45m /usr/local/bin/nacre-forget'
+ExecStart=/bin/sh -c 'flock -w 7200 3 && exec timeout -k 60 90m /usr/local/bin/nacre-forget'
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
