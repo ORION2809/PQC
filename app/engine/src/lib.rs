@@ -23,6 +23,7 @@ mod ended;
 mod endings;
 mod error;
 mod files;
+mod flips;
 mod gone;
 mod http;
 mod keys;
@@ -182,6 +183,7 @@ pub(crate) struct Active {
     /// A chat was muted or not, and the server's rule doesn't say so yet.
     pub rules: Arc<tokio::sync::Notify>,
     pub reads: reads::Reads,
+    pub flips: flips::Flips,
     tasks: std::sync::Mutex<Vec<AbortHandle>>,
 }
 

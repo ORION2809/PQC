@@ -49,7 +49,7 @@ use serde_json::{Value, json};
 use crate::{
     Active, Engine, Error, Result,
     aside::{self, What},
-    done, ended, let_in, long, looks,
+    done, ended, flips, let_in, long, looks,
     names::{self, Picture},
     parse,
     timeline::{self, Reader},
@@ -472,8 +472,13 @@ impl Engine {
                 }
                 if let Some(picture) = picture {
                     use base64::{Engine as _, engine::general_purpose::STANDARD};
+                    let group = other_person(&room).await.is_none();
                     let said = if picture.is_empty() {
-                        crate::error::soon(room.remove_avatar()).await?;
+                        let gone = crate::error::soon(room.remove_avatar()).await;
+                        if let Err(error) = gone {
+                            self.picture_it_later(&active, &room, group, error, None)
+                                .await?;
+                        }
                         Picture::none()
                     } else {
                         let mime = mime.as_deref().unwrap_or("image/jpeg").parse();
@@ -486,16 +491,23 @@ impl Engine {
                         let url = crate::error::soon(answer).await?.content_uri;
                         let mut info = ImageInfo::new();
                         info.mimetype = Some(mime.to_string());
-                        crate::error::soon(room.set_avatar_url(&url, Some(info))).await?;
+                        let there =
+                            crate::error::soon(room.set_avatar_url(&url, Some(info.clone()))).await;
+                        if let Err(error) = there {
+                            let said = Some((url.clone(), info));
+                            self.picture_it_later(&active, &room, group, error, said)
+                                .await?;
+                        }
                         let url = url.to_string();
                         Picture { url, ..said }
                     };
-                    if other_person(&room).await.is_none() {
+                    if group {
                         let_in::picture_it(&room, said).await?;
                         if let Err(error) = let_in::tell(&room).await {
                             tracing::warn!("The others hear of the new picture later: {error}");
                             let_in::tell_later(&active, &room);
                         }
+                        self.emit("rooms.list", room_list(&active).await?);
                     }
                 }
                 if let Some(seconds) = disappearing {
@@ -661,9 +673,8 @@ impl Engine {
             }
             "rooms.pin" => {
                 let Flag { room, on } = parse(args)?;
-                self.room(&active, &room)?
-                    .set_is_favourite(on, None)
-                    .await?;
+                let room = self.room(&active, &room)?;
+                self.flip(&active, &room, flips::What::Pinned, on).await?;
                 done()
             }
             "rooms.archive" => {
@@ -707,8 +718,7 @@ impl Engine {
                 let room = self.room(&active, &room)?;
                 // First here, or what was read just before takes the mark off again.
                 active.reads.marked(&room).await;
-                active.reads.flag(&room, on).await?;
-                self.emit("rooms.list", room_list(&active).await?);
+                self.flip(&active, &room, flips::What::Marked, on).await?;
                 done()
             }
             "people.search" => {
@@ -1970,6 +1980,7 @@ pub(crate) async fn list(
         }
     }
     for (room, chat) in rooms.iter().zip(&mut chats) {
+        active.flips.put(room, chat);
         active.reads.take_off(room, chat);
     }
     let mut rooms = chats;
@@ -2480,6 +2491,46 @@ async fn name_it_later(room: Room, name: String) {
             Err(error) if error.is_for_now() => (),
             _ => return,
         }
+    }
+}
+
+impl Engine {
+    /// The server didn't answer to a group's new picture, or to none. As with the name: the answer can have got lost,
+    /// and then the server has the new one and the people in the group have the old one.
+    async fn picture_it_later(
+        &self,
+        active: &Active,
+        room: &Room,
+        group: bool,
+        error: Error,
+        said: Option<(matrix_sdk::ruma::OwnedMxcUri, ImageInfo)>,
+    ) -> Result<()> {
+        if !group
+            || !error.is_for_now()
+            || !let_in::may_set(room, room.own_user_id(), StateEventType::RoomAvatar).await
+        {
+            return Err(error);
+        }
+        let room = room.clone();
+        active.spawn(async move {
+            let url = said.as_ref().map(|(url, _)| url.to_string());
+            for wait in [2, 5, 10, 30, 60, 300, 900] {
+                tokio::time::sleep(Duration::from_secs(wait)).await;
+                if let_in::picture(&room, None).await != url || room.state() != RoomState::Joined {
+                    return;
+                }
+                let told = match &said {
+                    Some((url, info)) => {
+                        crate::error::soon(room.set_avatar_url(url, Some(info.clone()))).await
+                    }
+                    None => crate::error::soon(room.remove_avatar()).await,
+                };
+                if !told.is_err_and(|error| error.is_for_now()) {
+                    return;
+                }
+            }
+        });
+        Ok(())
     }
 }
 

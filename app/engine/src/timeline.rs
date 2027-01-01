@@ -60,7 +60,9 @@ use tokio::{sync::broadcast::error::RecvError, task::AbortHandle};
 use crate::{
     Active, Engine, Error, Result,
     disappearing::{self, EXPIRES_IN},
-    done, ended, names, parse, rooms, sent, timer,
+    done, ended,
+    flips::What as Flipped,
+    names, parse, rooms, sent, timer,
     trust::Keys,
 };
 
@@ -106,7 +108,7 @@ impl News {
     }
 
     /// Says whether this device knows what happened meanwhile.
-    async fn wait(&self, client: &matrix_sdk::Client) -> bool {
+    pub(crate) async fn wait(&self, client: &matrix_sdk::Client) -> bool {
         let break_at = *self.since.lock().expect("not poisoned");
         let in_vain = *self.in_vain.lock().expect("not poisoned");
         // They can have come since a message waited in vain.
@@ -625,14 +627,22 @@ impl Engine {
                     None => timeline.latest_event_id().await,
                 };
                 let Some(event) = newest else {
-                    active.reads.flag(room, false).await?;
+                    self.flip(&active, room, Flipped::Marked, false).await?;
                     return Ok(done());
                 };
                 // The receipt can take until the connection is back. A mark that another device set
                 // meanwhile stays.
-                let marked = active.reads.is_marked(room);
+                let pressed = active.flips.of(room.room_id(), Flipped::Marked) == Some(true);
+                let marked = pressed || active.reads.is_marked(room);
                 let marks = active.reads.marks(room.room_id());
+                active
+                    .flips
+                    .forget(&active.client, room.room_id(), Flipped::Marked)
+                    .await;
                 self.read(&active, room, event.clone(), left, quietly).await;
+                if pressed {
+                    self.emit("rooms.list", crate::rooms::room_list(&active).await?);
+                }
                 let told = match up_to {
                     Some(event) => timeline.send_single_receipt(kind, event).await,
                     None => timeline.mark_as_read(kind).await,

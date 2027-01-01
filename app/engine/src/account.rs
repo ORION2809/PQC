@@ -1737,6 +1737,7 @@ impl Engine {
             may_have: crate::sent::may_have(&client).await,
             rules: Default::default(),
             reads: crate::reads::Reads::load(&client).await,
+            flips: crate::flips::Flips::load(&client).await,
             tasks: Default::default(),
         });
 
@@ -2128,6 +2129,7 @@ impl Engine {
                         let (engine, account) = (engine.clone(), weak.clone());
                         active.spawn(async move {
                             if let Some(active) = account.upgrade() {
+                                engine.tell_flips(&active);
                                 engine.tell_what_was_read(&active).await;
                                 let wish = Wish::load(&active.client).await;
                                 if wish.is_ok_and(|wish| !wish.is_none()) {

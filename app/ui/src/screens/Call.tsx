@@ -46,6 +46,9 @@ function useRing(kind: 'in' | 'knock' | 'out' | null) {
       return () => phone.ring(false)
     }
     const context = new AudioContext()
+    // Whoever talks through a headset hears these two there as well. A call that comes in rings out loud.
+    const speaker = kind !== 'in' && chosen('audiooutput')
+    if (speaker) void (context as AudioContext & { setSinkId?: (id: string) => Promise<void> }).setSinkId?.(speaker)?.catch(() => {})
     const note = (frequency: number, at: number, loud: number) => {
       const tone = context.createOscillator()
       const volume = context.createGain()
