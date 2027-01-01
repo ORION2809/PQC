@@ -455,10 +455,19 @@ impl Engine {
         active.spawn(async move {
             let mut asked = false;
             let mut sent = 0;
+            let mut shown = None;
             loop {
                 let Some(active) = weak.upgrade() else { return };
                 Engine::look_whether_blocked(&active).await;
                 let settled = settle(&active.client, false).await;
+                // For what is open on the screen, also when another device said it.
+                let now = people(&active.client).await.ok();
+                if now.is_some() && now != shown {
+                    if shown.is_some() {
+                        engine.emit("people.blocked", json!({ "people": now }));
+                    }
+                    shown = now;
+                }
                 drop(active);
                 let asks = matches!(settled, Ok(Done::Asks));
                 // Also once another device has said it.

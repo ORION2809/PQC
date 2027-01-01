@@ -32,7 +32,7 @@ const STORE_KEY: &[u8] = b"nacre.untold_reads";
 /// How long it waits after a failure before it tells the server once more.
 const ONCE_MORE: Duration = Duration::from_secs(5);
 /// By then the first answers after a break are there.
-const FIRST_NEWS: Duration = Duration::from_secs(2);
+pub(crate) const FIRST_NEWS: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Read {
@@ -69,7 +69,7 @@ pub(crate) struct Reads {
     kept: AtomicBool,
 }
 
-fn known(room: &Room) -> Option<OwnedEventId> {
+pub(crate) fn known(room: &Room) -> Option<OwnedEventId> {
     room.read_receipts().latest_active.map(|last| last.event_id)
 }
 

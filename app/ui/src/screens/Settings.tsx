@@ -111,13 +111,24 @@ function ProfilePage() {
   const known = useRef(false)
   useEffect(() => { if (!known.current) void load(true).then(() => {}) }, [load, online])
   known.current ||= profile !== null
+  // Nobody says it when the name is changed on another device.
+  useEffect(() => {
+    const look = () => { if (!document.hidden && !saving.current) void load(!typed.current) }
+    const timer = setInterval(look, 30_000)
+    addEventListener('focus', look)
+    return () => { clearInterval(timer); removeEventListener('focus', look) }
+  }, [load])
+  const saving = useRef(false)
   const save = async (args: object) => {
     setBusy(true)
     const before = typed.current
+    saving.current = true
     const saved = await attempt(run('account.set_profile', args).then(() => true))
+    saving.current = false
     if (saved) say('Saved')
+    if (saved && 'name' in args && typed.current === before) typed.current = 0
     // A name that isn't saved yet stays in its box: after a new picture, and when it didn't go through.
-    await load(Boolean(saved) && 'name' in args && typed.current === before)
+    await load(Boolean(saved) && 'name' in args && !typed.current)
     setBusy(false)
   }
   return (
@@ -626,6 +637,7 @@ function BlockedPage() {
     return run<{ people: string[] }>('people.blocked').then(({ people }) => { if (mine === newest.current) setPeople(people) }, (error) => { if (mine === newest.current) setProblem(words(error)) })
   }, [])
   useEffect(() => void load(), [load, online])
+  useEffect(() => listen('people.blocked', () => void load()), [load])
   if (!people) return problem ? <NotLoaded problem={problem} again={load} /> : <span className="spinner" />
   if (people.length === 0) return <p>You haven’t blocked anyone.</p>
   return (
