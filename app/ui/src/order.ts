@@ -20,7 +20,7 @@ export function inOrder() {
 const SAID = new Set(['timeline.send', 'timeline.send_file', 'timeline.edit'])
 /** What switches something on and off. The engine tries these again when an answer gets lost, and an old
  *  “on” that comes after the “off” would undo it. */
-const SET = new Set(['rooms.pin', 'rooms.mute', 'rooms.archive', 'rooms.mark_unread', 'rooms.change', 'rooms.set_role', 'people.block', 'account.set_profile', 'trust.rename_device'])
+const SET = new Set(['rooms.pin', 'rooms.mute', 'rooms.archive', 'rooms.mark_unread', 'rooms.change', 'rooms.set_role', 'people.block', 'account.set_profile', 'account.set_receipts', 'trust.rename_device'])
 
 /** Commands with the same queue go one after the other, and all others at once. */
 export function queueOf(command: string, args: { room?: string; user?: string; device?: string; event?: string | null; transaction?: string | null; key?: string }): string | null {

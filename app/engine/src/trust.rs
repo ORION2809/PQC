@@ -1163,6 +1163,10 @@ impl Engine {
                 let ids = [device.clone()];
                 let remove = self.remove_device(client, device, password);
                 crate::devices::remove(&active, &ids, remove).await?;
+                // It knew the key of the backup.
+                if let Ok(state) = self.state().await {
+                    self.emit("app.state", state);
+                }
                 done()
             }
             "trust.contact" => {
@@ -1367,7 +1371,10 @@ impl Engine {
                 let request = match device.clone().filter(|_| user == own) {
                     Some(device) => {
                         let device = encryption.get_device(&own, &device).await?;
-                        let device = device.ok_or_else(|| Error::not_found("device"))?;
+                        // The server lists it as soon as it has signed in, and its keys come after that.
+                        let device = device.ok_or_else(|| {
+                            Error::new("not_found", "This device hasn’t sent its keys yet. Open Nacre there with a connection, and try again.")
+                        })?;
                         device.request_verification_with_methods(methods).await?
                     }
                     None => identity.request_verification_to_devices(methods).await?,

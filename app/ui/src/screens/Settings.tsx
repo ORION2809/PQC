@@ -8,7 +8,7 @@ import { portrait } from '../media'
 import { DOWNLOAD, newer, RELEASES, version } from '../newest'
 import { LOCKS_AFTER, locksAfter } from '../phase'
 import { callsShown, allowNotifications, askSystem, permitted, SYSTEM_KEEPS_THEM } from '../notifications'
-import { app, attempt, chooseReceipts, connection, identities, lockAfter, notify, saidLater, readReceipts, recoveryKept, say, shieldScreen, stayConnected, textSize, theme, type Theme, usePart, useStore } from '../store'
+import { app, attempt, chooseReceipts, connection, identities, lockAfter, notify, saidLater, readReceipts, recoveryKept, refusedToday, say, shieldScreen, stayConnected, textSize, theme, type Theme, usePart, useStore } from '../store'
 import { call } from '../call'
 import { closedByApp, ENDS_WITH_WINDOW, openLink, PHONE, REFUSES_SILENTLY, shieldScreenHere } from '../system'
 import type { Person } from '../types'
@@ -187,7 +187,11 @@ function ProtectionPage() {
       </div>
       <section className="card">
         {checks.map(([on, title, hint]) => <Row key={title} icon={on ? ShieldCheck : ShieldAlert} title={title} hint={hint} end={<small className={on ? 'good' : 'bad'}>{on ? 'Yes' : on === null ? 'Not known yet' : 'No'}</small>} />)}
-        {state.read_along && <Row icon={ShieldX} title="Don’t let it read along any more" hint="Without it Nacre may not get a connection in this network. Then change your password in another one, because this one could read it." onClick={() => void attempt(run('app.let_read_along', { on: false }).then(() => say('Nothing may read along any more.')))} />}
+        {state.read_along && <Row icon={ShieldX} title="Don’t let it read along any more" hint="Without it Nacre may not get a connection in this network. Then change your password in another one, because this one could read it." onClick={() => {
+          // Or it asks again in the same moment.
+          try { refusedToday.add(new URL(state.server ?? '').hostname) } catch { /* An address without https:// in front. */ }
+          void attempt(run('app.let_read_along', { on: false }).then(() => say('Nothing may read along any more.')))
+        }} />}
       </section>
       <section>
         <h3>Safe against a future quantum computer</h3>
@@ -393,7 +397,7 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
       {removing && <OneField title={`Remove ${removing.name || 'this device'}?`} label="Your password" action="Remove" secret danger onDone={async (password) => {
         if (password !== null) {
           const name = removing.name ? `“${removing.name}”` : 'The device'
-          if (!(await attempt(run('trust.remove_device', { device: removing.id, password }).then(() => true, late(() => !here.current || open.current !== removing, `${name} isn’t removed.`))))) return
+          if (!(await attempt(run('trust.remove_device', { device: removing.id, password }).then(() => true, late(() => !here.current || open.current !== removing, `${name} isn’t removed.`, `${removing.name ? name : 'the device'} is removed. Look at the list again`))))) return
           say('Removed')
         }
         setRemoving((now) => (now === removing ? null : now))
@@ -414,11 +418,13 @@ function useHere() {
   return here
 }
 /** What went wrong, and with what: by then somebody can be busy with something else. */
-const late = (isGone: () => boolean, what: string) => (error: unknown) => {
+const late = (isGone: () => boolean, what: string, unknown: string) => (error: unknown) => {
   try {
     return notTheirs(error)
   } catch (one) {
-    throw isGone() ? { code: code(one), message: `${what} ${words(one)}` } : one
+    // Without an answer nobody knows whether it was done.
+    const unclear = ['offline', 'server', 'internal'].includes(code(one))
+    throw isGone() ? { code: code(one), message: unclear ? `The server didn’t say whether ${unknown}.` : `${what} ${words(one)}` } : one
   }
 }
 /** Nobody was asked for a username here. */
@@ -429,8 +435,10 @@ const notTheirs = (error: unknown) => {
 function OneField({ title, label, now = '', most, action, secret, danger, onDone, children }: { title: string; label: string; now?: string; most?: number; action: string; secret?: boolean; danger?: boolean; onDone: (value: string | null) => Promise<void>; children?: ReactNode }) {
   const [value, setValue] = useState(now)
   const [busy, setBusy] = useState(false)
+  // A password counts as it's typed.
+  const isEmpty = !(secret ? value : value.trim())
   const save = async () => {
-    if (!value || busy) return
+    if (isEmpty || busy) return
     setBusy(true)
     await onDone(value)
     setBusy(false)
@@ -440,7 +448,7 @@ function OneField({ title, label, now = '', most, action, secret, danger, onDone
     <Dialog title={title} onClose={held ? undefined : () => void onDone(null)} footer={
       <>
         <Cancel busy={busy} onClose={() => void onDone(null)} />
-        <Button look={danger ? 'danger' : 'main'} busy={busy} disabled={!value} onClick={save}>{action}</Button>
+        <Button look={danger ? 'danger' : 'main'} busy={busy} disabled={isEmpty} onClick={save}>{action}</Button>
       </>
     }>
       {children}
@@ -672,7 +680,8 @@ function AccountPage({ onDevices }: { onDevices?: () => void }) {
             if (code(error) !== 'others_stay') throw error
             return words(error)
           })
-          say(stay ?? 'Your password is changed')
+          if (stay) saidLater(stay, app.get().phase === 'locked')
+          else say('Your password is changed')
           setOld('')
           setNext('')
           setAgain('')
@@ -702,7 +711,7 @@ function AccountPage({ onDevices }: { onDevices?: () => void }) {
       {asking === 'delete' && (
         <OneField title="Delete your account?" label="Your password" action="Delete for good" secret danger onDone={async (password) => {
           if (password === null) return setAsking(null)
-          if (!(await attempt(run('account.delete', { password }).then(() => true, late(() => !here.current || deletes.current !== 'delete', 'Your account isn’t deleted.'))))) return
+          if (!(await attempt(run('account.delete', { password }).then(() => true, late(() => !here.current || deletes.current !== 'delete', 'Your account isn’t deleted.', 'your account is deleted. Nacre finds out as soon as there’s a connection'))))) return
           say('Your account is deleted.')
           setAsking(null)
         }}>

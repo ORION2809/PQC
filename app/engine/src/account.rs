@@ -357,7 +357,9 @@ impl Engine {
                     active.news.missed();
                     active.sync.start().await;
                 }
-                Some(self.state().await?)
+                let state = self.state().await?;
+                self.emit("app.state", &state);
+                Some(state)
             }
             "account.register" => {
                 Box::pin(self.register(parse(args)?)).await?;
@@ -585,10 +587,10 @@ impl Engine {
                 // Whoever has signed in meanwhile, with the old one.
                 if sign_out_others && let Err(error) = self.sign_out_others_of(&client, &new).await
                 {
-                    tracing::warn!("The other devices are still signed in: {error}");
+                    tracing::warn!("Nobody knows who signed in meanwhile: {error}");
                     return Err(Error::new(
                         "others_stay",
-                        "Your password is changed, but your other devices are still signed in. Remove them under Devices.",
+                        "Your password is changed, and your other devices are signed out. Nacre couldn’t check whether one signed in just then, so look under Devices.",
                     ));
                 }
                 done()

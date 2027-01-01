@@ -265,7 +265,7 @@ export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
         </ul>
         <Button look="main" wide busy={busy} onClick={() => create()}>Create recovery key</Button>
         {app.get().recovery_made && !busy && <button type="button" className="link" onClick={() => setHas(true)}>I already kept the one from before</button>}
-        {offline && hasChats && !busy && <button type="button" className="link" onClick={() => { recoveryLater.set(true); onDone?.(false) }}>Look at your chats until there’s a connection</button>}
+        {offline && hasChats && !inSettings && !busy && <button type="button" className="link" onClick={() => { recoveryLater.set(true); onDone?.(false) }}>Look at your chats until there’s a connection</button>}
         {!inSettings && !busy && <SignOut noKey />}
         {has && <KeptBefore onClose={() => setHas(false)} onKept={(state) => { setHas(false); recoveryKept.set(true); app.set(state); onDone?.(true) }} />}
         {asking && <Prove title="Make a new recovery key" action="Go on" onDone={(proven) => { setAsking(false); if (proven) void create(asking === 'without') }} />}

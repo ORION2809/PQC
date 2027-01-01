@@ -11603,6 +11603,40 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: /version/.test(seen.says) || seen.unread > 0 || !/no longer has/.test(seen.says), seen }
     },
   },
+  B893: {
+    words: 'Somebody calls a group and joins on their laptop too: both say that the call has been answered, and when the laptop leaves, the phone hangs up after two minutes',
+    async run({ ann }, c) {
+      const { lena, first, away } = await twoDevices(c), room = await c.together(lena, [ann.owner], `Two of mine ${Date.now() % 1000}`), seen = {}
+      try {
+        await until(async () => (await away.rooms())?.some((one) => one.id === room), 15_000); await first.enter(room); await away.enter(room); await first.button('Voice call').first().click(); const waits = (g) => g.page.getByText('Waiting for others…').count()
+        if (!await until(() => waits(first), 20_000)) return { there: null, seen: { step: 'the call didn’t begin' } }
+        await away.page.locator('.ongoing').getByRole('button', { name: 'Join' }).click({ timeout: 20_000 }); await until(async () => (await away.look()).call, 15_000); await wait(4000)
+        Object.assign(seen, { phone: await waits(first), laptop: await waits(away) }); return { there: !seen.phone || !seen.laptop, seen }
+      } finally { for (const g of [away, first]) await g.button('Leave the call').first().click({ timeout: 4000 }).catch(() => {}) }
+    },
+  },
+  B894: {
+    words: 'Two people start the call of a group at the same moment: whoever declines it is rung at once by the other one',
+    async run({ ann, ben, cleo }, c) {
+      const room = await c.together(ann.owner, [ben.owner, cleo.owner], `Both at once ${Date.now() % 1000}`), seen = {}, rings = () => cleo.page.getByTestId('incoming').count(); await until(async () => (await ben.rooms())?.some((one) => one.id === room), 15_000); await cleo.home()
+      try {
+        for (const g of [ann, ben]) await g.enter(room); await wait(1500); await Promise.all([ann, ben].map((g) => g.button('Voice call').first().click()))
+        seen.most = 0; await until(async () => { seen.most = Math.max(seen.most, await rings()); return seen.most > 1 }, 12_000, 50)
+        if (seen.most < 2) return { there: null, seen: { ...seen, step: 'only one of them rang' } }
+        await wait(900); await cleo.page.getByTestId('incoming').last().getByRole('button', { name: 'Decline' }).click(); await wait(1500); seen.after = await rings()
+        return { there: seen.after > 0, seen }
+      } finally { for (const g of [ann, ben]) { await g.button('Leave the call').first().click({ timeout: 4000 }).catch(() => {}); await g.home() } }
+    },
+  },
+  B895: {
+    words: 'Somebody writes “@Ben” in a group whose people aren’t on the screen yet: nobody is named, and nothing says so',
+    async run({ ann, ben }, c) {
+      const gil = (await c.add(`gil${Date.now() % 10000}`, ['desktop'])).gadgets[0], room = await c.together(gil.owner, [ann.owner, ben.owner], `Not here yet ${Date.now() % 1000}`), seen = {}, chat = async () => (await ben.rooms())?.find((one) => one.id === room); await until(chat, 20_000)
+      const page = await tamper(gil, { 'rooms.info': { wait: 2500 } }); await gil.enter(room); await gil.field.fill('@Ben can you come'); await gil.page.keyboard.press('Enter')
+      if (!await until(async () => (await chat())?.unread, 25_000)) return { there: null, seen: { step: 'it never came' } }
+      seen.names = Boolean(await until(async () => (await chat())?.mentions, 4000)); await page.honest?.(); return { there: !seen.names, seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })
