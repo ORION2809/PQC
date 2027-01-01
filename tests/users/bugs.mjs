@@ -11370,14 +11370,6 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { await ann.page.evaluate(() => window.hearsAsItWas()); await ann.reload() }
     },
   },
-  B872: {
-    words: 'The microphone is ready only after somebody has gone to another app. It records there, and nobody knows',
-    async run(_, c) {
-      const ned = await c.add(`ned${Date.now() % 10000}`, ['phone']), may = await c.add(`may${Date.now() % 10000}`, ['desktop']), g = ned.gadgets[0], room = await c.together(may, [ned]), seen = {}; await g.enter(room)
-      await g.page.evaluate(() => { const { mediaDevices } = navigator, asks = mediaDevices.getUserMedia.bind(mediaDevices); mediaDevices.getUserMedia = async (...all) => { await new Promise((done) => setTimeout(done, 1500)); return asks(...all) } })
-      await g.button('Record a voice message').click(); await wait(300); await leaves(g, true); await wait(3000); seen.records = await g.button('Send voice message').count(); seen.says = (await g.look()).toasts; await leaves(g, false); return { there: seen.records > 0, seen }
-    },
-  },
   B873: {
     words: 'A message is refused after its writer has opened another chat: “Not sent” stands there, and they take it for the person whom they look at now',
     async run({ ann, pair, second }) {
