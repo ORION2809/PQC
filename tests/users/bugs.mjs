@@ -11125,6 +11125,28 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: seen.went && seen.back ? seen.box !== 'one two' || seen.later !== 'one two three' : null, seen }
     },
   },
+  B851: {
+    words: 'Somebody’s security identity changed, and the chat waits for an answer about that. Each time it’s opened on a slow phone, the text box is there first, and goes away under the fingers of whoever began to write',
+    async run({ ann, cleo, pair, group }) {
+      const seen = {}, people = [cleo.owner.user]; await ann.enter(pair); let other = await tamper(ann, { 'rooms.strangers': { with: { people } } })
+      try {
+        await ann.enter(group); seen.notice = Boolean(await until(async () => !await ann.field.count(), 8000, 50)); await ann.enter(pair); await wait(500); await other.honest()
+        other = await tamper(ann, { 'rooms.strangers': { hold: true, ok: { people } } }); await ann.enter(group); await ann.page.locator('.timeline:not(.loading)').waitFor({ timeout: 8000 }); await wait(700); seen.box = await ann.field.count()
+      } finally { await other.honest() }
+      await ann.enter(pair); await ann.enter(group); seen.after = Boolean(await until(async () => await ann.field.count(), 8000)); return { there: seen.notice ? seen.box > 0 || !seen.after : null, seen }
+    },
+  },
+  B852: {
+    words: 'Files that come late, while the chat’s details or a call fill the phone’s screen, open a window that can’t be pressed, and neither can anything else. Only ending the app helps',
+    async run({ ben, pair }, c) {
+      const seen = {}, files = ['late1', 'late2'].map((word) => file(c, 'text', word)), { page } = ben
+      await ben.enter(pair); await ben.button('Chat details').click(); await wait(900); await page.getByTestId('files').setInputFiles(files); await until(async () => (await ben.look()).dialogs.length, 8000); await wait(900)
+      const press = async (name) => await page.getByRole('button', { name, exact: true }).last().click({ timeout: 3000 }).then(() => true, () => false)
+      seen.box = await page.getByRole('dialog').getByLabel('Caption').fill('words', { timeout: 3000 }).then(() => true, () => false); seen.sent = await press('Send'); seen.closed = Boolean(await until(async () => !(await ben.look()).dialogs.length, 8000)); seen.covered = await page.evaluate(() => document.querySelector('.conversation').inert)
+      if (!seen.closed) { await ben.reload(); await ben.enter(pair) }
+      return { there: !(seen.box && seen.sent && seen.closed && seen.covered), seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

@@ -101,7 +101,8 @@ export async function check({ world, book, people, note, shots }) {
       if (messages.some((one) => ['sending', 'waiting'].includes(one.state))) { await until(async () => !(await g.messages()).some((one) => ['sending', 'waiting'].includes(one.state)), 90_000, 1000); messages = await g.messages() }
       messages.readAt = book.now()
       // Until this person says that a new identity is fine, what was deleted with it doesn't count here.
-      messages.undecided = (await g.look()).changed
+      // Until they accept somebody's new identity, nothing of that person's opens, changes or reacts. A slow phone shows the question late.
+      messages.undecided = (await g.look()).changed || Boolean(await g.page.evaluate((room) => window.ear.run('trust.changed', { room }).then(({ people }) => people.length, () => 0), room).catch(() => 0))
       mine.set(room.id, messages)
       book.seen(room.id, messages)
       await g.toEnd()
@@ -155,7 +156,7 @@ export async function check({ world, book, people, note, shots }) {
         const right = may.get(one.event)
         if (right && !right.may && !right.sameTime && !one.quiet && !one.own) add('reads-without-right', 'Someone who isn’t in the group reads a message', { ...where, private: true, seen: one })
         const sent = byId.get(one.event)
-        if (one.quiet && /doesn’t have the key|around the time you were added/.test(one.text)) {
+        if (one.quiet && !messages.undecided && /doesn’t have the key|around the time you were added/.test(one.text)) {
           const sender = byUser.get(sent?.sender)
           const before = g.approved && sent?.at < g.approved
           // Written in the last moments of a phone that is gone, and its keys with it.
@@ -248,7 +249,7 @@ export async function check({ world, book, people, note, shots }) {
         // As with a message: written in the last moments of a phone that is gone, and its keys with it.
         const phoneWent = g.approved > one.edited && g.approved - one.edited < 30_000
         const held = [...shown.values()].some((rooms) => (rooms.get(one.room) ?? []).some((other) => other.event === message.event && other.tick === 'Not sent yet'))
-        if (!held && !outside && !wentAway && !phoneWent && !together && alive.includes(message.event) && !one.file && one.sent === 1 && !right.some((text) => plain(text) === plain(message.text))) add('text-differs', 'A message doesn’t say what its writer wrote last', { room: one.room, device: g.name, whose: one.changedOn, seen: { shows: message.text.slice(0, 90), wrote: one.text.slice(0, 90), edited: one.edited ?? null, signedIn: g.signedIn, edits: (truth.get(one.room) ?? []).filter((other) => other.relation === 'm.replace' && Math.abs(other.at - one.edited) < 5000).map((other) => ({ event: other.id, by: other.sender, from: other.content.device_id, mine: g.keyStory?.(other.content.session_id, g.owner.user), saved: inBackup(world, g.owner.user, other.content.session_id) })) } })
+        if (!held && !shown.get(g).get(one.room).undecided && !outside && !wentAway && !phoneWent && !together && alive.includes(message.event) && !one.file && one.sent === 1 && !right.some((text) => plain(text) === plain(message.text))) add('text-differs', 'A message doesn’t say what its writer wrote last', { room: one.room, device: g.name, whose: one.changedOn, seen: { shows: message.text.slice(0, 90), wrote: one.text.slice(0, 90), edited: one.edited ?? null, signedIn: g.signedIn, edits: (truth.get(one.room) ?? []).filter((other) => other.relation === 'm.replace' && Math.abs(other.at - one.edited) < 5000).map((other) => ({ event: other.id, by: other.sender, from: other.content.device_id, mine: g.keyStory?.(other.content.session_id, g.owner.user), saved: inBackup(world, g.owner.user, other.content.session_id) })) } })
       }
       // Nor in a quote.
       if (one.gone?.size && alive.length === 0 && !shown.get(g).get(one.room).undecided) for (const message of shown.get(g).get(one.room)) if (message.quote?.includes(`#${one.token}`) && !left(one.room, g.owner.user, one.deleted?.at)) add('deleted-in-quote', 'A deleted message can still be read in the answer to it', { room: one.room, device: g.name, seen: { token: one.token, quote: message.quote.slice(0, 60), reply: message.event, went: truth.get(one.room)?.filter((event) => event.type === 'm.room.member' && event.key === g.owner.user).map((event) => [event.at, event.content.membership]), deleted: one.deleted } })
@@ -260,7 +261,7 @@ export async function check({ world, book, people, note, shots }) {
     const devices = gadgets.filter((g) => shown.get(g).has(room))
     const reactions = new Map()
     // Whoever blocked someone doesn't see that person's reactions either.
-    for (const g of devices.filter((one) => !one.owner.everBlocked.size)) for (const one of shown.get(g).get(room)) if (one.event && !one.quiet && !(truth.get(room).find(({ id }) => id === one.event)?.at < g.approved)) reactions.set(one.event, [...(reactions.get(one.event) ?? []), [g.name, one.reactions.map((key) => key.replace('*', '')).join(' ')]])
+    for (const g of devices.filter((one) => !one.owner.everBlocked.size && !shown.get(one).get(room).undecided)) for (const one of shown.get(g).get(room)) if (one.event && !one.quiet && !(truth.get(room).find(({ id }) => id === one.event)?.at < g.approved)) reactions.set(one.event, [...(reactions.get(one.event) ?? []), [g.name, one.reactions.map((key) => key.replace('*', '')).join(' ')]])
     // Whoever was out of the chat for a while after the message never gets what was said then.
     for (const [event, all] of reactions) {
       const at = truth.get(room).find(({ id }) => id === event)?.at ?? 0

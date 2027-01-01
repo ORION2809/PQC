@@ -1264,7 +1264,7 @@ await step(['A6'], 'App lock hides everything and opens with the passcode', asyn
   await M.evaluate(() => { const now = Date.now; Date.now = () => now() - 3_600_000 })
   await open()
 })
-await step(['P7', 'U6'], 'The protection screen follows the live state, and the licences are there', async () => {
+await step(['P7'], 'The protection screen follows the live state', async () => {
   await settings(mira, 'Protection')
   const row = (text) => M.locator('.settings .row', { hasText: text })
   await row('App lock is on').getByText('Yes').waitFor()
@@ -1273,9 +1273,6 @@ await step(['P7', 'U6'], 'The protection screen follows the live state, and the 
   await picture('mira', '20-protection')
   await mira.button('Back to settings').click()
   await picture('mira', '21-settings')
-  await M.locator('.settings .row', { hasText: 'Licences' }).click()
-  await until(async () => (await M.locator('.licences').textContent()).includes('vodozemac'), 'the licence list is empty')
-  await mira.button('Back to settings').click()
   // A new recovery key takes the account's password, also with app lock on.
   await turn(mira, 'Account')
   await M.locator('.settings .row', { hasText: 'Make a new recovery key' }).click()
@@ -1292,6 +1289,16 @@ await step(['P7', 'U6'], 'The protection screen follows the live state, and the 
   await M.getByLabel('Your passcode').fill('2718281')
   await mira.button('Turn off').click()
   await M.locator('.toast', { hasText: 'App lock is off' }).waitFor()
+  await close(mira)
+})
+// By itself: before, a missing list left the app locked for every step after it.
+await step(['U6'], 'The licences are there', async () => {
+  await settings(mira, 'Protection')
+  await mira.button('Back to settings').click()
+  await M.locator('.settings .row', { hasText: 'Licences' }).click()
+  const list = M.locator('.licences')
+  await until(async () => (await list.textContent()).includes('vodozemac'), 'the licence list is empty').catch(async (problem) => { throw new Error(`${problem.message}: ${(await list.textContent()).slice(0, 80)}`) })
+  await mira.button('Back to settings').click()
   await close(mira)
 })
 await step(['A2', 'P6'], 'A second device is approved with the recovery key and reads the history', async () => {
