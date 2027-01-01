@@ -189,19 +189,27 @@ export function useNotifications(state: AppState) {
       post({ id: SIGN_IN, name: 'Nacre' } as RoomSummary, 'Sign in again to get messages and calls.', SIGN_IN)
     }, 1500)
     if (state.phase === 'ready' && inApp) void remove([SIGN_IN])
+    // While it's locked the page doesn't hear that it rings no longer, and the notice would stand there for good. Once it's
+    // open again, what rang shows as a missed call, or not at all.
+    if (state.phase === 'locked') {
+      for (const [id, { until }] of calls) if (until) setTimeout(() => app.get().phase === 'locked' && calls.get(id)?.until === until && endCall(id), Math.max(600, until - Date.now()))
+    } else if (state.phase === 'ready') {
+      for (const [id, { until }] of [...calls]) if (until && !ringing.get().some((ring) => ring.room === id)) endCall(id)
+    }
     // Whoever has the device could read there what the lock hides in the app.
     if (!['signed_out', 'needs_password'].includes(state.phase) && !(state.phase === 'locked' && notify.get().show_content)) return
     for (const room of [...shown.keys()]) takeBack(room)
-    for (const [id, { room, body }] of [...calls]) {
+    for (const [id, { room, body, until }] of [...calls]) {
       endCall(id)
       // It still rings, and this is all that says so. But not who it is.
-      if (state.phase === 'locked' && ringing.get().some((ring) => ring.room === id)) setTimeout(() => showCall({ ...room, name: 'Nacre' }, body, true), 300)
+      if (state.phase === 'locked' && until && until > Date.now()) setTimeout(() => showCall({ ...room, name: 'Nacre' }, body, until), 300)
     }
     // Without any names it means all of them, also those from before the app was started.
     if (PHONE && inApp) void remove([])
     if (PHONE && state.phase === 'locked' && warned.current && !inView()) setTimeout(warn, 300)
   }, [state.phase])
 }
+
 
 const SIGN_IN = 'sign in'
 const SIGNED_IN = 'signed in'
@@ -363,17 +371,18 @@ async function remove(tags: string[]) {
 
 /** Someone calls, or called and nobody answered. */
 /** Says whether anybody can see it. */
-export function showCall(room: RoomSummary, body: string, rings = false): boolean {
+/** `until`: it rings, and how long that can go on. */
+export function showCall(room: RoomSummary, body: string, until?: number): boolean {
   if (inView()) return true
   if (room.muted) return false
   // Turned off in Android's settings: it would ring, and nothing would say why.
   if (window.NacreScreen?.shows?.('calls') === false) return false
-  const close = post(room, body, `call ${room.id}`, false, rings)
+  const close = post(room, body, `call ${room.id}`, false, Boolean(until))
   // It can be counted already, and the next thing that is heard of it is that it was read elsewhere.
-  if (close) calls.set(room.id, { close, counted: Boolean(room.mentions), room, body, goesOn: body === GOES_ON, wasOn: room.in_call })
+  if (close) calls.set(room.id, { close, counted: Boolean(room.mentions), room, body, goesOn: body === GOES_ON, wasOn: room.in_call, until })
   return Boolean(close)
 }
-const calls = new Map<string, { close: () => void; counted: boolean; room: RoomSummary; body: string; older?: boolean; goesOn?: boolean; wasOn?: boolean }>()
+const calls = new Map<string, { close: () => void; counted: boolean; room: RoomSummary; body: string; older?: boolean; goesOn?: boolean; wasOn?: boolean; until?: number }>()
 export const GOES_ON = 'A call goes on. You can still join it.'
 
 /** Someone answered or declined, here or on another device. Then nothing rings any more. */

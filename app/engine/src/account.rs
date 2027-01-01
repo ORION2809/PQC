@@ -688,7 +688,7 @@ impl Engine {
                 }
                 let begins = self.closed_so_far();
                 let active = self.active().await?;
-                crate::rooms::hand_all_over(&active.client, &password).await?;
+                let told = crate::rooms::hand_all_over(&active.client, &password).await?;
                 let auth = password_auth(&active.client, &password, None);
                 self.note_deleting();
                 // Not kept under a name of its own: it holds the account, which ends below.
@@ -713,6 +713,11 @@ impl Engine {
                         // The server said no. Without an answer the next one says what became of it.
                         if !error.may_have_worked() {
                             self.isnt_deleted();
+                            active.spawn(async move {
+                                for room in told {
+                                    crate::rooms::stay_after_all(&room).await;
+                                }
+                            });
                         }
                         return Err(error);
                     }

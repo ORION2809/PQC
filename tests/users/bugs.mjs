@@ -12876,6 +12876,53 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !seen.said ? null : !/You left/.test(seen.said), seen }
     },
   },
+  B996: {
+    words: 'An admin couldn’t give the role up, and is still one. When the other admin leaves in the same minute, somebody who never was one becomes an admin',
+    async run({ ann, ben, cleo }, c) {
+      const room = await c.together(cleo.owner, [ann.owner, ben.owner], `Stays ${Date.now() % 1000}`), seen = {}, admins = async (g) => (await ask(g, 'rooms.info', { room })).people?.filter((one) => one.admin && !one.invited).map((one) => one.user_id.slice(1).split(':')[0]).sort().join(' ')
+      await ask(cleo, 'rooms.set_role', { room, user: ann.owner.user, admin: true }); if (!await until(async () => await admins(ann) === 'ann cleo' && await admins(cleo) === 'ann cleo', 20_000)) return { there: null, seen: 'two admins' }
+      await wait(6000); Object.assign(ann.engine.line, { sick: /^PUT .*state\/m\.room\.power_levels/, refuses: true })
+      try { seen.ann = (await ask(ann, 'rooms.set_role', { room, user: ann.owner.user, admin: false })).error ?? 'gave it up' } finally { Object.assign(ann.engine.line, { sick: null, refuses: false }) }
+      await wait(3000); seen.cleo = (await ask(cleo, 'rooms.leave', { room })).error ?? 'left'; await until(async () => (await ask(ben, 'rooms.info', { room })).people?.length === 2, 15_000); await wait(4000); seen.after = await admins(ben)
+      return { there: seen.ann === 'gave it up' || seen.cleo !== 'left' ? null : seen.after !== 'ann', seen }
+    },
+  },
+  B997: {
+    words: 'Somebody accepts an invitation at the moment when it’s taken back, and is thrown out of the group',
+    async run({ ann, ben, cleo }, c) {
+      const room = await c.together(ann.owner, [ben.owner], `Takes back ${Date.now() % 1000}`), seen = {}, { page } = ann, sent = await ask(ann, 'rooms.invite', { room, user: cleo.owner.user }); if (sent.error) return { there: null, seen: sent }
+      await until(async () => (await cleo.rooms())?.some((one) => one.id === room), 20_000); await ann.enter(room); await ann.button('Chat details').first().click(); const row = page.locator('.details .people > *, .details .person', { hasText: 'Cleo' }).first(); await row.waitFor({ timeout: 10_000 })
+      const lies = await tamper(ann, { 'rooms.info': { hold: true } })
+      try {
+        await row.click({ button: 'right' }).catch(() => {}); if (!await page.getByRole('menuitem', { name: 'Take back the invitation' }).count()) await row.getByRole('button').first().click({ timeout: 3000 }).catch(() => row.click()); await page.getByRole('menuitem', { name: 'Take back the invitation' }).click({ timeout: 8000 }); const box = page.getByRole('dialog', { name: /^Take back the invitation/ }); await box.waitFor({ timeout: 5000 })
+        seen.accepts = (await ask(cleo, 'rooms.accept', { room, from: ann.owner.user })).error ?? true; await box.getByRole('button', { name: 'Take it back' }).click({ timeout: 3000 }).catch(() => { seen.gone = true }); await wait(3500); seen.says = (await ann.look()).toasts
+      } finally { await lies.honest(); await ann.tidy() }
+      seen.in = (await ask(ben, 'rooms.info', { room })).people?.some((one) => one.user_id === cleo.owner.user); return { there: seen.accepts !== true || seen.gone ? null : !seen.in, seen }
+    },
+  },
+  B998: {
+    words: 'A question about a new device, or about a network that reads along, came while Nacre was behind another app. Whoever presses a message’s notification never sees it, and the second one counts as “no”',
+    async run({ ann, ben, pair }) {
+      const seen = {}, { page } = ann, tell = (more) => page.evaluate((more) => window.ear.say('app.state', { ...window.ear.state, ...more }), more), titled = (name) => page.getByRole('dialog', { name }), press = () => page.evaluate(() => window.notes.findLast((one) => one.onclick)?.onclick()); await settings(ann, 'Notifications'); await listens(ann); await ann.home()
+      try {
+        await page.evaluate(() => { document.hasFocus = () => false }); await ask(ben, 'timeline.open', { room: pair }); await ask(ben, 'timeline.send', { room: pair, text: `behind ${Date.now()}`, mentions: [] }); if (!await until(() => page.evaluate(() => window.notes.some((one) => one.onclick)), 20_000)) return { there: null, seen: 'no notification' }
+        await tell({ new_devices: [{ id: 'STRANGE', mark: 'STRANGE', code: '12', name: 'A tablet', at: Date.now() - 60_000 }] }); await titled('Did you add this device?').waitFor({ timeout: 8000 }); await wait(900); await press(); await wait(900); seen.device = await titled('Did you add this device?').count(); seen.opens = (await ann.look()).title
+        await tell({ new_devices: [] }); await wait(400); await page.evaluate(() => window.ear.say('app.read_along', 'chat.example.org')); await titled('Let somebody on the way read along?').waitFor({ timeout: 8000 }); await wait(900); await press(); await wait(900); seen.network = await titled('Let somebody on the way read along?').count()
+      } finally { await tell({ new_devices: [] }); await ann.reload() }
+      return { there: !seen.device || !seen.network, seen }
+    },
+  },
+  B999: {
+    words: 'The app locks while a call rings: the notice “Voice call” stays when it rings no longer, until the chat is opened',
+    async run({ ann, ben, pair }) {
+      const seen = {}, { page } = ann, code = 'rings 12', open = () => page.evaluate(() => window.notes.filter((one) => !one.closed && /call/i.test(one.body)).map((one) => one.body)); await settings(ann, 'Notifications'); await listens(ann); await ann.home()
+      try {
+        await ask(ann, 'app.set_passcode', { passcode: code }); await page.evaluate(() => { document.hasFocus = () => false })
+        await page.evaluate(([room, from, me]) => window.ear.say('calls.ringing', { room, room_name: 'Ben', event: '$made:up', call: 'made-up', from, me, video: false, until: Date.now() + 9000 }), [pair, ben.owner.user, ann.owner.user]); seen.rings = await until(async () => (await open()).length && open(), 6000); await ask(ann, 'app.lock'); await page.getByRole('heading', { name: 'Locked.' }).waitFor({ timeout: 10_000 }); await wait(1000); seen.locked = await open(); await wait(10_000); seen.after = await open()
+      } finally { await page.evaluate(() => { delete document.hasFocus }); await unlock(ann, code).catch(() => {}); await ask(ann, 'app.set_passcode', { passcode: null, current: code }); await ann.reload() }
+      return { there: !seen.rings || !seen.locked.length ? null : seen.after.length > 0, seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

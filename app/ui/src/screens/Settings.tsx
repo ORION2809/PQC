@@ -272,7 +272,7 @@ export function NewDevices() {
     const only = signIns.length === 1
     const answer = (mine: boolean) => attempt(run('trust.know_sign_ins', { devices: signIns.map((one) => one.id), mine }))
     return (
-      <Dialog key={`in ${signedIn}`} sudden title="Did you sign in on another device?" onClose={() => setLaterToo(signedIn)} footer={
+      <Dialog key={`in ${signedIn}`} sudden title="Did you sign in on another device?" onClose={() => closedByApp() || setLaterToo(signedIn)} footer={
         <>
           <Button look="plain" className="danger-text" onClick={() => { void answer(false); setOfSignIns(true); setRemoves(there); setPage('account') }}>No</Button>
           <Button onClick={() => answer(true)}>Yes, that was me</Button>
@@ -311,7 +311,7 @@ export function NewDevices() {
     </Dialog>
   )
   return (
-    <Dialog key={`new ${which}`} sudden title={one ? 'Did you add this device?' : 'Did you add these devices?'} onClose={() => setLater(which)} footer={
+    <Dialog key={`new ${which}`} sudden title={one ? 'Did you add this device?' : 'Did you add these devices?'} onClose={() => closedByApp() || setLater(which)} footer={
       <>
         <Button look="plain" className="danger-text" onClick={() => {
           // Of several, nobody has said yet which one. And one that is still there has to be removed first.

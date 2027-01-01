@@ -106,7 +106,7 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
     const chat = () => rooms.get()?.find((one) => one.id === ring.room)
     let told = false
     // Windows and a Mac keep each of them, so there it's said once.
-    const tell = () => { const about = chat(); return Boolean(about && ((SYSTEM_KEEPS_THEM && told) || (showCall(about, ring.video ? 'Video call' : 'Voice call', true) && ((told = !inView()), true)))) }
+    const tell = () => { const about = chat(); return Boolean(about && ((SYSTEM_KEEPS_THEM && told) || (showCall(about, ring.video ? 'Video call' : 'Voice call', ring.until) && ((told = !inView()), true)))) }
     if (tell()) setSeen(true)
     // It began on the screen, and goes on ringing behind another app or in the dark.
     const away = () => void (inView() || wasMissed || tell())

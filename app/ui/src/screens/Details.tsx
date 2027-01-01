@@ -227,7 +227,7 @@ export function Details({ room, info, problem, onChange, onClose }: { room: Room
       ) : asking && typeof asking === 'object' && 'user_id' in asking && (
         <Confirm title={asking.invited ? `Take back the invitation to ${asking.name ?? shortName(asking.user_id)}?` : `Remove ${asking.name ?? shortName(asking.user_id)}?`} action={asking.invited ? 'Take it back' : 'Remove'} danger onDone={async (yes) => {
           if (yes) {
-            await attempt(run('rooms.remove', { room: room.id, user: asking.user_id }).catch((error) => {
+            await attempt(run('rooms.remove', { room: room.id, user: asking.user_id, invitation: Boolean(asking.invited) }).catch((error) => {
               if (code(error) !== 'removed_later') throw error
               say(`${asking.name ?? shortName(asking.user_id)} gets nothing from you any more. The others still send to them until you have a connection.`)
             }))
