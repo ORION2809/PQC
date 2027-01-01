@@ -30,6 +30,9 @@ url = "2"
 zeroize = "1"
 webpki-root-certs = "1"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 anyhow.workspace = true
 tempfile = "3"

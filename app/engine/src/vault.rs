@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
-use crate::disappearing::now;
+use crate::{disappearing::now, steady::Steady};
 
 pub type Secret = Zeroizing<[u8; 32]>;
 
@@ -177,11 +177,11 @@ pub struct Vault {
     secrets: Mutex<Secrets>,
     /// When the wait after a wrong passcode began. Starting the app begins it
     /// anew, because a clock that keeps running until then can be changed.
-    waiting_since: Mutex<Instant>,
+    waiting_since: Mutex<Steady>,
     /// What the user hasn't heard yet.
     tried: Mutex<Option<Tried>>,
     /// When the first wrong passcode since the last right one came in this run of the app.
-    first_wrong: Mutex<Option<Instant>>,
+    first_wrong: Mutex<Option<Steady>>,
 }
 
 /// How long to wait after this many wrong passcodes in a row.
@@ -236,7 +236,7 @@ impl Vault {
                 all: secrets,
                 storage,
             }),
-            waiting_since: Mutex::new(Instant::now()),
+            waiting_since: Mutex::new(Steady::now()),
             tried: Mutex::default(),
             first_wrong: Mutex::default(),
         })
@@ -295,11 +295,11 @@ impl Vault {
         self.store(&file)?;
         let stretched = stretch(passcode, &salt)?;
         let Some(key) = self.unwrap(Some(&stretched), &mut file)? else {
-            *waiting_since = Instant::now();
+            *waiting_since = Steady::now();
             let mut first = self.first_wrong.lock().expect("not poisoned");
             // Not if some came before this run: then nobody knows when.
             if before == 0 {
-                *first = Some(Instant::now());
+                *first = Some(Steady::now());
             }
             return Err(VaultError::WrongPasscode);
         };
@@ -808,17 +808,17 @@ mod tests {
             Err(VaultError::Wait(_))
         ));
         // When it's over, the right one opens and the next wrong one waits longer.
-        *vault.waiting_since.lock().unwrap() = Instant::now() - Duration::from_secs(31);
+        *vault.waiting_since.lock().unwrap() = Steady::ago(Duration::from_secs(31));
         assert!(matches!(
             vault.open(Some("wrong")),
             Err(VaultError::WrongPasscode)
         ));
-        *vault.waiting_since.lock().unwrap() = Instant::now() - Duration::from_secs(31);
+        *vault.waiting_since.lock().unwrap() = Steady::ago(Duration::from_secs(31));
         assert!(matches!(
             vault.open(Some("271828")),
             Err(VaultError::Wait(_))
         ));
-        *vault.waiting_since.lock().unwrap() = Instant::now() - Duration::from_secs(61);
+        *vault.waiting_since.lock().unwrap() = Steady::ago(Duration::from_secs(61));
         assert_eq!(*vault.open(Some("271828")).unwrap(), *key);
         assert_eq!(pause(4), Duration::ZERO);
         assert_eq!(pause(u32::MAX), Duration::from_secs(15 * 60));
