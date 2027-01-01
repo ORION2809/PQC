@@ -364,6 +364,17 @@ impl PrivateCrossSigningIdentity {
         Ok(())
     }
 
+    /// Have the keys of this one from now on.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) async fn take_over(&self, other: Self) {
+        *self.master_key.lock().await = other.master_key.lock().await.take();
+        *self.self_signing_key.lock().await = other.self_signing_key.lock().await.take();
+        *self.user_signing_key.lock().await = other.user_signing_key.lock().await.take();
+        if other.shared() {
+            self.mark_as_shared();
+        }
+    }
+
     /// Remove our private cross signing key if the public keys differ from
     /// what's found in the [`OwnUserIdentityData`].
     pub(crate) async fn clear_if_differs(

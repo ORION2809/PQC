@@ -751,14 +751,14 @@ impl SymmetricBackup {
         if !self.is_trusted(&state).await? {
             return Ok(0);
         }
-        self.restore_from(state, true, false).await
+        Ok(self.restore_from(state, true, false).await?.0)
     }
 
     /// The last time that this backup is needed, because it's about to go. If
     /// somebody else could write to it, what isn't here yet comes all the same,
     /// and none of it says who sent it. If there's none, nothing is missing.
     pub async fn restore_before_it_goes(&self) -> Result<usize> {
-        match self.restore_whatever_it_is().await {
+        match self.restore_whatever_it_is().await.map(|(imported, _)| imported) {
             // Another device may have deleted that version.
             Err(error) if error.is_deleted() => Ok(0),
             restored => restored,
@@ -767,8 +767,10 @@ impl SymmetricBackup {
 
     /// Like [`Self::restore()`], also if somebody else could write to it.
     /// Nothing that comes from it says who sent it then.
-    pub async fn restore_whatever_it_is(&self) -> Result<usize> {
-        let Some(state) = self.state().await? else { return Ok(0) };
+    ///
+    /// Returns how many were new here, and how many the server had in its answer.
+    pub async fn restore_whatever_it_is(&self) -> Result<(usize, usize)> {
+        let Some(state) = self.state().await? else { return Ok((0, 0)) };
         let is_trusted = self.is_trusted(&state).await?;
         self.restore_from(state, is_trusted, true).await
     }
@@ -778,7 +780,7 @@ impl SymmetricBackup {
         state: State,
         mut is_trusted: bool,
         it_goes: bool,
-    ) -> Result<usize> {
+    ) -> Result<(usize, usize)> {
         let key = SymmetricBackupKey::from_base64(&state.key)?;
         let version = state.version.clone();
         // All of it comes as one answer, and that takes long on a slow line.
@@ -808,7 +810,7 @@ impl SymmetricBackup {
 
         if is_trusted && !self.still_counts(&state).await? {
             if !it_goes {
-                return Ok(0);
+                return Ok((0, 0));
             }
             is_trusted = false;
         }
@@ -821,7 +823,8 @@ impl SymmetricBackup {
             olm.store().import_from_doubted_backup(sessions, &version, &name).await?
         };
         info!(imported = result.imported_count, total = result.total_count, "Backup restored");
-        Ok(result.imported_count)
+        let there = backup.rooms.values().map(|room| room.sessions.len()).sum();
+        Ok((result.imported_count, there))
     }
 
     /// Look for one room key that this device doesn't have, or only a later part

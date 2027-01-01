@@ -458,6 +458,13 @@ pub async fn find_event_relations(
     // Initialize the stack with all the related events, to find the transitive
     // closure of all the related events.
     let mut related = store.find_event_relations(room_id, event_id, filters.as_deref()).await?;
+
+    // Not as in the upstream SDK: an edit of an edit counts nowhere, and to look
+    // for some would take one more query for each of maybe thousands.
+    if filters.as_deref() == Some(&[RelationType::Replacement]) {
+        return Ok(in_order(related, event_linked_chunk));
+    }
+
     let mut stack = related
         .iter()
         .filter_map(|(event, _pos)| event.event_id().map(ToOwned::to_owned))
@@ -492,6 +499,46 @@ pub async fn find_event_relations(
 
     trace!(num_related = %related.len(), num_iters, "computed transitive closure of related events");
 
+    Ok(in_order(related, event_linked_chunk))
+}
+
+/// Not part of the upstream SDK: an event, and its latest edits. Of more than
+/// [`MOST_EDITS`] only that many: a person can change one message ten thousand
+/// times, and whoever looks at all of them for each new one never gets done.
+#[cfg(feature = "experimental-search")]
+pub async fn find_event_with_latest_edits(
+    event_id: &EventId,
+    room_id: &RoomId,
+    event_linked_chunk: &EventLinkedChunk,
+    store: &EventCacheStoreLockGuard,
+) -> Result<Option<(Event, Vec<Event>)>> {
+    let Some(target) = store.find_event(room_id, event_id).await? else {
+        return Ok(None);
+    };
+    let filter = [RelationType::Replacement];
+    // Anybody can say that they changed it, and the server can make that up. If all
+    // of the latest are like that, the right ones can be behind them.
+    for most in [MOST_EDITS, 10 * MOST_EDITS] {
+        let edits = store.find_latest_event_relations(room_id, event_id, &filter, most).await?;
+        let is_theirs = |(edit, _): &(Event, _)| {
+            edit.sender() == target.sender()
+                && (target.encryption_info().is_none() || edit.encryption_info().is_some())
+        };
+        if edits.len() < most || edits.iter().any(is_theirs) {
+            return Ok(Some((target, in_order(edits, event_linked_chunk))));
+        }
+    }
+    // Nobody can say what it says now. What the search has of it stays.
+    Ok(None)
+}
+
+#[cfg(feature = "experimental-search")]
+const MOST_EDITS: usize = 100;
+
+fn in_order(
+    mut related: Vec<(Event, Option<Position>)>,
+    event_linked_chunk: &EventLinkedChunk,
+) -> Vec<Event> {
     // Sort the results by their positions in the linked chunk, if available.
     //
     // If an event doesn't have a known position, it goes to the start of the
@@ -521,7 +568,5 @@ pub async fn find_event_relations(
     });
 
     // Keep only the events, not their positions.
-    let related = related.into_iter().map(|(event, _pos)| event).collect();
-
-    Ok(related)
+    related.into_iter().map(|(event, _pos)| event).collect()
 }

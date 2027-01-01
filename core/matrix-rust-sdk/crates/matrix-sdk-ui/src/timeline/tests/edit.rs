@@ -648,3 +648,23 @@ async fn test_edit_remote_echo_before_sent_leaves_no_pending_state() {
 
     assert_pending!(stream);
 }
+
+/// Somebody who changes one message again and again. All of it would be looked at
+/// with each new one.
+#[async_test]
+async fn test_of_many_edits_the_newest_shows() {
+    let timeline = TestTimeline::new().await;
+    let f = &timeline.factory;
+    let original = event_id!("$original");
+    let message = f.text_msg("first").sender(User::Alice).event_id(original);
+    timeline.handle_live_event(message).await;
+    for number in 0..260 {
+        let sender = if number % 2 == 0 { User::Alice } else { User::Bob };
+        let words = MessageType::text_plain(format!("change {number}"));
+        let edit = f.text_msg("* change").sender(sender).edit(original, words.into());
+        timeline.handle_live_event(edit).await;
+    }
+    let items = timeline.controller.items().await;
+    let body = items[1].as_event().unwrap().content().as_message().unwrap().body().to_owned();
+    assert_eq!(body, "change 258");
+}

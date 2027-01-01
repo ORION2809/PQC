@@ -68,6 +68,7 @@ Changed:
 - `crates/matrix-sdk-base/src/client.rs`
 - `crates/matrix-sdk-base/src/event_cache/store/controlled_memory_store.rs`
 - `crates/matrix-sdk-base/src/event_cache/store/integration_tests.rs`
+- `crates/matrix-sdk-base/src/event_cache/store/traits.rs`
 - `crates/matrix-sdk-base/src/media/mod.rs`
 - `crates/matrix-sdk-base/src/media/store/integration_tests.rs`
 - `crates/matrix-sdk-base/src/media/store/traits.rs`
@@ -166,6 +167,7 @@ Changed:
 - `crates/matrix-sdk-ui/src/timeline/tasks.rs`
 - `crates/matrix-sdk-ui/src/timeline/tests/edit.rs`
 - `crates/matrix-sdk-ui/src/timeline/tests/encryption.rs`
+- `crates/matrix-sdk-ui/src/timeline/tests/reactions.rs`
 - `crates/matrix-sdk-ui/tests/integration/sync_service.rs`
 - `crates/matrix-sdk-ui/tests/integration/timeline/edit.rs`
 - `crates/matrix-sdk-ui/tests/integration/timeline/mod.rs`

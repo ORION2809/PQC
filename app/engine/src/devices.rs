@@ -1657,4 +1657,79 @@ mod tests {
         );
         assert_eq!(known.0["third"], Some(9000));
     }
+
+    mod order {
+        use super::super::{Known, Marks, OwnedDeviceId, Removed, believed};
+        use crate::dice::Dice;
+
+        const CASES: usize = 3_000;
+
+        /// As in `are_out` and `shut_out`: the last word about each counts.
+        #[test]
+        fn when_one_was_removed_hangs_on_no_order() {
+            let mut dice = Dice(0x51ce_0041);
+            let names = ["PHONE", "TABLET", "LOST"];
+            for case in 0..CASES {
+                let some = 2 + dice.roll(4);
+                let all: Vec<Removed> = (0..some)
+                    .map(|_| {
+                        let out = (0..1 + dice.roll(3)).map(|_| {
+                            let id = OwnedDeviceId::from(dice.one_of(&names));
+                            (id, 1 + dice.roll(6))
+                        });
+                        out.collect()
+                    })
+                    .collect();
+                let mut hears = || {
+                    let mut known = Removed::new();
+                    for said in dice.shuffled(&all) {
+                        let news = believed(said, &known, None, 1_000);
+                        known.extend(news);
+                    }
+                    known
+                };
+                assert_eq!(hears(), hears(), "{case}: {all:?}");
+            }
+        }
+
+        #[derive(Clone, Debug)]
+        enum Step {
+            /// Another device knows these.
+            Knows(&'static str, Marks),
+            /// This one was removed once more.
+            Asks(&'static str),
+        }
+
+        /// Of those that were there first, the user is asked about the same ones, whoever says first whom it knows.
+        #[test]
+        fn whom_the_user_is_asked_about_hangs_on_no_order() {
+            let mut dice = Dice(0x51ce_0042);
+            let marks = ["PHONE one", "TABLET two", "PC three", "THIEF four"];
+            for case in 0..CASES {
+                let mut all = Vec::new();
+                for by in marks[..3].iter().copied() {
+                    let these = marks.iter().filter(|_| dice.roll(4) > 0);
+                    let these: Marks = these.map(|mark| (*mark).to_owned()).collect();
+                    all.push(Step::Knows(by, these));
+                }
+                if dice.roll(3) == 0 {
+                    all.push(Step::Asks(dice.one_of(&["PHONE", "THIEF"])));
+                }
+                let mut hears = || {
+                    let first: Marks = marks.iter().map(|mark| (*mark).to_owned()).collect();
+                    let here = first.iter().cloned().collect();
+                    let mut known = Known::look(None, here, 1_000, |_| false);
+                    let mut left = first;
+                    for step in dice.shuffled(&all) {
+                        match step {
+                            Step::Knows(by, these) => known.compare(&mut left, by, &these, 2_000),
+                            Step::Asks(id) => known.ask_about(&[OwnedDeviceId::from(id)], 2_000),
+                        }
+                    }
+                    (known, left)
+                };
+                assert_eq!(hears(), hears(), "{case}: {all:?}");
+            }
+        }
+    }
 }

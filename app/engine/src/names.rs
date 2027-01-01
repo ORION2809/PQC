@@ -306,8 +306,12 @@ async fn note(client: &Client, user: &UserId, said: Said, at: u64) -> Result<boo
 /// This user has a new name, or signed in on a new device, and the server said what it is.
 pub(crate) async fn call_oneself(client: &Client, name: &str, is_new: bool) -> Result<()> {
     if let Some(own) = client.user_id() {
-        // A word of the server's doesn't count more than what another device said.
-        let at = if is_new { now_or_later(own) } else { 1 };
+        // A word of the server's doesn't count more than what another device said. Only a newer one of its own does:
+        // somebody can have changed their name before they had anybody to say it to.
+        let last = said_by(own, own).filter(|last| last.name != shortened(name));
+        let last = last.map_or(0, |last| last.name_since());
+        let after = if last < BY_THE_SERVER { last + 1 } else { 1 };
+        let at = if is_new { now_or_later(own) } else { after };
         let said = Said {
             name: name.to_owned(),
             at,
@@ -319,6 +323,9 @@ pub(crate) async fn call_oneself(client: &Client, name: &str, is_new: bool) -> R
     }
     Ok(())
 }
+
+/// Up to here it's no time: so often the server said another name.
+const BY_THE_SERVER: u64 = 1_000_000;
 
 /// Later than what was said last, also if the clock went back since.
 fn now_or_later(own: &UserId) -> u64 {
@@ -581,7 +588,8 @@ pub(crate) fn is_that_picture(own: &UserId, of: Option<&str>, url: &str, bytes: 
 #[derive(Default)]
 pub(crate) struct Renamed {
     is_coming: AtomicBool,
-    last: std::sync::Mutex<Option<Instant>>,
+    /// When, and how long it took.
+    last: std::sync::Mutex<Option<(Instant, Duration)>>,
     /// Whoever makes the list. The next one begins after it.
     turn: Arc<tokio::sync::Mutex<()>>,
 }
@@ -593,6 +601,9 @@ impl Engine {
     /// So nobody waits for it, and it comes once for all who have a name since the last one.
     pub(crate) fn somebody_has_a_name(&self, active: &Arc<Active>) {
         const PAUSE: Duration = Duration::from_secs(3);
+        // One contact can say another name every few seconds, all day, and with hundreds of chats each look takes
+        // seconds on a phone.
+        const LONGEST_PAUSE: Duration = Duration::from_secs(120);
         if active.renamed.is_coming.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -603,17 +614,20 @@ impl Engine {
             let last = weak
                 .upgrade()
                 .and_then(|active| *active.renamed.last.lock().expect("not poisoned"));
-            if let Some(last) = last {
-                tokio::time::sleep(PAUSE.saturating_sub(last.elapsed())).await;
+            if let Some((last, took)) = last {
+                let pause = (took * 20).clamp(PAUSE, LONGEST_PAUSE);
+                tokio::time::sleep(pause.saturating_sub(last.elapsed())).await;
             }
             let Some(active) = weak.upgrade() else { return };
             active.renamed.is_coming.store(false, Ordering::SeqCst);
             engine.emit("trust.identities", json!({ "people": [] }));
+            let began = Instant::now();
             match crate::rooms::room_list(&active).await {
                 Ok(list) => engine.emit("rooms.list", list),
                 Err(error) => tracing::warn!("The list of chats has the old names: {error}"),
             }
-            *active.renamed.last.lock().expect("not poisoned") = Some(Instant::now());
+            *active.renamed.last.lock().expect("not poisoned") =
+                Some((Instant::now(), began.elapsed()));
         });
     }
 }
@@ -817,5 +831,54 @@ mod tests {
         assert!(!hear(&mut names, ann, with(face, 3000), now));
         assert!(hear(&mut names, ann, with(Picture::none(), 4000), now));
         assert_eq!(names[ann].picture.clone().unwrap().address(), None);
+    }
+
+    mod order {
+        use crate::dice::Dice;
+        use matrix_sdk::ruma::user_id;
+
+        use super::super::{Names, Picture, Said, hear};
+
+        /// Two devices of theirs say names and pictures with the time of each, or as an older app with one time for both.
+        #[test]
+        fn what_somebody_is_called_hangs_on_no_order() {
+            const NOW: u64 = 1_000;
+            let mut dice = Dice(0x51ce_0061);
+            let ann = user_id!("@ann:x");
+            let pictures = [
+                Picture::none(),
+                Picture::of("mxc://x/one", b"one"),
+                Picture::of("mxc://x/two", b"two"),
+            ];
+            for case in 0..5_000 {
+                let some = 2 + dice.roll(5);
+                let all: Vec<_> = (0..some)
+                    .map(|_| {
+                        let name = dice.one_of(&["Ann", "Anna", "Annabel"]).to_owned();
+                        let picture = (dice.roll(3) > 0).then(|| dice.one_of(&pictures));
+                        // Also later than the word itself, which counts for nothing.
+                        let mut since = || (dice.roll(3) > 0).then(|| 1 + dice.roll(7));
+                        let (name_at, picture_at) = (since(), since());
+                        Said {
+                            name,
+                            at: 1 + dice.roll(5),
+                            picture,
+                            name_at,
+                            picture_at,
+                        }
+                    })
+                    .collect();
+                let mut hears = || {
+                    let mut names = Names::new();
+                    for said in dice.shuffled(&all) {
+                        hear(&mut names, ann, said, NOW);
+                    }
+                    names.remove(ann)
+                };
+                let first = hears();
+                assert!(first.is_some());
+                assert_eq!(first, hears(), "{case}: {all:?}");
+            }
+        }
     }
 }

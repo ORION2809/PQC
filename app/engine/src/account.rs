@@ -841,7 +841,7 @@ impl Engine {
     pub(crate) fn was_proven(&self, begins: u64) {
         let mut proven = self.0.proven.lock().expect("not poisoned");
         if self.closed_so_far() == begins {
-            *proven = Some(Instant::now());
+            *proven = Some(crate::steady::Steady::now());
         }
     }
 
@@ -1585,9 +1585,15 @@ impl Engine {
         // If the server was put back to a copy, what others said and deleted since then is gone from there.
         // The user's other devices may have it.
         crate::own::note_absence(&client, seen.saturating_sub(COPY_IS_FROM)).await?;
+        crate::trust::note_to_look_for_recovery(&client, seen).await?;
         self.save_session(&client, &saved.server).await?;
         if let Err(error) = patiently!(encryption.continue_after_login()) {
             tracing::warn!("The server may not know this device's keys: {error}");
+        }
+        if let Err(error) = patiently!(crate::trust::look_for_lost_recovery(&client)) {
+            tracing::warn!(
+                "Whether the recovery key still opens anything is looked at later: {error}"
+            );
         }
         // Not before: the server lets only an approved device do that, and goes by its keys.
         Self::call_it_by_its_name(&client).await;
@@ -1865,6 +1871,15 @@ impl Engine {
             };
             let found = found.homeserver();
             if found == client.homeserver() || found.scheme() != "https" {
+                return;
+            }
+            // Somewhere else the chats could seem to be gone for good, and with one wrong line in a file nobody gets to
+            // the right place any more.
+            let Some(saved) = engine.saved_session().await else {
+                return;
+            };
+            if !knows_us(&found, &saved).await {
+                tracing::warn!("The server names an address where nobody knows this account");
                 return;
             }
             tracing::info!("The server moved");
@@ -2366,6 +2381,19 @@ impl Engine {
                     }
                     if let Some(active) = weak.upgrade() {
                         engine.bring_history(&active);
+                        let (looks, account) = (engine.clone(), weak.clone());
+                        active.spawn(async move {
+                            let Some(active) = account.upgrade() else {
+                                return;
+                            };
+                            match crate::trust::look_for_lost_recovery(&active.client).await {
+                                Ok(true) => looks.tell_state().await,
+                                Ok(false) => (),
+                                Err(error) => tracing::info!(
+                                    "Nobody has said yet whether the recovery key still opens anything: {error}"
+                                ),
+                            }
+                        });
                         let (there, account) = (engine.clone(), weak.clone());
                         active.spawn(async move {
                             // It runs again a moment before the server's first answer, and only that
@@ -2748,6 +2776,21 @@ async fn is_there(server: &url::Url, saved: &SavedSession) -> Option<Option<Ther
     // Whatever else stands in the way, like a proxy, says nothing about the device.
     let is_unknown = [404, 405].contains(&status.as_u16()) || text.contains("M_UNRECOGNIZED");
     is_unknown.then_some(None)
+}
+
+/// Whether a server at this address still has this device, or was put back to a copy that may not. The sign-in isn't shown
+/// there: nobody knows yet whose address it is, and after a move it can have run out.
+async fn knows_us(server: &url::Url, saved: &SavedSession) -> bool {
+    if matches!(is_there(server, saved).await, Some(Some(There::Yes))) {
+        return true;
+    }
+    was_put_back_since(server, saved.seen).await == Some(true)
+}
+
+/// Whether the server was put back to a copy after that moment here. Nothing if it can't be reached.
+pub(crate) async fn was_put_back_since(server: &url::Url, seen: u64) -> Option<bool> {
+    let (at, server_time) = put_back_at(server).await?;
+    Some(was_put_back(at, server_time, seen))
 }
 
 /// When the server was last put back from a copy, if ever, and what time it is there. Nothing when

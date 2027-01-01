@@ -164,6 +164,13 @@ LONGEST_IDENTITY, MOST_IDENTITIES, IDENTITIES_LOOKED_AT = 16 * 1024, 20, 500
 # write there before they have it. With its certificate that's 22 KB, and a key for one chat is 7.
 UPLOAD = re.compile(r"/_matrix/client/[^/]+/keys/upload(/.*)?")
 LONGEST_DEVICE, LONGEST_KEY, MOST_DEVICES = 64 * 1024, 16 * 1024, 100
+# All devices of one person together, and how often in an hour they may say something else of themselves: one of them, and
+# all that are approved. Everybody in their chats gets all of it each time.
+LONGEST_DEVICES, MOST_CHANGES = 2_500_000, (6, 40)
+# How much anybody may send to one other person's devices in an hour: a key for one chat is 7 KB. First without a look
+# whether they share a chat, and with one. It comes before everything else there, and nobody can block it.
+TO_ONE, TO_ONE_IN_A_CHAT, MOST_TO = 2_000_000, 20_000_000, 5_000
+SEND = re.compile(r"/_matrix/client/[^/]+/sendToDevice/([^/]*)(/.*)?")
 # The app has nothing that reports, and Synapse keeps whatever anybody writes there, of any length.
 REPORT = re.compile(r"/_matrix/client/[^/]+/(rooms|users)/[^/]+/report(/.*)?")
 # The password is asked for once more there.
@@ -224,6 +231,7 @@ class Events:
         self.approved = {}
         # When each proof was from that a device signed in with last, and what those that nobody approved have sent.
         self.proofs, self.spent = {}, {}
+        self.most_spent = 50_000
         # How often somebody took keys of which device.
         self.claimed = {}
         # Which ones were used before that, nobody knows.
@@ -402,6 +410,8 @@ class Events:
             # Not before that: whoever has only the password would use up what the owner may take.
             if takes_keys:
                 self.leave_some(request, user)
+            if sends := SEND.fullmatch(path):
+                await self.is_not_much(request, user, sends[1])
             return starts_over
         if await self.is_about_itself(path, request, user, device):
             return starts_over
@@ -426,8 +436,33 @@ class Events:
         is_long = is_long or any(len(name) + len(json.dumps(key)) > LONGEST_KEY for some in keys for name, key in some.items())
         if is_long:
             raise SynapseError(413, "Keys aren't that long", Codes.TOO_LARGE)
-        if of_device and not await self.keys_of(user, device):
+        if not of_device:
+            return
+        if "unsigned" in of_device:
+            # Nobody has signed that, and with another word there each time it would be news each time.
+            del of_device["unsigned"]
+            request.content = io.BytesIO(json.dumps(asked).encode())
+        known = await self.keys_of(user, device)
+        if known:
+            if of_device == {name: what for name, what in known.items() if name != "unsigned"}:
+                return
+            by_all = await self.is_approved(user, device)
+            for_each, for_all = MOST_CHANGES
+            if not self.fits((user, "changes", device), 1, for_each) or by_all and not self.fits((user, "changes", None), 1, for_all):
+                raise SynapseError(429, "This device has changed often enough for now", Codes.LIMIT_EXCEEDED, {"retry_after_ms": 10 * 60 * 1000})
+        else:
             await self.make_room(user)
+        rows = await self.api._store.db_pool.simple_select_list("e2e_device_keys_json", {"user_id": user}, ("ts_added_ms", "device_id", "key_json"), "nacre_all_keys")
+        others = {one: len(of) for _, one, of in sorted(rows) if one != device}
+        # As in `make_room`: whoever knows only the password could keep the owner's new phone out.
+        for one in list(others):
+            if sum(others.values()) + len(json.dumps(of_device)) <= LONGEST_DEVICES:
+                return
+            if not await self.was_ever_approved(user, one):
+                await self.devices.delete_devices(user, [one])
+                del others[one]
+        if others and sum(others.values()) + len(json.dumps(of_device)) > LONGEST_DEVICES:
+            raise SynapseError(403, "This account has too many devices. Remove some of them", Codes.RESOURCE_LIMIT_EXCEEDED)
 
     async def since_the_first(self, user_id, device_id, time_now, device_keys):
         """Synapse notes when a device changed its keys last. Somebody could make all of theirs younger than the owner's
@@ -525,6 +560,46 @@ class Events:
                 return by, signature
         return None
 
+    async def is_not_much(self, request, user, kind):
+        """Nobody can keep somebody else's line full with words that no app understands. Takes those out of the question who
+        have had enough: if it failed, whoever sends the key of a chat could write to nobody there any more."""
+        wrong = SynapseError(400, "Those aren't messages", Codes.BAD_JSON)
+        try:
+            asked = json.loads(request.content.read())
+            messages = asked["messages"]
+            # Synapse passes over some of what it doesn't understand, and delivers the rest.
+            if len(kind) > 300 or len(messages) > 300 or not all(isinstance(of, dict) for of in messages.values()):
+                raise wrong
+            lengths = {to: self.length_of(of, kind) for to, of in messages.items() if to != user}
+        except (AttributeError, KeyError, TypeError, ValueError):
+            raise wrong from None
+        finally:
+            request.content.seek(0)
+        enough = [to for to, length in lengths.items() if not await self.takes_more(user, to, length)]
+        if enough:
+            for to in enough:
+                del messages[to]
+            request.content = io.BytesIO(json.dumps(asked).encode())
+
+    @staticmethod
+    def length_of(messages, kind):
+        """With what Synapse keeps beside each of them. A star stands for all devices of somebody."""
+        length, many = len(json.dumps(messages)), len(messages)
+        return (length + many * (PER_WORD + len(kind))) * (20 if "*" in messages else 1)
+
+    async def takes_more(self, user, to, length):
+        # Nobody needs a count of their own before one person has sent a lot, nor can anybody make up any number of names.
+        if self.fits((user, "to all"), length, TO_ONE):
+            return True
+        one = (user, "to", to if len(to) <= 255 else None)
+        if one not in self.spent and not self.fits((user, "to whom"), 1, MOST_TO):
+            one = (user, "to", None)
+        if self.fits(one, length, TO_ONE):
+            return True
+        # Whoever is invited gets the keys too.
+        share = await self.api._store._do_users_share_a_room_joined_or_invited(user, [to])
+        return bool(share.get(to)) and self.fits(one, length, TO_ONE_IN_A_CHAT)
+
     async def is_about_itself(self, path, request, user, device):
         """It may ask the user's other devices to approve it, and look whether a password is right."""
         kind = ABOUT_ITSELF.fullmatch(path)
@@ -590,8 +665,10 @@ class Events:
 
     def fits(self, who, length, most, lasts=60 * 60):
         now = time.monotonic()
-        if len(self.spent) > 50_000:
+        if len(self.spent) > self.most_spent:
             self.spent = {one: all for one, all in self.spent.items() if now - all[0] < (24 if "identities" in one else 1) * 60 * 60}
+            # Not at each question from then on.
+            self.most_spent = max(50_000, 2 * len(self.spent))
         began, before = self.spent.get(who, (now, 0))
         if now - began >= lasts:
             began, before = now, 0

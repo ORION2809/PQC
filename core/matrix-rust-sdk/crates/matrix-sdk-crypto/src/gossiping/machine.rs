@@ -409,6 +409,14 @@ impl GossipMachine {
         cache: &StoreCache,
         event: &SecretRequestEvent,
     ) -> OlmResult<Option<Session>> {
+        // Not as in the upstream SDK, which looks up the devices of anybody who asks,
+        // once for each question. Somebody with a hundred devices could keep our line
+        // full with them.
+        if event.sender != *self.user_id() {
+            warn!(sender = ?event.sender, "Somebody else asks for one of our secrets");
+            return Ok(None);
+        }
+
         let secret_name = match &event.content.action {
             RequestAction::Request(r) => &r.name,
             // We ignore cancellations here since there's nothing to serve.

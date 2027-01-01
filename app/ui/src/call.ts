@@ -179,6 +179,11 @@ listen('calls.key', (key: Key) => {
   if (live && call.get()?.call === key.call) void live.keys.set(key.identity, key.index, key.key)
   setTimeout(() => retire(key), OVERLAP)
 })
+async function dropKey(identity: string, index: number) {
+  const now = live
+  await now?.keys.drop(identity, index)
+  now?.worker.postMessage({ kind: 'key is over', data: { participantIdentity: identity, keyIndex: index } })
+}
 /** The sender uses a new key after a moment, and what was sent before needs a little time to arrive. */
 const OVERLAP = 10_000
 /** Once someone has a new key, nobody can speak in their name with an older one. */
@@ -186,13 +191,13 @@ function retire(newest: Key) {
   // Also when there is one more by now: whoever can bring about one after the other would keep the first alive.
   const all = older(known, newest)
   known = known.filter((one) => !all.includes(one))
-  if (live && call.get()?.call === newest.call) for (const { index } of all) void live.keys.drop(newest.identity, index)
+  if (live && call.get()?.call === newest.call) for (const { index } of all) void dropKey(newest.identity, index)
 }
 /** Somebody turned out to be another person than the one whom the user knows. Nothing more is played with their keys. */
 function silence(identity: string) {
   const theirs = known.filter((one) => one.identity === identity)
   known = known.filter((one) => one.identity !== identity)
-  if (live) for (const { index } of theirs) void live.keys.drop(identity, index)
+  if (live) for (const { index } of theirs) void dropKey(identity, index)
 }
 /** Whose key didn't arrive. Messages can get lost, and then we ask for the key again. */
 const missing = new Map<string, object>()

@@ -257,8 +257,11 @@ async fn has_recovery(client: &Client) -> Option<bool> {
     match known {
         Ok(Some(content)) => match content.deserialize() {
             Ok(content) => return Some(!opens_nothing(client, &content.key_id).await),
-            // Somebody started over, see `leave_old_identity`.
-            Err(_) => return Some(false),
+            // Somebody started over, see `leave_old_identity`. Or the server said so once, and it isn't true.
+            Err(_) if Engine::has_left_old_identity(client).await.unwrap_or(false) => {
+                return Some(false);
+            }
+            Err(_) => (),
         },
         Ok(None) | Err(_) => (),
     }
@@ -268,6 +271,13 @@ async fn has_recovery(client: &Client) -> Option<bool> {
         Ok(Ok(enabled)) => Some(enabled),
         _ => None,
     }
+}
+
+/// Whether the last word here is that there's none any more, see `leave_old_identity`.
+async fn was_given_up(client: &Client) -> bool {
+    let account = client.account();
+    let known = account.account_data::<SecretStorageDefaultKeyEventContent>();
+    matches!(known.await, Ok(Some(content)) if content.deserialize().is_err())
 }
 
 /// Two devices that make a recovery key at the same moment can write over each other. Then the one that the account names
@@ -614,7 +624,7 @@ async fn can_come_back(client: &Client) -> bool {
     let own = client.encryption().get_own_device().await;
     let is_approved = matches!(own, Ok(Some(own)) if own.is_cross_signed_by_owner());
     // After somebody started over, the key from before would bring back what whoever has the old recovery key opens.
-    let is_over = matches!(has_recovery(client).await, Some(false));
+    let is_over = was_given_up(client).await || matches!(has_recovery(client).await, Some(false));
     is_approved
         && !is_over
         && matches!(waiting_keys(client).await, Ok(waiting) if waiting.is_empty())
@@ -666,14 +676,17 @@ async fn note_that_its_filled(client: &Client) -> Result<()> {
 }
 
 /// It's one answer of many megabytes for somebody with many chats, so nobody asks for it while it's on its way.
-async fn whole_backup(client: &Client) -> Result<usize, BackupError> {
+/// Returns how many keys were new, and whether that was all.
+async fn whole_backup(client: &Client) -> Result<(usize, bool), BackupError> {
+    /// A version whose answers were shorter than what the server says that it has, and how often.
+    static SHORT: std::sync::Mutex<Option<(String, u8)>> = std::sync::Mutex::new(None);
     static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _one = if let Ok(first) = ONE.try_lock() {
         first
     } else {
         let second = ONE.lock().await;
         if is_history_here(client).await.unwrap_or(false) {
-            return Ok(0);
+            return Ok((0, true));
         }
         second
     };
@@ -684,10 +697,26 @@ async fn whole_backup(client: &Client) -> Result<usize, BackupError> {
         None => false,
     };
     // If a device was removed that had it, what comes from there says nothing about who wrote a message.
-    let count = backup.restore_whatever_it_is().await?;
+    let (count, there) = backup.restore_whatever_it_is().await?;
     crate::senders::look();
-    if is_half {
-        return Ok(count);
+    // The server can answer with less than it has, and nobody would ever ask again. A few can be spent meanwhile.
+    let says = backup.server_backup().await.ok().flatten();
+    let says = says.filter(|one| Some(&one.version) == version.as_ref());
+    let says = says.map_or(0, |one| one.count);
+    let mut is_short = (there as u64) < says.saturating_sub(says / 20);
+    if is_short {
+        tracing::warn!("The backup came with {there} keys, and {says} are said to be there");
+        // Whoever counts wrongly each time would send it once more after every break.
+        let mut short = SHORT.lock().expect("not poisoned");
+        let before = short
+            .take()
+            .filter(|(one, _)| Some(one) == version.as_ref());
+        let often = before.map_or(0, |(_, often)| often) + 1;
+        is_short = often < 3;
+        *short = version.clone().map(|version| (version, often));
+    }
+    if is_half || is_short {
+        return Ok((count, false));
     }
     if let Some(version) = version
         && backup.version().await?.as_ref() == Some(&version)
@@ -696,7 +725,7 @@ async fn whole_backup(client: &Client) -> Result<usize, BackupError> {
         let noted = store.set_custom_value(FETCHED_BACKUP, version.into_bytes());
         noted.await.map_err(matrix_sdk::Error::from)?;
     }
-    Ok(count)
+    Ok((count, true))
 }
 
 /// Whoever starts over deletes the backup, and a new recovery key makes a new one. What only the server has comes
@@ -714,15 +743,10 @@ async fn bring_what_is_left(client: &Client) -> Result<()> {
     let all = client.clone();
     let mut coming = tokio::spawn(async move { whole_backup(&all).await });
     let came = tokio::time::timeout(Duration::from_secs(90), &mut coming).await;
-    let version = client.encryption().symmetric_backup().version().await;
-    let is_all = match version {
-        Ok(Some(version)) => !is_being_filled(client, &version).await.unwrap_or(false),
-        _ => true,
-    };
     let (why, is_coming) = match came {
-        // Another device is still filling it.
-        Ok(Ok(Ok(_))) if !is_all => ("more of it is still to come".to_owned(), false),
-        Ok(Ok(Ok(_))) => {
+        // Another device is still filling it, or the server didn't give all.
+        Ok(Ok(Ok((_, false)))) => ("more of it is still to come".to_owned(), false),
+        Ok(Ok(Ok((_, true)))) => {
             *FAILED.lock().expect("not poisoned") = None;
             return Ok(());
         }
@@ -752,6 +776,87 @@ async fn bring_what_is_left(client: &Client) -> Result<()> {
             }
         },
     ))
+}
+
+/// Recovery keys that open nothing any more, or too little: the server was put back to a copy from before the newest one.
+const RECOVERY_LOST: &[u8] = b"nacre.recovery.lost";
+/// All that this device has seen in use, the newest one last.
+const RECOVERY_KNOWN: &[u8] = b"nacre.recovery.known";
+/// This device signed in once more. Which one was in use here before that, and when the server was last there.
+const RECOVERY_LOOK: &[u8] = b"nacre.recovery.look";
+
+async fn some_recoveries(client: &Client, which: &[u8]) -> Vec<String> {
+    let saved = client.state_store().get_custom_value(which).await;
+    let saved = saved.ok().flatten();
+    let saved = saved.and_then(|saved| serde_json::from_slice(&saved).ok());
+    saved.unwrap_or_default()
+}
+
+/// Before the new sign-in is saved, so that it's looked at also if the app ends right after that.
+pub(crate) async fn note_to_look_for_recovery(client: &Client, seen: u64) -> Result<()> {
+    if let Some(here) = recovery_in_use(client).await {
+        // One that is seen later can be from after the copy, and then it's the right one.
+        is_recovery_lost(client).await;
+        let known = some_recoveries(client, RECOVERY_KNOWN).await;
+        let look = serde_json::to_vec(&(here, seen, known))?;
+        let store = client.state_store();
+        store.set_custom_value(RECOVERY_LOOK, look).await?;
+    }
+    Ok(())
+}
+
+/// The server may have been put back to a copy. It can have another recovery key now than the one that the user wrote down
+/// last, or none. What this device knows of it stays as it was, and nobody would say so. Returns whether that is so.
+pub(crate) async fn look_for_lost_recovery(client: &Client) -> Result<bool> {
+    let store = client.state_store();
+    let Some(look) = store.get_custom_value(RECOVERY_LOOK).await? else {
+        return Ok(false);
+    };
+    let (here, seen, known): (String, u64, Vec<String>) = serde_json::from_slice(&look)?;
+    let offline = || Error::new("offline", "The server can’t be reached.");
+    let was_put_back = crate::account::was_put_back_since(&client.homeserver(), seen).await;
+    let mut lost = Vec::new();
+    if was_put_back.ok_or_else(offline)? {
+        let there = client.encryption().secret_storage();
+        let there = there.fetch_default_key_id().await?;
+        let there = there.and_then(|content| content.deserialize().ok());
+        let there = there.map(|content| content.key_id);
+        lost = lost_recoveries(here, there, &known);
+    }
+    if !lost.is_empty() {
+        let lost = serde_json::to_vec(&lost)?;
+        store.set_custom_value(RECOVERY_LOST, lost).await?;
+    }
+    store.remove_custom_value(RECOVERY_LOOK).await?;
+    Ok(!lost.is_empty())
+}
+
+/// One that this device has never seen was made while it was away, and that is the one on paper.
+fn lost_recoveries(here: String, there: Option<String>, known: &[String]) -> Vec<String> {
+    match there {
+        None => vec![here],
+        Some(there) if there != here && known.contains(&there) => vec![here, there],
+        Some(_) => vec![],
+    }
+}
+
+/// Whether the one in use is one of those. Each new one has another name.
+async fn is_recovery_lost(client: &Client) -> bool {
+    let Some(now) = recovery_in_use(client).await else {
+        return false;
+    };
+    let mut known = some_recoveries(client, RECOVERY_KNOWN).await;
+    if !known.contains(&now) {
+        known.push(now.clone());
+        known.drain(..known.len().saturating_sub(20));
+        let store = client.state_store();
+        if let Ok(known) = serde_json::to_vec(&known)
+            && let Err(error) = store.set_custom_value(RECOVERY_KNOWN, known).await
+        {
+            tracing::warn!("Which recovery key is in use isn't noted: {error}");
+        }
+    }
+    some_recoveries(client, RECOVERY_LOST).await.contains(&now)
 }
 
 /// The name of the recovery key that the account has, as far as this device knows.
@@ -1017,12 +1122,12 @@ impl Engine {
                         let _ = say.send(whole_backup(&client).await);
                     });
                 } else {
-                    let _ = say.send(Ok(0));
+                    let _ = say.send(Ok((0, true)));
                 }
                 let mut came = has_backup && was_there;
                 let mut on_its_way = false;
                 let restored = match timeout(Duration::from_secs(15), restoring).await {
-                    Ok(Ok(Ok(count))) => count,
+                    Ok(Ok(Ok((count, _)))) => count,
                     // It's tried again, see `bring_history`.
                     Ok(Ok(Err(error))) => {
                         tracing::warn!("The backup didn't come: {error}");
@@ -1540,7 +1645,7 @@ impl Engine {
         false
     }
 
-    async fn tell_state(&self) {
+    pub(crate) async fn tell_state(&self) {
         match self.state().await {
             Ok(state) => self.emit("app.state", state),
             Err(error) => tracing::warn!("The interface shows an older state: {error}"),
@@ -1552,15 +1657,14 @@ impl Engine {
         let device = encryption.get_own_device().await?;
         let user = client.user_id().expect("signed in");
         let backup = encryption.symmetric_backup().is_enabled().await?;
-        // Without an answer: the backup is only set up together with a recovery key.
-        let recovery = has_recovery(client).await.or(backup.then_some(true));
         // The recovery key from before opens nothing of a new identity.
         let unfinished = encryption.has_unfinished_cross_signing_reset().await?;
         let unseen = self.has_unseen_recovery(client).await;
-        let recovery = if unfinished || unseen {
+        let recovery = if unfinished || unseen || is_recovery_lost(client).await {
             Some(false)
         } else {
-            recovery
+            // Without an answer: the backup is only set up together with a recovery key.
+            has_recovery(client).await.or(backup.then_some(true))
         };
         let refused = self.0.identity_refused.load(Ordering::Relaxed);
         let mut identity = encryption.get_user_identity(user).await?.is_some();
@@ -2945,6 +3049,9 @@ pub(crate) async fn hear_who_is_different(
         return Ok(Vec::new());
     }
     let now = crate::clock::heard_at();
+    // As if it had been said now, it would be newer each time that it's said, and than a warning from in between. So
+    // that they were the same again counts only once its time has come.
+    all.retain(|_, (different, at)| *different || !crate::clock::is_to_come(*at));
     all.values_mut().for_each(|(_, at)| *at = (*at).min(now));
     // One that was stolen can name as many as it likes.
     let known = all_different(client).await.unwrap_or_default();
@@ -2982,8 +3089,11 @@ async fn take_in_different(client: &Client, more: Different) -> Result<Vec<Owned
     let before = all_different(client).await;
     let known = before.as_ref().ok().cloned().unwrap_or_default();
     let mut changed = Vec::new();
+    let mut news = BTreeSet::new();
     for (user, (different, at)) in more {
         let word = known.get(&user).copied();
+        // This device's own clock was ahead when the user said so here.
+        let word = word.filter(|(before, at)| *before || !crate::clock::is_to_come(*at));
         // Of two from the same moment the warning counts, whichever comes first. The same once more, for what isn't
         // written down yet.
         let now = (at, different);
@@ -2994,6 +3104,7 @@ async fn take_in_different(client: &Client, more: Different) -> Result<Vec<Owned
         if word.is_some_and(|(before, _)| before) != different {
             changed.push(user.clone());
         }
+        news.insert(user.clone());
         waits.insert(user, (different, at));
     }
     let device = device_of(client);
@@ -3004,8 +3115,9 @@ async fn take_in_different(client: &Client, more: Different) -> Result<Vec<Owned
     before?;
     let mut all = known;
     for (user, word) in waits {
+        let is_news = news.contains(&user);
         let here = all.entry(user).or_insert(word);
-        if (word.1, word.0) >= (here.1, here.0) {
+        if is_news || (word.1, word.0) >= (here.1, here.0) {
             *here = word;
         }
     }
@@ -3219,6 +3331,19 @@ mod tests {
     };
 
     use super::{not_unlocked, only_the_key, tidy};
+
+    #[test]
+    fn a_recovery_key_that_was_made_meanwhile_isnt_lost() {
+        let names = |all: &[&str]| all.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let known = names(&["first", "second"]);
+        let lost = |there: Option<&str>| {
+            super::lost_recoveries("second".into(), there.map(Into::into), &known)
+        };
+        assert_eq!(lost(Some("second")), names(&[]));
+        assert_eq!(lost(Some("third")), names(&[]));
+        assert_eq!(lost(Some("first")), names(&["second", "first"]));
+        assert_eq!(lost(None), names(&["second"]));
+    }
 
     #[test]
     fn a_key_can_be_typed_with_something_between_its_groups() {

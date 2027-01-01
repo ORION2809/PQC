@@ -206,7 +206,7 @@ fits(ask("PUT", f"{here}/state/m.room.member/{ben['user_id']}?org.matrix.msc4140
 fits(often(20, lambda _: (later(goodbye, {}), 0))[429] > 0, "one device has only a few of these")
 
 device = f"{CLIENT}/sendToDevice/m.room.encrypted/"
-text = base64.b64encode(os.urandom(20_000)).decode()
+text = base64.b64encode(os.urandom(12_000)).decode()
 to_ben = lambda i: ask("PUT", f"{device}{i}", {"messages": {ben["user_id"]: {ben["device_id"]: {"text": f"{i}{text}"}}}}, ann["access_token"])
 start = time.time()
 found = often(110, to_ben)
@@ -219,7 +219,7 @@ fits(ask("PUT", f"{device}three", b" " * 5_000_000, ben["access_token"])[0] == 4
 
 waiting = lambda: subprocess.run(["runuser", "-u", "synapse", "--", "psql", "-qAtX", "-d", "synapse", "-c", f"select user_id, count(*) from device_inbox where user_id in ('{ann['user_id']}', '{ben['user_id']}') and message_json like '%{ann['user_id']}\"}}' or user_id = '{ann['user_id']}' group by 1 order by 1"], check=True, capture_output=True, text=True, cwd="/").stdout.split()
 before = waiting()
-guard(NACRE_WAITING_MB="2")
+guard(NACRE_WAITING_MB="1")
 fits(len(before) == 2 and waiting() == [f"{ann['user_id']}|1"], "what one person left waiting for others has an end", [before, waiting()])
 
 status, file = ask("POST", UPLOAD, picture(), ann["access_token"])
@@ -453,6 +453,24 @@ fits(ask("POST", f"{CLIENT}/keys/upload", {"device_keys": whole}, tablet["access
 fits(ask("POST", f"{CLIENT}/room_keys/version", backup, tablet["access_token"])[0] == 200, "which counts")
 fits(ask("POST", f"{CLIENT}/delete_devices", uia | {"devices": ["SPARE2"]}, ben["access_token"])[0] == 200, "and is removed")
 fits(come(login | {"device_id": "SPARE2"})[0] == 403, "its name is taken for good too")
+
+# What no app understands comes before everything else on the other side, and nobody can block it.
+to_carl = lambda i: ask("PUT", f"{CLIENT}/sendToDevice/made.up/{i}", {"messages": {carl["user_id"]: {"*": {"x": "x" * 60_000}}}}, ann["access_token"])[0]
+ask("POST", f"{CLIENT}/keys/upload", {"device_keys": of_device(secrets.token_bytes(32), carl)}, carl["access_token"])
+came = lambda: int(subprocess.run(["runuser", "-u", "synapse", "--", "psql", "-qAtX", "-d", "synapse", "-c", f"select count(*) from device_inbox where user_id = '{carl['user_id']}' and message_json like '%made.up%'"], check=True, capture_output=True, text=True, cwd="/").stdout)
+found = {to_carl(i) for i in range(12)}
+fits(found == {200} and 0 < came() < 8, "nobody fills the line of somebody with whom they have no chat", [found, came()])
+beside = {"messages": {"x": 5, carl["user_id"]: {"*": {"x": "x" * 60_000}}}}
+fits(ask("PUT", f"{CLIENT}/sendToDevice/made.up/beside", beside, ann["access_token"])[0] == 400, "also not beside something that is no message")
+fits(to_ben("once-more")[0] == 200, "and goes on in their chats")
+# What a device says of itself goes to everybody in its owner's chats each time.
+her_own = secrets.token_bytes(32)
+says = lambda keys: ask("POST", f"{CLIENT}/keys/upload", {"device_keys": keys | {"unsigned": {"n": secrets.token_hex(3)}}}, ann["access_token"])[0]
+the_same = of_device(her_own, ann)
+fits({says(the_same) for _ in range(12)} == {200}, "a device may bring its keys once more")
+found = [says(of_device(her_own, ann)) for _ in range(10)]
+fits(found[:4] == [200] * 4 and found[-1] == 429, "nobody has it fetched anew all day", found)
+fits(ask("POST", f"{CLIENT}/keys/upload", {"one_time_keys": {}}, ann["access_token"])[0] == 200, "and the rest goes on")
 
 
 # Files have an end for each person already.

@@ -24,7 +24,7 @@ use std::{collections::BTreeMap, time::Duration};
 use matrix_sdk_common::{deserialized_responses::ProcessedToDeviceEvent, sleep::sleep};
 use ruma::{
     MilliSecondsSinceUnixEpoch, OwnedUserId, UserId, api::client::sync::sync_events::DeviceLists,
-    events::AnyToDeviceEvent, serde::Raw,
+    events::AnyToDeviceEvent, serde::Raw, time::Instant,
 };
 use serde::{Deserialize, Serialize};
 use tracing::{debug, error, warn};
@@ -35,7 +35,7 @@ use crate::{
     DecryptionSettings,
     error::OlmResult,
     identities::certificate,
-    store::{Result as StoreResult, caches::StoreCache},
+    store::{Result as StoreResult, StoreTransaction, caches::StoreCache},
     types::events::room::encrypted::{EncryptedToDeviceEvent, ToDeviceEncryptedEventContent},
     verification::{is_clock_right, latest_now},
 };
@@ -115,6 +115,52 @@ fn make_room(rest: &mut Vec<WaitingMessage>) {
         }
         _ => true,
     });
+}
+
+/// When somebody's devices were looked up because of messages from one that we
+/// don't know.
+///
+/// Each of these messages could name another one that doesn't exist, and all
+/// devices of a person can have megabytes. So after a few times it's done once
+/// in a while only, and then also for what came in between.
+#[derive(Debug, Default)]
+pub(super) struct Asked(BTreeMap<OwnedUserId, Times>);
+
+#[derive(Debug)]
+struct Times {
+    since: Instant,
+    often: u8,
+    again: bool,
+}
+
+impl Asked {
+    const AT_ONCE: u8 = 3;
+    const PAUSE: Duration = Duration::from_secs(10 * 60);
+
+    fn may_ask(&mut self, user: &UserId) -> bool {
+        // Whoever makes up names doesn't fill the memory.
+        if self.0.len() >= 1000 {
+            self.0.retain(|_, times| times.since.elapsed() < Self::PAUSE);
+        }
+        let now = || Times { since: Instant::now(), often: 0, again: false };
+        let times = self.0.entry(user.to_owned()).or_insert_with(now);
+        if times.since.elapsed() >= Self::PAUSE {
+            *times = now();
+        }
+        times.again = times.often >= Self::AT_ONCE;
+        times.often = times.often.saturating_add(1);
+        !times.again
+    }
+
+    fn whose_turn_it_is(&mut self) -> Vec<OwnedUserId> {
+        let waits = |times: &Times| times.again && times.since.elapsed() >= Self::PAUSE;
+        let users = self.0.iter().filter(|(_, times)| waits(times)).map(|(user, _)| user.clone());
+        let users: Vec<_> = users.collect();
+        for user in &users {
+            self.0.remove(user);
+        }
+        users
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -252,15 +298,29 @@ impl OlmMachine {
             from_a_stranger,
         });
 
+        if is_own || self.inner.asked_for_senders.lock().await.may_ask(&event.sender) {
+            self.look_up(cache, &event.sender).await;
+        }
+
+        true
+    }
+
+    async fn look_up(&self, cache: &StoreCache, user: &UserId) {
         let key_query_manager = &self.inner.identity_manager.key_query_manager;
         let asked = async {
-            key_query_manager.synced(cache).await?.mark_user_as_changed(&event.sender).await
+            key_query_manager.synced(cache).await?.mark_user_as_changed(user).await
         };
         if let Err(error) = asked.await {
             error!(?error, "Couldn't mark the sender of a message for a query");
         }
+    }
 
-        true
+    /// Those whose turn came meanwhile, see [`Asked`].
+    pub(super) async fn look_up_senders_later(&self, transaction: &StoreTransaction) {
+        let users = self.inner.asked_for_senders.lock().await.whose_turn_it_is();
+        for user in users {
+            self.look_up(transaction.cache(), &user).await;
+        }
     }
 
     async fn is_tracked(&self, cache: &StoreCache, user: &UserId) -> bool {
@@ -384,6 +444,25 @@ mod tests {
         let mut rest = vec![];
         assert!((0..200).all(|number| take_in(&mut rest, message(number, false))));
         assert_eq!(numbers(&rest), (100..200).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn test_nobody_is_looked_up_all_day() {
+        let eve = UserId::parse("@eve:localhost").unwrap();
+        let bob = UserId::parse("@bob:localhost").unwrap();
+        let mut asked = Asked::default();
+        let often = (0..50).filter(|_| asked.may_ask(&eve)).count();
+        assert_eq!(often, usize::from(Asked::AT_ONCE));
+        assert!(asked.may_ask(&bob));
+        assert!(asked.whose_turn_it_is().is_empty());
+
+        // What came in between isn't forgotten.
+        for times in asked.0.values_mut() {
+            times.since = times.since.checked_sub(Asked::PAUSE).unwrap();
+        }
+        assert_eq!(asked.whose_turn_it_is(), [eve.clone()]);
+        assert!(asked.whose_turn_it_is().is_empty());
+        assert!(asked.may_ask(&eve) && asked.may_ask(&bob));
     }
 
     #[test]

@@ -33,6 +33,16 @@ test('A frame from long ago doesn’t count, also when it was never seen', () =>
   assert.equal(once.first(frame(7, 961, 1)), false)
 })
 
+test('A number that comes round again hours later starts anew', () => {
+  const once = new Once(), hours = 8 * 3600 * 90_000
+  for (let n = 0; n < 2000; n++) assert.equal(once.first(frame(7, n * 3000, n, 3)), true)
+  assert.equal(once.first(frame(7, hours, 5, 3)), false)
+  once.forget(4)
+  assert.equal(once.first(frame(7, hours, 5, 3)), false)
+  once.forget(3)
+  assert.equal(once.first(frame(7, hours, 5, 3)), true)
+})
+
 test('Clocks that start again at zero go on', () => {
   const once = new Once()
   for (let n = 0; n < 3000; n++) assert.equal(once.first(frame(7, (0xffffffff - 960 * 1500 + n * 960) >>> 0, n)), true, String(n))

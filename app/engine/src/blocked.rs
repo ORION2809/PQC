@@ -596,4 +596,58 @@ mod tests {
         assert_eq!(old.people.len(), 2);
         assert!(old.asked && old.heard == nobody());
     }
+
+    mod order {
+        use crate::dice::Dice;
+        use matrix_sdk::ruma::{OwnedUserId, UserId};
+
+        use super::super::{BTreeSet, Book, Doubts, Hearsay, List, Since};
+
+        #[derive(Clone, Debug)]
+        enum Step {
+            /// The account says that these are blocked, and nobody signed it.
+            There,
+            Heard(&'static str, OwnedUserId, Since),
+        }
+
+        /// Whom the user is asked about, and who is blocked, whichever comes first.
+        #[test]
+        fn whom_the_user_is_asked_about_hangs_on_no_order() {
+            let mut dice = Dice(0x51ce_0021);
+            let people = ["ann", "ben", "eve"];
+            let people = people.map(|name| UserId::parse(format!("@{name}:x")).unwrap());
+            for case in 0..3_000 {
+                let there = (0..dice.roll(4)).map(|_| dice.one_of(&people));
+                let there: BTreeSet<_> = there.collect();
+                let mut all = vec![Step::There];
+                for _ in 0..1 + dice.roll(4) {
+                    let since = Since {
+                        on: dice.roll(2) == 0,
+                        at: 1 + dice.roll(4),
+                    };
+                    let by = dice.one_of(&["phone", "tablet"]);
+                    all.push(Step::Heard(by, dice.one_of(&people), since));
+                }
+                let mut looks = || {
+                    let mut book = Book::default();
+                    for step in dice.shuffled(&all) {
+                        match step {
+                            Step::There => book.ask_about(&there),
+                            // As in `hear`.
+                            Step::Heard(by, user, since) => {
+                                let said = List::from([(user.to_string(), since)]);
+                                let (nothing, doubts) = (Hearsay::new(), Doubts::default());
+                                book.heard.hear(by, &said, &nothing, &doubts, 1_000);
+                                let known = book.heard.knows();
+                                book.said_by_server
+                                    .retain(|user| !known.contains(user.as_str()));
+                            }
+                        }
+                    }
+                    (book.list(), book.said_by_server, book.asked)
+                };
+                assert_eq!(looks(), looks(), "{case}: {there:?} {all:?}");
+            }
+        }
+    }
 }

@@ -179,6 +179,22 @@ pub trait EventCacheStore: AsyncTraitDeps {
         filter: Option<&[RelationType]>,
     ) -> Result<Vec<(Event, Option<Position>)>, Self::Error>;
 
+    /// Not part of the upstream SDK: the same, but only so many, and of more the
+    /// ones with the latest times. Somebody can change a message ten thousand
+    /// times, and each of these can have 50 KB.
+    async fn find_latest_event_relations(
+        &self,
+        room_id: &RoomId,
+        event_id: &EventId,
+        filter: &[RelationType],
+        most: usize,
+    ) -> Result<Vec<(Event, Option<Position>)>, Self::Error> {
+        let mut all = self.find_event_relations(room_id, event_id, Some(filter)).await?;
+        all.sort_by_key(|(event, _)| std::cmp::Reverse(event.timestamp()));
+        all.truncate(most);
+        Ok(all)
+    }
+
     /// Find all events in a room whose timestamp is strictly older than
     /// `cutoff_ms` milliseconds since the Unix epoch.
     ///
@@ -364,6 +380,17 @@ impl<T: EventCacheStore> EventCacheStore for EraseEventCacheStoreError<T> {
         filter: Option<&[RelationType]>,
     ) -> Result<Vec<(Event, Option<Position>)>, Self::Error> {
         self.0.find_event_relations(room_id, event_id, filter).await.map_err(Into::into)
+    }
+
+    async fn find_latest_event_relations(
+        &self,
+        room_id: &RoomId,
+        event_id: &EventId,
+        filter: &[RelationType],
+        most: usize,
+    ) -> Result<Vec<(Event, Option<Position>)>, Self::Error> {
+        let all = self.0.find_latest_event_relations(room_id, event_id, filter, most);
+        all.await.map_err(Into::into)
     }
 
     async fn find_events_before_timestamp(

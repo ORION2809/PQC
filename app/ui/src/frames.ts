@@ -43,6 +43,11 @@ export function canBeNumbered(frame: unknown): boolean {
 /** One for each person in the call. */
 export class Once {
   private streams = new Map<string, Heard>()
+  /** Nothing opens with this key any more. Another one gets its number after sixteen, and hours later the old times would
+   *  look like ones that are still to come: nothing of that person would be heard. */
+  forget(key: number) {
+    for (const stream of [...this.streams.keys()]) if (stream.endsWith(` ${key}`)) this.streams.delete(stream)
+  }
   first({ stream, time, count }: Stamp): boolean {
     let heard = this.streams.get(stream)
     if (!heard) this.streams.set(stream, (heard = new Heard()))

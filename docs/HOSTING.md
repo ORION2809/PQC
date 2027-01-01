@@ -268,7 +268,8 @@ since then are gone, and those people have to start again. A password that was c
 old one again. A device that was removed since then is back, but its sign-in isn't: remove it again. An account that `nacre-person` closed since then
 is closed again at once, and invite codes from before don't count any more. Who had closed theirs in the app can't sign
 in to it either, and `nacre-restore` names them, so that you can remove them. Whoever started
-over since then has to do it once more, or their contacts go on with the identity from before.
+over since then has to do it once more, or their contacts go on with the identity from before. Whoever made a new
+recovery key since then is asked by the app to make another one: the one that they wrote down opens nothing now.
 
 ### Moving to another machine
 

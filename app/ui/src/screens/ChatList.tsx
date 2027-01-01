@@ -14,8 +14,19 @@ import type { Sheet } from './Home'
 type Filter = 'all' | 'unread' | 'groups' | 'archived'
 type Found = { room: string; room_name: string; event: string; sender: string; name?: string | null; twin?: boolean; at: number; expires_at?: number | null; content: Content }
 
-/** What a message that was found says, with the word that was looked for in it. It can stand in the name of a file. */
+/** What a message that was found says, with the word that was looked for in it. Once is enough: the list is drawn anew with
+ *  each message that comes, and two hundred long ones take a while. */
+const hits = new WeakMap<Content, { wanted: string; says: string }>()
 function hit(content: Content, wanted: string, me: string | undefined) {
+  const known = hits.get(content)
+  if (known?.wanted === wanted) return known.says
+  const says = find(content, wanted, me)
+  hits.set(content, { wanted, says })
+  return says
+}
+
+/** It can stand in the name of a file. */
+function find(content: Content, wanted: string, me: string | undefined) {
   const { text } = content, name = content.kind === 'message' && content.type !== 'text' ? content.file?.name : undefined
   if (name && isCalled(wanted, name) && !isCalled(wanted, text)) return name
   return gist(text ? { ...content, text: around(text, wanted) } : content, me)

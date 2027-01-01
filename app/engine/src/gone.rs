@@ -251,14 +251,12 @@ pub(crate) fn is_message(event: &TimelineEvent) -> bool {
 /// The chats that this person deleted since then, and when.
 pub(crate) async fn since(client: &Client, since: u64) -> Result<BTreeMap<OwnedRoomId, u64>> {
     let mut gone = all_before(client).await?;
-    gone.extend(
-        for_sure(client)
-            .await?
-            .into_iter()
-            // Whoever knows of those says it itself.
-            .filter(|(_, one)| !one.never_here && !one.had_nothing)
-            .map(|(id, one)| (id, one.at)),
-    );
+    let known = for_sure(client).await?.into_iter();
+    // Whoever knows of those says it itself.
+    for (id, one) in known.filter(|(_, one)| !one.never_here && !one.had_nothing) {
+        let at = gone.entry(id).or_default();
+        *at = (*at).max(one.at);
+    }
     gone.retain(|_, at| *at >= since);
     Ok(gone)
 }
@@ -988,6 +986,13 @@ impl Active {
             .collect();
         let there = client.send(joined_rooms::v3::Request::new()).await?;
         let mut changed = false;
+        let mut invited = Vec::new();
+        for (state, room) in &here {
+            if *state == RoomState::Invited && rooms::is_direct(room).await {
+                invited.push(room.room_id().to_owned());
+            }
+        }
+        let to_ask_about = rooms::to_ask_about(&invited);
         for (before, room) in here {
             if room.state() != before {
                 continue;
@@ -1006,7 +1011,7 @@ impl Active {
                 changed = true;
                 continue;
             }
-            if is_from_blocked || rooms::is_left_over(&room).await {
+            if is_from_blocked || to_ask_about.contains(id) && rooms::is_left_over(&room).await {
                 match self.drop_empty(&room).await {
                     Ok(went) => changed |= went,
                     Err(error) => tracing::info!("An invitation stays for now: {error}"),

@@ -17,7 +17,7 @@
 //! multiple [`RoomIndex`].
 
 use std::{
-    collections::hash_map::HashMap,
+    collections::{HashMap, HashSet},
     num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::Arc,
@@ -25,7 +25,7 @@ use std::{
     time::Duration,
 };
 
-use futures_util::{StreamExt as _, future::join_all, stream};
+use futures_util::{StreamExt as _, stream};
 use matrix_sdk_base::deserialized_responses::TimelineEvent;
 use matrix_sdk_search::{
     error::IndexError,
@@ -35,7 +35,7 @@ use matrix_sdk_search::{
     },
 };
 use ruma::{
-    EventId, MilliSecondsSinceUnixEpoch, OwnedRoomId, RoomId,
+    EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, RoomId,
     events::{
         AnySyncMessageLikeEvent, AnySyncTimelineEvent,
         poll::{
@@ -472,7 +472,8 @@ impl SearchIndexGuard<'_> {
         redaction_rules: &RedactionRules,
     ) -> Result<(), IndexError> {
         if let Some(index_operation) =
-            parse_timeline_event(room_cache, event, redaction_rules).await?
+            parse_timeline_event(room_cache, event, redaction_rules, &mut EditedHere::default())
+                .await?
         {
             self.execute(index_operation, room_id)
         } else {
@@ -514,9 +515,21 @@ async fn parse_timeline_events(
     room_cache: &RoomEventCache,
     redaction_rules: &RedactionRules,
 ) -> Result<Vec<RoomIndexOperation>, IndexError> {
-    let futures = events.map(|ev| parse_timeline_event(room_cache, ev, redaction_rules));
-    join_all(futures).await.into_iter().filter_map(Result::transpose).collect()
+    // Not as in the upstream SDK, which looks at all of them at the same time: each
+    // brings all edits of its message, and one message can have thousands of them.
+    let mut operations = Vec::new();
+    let mut edited = EditedHere::default();
+    for event in events {
+        operations.extend(
+            parse_timeline_event(room_cache, event, redaction_rules, &mut edited).await?,
+        );
+    }
+    Ok(operations)
 }
+
+/// The messages whose newest words were already looked up, for the events that
+/// come together. Once is enough, since all of these are stored by then.
+type EditedHere = HashSet<OwnedEventId>;
 
 /// Given an event id this function returns the most recent edit on said event
 /// or the event itself if there are no edits.
@@ -524,10 +537,10 @@ async fn get_most_recent_edit(
     cache: &RoomEventCache,
     original: &EventId,
 ) -> Result<Option<OriginalSyncRoomMessageEvent>, IndexError> {
-    use ruma::events::{AnySyncTimelineEvent, relation::RelationType};
+    use ruma::events::AnySyncTimelineEvent;
 
     let Some((original_ev, related)) = cache
-        .find_event_with_relations(original, Some(vec![RelationType::Replacement]))
+        .find_event_with_latest_edits(original)
         .await
         .map_err(unreadable)?
     else {
@@ -622,9 +635,15 @@ async fn handle_room_message(
     event: SyncRoomMessageEvent,
     timestamp: Option<MilliSecondsSinceUnixEpoch>,
     cache: &RoomEventCache,
+    edited: &mut EditedHere,
 ) -> Parsed {
     let Some(event) = event.as_original() else { return Ok(None) };
 
+    if let Some(Relation::Replacement(replacement)) = &event.content.relates_to
+        && !edited.insert(replacement.event_id.clone())
+    {
+        return Ok(None);
+    }
     if let Some(edit) = handle_possible_edit(event, timestamp, cache).await? {
         return Ok(Some(edit));
     }
@@ -754,6 +773,7 @@ async fn parse_timeline_event(
     cache: &RoomEventCache,
     event: TimelineEvent,
     redaction_rules: &RedactionRules,
+    edited: &mut EditedHere,
 ) -> Parsed {
     use ruma::events::AnySyncTimelineEvent;
 
@@ -777,7 +797,7 @@ async fn parse_timeline_event(
                 }
                 _ if is_made_up => None,
                 AnySyncMessageLikeEvent::RoomMessage(event) => {
-                    handle_room_message(event, timestamp, cache).await?
+                    handle_room_message(event, timestamp, cache, edited).await?
                 }
                 AnySyncMessageLikeEvent::Sticker(event) => handle_sticker(event, timestamp),
                 AnySyncMessageLikeEvent::PollStart(event) => handle_poll_start(event, timestamp),

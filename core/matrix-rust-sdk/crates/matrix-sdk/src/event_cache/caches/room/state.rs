@@ -336,6 +336,21 @@ impl<'a> StateLockReadGuard<'a, RoomEventCacheState> {
         .await
     }
 
+    /// See documentation of [`find_event_with_latest_edits`].
+    #[cfg(feature = "experimental-search")]
+    pub async fn find_event_with_latest_edits(
+        &self,
+        event_id: &EventId,
+    ) -> Result<Option<(Event, Vec<Event>)>, EventCacheError> {
+        crate::event_cache::persistence::find_event_with_latest_edits(
+            event_id,
+            &self.room_id,
+            &self.room_linked_chunk,
+            &self.store,
+        )
+        .await
+    }
+
     /// See documentation of [`find_event_relations`].
     pub async fn find_event_relations(
         &self,

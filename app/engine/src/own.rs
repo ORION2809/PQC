@@ -720,7 +720,7 @@ struct New {
     asked: u8,
     /// How many parts were read, by who sent them and when.
     #[serde(default)]
-    read: BTreeMap<String, usize>,
+    read: BTreeMap<String, Parts>,
     /// Others were there before it.
     #[serde(default)]
     has_others: bool,
@@ -771,14 +771,12 @@ async fn note_part(client: &Client, by: &str, round: u64, last: Last) -> Result<
         let to_ask = serde_json::to_vec(&to_ask)?;
         store.set_custom_value(ASK_SINCE, to_ask).await?;
     }
-    let (parts, _) = last;
     let new = store.get_custom_value(NEW).await?;
     let Some(mut new) = new.and_then(|new| serde_json::from_slice::<New>(&new).ok()) else {
         return Ok(());
     };
     let read = new.read.entry(format!("{by} {round}")).or_default();
-    *read += 1;
-    if parts.is_some_and(|parts| *read >= parts) {
+    if read.add(last) {
         store.remove_custom_value(NEW).await?;
         return Ok(());
     }
@@ -999,7 +997,7 @@ struct ToAsk {
     heard: BTreeSet<String>,
     /// As with [`New::read`].
     #[serde(default)]
-    read: BTreeMap<String, usize>,
+    read: BTreeMap<String, Parts>,
     /// When one was asked last, and how often they were asked once more.
     #[serde(default)]
     at: Option<Moment>,
@@ -1010,9 +1008,46 @@ struct ToAsk {
 /// How many parts there were, if this was the last one, and since when it says what was deleted.
 type Last = (Option<usize>, Option<u64>);
 
+/// How many were read. The server can hand out the last one before others, so what that one says is kept.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[serde(from = "NotedParts")]
+struct Parts {
+    read: usize,
+    last: Last,
+}
+
+/// Until 2 January 2027 it was only the number.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum NotedParts {
+    Read(usize),
+    All { read: usize, last: Last },
+}
+
+impl From<NotedParts> for Parts {
+    fn from(noted: NotedParts) -> Self {
+        match noted {
+            NotedParts::Read(read) => Self {
+                read,
+                ..Self::default()
+            },
+            NotedParts::All { read, last } => Self { read, last },
+        }
+    }
+}
+
+impl Parts {
+    /// One more was read. Says whether those were all.
+    fn add(&mut self, (parts, since): Last) -> bool {
+        self.read += 1;
+        self.last = (self.last.0.or(parts), self.last.1.or(since));
+        self.last.0.is_some_and(|parts| self.read >= parts)
+    }
+}
+
 impl ToAsk {
     /// Says whether there's something to note.
-    fn read_a_part(&mut self, by: &str, round: u64, (parts, since): Last) -> bool {
+    fn read_a_part(&mut self, by: &str, round: u64, last: Last) -> bool {
         if self.heard.contains(by) {
             return false;
         }
@@ -1022,9 +1057,8 @@ impl ToAsk {
             return false;
         }
         let read = self.read.entry(name).or_default();
-        *read += 1;
-        let all = parts.is_some_and(|parts| *read >= parts);
-        if all && since.is_some_and(|since| since <= self.since) {
+        let all = read.add(last);
+        if all && read.last.1.is_some_and(|since| since <= self.since) {
             self.heard.insert(by.to_owned());
         }
         true
@@ -2430,5 +2464,66 @@ mod tests {
             ..Known::default()
         };
         assert!(serde_json::to_string(&known).unwrap().len() < 45_000);
+    }
+
+    mod order {
+        use crate::dice::Dice;
+        use matrix_sdk::ruma::user_id;
+
+        use super::super::{AsWhom, People, ToAsk, Told, take_in_people};
+
+        /// Each device says it at a time of its own, and the server hands that out as it likes.
+        #[test]
+        fn as_whom_the_others_know_somebody_hangs_on_no_order() {
+            let mut dice = Dice(0x51ce_0051);
+            let bob = user_id!("@bob:x");
+            for case in 0..3_000 {
+                let some = 2 + dice.roll(10);
+                let all: Vec<_> = (1..=some)
+                    .map(|said| {
+                        let whom = AsWhom {
+                            name: dice.one_of(&["one", "two", "three"]).to_owned(),
+                            by_user: dice.roll(2) == 0,
+                            since: 1 + dice.roll(4),
+                            checked: false,
+                            earlier: Vec::new(),
+                            through: Vec::new(),
+                        };
+                        (dice.one_of(&["PHONE", "TABLET", "PC"]), said, whom)
+                    })
+                    .collect();
+                let mut hears = || {
+                    let mut told = Told::new();
+                    for (by, said, whom) in dice.shuffled(&all) {
+                        let people = People::from([(bob.to_owned(), whom)]);
+                        take_in_people(&mut told, by, said, people, 100);
+                    }
+                    let words = &told[bob];
+                    // When it came first, and what was said before, hangs on what this device has heard.
+                    let last = words.0.iter().map(|(by, all)| {
+                        let last = all.last().expect("none is empty");
+                        (by.clone(), last.said, last.whom.clone())
+                    });
+                    (last.collect::<Vec<_>>(), words.best().cloned())
+                };
+                assert_eq!(hears(), hears(), "{case}: {all:?}");
+            }
+        }
+
+        /// Everything that another device says comes in parts, and the last one says how many there are.
+        #[test]
+        fn whether_all_parts_are_here_hangs_on_no_order() {
+            for last_at in 0..4 {
+                let mut to_ask = ToAsk::anew(None, 10, 50);
+                for part in 0..4 {
+                    let last = match part == last_at {
+                        true => (Some(4), Some(9)),
+                        false => (None, None),
+                    };
+                    to_ask.read_a_part("PHONE key", 1, last);
+                }
+                assert!(to_ask.heard.contains("PHONE key"), "{last_at}");
+            }
+        }
     }
 }

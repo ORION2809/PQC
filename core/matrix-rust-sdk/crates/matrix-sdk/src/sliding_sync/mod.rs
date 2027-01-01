@@ -88,6 +88,14 @@ pub(super) struct SlidingSyncInner {
     /// answered at once then, see [`Client::heard_after()`].
     asks_at_once: AtomicBool,
 
+    /// Not part of the upstream SDK: the next request doesn't say up to where the
+    /// to-device messages are here.
+    ///
+    /// The server can have named a place that it never gets to, or has lost since:
+    /// then it says each time that nothing is new, and no key ever comes any more.
+    /// What is really here it has deleted, so nothing comes twice.
+    asks_from_the_start: AtomicBool,
+
     /// Not part of the upstream SDK: when the last answer came, by the clock that
     /// goes on while a device sleeps.
     answered: StdMutex<Option<ruma::time::SystemTime>>,
@@ -491,7 +499,9 @@ impl SlidingSync {
         // Save the new position markers.
         debug!(previous_pos = position.pos, new_pos = pos, "Updating `pos`");
 
-        position.pos = pos;
+        // Not part of the upstream SDK: a longer one goes into no address, and every
+        // request would fail from then on.
+        position.pos = pos.filter(|pos| pos.len() <= 4096);
 
         Ok(update_summary)
     }
@@ -616,7 +626,7 @@ impl SlidingSync {
         request.extensions = self.inner.extensions.clone();
 
         // Override the to-device token if the extension is enabled.
-        if to_device_enabled {
+        if to_device_enabled && !self.inner.asks_from_the_start.swap(false, Ordering::Relaxed) {
             request.extensions.to_device.since =
                 restored_fields.and_then(|fields| fields.to_device_token);
         }
@@ -822,8 +832,19 @@ impl SlidingSync {
             last.elapsed().map_or(true, |since| since > Duration::from_secs(3))
         });
 
+        #[cfg(feature = "e2e-encryption")]
+        let since = request.extensions.to_device.since.clone();
+
         // Send the request.
         let summaries = self.send_sync_request(request, request_config, position_guard).await?;
+
+        #[cfg(feature = "e2e-encryption")]
+        if since.is_some()
+            && let Some(machine) = &*self.inner.client.olm_machine().await
+            && machine.store().next_batch_token().await.ok().flatten() == since
+        {
+            self.inner.asks_from_the_start.store(true, Ordering::Relaxed);
+        }
 
         *self.inner.answered.lock().unwrap() = Some(ruma::time::SystemTime::now());
         if was_away && !self.inner.lists.read().await.is_empty() {
@@ -2856,6 +2877,53 @@ mod tests {
         // The room is now known.
         assert!(client.get_room(&room).is_some());
 
+        Ok(())
+    }
+
+    /// The server has named a place for to-device messages that it never gets to.
+    /// It says each time then that nothing is new.
+    #[cfg(feature = "e2e-encryption")]
+    #[async_test]
+    async fn test_a_place_from_the_future_isnt_asked_from_for_ever() -> Result<()> {
+        let server = MockServer::start().await;
+        let client = logged_in_client(Some(server.uri())).await;
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let heard = asked.clone();
+        let _mock_guard = Mock::given(SlidingSyncMatcher)
+            .respond_with(move |request: &Request| {
+                let body: serde_json::Value = request.body_json().unwrap();
+                let since = body["extensions"]["to_device"]["since"].clone();
+                let mut heard = heard.lock().unwrap();
+                heard.push(since.clone());
+                let next = if heard.len() == 1 {
+                    json!("999")
+                } else if since == "999" {
+                    since
+                } else {
+                    json!("7")
+                };
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "pos": heard.len().to_string(),
+                    "extensions": { "to_device": { "next_batch": next, "events": [] } },
+                }))
+            })
+            .mount_as_scoped(&server)
+            .await;
+        let sliding_sync = client
+            .sliding_sync("test")?
+            .with_to_device_extension(
+                assign!(http::request::ToDevice::default(), { enabled: true }),
+            )
+            .with_e2ee_extension(assign!(http::request::E2EE::default(), { enabled: true }))
+            .build()
+            .await?;
+        let mut stream = std::pin::pin!(sliding_sync.sync());
+        for _ in 0..4 {
+            stream.next().await.unwrap()?;
+        }
+        let asked = asked.lock().unwrap().clone();
+        let none = serde_json::Value::Null;
+        assert_eq!(asked[..4], [none.clone(), json!("999"), none.clone(), json!("7")]);
         Ok(())
     }
 

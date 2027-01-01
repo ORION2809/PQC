@@ -285,6 +285,13 @@ test('A message that was found shows the word that was looked for', () => {
   assert.match(around(chinese, '吃饭'), /^….{2,12}吃饭吧$/)
 })
 
+test('The place of a word is found at once, also in a message of thousands', () => {
+  const text = `${'a '.repeat(22_500)}we met at the Dentist, and ${'then '.repeat(2000)}`, began = performance.now()
+  for (let n = 0; n < 50; n++) assert.ok(around(text, 'dentist').startsWith('…we met at the Dentist, and'), around(text, 'dentist').slice(0, 40))
+  assert.ok(performance.now() - began < 2000, `${performance.now() - began}`)
+  assert.ok(around(text, 'nothing of it').length > 100)
+})
+
 test('The app’s engine compares names in the same way', () => {
   const all = JSON.parse(readFileSync(new URL('./looks.json', import.meta.url), 'utf8'))
   for (const [one, other] of all.same) assert.equal(fold(one), fold(other), `${one} ${other}`)

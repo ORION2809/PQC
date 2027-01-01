@@ -634,7 +634,10 @@ impl Book {
     /// Another device of this user took somebody out.
     fn say_out_too(&mut self, out: Out) {
         let known = self.out_here.get(&out.user);
-        if !self.words.has(&out.user) && known.is_none_or(|known| known.at < out.at) {
+        // How often they came and went is in another message, which the server can hand out later than this one.
+        let inside = self.words.inside.get(&out.user).copied().unwrap_or(0);
+        let is_back = self.words.has(&out.user) && out.often.is_none_or(|often| often < inside);
+        if !is_back && known.is_none_or(|known| known.at < out.at) {
             self.out_here.insert(out.user.clone(), out);
             self.only_newest_out();
         }
@@ -795,6 +798,18 @@ impl Book {
                 }
             }
         }
+        // The same if it comes only now that they had gone in between.
+        for user in words.outside.keys() {
+            let often = |words: &Words| words.outside.get(user).copied().unwrap_or(0);
+            if often(&self.words) > often(&before)
+                && self.words.has(user)
+                && self.through.contains_key(user)
+            {
+                for all in [&mut self.mine, &mut self.hosts, &mut self.old] {
+                    all.remove(user);
+                }
+            }
+        }
     }
 
     /// Those who are in it only by the word of others.
@@ -829,7 +844,17 @@ impl Book {
     fn knows_as(&mut self, place: &str, mut who: Who, signer: String, number: u64, name: String) {
         // Whoever starts over begins anew.
         let before = self.who_from.get(place).filter(|(by, ..)| *by == signer);
-        if before.is_some_and(|(_, known, its)| (number, &name) < (*known, its)) {
+        if let Some((_, known, _)) =
+            before.filter(|(_, known, its)| (number, &name) < (*known, its))
+        {
+            if *known == 0 {
+                // Nobody knows which of the two came first.
+                who.retain(|user, _| self.words.inside.contains_key(user));
+                let known = self.who.entry(place.to_owned()).or_default();
+                for (user, name) in who {
+                    known.entry(user).or_insert(name);
+                }
+            }
             return;
         }
         if number == 0 && (before.is_some() || !self.who_from.contains_key(place)) {
@@ -981,8 +1006,12 @@ impl Book {
         let mut words = self.words.clone();
         words.outside.insert(user.to_owned(), *before);
         says_so(&mut words);
-        if !words.has(user) {
+        // Only as often as that one says: what the other one said can be a number that nobody could ever follow.
+        let sure = words.outside.get(user).copied().unwrap_or(0);
+        if (self.words.outside.get(user)).is_none_or(|often| *often <= sure) {
             self.out_unsure.remove(user);
+        } else {
+            self.out_unsure.insert(user.to_owned(), sure);
         }
     }
 
@@ -1678,6 +1707,15 @@ pub(crate) async fn was_let_in_since(room: &Room, at: u64) -> Result<bool> {
         .ok_or_else(|| Error::new("offline", "The server can’t be reached."))?;
     // The times are the server's, and known here to about a second.
     Ok(what == "join" && since > at.saturating_add(10_000))
+}
+
+/// The same for somebody who was here before. Everybody who came after that for the first time was let in since then,
+/// too, and they were never out: what they know of the chat is what the others know.
+pub(crate) async fn was_asked_back_since(room: &Room, at: u64) -> Result<bool> {
+    let is_let_in = was_let_in_since(room, at).await?;
+    let book = load::<Book>(&room.client(), &key(room)).await?;
+    let often = book.words.inside.get(room.own_user_id());
+    Ok(is_let_in && often.is_some_and(|often| *often > 1))
 }
 
 /// Not later than now, though this device knows the server's time only to about a second. Otherwise
@@ -6322,5 +6360,402 @@ mod tests {
         full.who.insert(made_up.to_owned(), "f".to_owned());
         assert!(full.only_about(&seen));
         assert_eq!(full, said);
+    }
+
+    mod order {
+        use crate::dice::Dice;
+        use matrix_sdk::ruma::{OwnedUserId, UserId};
+
+        use super::super::{
+            BTreeMap, BTreeSet, Book, By, Known, MOST, Named, Out, Refused, Said, Who, Words,
+            counts_more,
+        };
+
+        const CASES: usize = 3_000;
+
+        fn person(name: &str) -> OwnedUserId {
+            UserId::parse(format!("@{name}:x")).unwrap()
+        }
+
+        /// What somebody can have signed about these people. Each was let in for the first time at 10, went at 15, was let in
+        /// again at 20 and so on. Nobody knows all of it.
+        fn word(dice: &mut Dice, people: &[OwnedUserId]) -> Words {
+            let mut words = Words::default();
+            for user in people {
+                if dice.roll(3) == 0 {
+                    continue;
+                }
+                let often = 1 + dice.roll(4);
+                words.inside.insert(user.clone(), often);
+                words.at.insert(user.clone(), often * 10);
+                let went = dice.roll(often + 1);
+                if went > 0 {
+                    words.outside.insert(user.clone(), went);
+                    if dice.roll(3) > 0 {
+                        words.gone.insert(user.clone(), went * 10 + 5);
+                    }
+                }
+            }
+            words
+        }
+
+        /// Everybody who has heard the same words knows the same, also if somebody else put some of them together.
+        #[test]
+        fn who_belongs_there_hangs_on_no_order() {
+            let mut dice = Dice(0x51ce_0001);
+            let people = ["ann", "ben", "eve"].map(person);
+            for case in 0..CASES {
+                let some = 2 + dice.roll(4);
+                let all: Vec<_> = (0..some).map(|_| word(&mut dice, &people)).collect();
+                let hears = |order: Vec<Words>| {
+                    let mut known = Words::default();
+                    order.iter().for_each(|one| known.take_in(one));
+                    known
+                };
+                let first = hears(dice.shuffled(&all));
+                assert_eq!(first, hears(dice.shuffled(&all)), "{case}: {all:?}");
+                let (some, rest) = all.split_at(dice.roll(some + 1) as usize);
+                let [some, rest] = [some, rest].map(|part| hears(part.to_vec()));
+                assert_eq!(
+                    first,
+                    hears(vec![some.clone(), rest.clone()]),
+                    "{case}: {all:?}"
+                );
+                assert_eq!(first, hears(vec![rest, some]), "{case}: {all:?}");
+            }
+        }
+
+        /// With no more people who say it than are kept.
+        #[test]
+        fn by_whose_word_somebody_is_there_hangs_on_no_order() {
+            let mut dice = Dice(0x51ce_0002);
+            let people = ["eve", "mia", "zoe"].map(person);
+            let signers = ["ann", "ben", "carl"].map(person);
+            for case in 0..CASES {
+                let mut all = Vec::new();
+                for signer in &signers {
+                    for _ in 0..dice.roll(3) {
+                        let words = word(&mut dice, &people);
+                        let by = Who::from([(signer.clone(), format!("{signer} key"))]);
+                        let inside = words.inside.keys();
+                        let by: By = inside.map(|user| (user.clone(), by.clone())).collect();
+                        all.push((words, by));
+                    }
+                }
+                if all.is_empty() {
+                    continue;
+                }
+                let mut hears = || {
+                    let mut book = Book::default();
+                    for (words, by) in dice.shuffled(&all) {
+                        book.take_in(&words, &by);
+                    }
+                    // By whose word somebody was there who is out says nothing any more.
+                    let Book { words, through, .. } = book;
+                    let through = through.into_iter().filter(|(user, _)| words.has(user));
+                    let through: By = through.collect();
+                    (words, through)
+                };
+                assert_eq!(hears(), hears(), "{case}: {all:?}");
+            }
+        }
+
+        /// As in `learn_from`: some of those who name the group may do it for all, and others only invited this user.
+        #[test]
+        fn what_the_group_is_called_hangs_on_no_order() {
+            let mut dice = Dice(0x51ce_0003);
+            for case in 0..CASES {
+                let some = 2 + dice.roll(4);
+                let all: Vec<_> = (0..some)
+                    .map(|_| {
+                        let name = dice.one_of(&["Crew", "Garden", "Boat"]).to_owned();
+                        let at = 1 + dice.roll(4);
+                        (Named { name, at }, dice.roll(2) == 0)
+                    })
+                    .collect();
+                let mut hears = || {
+                    let mut book = Book::default();
+                    for (named, may) in dice.shuffled(&all) {
+                        let known = book.named.as_ref().map(Named::order);
+                        if counts_more(known, book.named_unsure, named.order(), may) {
+                            book.named = Some(named);
+                            book.named_unsure = !may;
+                        }
+                    }
+                    (book.named, book.named_unsure)
+                };
+                assert_eq!(hears(), hears(), "{case}: {all:?}");
+            }
+        }
+
+        /// What one of this user's devices says to the others, with parts of it once more.
+        #[test]
+        fn what_own_devices_say_of_a_group_hangs_on_no_order() {
+            const NOW: u64 = 1_000;
+            let mut dice = Dice(0x51ce_0004);
+            let people = ["ann", "ben", "eve"].map(person);
+            for case in 0..CASES {
+                let some = 2 + dice.roll(4);
+                let all: Vec<_> = (0..some)
+                    .map(|_| {
+                        let named = (dice.roll(2) == 0).then(|| Named {
+                            name: dice.one_of(&["Crew", "Garden"]).to_owned(),
+                            at: 1 + dice.roll(4),
+                        });
+                        let said = Said {
+                            words: word(&mut dice, &people),
+                            named,
+                            heard: Some(By::new()),
+                            ..Said::default()
+                        };
+                        let hosts: BTreeSet<_> =
+                            (0..dice.roll(2)).map(|_| dice.one_of(&people)).collect();
+                        (dice.one_of(&["PHONE key", "TABLET key"]), said, hosts)
+                    })
+                    .collect();
+                let mut hears = || {
+                    let mut book = Book::default();
+                    for (by, said, hosts) in dice.shuffled(&all) {
+                        let known = Known {
+                            said,
+                            hosts,
+                            ..Known::default()
+                        };
+                        book.hear(known, false, NOW, NOW, by);
+                    }
+                    (book.words, book.hosts, book.named)
+                };
+                assert_eq!(hears(), hears(), "{case}: {all:?}");
+            }
+        }
+
+        /// More than are kept, and some of them went at the same moment.
+        #[test]
+        fn whom_this_user_took_out_last_hangs_on_no_order() {
+            let mut dice = Dice(0x51ce_0005);
+            for case in 0..CASES / 3 {
+                let all: Vec<_> = (0..40)
+                    .map(|_| Out {
+                        user: person(&format!("somebody{}", dice.roll(30))),
+                        at: 1 + dice.roll(8),
+                        often: None,
+                        still: None,
+                    })
+                    .collect();
+                let mut hears = || {
+                    let mut book = Book::default();
+                    for out in dice.shuffled(&all) {
+                        book.say_out_too(out);
+                    }
+                    book.out_here
+                };
+                assert_eq!(hears(), hears(), "{case}");
+            }
+        }
+
+        /// All of these have a number.
+        #[test]
+        fn as_whom_somebody_knows_the_others_hangs_on_no_order() {
+            let mut dice = Dice(0x51ce_0006);
+            let people = ["eve", "mia"].map(person);
+            for case in 0..CASES {
+                let some = 2 + dice.roll(3);
+                let all: Vec<_> = (0..some)
+                    .map(|_| {
+                        let mut who = Who::new();
+                        for user in &people {
+                            if dice.roll(3) > 0 {
+                                who.insert(user.clone(), dice.one_of(&["one", "two"]).to_owned());
+                            }
+                        }
+                        (who, 1 + dice.roll(3), format!("{:08x}", dice.roll(1 << 32)))
+                    })
+                    .collect();
+                let mut hears = || {
+                    let mut book = Book::default();
+                    for (who, number, name) in dice.shuffled(&all) {
+                        book.knows_as("@ann:x", who, "her key".to_owned(), number, name);
+                    }
+                    (book.who, book.who_from)
+                };
+                assert_eq!(hears(), hears(), "{case}: {all:?}");
+            }
+        }
+
+        #[test]
+        fn which_names_were_refused_hangs_on_no_order() {
+            let mut dice = Dice(0x51ce_0007);
+            for case in 0..CASES {
+                let all: Vec<_> = (0..6)
+                    .map(|_| Refused {
+                        named: (0..dice.roll(4)).map(|_| dice.roll(30)).collect(),
+                        pictured: (0..dice.roll(4)).map(|_| dice.roll(30)).collect(),
+                    })
+                    .collect();
+                let mut hears = || {
+                    let mut known = Refused::default();
+                    for one in dice.shuffled(&all) {
+                        known.add(one);
+                    }
+                    known
+                };
+                assert_eq!(hears(), hears(), "{case}");
+            }
+        }
+
+        /// The same as `learn_from` does with somebody's word that this person is out. One who `may` say so is an admin, and
+        /// the other one only invited this user.
+        fn says_out(book: &mut Book, user: &OwnedUserId, often: u64, may: bool) {
+            let before = book.words.outside.get(user).copied().unwrap_or(0);
+            let words = Words {
+                outside: BTreeMap::from([(user.clone(), often)]),
+                ..Words::default()
+            };
+            book.take_in(&words, &By::new());
+            if may {
+                book.is_sure_if(user, |words| words.out_after(user, often));
+            } else {
+                book.is_unsure(user, before);
+            }
+        }
+
+        /// What this user signs of it then.
+        fn passes_on(book: &Book) -> Words {
+            let mut said = book.clone();
+            said.is_sure(None);
+            said.words
+        }
+
+        /// Mallory, who invited this user and may take out nobody, says that Eve went a trillion times. An admin took her out
+        /// once. Nobody could let her in again with a number that counts.
+        #[test]
+        fn a_number_of_one_who_may_not_say_it_isnt_passed_on() {
+            let eve = person("eve");
+            let hears = |order: [(u64, bool); 2]| {
+                let mut book = Book::default();
+                book.words.inside.insert(eve.clone(), 1);
+                for (often, may) in order {
+                    says_out(&mut book, &eve, often, may);
+                }
+                assert!(!book.words.has(&eve));
+                passes_on(&book).outside[&eve]
+            };
+            let (mallorys, admins) = ((MOST, false), (1, true));
+            assert_eq!(hears([admins, mallorys]), 1);
+            assert_eq!(hears([mallorys, admins]), 1);
+        }
+
+        #[test]
+        fn what_is_passed_on_of_those_who_are_out_hangs_on_no_order() {
+            let mut dice = Dice(0x51ce_0008);
+            let eve = person("eve");
+            for case in 0..CASES {
+                let often = 1 + dice.roll(4);
+                let some = 2 + dice.roll(3);
+                let all: Vec<_> = (0..some)
+                    .map(|_| (1 + dice.roll(5), dice.roll(2) == 0))
+                    .collect();
+                let mut hears = || {
+                    let mut book = Book::default();
+                    book.words.inside.insert(eve.clone(), often);
+                    for (often, may) in dice.shuffled(&all) {
+                        says_out(&mut book, &eve, often, may);
+                    }
+                    (book.words.clone(), passes_on(&book))
+                };
+                assert_eq!(hears(), hears(), "{case}: {often} {all:?}");
+            }
+        }
+
+        /// The user let Eve in, and she went. Ben let her in again. Carl, an admin, only knows that she went.
+        #[test]
+        fn who_is_back_by_the_word_of_others_isnt_there_by_the_word_of_this_user() {
+            let [ben, carl, eve] = ["ben", "carl", "eve"].map(person);
+            let by = |who: &OwnedUserId| {
+                By::from([(
+                    eve.clone(),
+                    Who::from([(who.clone(), format!("{who} key"))]),
+                )])
+            };
+            let word = |often: u64, at: u64, gone: Option<u64>| Words {
+                inside: BTreeMap::from([(eve.clone(), often)]),
+                outside: BTreeMap::from([(eve.clone(), 1)]),
+                at: BTreeMap::from([(eve.clone(), at)]),
+                gone: gone.map(|at| (eve.clone(), at)).into_iter().collect(),
+            };
+            let bens = (word(2, 20, None), by(&ben));
+            let carls = (word(1, 10, Some(15)), by(&carl));
+            let hears = |order: [&(Words, By); 2]| {
+                let mut book = Book::default();
+                book.words.inside.insert(eve.clone(), 1);
+                book.words.at.insert(eve.clone(), 10);
+                book.mine.insert(eve.clone());
+                for (words, by) in order {
+                    book.take_in(words, by);
+                }
+                assert!(book.words.has(&eve));
+                // It turns out that this Ben was somebody else.
+                let mut later = book.clone();
+                later.read.insert(ben.to_string(), "words".to_owned());
+                later.unlearn(&BTreeSet::from([ben.clone()]), |_, _| false);
+                let only_heard = book.only_heard();
+                (book.mine, only_heard, later.words.has(&eve))
+            };
+            assert_eq!(hears([&carls, &bens]), hears([&bens, &carls]));
+        }
+
+        /// The phone took Max out, and tells the laptop in two messages: how often he came and went, and what each message
+        /// in the group has to say. The server swaps them.
+        #[test]
+        fn who_was_taken_out_is_said_whichever_part_comes_first() {
+            let max = person("max");
+            let now = super::super::right_now();
+            let mut before = Book::default();
+            before.words.inside.insert(max.clone(), 1);
+            before.words.at.insert(max.clone(), now - 60_000);
+            let mut words = before.words.clone();
+            words.put_out(&max);
+            let out = Out {
+                user: max.clone(),
+                at: now - 1_000,
+                often: Some(1),
+                still: None,
+            };
+            let hears = |order: [bool; 2]| {
+                let mut laptop = before.clone();
+                for is_out in order {
+                    let mut known = Known::default();
+                    if is_out {
+                        known.out = vec![out.clone()];
+                    } else {
+                        known.said.words = words.clone();
+                        known.said.heard = Some(By::new());
+                    }
+                    laptop.hear(known, false, now, now, "PHONE key");
+                }
+                assert!(!laptop.words.has(&max));
+                laptop.out_to_say(now)
+            };
+            assert_eq!(hears([false, true]), [out.clone()]);
+            assert_eq!(hears([true, false]), [out.clone()]);
+        }
+
+        /// Two words of an app from before, which gave them no number. Which one is newer nobody knows.
+        #[test]
+        fn two_words_without_a_number_count_the_same_in_any_order() {
+            let eve = person("eve");
+            let knows_her = Who::from([(eve.clone(), "her key".to_owned())]);
+            let all = [(knows_her, "b"), (Who::new(), "c")];
+            let hears = |order: [usize; 2]| {
+                let mut book = Book::default();
+                book.words.inside.insert(eve.clone(), 1);
+                for one in order {
+                    let (who, name) = all[one].clone();
+                    book.knows_as("@ann:x", who, "key".to_owned(), 0, name.to_owned());
+                }
+                book.who
+            };
+            assert_eq!(hears([0, 1]), hears([1, 0]));
+        }
     }
 }

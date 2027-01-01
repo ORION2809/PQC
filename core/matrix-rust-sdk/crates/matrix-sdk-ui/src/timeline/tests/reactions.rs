@@ -559,3 +559,22 @@ async fn test_toggle_reaction_again_after_removing_a_sent_one() {
 
     assert_pending!(stream);
 }
+
+/// Nobody is shown more than a few of one person, and none with a whole page in it.
+/// The timeline would copy all of them with each new one.
+#[async_test]
+async fn test_only_so_many_reactions_of_one_person_are_kept() {
+    let timeline = TestTimeline::new().await;
+    let f = &timeline.factory;
+    let original = ruma::event_id!("$original");
+    timeline.handle_live_event(f.text_msg("first").sender(User::Alice).event_id(original)).await;
+    timeline.handle_live_event(f.reaction(original, &"a".repeat(40_000)).sender(User::Bob)).await;
+    for number in 0..80 {
+        timeline.handle_live_event(f.reaction(original, &number.to_string()).sender(User::Bob)).await;
+    }
+    timeline.handle_live_event(f.reaction(original, "👍").sender(User::Alice)).await;
+    let items = timeline.controller.items().await;
+    let reactions = items[1].as_event().unwrap().reactions();
+    assert_eq!(reactions.len(), 51);
+    assert!(reactions.keys().all(|key| key.len() < 10) && reactions.contains_key("👍"));
+}

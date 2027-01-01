@@ -18,6 +18,8 @@ mod blocked;
 mod calls;
 mod clock;
 mod devices;
+#[cfg(test)]
+mod dice;
 mod disappearing;
 mod ended;
 mod endings;
@@ -107,7 +109,7 @@ struct Inner {
     deleting: tokio::sync::Mutex<()>,
     short_passcode: AtomicBool,
     /// When the user last gave their password for something that only they may do.
-    proven: std::sync::Mutex<Option<Instant>>,
+    proven: std::sync::Mutex<Option<steady::Steady>>,
     /// The server has no identity of this account and doesn't take the one that this device holds.
     identity_refused: AtomicBool,
     /// The server has said whether this account has an identity.
