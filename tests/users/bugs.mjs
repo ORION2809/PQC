@@ -11844,6 +11844,74 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
     words: 'Someone who is blocked writes thirty messages in a group at night: what the others wrote before that never comes',
     run: ({ ann, ben, cleo, second }, c) => afterBlocked(ann, ben, cleo, second, c, 30),
   },
+  B911: {
+    words: 'Somebody has the window for a group’s name open while another admin changes the name, and presses “Save” without typing: the old name is back for everybody',
+    async run({ ann, ben }, c) {
+      const first = `Before ${Date.now() % 10_000}`, second = `After ${Date.now() % 10_000}`, seen = {}, room = await c.together(ann.owner, [ben.owner], first), called = async (g) => (await g.rooms())?.find((one) => one.id === room)?.name
+      await ask(ann, 'rooms.set_role', { room, user: ben.owner.user, admin: true }); await ann.enter(room); await until(async () => await called(ben) === first, 20_000)
+      await ann.page.locator('.conversation-title').click(); await ann.button('Rename').click(); await ann.page.getByRole('dialog', { name: 'Rename group' }).waitFor()
+      seen.renamed = (await until(async () => !(await ask(ben, 'rooms.change', { room, name: second })).error, 20_000, 1000)) ?? false; if (!await until(async () => await called(ann) === second, 20_000)) return { there: null, seen }
+      await wait(1500); await ann.button('Save').click(); await wait(4000); Object.assign(seen, { ann: await called(ann), ben: await called(ben) })
+      return { there: seen.ben !== second, seen }
+    },
+  },
+  B912: {
+    words: 'The only admin leaves a group. Whoever was there first changed their name yesterday: somebody who joined later becomes admin',
+    async run({ ann, ben, cleo }, c) {
+      const seen = {}, room = await c.together(ann.owner, [ben.owner], `Heirs ${Date.now() % 10_000}`); await wait(1500)
+      const said = await ask(ann, 'rooms.invite', { room, user: cleo.owner.user }); if (said.error) return { there: null, seen: said }
+      const invited = async () => (await cleo.rooms())?.find((one) => one.id === room); await until(invited, 20_000); await ask(cleo, 'rooms.accept', { room }); await until(async () => (await ask(ann, 'rooms.info', { room })).people?.filter((one) => !one.invited).length === 3, 20_000); await wait(1500)
+      const was = (await ask(ben, 'account.profile', {})).name ?? 'Ben'; await ask(ben, 'account.set_profile', { name: `${was} the First` }); await wait(6000)
+      await ask(ann, 'rooms.leave', { room })
+      const roles = () => JSON.parse(c.world.ask(`select j.json from current_state_events s join event_json j on s.event_id = j.event_id where s.room_id = '${room}' and s.type = 'm.room.power_levels'`)[0]?.json ?? '{}').content?.users ?? {}
+      await until(async () => Object.entries(roles()).some(([user, level]) => user !== ann.owner.user && level >= 50), 20_000); seen.roles = roles(); await ask(ben, 'account.set_profile', { name: was })
+      if (!Object.keys(seen.roles).length) return { there: null, seen }
+      return { there: !(seen.roles[ben.owner.user] >= 50), seen }
+    },
+  },
+  B913: {
+    words: 'Somebody makes a group and leaves it before anyone has accepted: the invitations stay, and lead nowhere',
+    async run({ ann, ben }) {
+      const seen = {}, name = `Nobody came ${Date.now() % 10_000}`, made = await ask(ann, 'rooms.start_group', { name, people: [ben.owner.user] }), { room } = made; if (!room) return { there: null, seen: made }
+      const there = async () => (await ben.rooms())?.some((one) => one.id === room); seen.came = Boolean(await until(there, 20_000)); seen.left = (await ask(ann, 'rooms.leave', { room })).error ?? true
+      seen.gone = Boolean(await until(async () => !(await there()), 15_000)); if (!seen.gone) await ask(ben, 'rooms.leave', { room })
+      return { there: seen.came ? !seen.gone : null, seen }
+    },
+  },
+  B914: {
+    words: 'Somebody is added to a group, and only the server’s answer gets lost: the window says that they weren’t added, and that can’t be cleared',
+    async run({ ann, ben, cleo }, c) {
+      const seen = {}, room = await c.together(ann.owner, [ben.owner], `Added ${Date.now() % 10_000}`), { line } = ann.engine
+      try {
+        line.mutes = /\/invite(\?|$)/; const said = ask(ann, 'rooms.invite', { room, user: cleo.owner.user })
+        seen.invited = Boolean(await until(async () => (await cleo.rooms())?.some((one) => one.id === room), 15_000)); seen.said = (await said).error ?? true
+      } finally { line.mutes = null }
+      return { there: seen.invited ? seen.said !== true : null, seen }
+    },
+  },
+  B915: {
+    words: 'A photo is sent right before a large file: it waits until the whole file is through, and so does what is written after them',
+    async run({ ann, ben }, c) {
+      const seen = {}, room = await c.together(ann.owner, [ben.owner], `Photo first ${Date.now() % 1000}`), { line } = ann.engine, { page } = ann; await ann.enter(room); await ben.enter(room)
+      const send = async (one) => { await page.getByTestId('files').setInputFiles(one); await page.getByRole('dialog').getByRole('button', { name: /^Send/ }).click(); await until(async () => !(await ann.look()).dialogs.length, 20_000) }
+      try {
+        line.set('cut'); await wait(800); await send(file(c, 'photo', `first${Date.now() % 1000}`)); await send({ name: 'large.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(5_000_000, 7) }); await ann.field.fill('did you get it?'); await ann.button('Send').click(); await wait(500)
+        line.uploads = 120_000; line.set('good'); const began = Date.now(), at = () => Math.round((Date.now() - began) / 1000)
+        await until(async () => { const all = await ben.messages(); if (seen.photo == null && all.some((one) => one.file && one.file !== 'large.bin')) seen.photo = at(); if (seen.text == null && all.some((one) => one.text === 'did you get it?')) seen.text = at(); if (seen.large == null && all.some((one) => one.file === 'large.bin')) seen.large = at(); return seen.large != null && seen.text != null && seen.photo != null }, 110_000)
+      } finally { line.uploads = null; line.set('good') }
+      return { there: seen.large == null ? null : !(seen.photo < seen.large) || !(seen.text < seen.large), seen }
+    },
+  },
+  B916: {
+    words: 'Somebody leaves a group in a Wi-Fi where one has to sign in first: the others go on seeing them there, and the group comes back without its people',
+    async run({ ann, ben, cleo }, c) {
+      const seen = {}, room = await c.together(ann.owner, [ben.owner, cleo.owner], `Cafe ${Date.now() % 10_000}`), { line } = ann.engine
+      const place = () => c.world.ask(`select membership from current_state_events where room_id = '${room}' and type = 'm.room.member' and state_key = '${ann.owner.user}'`)[0]?.membership
+      try { line.set('portal'); await wait(500); seen.said = (await ask(ann, 'rooms.leave', { room })).error ?? true } finally { line.set('good') }
+      seen.left = Boolean(await until(async () => place() === 'leave', 60_000, 1000)); await wait(3000); seen.place = place(); seen.stays = (await ann.rooms())?.some((one) => one.id === room)
+      return { there: !seen.left || seen.stays, seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

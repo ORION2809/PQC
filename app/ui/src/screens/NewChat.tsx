@@ -175,11 +175,15 @@ export function NewChat({ onClose }: { onClose: () => void }) {
       </div>
       {group && group.length > 0 && (
         <div className="picked">
-          {group.map((person) => (
-            <button key={person.user_id} type="button" onClick={() => toggle(person)} aria-label={`Remove ${person.name ?? person.user_id}`}>
-              {person.name ?? shortName(person.user_id)} <X size={14} aria-hidden />
-            </button>
-          ))}
+          {group.map((person) => {
+            // Two with the same name look the same here.
+            const name = person.name && group.some((one) => one !== person && one.name === person.name) ? `${person.name} (${shortName(person.user_id)})` : person.name ?? shortName(person.user_id)
+            return (
+              <button key={person.user_id} type="button" onClick={() => toggle(person)} aria-label={`Remove ${name}`}>
+                {name} <X size={14} aria-hidden />
+              </button>
+            )
+          })}
         </div>
       )}
       {problem && <p className="field-error" role="alert">{problem}</p>}

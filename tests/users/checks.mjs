@@ -91,6 +91,8 @@ export async function check({ world, book, people, note, shots }) {
     const list = ((await g.rooms()) ?? []).filter((one) => !one.invited && (!only || only.has(`${g.name} ${one.id}`) || only.has(` ${one.id}`)))
     if (!only) mine.clear()
     for (const room of list) {
+      // The app lock can have been left on by a step that broke off, and nobody presses anything now.
+      if (g.owner.code && (await g.look()).heading === 'Locked.') { await g.page.getByLabel('Passcode').fill(g.owner.code).catch(() => {}); await g.button('Unlock').click().catch(() => {}); await until(async () => (await g.look()).heading === 'home', 20_000) }
       if (!(await g.enter(room.id).catch(() => false))) {
         if ((await g.rooms())?.some((one) => one.id === room.id && !one.invited)) add('chat-won’t-open', 'A chat in the list doesn’t open', { device: g.name, room: room.id, seen: await g.look() })
         continue

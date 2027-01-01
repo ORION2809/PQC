@@ -1519,6 +1519,12 @@ pub(crate) async fn is_out(room: &Room, user: &UserId) -> bool {
     newest(room, user).await.is_some()
 }
 
+/// Whether they're in the chat or asked to come, by what the server says now.
+pub(crate) async fn is_in(room: &Room, user: &UserId) -> bool {
+    let place = their_place(room, user).await;
+    place.is_some_and(|(what, _)| ["join", "invite"].contains(&what.as_str()))
+}
+
 /// Whether they're in the chat, as the server says it now, and since when.
 async fn their_place(room: &Room, user: &UserId) -> Option<(String, u64)> {
     let mut ask = get_state_event_for_key::v3::Request::new(
@@ -1555,7 +1561,7 @@ async fn about_now(room: &Room, user: &UserId) -> u64 {
     now.max(let_in_at(room, user).await)
 }
 
-async fn let_in_at(room: &Room, user: &UserId) -> u64 {
+pub(crate) async fn let_in_at(room: &Room, user: &UserId) -> u64 {
     let book = load::<Book>(&room.client(), &key(room)).await;
     book.map_or(0, |book| book.words.at.get(user).copied().unwrap_or(0))
 }

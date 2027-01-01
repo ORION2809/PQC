@@ -28,7 +28,7 @@
 #![forbid(missing_docs)]
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     fmt,
     num::NonZeroUsize,
     ops::Deref,
@@ -695,29 +695,51 @@ impl EventCache {
         room: &Room,
         ignored: &[OwnedUserId],
     ) -> std::result::Result<(), crate::Error> {
+        let client = room.client();
         let mut options = MessagesOptions::backward();
         options.limit = uint!(30);
         options.filter.not_senders = ignored.to_vec();
         let newest = room.messages(options).await?;
+        let mut events = newest.chunk;
+        events.reverse();
+        // Some are never saved, and would count as left out each time.
+        let fit: BTreeSet<OwnedEventId> = {
+            let store = match client.event_cache_store().lock().await? {
+                MappedCrossProcessLockState::Clean(store)
+                | MappedCrossProcessLockState::Dirty(store) => store,
+            };
+            let fit = known_events::keep_known_events(room, &store, events.clone()).await?;
+            fit.iter().filter_map(|event| event.event_id().map(ToOwned::to_owned)).collect()
+        };
+        events.retain(|event| event.event_id().is_some_and(|event_id| fit.contains(event_id)));
         let (cache, _keep) = self.room(room.room_id()).await?;
         let mut known = Vec::new();
-        for event in &newest.chunk {
+        for event in &events {
             let Some(event_id) = event.event_id() else { continue };
             known.push(cache.find_event(event_id).await?.is_some());
         }
-        // What is missing before the first saved event is known to be missing.
-        let has_known_ones_around = match known.iter().rposition(|known| *known) {
-            Some(oldest) => known[..oldest].contains(&false),
-            None => !known.is_empty(),
+        let first_known = known.iter().position(|known| *known);
+        let missing = first_known
+            .and_then(|at| known[at..].iter().position(|known| !known).map(|missing| at + missing));
+        let timeline = match missing {
+            // One that is known stands before it, so these are all. Those before it stay where they are.
+            Some(missing) => {
+                Timeline { limited: false, prev_batch: None, events: events.split_off(missing) }
+            }
+            None if first_known == Some(0) || events.is_empty() => return Ok(()),
+            // Only the start of what is saved here, and it's known that there is more before it.
+            None if first_known.is_some() && self.has_gaps(room.room_id()).await? => return Ok(()),
+            // Still older ones can be missing as well.
+            None => Timeline { limited: true, prev_batch: newest.end, events },
         };
-        let is_left_out = has_known_ones_around
-            || known.contains(&false) && !self.has_gaps(room.room_id()).await?;
-        if !is_left_out {
+        // The news of it came meanwhile.
+        if let Some(first) = timeline.events.first().and_then(|event| event.event_id())
+            && cache.find_event(first).await?.is_some()
+        {
             return Ok(());
         }
         info!(room_id = ?room.room_id(), "The server left out what others wrote");
-        // As if it had said so itself.
-        let timeline = Timeline { limited: true, prev_batch: Some(newest.start), events: vec![] };
+        // As if it had told them itself.
         let update = JoinedRoomUpdate { timeline, ..Default::default() };
         let mut updates = RoomUpdates::default();
         updates.joined.insert(room.room_id().to_owned(), update);

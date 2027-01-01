@@ -190,7 +190,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
           </>
         )}
         {list && !shown.length && !(wanted ? allInvites.some(isWanted) : invites.length) && found?.length === 0 && (
-          <Nothing filter={filter} archived={Boolean(list?.some((room) => room.archived))} searching={Boolean(wanted)} short={short} coming={coming} failed={failed} onNew={() => onSheet('new')} />
+          <Nothing filter={filter} archived={Boolean(list?.some((room) => room.archived))} groups={Boolean(list?.some((room) => room.archived && !room.direct))} searching={Boolean(wanted)} short={short} coming={coming} failed={failed} onNew={() => onSheet('new')} />
         )}
       </div>
       {menu && <RoomMenu {...menu} onClose={() => setMenu(null)} />}
@@ -424,13 +424,14 @@ function Skeleton() {
   )
 }
 
-function Nothing({ filter, archived, searching, short, coming, failed, onNew }: { filter: Filter; archived: boolean; searching: boolean; short: boolean; coming: boolean; failed: boolean; onNew: () => void }) {
+function Nothing({ filter, archived, groups, searching, short, coming, failed, onNew }: { filter: Filter; archived: boolean; groups: boolean; searching: boolean; short: boolean; coming: boolean; failed: boolean; onNew: () => void }) {
   if (searching && failed) return <Empty icon={Search} title="The search doesn’t work right now">It’s tried again in a moment.</Empty>
   if (searching && short) return <Empty icon={Search} title="No chat has that in its name">Type one more letter, and the messages are searched too.</Empty>
   if (searching && coming && connection.get() === 'online') return <Empty icon={Search} title="Nothing found yet">Older messages are still coming onto this device.</Empty>
   if (searching) return <Empty icon={Search} title="Nothing found">Search looks through the messages on this device.</Empty>
   if (filter === 'unread') return <Empty title="You’ve read everything" />
   if (filter === 'archived') return <Empty icon={Archive} title="The archive is empty">Right-click a chat, or hold it, to put it here.</Empty>
+  if (filter === 'groups' && groups) return <Empty icon={Archive} title="All your groups are in the archive" />
   if (filter === 'groups') return <Empty title="No groups yet">A chat with more than one other person stands here.</Empty>
   if (archived) return <Empty icon={Archive} title="All your chats are in the archive" />
   return (

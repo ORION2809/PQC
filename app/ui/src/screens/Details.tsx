@@ -283,6 +283,12 @@ function Checked({ contact, verified, name, asked, compare }: { contact: ReturnT
 function Rename({ now, onDone }: { now: string; onDone: (name: string | null) => void | Promise<unknown> }) {
   const [name, setName] = useState(now)
   const [busy, setBusy] = useState(false)
+  // Another admin can change it meanwhile, and pressing “Save” without a word of one's own would undo that.
+  const before = useRef(now)
+  useEffect(() => {
+    setName((typed) => (typed === before.current ? now : typed))
+    before.current = now
+  }, [now])
   const save = async () => {
     if (busy || !name.trim()) return
     // Everybody would read that it was changed.
@@ -338,7 +344,8 @@ function Invite({ room, already, onClose }: { room: string; already: Person[]; o
     <Dialog title="Add people" onClose={onClose}>
       <p>They see what is written from now on, not what was said before.</p>
       <div className="search"><input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Name or @name:server" aria-label="Find people" autoFocus autoCapitalize="none" /></div>
-      {Object.entries(refused).map(([user, { name, why }]) => <p key={user} className="field-error" role="alert">{name} wasn’t added. {why}</p>)}
+      {/* Only the answer got lost, and they were added after all. */}
+      {Object.entries(refused).filter(([user]) => !already.some((one) => one.user_id === user)).map(([user, { name, why }]) => <p key={user} className="field-error" role="alert">{name} wasn’t added. {why}</p>)}
       <Said people={people ?? null} lost={lost} query={query} more={more} />
       <div className="people">
         {people?.map((person) => (

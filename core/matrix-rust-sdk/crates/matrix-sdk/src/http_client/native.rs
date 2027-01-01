@@ -174,7 +174,11 @@ impl HttpClient {
                     observer,
                 )
                 .await?;
-                let (parts, body) = response.into_parts();
+                let (mut parts, body) = response.into_parts();
+                if parts.status.is_success() && !is_from_the_server(&request, &parts, &body) {
+                    // The same as from a gate behind which the server isn't there.
+                    parts.status = http::StatusCode::BAD_GATEWAY;
+                }
                 let response: http::Response<&[u8]> = http::Response::from_parts(parts, &body);
                 R::try_from_http_response(response).map_err(HttpError::from)
             }
@@ -398,6 +402,24 @@ impl Iterator for BytesChunks {
             Some(self.bytes.split_to(self.size))
         }
     }
+}
+
+/// Not part of the upstream SDK: a Wi-Fi where one has to sign in first answers
+/// everything with its own page, and with "200 OK". Many answers hold nothing
+/// that anybody reads, like the one that says that somebody has left a room.
+/// Then the page would count as a yes of the server, which never heard of it.
+fn is_from_the_server(
+    request: &http::Request<Bytes>,
+    parts: &http::response::Parts,
+    body: &[u8],
+) -> bool {
+    if request.uri().path().contains("/media/") {
+        // A file is whatever it is, but nobody uploads pages here.
+        let kind = parts.headers.get(http::header::CONTENT_TYPE);
+        let is_page = kind.is_some_and(|kind| kind.as_bytes().starts_with(b"text/html"));
+        return !is_page || body.trim_ascii_start().starts_with(b"{");
+    }
+    matches!(body.trim_ascii_start().first(), None | Some(b'{' | b'['))
 }
 
 #[cfg(test)]

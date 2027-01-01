@@ -29,14 +29,19 @@ use matrix_sdk::{
         assign,
         events::{
             AnySyncStateEvent, StateEventType,
-            room::{avatar::ImageInfo, member::MembershipState, power_levels::UserPowerLevel},
+            room::{
+                avatar::ImageInfo,
+                member::{MembershipState, SyncRoomMemberEvent},
+                power_levels::UserPowerLevel,
+            },
             tag::{TagInfo, TagName},
         },
         serde::Raw,
     },
 };
 use matrix_sdk_base::{
-    RoomInfoNotableUpdateReasons, deserialized_responses::RawAnySyncOrStrippedState,
+    RoomInfoNotableUpdateReasons,
+    deserialized_responses::{MemberEvent, RawAnySyncOrStrippedState},
     latest_event::LatestEventValue as BaseLatest,
 };
 use matrix_sdk_ui::sync_service::State;
@@ -382,6 +387,8 @@ impl Engine {
                         }
                     };
                     let _ = tokio::time::timeout(Duration::from_secs(8), again).await;
+                    let back = take_back_invitations(&room);
+                    let _ = tokio::time::timeout(Duration::from_secs(8), back).await;
                 }
                 // The others have heard it, and write no more until somebody who has said this is
                 // out. So a break in the middle must not leave this person in.
@@ -585,6 +592,8 @@ impl Engine {
                 }
                 let invited = room.invite_user_by_id(&user).await.map_err(Error::from);
                 if let Err(error) = invited {
+                    // Only the answer can have got lost.
+                    let is_in = error.may_have_worked() && let_in::is_in(&room, &user).await;
                     let is_there =
                         !error.may_have_worked() && let_in::nobody_came(&room, &user).await;
                     // Somebody else asked them a moment before, and the server takes nobody twice.
@@ -594,7 +603,7 @@ impl Engine {
                             "You’ve added as many people here as one may in an hour. An admin can go on now, or you can later.",
                         ));
                     }
-                    if !is_there || error.code != "forbidden" {
+                    if !is_in && (!is_there || error.code != "forbidden") {
                         return Err(error);
                     }
                 }
@@ -3351,16 +3360,23 @@ async fn heir(room: &Room, members: &[RoomMember]) -> Option<OwnedUserId> {
     {
         return None;
     }
-    let first = members
-        .iter()
-        .filter(there)
-        .min_by_key(|member| since(member))?;
-    Some(first.user_id().to_owned())
+    let all = members.iter().filter(there);
+    let all = join_all(all.map(async |member| (since(room, member).await, member.user_id()))).await;
+    Some(all.into_iter().min()?.1.to_owned())
 }
 
 /// Whoever stands first in line to become admin has the smallest.
-fn since(member: &RoomMember) -> impl Ord + use<> {
+async fn since(room: &Room, member: &RoomMember) -> impl Ord + use<> {
     let at = member.event().origin_server_ts();
+    let mut at = at.map(|at| u64::from(at.get()));
+    // A new name or picture is written into every chat, and they were there before.
+    if let MemberEvent::Sync(SyncRoomMemberEvent::Original(event)) = member.event().as_ref()
+        && let Some(before) = &event.unsigned.prev_content
+        && before.membership == MembershipState::Join
+    {
+        let let_in = let_in::let_in_at(room, member.user_id()).await;
+        at = Some(let_in).filter(|at| *at > 0).or(at);
+    }
     (
         member.is_ignored(),
         at.is_none(),
@@ -3375,6 +3391,34 @@ async fn heir_now(room: &Room, gone: &[OwnedUserId]) -> Option<OwnedUserId> {
     match after_this_one(room, gone).await {
         After::Nobody | After::AnotherAdmin => None,
         After::Heir(user) => Some(user),
+    }
+}
+
+/// Nobody has come into this group yet, and its only member goes. Whoever accepts later would hear that the
+/// invitation isn't good any more.
+async fn take_back_invitations(room: &Room) {
+    if room.joined_members_count() > 1 || is_direct(room).await {
+        return;
+    }
+    let Ok(members) = members(room).await else {
+        return;
+    };
+    let own = room.own_user_id();
+    let is_other = |member: &&RoomMember| member.user_id() != own;
+    let is = |state: MembershipState| {
+        move |member: &&RoomMember| is_other(member) && *member.membership() == state
+    };
+    if members
+        .iter()
+        .any(|member| is(MembershipState::Join)(&member))
+    {
+        return;
+    }
+    let asked = members.iter().filter(is(MembershipState::Invite));
+    for member in asked {
+        if let Err(error) = room.kick_user(member.user_id(), None).await {
+            tracing::warn!("An invitation into a group with nobody in it stays: {error}");
+        }
     }
 }
 
@@ -3418,11 +3462,15 @@ async fn after_this_one(room: &Room, gone: &[OwnedUserId]) -> After {
         return After::AnotherAdmin;
     }
     // Whoever is there the longest, and those last whom this device doesn't know yet.
-    let heir = others.into_iter().min_by_key(|user| {
-        let known = known(user);
-        (known.is_none(), known.map(since))
+    let heirs = others.iter().map(async |user| {
+        let since = match known(user) {
+            Some(member) => Some(since(room, member).await),
+            None => None,
+        };
+        (since.is_none(), since, user)
     });
-    heir.map_or(After::Nobody, After::Heir)
+    let heir = join_all(heirs).await.into_iter().min();
+    heir.map_or(After::Nobody, |(_, _, user)| After::Heir(user.clone()))
 }
 
 /// A chat that is being left. It's tried again for a while, so nothing else begins to leave it as well.
@@ -3448,7 +3496,15 @@ impl Drop for Leaving {
 async fn set_level(room: &Room, user: &UserId, level: i64) -> Result<()> {
     let roles = roles_of(room);
     let mut wishes = roles.lock().await;
-    let own = change_roles(room, user, level).await?;
+    let own = match change_roles(room, user, level).await {
+        Ok(own) => own,
+        // Only the answer can have got lost.
+        Err(error) if error.may_have_worked() => match newest_roles(room).await {
+            Ok(list) if level_in(&list, user) == level => return Ok(()),
+            _ => return Err(error),
+        },
+        Err(error) => return Err(error),
+    };
     // Another admin can have asked for the list at the same moment, and written theirs after this one.
     // Whoever is made or unmade twice in a row is looked at once, for the last wish.
     let key = (room.room_id().to_owned(), user.to_owned());
