@@ -318,8 +318,8 @@ async fn the_server_cant_keep_somebody_in_for_everybody() {
     never_reads(&carol, &room, "Not for Carol").await;
 }
 
-/// The server doesn't take the word that somebody is out, and shows her to Bob as before. Then the next
-/// message says it.
+/// The server doesn't take the word that somebody is out, nor what Alice signs about it, and shows her to Bob as
+/// before. Then the next message says it.
 #[tokio::test(flavor = "multi_thread")]
 async fn each_message_says_who_is_out() {
     let Some(server) = server() else { return };
@@ -352,7 +352,13 @@ async fn each_message_says_who_is_out() {
         hide(answer, &hidden);
     });
     let refuse = |request: &str| {
-        let is_word = request.contains("/send/") || request.contains("/sendToDevice/");
+        let is_word = [
+            "/send/",
+            "/sendToDevice/",
+            "/state/io.github.orion2809.people",
+        ]
+        .iter()
+        .any(|kind| request.contains(kind));
         let no = json!({ "errcode": "M_FORBIDDEN", "error": "No" });
         is_word.then_some((403, no))
     };
@@ -1151,6 +1157,36 @@ async fn whoever_removes_a_lost_phone_at_once_still_knows_her_groups() {
     phone.run("trust.remove_device", remove).await;
     for room in &rooms {
         all_belong(&phone, room).await;
+        phone.run("timeline.open", json!({ "room": room })).await;
         assert_eq!(says(&phone, room, "It's a new phone").await, "fine");
+    }
+}
+
+/// Messages say for a while who was taken out. Somebody whose phone is off for longer hears it from what the user signed.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_takes_somebody_out_signs_it() {
+    let Some(server) = server() else { return };
+    let ((alice, alice_id, _), (bob, bob_id, _), (eve, eve_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        register(&server, "eve")
+    );
+    let room = group(&alice, &[(&bob, &bob_id), (&eve, &eve_id)]).await;
+    are_there(&[&alice, &bob], &room, 3).await;
+    alice
+        .run("rooms.remove", json!({ "room": room, "user": eve_id }))
+        .await;
+    let hand = ByHand::new(&server, &alice_id).await;
+    let place = format!("rooms/{room}/state/io.github.orion2809.people/{alice_id}");
+    let start = Instant::now();
+    loop {
+        let signed = hand.ask("GET", &place, Value::Null).await;
+        let words: Value = serde_json::from_str(signed["words"].as_str().unwrap()).unwrap();
+        let [came, went] = [0, 1].map(|at| words["people"][&eve_id][at].as_u64());
+        if came.is_some() && came == went {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "{words:#}");
+        tokio::time::sleep(Duration::from_millis(300)).await;
     }
 }

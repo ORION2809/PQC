@@ -72,9 +72,12 @@ const NOTE: &str = "note";
 pub(crate) const PEOPLE: &str = "io.github.orion2809.people";
 /// The type of the event that says who is out, and the name of what each message says about it.
 pub(crate) const OUT: &str = "io.github.orion2809.out";
-/// For how long the messages say it, and of how many people. Whoever was away for longer than that has
-/// missed messages anyway.
+/// For how long all messages say it, and of how many people. After that they go on with the last few for a year:
+/// somebody whose phone was off for longer than the server keeps messages would otherwise never hear of it, and with
+/// the server's help whoever was taken out would still get the keys of what they write.
 const SAID_FOR: u64 = 30 * 24 * 60 * 60 * 1000;
+const SAID_FOR_LONG: u64 = 400 * 24 * 60 * 60 * 1000;
+const OUT_LONG_AGO: usize = 5;
 const MOST_OUT: usize = 20;
 const BOOK: &str = "nacre.let_in.";
 /// The groups that this device had before it kept books are noted once.
@@ -89,6 +92,8 @@ const A_GOODBYE: u64 = 24 * 60 * 60 * 1000;
 const LONGEST_NAME: usize = 255;
 /// So much of what one signs may be about people who are out. The server takes no more than 64 KB.
 const ABOUT_THOSE_OUT: usize = 16_000;
+/// And so much about everybody, without the signature and what the group is called.
+const FOR_ALL: usize = 46_500;
 /// So long the word on someone new may take to come after the news that they're there.
 const ON_ITS_WAY: Duration = Duration::from_secs(5);
 /// More than this isn't believed, in milliseconds.
@@ -488,6 +493,29 @@ impl Book {
             })
             .filter_map(|(_, who)| who.get(user))
             .collect()
+    }
+}
+
+impl Book {
+    /// Whom this user took out, as their messages say it.
+    fn out_to_say(&self, now: u64) -> Vec<Out> {
+        let all = self.out_here.values();
+        let mut all: Vec<_> = all.filter(|out| !self.words.has(&out.user)).collect();
+        all.sort_by_key(|out| u64::MAX - out.at);
+        let is_said = |(before, out): &(usize, &Out)| {
+            let ago = now.saturating_sub(out.at);
+            ago <= SAID_FOR || *before < OUT_LONG_AGO && ago <= SAID_FOR_LONG
+        };
+        let said = all.into_iter().enumerate().filter(is_said);
+        said.map(|(_, out)| out.clone()).collect()
+    }
+
+    /// Whether this user took somebody out since they signed that. The messages say it for a while only, and of a few.
+    fn took_out_since(&self, signed: &Words) -> bool {
+        let often = |words: &Words, user| words.outside.get(user).copied().unwrap_or(0);
+        self.out_here
+            .keys()
+            .any(|user| !self.words.has(user) && often(&self.words, user) > often(signed, user))
     }
 }
 
@@ -979,7 +1007,12 @@ impl Words {
 
     /// So that it fits on the server, whoever wrote how much about whom: of those who are out, only as many
     /// as fit, `first` before the others.
+    ///
+    /// The signature alone takes 14 KB, and for each person in the group it's their address, the fingerprint of
+    /// their keys, numbers, and what stands between them.
     fn that_fits(&mut self, first: &BTreeMap<OwnedUserId, Out>) {
+        let inside = self.inside.keys().filter(|user| self.has(user));
+        let taken: usize = inside.map(|user| user.as_str().len() + 75).sum();
         let mut out: Vec<_> = self
             .outside
             .keys()
@@ -989,7 +1022,7 @@ impl Words {
         // The newest ones: older words that still have them in are likely gone by now.
         let at = |user: &OwnedUserId| self.at.get(user).copied().unwrap_or(0);
         out.sort_by_key(|user| (!first.contains_key(user), u64::MAX - at(user)));
-        let mut left = ABOUT_THOSE_OUT;
+        let mut left = ABOUT_THOSE_OUT.min(FOR_ALL.saturating_sub(taken));
         for user in out {
             // The address, four numbers, and what stands between them.
             let takes = user.as_str().len() + 55;
@@ -1608,14 +1641,9 @@ pub(crate) async fn who_is_out(room: &Room) -> Vec<Out> {
     let Ok(book) = load::<Book>(&room.client(), &key(room)).await else {
         return Vec::new();
     };
-    let since = right_now().saturating_sub(SAID_FOR);
     let heard = heard_until(&room.client());
-    let out = book.out_here.into_values();
     let mut all = Vec::new();
-    for mut out in out.filter(|out| out.at >= since) {
-        if book.words.has(&out.user) {
-            continue;
-        }
+    for mut out in book.out_to_say(right_now()) {
         // The server says that they're here again. Who let them in can be among what this device hasn't got yet.
         let is_here = room.get_member_no_sync(&out.user).await;
         let is_here =
@@ -2745,10 +2773,12 @@ pub(crate) async fn strangers_to_ask_about(room: &Room) -> Result<Vec<OwnedUserI
     // Whoever made the group may still be saying whom they let in, and a slow line takes a while with that.
     let own = room.get_member_no_sync(room.own_user_id()).await?;
     let came = own.as_ref().and_then(since).unwrap_or(0);
-    let just_came = right_now().saturating_sub(came) < 2 * 60 * 1000;
+    let book: Book = load(&room.client(), &key(room)).await?;
+    let was_invited = !book.hosts.is_empty();
     loop {
         let (strangers, was_asked) = strangers_and_whether_asked(room).await?;
-        let is_early = just_came && began.elapsed() < JUST_CAME;
+        let ago = Duration::from_millis(right_now().saturating_sub(came));
+        let is_early = was_invited && ago < JUST_CAME && began.elapsed() < JUST_CAME;
         if strangers.is_empty() || was_asked && !is_early || began.elapsed() > WITHOUT_AN_ANSWER {
             return Ok(strangers);
         }
@@ -3513,6 +3543,7 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
             book.words.has(user) && who.contains_key(user) && (unheard || nameless)
         })
         || says_it_for_them
+        || book.took_out_since(&said.words)
         || book
             .not_come
             .iter()
@@ -3555,10 +3586,12 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
         pictured,
         ..to_own.clone()
     };
-    to_others
-        .words
-        .inside
-        .retain(|user, _| user == own || to_own.who.contains_key(user));
+    // That somebody is out can be said of anybody.
+    let outside = to_others.words.outside.clone();
+    to_others.words.inside.retain(|user, often| {
+        let is_out = outside.get(user).is_some_and(|out| out >= often);
+        user == own || is_out || to_own.who.contains_key(user)
+    });
     let Words {
         inside,
         outside,
@@ -4257,6 +4290,68 @@ mod tests {
         assert!(anns.only_until(now));
         assert!(anns.has(dora) && !anns.has(eve));
         assert!(!anns.only_until(now));
+    }
+
+    /// Ben took them out, and somebody's phone is off for two months after that.
+    #[test]
+    fn whoever_was_taken_out_is_named_for_longer_than_the_server_keeps_messages() {
+        const DAY: u64 = 24 * 60 * 60 * 1000;
+        let now = 1000 * DAY;
+        let mut book = Book::default();
+        let users: Vec<_> = (0..12)
+            .map(|number| UserId::parse(format!("@eve{number}:x")).unwrap())
+            .collect();
+        for user in &users {
+            book.words.let_in(user);
+        }
+        let signed = book.words.clone();
+        assert!(!book.took_out_since(&signed));
+        for (number, user) in users.iter().enumerate() {
+            book.words.put_out(user);
+            let days = [10, 60][number % 2] + number as u64;
+            let out = super::Out {
+                user: user.clone(),
+                at: now - days * DAY,
+                often: None,
+                still: None,
+            };
+            book.out_here.insert(user.clone(), out);
+        }
+        assert!(book.took_out_since(&signed));
+        assert!(!book.took_out_since(&book.words));
+        let said = |now| book.out_to_say(now).len();
+        assert_eq!(said(now), 6);
+        assert_eq!(said(now + 60 * DAY), 5);
+        assert_eq!(said(now + 400 * DAY), 0);
+        book.words.let_in(&users[0]);
+        assert_eq!(book.out_to_say(now).len(), 5);
+    }
+
+    /// The server takes 64 KB, and a large group can have had many people who aren't in it any more.
+    #[test]
+    fn what_is_said_about_former_members_leaves_room_for_the_others() {
+        for (inside, before) in [(400, 300), (330, 300), (20, 900)] {
+            let mut said = Said::default();
+            for number in 0..inside + before {
+                let user = format!("@somebody{number:03}:152-67-174-226.sslip.io");
+                let user = UserId::parse(user).unwrap();
+                said.words.let_in(&user);
+                said.words.at.insert(user.clone(), 1_798_761_600_000);
+                if number >= inside {
+                    said.words.left_at(&user, 1_798_761_600_000);
+                    continue;
+                }
+                said.who.insert(user, "f".repeat(43));
+            }
+            said.words.that_fits(&Default::default());
+            let words = &said.words;
+            let there = words.inside.keys().filter(|user| words.has(user)).count();
+            assert_eq!(there, inside);
+            let words = serde_json::to_string(&said).unwrap();
+            let signature = "s".repeat(14_204);
+            let event = json!({ "words": words, "signature": signature }).to_string();
+            assert!(event.len() < 63_500, "{inside} {before}: {}", event.len());
+        }
     }
 
     /// The server takes 64 KB.

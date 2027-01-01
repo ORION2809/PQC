@@ -214,6 +214,7 @@ class Locator {
   or(other) { return new Locator(this.page, [{ either: [this.steps, other.steps] }]) }
   ask(what, ...args) { return this.page.tool(what, this.steps, ...args) }
   /** Works on the one element, as in a window. */
+  scrollIntoViewIfNeeded() { return this.evaluate((one) => one.scrollIntoView({ block: 'nearest' })) }
   async evaluate(work, arg) { await this.waitFor(); return this.page.evaluate(`([steps, arg]) => (${work})(window.nacreTools.one(steps), arg)`, [this.steps, arg]) }
   scrollIntoViewIfNeeded() { return this.evaluate((one) => one.scrollIntoView({ block: 'nearest' })) }
   count() { return this.ask('count') }

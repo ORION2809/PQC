@@ -400,7 +400,7 @@ async fn a_new_device_leaves_the_rules_of_the_others() {
     let ((alice, alice_id, _), (bob, bob_id, _)) =
         tokio::join!(register(&server, "alice"), register(&server, "bob"));
     let room = chat(&alice, &bob, &bob_id).await;
-    drop(alice);
+    alice.run("account.logout", json!({})).await;
     let hand = ByHand::new(&server, &alice_id).await;
     let mute = json!({
         "actions": [],
