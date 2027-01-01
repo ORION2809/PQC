@@ -317,8 +317,8 @@ day on the page of that run:
 | Linux | `.deb` and `.AppImage` | The `.AppImage` has to be allowed to run first: `chmod +x`, or its properties, *Permissions*. The `.deb`: `sudo apt install ./Nacre_*.deb`. There are no calls and voice messages on Linux |
 | iPhone, Mac | No files yet | Both need a Mac and an Apple developer account |
 
-In the app, everyone enters your server's name, for example `chat.example.com`, picks a username and types
-their invite code. The recovery key that it shows then opens the account on a new device when the old one is gone, so keep it safe.
+In the app, everyone enters your server's name, for example `chat.example.com`, picks a username and a password,
+and presses *Create account*. Then it asks for the invite code. The recovery key that it shows then opens the account on a new device when the old one is gone, so keep it safe.
 
 ### Good to know
 
@@ -347,7 +347,7 @@ with more than eight people. Every item with its evidence: [docs/TESTS.md](docs/
 ## What isn't ready
 
 - **No outside review.** So far only our own, made by an AI model: [first](docs/REVIEW.md), [second](docs/REVIEW-2.md). The second lists what it found on 24 December 2026; its two points of medium weight have been fixed since.
-- **No push on iPhones.** Messages and calls arrive only while the app is open. On Android they also arrive in the background, but not after it's swiped away or the phone was started again. A quiet notice says so then.
+- **No push on iPhones.** Messages and calls arrive only while the app is open. On Android they also arrive in the background, but not after it's swiped away or the phone was started again. A quiet notice says so then. With app lock on, nothing arrives once it has locked.
 - **No downloads and no app stores.** You build the apps yourself, see above.
 - **One library to update.** The Linux app uses a version of `zbus` with [a published weakness](https://rustsec.org/advisories/RUSTSEC-2026-0724). Phones and Windows don't use it.
 

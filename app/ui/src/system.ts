@@ -19,13 +19,13 @@ export const ENDS_WITH_WINDOW = COMPUTER && !/Macintosh/.test(navigator.userAgen
 export const inShell = async (what: 'in_call' | 'close_app', args?: Record<string, unknown>) => {
   if (COMPUTER) await import('@tauri-apps/api/core').then(({ invoke }) => invoke(what, args)).catch(() => {})
 }
-const when = (what: string, happens: () => void) => {
+const when = <T = void>(what: string, happens: (said: T) => void) => {
   if (!COMPUTER) return () => {}
-  const stop = import('@tauri-apps/api/event').then(({ listen }) => listen(what, happens))
+  const stop = import('@tauri-apps/api/event').then(({ listen }) => listen<T>(what, ({ payload }) => happens(payload)))
   return () => void stop.then((over) => over(), () => {})
 }
 /** Someone closes the window in the middle of a call. */
-export const whenClosed = (ask: () => void) => when('close_asked', ask)
+export const whenClosed = (ask: (about: 'window' | 'app') => void) => when('close_asked', ask)
 /** On a Mac its window was closed, and the app goes on. */
 export const whenHidden = (then: () => void) => when('window_hidden', then)
 
@@ -160,17 +160,17 @@ const KINDS: Record<string, string> = {
  * The web view of Linux says that something was dropped, but not which files. There the window says
  * how they are called, and hands over what is in them. See dropped.rs.
  */
-export function watchDrops(take: (files: File[], unread: number, more: number) => void) {
+export function watchDrops(take: (files: File[], unread: number, more: number, links: string[]) => void) {
   if (!inApp || PHONE || !/Linux/.test(navigator.userAgent)) return () => {}
-  const stop = import('@tauri-apps/api/event').then(({ listen }) => listen<{ names: string[]; left_out: number; more?: number }>('dropped', async ({ payload: { names, left_out, more = 0 } }) => {
+  const stop = import('@tauri-apps/api/event').then(({ listen }) => listen<{ names: string[]; left_out: number; more?: number; links?: string[] }>('dropped', async ({ payload: { names, left_out, more = 0, links = [] } }) => {
     // Whoever drops a second photo while the first one still stands there wants to send both.
-    if (!(names.length + left_out) || [...document.querySelectorAll(OPEN_WINDOWS)].some((one) => !one.querySelector('.file-previews'))) return
+    if (!(names.length + left_out + links.length) || [...document.querySelectorAll(OPEN_WINDOWS)].some((one) => !one.querySelector('.file-previews'))) return
     const { invoke } = await import('@tauri-apps/api/core')
     const read = await Promise.all(names.map((name, index) =>
       invoke<ArrayBuffer>('read_dropped', { index }).then((bytes) => [new File([bytes], name, { type: KINDS[name.slice(name.lastIndexOf('.') + 1).toLowerCase()] ?? '' })], () => []),
     ))
     const files = read.flat()
-    take(files, names.length - files.length + left_out, more)
+    take(files, names.length - files.length + left_out, more, links)
   }))
   return () => void stop.then((over) => over())
 }

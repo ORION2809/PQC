@@ -12,7 +12,7 @@ Nacre Chat is an app for chats and calls on a server that you or someone you kno
 
 1. On your Android phone (Android 10 or later, 64-bit, as nearly all phones since 2018 are; a few cheap ones aren't, and Android says there that the app isn't compatible), download **Nacre-android.apk** (about 40 MB) below and open it.
 2. Android asks whether your browser may install apps. Allow it, and press *Install* when it asks again. If Play Protect says that it doesn't know the app, look at the fingerprint below first, then choose to install it anyway. Afterwards you can take the browser's permission away again. In some countries Android refuses apps from developers whom Google doesn't know, until you switch on a setting for experienced users. That takes a day. Choose it for good there and not for seven days, or Android refuses the next version.
-3. Type the server's name and press *Create account*. The app then asks for your invite code. Keep the recovery key that you get: nobody can reset it for you.
+3. Type the server's name, choose a username and a password, and press *Create account*. The app then asks for your invite code. Keep the recovery key that you get: nobody can reset it for you.
 
 **You have an older version already?** Install this one over it. Your chats stay. Don't remove the old app first, because it holds your only copy of older messages. If Android refuses the new one, switch on that setting for experienced users again.
 
@@ -26,7 +26,7 @@ Nacre Chat is an app for chats and calls on a server that you or someone you kno
 
 - Messages and files leave the server after 30 days, unless whoever runs it chose otherwise. Your phone keeps them, except for files that you didn't open in that time, if they're over 25 MB or very many came at once.
 - On your phone it's called Nacre.
-- Nothing arrives after you swipe the app away, until you open it again.
+- Nothing arrives after you swipe the app away, until you open it again. With app lock on, nothing arrives once it has locked.
 - The app can't talk to Element, Signal or anything else.
 - This version was installed and used for chats and video calls on emulators with Android 10 to 16 before it came here.@UPDATED@
 - Update all of your devices. Somebody you block, a chat you mute or a name you change on one with an older version can come back.

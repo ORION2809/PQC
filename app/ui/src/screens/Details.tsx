@@ -360,8 +360,8 @@ function Invite({ room, already, onClose }: { room: string; already: Person[]; o
         ))}
         {more && !!people?.length && <p className="small-print">There are more. Type more of the name to see them.</p>}
         <NobodyYet people={found} lost={lost} />
-        {people?.length === 0 && !lost && query.trim() && <Empty title="Nobody found">Check the spelling, or paste the full address. Whoever is in the group already doesn’t show here.</Empty>}
-        {people?.length === 0 && !query.trim() && <Empty title="Whom do you want to add?">Type a name, or paste an address. It looks like @name:server.</Empty>}
+        {people?.length === 0 && !lost && query.trim() && <Empty title="Nobody found">Only people you share a chat with are found by name. For anybody else, type @ and their username. Whoever is in the group already doesn’t show here.</Empty>}
+        {people?.length === 0 && !query.trim() && <Empty title="Whom do you want to add?">Type @ and their username, or paste an address. It looks like @name:server.</Empty>}
       </div>
     </Dialog>
   )

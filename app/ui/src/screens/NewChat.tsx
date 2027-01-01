@@ -223,7 +223,7 @@ export function NewChat({ onClose }: { onClose: () => void }) {
         ))}
         {more && !!people?.length && <p className="small-print">There are more. Type more of the name to see them.</p>}
         <NobodyYet people={people} lost={lost} />
-        {people?.length === 0 && !lost && (query.trim() ? <Empty title="Nobody found">Check the spelling, or paste the full address.</Empty> : <Empty title="Who do you want to write to?">Search for a name, or paste an address like @name:{server}.</Empty>)}
+        {people?.length === 0 && !lost && (query.trim() ? <Empty title="Nobody found">Only people you share a chat with are found by name. For anybody else, type @ and their username, or paste the full address.</Empty> : <Empty title="Who do you want to write to?">Type @ and their username, or paste an address like @name:{server}. Names only find people you already share a chat with.</Empty>)}
       </div>
     </Dialog>
   )

@@ -5824,7 +5824,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         await third.button('Use another device').click(); seen.asked = Boolean(await until(() => asks(desk), 15_000))
         await third.crash(); await third.page.getByRole('heading', { name: 'Approve this device.' }).waitFor({ timeout: 30_000 })
         await third.button('Use another device').click(); await wait(4000)
-        if (seen.again = await asks(desk)) { await desk.button('Start').click(); seen.compares = Boolean(await until(async () => (await compares(desk)) && compares(third), 15_000)) }
+        if (seen.again = await until(() => asks(desk), 15_000)) { await desk.button('Start').click(); seen.compares = Boolean(await until(async () => (await compares(desk)) && compares(third), 15_000)) }
         if (await third.page.locator('dialog.dialog[open]').count()) await third.button('Close').last().click()
         for (const g of [desk, phone, third]) for (let n = 0; n < 3 && await g.page.locator('dialog.dialog[open]').count(); n++) { await g.page.locator('dialog.dialog[open]').last().getByRole('button', { name: 'Close' }).first().click().catch(() => {}); await wait(400) }
         // One that is approved asks the new one.

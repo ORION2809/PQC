@@ -17,6 +17,7 @@ nowhere else, and never the same as the recovery key.
 All chats with their pictures and files, keys and settings. This is where the history lives. Everything but the theme and similar settings is
 encrypted with a secret from the system's own key storage. Signing out deletes it. Removing the app from a computer doesn't:
 whoever installs it there again finds the chats open, so sign out first. On a phone, removing the app deletes them.
+The address of the server, which microphone, camera and speaker were chosen, and where the window stood aren't encrypted either.
 Whoever can read the disk without that secret still sees when the app was used, how many and how large the pictures and
 files are, and how often somebody tried a wrong passcode. What was deleted is gone from the files for whoever has the secret, too, but
 the encrypted bytes can stay in parts of the disk that nothing uses any more. The encrypted part also keeps the names of
@@ -108,7 +109,8 @@ name of sslip.io, that service can learn that somebody looked for it. Whoever ru
 server, could also get a certificate in the server's name and stand in between. They'd see what the server sees and no
 message. A name of one's own with a CAA record makes that much harder, see [HOSTING.md](HOSTING.md).
 
-The app connects by itself and ignores a proxy that's set on a computer. Only a VPN for the whole device hides the
+The app connects by itself and ignores the proxy in a computer's settings. It uses one that somebody has named in the variable
+`HTTPS_PROXY`, and calls can go by the one in the settings. Only a VPN for the whole device hides the
 server's name from the network.
 
 ## Not there at all

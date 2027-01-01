@@ -533,6 +533,8 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
     if (field.value === text && typeIn(field, piece, field.selectionStart, field.selectionEnd)) return
     put(text.slice(0, field.selectionStart) + piece, text.slice(field.selectionEnd))
   }
+  const inserts = useRef(insert)
+  inserts.current = insert
 
   function onKeyDown(event: KeyboardEvent) {
     if (goesOn() && event.key === 'Enter') return event.preventDefault()
@@ -607,8 +609,9 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
     }
     view.addEventListener('dragover', over)
     view.addEventListener('drop', drop)
-    const stop = watchDrops((files, unread, more) => {
-      add(files, more)
+    const stop = watchDrops((files, unread, more, links) => {
+      if (files.length) add(files, more)
+      if (links.length) inserts.current(links.join(' '))
       if (unread) say(`${unread === 1 ? 'One file' : `${unread} files`} can’t be read, or ${unread === 1 ? 'is' : 'are'} too large to send.`, 'error')
     })
     return () => {
