@@ -170,6 +170,7 @@ pub fn newest_of<'a, T: 'a>(changes: impl IntoIterator<Item = &'a Raw<T>>) -> Op
         at: usize,
         place: Option<(String, u32)>,
         written: u64,
+        says: String,
     }
     // Of each session the last one. So the answer doesn't depend on the order.
     let mut last: Vec<Change> = Vec::new();
@@ -191,12 +192,18 @@ pub fn newest_of<'a, T: 'a>(changes: impl IntoIterator<Item = &'a Raw<T>>) -> Op
         let written = written.unwrap_or_else(|| {
             there.unwrap_or(0).min(now)
         });
-        let change = Change { at, place, written };
+        let says = change.get_field::<serde_json::Value>("content").ok().flatten();
+        let says = says.map(|says| says.to_string()).unwrap_or_default();
+        let change = Change { at, place, written, says };
         let same = change.place.as_ref().and_then(|(session, _)| {
             last.iter_mut().find(|one| one.place.as_ref().is_some_and(|(id, _)| id == session))
         });
+        // Two that somebody made for the same place: the same one for everybody,
+        // wherever the server puts them.
         match same {
-            Some(known) if known.place < change.place => *known = change,
+            Some(known) if (&known.place, &known.says) < (&change.place, &change.says) => {
+                *known = change
+            }
             Some(_) => (),
             None => last.push(change),
         }
@@ -255,6 +262,14 @@ mod tests {
         // Whoever has somebody's device says something from the year 3000.
         let now = u64::from(super::MilliSecondsSinceUnixEpoch::now().get());
         assert_eq!(newest_of([&change("a:0", u64::MAX), &change("b:0", now)]), Some(1));
+
+        // Two with one name.
+        let says = |words: &str| {
+            let change = json!({ PLACE: "a:4", "content": { "body": words } });
+            Raw::new(&change).unwrap().cast_unchecked::<Value>()
+        };
+        assert_eq!(newest_of([&says("No"), &says("Yes")]), Some(1));
+        assert_eq!(newest_of([&says("Yes"), &says("No")]), Some(0));
 
         // Nor does what somebody writes from in three days win once these are over.
         let change = |place: &str, written: u64, there: u64| {

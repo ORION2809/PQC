@@ -22,15 +22,12 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use matrix_sdk::{
     Client, Room,
     deserialized_responses::{EncryptionInfo, TimelineEvent, VerificationLevel, VerificationState},
-    ruma::{
-        OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UserId, events::AnySyncTimelineEvent,
-        serde::Raw,
-    },
+    ruma::{OwnedRoomId, OwnedUserId, RoomId, UserId, events::AnySyncTimelineEvent, serde::Raw},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::sync::broadcast;
+use tokio::sync::{Mutex, broadcast};
 
 use crate::{
     Active, Engine, Result,
@@ -42,6 +39,7 @@ const NAME: &str = "io.github.orion2809.name";
 /// An event with nothing else in it, for when somebody gave themselves a new name.
 pub(crate) const NEW_NAME: &str = "io.github.orion2809.new_name";
 const KEY: &[u8] = b"nacre.names";
+const CHANGED: &[u8] = b"nacre.names.changed";
 /// More than this isn't believed, in milliseconds. A name from the future could never be changed.
 const CLOCKS_DIFFER: u64 = 10 * 60 * 1000;
 /// Nobody reads more of a name.
@@ -184,7 +182,7 @@ pub(crate) fn is_of_somebody_else(own: &UserId, user: &UserId, name: &str) -> bo
 
 /// Whether that is news.
 fn hear(names: &mut Names, user: &UserId, said: Said, now: u64) -> bool {
-    let name: String = said.name.trim().chars().take(LONGEST).collect();
+    let name = shortened(&said.name);
     if crate::timeline::says_nothing(&name) || said.at > now.saturating_add(CLOCKS_DIFFER) {
         return false;
     }
@@ -261,7 +259,8 @@ pub(crate) fn forget(own: &UserId) {
     CONTACTS.write().expect("not poisoned").remove(own);
 }
 
-async fn note(client: &Client, user: &UserId, said: Said) -> Result<bool> {
+/// `at` is when it came, by the server's clock.
+async fn note(client: &Client, user: &UserId, said: Said, at: u64) -> Result<bool> {
     let Some(own) = client.user_id() else {
         return Ok(false);
     };
@@ -269,15 +268,16 @@ async fn note(client: &Client, user: &UserId, said: Said) -> Result<bool> {
     if !HEARD.read().expect("not poisoned").contains_key(own) {
         start(client).await?;
     }
-    let (_, news) = {
+    let (before, news) = {
         let mut heard = HEARD.write().expect("not poisoned");
         // The account was closed in between.
         let Some(names) = heard.get_mut(own) else {
             return Ok(false);
         };
+        let before = names.get(user).map(|said| said.name.clone());
         let is_news = hear(names, user, said, words_until());
         // Nearly always it's what everyone knows, and the list holds all people ever heard of.
-        (is_news, is_news.then(|| names.clone()))
+        (before, is_news.then(|| names.clone()))
     };
     if let Some(names) = &news {
         BY_LOOKS.write().expect("not poisoned").remove(own);
@@ -286,8 +286,17 @@ async fn note(client: &Client, user: &UserId, said: Said) -> Result<bool> {
         {
             said.say(client);
         }
+        let now = names.get(user).map(|said| said.name.clone());
         let names = serde_json::to_vec(names)?;
         client.state_store().set_custom_value(KEY, names).await?;
+        if let Some(now) = now.filter(|now| user != own && Some(now) != before.as_ref()) {
+            static TURN: Mutex<()> = Mutex::const_new(());
+            let _turn = TURN.lock().await;
+            let mut all = changes(client).await?;
+            all.insert(user.to_owned(), Change { before, now, at });
+            let all = serde_json::to_vec(&all)?;
+            client.state_store().set_custom_value(CHANGED, all).await?;
+        }
         // Nobody listens while no chat is open.
         let _ = NEWS.send((own.to_owned(), user.to_owned()));
     }
@@ -306,7 +315,7 @@ pub(crate) async fn call_oneself(client: &Client, name: &str, is_new: bool) -> R
             name_at: None,
             picture_at: None,
         };
-        note(client, own, said).await?;
+        note(client, own, said, 0).await?;
     }
     Ok(())
 }
@@ -332,7 +341,7 @@ pub(crate) async fn show_oneself(client: &Client, picture: Picture) -> Result<()
         name_at: Some(name_at),
         picture_at: None,
     };
-    note(client, own, said).await?;
+    note(client, own, said, 0).await?;
     Ok(())
 }
 
@@ -415,73 +424,78 @@ pub(crate) async fn read(
     if !is_from_them(client, info).await {
         return Ok(false);
     }
-    note(client, &info.sender, said).await
+    let at = event.get_field::<u64>("origin_server_ts").ok().flatten();
+    note(client, &info.sender, said, at.unwrap_or(0)).await
 }
 
-/// Somebody said a new name with this message.
+/// Somebody in this chat is called something else than before.
 #[derive(Debug, PartialEq, Serialize)]
 pub(crate) struct NewName {
-    event: OwnedEventId,
     user: OwnedUserId,
     before: String,
     now: String,
+    at: u64,
 }
 
-/// Where somebody in this chat said another name than before, and the server didn't. Whoever says it only inside
-/// the encryption could be called something else with each person, and nobody would see that it changed.
-pub(crate) async fn renamed(client: &Client, events: &[TimelineEvent]) -> Vec<NewName> {
+/// Who in this chat, of those who wrote these, said a new name that the server didn't tell of. Whoever says it only
+/// inside the encryption could be called something else with each person, and nobody would see that it changed. They
+/// can have said it in another chat.
+pub(crate) async fn renamed(room: &Room, events: &[TimelineEvent]) -> Result<Vec<NewName>> {
+    let client = room.client();
+    let changed = changes(&client).await?;
+    let writers: BTreeSet<_> = events
+        .iter()
+        .filter_map(|event| Some(event.encryption_info()?.sender.clone()))
+        .collect();
     let mut found = Vec::new();
-    for (at, one) in new_names(events) {
-        let info = events[at].encryption_info();
-        if info.is_some_and(|info| Some(&*info.sender) != client.user_id())
-            && is_from_them(client, info.expect("looked at just now")).await
-        {
-            found.push(one);
-        }
+    for user in writers {
+        let Some(change) = changed.get(&user) else {
+            continue;
+        };
+        let member = room.get_member_no_sync(&user).await?;
+        let there = member.as_ref().and_then(|member| member.display_name());
+        found.extend(change.as_a_line(user, there));
     }
-    found
+    Ok(found)
 }
 
-fn new_names(events: &[TimelineEvent]) -> Vec<(usize, NewName)> {
-    let text = |value: &Value| value.as_str().map(ToOwned::to_owned);
-    let mut told = BTreeSet::new();
-    let mut last: BTreeMap<OwnedUserId, (u64, String)> = BTreeMap::new();
-    let mut found = Vec::new();
-    for (at, event) in events.iter().enumerate() {
-        let Ok(Some(content)) = event.raw().get_field::<Value>("content") else {
-            continue;
+/// The last time that somebody said a new name.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Change {
+    /// Nothing if they had never said one. Until then they had the one that the server gives.
+    before: Option<String>,
+    now: String,
+    /// When that message came, by the server's clock.
+    at: u64,
+}
+
+impl Change {
+    /// `there` is what the server calls them in the chat. Where that's the same the chat has a line already.
+    fn as_a_line(&self, user: OwnedUserId, there: Option<&str>) -> Option<NewName> {
+        let there = there.map(shortened).unwrap_or_default();
+        let before = match &self.before {
+            Some(before) => before.clone(),
+            None if there.is_empty() => user.to_string(),
+            None => there.clone(),
         };
-        let Some(info) = event.encryption_info() else {
-            let kind = event.raw().get_field::<String>("type").ok().flatten();
-            if kind.as_deref() == Some("m.room.member")
-                && let Some(name) = text(&content["displayname"])
-            {
-                told.insert((event.sender(), name));
-            }
-            continue;
-        };
-        let (Ok(said), Some(id)) = (Said::deserialize(&content[NAME]), event.event_id()) else {
-            continue;
-        };
-        let now = (said.name_since(), said.name.trim().to_owned());
-        let Some(before) = last.get(&info.sender) else {
-            last.insert(info.sender.clone(), now);
-            continue;
-        };
-        if now.0 <= before.0 || now.1 == before.1 {
-            continue;
-        }
-        let renamed = NewName {
-            event: id.to_owned(),
-            user: info.sender.clone(),
-            before: before.1.clone(),
-            now: now.1.clone(),
-        };
-        found.push((at, renamed));
-        last.insert(info.sender.clone(), now);
+        (there != self.now && before != self.now).then(|| NewName {
+            user,
+            before,
+            now: self.now.clone(),
+            at: self.at,
+        })
     }
-    found.retain(|(_, one)| !told.contains(&(Some(one.user.clone()), one.now.clone())));
-    found
+}
+
+async fn changes(client: &Client) -> Result<BTreeMap<OwnedUserId, Change>> {
+    let saved = client.state_store().get_custom_value(CHANGED).await?;
+    Ok(saved
+        .and_then(|saved| serde_json::from_slice(&saved).ok())
+        .unwrap_or_default())
+}
+
+fn shortened(name: &str) -> String {
+    name.trim().chars().take(LONGEST).collect()
 }
 
 fn says_nothing_new(own: &UserId, user: &UserId, said: &Said) -> bool {
@@ -710,38 +724,26 @@ mod tests {
     }
 
     #[test]
-    fn a_new_name_that_the_server_doesnt_know_is_told_of_once() {
-        let message = |id: &str, sender: &str, name: &str, at: u64| {
-            crate::missing::opened(serde_json::json!({
-                "type": "m.room.message", "event_id": id, "sender": sender, "origin_server_ts": 1,
-                "content": { "body": "Hello", NAME: { "name": name, "at": at } },
-            }))
+    fn a_new_name_that_the_server_doesnt_know_is_told_of() {
+        let line = |before: Option<&str>, there: Option<&str>| {
+            let change = super::Change {
+                before: before.map(ToOwned::to_owned),
+                now: "Dave Jones".to_owned(),
+                at: 9,
+            };
+            change.as_a_line(user_id!("@mallory:x").to_owned(), there)
         };
-        let mut all = vec![
-            message("$1", "@mallory:x", "Mallory", 5),
-            message("$2", "@ann:x", "Ann", 5),
-            message("$3", "@mallory:x", "Dave Jones", 9),
-            message("$4", "@mallory:x", "Dave Jones", 9),
-            // From another device, which hasn't heard of it yet.
-            message("$5", "@mallory:x", "Mallory", 5),
-        ];
-        let found = super::new_names(&all);
-        assert_eq!(found.len(), 1);
-        let (at, one) = &found[0];
+        let before = |line: Option<super::NewName>| line.map(|line| line.before);
+        let some = |name: &str| Some(name.to_owned());
         assert_eq!(
-            (*at, one.event.as_str(), one.user.as_str()),
-            (2, "$3", "@mallory:x")
+            before(line(Some("Mallory"), Some("Mallory"))),
+            some("Mallory")
         );
-        assert_eq!((&*one.before, &*one.now), ("Mallory", "Dave Jones"));
+        // The first one that they ever said.
+        assert_eq!(before(line(None, Some("Mal"))), some("Mal"));
+        assert_eq!(before(line(None, None)), some("@mallory:x"));
         // The server has a line for it.
-        let said = serde_json::json!({
-            "type": "m.room.member", "event_id": "$6", "sender": "@mallory:x", "state_key": "@mallory:x",
-            "origin_server_ts": 1, "content": { "membership": "join", "displayname": "Dave Jones" },
-        });
-        let said =
-            super::TimelineEvent::from_plaintext(super::Raw::new(&said).unwrap().cast_unchecked());
-        all.insert(2, said);
-        assert_eq!(super::new_names(&all), []);
+        assert_eq!(before(line(Some("Mallory"), Some(" Dave Jones"))), None);
     }
 
     /// Whoever says two names of the same moment has the same one with everybody.

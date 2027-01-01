@@ -46,7 +46,7 @@ const HASH: usize = 16;
 const SHORT_RECORD_SIZE: usize = 1 + HASH;
 /// What stands there in its place: nobody knows it any more.
 const UNKNOWN: [u8; HASH] = [0; HASH];
-/// So many messages with one name are told apart. Honest devices make one.
+/// So many messages with one name are known. Honest devices make one.
 const WITH_ONE_NAME: usize = 4;
 /// Of a message that nobody took for days, only so many of the last tries are known.
 const TRIES: usize = 16;
@@ -153,14 +153,18 @@ impl Store {
             .map(|record| record[1..].split_at(HASH))
             .collect();
         let came = if known.is_empty() { Came::AsThis } else { Came::NotTheOnlyOne };
-        // The first one knew of no other.
         if let Some(at) = known.iter().position(|known| known.0 == event) {
-            return Ok(if at == 0 { Came::AsThis } else { Came::NotTheOnlyOne });
+            // The server gave its name to another one.
+            let is_other = known[at].1 != encrypted && known[at].1 != UNKNOWN;
+            // The first one knew of no other.
+            return Ok(if at == 0 && !is_other { Came::AsThis } else { Came::NotTheOnlyOne });
         }
-        if known.len() >= WITH_ONE_NAME
-            || known.iter().any(|known| known.1 == encrypted || known.1 == UNKNOWN)
-        {
+        if known.iter().any(|known| known.1 == encrypted || known.1 == UNKNOWN) {
             return Ok(Came::AsAnother);
+        }
+        // Not kept any more, but not left out either: nobody would hear of it.
+        if known.len() >= WITH_ONE_NAME {
+            return Ok(Came::NotTheOnlyOne);
         }
 
         records.push(place | NOT_IN_CHAT);

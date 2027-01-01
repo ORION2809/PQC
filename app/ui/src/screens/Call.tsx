@@ -123,7 +123,7 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
       const goesOn = about?.direct === false && talking
       // They can have answered on another device while this one slept or had no connection. The list knows that, sometimes a moment later.
       // In the chat that somebody looks at it's read at once, and the list doesn't count it.
-      const isLookedAt = openRoom.get() === ring.room && inView() && Date.now() - awake < 10_000
+      const isLookedAt = openRoom.get() === ring.room && inView() && !hasSlept()
       const isMissed = (one: NonNullable<typeof about>) => Boolean(missedCall(isLookedAt ? { ...one, mentions: 1 } : one))
       if (about?.direct && !isMissed(about)) {
         const until = Date.now() + 8000
@@ -143,8 +143,14 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
     }
     /** Whether anybody was in it when somebody last looked. */
     let talking = false
-    /** When this last went on. A computer can have slept since. */
+    /** When this last went on. A computer can have slept since, and then the one below says it first. */
     let awake = Date.now()
+    let slept = false
+    const hasSlept = () => {
+      slept ||= Date.now() - awake > 10_000
+      awake = Date.now()
+      return slept
+    }
     const end = setTimeout(missed, Math.max(0, ring.until - Date.now()))
     // Another device of ours answered or declined, or the caller gave up.
     const stop = [
@@ -158,7 +164,7 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
     let seen = false
     let empty = 0
     const check = setInterval(async () => {
-      awake = Date.now()
+      hasSlept()
       const { members } = await run('calls.members', { room: ring.room }).catch(() => ({ members: null }))
       if (!ringing.get().includes(ring)) return
       if (members) talking = members.some(({ user }: { user: string }) => user !== ring.me)

@@ -137,7 +137,7 @@ pub(crate) struct SavedSession {
     seen_there: Option<u64>,
     /// The versions that the databases had the last time.
     #[serde(default)]
-    pub(crate) stores: Vec<u8>,
+    pub(crate) stores: Option<Vec<u8>>,
     /// For which server the user lets somebody on the way read along, if for any. The file about that lies there for
     /// anybody to write, and is only for the time before the sign-in. Nothing from a version that didn't note it here.
     #[serde(default)]
@@ -1043,7 +1043,7 @@ impl Engine {
         // processor, and an iPhone allows an app only 256 open files.
         let store = SqliteStoreConfig::new(self.store_dir())
             .key(Some(&*key))
-            .at_least(&saved.map(|saved| saved.stores).unwrap_or_default())
+            .at_least(&saved.and_then(|saved| saved.stores).unwrap_or_default())
             .pool_max_size(4);
         let index_key = STANDARD_NO_PAD.encode(*key);
         let builder = Client::builder();
@@ -1696,7 +1696,7 @@ impl Engine {
             again: false,
             seen: now(),
             seen_there: crate::clock::there_for_sure(),
-            stores: SqliteStoreConfig::VERSIONS.to_vec(),
+            stores: Some(SqliteStoreConfig::VERSIONS.to_vec()),
             read_along: Some(crate::http::chosen()),
             // The same device can sign in anew.
             must_stay: (self.saved_session().await)

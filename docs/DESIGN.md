@@ -743,7 +743,8 @@ set or hasn't heard from the server since the start, leaves the time out, and th
 The order in the chat is the server's word as well. If a message stands behind one of the same device that names it, the
 chat says that it was sent before. Between two devices it can still do so within ten minutes, and nobody
 is told. Of several changes of a message the one counts that was written last, wherever the server puts it: within a session
-that's the higher number, and otherwise the later time inside the encryption.
+that's the higher number, and otherwise the later time inside the encryption. If one says that it was written more than two
+days after the server got it, the server's time counts, and the chat says so above the message.
 
 All of that is the word of the sender's app, and the chat says so: an app of somebody's own can write any time into a
 message, or name one that was never sent.

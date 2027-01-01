@@ -776,7 +776,10 @@ impl Engine {
         }
         let known = self.room(active, room)?;
         let mut timelines = active.timelines.lock().await;
-        Box::pin(self.listen(active, &known, &mut timelines)).await?;
+        // It can be open again by now, and the interface goes on with that one.
+        if !timelines.contains_key(room.as_str()) {
+            Box::pin(self.listen(active, &known, &mut timelines)).await?;
+        }
         let open = timelines.get(room.as_str()).cloned();
         self.close_old(active, &mut timelines);
         drop(timelines);
