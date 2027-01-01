@@ -3311,11 +3311,16 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       await box.getByLabel('Again').fill('a longer phrase 2')
       await g.button('Change password').click()
       seen.changed = await g.page.getByText('The two passwords aren’t the same.').waitFor({ timeout: 5000 }).then(() => 'said', () => 'nothing said')
-      // The one from before still counts.
-      await box.getByLabel('New password').fill(now)
-      await box.getByLabel('Again').fill(now)
-      await g.button('Change password').click()
-      seen.old = await until(async () => (await g.page.getByText('Your password is changed').count()) ? 'still counts' : (await g.page.getByText('That isn’t your password.').count()) ? 'gone' : null, 30_000)
+      // The one from before still counts. Afterwards it's put back.
+      const change = async (from, to) => {
+        await box.getByLabel('Password now').fill(from); await box.getByLabel('New password').fill(to); await box.getByLabel('Again').fill(to)
+        await g.button('Change password').click()
+        const said = await until(async () => (await g.page.getByText('Your password is changed').count()) ? 'still counts' : (await g.page.getByText('That isn’t your password.').count()) ? 'gone' : null, 30_000)
+        await g.page.getByText('Your password is changed').waitFor({ state: 'detached', timeout: 15_000 }).catch(() => {})
+        return said
+      }
+      seen.old = await change(now, 'a longer phrase 3')
+      if (seen.old === 'still counts') seen.back = await change('a longer phrase 3', now)
       return { there: seen.made === 'nothing said' || seen.changed !== 'said' || seen.old !== 'still counts', seen }
     },
   },
@@ -11253,6 +11258,34 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       await c.together(kai, [lea]); const room = await c.together(kai, [max], `Climbing ${Date.now() % 1000}`); await wait(1500); await startsOver(lea.gadgets[0])
       if (!await until(async () => (await ask(g, 'trust.contact', { user: lea.user })).changed !== undefined || true, 5000)) return { there: null, seen }
       await wait(8000); seen.said = (await ask(g, 'rooms.invite', { room, user: lea.user })).error ?? 'invited'; return { there: !/new security identity/.test(JSON.stringify(seen.said)), seen }
+    },
+  },
+  B864: {
+    words: 'The phone never says that its sound is closed, as an iPhone can: a voice message is gone without a word when it’s sent',
+    async run({ ann, ben, pair }) {
+      await ann.enter(pair); await ben.enter(pair); const before = await ben.page.locator('.bubble .sound').count()
+      await ann.page.evaluate(() => { const close = AudioContext.prototype.close; window.soundAsItWas = () => (AudioContext.prototype.close = close); AudioContext.prototype.close = function () { void close.call(this); return new Promise(() => {}) } })
+      try {
+        await ann.button('Record a voice message').click(); await until(() => ann.button('Send voice message').count(), 8000); await wait(1500)
+        await ann.button('Send voice message').click()
+        const came = Boolean(await until(async () => (await ben.page.locator('.bubble .sound').count()) > before, 12_000))
+        return { there: !came, seen: { came } }
+      } finally { await ann.page.evaluate(() => window.soundAsItWas()); await ann.reload() }
+    },
+  },
+  B865: {
+    words: 'Somebody removes their old computer and signs in on a new one, while their phone can’t save its keys for a while: what was said then stays closed on the new one for good',
+    async run(_, c) {
+      const now = Date.now() % 10000, gina = await c.add(`gina${now}`, ['phone', 'desktop']), hugo = await c.add(`hugo${now}`, ['desktop']), [phone, desk] = gina.gadgets, [his] = hugo.gadgets, line = phone.engine.line, seen = {}
+      const device = (await ask(desk, 'trust.devices')).devices.find((one) => one.this).id, word = `written meanwhile ${now}`; await desk.engine.kill()
+      line.set('nobackup'); const room = await c.together(hugo, [gina], `Pottery ${now}`); await his.enter(room); await his.field.fill(word); await his.button('Send').click()
+      await phone.enter(room); const opens = (g) => until(() => g.page.locator('.bubble', { hasText: word }).count(), 20_000); if (!await opens(phone)) return { there: null, seen: { step: 'the phone can’t open it' } }
+      seen.failed = await until(() => line.counts.nobackup, 90_000); if (!seen.failed) return { there: null, seen: { step: 'nothing was to be saved' } }
+      seen.removed = (await ask(phone, 'trust.remove_device', { device, password: PASSWORD })).error ?? true
+      const other = await c.another(gina, 'small', `gina-new-${now}`); await until(async () => (await other.rooms())?.some((one) => one.id === room), 30_000); await other.enter(room); seen.closed = !await other.page.locator('.bubble', { hasText: word }).count()
+      // The phone tries again after a minute. Then the app on the new one is opened again.
+      const before = line.counts.nobackup; line.set('good'); await wait(75_000); seen.tries = before; await other.engine.kill(); await wait(500); await other.engine.up(); await other.reload(); await until(async () => (await other.look()).state === 'ready', 20_000); await other.enter(room)
+      seen.opens = Boolean(await opens(other)); return { there: seen.closed ? !seen.opens : null, seen }
     },
   },
 }

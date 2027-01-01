@@ -775,14 +775,15 @@ impl SymmetricBackup {
     /// Look for one room key that this device doesn't have, or only a later part
     /// of. Another device can upload it at any time after [`Self::restore()`].
     /// Returns whether there was something new.
+    ///
+    /// As in [`Self::restore_whatever_it_is()`], if somebody else could write to
+    /// the backup, it doesn't say who sent it.
     pub async fn restore_one(&self, room_id: &RoomId, session_id: &str) -> Result<bool> {
         if self.forgotten(room_id).await?.contains(&mark_of(session_id)) {
             return Ok(false);
         }
         let state = self.state().await?.ok_or(BackupError::NotEnabled)?;
-        if !self.is_trusted(&state).await? {
-            return Ok(false);
-        }
+        let was_trusted = self.is_trusted(&state).await?;
         let key = SymmetricBackupKey::from_base64(&state.key)?;
         let request = get_backup_keys_for_session::v3::Request::new(
             state.version.clone(),
@@ -799,15 +800,15 @@ impl SymmetricBackup {
             .map_err(|_| SymmetricBackupError::Malformed)?;
         let session = key.open(room_id, session_id, &entry)?;
 
-        if !self.still_counts(&state).await? {
-            return Ok(false);
-        }
+        let is_trusted = was_trusted && self.still_counts(&state).await?;
+        let (version, name) = (&state.version, name_of(&state.key));
         let olm = self.client.olm_machine().await;
-        let olm = olm.as_ref().ok_or(crate::Error::NoOlmMachine)?;
-        let result = olm
-            .store()
-            .import_from_symmetric_backup(vec![session], &state.version, &name_of(&state.key))
-            .await?;
+        let store = olm.as_ref().ok_or(crate::Error::NoOlmMachine)?.store();
+        let result = if is_trusted {
+            store.import_from_symmetric_backup(vec![session], version, &name).await?
+        } else {
+            store.import_from_doubted_backup(vec![session], version, &name).await?
+        };
         Ok(result.imported_count > 0)
     }
 
@@ -1105,7 +1106,7 @@ mod tests {
 
     use wiremock::{
         Mock, ResponseTemplate,
-        matchers::{method, path},
+        matchers::{method, path, path_regex},
     };
 
     use super::*;
@@ -1145,7 +1146,6 @@ mod tests {
         assert!(!backup.still_counts(&before).await.unwrap());
         // It can't be asked for anything: the server has no such answer here.
         assert_eq!(backup.restore().await.unwrap(), 0);
-        assert!(!backup.restore_one(ruma::room_id!("!room:localhost"), "one").await.unwrap());
 
         // Another key counts, and the user can say that nobody else had this one.
         show(&server, &two, "3").await;
@@ -1242,6 +1242,17 @@ mod tests {
         };
         assert!(says_who(&new).await && !says_who(&late).await);
         assert!(!has(&gone).await && !has(&alone).await);
+
+        // And so does one that another device saved after that.
+        let latest = session();
+        Mock::given(method("GET"))
+            .and(path_regex("^/_matrix/client/v3/room_keys/keys/[^/]+/[^/]+$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(key.seal(&latest).await))
+            .expect(1)
+            .mount(server.server())
+            .await;
+        assert!(backup.restore_one(room, latest.session_id()).await.unwrap());
+        assert!(has(&latest).await && !says_who(&latest).await);
     }
 
     /// Whoever has the password can delete the backup. It comes back, but never in

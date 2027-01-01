@@ -44,6 +44,13 @@ async function at(g, room) {
     if (!(await until(async () => (await g.look()).draft !== null, 8000))) throw new Error('accepting a changed identity leaves the chat blocked')
   }
 }
+/** A group that wasn't finished is there again, until somebody presses “Close”. */
+async function newChat(g) {
+  await g.button('New chat').first().click()
+  if (!(await until(() => g.page.getByRole('dialog', { name: 'New group' }).count(), 300, 50))) return
+  await g.button('Close').last().click()
+  await g.button('New chat').first().click()
+}
 export class Skip extends Error {}
 async function write(g, text) {
   await g.field.fill(text)
@@ -259,7 +266,7 @@ export const MOVES = {
     often: 1, async plan(g, c) { const with_ = c.dice.pick(others(c, g)); return with_ && { who: with_.user } },
     async go(g, { who }) {
       await g.home()
-      await g.button('New chat').first().click()
+      await newChat(g)
       await g.page.getByLabel('Find people').fill(who)
       await g.page.locator('.dialog .person', { hasText: who }).click()
       if (!(await until(async () => !(await g.look()).dialogs.length, 15_000))) { const { problems } = await g.look(); await shut(g); return { note: `no chat: ${problems}` } }
@@ -284,7 +291,7 @@ export const MOVES = {
     often: 0.5, async plan(g, c) { const all = others(c, g); const many = c.dice.between(1, Math.min(6, all.length)); return all.length ? { name: `${c.dice.pick(GROUPS)} ${c.dice.between(10, 99)}`, who: all.toSorted(() => c.dice.next() - 0.5).slice(0, many).map((one) => one.user) } : null },
     async go(g, { name, who }) {
       await g.home()
-      await g.button('New chat').first().click()
+      await newChat(g)
       await g.page.locator('.row', { hasText: 'New group' }).click()
       for (const one of who) { await g.page.getByLabel('Find people').fill(one); await g.page.locator('.people .person', { hasText: one }).first().click() }
       await g.page.getByRole('button', { name: 'Next' }).click()
@@ -364,7 +371,7 @@ export const MOVES = {
       const { page } = g, dialog = page.getByRole('dialog')
       if (what === 'newchat') {
         if (!who) throw new Skip('nobody else')
-        await g.home(); await g.button('New chat').first().click(); await page.getByLabel('Find people').fill(who)
+        await g.home(); await newChat(g); await page.getByLabel('Find people').fill(who)
         await page.locator('.dialog .person', { hasText: who }).waitFor({ timeout: 8000 })
       } else if (what === 'accept') await g.home()
       else await details(g, room)
@@ -490,7 +497,7 @@ export const MOVES = {
   linger: {
     often: 0.8, plan: async (g, c) => ({ where: c.dice.pick(['Account', 'Appearance', 'New chat']), ms: c.dice.between(2000, 9000), answers: c.dice.chance(0.7) }),
     async go(g, { where, ms, answers }) {
-      if (where === 'New chat') { await g.home(); await g.button('New chat').first().click() } else await settings(g, where)
+      if (where === 'New chat') { await g.home(); await newChat(g) } else await settings(g, where)
       for (const end = Date.now() + ms; Date.now() < end; await wait(400)) {
         if (!(await g.look()).incoming) continue
         await wait(600)
