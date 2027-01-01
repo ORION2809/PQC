@@ -452,8 +452,8 @@ function look() {
     // They have the keys, and could listen under another name. Another device of this person counts only among others.
     const missed = [...away].filter((one) => members.has(one) && !connected.some((seat) => seat.identity === one) && (!now.direct || userOf(one) !== userOf(room.localParticipant.identity)))
     const seats = [...connected, ...missed.map(missingSeat)]
-    // In a chat for two, another device of the same person doesn't answer the call.
-    const answered = now.direct ? others.some((one) => userOf(one.identity) !== userOf(room.localParticipant.identity)) : others.length > 0
+    // Another device of the same person doesn't answer the call.
+    const answered = others.some((one) => userOf(one.identity) !== userOf(room.localParticipant.identity))
     const status = room.state === 'reconnecting' || room.state === 'signalReconnecting' ? 'reconnecting' : room.state !== 'connected' ? now.status : answered ? 'on' : now.direct && now.since ? 'reconnecting' : 'waiting'
     return {
       ...now,
@@ -900,7 +900,11 @@ async function connect(ticket: Ticket) {
     if (track.track) track.track.mediaStreamTrack.enabled = false
     void mute(Track.Source.Microphone, room.localParticipant.setMicrophoneEnabled(false)).catch(() => {})
   })
-  room.on(RoomEvent.ParticipantDisconnected, () => void (call.get()?.direct ? endWhenAlone(room) : leaveWhenLeft(room)))
+  room.on(RoomEvent.ParticipantDisconnected, () => {
+    if (call.get()?.direct) void endWhenAlone(room)
+    // Whoever still waits for the first one goes on waiting, also when their own laptop leaves.
+    else if (call.get()?.since) void leaveWhenLeft(room)
+  })
   // A lost server connection that comes back whole needs a look at the pictures. One that was
   // rebuilt gets a new start: the media server can mix up the old and the new connection.
   room.on(RoomEvent.Reconnecting, () => { if (live?.room === room) live.rebuilt = true })
@@ -1020,6 +1024,8 @@ async function joinAgain() {
       // The other one can have left meanwhile, and this new connection never saw them.
       void endWhenAlone(live.room)
       if (!wasAlone) void leaveWhenOver(live.room)
+      // They were left alone before the break, and the one who counted the minutes went with the old connection.
+      else if (!call.get()?.direct && call.get()?.since) void leaveWhenLeft(live.room)
       return
     } catch (error) {
       if (over()) return
@@ -1128,9 +1134,8 @@ const hasCompany = (room: Room) => [...room.remoteParticipants.values()].some((o
 
 /** Everybody else has left a group's call. Whoever put the phone down would be heard by anybody who joins later. */
 async function leaveWhenLeft(room: Room) {
-  const since = performance.now()
   while (live?.room === room && !hasCompany(room)) {
-    if (performance.now() - since > COMES_BACK) {
+    if (performance.now() - (aloneSince ??= performance.now()) > COMES_BACK) {
       say('Everybody else has left the call.')
       return leaveCall()
     }

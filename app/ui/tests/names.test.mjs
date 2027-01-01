@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { around, asWritten, askedFor, byName, calledThen, direction, elsewhere, fileName, fold, folded, hasWord, links, mentionedIn, pieces, plainName, steady, tidy, twins, unmarked, unpiled } from '../src/names.ts'
+import { around, asWritten, askedFor, byName, calledThen, direction, elsewhere, fileName, fold, folded, hasWord, isCalled, links, mentionedIn, pieces, plainName, steady, tidy, twins, unmarked, unpiled } from '../src/names.ts'
 
 test('A file’s name is only a name', () => {
   for (const [given, wanted] of [
@@ -301,4 +301,19 @@ test('Signs don’t pile up on one letter, whatever stands between them', () => 
 test('people are found by any word of their name, and in the middle of one where a script has no blanks', () => {
   for (const [name, word] of [['✨Mia', 'mi'], ['김민수 kms', '민수'], ['Sean O’Brien', "o'b"], ['Anna Li', 'li'], ['Anna', ''], ['山田太郎', '太郎'], ['Jean-Luc', 'luc']]) assert.ok(hasWord(name, word), `${name} ${word}`)
   for (const [name, word] of [['Anna', 'nna'], ['Priya', 'riya'], ['Ana1b', 'b']]) assert.ok(!hasWord(name, word), `${name} ${word}`)
+})
+
+test('Letters with a stroke and another apostrophe are found, and a hit shows its place', () => {
+  for (const [name, typed] of [['Søren', 'soren'], ['Łukasz', 'lukasz'], ['Straße', 'strasse'], ['Ægir', 'aegir'], ['O’Brien', "O'Brien"], ["O'Brien", 'O’Brien'], ['José', 'jose']]) assert.ok(isCalled(typed, name), `${typed} doesn’t find ${name}`)
+  const long = 'We met on a Monday to talk about all kinds of things, and then came the follow up from Søren'
+  assert.match(around(long, 'follow-up'), /^….*follow up/)
+  assert.match(around(long, 'soren'), /^….*Søren/)
+  assert.equal(around(long, 'nowhere-there'), long)
+})
+
+test('The wide “＠” of a keyboard for Japanese names people too', () => {
+  const people = [{ user: '@tanaka:x', names: ['田中'] }]
+  assert.equal(askedFor('＠田'), '田')
+  assert.deepEqual(mentionedIn('＠田中 見て', [], people), ['@tanaka:x'])
+  assert.deepEqual(mentionedIn('@田中 見て', [], people), ['@tanaka:x'])
 })

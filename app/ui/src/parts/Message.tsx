@@ -205,7 +205,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, w
         )}
         {readBy.length > 0 && !direct && (
           <span className="readers" role="button" tabIndex={0} onClick={(event) => setWho({ ...spot(event), people: readBy })} onKeyDown={(event) => ['Enter', ' '].includes(event.key) && (event.preventDefault(), true) && setWho({ ...spot({ clientX: 0, clientY: 0, currentTarget: event.currentTarget }), people: readBy })} title={`Read by ${readBy.slice(0, MOST).map((user) => called(user)).join(', ')}${readBy.length > MOST ? ` and ${readBy.length - MOST} more` : ''}`}>
-            <span className="unseen">Read by {readBy.slice(0, 5).map((user) => called(user)).join(', ')}</span>
+            <span className="unseen">Read by {readBy.slice(0, 5).map((user) => called(user)).join(', ')}{readBy.length > 5 && ` and ${readBy.length - 5} more`}</span>
             {readBy.slice(0, 5).map((user) => <Avatar key={user} name={nameOf(user)} seed={user} size={16} />)}
           </span>
         )}
@@ -261,7 +261,7 @@ function Who({ x, y, people, me, called, onClose }: { x: number; y: number; peop
   return <Menu at={{ x, y }} onClose={onClose} entries={all.map(label).map((label) => ({ icon: UserRound, label, run: () => {} }))} />
 }
 
-const copy = (text: string) => navigator.clipboard.writeText(text).then(() => say('Copied'), () => say('That couldn’t be copied.', 'error'))
+export const copy = (text: string) => navigator.clipboard.writeText(text).then(() => say('Copied'), () => say('That couldn’t be copied.', 'error'))
 const linkAt = (target: EventTarget) => {
   const link = (target as Element).closest<HTMLElement>('a[href], .unclear-link')
   return link instanceof HTMLAnchorElement ? link.href : link?.dataset.href
@@ -298,6 +298,8 @@ function Body({ item, nameOf, early }: { item: Item; nameOf: (user: string) => s
       return <span className="body"><Clock3 size={14} aria-hidden /> {item.other_identity ? 'Written with another security identity than the one you know this person by. It opens once you say that it’s them.' : early ? 'Written around the time you were added, so this device may not have got its key. Ask for it again if you need it.' : 'This device doesn’t have the key for this message.'}</span>
     case 'unprotected':
       return <span className="body"><LockKeyholeOpen size={14} aria-hidden /> Something arrived here without encryption. Nacre doesn’t show it, because anyone on the way could have written it.</span>
+    case 'emptied':
+      return <span className="body"><Clock3 size={14} aria-hidden /> The server no longer has what was written here.</span>
     case 'message':
       break
     default:
@@ -323,7 +325,7 @@ function linked(text: string, mentions: string[] | undefined, nameOf: (user: str
   const names = users.flatMap((user) => [`@${nameOf(user)}`, `@${shortName(user)}`, `@${then!.get(user) ?? ''}`]).filter((name) => name.length > 1).sort((a, b) => b.length - a.length)
   const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   // “@Jonas” isn't Jo, also when Jonas isn't in the chat. In the east, words stand right behind a name.
-  const named = names.length ? new RegExp(`(${names.map(escape).join('|')})(?!(?![\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}])[\\p{L}\\p{M}\\p{N}])`, 'giu') : null
+  const named = names.length ? new RegExp(`(${names.map((name) => escape(name).replace(/^@/, '[@＠]')).join('|')})(?!(?![\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}])[\\p{L}\\p{M}\\p{N}])`, 'giu') : null
   const marked = (part: string, key: number): ReactNode[] =>
     named && parts.length <= MOST_PARTS && part.split(named).length <= MOST_PARTS ? part.split(named).map((one, index) => (index % 2 ? <span key={`${key} ${index}`} className="mention">{one}</span> : pieces(one))).flat() : pieces(part)
   const whole = unpiled(steady(text))
@@ -374,9 +376,10 @@ function FileView({ kind, file, at, sent }: { kind: string; file: FileInfo; at: 
 
 /** The server forgets files. One that didn't come by itself would be gone then. */
 function Away({ at }: { at: number }) {
-  const [days, setDays] = useState<number | null>(null)
-  useEffect(() => { run<{ days: number | null }>('account.server_keeps').then((answer) => setDays(answer.days), () => {}) }, [])
-  if (days && at < Date.now() - days * 86_400_000) return <small className="away">Not on this device. The server deleted it {counted(days, 'day')} after it was sent.</small>
+  // By the server's clock: this device's can be wrong.
+  const [{ days, now }, setKeeps] = useState<{ days: number | null; now: number }>({ days: null, now: 0 })
+  useEffect(() => { run<{ days: number | null; now: number }>('account.server_keeps').then(setKeeps, () => {}) }, [])
+  if (days && at < now - days * 86_400_000) return <small className="away">Not on this device. The server deleted it {counted(days, 'day')} after it was sent.</small>
   return <small className="away">Not on this device yet.{days ? ` The server deletes it ${counted(days, 'day')} after it was sent, so open it before that.` : ' It comes when you open it.'}</small>
 }
 

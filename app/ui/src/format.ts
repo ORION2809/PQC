@@ -84,6 +84,8 @@ export function size(bytes: number): string {
 }
 
 export const shortName = (user: string) => user.replace(/^@/, '').split(':')[0]
+/** Whether an address has this in it. Its server is the same for nearly everybody, so that part only counts for whoever types a “:”. */
+export const isAt = (wanted: string, user: string) => (wanted.includes(':') ? user : `@${shortName(user)}`).includes(wanted.toLowerCase())
 /** The first letter with its accents, or a whole emoji. A flag or a family is several signs in a row. */
 const signs = new Intl.Segmenter('en', { granularity: 'grapheme' })
 const first = (text: string) => signs.segment(text)[Symbol.iterator]().next().value?.segment
@@ -152,6 +154,8 @@ function lineOf(content: Content | undefined, me: string | undefined, sender?: s
       return 'Message from someone you blocked'
     case 'undecryptable':
       return 'Message that this device can’t read'
+    case 'emptied':
+      return 'No longer on the server'
     case 'unprotected':
       return 'Something unencrypted was held back'
     case 'call':
@@ -228,8 +232,8 @@ export const thumbnail = (file: FileInfo) =>
       : null
 
 /** A message, also one that can't be shown. The others are notes. */
-export const isBubble = (item: { kind: string }) => ['message', 'deleted', 'undecryptable', 'unprotected', 'unsupported'].includes(item.kind)
-export const countsAsUnread = (item: { kind: string; own: boolean }) => !item.own && isBubble(item) && item.kind !== 'deleted'
+export const isBubble = (item: { kind: string }) => ['message', 'deleted', 'undecryptable', 'unprotected', 'emptied', 'unsupported'].includes(item.kind)
+export const countsAsUnread = (item: { kind: string; own: boolean }) => !item.own && isBubble(item) && item.kind !== 'deleted' && item.kind !== 'emptied'
 
 /** Puts the days between the messages. The engine has its own, but it knows nothing of what the app doesn't
  *  show, so days without anything stood there, and it doesn't notice when the device goes to another time zone. */

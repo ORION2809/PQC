@@ -2,7 +2,7 @@ import { ArrowRight, Check, Search, Users, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Avatar, Button, Dialog, Empty, Field, onEnter, Row } from '../parts/basics'
 import { code, run, words } from '../engine'
-import { shortName } from '../format'
+import { isAt, shortName } from '../format'
 import { asWritten, isCalled } from '../names'
 import { app, connection, isOfTheLock, openChat, rooms, say, useStore } from '../store'
 import { closedByApp } from '../system'
@@ -45,7 +45,7 @@ export function usePeople(query: string, without: Person[] = []) {
     let current = true
     // The answer can take long, or never come. Until then nobody stands here who wasn't looked for,
     // or they'd be written to by mistake.
-    const sought = friends().filter(({ user_id, name }) => (name && isCalled(wanted, name)) || user_id.includes(wanted.toLowerCase()))
+    const sought = friends().filter(({ user_id, name }) => (name && isCalled(wanted, name)) || isAt(wanted, user_id))
     const meanwhile = sought.length ? sought : null
     setPeople(meanwhile)
     const wait = setTimeout(async () => {

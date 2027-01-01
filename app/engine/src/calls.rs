@@ -234,6 +234,8 @@ pub(crate) struct OpenCall {
     /// The chat has said that this device is in the call, and since when it was last seen to be missing there.
     was_listed: AtomicBool,
     missed_at: std::sync::Mutex<Option<Instant>>,
+    /// How many looks in a row were over before everybody had been looked at.
+    late: std::sync::atomic::AtomicU32,
 }
 
 /// Which visit each device in the call is there for, as the chat says. The server could write something
@@ -339,6 +341,14 @@ impl Drop for OpenCall {
             task.abort();
         }
     }
+}
+
+/// Who in a chat isn't who they seem to be.
+struct Wrong {
+    /// Strangers and intruders. Nobody knows when it's missing.
+    here: Option<BTreeSet<OwnedUserId>>,
+    /// Whom others know as somebody else, if it was asked for everybody.
+    otherwise: Option<BTreeSet<OwnedUserId>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -709,6 +719,7 @@ impl Engine {
             is_cut_off: Default::default(),
             was_listed: Default::default(),
             missed_at: Default::default(),
+            late: Default::default(),
         });
         still()?;
         *active.call.lock().await = Some(open.clone());
@@ -1122,9 +1133,10 @@ impl Engine {
         // doesn't show can be opened anyway.
         let until = tokio::time::Instant::now() + LOOK_TAKES;
         let mut changed = BTreeMap::new();
+        let wrong = self.wrong_ones(&open.room, None).await;
         for member in &members {
             if !changed.contains_key(&member.user) {
-                let is_changed = self.is_changed(&open.room, &member.user);
+                let is_changed = self.is_changed_among(&open.room, &wrong, &member.user);
                 let is_changed = tokio::time::timeout_at(until, is_changed).await;
                 changed.insert(member.user.clone(), is_changed.unwrap_or(false));
             }
@@ -1254,17 +1266,50 @@ impl Engine {
         if user == room.own_user_id() {
             return false;
         }
-        let strangers = crate::let_in::strangers_in_time(room).await;
-        // In a chat for two, only the server can have put somebody else there.
-        let intruders = crate::rooms::intruders(room).await;
-        for wrong in [strangers, intruders] {
-            if wrong.map_or(true, |all| all.iter().any(|one| one == user)) {
-                return true;
-            }
+        let wrong = self.wrong_ones(room, None).await;
+        self.is_changed_among(room, &wrong, user).await
+    }
+
+    /// What [`Self::is_changed`] has to know of the whole chat.
+    async fn wrong_ones(&self, room: &Room, everybody: Option<&[OwnedUserId]>) -> Wrong {
+        let here = async {
+            let mut all = crate::let_in::strangers_in_time(room).await?;
+            // In a chat for two, only the server can have put somebody else there.
+            all.extend(crate::rooms::intruders(room).await?);
+            Ok::<_, Error>(all.into_iter().collect())
+        };
+        let otherwise = match everybody {
+            Some(all) => crate::let_in::known_otherwise(room, all.to_vec())
+                .await
+                .ok(),
+            None => None,
+        };
+        Wrong {
+            here: here.await.ok(),
+            otherwise: otherwise.map(|all| all.into_iter().collect()),
         }
-        let otherwise = crate::let_in::known_otherwise(room, vec![user.to_owned()]).await;
-        let changed = self.identity_changed(&room.client(), user).await;
-        changed.unwrap_or(true) || otherwise.map_or(true, |all| !all.is_empty())
+    }
+
+    async fn is_changed_among(&self, room: &Room, wrong: &Wrong, user: &UserId) -> bool {
+        if user == room.own_user_id() {
+            return false;
+        }
+        if wrong.here.as_ref().is_none_or(|all| all.contains(user)) {
+            return true;
+        }
+        let otherwise = match &wrong.otherwise {
+            Some(all) => all.contains(user),
+            // Not asked for everybody, or it failed for one of them.
+            None => {
+                let otherwise = crate::let_in::known_otherwise(room, vec![user.to_owned()]).await;
+                otherwise.map_or(true, |all| !all.is_empty())
+            }
+        };
+        otherwise
+            || self
+                .identity_changed(&room.client(), user)
+                .await
+                .unwrap_or(true)
     }
 
     /// Those of these devices that may have a call key: their owner approved
@@ -1284,10 +1329,21 @@ impl Engine {
         // Anybody can say of any number of devices that they're in the call.
         let until = tokio::time::Instant::now() + LOOK_TAKES;
         let mut asked = BTreeSet::new();
+        // Those whom this device knows need nothing from the server, and don't wait for the others.
+        let (mut here, mut new) = (Vec::new(), Vec::new());
         for member in members {
+            match known(&member).await {
+                Some(_) => here.push(member),
+                None => new.push(member),
+            }
+        }
+        let wrong = self.wrong_ones(&open.room, None).await;
+        let mut is_late = false;
+        for member in here.into_iter().chain(new) {
             // One changed identity must not keep the key from everyone else.
-            let is_changed = self.is_changed(&open.room, &member.user);
+            let is_changed = self.is_changed_among(&open.room, &wrong, &member.user);
             let is_changed = tokio::time::timeout_at(until, is_changed).await;
+            is_late |= is_changed.is_err();
             if is_changed.unwrap_or(true) {
                 tracing::warn!("{} gets no key: their identity changed", member.identity());
                 continue;
@@ -1312,6 +1368,18 @@ impl Engine {
                     member.identity()
                 ),
             }
+        }
+        // Whoever was only left out because the time was over doesn't wait for the next look at everybody.
+        if is_late {
+            let times = open.late.fetch_add(1, Ordering::SeqCst).min(4);
+            let look = open.look.clone();
+            let task = tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(1 << times)).await;
+                look.notify_one();
+            });
+            keep(open, task.abort_handle());
+        } else {
+            open.late.store(0, Ordering::SeqCst);
         }
         devices
     }
@@ -1510,8 +1578,11 @@ impl Engine {
         let mut devices: Vec<Device> = Vec::new();
         // Somebody may have been removed a moment ago.
         let _ = room.sync_members().await;
-        for user in room.joined_user_ids().await.unwrap_or_default() {
-            if self.is_changed(room, &user).await {
+        let everybody = room.joined_user_ids().await.unwrap_or_default();
+        // Once for all of them: in a large group each of these reads the whole list.
+        let wrong = self.wrong_ones(room, Some(&everybody)).await;
+        for user in everybody {
+            if self.is_changed_among(room, &wrong, &user).await {
                 tracing::warn!("{kind} doesn't go to someone whose identity changed");
                 continue;
             }

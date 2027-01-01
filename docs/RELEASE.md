@@ -45,7 +45,9 @@ changed since the last release and starts the newest commit that passed everythi
 publishing to the owner, `public` doesn't. Without the variable nothing happens by itself. A release waits up to 30 days
 for *Approve*, and a later one waits behind it. A draft that was never published makes room for the next one.
 
-**How people hear of it.** Each server asks GitHub once an hour which release is the newest
+**How people hear of it.** Only on Android: on Windows and Linux whoever hands out the files says it. Before the first
+release the branch `deployment` has to hold a `nacre-update` with `newest_app` in it, or no server tells anybody. Each
+server asks GitHub once an hour which release is the newest
 (`nacre-update`) and says it at `/.well-known/nacre/app`. The app asks there twice a day. The server can
 only name a number: the address of the download stands in the app, and Android refuses an update that's
 signed with another key.

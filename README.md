@@ -253,7 +253,8 @@ Please wait for the outside review before real conversations go over it. To try 
 
 Any fresh Ubuntu 24.04 server with a public address will do, for example with 2 processors and 12 GB of memory,
 which is what Oracle gives away for free. Point two names at it, one for chats and one for calls, such as
-`chat.example.com` and `turn.example.com`, and open these ports: **TCP 80, 443 and 7881, UDP 3478 and 7882**. You also need
+`chat.example.com` and `turn.example.com`: an A record each with the machine's address, no AAAA record that leads elsewhere, and
+no proxy in front (at Cloudflare “DNS only”). Open these ports: **TCP 80, 443 and 7881, UDP 3478 and 7882**. You also need
 **TCP 22** to log in to the machine with SSH. Most providers have it open already; if yours lets you, allow it only from your own address.
 
 ### 2. One file sets it up
@@ -276,7 +277,8 @@ The script shows nothing where you started it. To see what it does, log in a sec
 sudo tail -f /var/log/nacre-setup.log
 ```
 
-It's done when it says *Ready*. If it says *Stopped*, it tries again every ten minutes until it works, so correct the
+It's done when it says *Ready*. If it stands still right after the programs from Ubuntu, GitHub is still testing the newest
+version, and it waits for that. If it says *Stopped*, it tries again every ten minutes until it works, so correct the
 cause and wait: most often a port is still closed, or a name doesn't lead to the machine yet. If the connection broke
 or the machine started again meanwhile, run the same command once more. And if you mistyped the name at the top, stop
 the script with Ctrl+C, correct it, and run `sudo rm /etc/nacre/name` before you start it again.
@@ -316,7 +318,7 @@ their invite code. The recovery key that it shows then opens the account on a ne
 
 ### Good to know
 
-- **Updates come from this repository.** Your server looks every two minutes for a new version on the branch `deployment`, and installs it once its tests have passed. So whoever maintains this project decides what runs on your server. To decide yourself, make a fork with its own `deployment` branch, turn its Actions on, and put its name in place of `ORION2809/PQC` in [`oracle-setup.sh`](hosting/oracle-setup.sh), [`nacre-update`](hosting/server/nacre-update) and [`server.yml`](.github/workflows/server.yml). The last two also hold this repository's number, `1508565800`: put your fork's there, which is the first `id` at `https://api.github.com/repos/YOU/YOUR-FORK`. Without it your server takes nothing. In `nacre-update`, leave the name inside `newest_app` as it is: from there your people hear of new versions of the app. If you sign the app with a key of your own, put your fork's name there too, and into `DOWNLOAD` and `RELEASES` in [`newest.ts`](app/ui/src/newest.ts), and publish your file there as `Nacre-android.apk`. Otherwise your people are offered an app that Android won't install over yours, and whoever removes yours for it loses their chats. **Nobody has tried that yet**, so try it before anyone uses the server.
+- **Updates come from this repository.** Your server looks every two minutes for a new version on the branch `deployment`, and installs it once its tests have passed. So whoever maintains this project decides what runs on your server. To decide yourself, make a fork with its own `deployment` branch, turn its Actions on, and put its name in place of `ORION2809/PQC` in [`oracle-setup.sh`](hosting/oracle-setup.sh), [`nacre-update`](hosting/server/nacre-update) and [`server.yml`](.github/workflows/server.yml). The last two also hold this repository's number, `1508565800`: put your fork's there, which is the first `id` at `https://api.github.com/repos/YOU/YOUR-FORK`. Without it your server takes nothing. In `nacre-update`, leave the name inside `newest_app` as it is: from there your people hear of new versions of the app, on Android. On Windows and Linux you tell them yourself. If you sign the app with a key of your own, put your fork's name there too, and into `DOWNLOAD` and `RELEASES` in [`newest.ts`](app/ui/src/newest.ts), and publish your file there as `Nacre-android.apk`. Otherwise your people are offered an app that Android won't install over yours, and whoever removes yours for it loses their chats. **Nobody has tried that yet**, so try it before anyone uses the server.
 - **What was tried.** GitHub runs this setup on a clean machine for every change, with a name made of its address. A name of your own hasn't been through that test.
 - **Oracle's free server.** A workflow can make the whole machine for you: [docs/HOSTING.md](docs/HOSTING.md), which also has backups, settings and what a break-in would mean.
 

@@ -31,7 +31,9 @@ whose wait for an Arm machine is over asks for one of Oracle's two small AMD mac
 (`VM.Standard.E2.1.Micro`: an eighth of a processor, 1 GB of memory, a 50 GB disk), which is free as
 well and enough for a test with a few people, though slow. To move to the Arm machine later, take the
 variable away, terminate the small machine *with* its disk on Oracle's site, and run the workflow: an
-Arm machine can't start from an AMD disk, so the new server starts from scratch, with new accounts.
+Arm machine can't start from an AMD disk, so the new server starts from scratch, with new accounts, and the chats
+that people have on their devices stay closed. To keep both, go by [Moving to another machine](#moving-to-another-machine):
+the address is reserved and stays the same, and with it the name.
 
 You need a repository of your own for this: fork this one, and turn on its Actions and the workflow *Oracle*, which GitHub
 leaves off in a fork. The server still gets its updates from this repository, unless you change that, see
@@ -94,10 +96,14 @@ starts `nacre-update`, which does the first setup the same way as every later up
   theirs a new one; it doesn't open older messages, for that they need their recovery key or another device.
   `sudo nacre-person remove NAME` closes the account of someone who has left: they're taken out of all chats, and
   their devices clear themselves once the app is opened there with a connection. Whoever wants to keep the chats can.
+  If they're the only admin of a group, let them make somebody else an admin in the app first: nobody can add people to it or
+  change it afterwards.
 - **Messages and files go after 30 days**, see [PRIVACY.md](PRIVACY.md). Synapse deletes them, and
   `nacre-forget` looks every night after what it leaves behind. `NACRE_KEEP_DAYS` in
-  `/etc/nacre/answers` changes the time.
-- **Answers:** what `/etc/nacre/answers` says counts two minutes after it was changed. If it doesn't work,
+  `/etc/nacre/answers` changes the time, from 1 to 3650 days. With a smaller number everything older is deleted within
+  some hours, also what somebody hasn't fetched yet.
+- **Answers:** what `/etc/nacre/answers` says counts two minutes after it was changed. Only the two
+  names count once, at the first setup. If it doesn't work,
   `journalctl -u nacre-update` says why; `sudo nacre-update again` tries once more.
 - **The disk:** each person can send files up to a fiftieth of the disk in a day (at least 1 GB), and a tenth of it
   (at least 3 GB) in the time that files stay. Everything else that someone keeps on
@@ -105,10 +111,18 @@ starts `nacre-update`, which does the first setup the same way as every later up
   over it can only read and take things away until there's less (`NACRE_STORED_MB`). `nacre-guard` looks every minute: with the disk 90% full nobody can send files any more, at
   96% nobody can write, and it goes on by itself once there's room. `NACRE_NO_FILES_AT` and
   `NACRE_NO_WRITING_AT` in `/etc/nacre/answers` change the two. `journalctl -u nacre-guard` says when
-  that was. This shows who takes the most room:
+  that was. To make room, enlarge the disk at your provider, and then run
+  `sudo nacre-update again`, since each person's share goes by its size. Or keep messages and files for fewer days; that needs 1.5 GB of free room, and with
+  less the line `NACRE_ROOM=200` in the same file. This shows who takes the most room:
   `sudo -u synapse psql synapse -c 'select user_id, pg_size_pretty(sum(media_length)) from local_media_repository group by 1 order by sum(media_length) desc limit 5'`
 - **Backups:** a copy of the database every night in `/var/backups/nacre`, kept for two days. Older ones
-  would keep old messages alive. If no new one can be made, the newest stays for two weeks, and
+  would keep old messages alive. **They lie on the same disk as the server.** If that disk dies, all accounts are gone, and
+  nobody can open the chats that are still on their devices. So every day or two bring to another computer: the newest file from
+  `/var/backups/nacre`, the folder `/etc/nacre`, `/var/lib/nacre/removed` and `/var/lib/nacre/closed` if they're there, and
+  `/var/lib/synapse` if the photos and files matter, which aren't in the copy. Only root can read them. Keep them as safe as the
+  server, and delete older ones there too. With them a new machine takes over, see
+  [Moving to another machine](#moving-to-another-machine).
+  If no new one can be made, the newest stays for two weeks, and
   `sudo nacre-check` says so. `sudo nacre-restore` goes back to the newest one, see
   [Going back to a copy](#going-back-to-a-copy) before you do it in any other way.
 - **Tried:** the workflow [Server](../.github/workflows/server.yml) runs the file on a clean Arm
@@ -171,6 +185,8 @@ either case, and adds up the whole account first.
   that (an eighth on a small machine, which gets a 4 GB swap file as well). Should Oracle stop it
   anyway, the workflow Oracle starts it again within half an hour.
 
+*The rest of this part is for whoever sets up the single parts by hand. The file above has done all of it.*
+
 ## Addresses
 
 For a server name `example.org`:
@@ -225,7 +241,7 @@ In LiveKit, leave recording (egress) out. It would only record noise.
 
 ## Backups and what a break-in means
 
-Back up PostgreSQL for as long as messages may live, and keep `/etc/nacre` safe. Someone who
+Keep copies of PostgreSQL somewhere else, see **Backups** above, no older ones than messages may live, and keep `/etc/nacre` safe. Someone who
 takes all of it gets who, when and how much. They get no message, file, call or key that opens one.
 Whoever controls the server can also refuse service, have every app delete its chats by signing it out, or add a
 device to someone's account, which the app refuses to send to until that person approves it.
@@ -258,7 +274,7 @@ over since then has to do it once more, or their contacts go on with the identit
 ### Moving to another machine
 
 The name stays, since everyone's address ends with it. So this only works with a name of your own; one from
-sslip.io belongs to the old address.
+sslip.io belongs to the old address. If the old machine is gone, leave out the first step and take the copies that you have elsewhere.
 
 1. On the old one, end the service for good, and leave the machine on: `sudo systemctl disable --now nacre-update.timer caddy synapse`.
    **Nothing of it may start again after the next steps, and the steps go in this order.** Whoever still reached the old server
@@ -271,12 +287,19 @@ sslip.io belongs to the old address.
    [above](#going-back-to-a-copy); `sudo mkdir -p /var/www/nacre/about` makes its folder.
 3. If there are CAA records with `accounturi` (see **Certificates** above), take that part out of them: the new machine has another account at
    Let's Encrypt. Once it has its certificate, put the new address in.
-4. Let both names (`/etc/nacre/name` and `/etc/nacre/turn-name`) lead to the new address, and do the first setup.
+4. Let both names (`/etc/nacre/name` and `/etc/nacre/turn-name`) lead to the new address, and do the first setup: get `oracle-setup.sh` as in
+   [the readme](../README.md#2-one-file-sets-it-up), fill in only `terms=yes`, and run it. The names come from `/etc/nacre`.
 5. Bring the copy of the database over, and the files that people sent, which lie in `/var/lib/synapse`. On the new machine they have to
    belong to Synapse: `sudo chown -R synapse: /var/lib/synapse`. Then run `sudo nacre-restore` with the copy.
 
 When only the address of a machine changed, `NACRE_IP` is enough. `nacre-check` says when calls look for the server at
 another address than the one it has.
+
+### Ending a server
+
+Switch the machine off. People keep the chats that are on their devices, and can read them there as long as they stay signed in.
+Don't run `nacre-person remove` for everybody: that deletes the chats on their devices. When nobody needs the server any more,
+delete the machine with its disk, the two names, and the copies that lie elsewhere.
 
 ### After a break-in
 
@@ -286,13 +309,13 @@ another address than the one it has.
    `/var/lib/nacre/removed` and `/var/lib/nacre/closed`, and `/var/lib/synapse` if people should keep the pictures and files of the last month.
    Of `/etc/nacre` take only `name` and `turn-name`, and look into them: one name each, and nothing else. In `removed` and `closed`
    each line has a time and one address, like `1798761600 @somebody:example.org`. Write `answers` anew by hand, with the lines
-   `NACRE_…=` that you know. The setup runs that file as root, so don't copy it.
+   `NACRE_…=` that you know, among them `NACRE_IP=` with the address of the new machine. The setup runs that file as root, so don't copy it.
    Never take a file that ends with `-secret`, and nothing from `tls`.
    Make the old certificate worthless with `sudo certbot revoke --cert-name nacre --reason keycompromise --no-delete-after-revoke`.
    Then switch the machine off. On Oracle, delete its
    disk as well: a new machine would start from it otherwise, with whatever was left there.
 2. On the new one, before the first setup, put these files in place and write the line with `restored`, as under
-   [Moving to another machine](#moving-to-another-machine). **Without that line every app that connects takes
+   [Moving to another machine](#moving-to-another-machine), and let both names lead there. **Without that line every app that connects takes
    its account for closed and deletes its chats.** The first setup writes it by itself if it makes an empty database.
 3. Do the first setup, and run `sudo nacre-restore` with the copy. Without a copy everybody
    needs a new account.

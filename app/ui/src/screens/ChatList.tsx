@@ -1,11 +1,11 @@
 import { Archive, ArchiveRestore, BellOff, Bell, Check, Mail, MailOpen, Phone, Pin, PinOff, Search, Settings2, SquarePen, WifiOff, X } from 'lucide-react'
 import { type KeyboardEvent, memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { Avatar, Button, composing, Confirm, Dots, Empty, IconButton, Mark, Menu, spot, useEarly, useHold } from '../parts/basics'
-import { run } from '../engine'
-import { gist, OVER, shortName, when } from '../format'
+import { listen, run } from '../engine'
+import { gist, isAt, OVER, shortName, when } from '../format'
 import { around, direction, isCalled } from '../names'
 import { missedCall } from '../notes'
-import { searched, app, asked, attempt, connection, followed, leftOver, markedHere, ofAccount, openChat, openRoom, readReceipts, rooms, stillWaits, today, typing, useOne, useStore } from '../store'
+import { searched, app, asked, attempt, connection, followed, leftOver, markedHere, ofAccount, openChat, openRoom, readReceipts, rooms, stillWaits, today, typing, useOne, useStore, wrongDate } from '../store'
 import type { Content, RoomSummary } from '../types'
 import { sameNames, whose, wrote } from '../whose'
 import type { Sheet } from './Home'
@@ -23,6 +23,7 @@ function hit(content: Content, wanted: string, me: string | undefined) {
 export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   const list = useStore(rooms)
   const online = useStore(connection)
+  const outOfDate = useStore(wrongDate)
   const state = useStore(app)
   useStore(today)
   const [filter, setFilter] = useState<Filter>('all')
@@ -35,7 +36,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   useEffect(() => followed.subscribe(() => setMenu(null)), [])
   const open = useStore(openRoom)
   const wanted = useDeferredValue(query.trim().toLowerCase())
-  const { found, more, failed, short, slow } = useSearch(wanted)
+  const { found, more, coming, failed, short, slow } = useSearch(wanted)
 
   const invitation = useStore(asked)
   const allInvites = list?.filter((room) => room.invited) ?? []
@@ -57,7 +58,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   const [blocking, setBlocking] = useState<{ user_id: string; name?: string } | null>(null)
   const hidden = list?.filter((room) => room.archived && !room.muted && isUnread(room)).length ?? 0
   const isWanted = ({ name, contact, inviter }: RoomSummary) =>
-    [name, inviter?.name].some((one) => one && isCalled(wanted, one)) || [contact, inviter?.user_id].some((one) => one?.includes(wanted))
+    [name, inviter?.name].some((one) => one && isCalled(wanted, one)) || [contact, inviter?.user_id].some((one) => one && isAt(wanted, one))
   /** What “Unread” showed last. */
   const stood = useRef(new Set<string>())
   const shown = useMemo(() => {
@@ -137,10 +138,10 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
         </div>
       )}
       {online === 'offline' && (
-        <p className="offline"><WifiOff size={15} aria-hidden /> {navigator.onLine ? 'The server can’t be reached. Messages are sent once it can.' : 'Offline. Messages are sent when you’re back.'}</p>
+        <p className="offline"><WifiOff size={15} aria-hidden /> {outOfDate ? 'The server can’t be reached, because its certificate doesn’t fit the date of this device. Check the date and time here.' : navigator.onLine ? 'The server can’t be reached. Messages are sent once it can.' : 'Offline. Messages are sent when you’re back.'}</p>
       )}
       <span className="unseen" role="status">{wanted && upToDate && found ? (shown.length + found.length ? `${shown.length} ${shown.length === 1 ? 'chat' : 'chats'}, ${found.length} ${found.length === 1 ? 'message' : 'messages'}` : 'No hits') : ''}</span>
-      <div className="list-scroll" onFocus={(event) => { had.current = { one: event.target, at: rowsOf(pane.current).indexOf(event.target) } }}>
+      <div className="list-scroll" onKeyDown={moveInList} onFocus={(event) => { had.current = { one: event.target, at: rowsOf(pane.current).indexOf(event.target) } }}>
         {(wanted ? allInvites.filter(isWanted) : invites).map((room) => <Invite key={`${room.id} ${room.inviter?.user_id}`} room={room} onDecline={() => {
           const { user_id, name } = room.inviter ?? {}
           if (!user_id) return
@@ -161,13 +162,14 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
         {list === null ? (
           <Skeleton />
         ) : (
-          <ul onKeyDown={moveInList}>
+          <ul>
             {shown.map((room, index) => (
               <ChatRow key={room.id} room={room} twin={same.has(room.contact ?? room.id)} me={state.user_id!} index={Math.min(index, 12)} onMenu={openMenu} />
             ))}
           </ul>
         )}
         {wanted && slow && !found && <p className="note">Searching your messages…</p>}
+        {wanted && failed && (shown.length > 0 || Boolean(found?.length)) && <p className="note">Not all your messages can be searched right now. It’s tried again in a moment.</p>}
         {wanted && found && found.length > 0 && (
           <>
             <h2 className="list-heading">Messages</h2>
@@ -188,7 +190,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
           </>
         )}
         {list && !shown.length && !(wanted ? allInvites.some(isWanted) : invites.length) && found?.length === 0 && (
-          <Nothing filter={filter} archived={Boolean(list?.some((room) => room.archived))} searching={Boolean(wanted)} short={short} failed={failed} onNew={() => onSheet('new')} />
+          <Nothing filter={filter} archived={Boolean(list?.some((room) => room.archived))} searching={Boolean(wanted)} short={short} coming={coming} failed={failed} onNew={() => onSheet('new')} />
         )}
       </div>
       {menu && <RoomMenu {...menu} onClose={() => setMenu(null)} />}
@@ -202,8 +204,8 @@ const isNamed = (room: RoomSummary) => !room.direct && !room.muted && (room.ment
 const isUnread = (room: RoomSummary) => room.unread > 0 || room.marked_unread || isNamed(room) || missedCall(room) !== null
 
 /** `null` as long as nobody knows. Then nobody can say that nothing was found. */
-function useSearch(query: string): { found: Found[] | null; more: boolean; failed: boolean; short: boolean; slow: boolean } {
-  const [answer, setAnswer] = useState<{ query: string; results: Found[]; more?: boolean; failed?: boolean }>({ query: '', results: [] })
+function useSearch(query: string): { found: Found[] | null; more: boolean; coming: boolean; failed: boolean; short: boolean; slow: boolean } {
+  const [answer, setAnswer] = useState<{ query: string; results: Found[]; more?: boolean; coming?: boolean; failed?: boolean }>({ query: '', results: [] })
   const [tick, again] = useState(0)
   const list = useStore(rooms)
   /** The newest words, when the engine may be asked for them next (not by the clock, which can be set), and whether it's still looking. */
@@ -213,7 +215,16 @@ function useSearch(query: string): { found: Found[] | null; more: boolean; faile
   if (words.current.query !== query) words.current = { query, due: 0, busy: false, again: false, tries: 0 }
   const [round, nextRound] = useState(0)
   // One letter finds everything, but one Chinese character is a word, and so is an emoji.
-  const short = query.length < 2 && query < '\u0900'
+  // Signs aren't in the index, so “c++” is one letter, and would find each word that begins with it.
+  const letters = query.replace(/(?!\p{Extended_Pictographic})[\p{P}\p{S}]/gu, '').trim()
+  const short = letters.length < 2 && letters < '\u0900'
+  // What is deleted or changed further up, and what still comes from the server, changes nothing in the list of chats.
+  const [news, setNews] = useState(0)
+  useEffect(() => {
+    if (short || covered) return
+    const stop = [listen('search.news', () => setNews((n) => n + 1)), listen('people.blocked', () => setNews((n) => n + 1))]
+    return () => stop.forEach((one) => one())
+  }, [short, covered])
   useEffect(() => {
     if (short || covered) return
     const mine = words.current
@@ -223,7 +234,7 @@ function useSearch(query: string): { found: Found[] | null; more: boolean; faile
     // Messages come, are changed and deleted while the words still stand in the field.
     const wait = setTimeout(async () => {
       mine.busy = true
-      const found = await run<{ results: Found[]; more?: boolean; behind?: boolean }>('timeline.search', { query, typed: true }).catch(() => null)
+      const found = await run<{ results: Found[]; more?: boolean; behind?: boolean; coming?: boolean; failed?: boolean }>('timeline.search', { query, typed: true }).catch(() => null)
       mine.busy = false
       // Not at each message: whoever leaves a word standing in the field would keep the device at work.
       mine.due = performance.now() + 5000
@@ -241,7 +252,7 @@ function useSearch(query: string): { found: Found[] | null; more: boolean; faile
       mine.again = false
     }, Math.max(0, mine.due - performance.now()))
     return () => clearTimeout(wait)
-  }, [query, short || covered ? null : list, round, covered])
+  }, [query, short || covered ? null : list, round, covered, news])
   // Those that disappear go at their time, also when nothing else happens.
   const now = Date.now()
   const results = useMemo(() => answer.results.filter(({ expires_at }) => !expires_at || expires_at > now), [answer, tick])
@@ -259,12 +270,15 @@ function useSearch(query: string): { found: Found[] | null; more: boolean; faile
     const wait = setTimeout(() => setSlow(true), 1000)
     return () => clearTimeout(wait)
   }, [query, open])
-  return useMemo(() => ({ short, slow, found: short ? [] : answer.query === query ? results : null, more: Boolean(!short && answer.more), failed: Boolean(!short && answer.query === query && answer.failed) }), [query, answer, results, slow])
+  return useMemo(() => ({ short, slow, found: short ? [] : answer.query === query ? results : null, more: Boolean(!short && answer.more), coming: Boolean(!short && answer.coming), failed: Boolean(!short && answer.query === query && answer.failed) }), [query, answer, results, slow])
 }
 
 const rowsOf = (pane: HTMLElement | null) => [...(pane?.querySelectorAll<HTMLElement>('.list-scroll .chat-row') ?? [])]
 
-function moveInList(event: KeyboardEvent<HTMLUListElement>) {
+function moveInList(event: KeyboardEvent<HTMLElement>) {
+  // From the chats it goes on into the messages that were found. What else stands there has keys of its own.
+  const all = [...event.currentTarget.querySelectorAll<HTMLElement>('.chat-row')], from = all.indexOf(document.activeElement as HTMLElement)
+  if (from < 0) return
   // Not every keyboard has a key for the menu, and pinning, muting and archiving stand only there.
   if (event.key === 'F10' && event.shiftKey) {
     event.preventDefault()
@@ -273,8 +287,7 @@ function moveInList(event: KeyboardEvent<HTMLUListElement>) {
   }
   if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
   if (event.altKey) return
-  const all = [...event.currentTarget.querySelectorAll<HTMLElement>('.chat-row')]
-  const next = all[all.indexOf(document.activeElement as HTMLElement) + (event.key === 'ArrowDown' ? 1 : -1)]
+  const next = all[from + (event.key === 'ArrowDown' ? 1 : -1)]
   if (next) {
     event.preventDefault()
     next.focus()
@@ -411,9 +424,10 @@ function Skeleton() {
   )
 }
 
-function Nothing({ filter, archived, searching, short, failed, onNew }: { filter: Filter; archived: boolean; searching: boolean; short: boolean; failed: boolean; onNew: () => void }) {
+function Nothing({ filter, archived, searching, short, coming, failed, onNew }: { filter: Filter; archived: boolean; searching: boolean; short: boolean; coming: boolean; failed: boolean; onNew: () => void }) {
   if (searching && failed) return <Empty icon={Search} title="The search doesn’t work right now">It’s tried again in a moment.</Empty>
   if (searching && short) return <Empty icon={Search} title="No chat has that in its name">Type one more letter, and the messages are searched too.</Empty>
+  if (searching && coming && connection.get() === 'online') return <Empty icon={Search} title="Nothing found yet">Older messages are still coming onto this device.</Empty>
   if (searching) return <Empty icon={Search} title="Nothing found">Search looks through the messages on this device.</Empty>
   if (filter === 'unread') return <Empty title="You’ve read everything" />
   if (filter === 'archived') return <Empty icon={Archive} title="The archive is empty">Right-click a chat, or hold it, to put it here.</Empty>

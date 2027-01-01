@@ -356,6 +356,8 @@ export class Gadget {
       if (now.dialogs.length) {
         // This question stays until it's answered.
         if (now.dialogs.at(-1).startsWith('Did you add ')) { await this.page.getByRole('button', { name: /^Yes, (it’s|they’re) mine$/ }).click({ timeout: 3000 }).catch(() => {}); await until(async () => !(await this.look()).dialogs.some((one) => one.startsWith('Did you add ')), 5000, 100); continue }
+        // So does this one, after somebody has started over.
+        if (/^Keep th(is person|ese people) blocked\?$/.test(now.dialogs.at(-1))) { await this.button('Keep blocked').click({ timeout: 3000 }).catch(() => {}); await wait(300); continue }
         // Another test signed in by hand.
         if (now.dialogs.at(-1) === 'Did you sign in on another device?') { await wait(700); await this.button('Yes, that was me').click({ timeout: 3000 }).catch(() => {}); await wait(120); continue }
         if (now.dialogs.at(-1) === 'Don’t send it?' || /^Don’t send these \d+ files\?$/.test(now.dialogs.at(-1))) { await this.button('Don’t send').last().click({ timeout: 3000 }).catch(() => {}); await wait(120); continue }

@@ -137,6 +137,9 @@ impl Engine {
     /// Returns whether the server said what happened meanwhile.
     pub(crate) async fn note_online(&self, active: &Arc<Active>) -> bool {
         self.look_how_long(active).await;
+        if crate::clock::is_far_off() {
+            self.emit("app.wrong_date", json!({ "connects": true }));
+        }
         self.look_how_long_files_last(active).await;
         self.look_who_signed_in(active).await;
         let answer = crate::own::ask_what_happened(&active.client).await;

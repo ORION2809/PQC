@@ -3,7 +3,7 @@ import { run } from './engine'
 import { inCall, leaveCall } from './call'
 import { inUse } from './media'
 import { canLock, locksAfter } from './phase'
-import { lockAfter, refresh, ringing, shutUntil, unsaved } from './store'
+import { captionsStay, lockAfter, refresh, ringing, shutUntil, unsaved } from './store'
 import { whenHidden } from './system'
 import type { AppState } from './types'
 
@@ -17,6 +17,7 @@ export const unlock = async (passcode: string) => {
 }
 
 export async function lockNow() {
+  captionsStay()
   const draft = unsaved()
   // Its goodbye can take a while on a slow line, and nobody should be heard until it's through.
   if (inCall()) void leaveCall()

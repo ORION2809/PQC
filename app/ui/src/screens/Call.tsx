@@ -95,6 +95,8 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
       removeEventListener('focus', look)
     }
   }, [seen])
+  /** In a group two people can start the same call at the same moment, and both ring. */
+  const together = () => ringing.get().filter((one) => one === ring || (one.room === ring.room && rooms.get()?.find((room) => room.id === ring.room)?.direct === false))
   const busy = usePart(call, (now) => now !== null)
   // It would be heard in a voice message that somebody speaks at this moment.
   const [speaking] = useState(() => VoiceRecorder.running > 0)
@@ -114,6 +116,8 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
       wasMissed = true
       stopRinging(ring)
       const about = chat()
+      // Two people started it at the same moment, and the other one still rings.
+      if (about?.direct === false && ringing.get().some((one) => one.room === ring.room)) return
       // In a group the others can be in it, and then nobody has missed it yet.
       const goesOn = about?.direct === false && talking
       say(goesOn ? `The call in ${ring.room_name} goes on. You can still join it.` : `Missed call from ${ring.room_name}`)
@@ -230,7 +234,7 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
     const twice = now.some(({ user, since }) => user === ring.me && since > ring.began - 5000)
     // Declined meanwhile, here or elsewhere, or it has stopped.
     if (!ringing.get().includes(ring)) return
-    stopRinging(ring)
+    for (const one of together()) stopRinging(one)
     if (!there) return say('The call is over.')
     if (!room) return say('This call can’t be answered here.', 'error')
     // The call would be behind them.
@@ -251,8 +255,10 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
         <small>{room && !room.direct ? `${caller ? `${caller} (${ring.from})` : ring.from} calls the group${ring.video ? ' with video' : ''}` : `${ring.video ? 'Video call' : 'Voice call'} · ${ring.from}`}</small>
       </span>
       <Round icon={<PhoneOff size={22} />} label="Decline" look="end" early={early} onClick={() => {
-        stopRinging(ring)
-        void run('calls.decline', { room: ring.room, event: ring.event }).catch(() => {})
+        for (const one of together()) {
+          stopRinging(one)
+          void run('calls.decline', { room: one.room, event: one.event }).catch(() => {})
+        }
       }} />
       <Round icon={ring.video ? <Video size={22} /> : <Phone size={22} />} label="Answer" look="go" early={early} onClick={() => answer(ring.video)} />
     </dialog>
@@ -448,7 +454,10 @@ function SmallCall({ now }: { now: Call }) {
   const others = now.seats.filter((seat) => !seat.me)
   // What goes out is said first. The buttons for it aren't here.
   const sends = now.screen ? ' · Screen shared' : now.camera ? ' · Camera on' : ''
-  const only = now.direct || !others.length ? '' : others.length === 1 ? ` · ${nameIn(now, others[0])}` : ` · ${others.length} others`
+  // One person can be there with a phone and a laptop.
+  const people = new Set(others.map((seat) => seat.user))
+  for (const seat of now.seats) if (seat.me) people.delete(seat.user)
+  const only = now.direct || !people.size ? '' : people.size === 1 ? ` · ${nameIn(now, others.find((seat) => people.has(seat.user))!)}` : ` · ${people.size} others`
   // What the large window would show: a screen first, the picked one or the newest, and then whoever speaks.
   const newest = [...view.order].reverse()
   const shares = others.filter((seat) => seat.open && seat.screen).sort((a, b) => Number(b.identity === view.picked) - Number(a.identity === view.picked) || newest.indexOf(a.identity) - newest.indexOf(b.identity))

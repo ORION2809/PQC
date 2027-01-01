@@ -174,9 +174,11 @@ const FROM_RIGHT = /[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Scrip
 /** Whether a text is written from right to left, as in Arabic and Hebrew. Its first letter says it. */
 export const direction = (text: string | null | undefined) => (FROM_RIGHT.test(LETTER.exec(text ?? '')?.[0] ?? '') ? ('rtl' as const) : undefined)
 
+/** Letters with a stroke are letters of their own, and a phone writes another apostrophe than a computer. */
+const ALIKE: Record<string, string> = { ı: 'i', ø: 'o', ł: 'l', đ: 'd', ß: 'ss', æ: 'ae', œ: 'oe', ð: 'd', þ: 'th', '\u2018': "'", '\u2019': "'", '\u02bc': "'" }
 /** For a search by name: “Jose” finds José, and “istanbul” finds İstanbul. Signs that make another word, as in Hindi, stay. */
 export const folded = (text: string) =>
-  text.normalize('NFKD').replace(/[\u0300-\u036f\u064b-\u065f\u0670]/g, '').toLowerCase().replace(/[\u0300-\u036f]/g, '').replaceAll('ı', 'i').normalize('NFC')
+  text.normalize('NFKD').replace(/[\u0300-\u036f\u064b-\u065f\u0670]/g, '').toLowerCase().replace(/[\u0300-\u036f]/g, '').replace(/[ıøłđßæœðþ\u2018\u2019\u02bc]/g, (letter) => ALIKE[letter]).normalize('NFC')
 
 /** Whether a name has all the words that somebody typed, in any order. */
 export const isCalled = (wanted: string, ...names: (string | null | undefined)[]) => {
@@ -187,9 +189,15 @@ export const isCalled = (wanted: string, ...names: (string | null | undefined)[]
 /** The part of a text where a word stands that was looked for, for a place where only the beginning fits. */
 export function around(text: string, query: string): string {
   const typed = folded(query.trim().split(/\s+/)[0] ?? '')
-  const word = typed.replace(/^[\p{P}\p{S}]+/u, '').replace(/[\p{P}\p{S}]+$/u, '') || typed
+  let word = typed.replace(/^[\p{P}\p{S}]+/u, '').replace(/[\p{P}\p{S}]+$/u, '') || typed
   const parts = text.split(/(\s+)/)
-  const at = word ? parts.findIndex((part) => folded(part).includes(word)) : -1
+  const find = () => (word ? parts.findIndex((part) => folded(part).includes(word)) : -1)
+  let at = find()
+  // “follow-up” finds “follow up” too.
+  if (at < 0) {
+    word = (word.match(/[\p{L}\p{M}\p{N}]+/gu) ?? []).sort((a, b) => b.length - a.length)[0] ?? ''
+    at = find()
+  }
   const part = parts[at] ?? ''
   // Chinese, Japanese and Thai have no blanks. There the part begins a few letters before the word.
   if (part.length > 40) {
@@ -217,8 +225,10 @@ export const asWritten = (text: string) => saysNothing(text) ? '' : (/\n/.test(t
 export type Called = { user: string; names: string[] }
 const EAST = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u
 const ENDINGS = /^(님|씨|군|양|선배|쌤|은|는|이|가|을|를|과|와|도|의|께|에게|한테|さん|さま|様|くん|君|ちゃん|先生|氏)/u
+/** A keyboard for Chinese or Japanese writes a wide one. */
+const plainAt = (text: string) => text.replaceAll('＠', '@')
 /** The word after an “@” right before the cursor. In many scripts a vowel is a sign of its own (\p{M}). */
-export const askedFor = (before: string) => /(?:^|[^\p{L}\p{M}\p{N}/._-]|[\ufe0f\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])@([\p{L}\p{M}\p{N}_.'\u2019\u02bc\u200c\u200d-]*)$/u.exec(before)?.[1]
+export const askedFor = (before: string) => /(?:^|[^\p{L}\p{M}\p{N}/._-]|[\ufe0f\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])[@＠]([\p{L}\p{M}\p{N}_.'\u2019\u02bc\u200c\u200d-]*)$/u.exec(before)?.[1]
 
 /** Whether one of its words begins that way, or a part of it in the scripts that have no blanks between them. */
 export function hasWord(name: string, word: string) {
@@ -236,7 +246,7 @@ export const byName = (one: string, other: string) => folded(one).localeCompare(
  *  with the older one: that's the word behind an “@” that is left over, if there are as many as there are people.
  *  `answered`: whoever is answered is named without standing in the text. */
 export function calledThen(text: string, users: string[], namesOf: (user: string) => string[], answered?: string): Map<string, string> {
-  const lower = text.toLowerCase()
+  const lower = plainAt(text).toLowerCase()
   const then = new Map<string, string>()
   for (const user of users) {
     const name = namesOf(user).find((one) => one && lower.includes(`@${one.toLowerCase()}`))
@@ -245,7 +255,7 @@ export function calledThen(text: string, users: string[], namesOf: (user: string
   const others = users.filter((user) => !then.has(user) && user !== answered)
   if (!others.length) return then
   const known = [...then.values()].map((name) => name.toLowerCase())
-  const left = [...text.matchAll(/(^|[^\p{L}\p{M}\p{N}/])@([\p{L}\p{M}\p{N}_.-]*[\p{L}\p{M}\p{N}_])/gu)]
+  const left = [...plainAt(text).matchAll(/(^|[^\p{L}\p{M}\p{N}/])@([\p{L}\p{M}\p{N}_.-]*[\p{L}\p{M}\p{N}_])/gu)]
     .filter(({ index, 1: before }) => !known.some((name) => lower.startsWith(name, index + before.length + 1)))
     .map(([, , word]) => word)
   const words = [...new Set(left)]
@@ -276,7 +286,7 @@ export function mentionedIn(text: string, picked: Called[], people: Called[]): s
   const ends = (name: string, rest: string) =>
     !/^[\p{L}\p{M}\p{N}]/u.test(rest) || (EAST.test(rest) && (!EAST.test(name.at(-1)!) || chosen.has(name) || ENDINGS.test(rest)))
   const found = new Set<string>()
-  const lower = text.normalize('NFC').toLowerCase()
+  const lower = plainAt(text).normalize('NFC').toLowerCase()
   for (let at = lower.indexOf('@'); at >= 0; at = lower.indexOf('@', at + 1)) {
     // In Chinese and Japanese there's no space before it.
     const before = lower.slice(Math.max(0, at - 2), at)

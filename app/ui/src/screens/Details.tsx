@@ -186,7 +186,7 @@ export function Details({ room, info, problem, onChange, onClose }: { room: Room
       )}
       {asking === 'leave' && (
         <Confirm title={gone ? 'Delete this chat?' : 'Leave this group?'} action={gone ? 'Delete' : 'Leave'} danger onDone={(yes) => (yes ? leave() : setAsking(null))}>
-          <p>{room.over ? 'It goes from your devices.' : info.direct ? 'It goes from your devices. The other person keeps their copy, sees that you left, and can’t write to you there any more.' : 'You won’t get new messages from it, and it goes from your devices.'}{heir && ` You’re its only admin, so ${heir.name ?? shortName(heir.user_id)} becomes one.`}</p>
+          <p>{room.over ? 'It goes from your devices.' : info.direct ? 'It goes from your devices. The other person keeps their copy, sees that you left, and can’t write to you there any more.' : 'You won’t get new messages from it, and it goes from your devices.'}{heir && ` You’re its only admin, so ${heir.name ? `${heir.name} (${heir.user_id})` : heir.user_id} becomes one.`}</p>
         </Confirm>
       )}
       {asking === 'block' && other && (
@@ -205,7 +205,7 @@ export function Details({ room, info, problem, onChange, onClose }: { room: Room
           if (yes) await setRole(asking.steps, !asking.steps.me)
           over()
         }}>
-          <p>{asking.steps.me ? 'Only another admin can make you one again.' : 'They can add and remove people, and change everything about this group. An admin can’t always take that back.'}</p>
+          <p>{asking.steps.me ? 'Only another admin can make you one again.' : <><span className="mono">{asking.steps.user_id}</span> can then add and remove people, and change everything about this group. An admin can’t always take that back.</>}</p>
         </Confirm>
       )}
       {asking && typeof asking === 'object' && 'blocks' in asking && (

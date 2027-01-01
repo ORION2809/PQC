@@ -357,7 +357,9 @@ impl Engine {
                     active.news.missed();
                     active.sync.start().await;
                 }
-                Some(self.state().await?)
+                let state = self.state().await?;
+                self.emit("app.state", &state);
+                Some(state)
             }
             "account.register" => {
                 Box::pin(self.register(parse(args)?)).await?;
@@ -371,7 +373,7 @@ impl Engine {
             "account.server_keeps" => {
                 let active = self.active().await?;
                 let days = self.server_kept(&active).await;
-                Some(json!({ "days": days }))
+                Some(json!({ "days": days, "now": crate::clock::there() }))
             }
             // The newest version of the app that people can get, if the server says so.
             "app.newest" => {
@@ -585,10 +587,10 @@ impl Engine {
                 // Whoever has signed in meanwhile, with the old one.
                 if sign_out_others && let Err(error) = self.sign_out_others_of(&client, &new).await
                 {
-                    tracing::warn!("The other devices are still signed in: {error}");
+                    tracing::warn!("Nobody knows who signed in meanwhile: {error}");
                     return Err(Error::new(
                         "others_stay",
-                        "Your password is changed, but your other devices are still signed in. Remove them under Devices.",
+                        "Your password is changed, and your other devices are signed out. Nacre couldn’t check whether one signed in just then, so look under Devices.",
                     ));
                 }
                 done()
@@ -1026,8 +1028,10 @@ impl Engine {
             // An address that was typed in full is only asked with the first question.
             if known.is_none()
                 && let Ok(client) = &client
+                && let Err(error) = client.server_versions().await
+                && is_timeout(&error)
             {
-                let _ = client.server_versions().await;
+                return Err(ClientBuildError::Http(error));
             }
             client
         };
@@ -1038,7 +1042,9 @@ impl Engine {
                 "Nothing answers there. Check the address and your connection.",
             )
         })?;
-        if client.is_err() && crate::http::is_read_along_to(&url).await {
+        // Whoever reads along answers, and the two questions about it would wait as long again.
+        let silent = matches!(&client, Err(ClientBuildError::Http(error)) if is_timeout(error));
+        if client.is_err() && !silent && crate::http::is_read_along_to(&url).await {
             return Err(Error::new(
                 "read_along",
                 "Something between this device and the server opens the encrypted connection, so Nacre doesn’t connect.",
@@ -1247,7 +1253,7 @@ impl Engine {
                 keep(None);
                 return Err(Error::new(
                     "needs_invite_code",
-                    "That invite code doesn’t work.",
+                    "That invite code doesn’t work. It may be used up or too old, so ask for a new one.",
                 ));
             }
             let flows: Vec<Vec<&str>> = info
@@ -1788,6 +1794,7 @@ impl Engine {
             renamed: Default::default(),
             may_have: crate::sent::may_have(&client).await,
             rules: Default::default(),
+            has_history: Default::default(),
             reads: crate::reads::Reads::load(&client).await,
             flips: crate::flips::Flips::load(&client).await,
             tasks: Default::default(),
@@ -2235,6 +2242,8 @@ impl Engine {
                     let look = async {
                         if crate::http::is_read_along(&server).await {
                             engine.emit("app.read_along", server.host_str().unwrap_or_default());
+                        } else if crate::http::is_out_of_date(&server).await {
+                            engine.emit("app.wrong_date", json!({ "connects": false }));
                         }
                         tokio::time::sleep(Duration::from_secs(60)).await;
                     };
@@ -2646,6 +2655,14 @@ fn is_short(passcode: &str) -> bool {
 
 fn not_proven() -> Error {
     Error::new("needs_proof", "Enter your password first.")
+}
+
+fn is_timeout(error: &matrix_sdk::HttpError) -> bool {
+    match error {
+        matrix_sdk::HttpError::Reqwest(error) => error.is_timeout(),
+        matrix_sdk::HttpError::Cached(error) => is_timeout(error),
+        _ => false,
+    }
 }
 
 fn code_of(error: &matrix_sdk::HttpError) -> String {

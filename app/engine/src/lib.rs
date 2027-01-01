@@ -184,6 +184,8 @@ pub(crate) struct Active {
     pub may_have: std::sync::Mutex<sent::MayHave>,
     /// A chat was muted or not, and the server's rule doesn't say so yet.
     pub rules: Arc<tokio::sync::Notify>,
+    /// Whether all that the server still has of the chats is on this device.
+    pub has_history: std::sync::atomic::AtomicBool,
     pub reads: reads::Reads,
     pub flips: flips::Flips,
     tasks: std::sync::Mutex<Vec<AbortHandle>>,
