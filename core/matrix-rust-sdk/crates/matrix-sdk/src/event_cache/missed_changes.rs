@@ -228,6 +228,8 @@ impl EventCacheInner {
         for _ in 0..REQUESTS {
             let mut options = MessagesOptions::backward().from(token.as_deref());
             options.limit = EVENTS.into();
+            // Whoever else writes much doesn't use these requests up.
+            options.filter.senders = Some(vec![user.clone()]);
             let answer = room
                 .messages(options)
                 .await

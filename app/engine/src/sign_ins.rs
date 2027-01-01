@@ -13,7 +13,8 @@ const KEY: &[u8] = b"nacre.sign_ins";
 const SIGN_INS: &str = "io.github.orion2809.sign_ins";
 /// Whoever signs in on their own new device approves it meanwhile, and there's nothing to ask.
 const LATER: u64 = 10 * 60 * 1000;
-/// Nobody signs in that often.
+/// Nobody signs in that often. Those that are there still, those that are gone, and those of them that could read
+/// along have so many places each: whoever knows only the password could fill them before the one that matters.
 const MOST: usize = 50;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -104,12 +105,14 @@ impl Seen {
         });
         for (id, signed_in) in all {
             let is_known = self.known.get(&id).is_some_and(|at| signed_in <= *at);
-            if is_known || self.unclear.contains_key(&id) || self.unclear.len() >= MOST {
+            let listed = there.listed.get(&id);
+            let read = listed.is_none() && there.approved.contains(&id);
+            let alike = |one: &&One| (one.gone, one.read) == (listed.is_none(), read);
+            let is_full = || self.unclear.values().filter(alike).count() >= MOST;
+            if is_known || self.unclear.contains_key(&id) || is_full() {
                 continue;
             }
             self.known.remove(&id);
-            let listed = there.listed.get(&id);
-            let read = listed.is_none() && there.approved.contains(&id);
             let one = One {
                 at: if signed_in == 0 { now } else { signed_in },
                 name: listed.cloned().flatten(),
@@ -118,6 +121,17 @@ impl Seen {
                 denied: false,
             };
             self.unclear.insert(id, one);
+        }
+        // Those that were there sign out one after the other.
+        for read in [false, true] {
+            let alike = |one: &One| one.gone && one.read == read;
+            let all = self.unclear.iter().filter(|(_, one)| alike(one));
+            let mut all: Vec<_> = all.map(|(id, one)| (one.at, id.clone())).collect();
+            all.sort_unstable();
+            for (at, id) in all.into_iter().skip(MOST) {
+                self.unclear.remove(&id);
+                self.known.insert(id, at);
+            }
         }
     }
 
@@ -185,7 +199,9 @@ async fn signed_in(
         .filter_map(|(id, at)| Some((id.into(), at.as_u64()?)));
     let approved = said["approved"].as_array().cloned().unwrap_or_default();
     let approved = approved.iter().filter_map(Value::as_str).map(Into::into);
-    Ok((all.take(MOST).collect(), approved.take(MOST).collect()))
+    // The server keeps so many of both kinds.
+    let most = 2 * MOST;
+    Ok((all.take(most).collect(), approved.take(most).collect()))
 }
 
 pub(crate) async fn answer(
@@ -276,6 +292,32 @@ mod tests {
         seen.to_ask_about(now)
             .map(|(id, one)| (id.as_str(), one.gone))
             .collect()
+    }
+
+    /// Whoever knows the password signs in and out as often as they like.
+    #[test]
+    fn many_sign_ins_hide_none_that_matters_more() {
+        let mut seen = Seen::first(&there(["PHONE"]));
+        let gone = |n: u64| (format!("GONE{n}").into(), 1_000 + n);
+        let mut now = there(["PHONE"]);
+        now.signed_in = (0..100).map(gone).collect();
+        seen.look(&now, &ids(["PHONE"]), &BTreeMap::new(), 2_000);
+        assert_eq!(asked(&seen, LATER * 2).len(), MOST);
+        now.listed.insert("THERE".into(), None);
+        now.signed_in.insert("READ".into(), 1_500);
+        now.approved.insert("READ".into());
+        seen.look(&now, &ids(["PHONE"]), &BTreeMap::new(), 2_000);
+        let all = asked(&seen, LATER * 2);
+        assert_eq!(all.len(), MOST + 2);
+        assert!(all.contains(&("THERE", false)) && all.contains(&("READ", true)));
+
+        // Fifty that are there go at once, and the list doesn't grow with each such time.
+        now.listed.clear();
+        now.signed_in.insert("THERE".into(), 1);
+        seen.look(&now, &ids(["PHONE"]), &BTreeMap::new(), 2_000);
+        let all = asked(&seen, LATER * 2);
+        assert_eq!(all.len(), MOST + 1);
+        assert!(all.contains(&("READ", true)));
     }
 
     #[test]

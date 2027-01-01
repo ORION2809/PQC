@@ -118,6 +118,7 @@ fn note_over(
     over: &std::sync::Mutex<VecDeque<(OwnedEventId, OwnedUserId)>>,
     event: OwnedEventId,
     by: &UserId,
+    own: Option<&UserId>,
 ) {
     let mut over = over.lock().expect("not poisoned");
     // Nobody pushes out what the others said.
@@ -128,7 +129,9 @@ fn note_over(
         over.remove(oldest);
     }
     if over.len() == MOST_OVER {
-        over.pop_front();
+        // What the user said on another device stays longest, or it would ring here again.
+        let others = over.iter().position(|(_, user)| Some(&**user) != own);
+        over.remove(others.unwrap_or(0));
     }
     over.push_back((event, by.to_owned()));
 }
@@ -1788,7 +1791,8 @@ impl Engine {
                     && kind.as_deref() == Some(DECLINE_EVENT)
                     && let Ok(Some(declined)) = message.raw.get_field::<Declined>("content")
                 {
-                    note_over(&EARLY_OVER, declined.event, &info.sender);
+                    let own = active.client.user_id();
+                    note_over(&EARLY_OVER, declined.event, &info.sender, own);
                 }
                 let is_early = is_early && kind.as_deref() == Some(RING_EVENT);
                 let rings = &active.early_rings;
@@ -1837,11 +1841,6 @@ impl Engine {
             user: info.sender.clone(),
             device: info.sender_device.clone().ok_or("its device isn’t known")?,
         };
-        // They're looked at one by one, and somebody else's ring can be behind them.
-        let words = &active.call_words;
-        if !words.may(&sender.user, Instant::now(), WORDS_A_MINUTE, MINUTE) {
-            return Err("its sender says too much");
-        }
         if crate::devices::is_out(&active.client, &sender.user, &sender.device).await {
             return Err("its device was removed");
         }
@@ -1854,6 +1853,12 @@ impl Engine {
             if is_unclear(&active.client, &device).await {
                 return Err("the user hasn’t said that its device is theirs");
             }
+        }
+        // They're looked at one by one, and somebody else's ring can be behind them. What a device says that was removed
+        // doesn't count, or it could silence the others of the same person.
+        let words = &active.call_words;
+        if !words.may(&sender.user, Instant::now(), WORDS_A_MINUTE, MINUTE) {
+            return Err("its sender says too much");
         }
         let malformed = "it has the wrong form";
         let room = raw
@@ -1913,7 +1918,8 @@ impl Engine {
             Some(DECLINE_EVENT) => {
                 let declined: Declined =
                     raw.get_field("content").ok().flatten().ok_or(malformed)?;
-                note_over(&OVER, declined.event.clone(), &sender.user);
+                let own = active.client.user_id();
+                note_over(&OVER, declined.event.clone(), &sender.user, own);
                 self.emit(
                     "calls.declined",
                     json!({
@@ -2508,6 +2514,23 @@ mod tests {
     use matrix_sdk::ruma::{room_id, user_id};
 
     use super::*;
+
+    #[test]
+    fn what_the_user_declined_isnt_pushed_out() {
+        let over = std::sync::Mutex::new(VecDeque::new());
+        let own = user_id!("@me:x");
+        let say = |n: usize, by: &UserId| {
+            let event = format!("$e{n}").try_into().unwrap();
+            note_over(&over, event, by, Some(own));
+        };
+        say(0, own);
+        for n in 1..200 {
+            say(n, &UserId::parse(format!("@u{}:x", n % 40)).unwrap());
+        }
+        let over = over.lock().unwrap();
+        assert_eq!(over.len(), MOST_OVER);
+        assert!(over.iter().any(|(event, by)| event == "$e0" && by == own));
+    }
 
     #[test]
     fn a_ticket_service_that_starts_anew_isnt_a_server_without_calls() {

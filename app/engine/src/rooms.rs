@@ -1,7 +1,7 @@
 //! The chat list, making and changing chats, and people.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::{
         Arc, LazyLock, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
@@ -2239,12 +2239,15 @@ pub(crate) async fn list(
 }
 
 /// Anybody with an account can send thousands of them, and the whole list goes out at every change. The next ones come
-/// up as these are answered.
+/// up as these are answered. Those of people with whom the user has a chat always have room.
 fn only_some_invitations(rooms: &mut Vec<Value>) {
     /// Of one person. One more than the screen shows, so that it knows that there are more.
     const OF_ONE: usize = 4;
     const OF_ALL: usize = 60;
     let (mut of, mut all) = (HashMap::<String, usize>::new(), 0);
+    let chats = rooms.iter().filter(|room| room["invited"] != true);
+    let contacts = chats.filter_map(|room| Some(room["contact"].as_str()?.to_owned()));
+    let contacts: HashSet<_> = contacts.collect();
     rooms.retain(|room| {
         if room["invited"] != true {
             return true;
@@ -2252,6 +2255,9 @@ fn only_some_invitations(rooms: &mut Vec<Value>) {
         let who = room["inviter"]["user_id"].as_str().unwrap_or_default();
         let of = of.entry(who.to_owned()).or_default();
         *of += 1;
+        if contacts.contains(who) {
+            return *of <= OF_ONE;
+        }
         all += usize::from(*of <= OF_ONE);
         *of <= OF_ONE && all <= OF_ALL
     });
@@ -4510,6 +4516,9 @@ mod tests {
         rooms.push(one("@ann:x", true));
         rooms.extend((0..200).map(|n| one(&format!("@spam{n}:x"), true)));
         rooms.push(one("", false));
+        // Somebody the user knows, further down.
+        rooms.push(json!({ "invited": false, "contact": "@cid:x" }));
+        rooms.push(one("@cid:x", true));
         super::only_some_invitations(&mut rooms);
         let of = |who: &str| {
             rooms
@@ -4518,8 +4527,14 @@ mod tests {
                 .count()
         };
         assert_eq!(
-            (of("@spam:x"), of("@ann:x"), of(""), rooms.len()),
-            (4, 1, 1, 61)
+            (
+                of("@spam:x"),
+                of("@ann:x"),
+                of(""),
+                of("@cid:x"),
+                rooms.len()
+            ),
+            (4, 1, 1, 1, 63)
         );
         assert_eq!(super::shortened("ä".repeat(60_000)).chars().count(), 256);
         assert_eq!(super::shortened("Garden".to_owned()), "Garden");

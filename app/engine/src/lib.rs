@@ -66,7 +66,7 @@ use std::{
 use futures_util::future::BoxFuture;
 use matrix_sdk::{
     Client,
-    ruma::{OwnedRoomId, OwnedUserId},
+    ruma::{OwnedRoomId, OwnedTransactionId, OwnedUserId},
 };
 use matrix_sdk_ui::sync_service::SyncService;
 use serde::{Serialize, de::DeserializeOwned};
@@ -195,6 +195,8 @@ pub(crate) struct Active {
     pub renamed: names::Renamed,
     /// Who may have the words of a message though they came after it, because the user said so.
     pub may_have: std::sync::Mutex<sent::MayHave>,
+    /// When the user said that whoever joined meanwhile may have this message, too. After a restart they're asked anew.
+    pub agreed: std::sync::Mutex<HashMap<OwnedTransactionId, u64>>,
     /// A chat was muted or not, and the server's rule doesn't say so yet.
     pub rules: Arc<tokio::sync::Notify>,
     /// Whether all that the server still has of the chats is on this device.

@@ -3,7 +3,7 @@
 set -uo pipefail
 [ "$(id -u)" = 0 ] || { echo "Only for root: sudo nacre-check"; exit 1; }
 name=$(< /etc/nacre/name)
-if [ -f /etc/nacre/answers ]; then set -a; . /etc/nacre/answers; set +a; fi
+if [ -f /etc/nacre/answers ]; then set -a; . /etc/nacre/answers 2> /dev/null; set +a; fi
 bad=0
 # Somebody looks at it, and it takes a moment.
 [ ! -t 1 ] || echo "nacre-check: one moment"
@@ -11,6 +11,7 @@ wrong() { echo "nacre-check: $*"; bad=1; }
 # Something to do, though everything runs. nacre-update doesn't go back to another version for that.
 said=''
 tell() { echo "nacre-check: $*"; said=yes; }
+[ ! -f /etc/nacre/answers ] || amiss=$(LC_ALL=C bash -euc '. /etc/nacre/answers' 2>&1 > /dev/null) || tell "Something is wrong in /etc/nacre/answers, and nacre-update goes by the ones from before: $amiss"
 ask() { curl -s -o /dev/null -w '%{http_code}' --max-time 20 --resolve "$name:443:127.0.0.1" "$@"; }
 
 for _ in $(seq 60); do

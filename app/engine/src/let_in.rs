@@ -1729,6 +1729,26 @@ pub(crate) async fn let_in_at(room: &Room, user: &UserId) -> u64 {
     all_let_in_at(room).await.get(user).copied().unwrap_or(0)
 }
 
+/// Whether somebody was let into this group after that, and came after it. Let in alone could be the word of somebody's
+/// app that was behind, and the server alone says only when they came.
+pub(crate) async fn has_somebody_joined_since(room: &Room, then: u64) -> Result<bool> {
+    let let_in = all_let_in_at(room).await;
+    let later = |at: u64| at > then.saturating_add(CLOCKS_DIFFER);
+    for (user, at) in let_in {
+        if !later(at) || user == room.own_user_id() {
+            continue;
+        }
+        let member = room.get_member_no_sync(&user).await?;
+        let is_here = member.filter(|one| {
+            [MembershipState::Join, MembershipState::Invite].contains(one.membership())
+        });
+        if is_here.as_ref().and_then(since).is_some_and(later) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(crate) async fn all_let_in_at(room: &Room) -> BTreeMap<OwnedUserId, u64> {
     let book = load::<Book>(&room.client(), &key(room)).await;
     book.map(|book| book.words.at).unwrap_or_default()

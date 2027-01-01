@@ -348,6 +348,13 @@ took = [ask("POST", f"{CLIENT}/keys/claim", take, thief["access_token"]) for _ i
 fits({status for status, _ in took} == {200} and sum(bool(answer["one_time_keys"]) for _, answer in took) == 21, "nobody with only the password takes all keys of the owner's phone", sum(bool(answer.get("one_time_keys")) for _, answer in took))
 fits(may("GET", "account/whoami", None) == 200 and may("POST", "keys/query", {"device_keys": {}}) == 200, "a device that nobody approved can look")
 fits(may("POST", "delete_devices", uia | {"devices": []}) == 200, "and whether the password is right")
+# Or somebody has the phone itself. Its owner removes it, and no number of wrong passwords there keeps them from that.
+_, guesses = come(login)
+guessed = {"auth": uia["auth"] | {"password": "not this one"}, "devices": [guesses["device_id"]]}
+found = [ask("POST", f"{CLIENT}/delete_devices", guessed, guesses["access_token"])[0] for _ in range(8)]
+fits(found[0] == 401 and found[-1] == 429, "nobody tries passwords without an end there", found)
+said = ask("POST", f"{CLIENT}/delete_devices", uia | {"devices": ["NOBODY"]}, ben["access_token"])
+fits(said[0] == 200, "and the owner's own devices don't notice", said)
 fits(may("PUT", "sendToDevice/m.dummy/1", {"messages": {ben["user_id"]: {"*": {}}}}) == 200, "and ask the others to approve it")
 for method, path, body, words in [
     ("POST", "delete_devices", uia | {"devices": [ben["device_id"]]}, "but signs out no other device"),
@@ -471,6 +478,74 @@ fits({says(the_same) for _ in range(12)} == {200}, "a device may bring its keys 
 found = [says(of_device(her_own, ann)) for _ in range(10)]
 fits(found[:4] == [200] * 4 and found[-1] == 429, "nobody has it fetched anew all day", found)
 fits(ask("POST", f"{CLIENT}/keys/upload", {"one_time_keys": {}}, ann["access_token"])[0] == 200, "and the rest goes on")
+
+
+# The same at the sign-in, for whoever knows an address.
+def signs_in(address, password):
+    way = http.client.HTTPConnection("127.0.0.1", 8009, timeout=60)
+    way.request("POST", f"{CLIENT}/login", json.dumps(login | {"password": password}), {"Content-Type": "application/json", "X-Forwarded-For": address})
+    answer = way.getresponse()
+    token = json.loads(answer.read()).get("access_token")
+    if token:
+        way.request("GET", f"{CLIENT}/account/whoami", headers={"Authorization": f"Bearer {token}", "X-Forwarded-For": address})
+        way.getresponse().read()
+    return answer.status
+
+
+found = [signs_in("198.51.100.7", "not this one") for _ in range(6)]
+fits(found[0] == 403 and found[-1] == 429, "nobody guesses passwords without an end", found)
+fits(signs_in("198.51.100.8", "a long pass phrase") == 200, "and the next network doesn't notice")
+many = [f"198.51.101.{i}" for i in range(1, 41)]
+found = collections.Counter(signs_in(one, "not this one") for one in many * 3)
+time.sleep(7)
+found += collections.Counter(signs_in(one, "not this one") for one in many)
+fits(found[403] > 90 and found[429] > 20, "nor with many networks", found)
+fits(signs_in("198.51.100.8", "a long pass phrase") == 200, "where somebody was before they still get in")
+fits(signs_in("198.51.102.1", "a long pass phrase") == 200, "and on a new network too")
+found = collections.Counter(signs_in(f"198.51.103.{i // 2 + 1}", "a long pass phrase") for i in range(30))
+fits(found == {200: 30} and signs_in("198.51.100.8", "a long pass phrase") == 200, "nor keeps somebody who knows it them out with many sign-ins", found)
+guessed = {"auth": uia["auth"] | {"identifier": {"type": "m.id.user", "user": ann["user_id"]}}, "devices": ["NOBODY"]}
+said = ask("POST", f"{CLIENT}/delete_devices", guessed, ben["access_token"])
+fits(said[0] == 403, "and nobody tries somebody else's password there", said)
+guessed["auth"] |= {"identifier": uia["auth"]["identifier"], "user": ann["user_id"]}
+said = ask("POST", f"{CLIENT}/delete_devices", guessed, ben["access_token"])
+fits(said == (403, {"errcode": "M_FORBIDDEN", "error": "That isn't you"}), "in no form", said)
+# Who isn't in a chat invites nobody there, and uses up nothing with it.
+
+
+def invites_from(token, who):
+    way = http.client.HTTPConnection("127.0.0.1", 8008, timeout=60)
+    way.request("POST", f"{here}/invite", json.dumps({"user_id": who}), {"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
+    answer = way.getresponse()
+    answer.read()
+    return answer.status
+
+
+found = {invites_from(cid["access_token"], carl["user_id"]) for _ in range(230)}
+fits(found == {403}, "nobody invites into somebody else's chat", found)
+fits(invites_from(ann["access_token"], carl["user_id"]) == 200, "and those who are in it can go on")
+# Nobody takes all places for files.
+stalled = []
+for i in range(60):
+    one = socket.create_connection(("127.0.0.1", 8009), 10)
+    one.sendall(f"POST {UPLOAD} HTTP/1.1\r\nHost: {NAME}\r\nX-Forwarded-For: 198.18.{i}.1\r\nAuthorization: Bearer syt_eA_x\r\nContent-Type: image/png\r\nContent-Length: 90000\r\n\r\nx".encode())
+    stalled.append(one)
+said = stalled[0].recv(4096)
+fits(b" 401 " in said and b"M_UNKNOWN_TOKEN" in said, "whoever has no sign-in hears so before the file is there", said)
+one = socket.create_connection(("127.0.0.1", 8009), 10)
+one.sendall(f"POST {UPLOAD} HTTP/1.1\r\nHost: {NAME}\r\nX-Forwarded-For: 198.18.98.1\r\nAuthorization: Bearer {guesses['access_token']}\r\nContent-Type: image/png\r\nContent-Length: 90000\r\n\r\nx".encode())
+stalled.append(one)
+said = one.recv(4096)
+fits(b" 403 " in said and b"M_NACRE_NOT_APPROVED" in said, "nor does a device that nobody approved send one", said)
+for i in range(8):
+    one = socket.create_connection(("127.0.0.1", 8009), 10)
+    one.sendall(f"POST {UPLOAD} HTTP/1.1\r\nHost: {NAME}\r\nX-Forwarded-For: 198.18.99.1\r\nAuthorization: Bearer {ben['access_token']}\r\nContent-Type: image/png\r\nContent-Length: 90000\r\n\r\nx".encode())
+    stalled.append(one)
+time.sleep(2)
+fits(ask("POST", UPLOAD, picture(), ben["access_token"])[0] == 429, "one person has a few under way at once")
+fits(ask("POST", UPLOAD, picture(), ann["access_token"])[0] == 200, "and the others still send theirs")
+for one in stalled:
+    one.close()
 
 
 # Files have an end for each person already.

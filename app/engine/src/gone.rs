@@ -18,12 +18,12 @@ use matrix_sdk::{
     ruma::{
         OwnedEventId, OwnedRoomId,
         api::client::membership::{forget_room, joined_rooms},
-        events::{AnyToDeviceEventContent, room::message::RoomMessageEventContent, tag::TagName},
+        events::{room::message::RoomMessageEventContent, tag::TagName},
         serde::Raw,
     },
     send_queue::{LocalEcho, LocalEchoContent},
 };
-use matrix_sdk_base::crypto::{CollectStrategy, olm::WRITTEN};
+use matrix_sdk_base::crypto::olm::WRITTEN;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

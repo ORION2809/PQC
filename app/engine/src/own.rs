@@ -1965,25 +1965,49 @@ async fn keep_for_later(
     let early = early.and_then(|early| serde_json::from_slice::<Early>(&early).ok());
     let mut early = early.unwrap_or_default();
     early.entry(room).or_default().extend(deletions);
-    let mut too_many = early.values().map(Vec::len).sum::<usize>();
-    while too_many > MOST_EARLY {
-        tracing::warn!(
-            "Another device knows of too many deleted messages in chats that aren't here"
-        );
-        // The oldest of them go.
-        let mut times: Vec<_> = early.values().flatten().map(|one| one.at).collect();
-        times.sort_unstable();
-        let until = times[too_many - MOST_EARLY - 1];
-        early
-            .values_mut()
-            .for_each(|all| all.retain(|one| one.at > until));
-        early.retain(|_, all| !all.is_empty());
-        too_many = early.values().map(Vec::len).sum();
-    }
+    make_room(&mut early, MOST_EARLY);
     store
         .set_custom_value(EARLY, serde_json::to_vec(&early)?)
         .await?;
     Ok(())
+}
+
+/// The oldest go, of whoever has the most of them in one chat. So nobody pushes out what others deleted.
+fn make_room(early: &mut Early, most: usize) {
+    let mut of: BTreeMap<(OwnedRoomId, OwnedUserId), Vec<_>> = BTreeMap::new();
+    for (room, all) in &*early {
+        for one in all {
+            let of = of.entry((room.clone(), one.by.clone())).or_default();
+            of.push((one.at, one.redaction.clone()));
+        }
+    }
+    let all: usize = of.values().map(Vec::len).sum();
+    if all <= most {
+        return;
+    }
+    tracing::warn!("Another device knows of too many deleted messages in chats that aren't here");
+    // So many of each stay that all of them fit.
+    let (mut each, mut too_many) = (0, most + 1);
+    while each < too_many {
+        let next = (each + too_many).div_ceil(2);
+        if of.values().map(|of| of.len().min(next)).sum::<usize>() <= most {
+            each = next;
+        } else {
+            too_many = next - 1;
+        }
+    }
+    let gone: BTreeSet<_> = of
+        .into_iter()
+        .flat_map(|((room, _), mut of)| {
+            of.sort_unstable();
+            of.truncate(of.len().saturating_sub(each));
+            of.into_iter().map(move |(_, one)| (room.clone(), one))
+        })
+        .collect();
+    for (room, all) in &mut *early {
+        all.retain(|one| !gone.contains(&(room.clone(), one.redaction.clone())));
+    }
+    early.retain(|_, all| !all.is_empty());
 }
 
 async fn hear_early_deletions(client: &Client) -> Result<()> {
@@ -2101,6 +2125,37 @@ mod tests {
     use matrix_sdk::ruma::UserId;
 
     use super::*;
+
+    #[test]
+    fn nobody_pushes_out_what_somebody_else_deleted() {
+        let one = |by: &str, n: u32| -> Deletion {
+            let event = format!("${by}{n}");
+            serde_json::from_value(json!({
+                "event": event, "redaction": format!("{event}r"), "by": format!("@{by}:x"),
+                "reason": "", "at": 1000 + n,
+            }))
+            .unwrap()
+        };
+        let room: OwnedRoomId = "!a:x".try_into().unwrap();
+        let mut early = Early::new();
+        let all = early.entry(room.clone()).or_default();
+        all.extend((0..3).map(|n| one("ann", n)));
+        all.extend((10..60).map(|n| one("spam", n)));
+        make_room(&mut early, 53);
+        assert_eq!(early[&room].len(), 53);
+        make_room(&mut early, 20);
+        let left = &early[&room];
+        let of = |by: &str| left.iter().filter(|one| one.by == by).collect::<Vec<_>>();
+        assert_eq!((of("@ann:x").len(), of("@spam:x").len()), (3, 17));
+        // The newest of them.
+        assert!(
+            of("@spam:x")
+                .iter()
+                .all(|one| u64::from(one.at.get()) > 1042)
+        );
+        make_room(&mut early, 0);
+        assert!(early.is_empty());
+    }
 
     /// The device that says so can be in the wrong hands.
     #[test]

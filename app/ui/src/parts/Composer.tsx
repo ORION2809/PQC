@@ -675,7 +675,12 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
       )}
       {about}
       <span className="unseen" role="status">{suggestions.length > 0 && `${suggestions.length === 1 ? '1 person' : `${suggestions.length} people`} to mention, ${called(suggestions[choice]?.user_id ?? '', suggestions[choice]?.name)} is chosen. Enter puts the name in.`}</span>
-      {Boolean(info?.disappearing) && <p className="disappears" id="written-until"><Hourglass size={12} aria-hidden /> Messages disappear after {disappearWords(info!.disappearing)}</p>}
+      {(() => {
+        const old = editing?.kind === 'edit' ? editing.item : null
+        // A change goes with the message, whatever the chat says by now.
+        const words = old?.expires_at ? 'This message still disappears when it would have before' : !info?.disappearing ? null : old ? 'This message keeps the time that it was written with, and stays if it had none' : `Messages disappear after ${disappearWords(info.disappearing)}`
+        return words && <p className="disappears" id="written-until"><Hourglass size={12} aria-hidden /> {words}</p>
+      })()}
       {notSentYet}
       <div className="composer-line">
         <IconButton icon={Paperclip} label="Attach files" onClick={() => {

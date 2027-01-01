@@ -26,6 +26,8 @@ mkdir -p /etc/nacre
 . /etc/nacre/answers
 # The public address can arrive a minute after the machine, so this keeps trying for ten.
 for _ in $(seq 30); do
+  # If the machine went off in the middle the first time.
+  dpkg --force-confold --configure -a
   apt-get -o DPkg::Lock::Timeout=600 update -q && apt-get -o DPkg::Lock::Timeout=600 install -yq git curl python3 ca-certificates && break
   sleep 20
 done

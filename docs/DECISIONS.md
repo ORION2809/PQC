@@ -1018,3 +1018,18 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 1211 | The list of chats is made anew for new names after twenty times what it took the last time | One contact could keep a phone busy all day |
 | 1212 | Once a key of a call is over, the times heard with it are forgotten | After hours another key with the same number opened, and nothing of that person was heard |
 | 1213 | A sign-in that the user ended by removing the device on another one isn’t asked about any more | The same question came on each device |
+| 1214 | Sign-ins and wrong passwords count for the network that they come from. All together count only for networks where somebody hasn’t been for a week, and a few tries on a new network always go through | Synapse counts them for each person |
+| 1215 | Wrong passwords are counted where the server asks for one again, for each device, and only the password of whoever asks is taken there | Synapse means to, but doesn’t for passwords |
+| 1216 | An invitation counts for a chat and for who is invited only if whoever sends it is in the chat, and the address exists | Synapse counts first and looks later |
+| 1217 | nginx asks the server who sends a file before it takes any of it, and each device sends six at once at most | Synapse looks only once all of it is there |
+| 1218 | Sign-ins that are over, those that are still there, and those that could read along have places of their own in the list of what the user is asked about | The last ones matter most |
+| 1219 | Where many things wait for a place, each person gets at most half of what the others leave: files that come by themselves, and keys that are looked for. Invitations of people with whom there is a chat always show | Two or three could fill a fixed share for each |
+| 1220 | Deletions for chats that aren’t here yet make room where one person has the most of them in one chat, and the other devices are asked about the keys of each chat in turn | The oldest, or those of the first chats, would always lose |
+| 1221 | What a device says about calls that was removed doesn’t count against the others of that person, and what the user declined themselves stays longest | The lists are short |
+| 1222 | If something in the answers can’t be read, the server goes on with the ones from before, and says so | One line written wrongly stopped every later update |
+| 1223 | A server made by the setup isn’t offered the next Ubuntu | It brings another Python, and the chats wouldn’t start |
+| 1224 | A picture or sound that was away for over an hour goes by how far its clock should have gone on | After half a turn of it everything new looks old |
+| 1225 | A group message that waited isn’t sent to somebody who joined since it was written, until whoever wrote it presses “Try again” | Whoever let them in was told that they see only what is written from then on |
+| 1226 | After a break, what waited in a chat for two goes three seconds later if there are other devices of this person | One of them can have blocked the contact meanwhile, and says so a moment later |
+| 1227 | Read receipts go only to those to whom a message would go | Somebody in a contact’s place would see when the user looks |
+| 1228 | While a message is being changed, the line above the text box says when that message goes, and not what counts for new ones | A change goes with the message |

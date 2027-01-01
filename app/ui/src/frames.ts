@@ -4,16 +4,39 @@
 const KEPT = 1024
 /** Clocks of 32 bits that start again at zero. */
 const later = (a: number, b: number) => ((a - b) | 0) > 0
+/** Steps of them in a second, for pictures and for sound. */
+const RATES = [90_000, 48_000]
+const HOUR = 60 * 60 * 1000
 
 /** What one sender has sent with one key. A frame counts once, and not when it is far older than the newest. */
 class Heard {
   private numbers = new Set<number>()
   private oldest: number | null = null
+  /** The last one that counted, and when that was. */
+  private last: [time: number, at: number] | null = null
+  /** After half a turn of its clock, 6.6 hours for a picture, what comes next looks older than all before. Its clock has
+   *  gone on meanwhile, though, and that tells it from something old that is passed on once more. These are its steps in
+   *  a second, once it was away for so long: from then on something old can look newer, and has to fit as well. */
+  private rate: number | null = null
+  private fits(rate: number, time: number, now: number): boolean {
+    const [then, at] = this.last!
+    return Math.abs((time - then - Math.round(((now - at) / 1000) * rate)) | 0) < 60 * rate
+  }
   /** True the first time. */
-  first(time: number, count: number): boolean {
+  first(time: number, count: number, now: number): boolean {
     const number = time * 65_536 + count
+    if (this.last && this.oldest !== null && !later(time, this.oldest) && now - this.last[1] >= HOUR) {
+      const rate = RATES.find((one) => this.fits(one, time, now))
+      if (!rate) return false
+      this.rate = rate
+      this.numbers.clear()
+      this.oldest = (time - 1) >>> 0
+      this.last = [time, now]
+    }
+    if (this.rate && !this.fits(this.rate, time, now)) return false
     if (this.numbers.has(number) || (this.oldest !== null && !later(time, this.oldest))) return false
     this.numbers.add(number)
+    if (!this.last || later(time, this.last[0])) this.last = [time, now]
     if (this.numbers.size > KEPT) {
       const [gone] = this.numbers
       this.numbers.delete(gone)
@@ -48,10 +71,10 @@ export class Once {
   forget(key: number) {
     for (const stream of [...this.streams.keys()]) if (stream.endsWith(` ${key}`)) this.streams.delete(stream)
   }
-  first({ stream, time, count }: Stamp): boolean {
+  first({ stream, time, count }: Stamp, now = Date.now()): boolean {
     let heard = this.streams.get(stream)
     if (!heard) this.streams.set(stream, (heard = new Heard()))
-    return heard.first(time, count)
+    return heard.first(time, count, now)
   }
 }
 

@@ -121,6 +121,8 @@ starts `nacre-update`, which does the first setup the same way as every later up
   `/var/lib/synapse` if the photos and files matter, which aren't in the copy. Only root can read them. Keep them as safe as the
   server, and delete older ones there too. With them a new machine takes over, see
   [Moving to another machine](#moving-to-another-machine).
+  On the other computer, with your server's name (it says so if one of the last two isn't there, which is fine):
+  `ssh ubuntu@chat.example.com 'sudo tar c -C / var/backups/nacre etc/nacre var/lib/nacre/removed var/lib/nacre/closed' > nacre.tar`
   If no new one can be made, the newest stays for two weeks, and
   `sudo nacre-check` says so. `sudo nacre-restore` goes back to the newest one, see
   [Going back to a copy](#going-back-to-a-copy) before you do it in any other way.

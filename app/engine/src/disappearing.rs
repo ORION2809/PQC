@@ -947,7 +947,15 @@ impl Active {
                 rest.if_begun = true;
                 self.put_ending(room.room_id(), id, Some(rest)).await;
             }
-            Err(_) => self.put_ending(room.room_id(), id, before).await,
+            Err(error) => {
+                let mut before = before;
+                // If the server did it all the same, nobody would find the changes any more that have to go with it.
+                if let Some(before) = before.as_mut().filter(|_| error.may_have_worked()) {
+                    rest.edits.retain(|one| !before.edits.contains(one));
+                    before.edits.append(&mut rest.edits);
+                }
+                self.put_ending(room.room_id(), id, before).await;
+            }
         }
         drop(at_work);
         self.endings.changed.notify_one();

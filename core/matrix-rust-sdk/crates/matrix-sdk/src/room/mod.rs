@@ -2783,8 +2783,18 @@ impl Room {
         &self,
         belongs_to: Option<(String, OwnedEventId)>,
     ) -> Result<serde_json::Map<String, serde_json::Value>> {
+        self.ask_send_guard_about(belongs_to, None).await
+    }
+
+    /// The same for one message, by the name that it has until it's sent.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) async fn ask_send_guard_about(
+        &self,
+        belongs_to: Option<(String, OwnedEventId)>,
+        message: Option<OwnedTransactionId>,
+    ) -> Result<serde_json::Map<String, serde_json::Value>> {
         let Some(guard) = self.client.inner.send_guard.get() else { return Ok(Default::default()) };
-        guard(self.clone(), belongs_to).await.map_err(|msg| {
+        guard(self.clone(), belongs_to, message).await.map_err(|msg| {
             use matrix_sdk_base::store::QueueWedgeError::GenericApiError;
             Error::SendQueueWedgeError(Box::new(GenericApiError { msg }))
         })
@@ -5680,7 +5690,7 @@ mod tests {
         server.mock_room_state_encryption().plain().mount().await;
         let room = server.sync_joined_room(&client, room_id!("!a:b.c")).await;
         // It was asked a moment ago, when the server still said that the room is encrypted.
-        client.set_send_guard(Box::new(|_, _| Box::pin(async { Ok(Default::default()) })));
+        client.set_send_guard(Box::new(|_, _, _| Box::pin(async { Ok(Default::default()) })));
         server.mock_room_send().ok(ruma::event_id!("$sent")).expect(0).mount().await;
         server.mock_upload().ok(ruma::mxc_uri!("mxc://b.c/open")).expect(0).mount().await;
         let hello = RoomMessageEventContent::text_plain("Hello");
@@ -5697,7 +5707,7 @@ mod tests {
         let client = server.client_builder().build().await;
         server.mock_room_state_encryption().plain().mount().await;
         let room = server.sync_joined_room(&client, ruma::room_id!("!a:b.c")).await;
-        client.set_send_guard(Box::new(|_, _| Box::pin(async { Ok(Default::default()) })));
+        client.set_send_guard(Box::new(|_, _, _| Box::pin(async { Ok(Default::default()) })));
         server.mock_upload().ok(ruma::mxc_uri!("mxc://b.c/open")).expect(0).mount().await;
         let mut errors = client.send_queue().subscribe_errors();
         room.send_queue()

@@ -346,12 +346,14 @@ struct Fetched {
 }
 
 impl Fetched {
-    /// Is there no room for this much more? One person's files take half of a day at most, so that
-    /// those of the others still come.
+    /// Is there no room for this much more? One person's files take half at most of what those of the others leave of a
+    /// day, so that some still come, also if two or three send without an end.
     fn is_full(&self, from: Option<&UserId>, more: u64) -> bool {
         let theirs = from.and_then(|from| self.from.get(from)).copied();
+        let theirs = theirs.unwrap_or(0);
+        let left = LIMITS.day.saturating_sub(self.bytes.saturating_sub(theirs));
         self.bytes.saturating_add(more) > LIMITS.day
-            || from.is_some() && theirs.unwrap_or(0).saturating_add(more) > LIMITS.day / 2
+            || from.is_some() && theirs.saturating_add(more) > left / 2
     }
 
     fn add(&mut self, from: Option<OwnedUserId>, more: u64) {
@@ -1477,7 +1479,12 @@ mod tests {
         assert!(file.is_too_much(&today));
         file.from = Some(bob.clone());
         assert!(!file.is_too_much(&today));
-        today.add(Some(bob), LIMITS.day / 2 - 999);
+        today.add(Some(bob), LIMITS.day / 4);
+        assert!(file.is_too_much(&today));
+        // The next one still has some room.
+        file.from = Some(owned_user_id!("@cid:x"));
+        assert!(!file.is_too_much(&today));
+        today.add(None, LIMITS.day / 4 - 999);
         file.from = None;
         assert!(!file.is_too_much(&today));
         today.add(None, 999);

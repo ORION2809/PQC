@@ -1106,6 +1106,48 @@ async fn what_waited_because_of_a_stranger_goes_when_they_have_gone() {
     never_reads(&eve, &room, "Not for Eve").await;
 }
 
+/// Whoever lets somebody in is told that they see only what is written from then on.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_waited_doesnt_go_to_somebody_who_joined_since() {
+    let Some(server) = server() else { return };
+    let line = Between::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&line.address, "bob"),
+        register(&server, "carol")
+    );
+    let room = group(&alice, &[(&bob, &bob_id)]).await;
+    line.set(|path| path.contains("/send/").then(|| (502, json!({}))));
+    assert_eq!(says(&bob, &room, "About Carol").await, "fine");
+    // By more than clocks can differ.
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    let invite = json!({ "room": room, "user": carol_id });
+    alice.run("rooms.invite", invite).await;
+    comes(&carol, &room).await;
+    are_there(&[&alice, &bob, &carol], &room, 3).await;
+    line.set(|_| None);
+    let waiting = |chat: &Value| {
+        let all = chat["items"].as_array().unwrap();
+        let one = all.iter().find(|item| item["problem"] == "joined_since");
+        one.map(|one| one["transaction"].clone())
+    };
+    let open = json!({ "room": room });
+    let chat = bob
+        .until("that it waits", "timeline.open", open, |chat| {
+            waiting(chat).is_some()
+        })
+        .await;
+    never_reads(&carol, &room, "About Carol").await;
+    // What is written now goes to all of them.
+    assert_eq!(says(&bob, &room, "Hello Carol").await, "fine");
+    carol.sees(&room, "Hello Carol").await;
+
+    let again = json!({ "room": room, "transaction": waiting(&chat) });
+    bob.run("timeline.retry", again).await;
+    carol.sees(&room, "About Carol").await;
+    alice.sees(&room, "About Carol").await;
+}
+
 /// One member could leave entry after entry in a group, and every new device would have to fetch all of them.
 #[tokio::test(flavor = "multi_thread")]
 async fn nobody_leaves_entries_without_end() {

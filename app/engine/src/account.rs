@@ -1972,6 +1972,7 @@ impl Engine {
             names: Default::default(),
             renamed: Default::default(),
             may_have: crate::sent::may_have(&client).await,
+            agreed: Default::default(),
             rules: Default::default(),
             has_history: Default::default(),
             reads: crate::reads::Reads::load(&client).await,

@@ -232,12 +232,16 @@ impl Steady {
 /// If it belongs to an earlier message, it says how and to which one, like
 /// `m.replace` or `m.annotation`. What it answers then goes into the content.
 ///
+/// With the name that the message has before it's sent, it's asked once the key
+/// is where it should be: may those who are here have what was written then?
+///
 /// See [`Client::set_send_guard`].
 #[cfg(feature = "post-quantum")]
 pub type SendGuard = Box<
     dyn Fn(
             Room,
             Option<(String, OwnedEventId)>,
+            Option<ruma::OwnedTransactionId>,
         ) -> futures_core::future::BoxFuture<
             'static,
             Result<serde_json::Map<String, serde_json::Value>, String>,

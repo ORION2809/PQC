@@ -48,6 +48,15 @@ fi
 
 if [ "$only" != put ]; then
   say "Programs from Ubuntu"
+  # If the machine went off in the middle the last time. apt does nothing before that.
+  # And it doesn't wait for whoever else is at it just now.
+  for _ in $(seq 30); do
+    [ -n "$(dpkg --audit)" ] || break
+    ! DEBIAN_FRONTEND=noninteractive dpkg --force-confold --configure -a || break
+    sleep 10
+  done
+  # The next Ubuntu brings another Python, and Synapse's parts here are for this one. So nobody is offered it.
+  [ ! -f /etc/update-manager/release-upgrades ] || sed -i 's/^Prompt=.*/Prompt=never/' /etc/update-manager/release-upgrades
   apt-get -o DPkg::Lock::Timeout=600 update -q
   apt-get -o DPkg::Lock::Timeout=600 install -yq --no-install-recommends \
     git ca-certificates curl openssl iptables python3-venv python3-yaml postgresql nginx-light libnginx-mod-stream \
@@ -122,7 +131,8 @@ programs=$repo/programs
 mkdir -p "$programs"
 
 say "Synapse"
-[ -x /opt/synapse/bin/python ] || python3 -m venv /opt/synapse
+# Without its own pip it was broken off in the middle.
+/opt/synapse/bin/python -m pip --version > /dev/null 2>&1 || python3 -m venv --clear /opt/synapse
 pip() { /opt/synapse/bin/pip "$1" -q --disable-pip-version-check --require-hashes --only-binary :all: -r "$here/requirements.txt" "${@:2}"; }
 if [ ! -d "$programs/synapse" ]; then
   rm -rf "$programs/synapse.part"
@@ -295,12 +305,22 @@ systemctl restart nacre-network
 say "Certificate"
 install -d /var/www/nacre /etc/letsencrypt/renewal-hooks/deploy
 install -m 755 "$here/nacre-certificate" /etc/letsencrypt/renewal-hooks/deploy/
-if [ ! -s /etc/letsencrypt/live/nacre/fullchain.pem ]; then
+# Whoever corrects a name at the setup needs another one.
+fits_the_names() {
+  local one
+  [ -s /etc/letsencrypt/live/nacre/fullchain.pem ] || return 1
+  for one in "$name" "$turn"; do
+    [[ $(openssl x509 -noout -checkhost "$one" -in /etc/letsencrypt/live/nacre/fullchain.pem) = *'does match'* ]] || return 1
+  done
+}
+if ! fits_the_names; then
   systemctl stop caddy nginx
   # Their terms were accepted above. No mail address goes to them.
   certbot certonly -n --standalone --agree-tos --register-unsafely-without-email --key-type ecdsa \
     ${NACRE_ACME_SERVER:+--server "$NACRE_ACME_SERVER"} \
-    --cert-name nacre -d "$name" -d "$turn"
+    --cert-name nacre --renew-with-new-domains -d "$name" -d "$turn"
+  # Where the ones before this one went, see below.
+  sed -i '/^webroot_path/d; /^\[\[webroot_map\]\]/,$d' /etc/letsencrypt/renewal/nacre.conf
 fi
 # Also when the machine went off before it got here the first time, or no renewal would ever work.
 if ! grep -q '^authenticator = webroot' /etc/letsencrypt/renewal/nacre.conf; then

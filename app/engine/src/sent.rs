@@ -7,8 +7,8 @@ use std::{
 };
 
 use matrix_sdk::{
-    Client, QueueWedgeError,
-    ruma::{EventId, OwnedEventId, OwnedTransactionId, OwnedUserId, RoomId, UserId},
+    Client, QueueWedgeError, Room,
+    ruma::{EventId, OwnedEventId, OwnedTransactionId, OwnedUserId, RoomId, TransactionId, UserId},
     send_queue::{LocalEchoContent, RoomSendQueueUpdate},
     store::{QueuedRequest, QueuedRequestKind},
 };
@@ -25,6 +25,8 @@ const MOMENT: Duration = Duration::from_millis(200);
 pub(crate) const TRIES: usize = 25;
 /// A change that isn't sent, because somebody came since the message was.
 pub(crate) const NEWCOMERS: &str = "newcomers";
+/// A message that isn't sent, because somebody joined the group since it was written.
+pub(crate) const JOINED: &str = "joined_since";
 /// A waiting change is older than one from another device of this person. Or its message is gone.
 pub(crate) const NEWER: &str = "newer_change";
 pub(crate) const GONE: &str = "message_gone";
@@ -101,6 +103,36 @@ impl Active {
             tracing::warn!("Who may have a message isn't known after the next start: {error}");
         }
     }
+}
+
+/// Was this message refused for that reason the last time?
+pub(crate) async fn waits_because_of(room: &Room, message: &TransactionId, why: &str) -> bool {
+    let waiting = room.send_queue().subscribe().await;
+    waiting.is_ok_and(|(waiting, _)| {
+        waiting.iter().any(|one| {
+            let LocalEchoContent::Event { send_error, .. } = &one.content else {
+                return false;
+            };
+            one.transaction_id == *message
+                && matches!(send_error, Some(QueueWedgeError::GenericApiError { msg }) if msg == why)
+        })
+    })
+}
+
+/// Has the server this message of ours already?
+pub(crate) async fn is_there_already(room: &Room, message: &TransactionId) -> bool {
+    let client = room.client();
+    let Some(cache) = client.event_cache() else {
+        return false;
+    };
+    let all = cache.stored_events(room.room_id()).await;
+    all.is_ok_and(|all| {
+        all.iter().any(|one| {
+            let of = one.raw().get_field::<Value>("unsigned").ok().flatten();
+            of.is_some_and(|of| of["transaction_id"] == *message.as_str())
+                && one.sender().as_deref() == Some(room.own_user_id())
+        })
+    })
 }
 
 /// Was it only that the message got its other name just then?
