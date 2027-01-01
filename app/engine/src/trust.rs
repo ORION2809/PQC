@@ -325,10 +325,6 @@ pub(crate) async fn own_device_of(client: &Client, message: &ToDeviceMessage) ->
     (!unclear(&crate::devices::mark(&device))).then_some(device)
 }
 
-pub(crate) async fn is_from_own_device(client: &Client, message: &ToDeviceMessage) -> bool {
-    own_device_of(client, message).await.is_some()
-}
-
 /// A backup key that another device of this user sent. It waits here until the server says that its backup
 /// has that key.
 #[derive(Serialize, Deserialize)]
