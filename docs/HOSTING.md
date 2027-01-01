@@ -93,7 +93,7 @@ starts `nacre-update`, which does the first setup the same way as every later up
 - **People:** `sudo nacre-person` shows who has an account. `sudo nacre-person password NAME` gives someone who forgot
   theirs a new one; it doesn't open older messages, for that they need their recovery key or another device.
   `sudo nacre-person remove NAME` closes the account of someone who has left: they're taken out of all chats, and
-  their devices clear themselves.
+  their devices clear themselves once the app is opened there with a connection. Whoever wants to keep the chats can.
 - **Messages and files go after 30 days**, see [PRIVACY.md](PRIVACY.md). Synapse deletes them, and
   `nacre-forget` looks every night after what it leaves behind. `NACRE_KEEP_DAYS` in
   `/etc/nacre/answers` changes the time.
@@ -140,7 +140,7 @@ So GitHub holds no key to the server, and no port is open for updates. Whoever m
 repository decides what runs on the server. `https://…/.well-known/nacre/version` says which version
 that is, and `sudo nacre-update status` which ones were refused or wait for another try. If something on the
 machine has kept the lock for more than three hours, so that nothing gets in, it says that as well.
-`sudo nacre-update allow` takes what the branch holds now, also if it was refused before.
+`sudo nacre-update allow` takes what the branch holds now, also if it was refused before. For a version from before January 2027, run `sudo chown nacre-build: /var/lib/nacre-build` first, or it can’t be built.
 `status` also says when Ubuntu has put in a new kernel, which only counts after `sudo reboot`. That ends calls, so
 the server doesn't do it by itself.
 

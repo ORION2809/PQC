@@ -220,7 +220,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
           if (yes) {
             await attempt(run('rooms.remove', { room: room.id, user: asking.user_id }).catch((error) => {
               if (code(error) !== 'removed_later') throw error
-              say(`${asking.name ?? shortName(asking.user_id)} is out of ${info.name}. The server hears of it as soon as there’s a connection.`)
+              say(`${asking.name ?? shortName(asking.user_id)} gets nothing from you any more. The others still send to them until you have a connection.`)
             }))
             await onChange()
           }
@@ -232,7 +232,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
       {asking === 'rename' && <Rename now={info.name} onDone={async (name) => { if (!name || (await change({ name }))) over() }} />}
       {asking === 'timer' && (
         <Dialog title="Disappearing messages" onClose={() => setAsking(null)}>
-          <p>New messages go from everyone’s devices this long after they were sent, read or not. The server keeps the locked text about a day longer, and locked files until it deletes them anyway. Someone can still take a screenshot.</p>
+          <p>New messages go from everyone’s devices this long after they were sent, read or not. The server keeps the locked text about a day longer, and locked files until it deletes them anyway. Someone can still keep a copy: a screenshot, a forwarded message, or a notification on a computer.</p>
           <div className="choices" role="radiogroup" aria-label="Keep messages for">
             {disappearChoices.map(([seconds, label]) => (
               <button key={seconds} type="button" role="radio" aria-checked={(info.disappearing ?? 0) === seconds} disabled={sending !== null} aria-busy={sending === seconds} onClick={async () => {

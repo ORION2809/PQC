@@ -61,6 +61,18 @@ impl Device {
         let last: u64 = serde_json::from_slice(&last).unwrap();
         let last = (last - days * DAY).to_string().into_bytes();
         store.set_custom_value(name, last).await.unwrap();
+        // What it asked last is a while ago.
+        let name = b"nacre.own.ask_since";
+        if let Some(asked) = store.get_custom_value(name).await.unwrap() {
+            let mut asked: Value = serde_json::from_slice(&asked).unwrap();
+            for clock in ["/at/here", "/at/there"] {
+                if let Some(at) = asked.pointer_mut(clock) {
+                    *at = json!(at.as_u64().unwrap().saturating_sub(3 * 60 * 1000));
+                }
+            }
+            let asked = asked.to_string().into_bytes();
+            store.set_custom_value(name, asked).await.unwrap();
+        }
         drop(store);
         let engine = Engine::new(_dir.path(), secret.clone()).unwrap();
         let events = engine.events();
@@ -174,8 +186,28 @@ async fn a_device_that_was_away_for_long_hears_what_was_deleted_meanwhile() {
     let told = serde_json::to_string(&told).unwrap();
     assert!(!told.contains(&mallory.user), "{told}");
 
-    is_away.store(false, Ordering::Relaxed);
+    // The first answer gets lost, so it asks again.
     let laptop = laptop.comes_back_after(40).await;
+    let asks = async || {
+        let started = std::time::Instant::now();
+        while to_phone
+            .take(|path| path.contains("/sendToDevice/"))
+            .is_empty()
+        {
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "the phone never answered"
+            );
+            sleep(Duration::from_millis(300)).await;
+        }
+    };
+    asks().await;
+    // For so long the phone takes another question for the same one.
+    sleep(Duration::from_secs(95)).await;
+    let still = laptop.run(list, json!({})).await;
+    assert_eq!(still["rooms"].as_array().unwrap().len(), 2, "{still:#}");
+    is_away.store(false, Ordering::Relaxed);
+    let laptop = laptop.comes_back_after(0).await;
     laptop.until("one chat", list, json!({}), rooms(1)).await;
     let left = laptop
         .messages(&stays, "one message", |all| {

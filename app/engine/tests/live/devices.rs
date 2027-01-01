@@ -795,8 +795,9 @@ async fn a_new_device_doesnt_take_everyone_for_known() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_removed_device_is_out_for_the_other_ones_too() {
     let Some(server) = server() else { return };
+    let line = Between::new(&server).await;
     let ((laptop, alice_id, recovery), (bob, bob_id, _)) =
-        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+        tokio::join!(register(&line.address, "alice"), register(&server, "bob"));
     let liar = Liar::new(&server).await;
     let (tablet, phone) = (Device::new().await, Device::new().await);
     for (device, address) in [(&phone, &server), (&tablet, &liar.address)] {
@@ -834,7 +835,14 @@ async fn a_removed_device_is_out_for_the_other_ones_too() {
         .run("trust.know_devices", json!({ "devices": marks }))
         .await;
     let remove = json!({ "device": id, "password": PASSWORD });
+    // What it says right then gets lost.
+    line.set(|request| {
+        let lost = request.contains("/sendToDevice/");
+        lost.then(|| (500, json!({ "errcode": "M_UNKNOWN", "error": "Lost" })))
+    });
     laptop.run("trust.remove_device", remove).await;
+    tokio::time::sleep(crate::Duration::from_secs(6)).await;
+    line.set(|_| None);
 
     // The tablet hears it, and asks an hour later whether that device is really theirs.
     let find = |list: &Value| {

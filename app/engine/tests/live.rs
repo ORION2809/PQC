@@ -4086,7 +4086,9 @@ async fn the_server_puts_nobodys_chat_under_someone_elses_name() {
     let http = matrix_sdk::reqwest::Client::new();
     let name = alice_id[1..].split(':').next().unwrap();
     let who = json!({ "type": "m.id.user", "user": name });
-    let login = json!({ "type": "m.login.password", "identifier": who, "password": PASSWORD });
+    let login = json!({
+        "type": "m.login.password", "identifier": who, "password": PASSWORD, "device_id": "BYHAND",
+    });
     let answer = http.post(format!("{server}/_matrix/client/v3/login"));
     let answer = answer.body(login.to_string()).send().await.unwrap();
     let answer: Value = serde_json::from_str(&answer.text().await.unwrap()).unwrap();

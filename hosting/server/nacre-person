@@ -7,8 +7,8 @@
     sudo nacre-person again            closes those once more that an older copy of the database brought back
 
 None of it opens a message. A new password signs someone in, but older messages only open with their
-recovery key or with another device of theirs. Whoever is removed is taken out of all chats, their devices
-clear themselves, and their name can't be used again. What they wrote stays with the people they wrote to.
+recovery key or with another device of theirs. Whoever is removed is taken out of all chats, and their name
+can't be used again. Their devices clear themselves once the app is opened there with a connection. What they wrote stays with the people they wrote to.
 If they could still have an invite code: sudo nacre-invite none ends all that are open.
 """
 

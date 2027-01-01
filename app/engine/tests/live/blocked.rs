@@ -1,10 +1,16 @@
 //! Whom somebody blocked is kept by the server, which could write anything there.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
 
 use serde_json::{Value, json};
 
-use super::{Between, ByHand, Device, PASSWORD, chat, register, server};
+use super::{Between, ByHand, Device, PASSWORD, chat, forger::Liar, register, server};
 
 async fn on_the_server(hand: &ByHand, blocked: &[&str]) -> Value {
     let place = format!("user/{}/account_data/m.ignored_user_list", hand.user);
@@ -478,4 +484,59 @@ async fn what_was_deleted_goes_also_when_the_server_hears_late_who_isnt_blocked(
             items.iter().any(|item| item["kind"] == "deleted")
         })
         .await;
+}
+
+/// The phone accepted it long since, while the laptop was away. The invitation is still there when the laptop hears that
+/// whoever sent it is blocked, and that's no reason to leave the group.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_stays_that_another_device_got_into_through_somebody_blocked() {
+    let Some(server) = server() else { return };
+    let ((phone, alice_id, recovery), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let to_laptop = Liar::new(&server).await;
+    let laptop = Device::new().await;
+    let address = &to_laptop.address;
+    let sign_in = json!({ "server": address, "username": alice_id, "password": PASSWORD });
+    laptop.run("account.login", sign_in).await;
+    let unlock = json!({ "recovery_key": recovery });
+    laptop.run("trust.unlock_recovery", unlock).await;
+    let people = json!({ "name": "Crew", "people": [alice_id] });
+    let room = bob.run("rooms.start_group", people).await["room"].clone();
+    let is = |room: &Value, invited: bool| {
+        let room = room.clone();
+        move |list: &Value| {
+            let mut all = list["rooms"].as_array().unwrap().iter();
+            all.any(|one| one["id"] == room && one["invited"] == invited)
+        }
+    };
+    let list = "rooms.list";
+    for device in [&phone, &laptop] {
+        let invited = is(&room, true);
+        device
+            .until("the invitation", list, json!({}), invited)
+            .await;
+    }
+    // Nothing more of it gets to the laptop.
+    let is_slow = Arc::new(AtomicBool::new(true));
+    let (slow, id) = (is_slow.clone(), room.as_str().unwrap().to_owned());
+    to_laptop.tell(move |_, answer| {
+        if slow.load(Ordering::Relaxed)
+            && let Some(rooms) = answer["rooms"].as_object_mut()
+        {
+            rooms.remove(&id);
+        }
+    });
+    phone.run("rooms.accept", json!({ "room": room })).await;
+    let joined = is(&room, false);
+    phone.until("the group", list, json!({}), &joined).await;
+    let block = json!({ "user": bob_id, "on": true });
+    laptop.run("people.block", block).await;
+    has_blocked(&phone, &[&bob_id]).await;
+    laptop.until("the group", list, json!({}), &joined).await;
+    is_slow.store(false, Ordering::Relaxed);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    for device in [&phone, &laptop] {
+        let now = device.run(list, json!({})).await;
+        assert!(joined(&now), "it's gone: {now:#}");
+    }
 }

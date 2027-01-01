@@ -1351,6 +1351,12 @@ async fn their_place(room: &Room, user: &UserId) -> Option<(String, u64)> {
     Some((what.to_owned(), event["origin_server_ts"].as_u64()?))
 }
 
+/// Whether one of the others has let this user in after that.
+pub(crate) async fn was_let_in_since(room: &Room, at: u64) -> Result<bool> {
+    learn(room).await?;
+    Ok(let_in_at(room, room.own_user_id()).await > at)
+}
+
 /// Not later than now, though this device knows the server's time only to about a second. Otherwise
 /// somebody who is let in again right away would seem to have left after that.
 async fn about_now(room: &Room, user: &UserId) -> u64 {
@@ -1756,6 +1762,23 @@ async fn finish_taking_out(active: &Arc<Active>, room: &Room) -> Result<()> {
             let Some(said) = ask_for_words(room, std::slice::from_ref(&user)).await? else {
                 return Err(Error::new("offline", "The server can’t be reached."));
             };
+            // This user did, on another device. Their own words in the group bring in nobody here, but it's reason
+            // enough not to take that person out. If nothing else is heard of it, the user is asked.
+            let own = room.own_user_id();
+            if let Some(signed) = said.get(own)
+                && let Some(mine) = signed.read(room, own).await
+                && mine.words.has(&user)
+                && mine.words.most(&user) > book.words.most(&user)
+                // Not an older one, and not one of a device that was removed.
+                && mine.words.at.get(&user).is_some_and(|at| *at > went)
+                && !crate::devices::is_any_out(&client).await?
+            {
+                change(room, |book| {
+                    book.half_out.remove(&user);
+                })
+                .await?;
+                continue;
+            }
             learn_from(room, said, None).await?
         } else {
             book
@@ -3332,13 +3355,20 @@ async fn known_as_then(room: &Room, book: &Book) -> Result<Fine> {
 }
 
 /// Another device of this user knows it.
-pub(crate) async fn hear(client: &Client, room: &RoomId, mut known: Known, by: &str) -> Result<()> {
+/// Returns whether that was news.
+pub(crate) async fn hear(
+    client: &Client,
+    room: &RoomId,
+    mut known: Known,
+    by: &str,
+) -> Result<bool> {
     let is_new = crate::own::is_new(client).await?;
     if was_misled(client, &mut known.said).await? {
         tracing::warn!("Another device of this user believed somebody else in a chat");
         known.without_what_was_heard();
     }
-    change_at(client, room, |book| {
+    let before: Book = load(client, &key_of(room)).await?;
+    let after = change_at(client, room, |book| {
         book.hear(known, is_new, right_now(), words_until(), by);
     })
     .await?;
@@ -3348,7 +3378,7 @@ pub(crate) async fn hear(client: &Client, room: &RoomId, mut known: Known, by: &
     {
         tracing::info!("Who is in a chat is looked at later: {error}");
     }
-    Ok(())
+    Ok(after != before)
 }
 
 async fn accepted_as(client: &Client, user: &UserId) -> Result<Option<String>> {
@@ -3602,6 +3632,14 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
             let unheard = said.words.most(user) < book.words.most(user);
             book.words.has(user) && who.contains_key(user) && (unheard || nameless)
         })
+        // Another device of this user let them in, and this one has written its words over that one's since.
+        || book.words.inside.keys().any(|user| {
+            let by_a_sibling = !book.by_themselves(user)
+                && !book.through.contains_key(user)
+                && !book.late.contains(user)
+                && !book.only_there(user);
+            by_a_sibling && who.contains_key(user) && !said.words.has(user)
+        })
         || says_it_for_them
         || book.took_out_since(&said.words)
         || book
@@ -3703,12 +3741,9 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
 
 /// Once a device of this user was removed, the others don't believe the signed words any more, so they hear it
 /// encrypted. Nor does it count what the server says that they know: whoever has the removed one could sign
-/// that everybody knows everything.
+/// that everybody knows everything. This device may not know of the removal, if it's the one that was taken back.
 async fn tell_own_devices(room: &Room) -> Result<()> {
     let client = room.client();
-    if !crate::devices::is_any_out(&client).await? {
-        return Ok(());
-    }
     if known(room, false).await?.0.is_empty() {
         return Ok(());
     }

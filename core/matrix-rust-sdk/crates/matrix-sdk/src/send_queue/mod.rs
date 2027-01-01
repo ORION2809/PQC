@@ -1840,6 +1840,16 @@ impl From<&crate::Error> for QueueWedgeError {
                 QueueWedgeError::ExpiredAccessToken
             }
 
+            // Not part of the upstream SDK: the server takes that from an
+            // approved device only, see nacre_events.py.
+            crate::Error::Http(error)
+                if error
+                    .client_api_error_kind()
+                    .is_some_and(|kind| kind.errcode().as_str() == "M_NACRE_NOT_APPROVED") =>
+            {
+                QueueWedgeError::CrossVerificationRequired
+            }
+
             _ => QueueWedgeError::GenericApiError { msg: value.to_string() },
         }
     }

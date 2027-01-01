@@ -1,4 +1,4 @@
-import { ArrowRight, Check, Copy, Download, Hourglass, KeyRound, LockKeyhole, Smartphone } from 'lucide-react'
+import { ArrowRight, Check, Copy, Download, Hourglass, KeyRound, LockKeyhole, ShieldAlert, Smartphone } from 'lucide-react'
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { Button, Cancel, Confirm, Dialog, Field, Mark, useHeld } from '../parts/basics'
 import { call } from '../call'
@@ -148,7 +148,7 @@ export function Welcome() {
         <Field label="Username" error={wrong(['name_taken', 'bad_name'])}>
           {(id) => <input id={id} value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} required />}
         </Field>
-        <Field label="Password" hint={creating ? 'At least 10 characters. It never opens your messages by itself, but whoever has it can sign out your devices, and those delete their chats.' : undefined} error={wrong(['weak_password', 'wrong_password'])}>
+        <Field label="Password" hint={creating ? 'At least 10 characters. It never opens your messages by itself, but whoever has it sees who you write with and when, and can start over in your name.' : undefined} error={wrong(['weak_password', 'wrong_password'])}>
           {(id) => <input id={id} type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={creating ? 'new-password' : 'current-password'} minLength={creating ? 10 : 1} maxLength={creating ? 512 : undefined} required />}
         </Field>
         {creating && (
@@ -177,7 +177,7 @@ function useKeeps() {
   const [days, setDays] = useState<number | null>(null)
   useEffect(() => { void run<{ days: number | null }>('account.server_keeps').then((answer) => setDays(answer.days), () => {}) }, [])
   return days
-    ? `The server deletes messages and files after ${counted(days, 'day')}. Your devices keep them, except for large files that nobody opened, and a new phone gets only the last ${counted(days, 'day', false)}.`
+    ? `The server deletes messages and files after ${counted(days, 'day')}. Your devices keep them, except for files that nobody opened, if they’re large or very many came at once. A new phone gets only the last ${counted(days, 'day', false)}.`
     : 'A new phone gets only the messages and files that the server still has. Older ones stay on your other devices.'
 }
 
@@ -218,6 +218,7 @@ export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
   const [typed, setTyped] = useState('')
   const [wrong, setWrong] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [onlyCopied, setOnlyCopied] = useState(false)
   useClearedCopy(copied, checking, () => setCopied(false))
   const keeps = useKeeps()
   const [waits, setWaits] = useState(false)
@@ -275,11 +276,18 @@ export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
           <Button onClick={async () => {
             if (await copySecret(key).then(() => false, () => true)) return say('That couldn’t be copied. Save it as a file, or write it down.', 'error')
             setCopied(true)
+            setOnlyCopied(false)
             say('Copied. Other apps can read it until you come back here.')
           }}><Copy size={17} aria-hidden /> Copy</Button>
           <Button onClick={() => attempt(saveFile('nacre-recovery-key.txt', new Blob([`Nacre recovery key\n\n${key}\n`], { type: 'text/plain' }), true))}><Download size={17} aria-hidden /> Save file</Button>
         </div>
-        <Button look="main" wide onClick={() => setChecking(true)}>I kept it <ArrowRight size={17} aria-hidden /></Button>
+        {copied && onlyCopied && <p className="notice" role="alert"><ShieldAlert size={18} aria-hidden /> So far it’s only on the clipboard, and that will be emptied. Paste it into a password manager or a note first, or write it down. Then go on.</p>}
+        <Button look="main" wide onClick={() => {
+          // Nobody has left the app since, so it can't be anywhere else yet. What is on the clipboard would pass for a copy.
+          if (copied && !onlyCopied) return setOnlyCopied(true)
+          if (copied) { void clearCopy().catch(() => clearOnReturn()); setCopied(false) }
+          setChecking(true)
+        }}>I kept it <ArrowRight size={17} aria-hidden /></Button>
         <p className="small-print">{keeps} The file isn’t locked: whoever opens it has your key.</p>
       </Frame>
     )
@@ -358,6 +366,11 @@ function KeptBefore({ onClose, onKept }: { onClose: () => void; onKept: (state: 
 }
 
 /** Before something that only the owner may do. Not the passcode, which belongs to this device alone. */
+/** Somebody said yes to that weeks ago, maybe, and types a new password now because the old one is known. */
+export function ReadAlong() {
+  return useStore(app).read_along ? <p className="warning">Something on the way to your server can read this password. Use another network if you can.</p> : null
+}
+
 export function Prove({ title, action, children, onDone }: { title: string; action: string; children?: ReactNode; onDone: (proven: boolean) => void }) {
   const [value, setValue] = useState('')
   const [busy, setBusy] = useState(false)
@@ -381,6 +394,7 @@ export function Prove({ title, action, children, onDone }: { title: string; acti
     <Dialog title={title} onClose={held ? undefined : () => onDone(false)}>
       {children}
       <form className="stack" onSubmit={prove}>
+        <ReadAlong />
         <Field label="Your password" error={problem}>
           {(id) => <input id={id} type="password" value={value} onChange={(event) => { setValue(event.target.value); setProblem(null) }} autoComplete="off" autoFocus required />}
         </Field>
@@ -476,6 +490,8 @@ function OldBackup({ onClose, onOpened, onLost }: { onClose: () => void; onOpene
     return () => void (here.current = false)
   }, [])
   const onPaste = usePasted()
+  /** It may be at home in a drawer. */
+  const [without, setWithout] = useState(false)
   const failed = (why: string) => {
     // Whoever has closed the window waits for messages that don't come.
     if (!here.current) return say(`Your older messages aren’t open. ${why}`, 'error')
@@ -485,7 +501,7 @@ function OldBackup({ onClose, onOpened, onLost }: { onClose: () => void; onOpene
   return (
     <Dialog title="Open your older messages first?" onClose={onClose} footer={
       <>
-        <Button look="plain" disabled={busy} onClick={onLost}>I don’t have the key</Button>
+        <Button look="plain" disabled={busy} onClick={() => setWithout(true)}>I don’t have the key</Button>
         <Button look="main" busy={busy} disabled={!key.trim()} onClick={async () => {
           setBusy(true)
           try {
@@ -508,6 +524,11 @@ function OldBackup({ onClose, onOpened, onLost }: { onClose: () => void; onOpene
       <Field label="Recovery key" error={problem}>
         {(id) => <textarea id={id} value={key} onChange={(event) => { setKey(event.target.value); setProblem(null) }} onPaste={onPaste} rows={2} className="mono" autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false} autoFocus />}
       </Field>
+      {without && (
+        <Confirm title="Make a new key without it?" action="Make a new key" danger onDone={(yes) => { setWithout(false); if (yes) onLost() }}>
+          <p>Messages that only the server’s backup has are lost for good then, and your recovery key from before opens nothing any more. If you have it somewhere else, get it first.</p>
+        </Confirm>
+      )}
     </Dialog>
   )
 }
@@ -579,6 +600,7 @@ export function StartOver({ seen, lost, doubt, onClose }: { seen?: boolean; lost
         : <p>You keep your account and your chats, but nobody can bring back the messages from before. Your backup is deleted, and your other devices have to be approved again. Chats that were muted or archived aren’t any more.</p>}
       {calling && <p>Your call ends.</p>}
       <p>Everyone you write with is told that your security identity changed. Tell them yourself too, so that they know it was you. Whoever you compared pictures with counts as not verified again.</p>
+      <ReadAlong />
       <Field label="Your password" error={problem}>
         {(id) => <input id={id} type="password" value={password} onChange={(event) => { setPassword(event.target.value); setProblem(null) }} autoComplete="current-password" autoFocus />}
       </Field>

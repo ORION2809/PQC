@@ -467,7 +467,13 @@ impl Engine {
                 };
                 let keys = tokio::time::timeout(Duration::from_secs(5), keys).await;
                 let keys_behind = keys.map_or(Ok(true), |behind| behind)?;
-                Some(json!({ "unsent": unsent, "keys_behind": keys_behind }))
+                let others = crate::trust::own_other_devices(&active.client).await?;
+                let own = active.client.encryption().get_own_device().await?;
+                let is_approved = own.is_some_and(|own| own.is_cross_signed_by_owner());
+                let only_device = is_approved && others.is_empty();
+                Some(json!({
+                    "unsent": unsent, "keys_behind": keys_behind, "only_device": only_device,
+                }))
             }
             "account.change_password" => {
                 let ChangePassword {
@@ -1039,9 +1045,12 @@ impl Engine {
         let there = match self.ask_for_account(&client, args).await {
             Err(error) if tried && error.code == "name_taken" => {
                 let device = args.device.clone().unwrap_or_else(default_device_name);
+                // The server notes each sign-in by that, and the user's other devices ask about it.
+                let id = matrix_sdk::ruma::DeviceId::new();
                 let login = client
                     .matrix_auth()
                     .login_username(new_name(&args.username), &args.password)
+                    .device_id(id.as_str())
                     .initial_device_display_name(&device)
                     .request_refresh_token()
                     .send();
@@ -1292,31 +1301,41 @@ impl Engine {
             _ => error,
         })?;
         // The server takes the password alone only for a device that it doesn't know.
-        let proof = self.proof_of_this_device(&saved).await?;
-        let meta = &saved.session.meta;
-        let who = UserIdentifier::Matrix(meta.user_id.clone().into());
-        let password = login::v3::Password::new(who, password.to_owned());
-        let request = assign!(login::v3::Request::new(login::v3::LoginInfo::Password(password)), {
-            device_id: Some(meta.device_id.clone()),
-            initial_device_display_name: Some(proof),
-            refresh_token: true,
-        });
+        let proof = self.proof_of_this_device(&saved, None).await?;
+        let meta = saved.session.meta.clone();
+        let request = |proof: String| {
+            let who = UserIdentifier::Matrix(meta.user_id.clone().into());
+            let password = login::v3::Password::new(who, password.to_owned());
+            assign!(login::v3::Request::new(login::v3::LoginInfo::Password(password)), {
+                device_id: Some(meta.device_id.clone()),
+                initial_device_display_name: Some(proof),
+                refresh_token: true,
+            })
+        };
         let knew = saved.again;
         if !knew {
             saved.again = true;
             self.0.vault.save(&self.key().await?, "session", &saved)?;
         }
+        let mut answer = client.send(request(proof)).await;
+        // The clock here is off. What it signs is worth something only on that server, whatever time that says.
+        if let Err(error) = &answer
+            && let Some(there) = time_of_the_server(error)
+        {
+            let proof = self.proof_of_this_device(&saved, Some(there)).await?;
+            answer = client.send(request(proof)).await;
+        }
         // See `only_one` in nacre_events.py.
         let refused = |error: matrix_sdk::HttpError| {
-            if error.to_string().contains("Only the app on that device") {
+            if code_of(&error) == "M_NACRE_OTHER_DEVICE" {
                 return Error::new(
                     "other_device",
-                    "The server knows this device by another key. Sign out here and sign in again. What the server still has comes back with your recovery key.",
+                    "The server knows this device by another key. Remove it under Devices on another device of yours, and sign in here again. If you have no other one, sign out here. What the server still has comes back with your recovery key.",
                 );
             }
             wrong_password(error)
         };
-        let answer = match client.send(request).await.map_err(refused) {
+        let answer = match answer.map_err(refused) {
             Ok(answer) => answer,
             Err(error) => {
                 // An earlier one may have worked all the same.
@@ -1347,10 +1366,11 @@ impl Engine {
         // The user's other devices may have it.
         crate::own::note_absence(&client, seen.saturating_sub(COPY_IS_FROM)).await?;
         self.save_session(&client, &saved.server).await?;
-        Self::call_it_by_its_name(&client).await;
         if let Err(error) = patiently!(encryption.continue_after_login()) {
             tracing::warn!("The server may not know this device's keys: {error}");
         }
+        // Not before: the server lets only an approved device do that, and goes by its keys.
+        Self::call_it_by_its_name(&client).await;
         // If the first try was cut short before this, the app would say that the account has none.
         let user = client.user_id().expect("signed in").to_owned();
         if encryption.get_user_identity(&user).await?.is_none() {
@@ -1360,7 +1380,7 @@ impl Engine {
     }
 
     /// A server that was put back to a copy doesn't know this device, and calls it by what only proves which one it is.
-    async fn call_it_by_its_name(client: &Client) {
+    pub(crate) async fn call_it_by_its_name(client: &Client) {
         let own = client.device_id().expect("signed in").to_owned();
         let all = crate::error::soon(client.devices()).await;
         let named = all.is_ok_and(|all| {
@@ -1380,7 +1400,7 @@ impl Engine {
 
     /// Everybody knows what a device is called, and its name isn't enough to sign in as that one. So the app signs it
     /// with the key of the device, see nacre_events.py.
-    async fn proof_of_this_device(&self, saved: &SavedSession) -> Result<String> {
+    async fn proof_of_this_device(&self, saved: &SavedSession, at: Option<u64>) -> Result<String> {
         let client = self
             .client(&saved.server, saved.homeserver.as_ref())
             .await?;
@@ -1388,7 +1408,7 @@ impl Engine {
             client.restore_session(saved.session.clone()).await?;
             let meta = &saved.session.meta;
             // The server looks at it at once, and nobody else does.
-            let at = crate::clock::in_calls() / 1000;
+            let at = at.unwrap_or_else(|| crate::clock::in_calls() / 1000);
             let words = [
                 "nacre sign-in",
                 meta.user_id.server_name().as_str(),
@@ -2523,6 +2543,20 @@ fn is_short(passcode: &str) -> bool {
 
 fn not_proven() -> Error {
     Error::new("needs_proof", "Enter your password first.")
+}
+
+fn code_of(error: &matrix_sdk::HttpError) -> String {
+    let kind = error.client_api_error_kind();
+    kind.map_or_else(String::new, |kind| kind.errcode().to_string())
+}
+
+/// In seconds since 1970, if it refused a proof only for that.
+fn time_of_the_server(error: &matrix_sdk::HttpError) -> Option<u64> {
+    let data = error.client_api_error_kind()?.custom_json_data()?;
+    let at = data
+        .get("at")
+        .filter(|_| code_of(error) == "M_NACRE_PROOF_TOO_OLD");
+    at?.as_u64()
 }
 
 pub(crate) fn wrong_password(error: impl Into<Error>) -> Error {

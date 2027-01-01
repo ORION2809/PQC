@@ -300,15 +300,10 @@ impl Engine {
         event: &OwnedEventId,
         answer: Result<()>,
     ) -> Result<()> {
-        let mut later = answer.as_ref().is_err_and(Error::is_for_now);
-        // Somebody started over, and the server takes it again once this device is approved.
-        if answer
+        // Or somebody started over, and the server takes it again once this device is approved.
+        let later = answer
             .as_ref()
-            .is_err_and(|error| error.code == "forbidden")
-        {
-            let own = active.client.encryption().get_own_device().await;
-            later |= !matches!(own, Ok(Some(own)) if own.is_cross_signed_by_owner());
-        }
+            .is_err_and(|error| error.is_for_now() || error.code == "device_not_approved");
         {
             let mut all = active.reads.all();
             // Otherwise more was read meanwhile.

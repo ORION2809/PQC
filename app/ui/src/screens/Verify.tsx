@@ -72,7 +72,7 @@ export function VerificationDialog() {
         {!flow.own_device && <p className="mono">{flow.user}</p>}
         {flow.step === 'asked' && (
           <>
-            <p>{newHere ? `Another device of yours wants to approve this one. Start, and compare the pictures on both.${replaced ? ' Only go on if you hold that one in your hands: somebody replaced your security keys.' : ''}` : flow.own_device ? 'A device that just signed in to your account asks to be approved. If that wasn’t you, decline and change your password.' : `${other} wants to compare pictures with you. Do it together, in person or on a call.`}</p>
+            <p>{newHere ? `Another device of yours wants to approve this one. Start, and compare the pictures on both.${replaced ? ' Only go on if you hold that one in your hands: somebody replaced your security keys.' : ''}` : flow.own_device ? 'A device that just signed in to your account asks to be approved. Whoever holds it can read all your chats afterwards, so go on only if it’s in your hands now. If that wasn’t you, decline and change your password.' : `${other} wants to compare pictures with you. Do it together, in person or on a call.`}</p>
             <div className="pair">
               <Button onClick={close}>Decline</Button>
               <Button look="main" busy={isBusy('trust.verify_accept')} onClick={() => act('trust.verify_accept')}>Start</Button>
@@ -84,7 +84,7 @@ export function VerificationDialog() {
         )}
         {flow.step === 'compare' && (
           <>
-            <p>Look at both screens. Are these the same pictures, in the same order?</p>
+            <p>Look at both screens. Are these the same pictures, in the same order?{flow.own_device && flow.incoming && !newHere && ' Without the other device in front of you, say that they’re different.'}</p>
             <ol className="emoji-row" data-testid="emoji">
               {flow.emoji?.map(([symbol, label], index) => (
                 <li key={index}><span aria-hidden>{symbol}</span><small>{label}</small></li>

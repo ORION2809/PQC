@@ -59,6 +59,8 @@ pub(crate) struct Protection {
     pub backup: bool,
     /// A device that was removed knows the key of it.
     pub backup_shared: bool,
+    /// Without all keys of the identity this device can't make a recovery key.
+    pub keys_here: bool,
     /// The server hasn't taken the newest keys for a while.
     pub backup_late: bool,
     /// The server hasn't refused to show this device's certificate to others.
@@ -71,7 +73,7 @@ impl Protection {
     pub fn phase(&self) -> &'static str {
         if !self.device_approved {
             "needs_approval"
-        } else if self.recovery_known && !self.recovery {
+        } else if self.recovery_known && !self.recovery && self.keys_here {
             "needs_recovery"
         } else {
             "ready"
@@ -251,10 +253,13 @@ async fn has_recovery(client: &Client) -> Option<bool> {
         .account()
         .account_data::<SecretStorageDefaultKeyEventContent>()
         .await;
-    if let Ok(Some(content)) = known
-        && content.deserialize().is_ok()
-    {
-        return Some(true);
+    match known {
+        Ok(Some(content)) => match content.deserialize() {
+            Ok(content) => return Some(!opens_nothing(client, &content.key_id).await),
+            // Somebody started over, see `leave_old_identity`.
+            Err(_) => return Some(false),
+        },
+        Ok(None) | Err(_) => (),
     }
     let storage = client.encryption().secret_storage();
     let answer = storage.is_enabled();
@@ -262,6 +267,34 @@ async fn has_recovery(client: &Client) -> Option<bool> {
         Ok(Ok(enabled)) => Some(enabled),
         _ => None,
     }
+}
+
+/// Two devices that make a recovery key at the same moment can write over each other. Then the one that the account names
+/// opens none of what is there. While a device writes that's so for a moment, too.
+async fn opens_nothing(client: &Client, key: &str) -> bool {
+    static SINCE: std::sync::Mutex<Option<(String, Instant)>> = std::sync::Mutex::new(None);
+    const WRITES: Duration = Duration::from_secs(10 * 60);
+    let mut is_shut = false;
+    for name in ["master", "self_signing", "user_signing"] {
+        let kind = format!("m.cross_signing.{name}");
+        let there = client.account().account_data_raw(kind.into()).await;
+        let Ok(Some(there)) = there else { continue };
+        let there: Value = there.deserialize_as_unchecked().unwrap_or_default();
+        is_shut |= there["encrypted"].as_object().is_some_and(|all| {
+            // One that was emptied says nothing about this key.
+            !all.is_empty() && !all.contains_key(key)
+        });
+    }
+    let mut since = SINCE.lock().expect("not poisoned");
+    if !is_shut {
+        *since = None;
+        return false;
+    }
+    let (_, began) = match &*since {
+        Some(since) if since.0 == key => since.clone(),
+        _ => since.insert((key.to_owned(), Instant::now())).clone(),
+    };
+    began.elapsed() > WRITES
 }
 
 /// This person's other devices, as far as they're approved.
@@ -531,7 +564,11 @@ const FETCHED_BACKUP: &[u8] = b"nacre.backup.fetched";
 async fn can_come_back(client: &Client) -> bool {
     let own = client.encryption().get_own_device().await;
     let is_approved = matches!(own, Ok(Some(own)) if own.is_cross_signed_by_owner());
-    is_approved && matches!(waiting_keys(client).await, Ok(waiting) if waiting.is_empty())
+    // After somebody started over, the key from before would bring back what whoever has the old recovery key opens.
+    let is_over = matches!(has_recovery(client).await, Some(false));
+    is_approved
+        && !is_over
+        && matches!(waiting_keys(client).await, Ok(waiting) if waiting.is_empty())
 }
 
 /// Nothing is missing either if there's no backup, or if it was made here.
@@ -545,6 +582,32 @@ async fn is_history_here(client: &Client) -> Result<bool> {
     }
     let fetched = client.state_store().get_custom_value(FETCHED_BACKUP).await;
     Ok(fetched.map_err(matrix_sdk::Error::from)? == Some(version.into_bytes()))
+}
+
+/// The backup that another device made just now, and when this one went over to it. That one fills it only after it has
+/// told the others.
+const FILLING: &[u8] = b"nacre.backup.filling";
+const FILLS: u64 = 10 * 60 * 1000;
+
+/// Whether the other device may still be filling it.
+async fn is_being_filled(client: &Client, version: &str) -> Result<bool, BackupError> {
+    let noted = client.state_store().get_custom_value(FILLING).await;
+    let noted = noted.map_err(matrix_sdk::Error::from)?;
+    let noted = noted
+        .and_then(|noted| serde_json::from_slice::<(String, crate::clock::Moment)>(&noted).ok());
+    Ok(noted.is_some_and(|(filling, at)| {
+        filling == version && at.at_most(crate::clock::Moment::now()) < FILLS
+    }))
+}
+
+async fn note_that_its_filled(client: &Client) -> Result<()> {
+    let backup = client.encryption().symmetric_backup();
+    if let Some(version) = backup.server_backup().await?.map(|backup| backup.version) {
+        let noted = serde_json::to_vec(&(version, crate::clock::Moment::now()))?;
+        let store = client.state_store();
+        store.set_custom_value(FILLING, noted).await?;
+    }
+    Ok(())
 }
 
 /// It's one answer of many megabytes for somebody with many chats, so nobody asks for it while it's on its way.
@@ -561,7 +624,14 @@ async fn whole_backup(client: &Client) -> Result<usize, BackupError> {
     };
     let backup = client.encryption().symmetric_backup();
     let version = backup.version().await?;
+    let is_half = match &version {
+        Some(version) => is_being_filled(client, version).await?,
+        None => false,
+    };
     let count = backup.restore().await?;
+    if is_half {
+        return Ok(count);
+    }
     // Nothing is taken from one that a removed device had.
     if let Some(version) = version
         && backup.version().await?.as_ref() == Some(&version)
@@ -654,6 +724,8 @@ impl Engine {
                 // Someone who finds the app open can't take the account's key with them.
                 // Whether there is one, only this device can say for sure.
                 let has_one = encryption.symmetric_backup().key().await?.is_some()
+                    // After starting over the account names none, and the next one is as good as the first.
+                    || encryption.has_unfinished_cross_signing_reset().await?
                     || encryption.secret_storage().is_enabled().await?;
                 // The one that is there can also be from a try that broke off, on a bad line.
                 let unseen = Unseen::load(client).await.filter(|one| one.first);
@@ -1360,13 +1432,14 @@ impl Engine {
         if recovery.is_none() {
             self.0.page_unsure.store(true, Ordering::Relaxed);
         }
+        let keys = encryption.cross_signing_status().await;
         Ok(Protection {
             identity: !refused && identity,
             device_approved: device.is_some_and(|device| device.is_cross_signed_by_owner())
-                && encryption
-                    .cross_signing_status()
-                    .await
+                && keys
+                    .as_ref()
                     .is_some_and(|keys| keys.has_master && keys.has_self_signing),
+            keys_here: keys.is_some_and(|keys| keys.is_complete()),
             recovery: recovery.unwrap_or(false),
             recovery_known: recovery.is_some(),
             backup,
@@ -1512,8 +1585,19 @@ impl Engine {
                     Ok(false) => (),
                     Err(_) => continue,
                 }
+                let backup = active.client.encryption().symmetric_backup();
+                let Ok(version) = backup.version().await else {
+                    continue;
+                };
+                if let Some(version) = &version
+                    && matches!(is_being_filled(&active.client, version).await, Ok(true))
+                {
+                    continue;
+                }
                 match whole_backup(&active.client).await {
-                    Ok(_) => break,
+                    // It can have gone over to another one meanwhile, and then nothing of that is here.
+                    Ok(_) if backup.version().await.is_ok_and(|now| now == version) => break,
+                    Ok(_) => (),
                     Err(error) => tracing::info!("The backup didn't come yet: {error}"),
                 }
             }
@@ -1584,8 +1668,16 @@ impl Engine {
         if backup.is_enabled().await? && known.as_ref() == Some(&key) {
             return Ok(false);
         }
+        // This device was still bringing what the one before had, or it's new itself.
+        let has_gaps = match &known {
+            Some(_) => !is_history_here(client).await?,
+            None => one.made,
+        };
         // Nothing was taken from the one before for a while.
         let skipped = backup.distrusted_key().await?.is_some();
+        if has_gaps {
+            note_that_its_filled(client).await?;
+        }
         // Only if the server's backup was made with this key.
         match backup.go_over_to(&key).await {
             Err(error @ (BackupError::OtherKey | BackupError::GivenUp)) => {
@@ -1612,8 +1704,11 @@ impl Engine {
             // This device was approved with pictures, or it had the key of the backup before. What
             // was written until now opens.
             // If that doesn't work out now, it mustn't end here: this key isn't looked at again.
-            if let Err(error) = whole_backup(client).await {
+            let came = whole_backup(client).await;
+            if let Err(error) = &came {
                 tracing::warn!("The backup comes later: {error}");
+            }
+            if came.is_err() || has_gaps {
                 self.bring_history(active);
             }
         }
@@ -1643,6 +1738,11 @@ impl Engine {
     async fn leave_old_identity(&self, client: &Client) -> Result<()> {
         forget_waiting_keys(client).await?;
         client.encryption().symmetric_backup().delete().await?;
+        // The recovery key from before opens nothing of the new identity. Without this every other device would say that
+        // there is one, also if this one is lost before the user has made the next.
+        let nothing = Raw::new(&json!({}))?.cast_unchecked();
+        let kind = "m.secret_storage.default_key".into();
+        client.account().set_account_data_raw(kind, nothing).await?;
         self.see_own_approval(client).await
     }
 
@@ -1779,6 +1879,9 @@ impl Engine {
             // And what the user had muted couldn't be read before.
             active.aside.notify_one();
             active.blocked.notify_one();
+            // The server didn't take that from a device that nobody had approved.
+            let here = client.clone();
+            active.spawn(async move { Self::call_it_by_its_name(&here).await });
             if let Some(changed) = active.people_changed.get() {
                 for room in client.joined_rooms() {
                     let _ = changed.send(room.room_id().to_owned());
@@ -2096,8 +2199,9 @@ impl Engine {
             async move {
                 let store = client.state_store();
                 let waits = store.get_custom_value(NEW_RECOVERY).await;
-                if matches!(waits, Ok(Some(_)))
-                    && !engine.has_unseen_recovery(&client).await
+                // One that waits here keeps the page for itself.
+                let waits = matches!(waits, Ok(Some(_)));
+                if (!waits || !engine.has_unseen_recovery(&client).await)
                     && let Ok(state) = engine.state().await
                 {
                     engine.emit("app.state", state);

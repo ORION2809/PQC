@@ -32,6 +32,9 @@ struct One {
     /// It signed out again. It still was there.
     #[serde(default)]
     gone: bool,
+    /// It was approved, as far as the server says, and nobody else says so any more.
+    #[serde(default)]
+    read: bool,
     /// The user said that it wasn't them. They're asked again only as long as it's there.
     #[serde(default)]
     denied: bool,
@@ -42,6 +45,8 @@ struct One {
 struct There {
     listed: BTreeMap<OwnedDeviceId, Option<String>>,
     signed_in: BTreeMap<OwnedDeviceId, u64>,
+    /// Those of the ones that are gone that the user's identity had approved.
+    approved: BTreeSet<OwnedDeviceId>,
 }
 
 impl There {
@@ -74,6 +79,7 @@ impl Seen {
         }
         self.unclear.retain(|id, one| {
             one.gone = !there.listed.contains_key(id);
+            one.read = one.gone && there.approved.contains(id);
             let is_over = one.gone && one.denied;
             if is_over {
                 self.known
@@ -88,10 +94,12 @@ impl Seen {
             }
             self.known.remove(&id);
             let listed = there.listed.get(&id);
+            let read = listed.is_none() && there.approved.contains(&id);
             let one = One {
                 at: if signed_in == 0 { now } else { signed_in },
                 name: listed.cloned().flatten(),
                 gone: listed.is_none(),
+                read,
                 denied: false,
             };
             self.unclear.insert(id, one);
@@ -138,22 +146,25 @@ pub(crate) async fn to_ask_about(client: &Client) -> Result<Vec<Value>> {
     }
     Ok(seen
         .to_ask_about(clock::heard_at())
-        .map(|(id, one)| json!({ "id": id, "name": one.name, "at": one.at, "gone": one.gone }))
+        .map(|(id, one)| json!({ "id": id, "name": one.name, "at": one.at, "gone": one.gone, "read": one.read }))
         .collect())
 }
 
 /// By the server module, see `note_sign_in` in nacre_events.py. Another server doesn't say it.
-async fn signed_in(client: &Client) -> Result<BTreeMap<OwnedDeviceId, u64>> {
+async fn signed_in(
+    client: &Client,
+) -> Result<(BTreeMap<OwnedDeviceId, u64>, BTreeSet<OwnedDeviceId>)> {
     let Some(said) = client.account().account_data_raw(SIGN_INS.into()).await? else {
-        return Ok(BTreeMap::new());
+        return Ok(Default::default());
     };
     let said: Value = said.deserialize_as_unchecked().unwrap_or_default();
     let all = said["all"].as_object().cloned().unwrap_or_default();
-    Ok(all
+    let all = all
         .into_iter()
-        .filter_map(|(id, at)| Some((id.into(), at.as_u64()?)))
-        .take(MOST)
-        .collect())
+        .filter_map(|(id, at)| Some((id.into(), at.as_u64()?)));
+    let approved = said["approved"].as_array().cloned().unwrap_or_default();
+    let approved = approved.iter().filter_map(Value::as_str).map(Into::into);
+    Ok((all.take(MOST).collect(), approved.take(MOST).collect()))
 }
 
 pub(crate) async fn answer(
@@ -187,13 +198,14 @@ impl Engine {
             .into_iter()
             .filter(|one| Some(&*one.device_id) != client.device_id());
         let name = |name: Option<String>| name.as_deref().map(crate::trust::tidy);
-        let mut signed_in = signed_in(client).await?;
+        let (mut signed_in, were_approved) = signed_in(client).await?;
         signed_in.retain(|id, _| Some(&**id) != client.device_id());
         let there = There {
             listed: there
                 .map(|one| (one.device_id, name(one.display_name)))
                 .collect(),
             signed_in,
+            approved: were_approved,
         };
         let approved = own_other_devices(client).await?;
         let approved = approved
@@ -226,6 +238,7 @@ mod tests {
         There {
             listed: ids.map(|id| (id.into(), Some(id.to_owned()))).into(),
             signed_in: BTreeMap::new(),
+            approved: BTreeSet::new(),
         }
     }
 
@@ -294,5 +307,17 @@ mod tests {
         now.signed_in.insert("THIEF".into(), 50);
         seen.look(&now, &ids(["PHONE"]), 60);
         assert_eq!(asked(&seen, LATER * 9), [("THIEF", true)]);
+        // One with the recovery key was approved, while this device was away.
+        assert!(!seen.unclear[<&matrix_sdk::ruma::DeviceId>::from("THIEF")].read);
+        now.signed_in.insert("READER".into(), 70);
+        now.approved = ids(["READER"]);
+        for _ in 0..2 {
+            seen.look(&now, &ids(["PHONE"]), 80);
+            let read = seen.unclear.iter().filter(|(_, one)| one.read);
+            assert_eq!(
+                read.map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+                ["READER"]
+            );
+        }
     }
 }

@@ -375,8 +375,12 @@ pub(crate) async fn is_from_them(client: &Client, info: &EncryptionInfo) -> bool
     if Some(&*info.sender) != client.user_id() || Some(&**device) == client.device_id() {
         return true;
     }
-    let Ok(Some(device)) = encryption.get_device(&info.sender, device).await else {
-        return false;
+    let device = match encryption.get_device(&info.sender, device).await {
+        Ok(Some(device)) => device,
+        // It has signed out since. What it said before that counts, unless one was removed: nobody can tell then
+        // whether the user knew this one.
+        Ok(None) => return matches!(crate::devices::is_any_out(client).await, Ok(false)),
+        Err(_) => return false,
     };
     let unclear = crate::devices::unclear(client).await;
     unclear.is_ok_and(|unclear| !unclear(&crate::devices::mark(&device)))

@@ -3,7 +3,7 @@
 use std::{
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -474,4 +474,106 @@ async fn a_choice_about_receipts_outlives_the_only_device() {
         answer["on"] == false
     })
     .await;
+}
+
+/// Bob has heard that Alice left, and the server hasn't. Until the app opens again she gets another name from another
+/// device, which the server writes down as if she had come in anew.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_name_keeps_nobody_in_a_group_that_they_left() {
+    let Some(server) = server() else { return };
+    let line = Between::new(&server).await;
+    let ((alice, alice_id, _), (bob, bob_id, _)) =
+        tokio::join!(register(&line.address, "alice"), register(&server, "bob"));
+    let room = group(&alice, &[(&bob, &bob_id)]).await;
+    for (who, text) in [(&alice, "Here I am"), (&bob, "Good to have you")] {
+        let send = json!({ "room": room, "text": text });
+        who.run("timeline.send", send).await;
+        alice.sees(&room, text).await;
+    }
+    line.set(|request| {
+        request
+            .ends_with("/leave")
+            .then(|| (502, json!({ "errcode": "M_UNKNOWN" })))
+    });
+    let leave = json!({ "room": room });
+    let _ = alice.engine.dispatch("rooms.leave", leave).await;
+    sleep(Duration::from_secs(12)).await;
+    let hand = ByHand::new(&server, &alice_id).await;
+    let name = json!({ "displayname": "Alice the second" });
+    let path = format!("profile/{alice_id}/displayname");
+    hand.ask("PUT", &path, name).await;
+    let is_in = async || {
+        let all = hand.ask("GET", "joined_rooms", Value::Null).await;
+        let all = all["joined_rooms"].as_array().unwrap();
+        all.iter().any(|one| one == room.as_str())
+    };
+    assert!(is_in().await, "the server took it, so this shows nothing");
+    let alice = alice.starts_again().await;
+    line.set(|_| None);
+    for _ in 0..90 {
+        if !is_in().await {
+            let list = alice.run("rooms.list", json!({})).await;
+            let all = list["rooms"].as_array().unwrap();
+            assert!(all.iter().all(|one| one["id"] != room.as_str()), "{list:#}");
+            return;
+        }
+        sleep(Duration::from_secs(1)).await;
+    }
+    panic!("she's still in it");
+}
+
+/// The server gives out no keys of the tablet, so neither of the others can tell it who is in a group. That's no reason
+/// to tell each other without end.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_devices_tell_each_other_once_if_a_third_cant_be_reached() {
+    let Some(server) = server() else { return };
+    let (to_phone, to_laptop) = tokio::join!(Liar::new(&server), Liar::new(&server));
+    let without = Arc::new(Mutex::new(String::new()));
+    for to in [&to_phone, &to_laptop] {
+        let without = without.clone();
+        to.tell(move |path, answer| {
+            if path.contains("/keys/claim")
+                && let Some(all) = answer["one_time_keys"].as_object_mut()
+            {
+                let without = without.lock().unwrap();
+                for of in all.values_mut().filter_map(Value::as_object_mut) {
+                    of.remove(&*without);
+                }
+            }
+        });
+    }
+    let lines = tokio::join!(
+        Between::new(&to_phone.address),
+        Between::new(&to_laptop.address)
+    );
+    let sent = Arc::new(AtomicUsize::new(0));
+    for line in [&lines.0, &lines.1] {
+        let sent = sent.clone();
+        line.set(move |request| {
+            if request.contains("/sendToDevice/") {
+                sent.fetch_add(1, Ordering::Relaxed);
+            }
+            None
+        });
+    }
+    let ((phone, alice_id, recovery), (bob, bob_id, _)) = tokio::join!(
+        register(&lines.0.address, "alice"),
+        register(&server, "bob")
+    );
+    let _laptop = signs_in(&lines.1.address, &alice_id, &recovery).await;
+    let tablet = Device::new().await;
+    let sign_in = json!({ "server": server, "username": alice_id, "password": PASSWORD });
+    let state = tablet.run("account.login", sign_in).await;
+    *without.lock().unwrap() = state["device_id"].as_str().unwrap().to_owned();
+    let unlock = json!({ "recovery_key": recovery });
+    tablet.run("trust.unlock_recovery", unlock).await;
+    let room = group(&phone, &[(&bob, &bob_id)]).await;
+    let send = json!({ "room": room, "text": "Here we are" });
+    phone.run("timeline.send", send).await;
+    bob.sees(&room, "Here we are").await;
+    sleep(Duration::from_secs(20)).await;
+    sent.store(0, Ordering::Relaxed);
+    sleep(Duration::from_secs(20)).await;
+    let sent = sent.load(Ordering::Relaxed);
+    assert!(sent < 8, "{sent} in twenty seconds");
 }

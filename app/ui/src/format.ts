@@ -256,7 +256,7 @@ const list = (names: string[]) => names.length > 4 ? `${names.slice(0, 3).join('
 /** What is missing in the security keys of these people, for a chat with them. */
 export function keysMissing(keys: Keys, names: string[], direct: boolean): string {
   const [who, one] = [list(names), names.length === 1]
-  if (keys === 'older') return `${who} ${one ? 'uses' : 'use'} an older version. It’s encrypted, but ${who} should update soon.`
+  if (keys === 'older') return `${who} ${one ? 'uses' : 'use'} an older version. It’s encrypted, but what ${who} ${one ? 'writes' : 'write'} may not reach you until they update.`
   if (keys === 'needs_update') return `${who} ${one ? 'has' : 'have'} to update Nacre ${direct ? 'before you can write' : 'to read what is written here'}.`
   return `${names.length > 4 ? `The security keys of ${who}` : `${list(names.map((name) => `${name}’s`))} security keys`} are incomplete. ${direct ? 'Nothing is sent until that’s fixed.' : `Nothing goes to ${who} until that’s fixed.`} If it lasts, ask ${who} some other way.`
 }

@@ -99,6 +99,8 @@ const CUT: &[u8] = b"nacre.own_devices.cut";
 const HALF: &[u8] = b"nacre.own_devices.half";
 /// By each other device of this user that said so: the ones that it knows.
 const HEARD: &[u8] = b"nacre.own_devices.heard";
+/// What is known of those that are out has changed, and the lists aren't looked through yet.
+const DOUBTS_DUE: &[u8] = b"nacre.own_devices.doubts_due";
 /// By each other device of this user that said so: those who told it something about people and chats, and whom the
 /// user knew. This device may never have seen them, because they signed out before it came.
 const VOUCHED: &[u8] = b"nacre.own_devices.vouched";
@@ -430,21 +432,33 @@ pub(crate) async fn are_known(active: &Active, marks: &Marks) -> Result<()> {
 /// The ones that the user knows now hear what this device knows. Whoever answered doesn't wait for
 /// that: the question covers the whole app, and the line can hang.
 pub(crate) async fn tell_known(account: &Weak<Active>) -> Option<Arc<Active>> {
-    loop {
+    let mut is_noted = false;
+    for tries in 0..TRIES_AT_ONCE {
+        if tries > 0 {
+            tokio::time::sleep(TELL_AGAIN).await;
+        }
         let active = account.upgrade()?;
         let looked = look(&active).await;
-        let told = crate::own::tell_who_is_out(&active.client).await;
+        // Once. Whoever isn't reached with it hears it from `look`.
+        let told = match is_noted {
+            true => Ok(()),
+            false => crate::own::tell_who_is_out(&active.client).await,
+        };
+        is_noted |= told.is_ok();
         match (looked, told) {
-            (Ok(next), Ok(())) if next.is_none_or(|next| next > TELL_AGAIN) => return Some(active),
+            (Ok(Next::In(_)), Ok(())) => return Some(active),
             (Err(error), _) | (_, Err(error)) => {
                 tracing::warn!("The devices that are known now haven't heard everything: {error}");
             }
             _ => {}
         }
-        drop(active);
-        tokio::time::sleep(TELL_AGAIN).await;
     }
+    // One of them can't be reached at all. `watch_own_devices` goes on trying, and what comes after this is for the
+    // others.
+    account.upgrade()
 }
+
+const TRIES_AT_ONCE: u32 = 5;
 
 /// The devices that this one has seen, itself among them. It asks about the new ones by itself, so the
 /// others needn't. Only what may come from a removed one isn't passed on.
@@ -748,6 +762,15 @@ async fn finish_what_was_begun(active: &Active) -> Result<()> {
     if !shutting.is_empty() {
         shut_out(active, &shutting, &Removed::new()).await?;
     }
+    if client
+        .state_store()
+        .get_custom_value(DOUBTS_DUE)
+        .await?
+        .is_some()
+    {
+        doubt_lists(active, &doubts(client).await?, false).await?;
+        no_doubts_due(client).await?;
+    }
     let noted = removed(client).await?;
     let mut half = kept_out(client).await?;
     half.retain(|id| !noted.contains_key(id));
@@ -764,6 +787,11 @@ async fn finish_what_was_begun(active: &Active) -> Result<()> {
         let half = half.into_iter().map(|id| (id, at)).collect();
         shut_out(active, &half, &Removed::new()).await?;
     }
+    Ok(())
+}
+
+async fn no_doubts_due(client: &Client) -> Result<()> {
+    client.state_store().remove_custom_value(DOUBTS_DUE).await?;
     Ok(())
 }
 
@@ -1062,14 +1090,17 @@ pub(crate) async fn are_out(
         seen.extend(there.iter().map(|device| device.device_id().to_owned()));
     }
     let seen = is_full.then_some(&*seen);
+    // Once the time is noted, the same word again is no news.
+    let was_due = load::<bool>(client, DOUBTS_DUE).await?.is_some();
+    put(client, DOUBTS_DUE, &true).await?;
     let is_first = note_since(client, &all).await? | note_since(client, &since).await?;
     let mut all = believed(all, &known, seen, to_sign());
     all.retain(|id, _| Some(&**id) != client.device_id());
     if all.is_empty() {
-        return match is_first {
-            true => doubt_lists(active, &doubts(client).await?, false).await,
-            false => Ok(()),
-        };
+        if is_first || was_due {
+            doubt_lists(active, &doubts(client).await?, false).await?;
+        }
+        return no_doubts_due(client).await;
     }
     let mut out_by: SaidBy = load(client, OUT_BY).await?.unwrap_or_default();
     for id in all.keys() {
@@ -1077,7 +1108,8 @@ pub(crate) async fn are_out(
         out_by.insert(by.to_owned(), here.contains(id));
     }
     put(client, OUT_BY, &out_by).await?;
-    shut_out(active, &all, &since).await
+    shut_out(active, &all, &since).await?;
+    no_doubts_due(client).await
 }
 
 /// See [`are_out`].
@@ -1137,9 +1169,9 @@ async fn say_who_gets_keys(client: &Client, known: &Known) -> Result<()> {
 }
 
 /// Remembers which approved devices there are. Returns how long it is until there's something to ask.
-async fn look(active: &Active) -> Result<Option<Duration>> {
+async fn look(active: &Active) -> Result<Next> {
     if active.removing.load(Ordering::SeqCst) > 0 {
-        return Ok(Some(TELL_AGAIN));
+        return Ok(Next::Again(None));
     }
     let turn = active.own_devices.lock().await;
     let client = &active.client;
@@ -1147,7 +1179,7 @@ async fn look(active: &Active) -> Result<Option<Duration>> {
     let own = client.encryption().get_own_device().await?;
     // Until this device is approved, it can't tell which of the others are.
     if !own.is_some_and(|device| device.is_cross_signed_by_owner()) {
-        return Ok(None);
+        return Ok(Next::In(None));
     }
     let is_cut_clear = see_what_was_cut(client).await;
     if let Err(error) = &is_cut_clear {
@@ -1173,9 +1205,10 @@ async fn look(active: &Active) -> Result<Option<Duration>> {
             doubted.extend(before.difference(&first).cloned());
             put(client, DOUBTED, &doubted).await?;
             save(client, &known).await?;
-            put(client, FIRST, &first).await?;
             // They may have said something here already, when nobody knew better.
             doubt_lists(active, &doubts(client).await?, false).await?;
+            // Not before: the next look goes by that.
+            put(client, FIRST, &first).await?;
         }
     }
     if first || had.as_ref() != Some(&known.0) {
@@ -1190,8 +1223,13 @@ async fn look(active: &Active) -> Result<Option<Duration>> {
     // The server can take its time with each of these, and the user can remove a device meanwhile.
     drop(turn);
     let Ok(_telling) = active.telling.try_lock() else {
-        return Ok(Some(TELL_AGAIN));
+        return Ok(Next::Again(None));
     };
+    // That first: until they know it, they give the removed one everything.
+    let all_hear = crate::own::say_who_is_out(client).await;
+    if let Err(error) = &all_hear {
+        tracing::info!("The other devices hear later who was removed: {error}");
+    }
     let told = crate::own::tell_new_ones(client, &clear, &unclear).await;
     if let Err(error) = &told {
         tracing::warn!("A new device doesn't know yet what this one knows: {error}");
@@ -1212,9 +1250,41 @@ async fn look(active: &Active) -> Result<Option<Duration>> {
     let present = moment();
     let next = due.filter(|at| *at > present).min();
     let next = next.map(|at| Duration::from_millis(at - present));
-    let is_done = matches!((&told, &given), (Ok(true), Ok(true))) && is_cut_clear.is_ok();
-    let again = (!is_done).then_some(TELL_AGAIN);
-    Ok(next.into_iter().chain(again).min())
+    let again = all_hear.as_ref().ok().and_then(|(_, again)| *again);
+    let next = next.into_iter().chain(again).min();
+    let is_done = matches!(
+        (&told, &given, &all_hear),
+        (Ok(true), Ok(true), Ok((true, _)))
+    ) && is_cut_clear.is_ok();
+    Ok(if is_done {
+        Next::In(next)
+    } else {
+        Next::Again(next)
+    })
+}
+
+/// When something is due the next time, as far as anybody knows.
+enum Next {
+    In(Option<Duration>),
+    /// Or sooner, because one of the devices couldn't be reached.
+    Again(Option<Duration>),
+}
+
+impl Next {
+    /// The more often in a row one couldn't be reached, the longer it waits. What is due isn't late because of that.
+    fn wait(self, tries: &mut u32) -> Option<Duration> {
+        match self {
+            Self::In(due) => {
+                *tries = 0;
+                due
+            }
+            Self::Again(due) => {
+                let again = TELL_AGAIN * 2_u32.pow((*tries).min(5));
+                *tries = tries.saturating_add(1);
+                Some(due.map_or(again, |due| due.min(again)))
+            }
+        }
+    }
 }
 
 impl Engine {
@@ -1239,7 +1309,7 @@ impl Engine {
             {
                 tracing::warn!("The other devices don't hear again who was removed: {error}");
             }
-            let mut asked = false;
+            let (mut asked, mut tries) = (false, 0);
             loop {
                 let wait = {
                     let Some(active) = account.upgrade() else {
@@ -1247,7 +1317,7 @@ impl Engine {
                     };
                     look(&active).await.unwrap_or_else(|error| {
                         tracing::warn!("Couldn't look at the own devices: {error}");
-                        None
+                        Next::In(None)
                     })
                 };
                 let state = engine.state().await;
@@ -1262,6 +1332,7 @@ impl Engine {
                     asked = asks;
                 }
                 // A computer that sleeps doesn't count the time, so it looks again now and then.
+                let wait = wait.wait(&mut tries);
                 let wait = wait.map_or(LATER, |wait| wait.as_millis() as u64 + 1000);
                 let wait = Duration::from_millis(wait.min(10 * 60 * 1000));
                 let mine = async {
@@ -1282,7 +1353,25 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
-    use super::{Duration, Known, LATER, Marks, Removed, believed, code, id_in, is_over};
+    use super::{Duration, Known, LATER, Marks, Next, Removed, believed, code, id_in, is_over};
+
+    #[test]
+    fn one_that_cant_be_reached_makes_no_question_late() {
+        let seconds = Duration::from_secs;
+        let mut tries = 0;
+        let waits = [(); 7].map(|()| Next::Again(None).wait(&mut tries));
+        let doubled = [20, 40, 80, 160, 320, 640, 640];
+        assert_eq!(waits, doubled.map(|wait| Some(seconds(wait))));
+        assert_eq!(
+            Next::Again(Some(seconds(15))).wait(&mut tries),
+            Some(seconds(15))
+        );
+        assert_eq!(Next::In(None).wait(&mut tries), None);
+        assert_eq!(
+            Next::Again(Some(seconds(900))).wait(&mut tries),
+            Some(seconds(20))
+        );
+    }
 
     #[test]
     fn whoever_sets_the_clock_isnt_asked_sooner() {

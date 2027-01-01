@@ -39,6 +39,7 @@ const EVENT: &str = "io.github.orion2809.chat_deleted";
 const STORE_KEY: &[u8] = b"nacre.gone";
 const MOST_GONE: usize = 5000;
 const BEFORE_KEY: &[u8] = b"nacre.gone_before";
+const KEYS_LEFT: &[u8] = b"nacre.gone_keys_left";
 /// The server's clock is known to about a second.
 const CLOCKS_DIFFER: u64 = 10_000;
 /// An answer that left the server before the chat was deleted can bring it back for a moment.
@@ -50,8 +51,11 @@ const REMEMBERED: u64 = 400 * 24 * 60 * 60 * 1000;
 
 /// The server hasn't taken this person out yet.
 const NOT_YET: u64 = u64::MAX;
-/// How often another device that can't be told is tried.
+/// For apps from before 1 January 2027, which tried so often. Now it goes by [`TRIED`], because a server that refuses
+/// just this could use them up in a minute.
 const TRIES: u8 = 20;
+/// For so long it goes on, if another device can't be told.
+const TRIED: u64 = 30 * 24 * 60 * 60 * 1000;
 /// The word is repeated after these times, in milliseconds. An app that is closed right when it
 /// gets the word doesn't get it from the server a second time, and keeps the chat for good.
 const REPEAT: [u64; 2] = [25 * 1000, 10 * 60 * 1000];
@@ -61,10 +65,13 @@ const REPEAT: [u64; 2] = [25 * 1000, 10 * 60 * 1000];
 struct Gone {
     /// When they did, in milliseconds since 1970.
     at: u64,
+    /// When they said so first. Until the server has heard it, it's said anew.
+    #[serde(default)]
+    since: u64,
     /// When this device heard of it from another one. That can be long after.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     heard: Option<u64>,
-    /// The other devices don't know yet. Counts down with each try.
+    /// The other devices don't know yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tell: Option<u8>,
     /// How often they were told.
@@ -82,6 +89,9 @@ struct Gone {
     /// The keys that this device had are gone. What came later isn't, see [`Active::forget_late_keys`].
     #[serde(default)]
     emptied: bool,
+    /// Their names, until they're gone from the backup as well.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    keys: Vec<String>,
     /// The others in the group have heard that this person goes, and write to them no more.
     #[serde(default)]
     announced: bool,
@@ -257,8 +267,53 @@ impl Active {
                 tracing::warn!("What was deleted elsewhere is still here: {error}");
                 return Ok(());
             }
+            // The keys from before went from here, and they're still in the backup.
+            if !gone.unlocked && !gone.keys.is_empty() {
+                let mut left = self.keys_left().await?;
+                left.entry(room.room_id().to_owned())
+                    .or_default()
+                    .extend(gone.keys);
+                self.save_keys_left(&left).await?;
+            }
             self.change_gone(|gone| drop(gone.remove(room.room_id())))
                 .await?;
+        }
+        Ok(())
+    }
+
+    async fn keys_left(&self) -> Result<BTreeMap<OwnedRoomId, BTreeSet<String>>> {
+        let left = self
+            .client
+            .state_store()
+            .get_custom_value(KEYS_LEFT)
+            .await?;
+        let left = left.and_then(|left| serde_json::from_slice(&left).ok());
+        Ok(left.unwrap_or_default())
+    }
+
+    async fn save_keys_left(&self, left: &BTreeMap<OwnedRoomId, BTreeSet<String>>) -> Result<()> {
+        let store = self.client.state_store();
+        if left.is_empty() {
+            store.remove_custom_value(KEYS_LEFT).await?;
+        } else {
+            let left = serde_json::to_vec(left)?;
+            store.set_custom_value(KEYS_LEFT, left).await?;
+        }
+        Ok(())
+    }
+
+    /// Of chats that this person deleted and is in again. Only these keys: others may be from after that.
+    async fn forget_keys_left(&self) -> Result<()> {
+        static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let _turn = TURN.lock().await;
+        let backup = self.client.encryption().symmetric_backup();
+        for (room, keys) in self.keys_left().await? {
+            for key in keys {
+                backup.forget_session(&room, &key).await?;
+            }
+            let mut left = self.keys_left().await?;
+            left.remove(&room);
+            self.save_keys_left(&left).await?;
         }
         Ok(())
     }
@@ -279,6 +334,7 @@ impl Active {
                     .await
                     .min(words_until() + CLOCKS_DIFFER),
             ),
+            since: crate::clock::to_sign(),
             heard: None,
             tell: Some(TRIES),
             told: 0,
@@ -287,6 +343,7 @@ impl Active {
             done: None,
             unlocked: false,
             emptied: false,
+            keys: Vec::new(),
             announced,
             by: None,
             never_here: false,
@@ -301,7 +358,35 @@ impl Active {
             room.leave().await?;
             return Ok(());
         }
-        let word = self.word(room, announced).await;
+        self.delete_by(room, self.word(room, announced).await).await
+    }
+
+    /// A chat that was left halfway, unless somebody has let this person in again since. Returns whether the list of chats
+    /// changed.
+    pub(crate) async fn go_on_leaving(&self, room: &Room) -> Result<bool> {
+        let Some(before) = all(&self.client).await.remove(room.room_id()) else {
+            return Ok(false);
+        };
+        // Said again with each try, and somebody can have let them in between two.
+        let since = if before.since == 0 {
+            before.at
+        } else {
+            before.since
+        };
+        // They left on another device too, and were asked back there. The server alone can't say so: somebody who only
+        // has a new name looks like that as well.
+        if crate::let_in::was_let_in_since(room, since).await? {
+            self.is_back(room).await?;
+            return Ok(false);
+        }
+        rooms::hand_over_later(room).await;
+        let mut word = self.word(room, before.announced).await;
+        word.since = since;
+        self.delete_by(room, word).await?;
+        Ok(true)
+    }
+
+    async fn delete_by(&self, room: &Room, word: Gone) -> Result<()> {
         // Before and after, because the app can be closed in between, and until it's left the server
         // still lists it.
         for left in [false, true] {
@@ -544,6 +629,7 @@ impl Active {
             let devices = trust::devices_to_tell(&self.client).await?;
             let mut left = None;
             let mut pause = None;
+            let mut all_know = false;
             if !devices.is_empty() {
                 let failed = self
                     .client
@@ -556,18 +642,23 @@ impl Active {
                     )
                     .await?;
                 if failed.is_empty() {
-                    pause = REPEAT.get(usize::from(one.told));
+                    all_know = true;
+                    pause = REPEAT.get(usize::from(one.told)).copied();
                     left = pause.map(|_| tries);
                 } else {
                     tracing::info!("{} devices can't be told that a chat is gone", failed.len());
-                    left = tries.checked_sub(1).filter(|tries| *tries > 0);
+                    // The first one counts down, so that the next look doesn't come right after this one.
+                    let since = crate::clock::surely_now().saturating_sub(one.at);
+                    left = (since < TRIED).then_some(tries.saturating_sub(1).max(1));
+                    let often = u32::from(TRIES.saturating_sub(tries));
+                    pause = Some((60 * 1000) << often.min(8));
                 }
             }
             self.change_gone(|gone| {
                 if let Some(one) = gone.get_mut(&room) {
                     one.tell = left;
                     if let Some(pause) = pause {
-                        one.told += 1;
+                        one.told += u8::from(all_know);
                         one.next = crate::clock::surely_now() + pause;
                     }
                 }
@@ -614,6 +705,7 @@ impl Active {
                 gone.entry(room).or_insert(Gone {
                     // A clock that is ahead doesn't reach into the future.
                     at: at.min(words_until()),
+                    since: 0,
                     heard: Some(crate::clock::written_down()),
                     tell: None,
                     told: 0,
@@ -621,6 +713,7 @@ impl Active {
                     done: None,
                     unlocked: false,
                     emptied: false,
+                    keys: Vec::new(),
                     announced: false,
                     by: Some(by.to_owned()),
                     never_here: false,
@@ -653,14 +746,21 @@ impl Active {
             }
             // The person was blocked without a connection, and the server heard it later. Or the two
             // have another chat, and nobody is in this one any more.
-            if rooms::is_from_blocked(&room).await || rooms::is_left_over(&room).await {
+            let joined = there.joined_rooms.iter().any(|one| one == id);
+            let is_from_blocked = rooms::is_from_blocked(&room).await;
+            if is_from_blocked && joined {
+                // They've accepted it on another device long since, and this one still shows the invitation.
+                room.joined_elsewhere().await?;
+                changed = true;
+                continue;
+            }
+            if is_from_blocked || rooms::is_left_over(&room).await {
                 match self.delete_chat(&room, false).await {
                     Ok(()) => changed = true,
                     Err(error) => tracing::info!("An invitation stays for now: {error}"),
                 }
                 continue;
             }
-            let joined = there.joined_rooms.iter().any(|one| one == id);
             match (before, gone.contains_key(id)) {
                 // It was left, and the server never heard of it, but the others did. Or it's the chat with
                 // someone who was blocked without a connection.
@@ -669,9 +769,8 @@ impl Active {
                         && gone[id].next == NOT_YET
                         && (gone[id].announced || rooms::is_with_blocked(&room).await) =>
                 {
-                    rooms::hand_over_later(&room).await;
-                    match self.delete_chat(&room, gone[id].announced).await {
-                        Ok(()) => changed = true,
+                    match self.go_on_leaving(&room).await {
+                        Ok(went) => changed |= went,
                         Err(error) => tracing::info!("A chat is left later: {error}"),
                     }
                 }
@@ -801,6 +900,15 @@ impl Active {
         if one.emptied {
             self.forget_late_keys(room).await?;
         } else {
+            let keys = self.client.encryption().every_room_key_here(room).await?;
+            if !one.unlocked && !keys.is_empty() {
+                self.change_gone(|gone| {
+                    if let Some(one) = gone.get_mut(room) {
+                        one.keys = keys;
+                    }
+                })
+                .await?;
+            }
             self.client.encryption().forget_room_keys(room).await?;
             rooms::forget_contact(&self.client, room).await?;
         }
@@ -818,6 +926,7 @@ impl Active {
             self.change_gone(|gone| {
                 if let Some(one) = gone.get_mut(room) {
                     one.unlocked = true;
+                    one.keys.clear();
                 }
             })
             .await?;
@@ -879,6 +988,9 @@ impl Engine {
     pub(crate) async fn look_for_deleted(&self, active: &Active) {
         let mut lost = Vec::new();
         let looked = active.drop_deleted(&mut lost).await;
+        if let Err(error) = active.forget_keys_left().await {
+            tracing::info!("Older keys of a chat stay in the backup for now: {error}");
+        }
         for one in lost {
             self.emit("rooms.not_sent", serde_json::json!(one));
         }
@@ -958,6 +1070,7 @@ mod tests {
         let now = 1_000 * day;
         let word = |at: u64, heard: Option<u64>| Gone {
             at,
+            since: 0,
             heard,
             tell: None,
             told: 0,
@@ -965,6 +1078,7 @@ mod tests {
             done: None,
             unlocked: false,
             emptied: false,
+            keys: Vec::new(),
             announced: false,
             by: None,
             never_here: false,

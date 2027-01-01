@@ -43,11 +43,13 @@ use crate::{
 const KIND: &str = "io.github.orion2809.known";
 /// `{ "since": … }`, in milliseconds since 1970.
 const ASK: &str = "io.github.orion2809.known_ask";
-/// Since when the others are to be asked, until they were.
+/// Since when the others are to be asked, until they have answered.
 const ASK_SINCE: &[u8] = b"nacre.own.ask_since";
 /// This device has just come, and the others may not have told it everything yet.
 const NEW: &[u8] = b"nacre.own.new";
 const UNHEARD: &[u8] = b"nacre.own.unheard";
+/// Which of the other devices have heard who was removed.
+const SAID: &[u8] = b"nacre.own.said_who_is_out";
 /// What was deleted in chats that this device doesn't have.
 const EARLY: &[u8] = b"nacre.own.early_deletions";
 /// Who reads what is known of this device being new writes it back before the next one reads it.
@@ -209,12 +211,16 @@ struct Known {
     /// the rest, and the server can keep one of them to itself.
     #[serde(skip_serializing_if = "Option::is_none")]
     parts: Option<usize>,
+    /// Beside that: it also says what was deleted since then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    since: Option<u64>,
 }
 
-/// With a last one that says how many there are.
-fn as_one_round(mut parts: Vec<Known>) -> Vec<Known> {
+/// With a last one that says how many there are, and how far back they go.
+fn as_one_round(mut parts: Vec<Known>, since: u64) -> Vec<Known> {
     parts.push(Known {
         parts: Some(parts.len() + 1),
+        since: Some(since),
         ..Known::default()
     });
     let round = Some(now());
@@ -290,25 +296,156 @@ async fn known_here(client: &Client, user: &UserId) -> Result<Option<AsWhom>> {
 /// Tell the user's other devices which ones were removed. The server could keep that to itself, and
 /// then they would go on giving them everything.
 pub(crate) async fn tell_who_is_out(client: &Client) -> Result<()> {
-    let (out, since) = devices::who_is_out(client).await?;
-    let here = devices::removed_here(client).await?;
-    let devices = trust::devices_to_tell(client).await?;
-    if out.is_empty() || devices.is_empty() {
+    if devices::who_is_out(client).await?.0.is_empty() {
         return Ok(());
     }
+    let store = client.state_store();
+    // Until January 2027 nobody wrote down who has heard it.
+    if store.get_custom_value(SAID).await?.is_some() {
+        return say_who_is_out(client).await.map(drop);
+    }
+    // One that isn't reached now hears it later. Until then it gives the removed one everything.
+    note_who_is_out(client).await?;
+    say_who_is_out(client).await.map(drop)
+}
+
+async fn note_who_is_out(client: &Client) -> Result<()> {
+    change_said(client, |said| *said = Some(Said::anew()))
+        .await
+        .map(drop)
+}
+
+/// That has nothing to do with what else they should know: to work that out can take minutes, and can fail.
+/// Returns whether all of them have heard it, and when it's said again.
+pub(crate) async fn say_who_is_out(client: &Client) -> Result<(bool, Option<Duration>)> {
+    // Two at once would each say it.
+    static TURN: Mutex<()> = Mutex::const_new(());
+    let _turn = TURN.lock().await;
+    let today = surely_now();
+    let said = change_said(client, |said| {
+        // What's left says that it was said.
+        if let Some(said) = said.as_mut().filter(|said| !said.is_lately(today)) {
+            said.to.clear();
+        }
+    });
+    let Some(said) = said.await?.filter(|said| said.is_lately(today)) else {
+        return Ok((true, None));
+    };
+    let devices = trust::devices_to_tell(client).await?;
+    let (due, rest): (Vec<_>, Vec<_>) = devices
+        .iter()
+        .partition(|device| said.is_due(&devices::mark(device), today));
+    if due.is_empty() {
+        let all = rest
+            .iter()
+            .all(|device| said.was_heard(&devices::mark(device)));
+        return Ok((all, said.next(devices.iter().map(devices::mark), today)));
+    }
+    let mut missed = BTreeSet::new();
+    for known in who_is_out(client).await? {
+        missed.extend(send(client, due.clone(), &known).await?);
+    }
+    let reached = due
+        .iter()
+        .filter(|device| !missed.contains(device.device_id()));
+    let reached: Vec<_> = reached.map(|device| devices::mark(device)).collect();
+    let now = change_said(client, |now| {
+        // Another one can have been removed meanwhile.
+        if let Some(now) = now.as_mut().filter(|now| now.at == said.at) {
+            reached.iter().for_each(|mark| now.was_said(mark, today));
+        }
+    })
+    .await?;
+    let next = now.and_then(|now| now.next(devices.iter().map(devices::mark), today));
+    Ok((missed.is_empty(), next))
+}
+
+/// Something that is said more than once. An app that is closed right when it gets it doesn't get it from the server a
+/// second time.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+struct Said {
+    /// Since when it's to be said.
+    at: u64,
+    /// How often to whom, by their marks, and when it's said again.
+    to: BTreeMap<String, (u8, u64)>,
+}
+
+/// After half a minute, ten minutes and a day.
+const SAY_AGAIN: [u64; 3] = [30 * 1000, 10 * 60 * 1000, DAY];
+
+impl Said {
+    fn anew() -> Self {
+        Self {
+            at: written_down(),
+            to: BTreeMap::new(),
+        }
+    }
+
+    fn is_lately(&self, now: u64) -> bool {
+        now.saturating_sub(self.at) < 30 * DAY
+    }
+
+    fn is_due(&self, mark: &str, now: u64) -> bool {
+        self.to.get(mark).is_none_or(|(often, next)| {
+            // Also if the clock was set back since.
+            usize::from(*often) <= SAY_AGAIN.len() && (now >= *next || next - now > DAY)
+        })
+    }
+
+    /// When one of these hears it once more. Whoever was to hear it by now couldn't be reached, and that has a pause of
+    /// its own.
+    fn next(&self, marks: impl Iterator<Item = String>, now: u64) -> Option<Duration> {
+        let to = marks.filter_map(|mark| self.to.get(&mark));
+        let to = to.filter(|(often, next)| usize::from(*often) <= SAY_AGAIN.len() && *next > now);
+        to.map(|(_, next)| Duration::from_millis(next - now)).min()
+    }
+
+    fn was_heard(&self, mark: &str) -> bool {
+        self.to.contains_key(mark)
+    }
+
+    fn was_said(&mut self, mark: &str, now: u64) {
+        let (often, next) = self.to.entry(mark.to_owned()).or_default();
+        *next = now + SAY_AGAIN.get(usize::from(*often)).copied().unwrap_or(0);
+        *often = often.saturating_add(1);
+    }
+}
+
+async fn change_said(
+    client: &Client,
+    change: impl FnOnce(&mut Option<Said>),
+) -> Result<Option<Said>> {
+    static TURN: Mutex<()> = Mutex::const_new(());
+    let _turn = TURN.lock().await;
+    let store = client.state_store();
+    let before = store.get_custom_value(SAID).await?;
+    let before = before.and_then(|before| serde_json::from_slice::<Said>(&before).ok());
+    let mut said = before.clone();
+    change(&mut said);
+    match &said {
+        _ if said == before => (),
+        None => drop(store.remove_custom_value(SAID).await?),
+        Some(said) => {
+            let said = serde_json::to_vec(said)?;
+            store.set_custom_value(SAID, said).await?;
+        }
+    }
+    Ok(said)
+}
+
+async fn who_is_out(client: &Client) -> Result<Vec<Known>> {
+    let (out, since) = devices::who_is_out(client).await?;
+    let here = devices::removed_here(client).await?;
     let backup = client.encryption().symmetric_backup();
     let distrusted = backup.distrusted_key().await?;
-    for out in in_parts(out) {
-        let known = Known {
-            out_since: of_these(&since, &out),
-            out_here: removed_here(&here, &out),
-            out,
-            distrusted: distrusted.clone(),
-            ..Known::default()
-        };
-        send(client, devices.iter().collect(), &known).await?;
-    }
-    Ok(())
+    let parts = in_parts(out).into_iter().map(|out| Known {
+        out_since: of_these(&since, &out),
+        out_here: removed_here(&here, &out),
+        out,
+        distrusted: distrusted.clone(),
+        ..Known::default()
+    });
+    Ok(parts.collect())
 }
 
 fn removed_here(
@@ -464,6 +601,11 @@ pub(crate) async fn tell_new_ones(
 
 /// This device was away since then, and the server hasn't kept all that was said meanwhile.
 pub(crate) async fn note_absence(client: &Client, since: u64) -> Result<()> {
+    let _turn = NEW_TURN.lock().await;
+    note_absence_in_turn(client, since).await
+}
+
+async fn note_absence_in_turn(client: &Client, since: u64) -> Result<()> {
     let store = client.state_store();
     let before = store.get_custom_value(ASK_SINCE).await?;
     let before = before.and_then(|before| serde_json::from_slice::<ToAsk>(&before).ok());
@@ -517,9 +659,17 @@ pub(crate) async fn is_being_told(client: &Client) -> Result<bool> {
 
 /// One more part was read. Once a device has said everything, and all of it has come, this one isn't new
 /// any more.
-async fn note_part(client: &Client, by: &str, round: u64, parts: Option<usize>) -> Result<()> {
+async fn note_part(client: &Client, by: &str, round: u64, last: Last) -> Result<()> {
     let _turn = NEW_TURN.lock().await;
     let store = client.state_store();
+    let to_ask = store.get_custom_value(ASK_SINCE).await?;
+    if let Some(mut to_ask) = to_ask.and_then(|all| serde_json::from_slice::<ToAsk>(&all).ok())
+        && to_ask.read_a_part(by, round, last)
+    {
+        let to_ask = serde_json::to_vec(&to_ask)?;
+        store.set_custom_value(ASK_SINCE, to_ask).await?;
+    }
+    let (parts, _) = last;
     let new = store.get_custom_value(NEW).await?;
     let Some(mut new) = new.and_then(|new| serde_json::from_slice::<New>(&new).ok()) else {
         return Ok(());
@@ -628,7 +778,8 @@ async fn ask_if_new(client: &Client) -> Result<bool> {
     }
     let is_strange = new.is_strange(waits, others);
     if others > 0 && waits > new.next() {
-        ask_for_all(client).await?;
+        let long_ago = crate::disappearing::now().saturating_sub(LONG_AGO);
+        note_absence_in_turn(client, long_ago).await?;
         new.asked = new.asked.saturating_add(1);
         store
             .set_custom_value(NEW, serde_json::to_vec(&new)?)
@@ -665,22 +816,30 @@ pub(crate) async fn ask_what_happened(client: &Client) -> Result<bool> {
 async fn ask_since(client: &Client) -> Result<()> {
     hear_early_deletions(client).await?;
     let store = client.state_store();
-    let Some(since) = store.get_custom_value(ASK_SINCE).await? else {
-        return Ok(());
+    let (to_ask, is_new) = {
+        let _turn = NEW_TURN.lock().await;
+        let is_new = store.get_custom_value(NEW).await?.is_some();
+        (store.get_custom_value(ASK_SINCE).await?, is_new)
     };
-    let mut to_ask: ToAsk = serde_json::from_slice(&since)?;
+    let Some(to_ask) = to_ask else { return Ok(()) };
+    let mut to_ask: ToAsk = serde_json::from_slice(&to_ask)?;
     let devices = trust::devices_to_tell(client).await?;
+    if devices.is_empty() && to_ask.waits_for_somebody(surely_now()) {
+        return Ok(());
+    }
+    // A new device asks by itself until somebody has said everything.
+    if !is_new {
+        to_ask.ask_again(Moment::now());
+    }
     let left = devices
         .iter()
         .filter(|device| !to_ask.asked.contains(&devices::mark(device)));
     let left: Vec<_> = left.collect();
-    if devices.is_empty() && to_ask.waits_for_somebody(surely_now()) {
-        return Ok(());
-    }
     if !left.is_empty() && to_ask.tries < ASKS {
         let ask = Ask {
             since: to_ask.since,
         };
+        // Nobody waits for this meanwhile: what the others say comes at the same time.
         let missed = send_as(client, left.clone(), ASK, &ask).await?;
         let reached = left
             .iter()
@@ -688,21 +847,39 @@ async fn ask_since(client: &Client) -> Result<()> {
         to_ask
             .asked
             .extend(reached.map(|device| devices::mark(device)));
+        // Those that it missed again next time, but not the others, who would answer with everything once more.
         to_ask.tries += 1;
-        if !missed.is_empty() {
-            // Those again next time, but not the others, who would answer with everything once more.
+        to_ask.at = Some(Moment::now());
+        let _turn = NEW_TURN.lock().await;
+        let now = store.get_custom_value(ASK_SINCE).await?;
+        if let Some(now) = now.and_then(|now| serde_json::from_slice::<ToAsk>(&now).ok())
+            && to_ask.goes_on_from(now)
+        {
             store
                 .set_custom_value(ASK_SINCE, serde_json::to_vec(&to_ask)?)
                 .await?;
-            return Ok(());
+        }
+        return Ok(());
+    }
+    // An answer that is cut short, because the app was closed here or there, is no answer.
+    let marks = devices.iter().map(|device| devices::mark(device));
+    if to_ask.is_through(marks) {
+        let _turn = NEW_TURN.lock().await;
+        let now = store.get_custom_value(ASK_SINCE).await?;
+        // It may have been away once more since.
+        if now.is_some_and(|now| {
+            serde_json::from_slice::<ToAsk>(&now).is_ok_and(|now| to_ask.goes_on_from(now))
+        }) {
+            store.remove_custom_value(ASK_SINCE).await?;
         }
     }
-    store.remove_custom_value(ASK_SINCE).await?;
     Ok(())
 }
 
 /// How often one that isn't reached is asked.
 const ASKS: u8 = 20;
+/// So often those are asked once more that haven't said everything. One can lie in a drawer for weeks.
+const ONCE_MORE: u8 = 9;
 /// For so long it goes on looking for one to ask.
 const NOBODY_THERE: u64 = 7 * DAY;
 
@@ -715,15 +892,80 @@ struct ToAsk {
     /// When it was written down, see [`written_down`].
     #[serde(default)]
     noted: u64,
+    /// The marks of those of which all has come that they said.
+    #[serde(default)]
+    heard: BTreeSet<String>,
+    /// As with [`New::read`].
+    #[serde(default)]
+    read: BTreeMap<String, usize>,
+    /// When one was asked last, and how often they were asked once more.
+    #[serde(default)]
+    at: Option<Moment>,
+    #[serde(default)]
+    again: u8,
 }
 
+/// How many parts there were, if this was the last one, and since when it says what was deleted.
+type Last = (Option<usize>, Option<u64>);
+
 impl ToAsk {
+    /// Says whether there's something to note.
+    fn read_a_part(&mut self, by: &str, round: u64, (parts, since): Last) -> bool {
+        if self.heard.contains(by) {
+            return false;
+        }
+        let name = format!("{by} {round}");
+        // Another device that makes up rounds fills nothing here.
+        if !self.read.contains_key(&name) && self.read.len() >= 100 {
+            return false;
+        }
+        let read = self.read.entry(name).or_default();
+        *read += 1;
+        let all = parts.is_some_and(|parts| *read >= parts);
+        if all && since.is_some_and(|since| since <= self.since) {
+            self.heard.insert(by.to_owned());
+        }
+        true
+    }
+
+    /// With what came while this one asked. Not if it was away once more meanwhile.
+    fn goes_on_from(&mut self, now: Self) -> bool {
+        let is_the_same = (self.since, self.noted) == (now.since, now.noted);
+        (self.heard, self.read) = (now.heard, now.read);
+        is_the_same
+    }
+
+    /// After two minutes, four, six and eight, and then after a day, two days, four and so on.
+    fn ask_again(&mut self, now: Moment) {
+        if self.at.is_none() && self.asked.is_empty() {
+            return;
+        }
+        let at = self.at.unwrap_or(Moment::of(0));
+        let pause = match self.again {
+            often @ ..ASKS_WHEN_NEW => BY_THEMSELVES * (u64::from(often) + 1),
+            often => DAY << (often - ASKS_WHEN_NEW).min(5),
+        };
+        if self.again < ONCE_MORE && at.at_most(now) > pause {
+            self.asked = self.heard.clone();
+            self.again += 1;
+            self.tries = 0;
+        }
+    }
+
+    fn is_through(&self, mut devices: impl Iterator<Item = String>) -> bool {
+        self.again >= ONCE_MORE || devices.all(|device| self.heard.contains(&device))
+    }
+
     fn anew(before: Option<Self>, since: u64, now: u64) -> Self {
         Self {
             since: before.map_or(since, |before| before.since.min(since)),
             asked: BTreeSet::new(),
             tries: 0,
             noted: now,
+            heard: BTreeSet::new(),
+            read: BTreeMap::new(),
+            at: None,
+            again: 0,
         }
     }
 
@@ -758,8 +1000,11 @@ async fn answer(client: &Client, message: &ToDeviceMessage) -> Result<()> {
     let far = since.saturating_sub(DAY);
     let mut parts = all(client).await?;
     parts.extend(gone_since(client, far).await?);
-    for part in as_one_round(parts) {
-        send(client, vec![&by], &part).await?;
+    for part in as_one_round(parts, far) {
+        // It asks again if something is missing, and then it hears everything.
+        if !send(client, vec![&by], &part).await?.is_empty() {
+            return Ok(());
+        }
     }
     let mut answered = answered().lock().expect("not poisoned");
     let last = answered.remove(&whom);
@@ -794,6 +1039,9 @@ impl Answered {
 /// again keeps it from hearing the others.
 const ANSWERS: u8 = 6;
 const A_WHILE: Duration = Duration::from_secs(10 * 60);
+
+/// So many wait for an answer.
+const QUESTIONS: usize = 32;
 
 type Whom = (Option<OwnedDeviceId>, String);
 
@@ -885,8 +1133,10 @@ async fn lists(client: &Client) -> Result<Vec<Known>> {
 async fn tell(client: &Client, devices: &[&Device]) -> Result<BTreeSet<OwnedDeviceId>> {
     let mut missed = BTreeSet::new();
     let mut parts = all(client).await?;
-    parts.extend(gone_since(client, now().saturating_sub(LONG_AGO)).await?);
-    for part in as_one_round(parts) {
+    // A day more, because their clocks differ a little.
+    let since = now().saturating_sub(LONG_AGO + DAY);
+    parts.extend(gone_since(client, since).await?);
+    for part in as_one_round(parts, since) {
         missed.extend(send(client, devices.to_vec(), &part).await?);
     }
     Ok(missed)
@@ -971,6 +1221,8 @@ pub(crate) async fn note_lists(client: &Client) -> Result<()> {
 
 /// The same about all of them.
 pub(crate) async fn tell_about_all_groups(client: &Client) -> Result<()> {
+    // This is called when a device is out, also if that is finished only after the app was closed.
+    note_who_is_out(client).await?;
     let mut groups = Vec::new();
     for room in client.joined_rooms() {
         let_in::tell_all_again(&room).await?;
@@ -999,6 +1251,9 @@ fn tell_soon(client: &Client) {
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(2)).await;
         WAITING.lock().expect("not poisoned").remove(&own);
+        if let Err(error) = say_who_is_out(&client).await {
+            tracing::info!("The other devices hear later who was removed: {error}");
+        }
         if let Err(error) = tell_what_is_unheard(&client).await {
             tracing::info!("The other devices hear later who belongs in a group: {error}");
         }
@@ -1056,6 +1311,11 @@ pub(crate) async fn tell_what_is_unheard(client: &Client) -> Result<()> {
     if all.people.is_empty() && all.groups.is_empty() && all.lists.is_none() {
         return Ok(());
     }
+    let mut devices = trust::devices_to_tell(client).await?;
+    if devices.is_empty() {
+        // The server may just not show them.
+        return Ok(());
+    }
     let mut parts = Vec::new();
     let mut people = People::new();
     for user in all.people.keys() {
@@ -1072,9 +1332,8 @@ pub(crate) async fn tell_what_is_unheard(client: &Client) -> Result<()> {
     if all.lists.is_some() {
         parts.extend(lists(client).await?);
     }
-    let mut devices = trust::devices_to_tell(client).await?;
     let (mut later, mut told) = (BTreeSet::new(), Vec::new());
-    for id in all.groups.keys().filter(|_| !devices.is_empty()) {
+    for id in all.groups.keys() {
         let room = client.get_room(id);
         let Some(room) = room.filter(|room| room.state() == RoomState::Joined) else {
             continue;
@@ -1119,8 +1378,8 @@ pub(crate) async fn tell_what_is_unheard(client: &Client) -> Result<()> {
             now.only = Some(missed);
         }
     })
-    .await?;
-    Ok(())
+    .await
+    .map(drop)
 }
 
 /// As whom another device of this user knows people.
@@ -1258,9 +1517,9 @@ async fn hear(active: &Active, message: ToDeviceMessage) -> Result<News> {
         rooms::hear_with(client, &room, &with).await?;
     }
     for (room, group) in known.groups {
-        let_in::hear(client, &room, group, &by_whom).await?;
-        // Somebody may not be a stranger any more.
-        if let Some(changed) = active.people_changed.get() {
+        let is_news = let_in::hear(client, &room, group, &by_whom).await?;
+        // Somebody may not be a stranger any more. Not without news: two devices would tell each other without end.
+        if is_news && let Some(changed) = active.people_changed.get() {
             let _ = changed.send(room);
         }
     }
@@ -1286,7 +1545,8 @@ async fn hear(active: &Active, message: ToDeviceMessage) -> Result<News> {
         }
     }
     if let Some(round) = known.round {
-        note_part(client, &devices::mark(&by), round, known.parts).await?;
+        let last = (known.parts, known.since);
+        note_part(client, &devices::mark(&by), round, last).await?;
     }
     news.people = people;
     Ok(news)
@@ -1353,6 +1613,20 @@ impl Engine {
         let (engine, account) = (self.clone(), Arc::downgrade(active));
         let kinds = vec![KIND.into(), ASK.into()];
         let messages = active.client.subscribe_to_custom_to_device_messages(kinds);
+        // An answer is everything that this device knows, and can take minutes on a slow line. Whatever the others
+        // say meanwhile would only be in memory, and for them it's told.
+        let (to_answer, mut questions) = tokio::sync::mpsc::channel(QUESTIONS);
+        let asked = account.clone();
+        active.spawn(async move {
+            while let Some(question) = questions.recv().await {
+                let Some(active) = asked.upgrade() else {
+                    return;
+                };
+                if let Err(error) = answer(&active.client, &question).await {
+                    tracing::warn!("Didn't tell another device what it missed: {error}");
+                }
+            }
+        });
         active.spawn(async move {
             let mut messages = pin!(messages);
             while let Some(message) = messages.next().await {
@@ -1361,8 +1635,8 @@ impl Engine {
                 };
                 let kind = message.raw.get_field::<String>("type").ok().flatten();
                 if kind.as_deref() == Some(ASK) {
-                    if let Err(error) = answer(&active.client, &message).await {
-                        tracing::warn!("Didn't tell another device what it missed: {error}");
+                    if to_answer.try_send(message).is_err() {
+                        tracing::warn!("Too many questions at once. They ask again");
                     }
                     continue;
                 }
@@ -1424,6 +1698,93 @@ mod tests {
         assert_eq!((second.since, second.tries), (10 * DAY, 0));
         assert!(second.asked.is_empty(), "the phone's answer may be gone");
         assert!(second.waits_for_somebody(91 * DAY));
+    }
+
+    #[test]
+    fn an_answer_that_is_cut_short_is_asked_for_again() {
+        let at = |time: u64| Moment::of(time * DAY);
+        let both = || ["phone".to_owned(), "tablet".to_owned()].into_iter();
+        let mut to_ask = ToAsk::anew(None, 10 * DAY, 50 * DAY);
+        to_ask.ask_again(at(50));
+        assert_eq!(to_ask.again, 0, "nobody was asked yet");
+        (to_ask.asked, to_ask.at) = (both().collect(), Some(at(50)));
+        assert!(!to_ask.is_through(both()));
+        // Two of three parts from the one, and all from the other, whose first ones say less far back.
+        let last = (Some(3), Some(9 * DAY));
+        assert!(to_ask.read_a_part("phone", 1, (None, None)));
+        assert!(to_ask.read_a_part("phone", 1, last));
+        for (round, since) in [(1, 11 * DAY), (2, 10 * DAY)] {
+            assert!(!to_ask.heard.contains("tablet"));
+            assert!(to_ask.read_a_part("tablet", round, (None, None)));
+            assert!(to_ask.read_a_part("tablet", round, (Some(2), Some(since))));
+        }
+        assert!(to_ask.heard.contains("tablet") && !to_ask.is_through(both()));
+        to_ask.ask_again(at(50));
+        assert!(to_ask.asked.contains("phone"), "it can still be answering");
+        to_ask.ask_again(at(51));
+        assert!(!to_ask.asked.contains("phone") && to_ask.asked.contains("tablet"));
+        // The rest of the round is enough, if it comes after all.
+        assert!(to_ask.read_a_part("phone", 1, last));
+        assert!(to_ask.is_through(both()));
+        // One that never answers isn't asked for ever.
+        let mut to_ask = ToAsk::anew(None, 10 * DAY, 50 * DAY);
+        let asks = (50 * 24..150 * 24).filter(|hour| {
+            let now = Moment::of(hour * DAY / 24);
+            let before = to_ask.again;
+            (to_ask.asked, to_ask.at) = (both().collect(), to_ask.at.or(Some(now)));
+            to_ask.ask_again(now);
+            let asks = to_ask.again > before;
+            to_ask.at = if asks { Some(now) } else { to_ask.at };
+            asks
+        });
+        assert_eq!(asks.count(), usize::from(ONCE_MORE));
+        assert!(to_ask.is_through(both()));
+        for round in 0..200 {
+            to_ask.read_a_part("phone", round, (None, None));
+        }
+        assert!(to_ask.read.len() <= 100);
+        // If none was ever reached, it goes on later.
+        let mut to_ask = ToAsk::anew(None, 10 * DAY, 50 * DAY);
+        (to_ask.tries, to_ask.at) = (ASKS, Some(at(50)));
+        to_ask.ask_again(at(51));
+        assert_eq!((to_ask.tries, to_ask.again), (0, 1));
+    }
+
+    #[test]
+    fn who_was_removed_is_said_more_than_once() {
+        let (mut said, mut now) = (Said::anew(), 100 * DAY);
+        let mut times = Vec::new();
+        while said.is_due("phone", now) {
+            assert!(times.len() < 10);
+            said.was_said("phone", now);
+            assert!(said.was_heard("phone"));
+            // One that is never reached keeps nobody else from hearing it.
+            assert!(said.is_due("tablet", now) && !said.was_heard("tablet"));
+            times.push(now);
+            let (_, next) = said.to["phone"];
+            assert!(!said.is_due("phone", next - 1) || times.len() > 3);
+            assert!(said.is_due("phone", now.saturating_sub(3 * DAY)) || times.len() > 3);
+            now = next;
+        }
+        let minute = 60 * 1000;
+        let after = [0, minute / 2, minute * 21 / 2, minute * 21 / 2 + DAY];
+        assert_eq!(times, after.map(|time| 100 * DAY + time));
+    }
+
+    #[test]
+    fn who_was_removed_is_said_again_to_those_who_are_there() {
+        let mut said = Said::anew();
+        let next = |said: &Said, marks: &[&str], now| {
+            let marks = marks.iter().map(|mark| (*mark).to_owned());
+            said.next(marks, now).map(|next| next.as_secs())
+        };
+        assert_eq!(next(&said, &["phone"], DAY), None);
+        said.was_said("phone", DAY);
+        assert_eq!(next(&said, &["phone", "tablet"], DAY + 1000), Some(29));
+        // It signed itself out, and the other one never heard it.
+        assert_eq!(next(&said, &["tablet"], DAY + 1000), None);
+        // It was to hear it just now, and couldn't be reached. The growing pause is for that.
+        assert_eq!(next(&said, &["phone"], DAY + 60_000), None);
     }
 
     #[test]

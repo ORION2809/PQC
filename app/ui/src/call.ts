@@ -207,7 +207,9 @@ type Members = { room: string; call: string | null; members: { identity: string;
 listen('calls.members', ({ room, call: running, members: all }: Members) => {
   const now = call.get()
   if (now?.room === room) {
+    const had = live && hasCompany(live.room)
     members = new Set(all.map((one) => one.identity))
+    if (live && had && !now.direct) void leaveWhenLeft(live.room)
     changed = new Set(all.filter((one) => one.fine === false).map((one) => one.identity))
     changed.forEach(silence)
     if (all.some(({ identity }) => !now.names[userOf(identity)])) void nameThem(room)
@@ -855,7 +857,7 @@ async function connect(ticket: Ticket) {
     if (track.track) track.track.mediaStreamTrack.enabled = false
     void mute(Track.Source.Microphone, room.localParticipant.setMicrophoneEnabled(false)).catch(() => {})
   })
-  room.on(RoomEvent.ParticipantDisconnected, () => void endWhenAlone(room))
+  room.on(RoomEvent.ParticipantDisconnected, () => void (call.get()?.direct ? endWhenAlone(room) : leaveWhenLeft(room)))
   // A lost server connection that comes back whole needs a look at the pictures. One that was
   // rebuilt gets a new start: the media server can mix up the old and the new connection.
   room.on(RoomEvent.Reconnecting, () => { if (live?.room === room) live.rebuilt = true })
@@ -1076,6 +1078,21 @@ async function endWhenAlone(room: Room) {
 const COMES_BACK = 120_000
 /** Also if this one's own connection is made anew in between. */
 let aloneSince: number | null = null
+
+/** The user's own laptop is nobody else. */
+const hasCompany = (room: Room) => [...room.remoteParticipants.values()].some((one) => belongs(one) && userOf(one.identity) !== userOf(room.localParticipant.identity))
+
+/** Everybody else has left a group's call. Whoever put the phone down would be heard by anybody who joins later. */
+async function leaveWhenLeft(room: Room) {
+  const since = performance.now()
+  while (live?.room === room && !hasCompany(room)) {
+    if (performance.now() - since > COMES_BACK) {
+      say('Everybody else has left the call.')
+      return leaveCall()
+    }
+    await wait(1000)
+  }
+}
 
 /** A laptop that slept comes back into a group's call that everybody has left, or left for another one. */
 async function leaveWhenOver(room: Room, words?: string) {

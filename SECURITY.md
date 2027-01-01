@@ -16,4 +16,4 @@ steps or code that show it.
 - Anything that gets the app to use older encryption than version 3 without saying so.
 - Getting keys or messages out of a locked app or a copied folder.
 
-What servers can see even when all of it works is listed in section 11 of the design.
+What servers can see even when all of it works is listed in [PRIVACY.md](docs/PRIVACY.md).

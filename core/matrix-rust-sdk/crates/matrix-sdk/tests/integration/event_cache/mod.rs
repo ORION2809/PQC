@@ -359,6 +359,54 @@ async fn test_changes_are_looked_for_when_the_homeserver_doesnt_ignore_them_any_
     assert!(events[0].raw().deserialize().unwrap().is_redacted());
 }
 
+/// The application can end right after our user stopped ignoring someone, before
+/// it has written down for whom it has to look.
+#[cfg(feature = "post-quantum")]
+#[async_test]
+async fn test_changes_are_looked_for_if_the_application_ended_before() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = TestRoom::Default;
+    let f = EventFactory::new().room(room_id).sender(User::Alice);
+    let (one, redaction) = (event_id!("$one"), event_id!("$redaction"));
+    let old = f.text_msg("one").event_id(one).into_raw_timeline();
+    // What it knew when it ended. Nobody is ignored any more.
+    let alice: OwnedUserId = User::Alice.into();
+    let ignored = serde_json::to_vec(&[&alice]).unwrap();
+    client.state_store().set_custom_value(b"missed_changes_ignored", ignored).await.unwrap();
+    server.mock_room_state_encryption().plain().mount().await;
+    server.mock_get_members().ok(vec![f.member(User::Alice).into_raw()]).mount().await;
+    let kind = GlobalAccountDataEventType::IgnoredUserList;
+    let nobody = IgnoredUserListEventContent::users([]);
+    let list = server.mock_get_global_account_data(client.user_id().unwrap(), &kind);
+    list.ok(nobody).mount().await;
+    let redacted = f.redaction(one).event_id(redaction).into_raw_timeline();
+    server
+        .mock_room_messages()
+        .ok(RoomMessagesResponseTemplate::default().events(vec![redacted, old.clone()]))
+        .expect(1)
+        .mount()
+        .await;
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(old.cast_unchecked())
+                .add_state_event(f.member(User::Alice)),
+        )
+        .await;
+    let (room_event_cache, _drop_handles) =
+        client.event_cache().unwrap().room(room_id.into()).await.unwrap();
+    for _ in 0..250 {
+        if room_event_cache.events().await.unwrap().len() == 2 {
+            break;
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+    let events = room_event_cache.events().await.unwrap();
+    assert!(events[0].raw().deserialize().unwrap().is_redacted());
+}
+
 /// Nothing else brings them, so it asks again when the homeserver couldn't be
 /// reached.
 #[cfg(feature = "post-quantum")]

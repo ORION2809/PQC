@@ -327,8 +327,9 @@ function FullCall({ now }: { now: Call }) {
       if ((event.target as HTMLElement).closest('dialog, input, textarea, select')) return
       // Ctrl V pastes, and nobody expects the camera to go on with it. A key that is held is one press.
       const alone = !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat
-      if (alone && letterOf(event) === 'm') void setMic(!now.mic)
-      if (alone && letterOf(event) === 'v') void setCamera(!now.camera)
+      // Only off. Whoever thinks that they write into the chat would be heard after the first "m" otherwise.
+      if (alone && letterOf(event) === 'm' && now.mic) void setMic(false)
+      if (alone && letterOf(event) === 'v' && now.camera) void setCamera(false)
       if (event.key === 'Escape') call.set((value) => value && { ...value, small: true })
     }
     addEventListener('keydown', onKey)

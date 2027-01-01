@@ -75,7 +75,7 @@ function ReadAlong() {
   // Nobody decides that on the lock screen.
   if (!server || calling || ['locked', 'closed', 'damaged', 'starting'].includes(phase)) return null
   return (
-    <Confirm title="Let somebody on the way read along?" action="Connect anyway" danger onDone={async (yes) => {
+    <Confirm sudden title="Let somebody on the way read along?" action="Connect anyway" danger onDone={async (yes) => {
       if (yes) await attempt(run('app.let_read_along', { on: true, server }))
       else refusedToday.add(server)
       readAlong.set(null)

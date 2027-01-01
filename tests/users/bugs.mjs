@@ -10475,7 +10475,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       await settings(g, 'Account'); await page.getByText('Delete account').first().click(); const box = page.getByRole('dialog').last(); seen.asks = (await box.innerText()).slice(0, 200)
       await box.getByLabel('Your password').fill(PASSWORD); await g.button('Delete for good').click()
       seen.said = await until(async () => (await page.locator('.toast').allInnerTexts()).find((one) => /is deleted/.test(one)), 20_000)
-      return { there: !/all your devices/.test(seen.asks) || !seen.said, seen }
+      return { there: !/other devices/.test(seen.asks) || !seen.said, seen }
     },
   },
   B795: {

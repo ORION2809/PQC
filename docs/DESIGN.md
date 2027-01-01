@@ -824,7 +824,7 @@ A phone is slower, but a chat of 300 devices still costs well under a second whe
 Accounts, devices, IP addresses, room membership and who let whom in, room names and avatars unless encrypted
 state is used, who sends when, about how long a message is (filled up to 256 bytes, or an eighth of a long
 one) and how large a file (a sixteenth more at most), read receipts, that someone is typing, who calls
-whom, when and for how long. The app must not claim otherwise.
+whom, when and for how long. [PRIVACY.md](PRIVACY.md) has the whole list. The app must not claim otherwise.
 
 ## 12. Building blocks
 

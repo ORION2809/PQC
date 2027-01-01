@@ -574,13 +574,35 @@ impl Engine {
             return None;
         }
         if ending.untold {
+            // Whoever isn't there any more can tell nobody.
+            let goes_on = now().saturating_sub(ending.at) < 30 * DAY
+                && room.state() == matrix_sdk::RoomState::Joined;
+            // What it said before can still be at the server.
+            let before = ending.edits.len();
+            let mut left = Vec::new();
+            for edit in std::mem::take(&mut ending.edits) {
+                if let Err(error) = room.redact(&edit, None, None).await.map_err(Error::from)
+                    && !is_final(&error)
+                {
+                    left.push(edit);
+                }
+            }
+            let now_left = left.len();
+            ending.edits = left;
+            if now_left < before {
+                active.put_ending(id, Some(ending)).await;
+            }
+            if now_left > 0 {
+                return goes_on.then_some(TRY_AGAIN);
+            }
             // Each try would leave another deletion at the server otherwise.
             return match room.tell_deletion_if_forgotten(id).await {
                 Ok(_) => None,
-                Err(error) if crate::timeline::is_refused(&error) => {
-                    (now().saturating_sub(ending.at) < 30 * DAY).then_some(NOT_SOON)
+                Err(error) if crate::timeline::is_refused(&error) => goes_on.then_some(NOT_SOON),
+                Err(error) => {
+                    tracing::info!("The others hear later that a message was deleted: {error}");
+                    goes_on.then_some(TRY_AGAIN)
                 }
-                Err(_) => Some(TRY_AGAIN),
             };
         }
         match delete_on_the_server(room, id, false, &ending.edits, ending.taken_back).await {

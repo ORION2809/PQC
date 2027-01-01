@@ -44,6 +44,8 @@ const EVENTS: u16 = 100;
 const MOST_EDITS: usize = 20;
 /// Whom it still has to look for, in the store.
 const WAITING: &[u8] = b"missed_changes";
+/// Whom our user ignored when that was written down last.
+const IGNORED: &[u8] = b"missed_changes_ignored";
 /// How long it waits before it asks again after a failure, and at most.
 const PAUSE: Duration = Duration::from_secs(1);
 const LONGEST_PAUSE: Duration = Duration::from_secs(10 * 60);
@@ -96,7 +98,16 @@ impl EventCacheInner {
         lists: &mut Subscriber<Vec<OwnedUserId>>,
     ) {
         let mut waiting = match self.client() {
-            Ok(client) => load_waiting(&client).await,
+            Ok(client) => {
+                // The application can have ended right after our user stopped
+                // ignoring someone.
+                let mut waiting = load(&client, WAITING).await;
+                waiting.extend(load(&client, IGNORED).await);
+                waiting.retain(|user| !ignored.contains(user));
+                save(&client, WAITING, &waiting).await;
+                save(&client, IGNORED, &ignored.iter().cloned().collect()).await;
+                waiting
+            }
             Err(_) => return,
         };
         // The application can have ended right after our user ignored someone,
@@ -117,6 +128,11 @@ impl EventCacheInner {
                     waiting.extend(ignored);
                     waiting.retain(|user| !now_ignored.contains(user));
                     ignored = now_ignored;
+                    if let Ok(client) = self.client() {
+                        save(&client, WAITING, &waiting).await;
+                        // Only after that.
+                        save(&client, IGNORED, &is).await;
+                    }
                     if waiting == before {
                         continue;
                     }
@@ -130,7 +146,6 @@ impl EventCacheInner {
             };
 
             let Ok(client) = self.client() else { return };
-            save_waiting(&client, &waiting).await;
             if waiting.is_empty() {
                 continue;
             }
@@ -162,7 +177,7 @@ impl EventCacheInner {
             }
             if left != waiting {
                 waiting = left;
-                save_waiting(&client, &waiting).await;
+                save(&client, WAITING, &waiting).await;
             }
         }
     }
@@ -278,18 +293,18 @@ async fn ignored_at_the_homeserver(client: &Client) -> crate::Result<BTreeSet<Ow
     Ok(list.map(|list| list.ignored_users.into_keys().collect()).unwrap_or_default())
 }
 
-async fn load_waiting(client: &Client) -> BTreeSet<OwnedUserId> {
-    let saved = client.state_store().get_custom_value(WAITING).await.ok().flatten();
+async fn load(client: &Client, key: &[u8]) -> BTreeSet<OwnedUserId> {
+    let saved = client.state_store().get_custom_value(key).await.ok().flatten();
     saved.and_then(|saved| serde_json::from_slice(&saved).ok()).unwrap_or_default()
 }
 
-async fn save_waiting(client: &Client, waiting: &BTreeSet<OwnedUserId>) {
+async fn save(client: &Client, key: &[u8], users: &BTreeSet<OwnedUserId>) {
     let store = client.state_store();
-    let saved = if waiting.is_empty() {
-        store.remove_custom_value(WAITING).await.map(drop)
+    let saved = if users.is_empty() {
+        store.remove_custom_value(key).await.map(drop)
     } else {
-        let waiting = serde_json::to_vec(waiting).expect("a list of names");
-        store.set_custom_value(WAITING, waiting).await.map(drop)
+        let users = serde_json::to_vec(users).expect("a list of names");
+        store.set_custom_value(key, users).await.map(drop)
     };
     if let Err(error) = saved {
         warn!("Couldn't keep whose changes are missing: {error}");
