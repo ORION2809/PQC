@@ -1314,12 +1314,10 @@ impl Engine {
                         Error::not_found("person")
                     }
                 })?;
-                // Their app shows no question from somebody with whom they have no chat yet.
-                if user != own && !crate::rooms::is_in_a_chat_with(client, &user).await {
-                    return Err(Error::new(
-                        "not_there_yet",
-                        "They have to accept your invitation first.",
-                    ));
+                if user != own
+                    && let Some(why) = crate::rooms::is_in_no_chat_with(client, &user).await
+                {
+                    return Err(Error::new("not_there_yet", why));
                 }
                 if user != own && Keys::of(client, &user).await?.is_some() {
                     return Err(Error::new(
@@ -1337,6 +1335,21 @@ impl Engine {
                 };
                 let flows = active.verifications.lock().await.clone();
                 for (id, flow) in flows {
+                    // They said that the pictures match, and closed the window. It waits for the other one.
+                    if let Flow::Sas(sas) = &flow
+                        && user != own
+                        && sas.other_user_id() == user
+                        && matches!(sas.state(), SasState::Confirmed)
+                    {
+                        self.emit(
+                            "trust.verification",
+                            json!({
+                                "flow": id, "user": user, "own_device": false, "incoming": false,
+                                "step": "confirmed",
+                            }),
+                        );
+                        return Ok(Some(json!({ "flow": id })));
+                    }
                     let Flow::Request(request) = flow else {
                         continue;
                     };
@@ -1361,9 +1374,7 @@ impl Engine {
                         }
                         // They have asked already, so this is a yes.
                         VerificationRequestState::Requested { .. } if user != own => {
-                            request
-                                .accept_with_methods(vec![VerificationMethod::SasV1])
-                                .await?;
+                            accept(&request).await?;
                         }
                         _ => continue,
                     }
@@ -1412,9 +1423,7 @@ impl Engine {
                     // then its app would be taken for one that's too old.
                     let newest = encryption.request_user_identity(request.other_user_id());
                     let _ = timeout(Duration::from_secs(4), newest).await;
-                    request
-                        .accept_with_methods(vec![VerificationMethod::SasV1])
-                        .await?;
+                    accept(&request).await?;
                 }
                 done()
             }
@@ -1423,7 +1432,12 @@ impl Engine {
                 let Flow::Sas(sas) = self.flow(&active, &flow).await? else {
                     return Err(Error::not_found("check"));
                 };
-                sas.confirm().await?;
+                // It counts as said here, and a second press would say nothing any more.
+                if let Err(error) = sas.confirm().await {
+                    UNSENT.lock().expect("not poisoned").insert(flow);
+                    let _ = sas.cancel().await;
+                    return Err(error.into());
+                }
                 done()
             }
             "trust.verify_mismatch" => {
@@ -2231,7 +2245,7 @@ impl Engine {
                 .verifications
                 .lock()
                 .await
-                .insert(flow, Flow::Sas(sas.clone()));
+                .insert(flow.clone(), Flow::Sas(sas.clone()));
         }
         // Held only while it's needed, so that closing the account ends this.
         let account = active;
@@ -2298,15 +2312,14 @@ impl Engine {
                             tracing::error!("It isn't noted what a comparison said: {error}");
                         }
                     }
-                    return tell(
-                        "cancelled",
-                        cancelled(
-                            info.reason(),
-                            info.cancel_code(),
-                            false,
-                            info.cancelled_by_us(),
-                        ),
+                    let mut data = cancelled(
+                        info.reason(),
+                        info.cancel_code(),
+                        false,
+                        info.cancelled_by_us(),
                     );
+                    data["unsent"] = json!(UNSENT.lock().expect("not poisoned").remove(&flow));
+                    return tell("cancelled", data);
                 }
                 _ => (),
             }
@@ -2886,6 +2899,19 @@ async fn newest_identity(
         Ok(Ok(identity)) => identity,
         _ => encryption.get_user_identity(user).await?,
     })
+}
+
+/// The checks where “They match” didn't get out. Nobody has to fear that somebody is in between.
+static UNSENT: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+
+/// If the yes doesn't get out, it counts as said here all the same, and both would wait for ten minutes.
+async fn accept(request: &VerificationRequest) -> Result<()> {
+    let said = request.accept_with_methods(vec![VerificationMethod::SasV1]);
+    if let Err(error) = said.await {
+        let _ = request.cancel().await;
+        return Err(error.into());
+    }
+    Ok(())
 }
 
 /// A comparison ended early. An app that doesn't know our way to compare says so with this code.

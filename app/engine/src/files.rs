@@ -34,7 +34,7 @@ use matrix_sdk::{
 };
 use matrix_sdk_ui::{sync_service::State, timeline::EventTimelineItem};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::{
     io::AsyncWriteExt,
     sync::{Mutex, Notify, Semaphore},
@@ -967,11 +967,14 @@ impl Active {
         }
     }
 
-    /// The files that aren't here and don't come by themselves today.
-    pub(crate) async fn files_for_later(&self) -> Vec<MediaSource> {
+    /// The files that aren't here and don't come by themselves today, and whether the server has deleted
+    /// them.
+    pub(crate) async fn files_for_later(&self) -> Vec<Value> {
         self.look_at_waiting(|all| {
             let later = all.iter().filter(|one| one.later);
-            later.map(|one| one.source.clone()).collect()
+            later
+                .map(|one| json!({ "source": one.source, "gone": one.gone }))
+                .collect()
         })
         .await
     }

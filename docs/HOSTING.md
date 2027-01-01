@@ -113,7 +113,8 @@ starts `nacre-update`, which does the first setup the same way as every later up
   `NACRE_NO_WRITING_AT` in `/etc/nacre/answers` change the two. `journalctl -u nacre-guard` says when
   that was. To make room, enlarge the disk at your provider, and then run
   `sudo nacre-update again`, since each person's share goes by its size. Or keep messages and files for fewer days; that needs 1.5 GB of free room, and with
-  less the line `NACRE_ROOM=200` in the same file. This shows who takes the most room:
+  less the line `NACRE_ROOM=200` in the same file, until that is done. Take it out again then: with it nobody is warned
+  that the disk is too small. This shows who takes the most room:
   `sudo -u synapse psql synapse -c 'select user_id, pg_size_pretty(sum(media_length)) from local_media_repository group by 1 order by sum(media_length) desc limit 5'`
 - **Backups:** a copy of the database every night in `/var/backups/nacre`, kept for two days. Older ones
   would keep old messages alive. **They lie on the same disk as the server.** If that disk dies, all accounts are gone, and
@@ -297,9 +298,18 @@ another address than the one it has.
 
 ### Ending a server
 
-Switch the machine off. People keep the chats that are on their devices, and can read them there as long as they stay signed in.
-Don't run `nacre-person remove` for everybody: that deletes the chats on their devices. When nobody needs the server any more,
-delete the machine with its disk, the two names, and the copies that lie elsewhere.
+People keep the chats that are on their devices, and can read them there as long as they stay signed in.
+Don't run `nacre-person remove` for everybody: that deletes the chats on their devices.
+
+1. If the workflow Oracle made the machine, switch that workflow off first (on GitHub under **Actions**, **Oracle**, **Disable
+   workflow**), and take its `OCI_…` secrets out of the repository. Otherwise it starts the machine again, or makes a new, empty one
+   under the same name, and then the apps ask for a password that no longer exists.
+2. Switch the machine off.
+3. Before you give the address back, take both names out of your DNS. Whoever gets the address next would answer in the name of
+   your server, and can sign everybody out and have the chats on their devices deleted.
+4. Delete the machine with its disk, the copies that lie elsewhere, and the address last. With a name from sslip.io the address is
+   the name: keep it as long as anybody has chats in the app.
+5. Keep the domain for that long, too. Whoever buys it can do the same as in step 3.
 
 ### After a break-in
 

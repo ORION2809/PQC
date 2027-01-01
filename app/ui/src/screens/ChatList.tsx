@@ -216,7 +216,7 @@ function useSearch(query: string): { found: Found[] | null; more: boolean; comin
   const [round, nextRound] = useState(0)
   // One letter finds everything, but one Chinese character is a word, and so is an emoji.
   // Signs aren't in the index, so “c++” is one letter, and would find each word that begins with it.
-  const letters = query.replace(/(?!\p{Extended_Pictographic})[\p{P}\p{S}]/gu, '').trim()
+  const letters = query.replace(/(?![\p{Extended_Pictographic}\p{Regional_Indicator}])[\p{P}\p{S}]/gu, '').trim()
   const short = letters.length < 2 && letters < '\u0900'
   // What is deleted or changed further up, and what still comes from the server, changes nothing in the list of chats.
   const [news, setNews] = useState(0)

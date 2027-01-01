@@ -50,7 +50,7 @@ export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => vo
   useEffect(() => () => {
     if (isGone() && !gone.current && !closed.current && !went.current && app.get().phase === 'ready') say('That message isn’t here any more.')
   }, [])
-  const shown = list.filter((room) => !room.invited && !room.over && !room.left && !room.blocked && room.encrypted && isCalled(query, names.get(room.id) ?? room.name, room.contact && (query.includes(':') ? room.contact : shortName(room.contact))))
+  const shown = list.filter((room) => !room.invited && !room.over && !room.left && !room.blocked && room.encrypted && isCalled(query.trim().replace(/^[@＠]/, ''), names.get(room.id) ?? room.name, room.contact && (query.includes(':') ? room.contact : shortName(room.contact))))
 
   async function send(room: string, name: string) {
     setBusy(room)

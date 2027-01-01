@@ -11,7 +11,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use matrix_sdk::{
@@ -63,8 +63,11 @@ pub(crate) struct Reads {
     flags: Mutex<BTreeMap<OwnedRoomId, bool>>,
     /// Whose mark is on its way. One chat doesn't wait for another.
     turns: Mutex<BTreeMap<OwnedRoomId, Arc<tokio::sync::Mutex<()>>>>,
-    /// How often the person marked a chat as unread since the start.
-    marks: Mutex<BTreeMap<OwnedRoomId, u64>>,
+    /// How often the person marked a chat as unread, or took the mark off, since the start, and which of
+    /// the two it was last.
+    marks: Mutex<BTreeMap<OwnedRoomId, (u64, bool)>>,
+    /// Since when there's a connection again.
+    online: Mutex<Option<Instant>>,
     /// Whether there's something in the store.
     kept: AtomicBool,
 }
@@ -147,6 +150,7 @@ impl Reads {
             flags: Default::default(),
             turns: Default::default(),
             marks: Default::default(),
+            online: Default::default(),
             all: Mutex::new(
                 saved
                     .and_then(|saved| serde_json::from_slice(&saved).ok())
@@ -184,21 +188,31 @@ impl Reads {
         }
     }
 
-    /// The person has marked it as unread since, and that counts.
-    pub(crate) async fn marked(&self, room: &Room) {
-        *self
-            .marks
-            .lock()
-            .expect("not poisoned")
-            .entry(room.room_id().to_owned())
-            .or_default() += 1;
+    /// The person has marked it as unread since, or taken the mark off, and that counts.
+    pub(crate) async fn marked(&self, room: &Room, unread: bool) {
+        {
+            let mut marks = self.marks.lock().expect("not poisoned");
+            let last = marks.entry(room.room_id().to_owned()).or_default();
+            *last = (last.0 + 1, unread);
+        }
         if let Some(read) = self.all().get_mut(room.room_id()) {
             read.marked = false;
         }
         self.save(&room.client()).await;
     }
 
-    pub(crate) fn marks(&self, room: &RoomId) -> u64 {
+    pub(crate) fn is_back(&self) {
+        *self.online.lock().expect("not poisoned") = Some(Instant::now());
+    }
+
+    /// Another device can have switched the receipts off while there was no connection, and this one
+    /// hears of it a moment after it's back.
+    pub(crate) fn has_heard(&self) -> bool {
+        let online = self.online.lock().expect("not poisoned");
+        online.is_none_or(|since| since.elapsed() > FIRST_NEWS)
+    }
+
+    pub(crate) fn marks(&self, room: &RoomId) -> (u64, bool) {
         let marks = self.marks.lock().expect("not poisoned");
         marks.get(room).copied().unwrap_or_default()
     }

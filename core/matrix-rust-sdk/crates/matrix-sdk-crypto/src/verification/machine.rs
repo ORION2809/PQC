@@ -397,6 +397,16 @@ impl VerificationMachine {
                 continue;
             }
 
+            // Not part of the upstream SDK: they ask, and nobody has answered our question from some
+            // time ago. It never reached them, or their app was closed since and knows nothing of it.
+            // Theirs is the one that both know.
+            if old_verification.waits_for_an_answer() && !request.we_started() {
+                if let Some(r) = old_verification.cancel() {
+                    self.verifications.add_request(r.into())
+                }
+                continue;
+            }
+
             if !old_verification.is_cancelled() {
                 warn!(
                     user_id = ?request.other_user(),
@@ -1202,6 +1212,33 @@ mod tests {
             assert!(ours.is_cancelled());
             assert!(more.is_cancelled());
         }
+    }
+
+    /// Not part of the upstream SDK: nobody has answered our question for a while, and then they ask
+    /// themselves. Only their question goes on.
+    #[async_test]
+    async fn test_their_question_takes_the_place_of_an_old_one_of_ours() {
+        let (machine, bob_store) = verification_machine().await;
+        let (ours, _) = machine.request_to_device_verification(bob_id(), vec![], None);
+        let id = ours.flow_id().as_str().to_owned();
+        {
+            let mut requests = machine.requests.write();
+            let ours = requests.get_mut(bob_id()).and_then(|all| all.get_mut(&id)).unwrap();
+            ours.make_older(std::time::Duration::from_secs(60));
+        }
+        let theirs = VerificationRequest::new(
+            VerificationCache::new(),
+            bob_store,
+            FlowId::ToDevice("THEIRS".into()),
+            alice_id(),
+            vec![],
+            None,
+        );
+        let content: OutgoingContent = theirs.request_to_device().try_into().unwrap();
+        machine.receive_any_event(&wrap_any_to_device_content(bob_id(), content)).await.unwrap();
+
+        assert!(ours.is_cancelled());
+        assert!(!machine.get_request(bob_id(), "THEIRS").unwrap().is_cancelled());
     }
 
     /// Ensure that if a duplicate request is added (i.e. matching user and

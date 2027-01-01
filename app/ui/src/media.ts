@@ -2,7 +2,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { run } from './engine'
 import { cleaned, cleanVideo, isPlaylist, kindOf, moves, plainName, safeType, saysMore, sizeOf, scaleFor } from './pictures'
-import { fileKey as keyOf, filesAway, notHere } from './store'
+import { connection, fileKey as keyOf, filesAway, notHere, type FileAway } from './store'
 import { stayAwake } from './awake'
 import { APPLE_TOUCH, PHONE } from './system'
 import type { MediaSource } from './types'
@@ -20,15 +20,18 @@ const ROOM = PHONE ? 32e6 : 256e6
 const DRAWN = 64e6
 /** Many small ones stand in a chat at once, and nobody has asked for them. */
 export const DRAWN_SMALL = 4e6
+/** A picture without a small one shows by itself up to this size. */
+export const COMES_BY_ITSELF = 2e6
 const FACE = 16e6
 
 let asked = false
+export const useDeletedThere = (source: MediaSource) => useSyncExternalStore((change) => notHere.subscribe(change), () => notHere.get().get(keyOf(source)) === true)
 export function useNotHere(source: MediaSource): boolean {
   useEffect(() => {
     if (asked) return
     asked = true
     const mine = life
-    run<MediaSource[]>('media.waiting').then((all) => { if (mine === life) filesAway(all) }, () => {})
+    run<FileAway[]>('media.waiting').then((all) => { if (mine === life) filesAway(all) }, () => {})
   }, [])
   // Only the one that changed is drawn again: on some days there are a thousand.
   const key = keyOf(source)
@@ -77,7 +80,7 @@ export function forgetMedia() {
   life++
   open.forEach((kept, key) => drop(key, kept))
   asked = false
-  notHere.set(new Set())
+  notHere.set(new Map())
 }
 
 /** `unasked` is what nobody opened. It has to be small, and there's only so much of it in a day. */
@@ -117,6 +120,7 @@ function useKept(key: string | null, get: () => Kept, picture: boolean, drawn = 
   useEffect(() => {
     let current = true
     let again = 0
+    let stop = () => {}
     setState({ url: null, failed: false })
     if (key === null) return
     let kept: Kept
@@ -135,16 +139,27 @@ function useKept(key: string | null, get: () => Kept, picture: boolean, drawn = 
           if (!current) return
           setState({ url: null, failed: true, why: problem?.code })
           if (['not_found', 'forbidden', 'too_big', 'later', 'locked', 'broken', 'another_picture'].includes(problem?.code)) return
-          again = window.setTimeout(() => {
+          const next = (tries: number) => {
+            stop()
+            clearTimeout(again)
             mine.uses--
-            load(tries + 1)
-          }, Math.min(60_000, 3000 * 2 ** tries))
+            load(tries)
+          }
+          again = window.setTimeout(() => next(tries + 1), Math.min(60_000, 3000 * 2 ** tries))
+          // Whoever has it in front of them was told that it opens as soon as there's a connection.
+          let was = connection.get()
+          stop = connection.subscribe(() => {
+            const [before, now] = [was, connection.get()]
+            was = now
+            if (now === 'online' && before !== now) next(0)
+          })
         },
       )
     }
     load(0)
     return () => {
       current = false
+      stop()
       clearTimeout(again)
       kept.uses--
       trim()
@@ -213,12 +228,15 @@ async function shrink(source: CanvasImageSource, width: number, height: number, 
   const canvas = document.createElement('canvas')
   canvas.width = Math.max(1, Math.round(width * scale))
   canvas.height = Math.max(1, Math.round(height * scale))
-  const context = canvas.getContext('2d')!
+  // Of this one file. The others that were chosen with it still go.
+  const problem = { code: 'file', message: 'That picture can’t be read.' }
+  const context = canvas.getContext('2d')
+  if (!context) throw problem
   context.fillStyle = '#fff'
   context.fillRect(0, 0, canvas.width, canvas.height)
   context.drawImage(source, 0, 0, canvas.width, canvas.height)
   const blob = await new Promise<Blob>((resolve, reject) =>
-    canvas.toBlob((blob) => (blob ? resolve(blob) : reject({ message: 'That picture can’t be read.' })), 'image/jpeg', quality),
+    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(problem)), 'image/jpeg', quality),
   )
   return { blob, width: canvas.width, height: canvas.height }
 }
@@ -269,7 +287,7 @@ export async function prepare(file: File, original = false): Promise<{ ready: Re
   if (picture && !original) {
     // Drawing would leave only the first picture of one that moves.
     const same = moves(bytes) ? cleaned(bytes) : null
-    if (same) return { ready: { name, mime: `image/${kind}`, data: await toBase64(new Blob([same])), ...sizeOf(same) }, clean: true }
+    if (same) return { ready: { name, mime: `image/${kind}`, data: await toBase64(new Blob([same])), ...await stillOf(new Blob([same], { type: `image/${kind}` })) }, clean: true }
     const drawn = moves(bytes) ? null : await redrawn(file)
     if (drawn) {
       const { full, small } = drawn
@@ -316,16 +334,18 @@ export async function sentOn(file: Blob): Promise<{ file: Blob; clean: boolean }
 }
 
 /** The small picture that goes along with a photo or a video. For one that is sent on it's drawn anew,
- *  because the one that came with it can show something else. None for a picture that moves. */
+ *  because the one that came with it can show something else. None for a picture that moves by itself in
+ *  the chat: a larger one waits until somebody presses it, and everybody would see an empty box until then. */
 export async function stillOf(file: Blob): Promise<Partial<Ready>> {
   if (file.type.startsWith('video/')) return firstFrame(file).catch(() => ({}))
   if (!file.type.startsWith('image/')) return {}
   const bytes = new Uint8Array(await file.arrayBuffer())
   const size = sizeOf(bytes)
-  if (moves(bytes)) return size ?? {}
-  if (!size || size.width * size.height > DRAWN) return {}
+  const moving = moves(bytes)
+  if (moving && bytes.length <= COMES_BY_ITSELF) return size ?? {}
+  if (!size || size.width * size.height > DRAWN) return moving && size ? size : {}
   const picture = await createImageBitmap(file).catch(() => null)
-  if (!picture) return {}
+  if (!picture) return moving ? size : {}
   try {
     const small = await shrink(picture, picture.width, picture.height, 640, 0.72, 320, 1e6)
     return { width: picture.width, height: picture.height, thumbnail: await toBase64(small.blob), thumbnail_width: small.width, thumbnail_height: small.height }

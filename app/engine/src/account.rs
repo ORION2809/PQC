@@ -1790,6 +1790,7 @@ impl Engine {
             drafts: Default::default(),
             starting: Default::default(),
             listed: Default::default(),
+            first_look: Default::default(),
             names: Default::default(),
             renamed: Default::default(),
             may_have: crate::sent::may_have(&client).await,
@@ -2207,6 +2208,7 @@ impl Engine {
                         let (engine, account) = (engine.clone(), weak.clone());
                         active.spawn(async move {
                             if let Some(active) = account.upgrade() {
+                                active.reads.is_back();
                                 engine.tell_flips(&active);
                                 engine.tell_what_was_read(&active).await;
                                 let wish = Wish::load(&active.client).await;

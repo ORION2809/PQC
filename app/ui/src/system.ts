@@ -173,6 +173,27 @@ export function watchDrops(take: (files: File[], unread: number) => void) {
 /** Whether someone looks at the app. A web view on a phone can be in front without having the focus. */
 export const inView = () => (PHONE ? document.visibilityState === 'visible' : document.hasFocus())
 
+/** On a computer the window stays in front when the person goes away. Nobody reads what comes then. */
+const AWAY = 120_000
+let touched = Date.now()
+let pointer = ''
+export const isHere = () => PHONE || Math.abs(Date.now() - touched) < AWAY
+/** Told when they touch something again after that. */
+export const RETURNED = 'nacre-returned'
+if (!PHONE) for (const name of ['pointermove', 'pointerdown', 'keydown', 'wheel', 'touchstart', 'focus']) addEventListener(name, (event) => {
+  // The page itself gives the focus to a text box. And when something moves under a mouse that lies still,
+  // that can count as a move.
+  if (name === 'focus' && event.target !== window) return
+  if (name === 'pointermove') {
+    const at = `${(event as PointerEvent).screenX} ${(event as PointerEvent).screenY}`
+    if (at === pointer) return
+    pointer = at
+  }
+  const was = isHere()
+  touched = Date.now()
+  if (!was) dispatchEvent(new Event(RETURNED))
+}, { passive: true, capture: true })
+
 /** Windows that lie over everything else, like the settings or a picture. */
 export const OPEN_WINDOWS = 'dialog[open]:not(.incoming)'
 /** Whether one of them covers the chat that is open, or its details do on a phone. Nobody reads it then. */
