@@ -10488,7 +10488,10 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       if (!await until(async () => /^Meanwhile/.test((await ann.rooms())?.find((one) => one.id === room)?.preview?.content.text ?? ''), 45_000)) return { there: null, seen: 'no news' }
       await wait(3000); seen.stands = await menu.count()
       // What is picked there still goes to that message.
-      if (seen.stands) { await menu.getByRole('menuitem', { name: 'React with 👍' }).click(); seen.came = Boolean(await until(async () => (await wholeChat(ben, room)).some((one) => one.text === before.text && JSON.stringify(one.reactions ?? '').includes('👍')), 15_000)) }
+      if (seen.stands) { const pressed = Date.now(), has = async (g) => (await wholeChat(g, room)).some((one) => one.text === before.text && JSON.stringify(one.reactions ?? '').includes('👍')); await menu.getByRole('menuitem', { name: 'React with 👍' }).click()
+        // Each look reads the whole chat, and that alone takes seconds on a slow machine.
+        seen.came = Boolean(await until(() => has(ben), 45_000)); seen.after = Date.now() - pressed; if (!seen.came) { seen.mine = await has(ann); seen.toasts = (await ann.look()).toasts }
+      }
       return { there: !seen.stands || !seen.came, seen }
     },
   },
