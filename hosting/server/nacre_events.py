@@ -13,6 +13,7 @@ import json
 import re
 import time
 
+from synapse.module_api import DirectServeJsonResource, parse_json_object_from_request
 from synapse.module_api.errors import Codes, SynapseError
 from synapse.spam_checker_api import RegistrationBehaviour
 
@@ -127,6 +128,22 @@ def is_as_the_app_sets_it(kind, content):
     return True
 
 
+class Devices(DirectServeJsonResource):
+    """Whether somebody still has a device. To an app whose sign-in somebody else used up, a second copy of the same folder
+    for example, Synapse says the same as to one that was removed, and that one would delete its chats."""
+
+    def __init__(self, api):
+        super().__init__()
+        self.api = api
+
+    async def _async_on_POST(self, request):
+        asked = parse_json_object_from_request(request)
+        user, device = asked.get("user"), asked.get("device")
+        if type(user) is not str or type(device) is not str:
+            raise SynapseError(400, "Whose, and which", Codes.BAD_JSON)
+        return 200, {"there": device in await self.api._store.get_devices_by_user(user)}
+
+
 class Events:
     def __init__(self, config, api):
         self.api = api
@@ -136,12 +153,21 @@ class Events:
             user_may_create_room=self.may_make,
             user_may_invite=self.may_invite,
             check_registration_for_spam=self.may_be_called,
+            check_login_for_spam=self.only_one,
         )
+        api.register_web_resource("/_nacre/device", Devices(api))
         # Synapse has no other place for these two. tests/server_limits.py notices when a new version does it otherwise.
         self.later = api._hs.get_delayed_events_handler()
         self.add_later, self.later.add = self.later.add, self.only_goodbyes
         self.devices = api._hs.get_device_handler()
         self.delete_devices, self.devices.delete_devices = self.devices.delete_devices, self.with_proofs
+
+    async def only_one(self, user, device, name, where_from, provider=None):
+        """Whoever signs in once more on a device is the only one there from then on. Synapse would let a copy of the app's
+        folder go on beside it, which no list of devices shows."""
+        if device:
+            await self.api._hs.get_auth_handler().delete_access_tokens_for_devices(user, [device])
+        return "NOT_SPAM"
 
     async def may_be_called(self, email, username, where_from, provider=None):
         """An address that sounds like the app or like whoever runs the server. The command line, which comes from nowhere, may still make one."""

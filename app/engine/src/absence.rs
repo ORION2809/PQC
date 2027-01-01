@@ -106,6 +106,18 @@ impl Engine {
 
     async fn look_how_long(&self, active: &Arc<Active>) {
         let store = active.client.state_store();
+        // What came in the lost time is gone from the server, and nobody else says who was removed then.
+        match active.client.encryption().take_went_back().await {
+            Ok(true) => {
+                let since = now().saturating_sub(DAY);
+                if let Err(error) = crate::own::note_absence(&active.client, since).await {
+                    tracing::warn!("The others aren't asked about the lost time: {error}");
+                }
+                self.emit("account.went_back", json!({}));
+            }
+            Ok(false) => (),
+            Err(error) => tracing::warn!("It isn't known whether the app was put back: {error}"),
+        }
         let last = store.get_custom_value(LAST_ONLINE).await.ok().flatten();
         let last = last.and_then(|last| serde_json::from_slice::<u64>(&last).ok());
         // Both clocks have to say so. The one here can be set to any day for a moment, and the server

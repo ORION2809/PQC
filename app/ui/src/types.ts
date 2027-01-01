@@ -23,6 +23,8 @@ export type AppState = {
   user_id?: string
   /** Whose password is needed, with `needs_password`. */
   account?: string
+  /** The server still has this device, and somebody else used its sign-in. */
+  copied?: boolean
   device_id?: string
   server?: string
   /** With `needs_recovery`: one was made, and the app was closed before anybody said that they kept it. */

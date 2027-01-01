@@ -131,7 +131,9 @@ export function Welcome() {
     >
       {out && (
         <p className="warning" role="alert">
-          The server signed this device out, so its chats were deleted here. Sign in again to get back what the server still has{out.had_lock ? ', and turn the app lock on again in Settings' : ''}. If you didn’t do that on another device, change your password. If you deleted your account, there’s nothing more to do.
+          {out.was_deleting
+            ? 'You asked to delete your account, and the server no longer knows this device. It never said that the account is gone: if you can still sign in, delete it once more, and change your password if you can’t explain that.'
+            : <>The server signed this device out, so its chats were deleted here. Sign in again to get back what the server still has{out.had_lock ? ', and turn the app lock on again in Settings' : ''}. If you didn’t do that on another device, change your password. If you deleted your account, there’s nothing more to do.</>}
         </p>
       )}
       <form onSubmit={submit} className="stack">
@@ -622,13 +624,15 @@ export function Damaged() {
 
 /** The server ended the session. Everything is still on this device, and closed. */
 export function SignInAgain() {
-  const account = useStore(app).account ?? ''
+  const { account = '', copied } = useStore(app)
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const [leaving, setLeaving] = useState(false)
   return (
-    <Frame title="Sign in again." lead={<>The server ended the session of {shortName(account)}. Your chats are still on this device. They open with your password.</>}>
+    <Frame title="Sign in again." lead={copied
+      ? <>A second copy of this app used the sign-in of {shortName(account)}, or this one was put back to an older state. Your password opens your chats here, and signs the other copy out. If you copied or restored nothing, somebody may have your chats: change your password then, and start over under Account in the settings.</>
+      : <>The server ended the session of {shortName(account)}. Your chats are still on this device. They open with your password.</>}>
       <form className="stack" onSubmit={async (event) => {
         event.preventDefault()
         setBusy(true)

@@ -176,6 +176,8 @@ For a server name `example.org`:
 
 - `https://matrix.example.org/_matrix/` goes to Synapse, port 8008.
 - `https://matrix.example.org/_nacre/call/ticket` goes to `nacre-call-token`, port 8090.
+- `https://matrix.example.org/_nacre/device` goes to Synapse too. An app whose sign-in is over asks there whether its
+  device was removed, and only then deletes its chats.
 - `wss://calls.example.org/` goes to LiveKit, port 7880. Media goes straight to LiveKit, so open
   its UDP port and its TCP port 7881 in the firewall as well.
 - `https://example.org/.well-known/matrix/client` holds `{"m.homeserver": {"base_url": "https://matrix.example.org"}}`,

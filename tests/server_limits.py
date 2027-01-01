@@ -203,8 +203,18 @@ renewed = lambda: ask("POST", f"{CLIENT}/refresh", {"refresh_token": "syr_made-u
 fits(renewed(), "and nobody is signed out by it")
 news = lambda who: ask("POST", "/_matrix/client/unstable/org.matrix.simplified_msc3575/sync", {"lists": {}}, who["access_token"])[0] == 200
 fits(news(ben), "and everyone still hears what comes")
+# An app whose sign-in is over asks whether its device is still there, before it deletes its chats. It has none to show.
+there = lambda who, device: ask("POST", "/_nacre/device", {"user": who["user_id"], "device": device})
+fits(there(ben, ben["device_id"]) == (200, {"there": True}), "and an app can ask whether its device is still there", there(ben, ben["device_id"]))
 subprocess.run(["systemctl", "start", "nacre-guard"], check=True)
 fits(ask("POST", UPLOAD, picture(), ann["access_token"])[0] == 200, "with room on the disk everything goes on")
+fits(there(ben, "NEVERSEEN1") == (200, {"there": False}), "a device that was removed isn't")
+fits(ask("POST", "/_nacre/device", {"user": 1, "device": []})[0] == 400, "and what isn't a question gets no answer")
+# A copy of somebody's app would go on beside them in no list, also after they've changed the password.
+anew = {"type": "m.login.password", "identifier": {"type": "m.id.user", "user": ben["user_id"]}, "password": "a long pass phrase", "device_id": ben["device_id"]}
+before, ben = ben, ask("POST", f"{CLIENT}/login", anew)[1]
+fits(ask("GET", f"{CLIENT}/account/whoami", token=before["access_token"])[0] == 401, "whoever signs in again on a device is the only one there")
+fits(ask("GET", f"{CLIENT}/account/whoami", token=ben["access_token"])[0] == 200, "and goes on", ben)
 
 
 # Files have an end for each person already.

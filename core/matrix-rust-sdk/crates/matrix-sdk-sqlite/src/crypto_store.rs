@@ -167,6 +167,7 @@ impl SqliteCryptoStore {
     pub async fn open_with_config(config: &SqliteStoreConfig) -> Result<Self, OpenStoreError> {
         fs::create_dir_all(&config.path).await.map_err(OpenStoreError::CreateDir)?;
 
+        let config = &config.with_full_sync();
         let pool = config.build_pool_of_connections(DATABASE_NAME)?;
         let pool_config = config.pool_config();
         let runtime_config = config.runtime_config();

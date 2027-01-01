@@ -3795,7 +3795,7 @@ impl<'a> IntoFuture for SendRawEvent<'a> {
 /// The event may be a room message, a media upload, a redaction or a reaction;
 /// [`Self::edit`] and [`Self::react`] only apply to the first two, and return
 /// `false`/`None` for the others.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct SendHandle {
     /// Link to the send queue used to send this request.
     room: RoomSendQueue,
@@ -3815,6 +3815,17 @@ pub struct SendHandle {
     /// Not part of the upstream SDK: what is queued, with everything in it that
     /// no type knows. Only an echo in a timeline has it.
     pub queued: Option<Raw<AnyMessageLikeEventContent>>,
+}
+
+// What is queued isn't encrypted, and timeline items go into logs.
+impl std::fmt::Debug for SendHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SendHandle")
+            .field("room", &self.room)
+            .field("transaction_id", &self.transaction_id)
+            .field("created_at", &self.created_at)
+            .finish_non_exhaustive()
+    }
 }
 
 impl SendHandle {

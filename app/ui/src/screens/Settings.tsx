@@ -599,7 +599,7 @@ function AccountPage() {
           setAgain('')
           setProblem(null)
         } catch (error) {
-          const unknown = ['offline', 'locked', 'signed_out'].includes(code(error)) && 'The server didn’t say whether your password is changed. Try both at the next sign-in, or change it once more.'
+          const unknown = ['offline', 'server', 'internal', 'locked', 'signed_out'].includes(code(error)) && 'The server didn’t say whether your password is changed. Try both at the next sign-in, or change it once more.'
           setProblem({ code: code(error), text: unknown || words(error) })
           // Whoever has left this page would take the new one for theirs.
           if (!here.current) saidLater(unknown || (code(error) === 'others_out' ? words(error) : `Your password isn’t changed. ${words(error)}`), code(error) === 'locked')
@@ -626,7 +626,7 @@ function AccountPage() {
           say('Your account is deleted.')
           setAsking(null)
         }}>
-          <p>Your account and your backup go, and your chats on all your devices. Others keep what you sent them. This can’t be undone, and nobody can use the address again.</p>
+          <p>Your account and your backup go, and your chats on this device. Your other devices delete theirs once they’re online. Others keep what you sent them. This can’t be undone, and nobody can use the address again.</p>
         </OneField>
       )}
     </div>

@@ -139,6 +139,10 @@ pub use matrix_sdk_base::crypto::{
 use matrix_sdk_common::cross_process_lock::CrossProcessLockConfig;
 
 use crate::config::RequestConfig;
+
+/// Where it's noted for the app that the store was from a copy.
+#[cfg(feature = "post-quantum")]
+const WENT_BACK: &[u8] = b"went_back";
 pub use crate::error::RoomKeyImportError;
 
 /// Error type describing failures that can happen while exporting a
@@ -998,7 +1002,7 @@ impl Client {
                                 if message.starts_with("One time key")
                                     && let Some(olm) = self.olm_machine().await.as_ref()
                                 {
-                                    olm.number_one_time_keys_anew().await?;
+                                    olm.note_forgotten_one_time_keys().await?;
                                 }
                                 {
                                     let already_reported = self
@@ -2014,7 +2018,16 @@ impl Encryption {
             self.replace_keys().await?;
         }
         self.use_up_one_time_keys().await;
+        self.client.state_store().set_custom_value(WENT_BACK, vec![1]).await?;
         Ok(())
+    }
+
+    /// Not part of the upstream SDK: whether this store turned out to be from a
+    /// copy since this was asked the last time, while the server still takes its
+    /// session.
+    #[cfg(feature = "post-quantum")]
+    pub async fn take_went_back(&self) -> Result<bool> {
+        Ok(self.client.state_store().remove_custom_value(WENT_BACK).await?.is_some())
     }
 
     #[cfg(feature = "post-quantum")]

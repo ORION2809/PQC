@@ -113,6 +113,18 @@ impl Book {
         self.asked = true;
     }
 
+    /// Whom the account says that the user blocked later than what is known here.
+    fn ask_about_newer(&mut self, signed: &List, now: u64) {
+        let known = self.list();
+        let is_newer = |(user, there): &(&String, &Since)| {
+            let here = known.get(*user);
+            there.on && there.at <= now && here.is_none_or(|here| !here.on && here.at < there.at)
+        };
+        let newer = signed.iter().filter(is_newer).take(MOST_ASKED);
+        let newer = newer.filter_map(|(user, _)| UserId::parse(user.as_str()).ok());
+        self.said_by_server.extend(newer);
+    }
+
     /// Whoever was blocked, and nobody is left who says so, is asked about, too.
     fn doubt(&mut self, doubts: &Doubts) {
         let unclear = self.heard.doubt(doubts, clock::heard_at()).into_iter();
@@ -290,8 +302,8 @@ async fn settle(client: &Client, is_removing: bool) -> Result<Done> {
     let is_any_out = crate::devices::is_any_out(client).await?
         || !is_removing && !crate::devices::on_their_way_out(client).await?.is_empty();
     // The others say by themselves what they know, if there are any.
-    let is_new = crate::own::is_being_told(client).await?
-        && !crate::trust::devices_to_tell(client).await?.is_empty();
+    let is_alone = crate::trust::devices_to_tell(client).await?.is_empty();
+    let is_new = crate::own::is_being_told(client).await? && !is_alone;
     let is_unclear = there.signed.is_none() || is_any_out;
     let heard_at = clock::heard_at();
     let book = change(client, |book| {
@@ -302,6 +314,11 @@ async fn settle(client: &Client, is_removing: bool) -> Result<Done> {
         }
         if !is_unclear || !is_new {
             book.ask_about(&there.people);
+        }
+        // Nobody else is there to say it, and this app may have been put back to an older state. Otherwise this one
+        // would let somebody write again whom the user blocked since.
+        if let Some(signed) = there.signed.as_ref().filter(|_| is_any_out && is_alone) {
+            book.ask_about_newer(signed, heard_at);
         }
     })
     .await?;

@@ -163,6 +163,12 @@ https://@NAME@:8443 {
 		}
 		reverse_proxy 127.0.0.1:8090
 	}
+	handle /_nacre/device {
+		request_body {
+			max_size 2KB
+		}
+		reverse_proxy 127.0.0.1:8009
+	}
 	# Only what a person in a call needs. LiveKit's way to look after rooms stays inside.
 	@call path /livekit/rtc /livekit/rtc/*
 	handle @call {

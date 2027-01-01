@@ -1657,6 +1657,19 @@ impl OlmMachine {
             .await
     }
 
+    /// Not part of the upstream SDK: the server has one-time keys of this device
+    /// under the numbers of new ones. So this store doesn't know what it did
+    /// since it made those, and its sessions may have gone on as well. Nothing
+    /// proves that, so the server can only have that once until the next start.
+    #[cfg(feature = "post-quantum")]
+    pub async fn note_forgotten_one_time_keys(&self) -> OlmResult<()> {
+        self.number_one_time_keys_anew().await?;
+        if !self.inner.missed_own_key.swap(true, Ordering::Relaxed) {
+            self.note_that_store_went_back().await?;
+        }
+        Ok(())
+    }
+
     /// Not part of the upstream SDK: whether this store was put back from a copy
     /// while the device went on. Then its keys were used for other messages
     /// since, see [`Self::send_over_new_sessions`].
