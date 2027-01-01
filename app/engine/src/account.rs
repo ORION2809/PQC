@@ -119,6 +119,10 @@ struct SavedSession {
     /// one was put back to an older state.
     #[serde(default)]
     copied: bool,
+    /// The user gave the password here, and it isn't known what the server made of it. It ends the older sign-in of
+    /// this device then, and nobody else did.
+    #[serde(default)]
+    again: bool,
     /// When the server last gave this device tokens, in milliseconds since 1970 by this device's
     /// clock. It does so every few minutes.
     #[serde(default)]
@@ -409,6 +413,7 @@ impl Engine {
                 let _ = tokio::time::timeout(Duration::from_secs(15), last).await;
                 // Signing out goes on when the server can't be reached. The
                 // keys leave this device either way.
+                let saved = self.saved_session().await;
                 let last = tokio::time::timeout(
                     Duration::from_secs(8),
                     // Not kept under a name of its own: it holds the account, which ends below.
@@ -418,7 +423,11 @@ impl Engine {
                 // It's in the list of devices until the server hears of it.
                 let still_listed = match last {
                     Ok(Ok(_)) => false,
-                    Ok(Err(error)) => Error::from(error).is_for_now(),
+                    Ok(Err(error)) => match Error::from(error) {
+                        // The sign-in is over, but the device can still be there.
+                        error if error.code == "signed_out" => is_still_listed(saved).await,
+                        error => error.is_for_now(),
+                    },
                     Err(_) => true,
                 };
                 drop(active);
@@ -1255,7 +1264,21 @@ impl Engine {
             device_id: Some(meta.device_id.clone()),
             refresh_token: true,
         });
-        let answer = client.send(request).await.map_err(wrong_password)?;
+        if !saved.again {
+            saved.again = true;
+            self.0.vault.save(&self.key().await?, "session", &saved)?;
+        }
+        let answer = match client.send(request).await.map_err(wrong_password) {
+            Ok(answer) => answer,
+            Err(error) => {
+                if !error.may_have_worked() {
+                    saved.again = false;
+                    self.0.vault.save(&self.key().await?, "session", &saved)?;
+                }
+                return Err(error);
+            }
+        };
+        let meta = &saved.session.meta;
         if answer.user_id != meta.user_id || answer.device_id != meta.device_id {
             return Err(Error::new(
                 "server",
@@ -1265,7 +1288,7 @@ impl Engine {
         let seen = saved.seen;
         saved.session.tokens.access_token = answer.access_token;
         saved.session.tokens.refresh_token = answer.refresh_token;
-        (saved.ended, saved.copied) = (false, false);
+        (saved.ended, saved.copied, saved.again) = (false, false, false);
         Box::pin(client.restore_session(saved.session)).await?;
         let encryption = client.encryption();
         // Before the new session is saved. If the app ends in between, it asks for the password
@@ -1402,7 +1425,9 @@ impl Engine {
         match left {
             Ok(Ok(())) => return true,
             // The server had heard it the first time.
-            Ok(Err(error)) if error.code == "signed_out" => return true,
+            Ok(Err(error)) if error.code == "signed_out" => {
+                return !is_still_listed(self.saved_session().await).await;
+            }
             Ok(Err(error)) => tracing::info!("The device stays in the list: {error}"),
             Err(_) => tracing::info!("The device stays in the list: no answer"),
         }
@@ -1417,6 +1442,7 @@ impl Engine {
             session,
             ended: false,
             copied: false,
+            again: false,
             seen: now(),
             seen_there: crate::clock::there_for_sure(),
         };
@@ -1663,12 +1689,22 @@ impl Engine {
     /// App lock goes off with that key.
     async fn wipe(&self) -> Result<()> {
         self.close().await;
-        // First, see `open_saved`.
-        match std::fs::remove_file(self.signed_in()) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
-            _ => (),
+        let mut gone = Ok(());
+        // First, see `open_saved`. Should it stay all the same, whoever opens the app hears that its data is damaged,
+        // and there's nothing of it any more.
+        for wait in [0, 200, 500, 1000] {
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            match std::fs::remove_file(self.signed_in()) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    tracing::warn!("The mark of a sign-in is still here: {error}");
+                    if wait == 1000 {
+                        gone = Err(error.into());
+                    }
+                }
+                _ => break,
+            }
         }
-        let mut gone = self.0.vault.remove("session").map_err(Error::from);
+        gone = gone.and(self.0.vault.remove("session").map_err(Error::from));
         gone = gone.and(crate::http::choose(&self.0.dir, None).map_err(Error::from));
         for dir in [self.store_dir(), self.0.dir.join("search")] {
             // On Windows, something that looks through new files can hold one for a moment.
@@ -1746,7 +1782,7 @@ impl Engine {
         if !for_now {
             match what_became(&saved).await {
                 Some(Became::Gone) => return self.clear_after_removal(&saved).await,
-                became => saved.copied = became == Some(Became::Copied),
+                became => saved.copied = became == Some(Became::Copied) && !saved.again,
             }
         }
         let _guard = self.0.switching.lock().await;
@@ -1769,13 +1805,12 @@ impl Engine {
 
     /// Ask what became of a device whose session ended, until the server says it.
     fn watch_end(&self, mut saved: SavedSession) {
-        if self.0.asking.swap(true, Ordering::SeqCst) {
-            return;
-        }
+        // Whoever asked for an earlier sign-in of this device stops then.
+        let turn = self.0.asking.fetch_add(1, Ordering::SeqCst) + 1;
         let engine = self.clone();
         tokio::spawn(async move {
             let mut wait = Duration::from_secs(30);
-            while engine.is_still(&saved).await {
+            while engine.0.asking.load(Ordering::SeqCst) == turn && engine.is_still(&saved).await {
                 match what_became(&saved).await {
                     Some(Became::Gone) => {
                         if let Err(error) = engine.clear_after_removal(&saved).await {
@@ -1783,19 +1818,21 @@ impl Engine {
                         }
                         break;
                     }
-                    Some(Became::Copied) if !saved.copied => {
-                        saved.copied = true;
-                        engine.note_copy(&saved).await;
-                        break;
+                    // The user can still remove it from another device.
+                    Some(Became::Copied) => {
+                        if !saved.copied && !saved.again {
+                            saved.copied = true;
+                            engine.note_copy(&saved).await;
+                        }
+                        tokio::time::sleep(Duration::from_secs(15 * 60)).await;
                     }
-                    Some(_) => break,
+                    Some(Became::Ended) => break,
                     None => {
                         tokio::time::sleep(wait).await;
                         wait = (wait * 2).min(Duration::from_secs(15 * 60));
                     }
                 }
             }
-            engine.0.asking.store(false, Ordering::SeqCst);
         });
     }
 
@@ -2219,16 +2256,30 @@ async fn what_became(saved: &SavedSession) -> Option<Became> {
     if was_put_back {
         return Some(Became::Ended);
     }
-    // The session has run out, and nobody would have asked for the password if it could be renewed.
-    if answer.soft_logout || is_there(server, saved).await? {
-        return Some(Became::Copied);
-    }
-    Some(Became::Gone)
+    Some(match is_there(server, saved).await? {
+        // It has run out, and the other half that renews it was used up by somebody else.
+        Some(true) => Became::Copied,
+        _ if answer.soft_logout => Became::Ended,
+        _ => Became::Gone,
+    })
+}
+
+/// For a device that is being signed out. Whoever can't say it has to look in the list.
+async fn is_still_listed(saved: Option<SavedSession>) -> bool {
+    let Some((saved, server)) = saved.and_then(|saved| {
+        let server = saved.homeserver.clone()?;
+        Some((saved, server))
+    }) else {
+        return true;
+    };
+    let asked = tokio::time::timeout(Duration::from_secs(8), is_there(&server, &saved)).await;
+    !matches!(asked, Ok(Some(None | Some(false))))
 }
 
 /// Whether the server still has this device. Nobody can sign in with that, and the sign-in can't say it any more. One
-/// that isn't ours doesn't know the question.
-async fn is_there(server: &url::Url, saved: &SavedSession) -> Option<bool> {
+/// that isn't ours doesn't know the question, and then there's nothing in the answer. There's none at all if it's in
+/// trouble, and it has to be asked again.
+async fn is_there(server: &url::Url, saved: &SavedSession) -> Option<Option<bool>> {
     #[derive(Deserialize)]
     struct Answer {
         there: bool,
@@ -2241,14 +2292,16 @@ async fn is_there(server: &url::Url, saved: &SavedSession) -> Option<bool> {
         .send()
         .await
         .ok()?;
-    match answer.status().as_u16() {
-        200 => {
-            let answer: Answer = serde_json::from_str(&answer.text().await.ok()?).ok()?;
-            Some(answer.there)
-        }
-        404 | 405 => Some(false),
-        _ => None,
+    let status = answer.status();
+    if status == 429 || status.is_server_error() {
+        return None;
     }
+    let text = answer.text().await.ok()?;
+    let answer = serde_json::from_str::<Answer>(&text).ok();
+    if answer.is_none() {
+        tracing::info!("The server doesn't know whether it still has the device: {status}");
+    }
+    Some(answer.filter(|_| status == 200).map(|answer| answer.there))
 }
 
 /// When the server was last put back from a copy, if ever, and what time it is there. Nothing when
@@ -2501,6 +2554,30 @@ mod tests {
         let state = engine.dispatch("app.clear", json!({})).await.unwrap();
         assert_eq!(state["phase"], "signed_out");
         assert!(!dir.path().join("store").exists());
+    }
+
+    /// Something that tidies up the disk can take the one small file with the sign-in.
+    #[tokio::test]
+    async fn chats_dont_go_because_the_sign_in_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = crate::vault::random_secret();
+        let engine = Engine::new(dir.path(), secret.clone()).unwrap();
+        engine.dispatch("app.start", json!({})).await.unwrap();
+        engine.note_signed_in();
+        drop(engine);
+        std::fs::create_dir(dir.path().join("store")).unwrap();
+
+        let engine = Engine::new(dir.path(), secret.clone()).unwrap();
+        let state = engine.dispatch("app.start", json!({})).await.unwrap();
+        assert_eq!(state["phase"], "damaged");
+        assert!(dir.path().join("store").exists());
+        // Once the user clears it, the next start finds nothing wrong.
+        engine.dispatch("app.clear", json!({})).await.unwrap();
+        assert!(!dir.path().join("store").exists());
+        drop(engine);
+        let engine = Engine::new(dir.path(), secret).unwrap();
+        let state = engine.dispatch("app.start", json!({})).await.unwrap();
+        assert_eq!(state["phase"], "signed_out");
     }
 
     #[tokio::test]

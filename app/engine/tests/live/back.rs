@@ -64,7 +64,7 @@ async fn an_app_that_was_put_back_uses_no_key_twice() {
     alice.says(&room, "before the copy").await;
     bob.sees(&room, "before the copy").await;
 
-    let alice = alice
+    let mut alice = alice
         .goes_back(async |alice| {
             alice.run("timeline.open", json!({ "room": room })).await;
             for text in ["later 1", "later 2", "later 3"] {
@@ -88,6 +88,17 @@ async fn an_app_that_was_put_back_uses_no_key_twice() {
     }
     bob.says(&room, "and back").await;
     alice.sees(&room, "and back").await;
+    // And she hears of it, since somebody else can have the other copy. It's looked at now and then.
+    let heard = async {
+        while !alice
+            .events
+            .recv()
+            .await
+            .is_ok_and(|event| event.event == "account.went_back")
+        {}
+    };
+    let heard = tokio::time::timeout(Duration::from_secs(150), heard).await;
+    heard.expect("it's said that the app was put back");
 }
 
 /// Somebody copied the folder and the key to it, and goes on with that on a second machine. Both renew the same

@@ -136,7 +136,7 @@ class Devices(DirectServeJsonResource):
         super().__init__()
         self.api = api
 
-    async def _async_on_POST(self, request):
+    async def _async_render_POST(self, request):
         asked = parse_json_object_from_request(request)
         user, device = asked.get("user"), asked.get("device")
         if type(user) is not str or type(device) is not str:
@@ -167,6 +167,7 @@ class Events:
         folder go on beside it, which no list of devices shows."""
         if device:
             await self.api._hs.get_auth_handler().delete_access_tokens_for_devices(user, [device])
+            await self.forget_proofs(user)
         return "NOT_SPAM"
 
     async def may_be_called(self, email, username, where_from, provider=None):
@@ -213,6 +214,9 @@ class Events:
         """With a proof of who somebody is they get a ticket for a call. It lasts an hour, whatever becomes of the
         device that asked for it."""
         await self.delete_devices(user, devices)
+        await self.forget_proofs(user)
+
+    async def forget_proofs(self, user):
         await self.api._store.db_pool.simple_delete("open_id_tokens", {"user_id": user}, "nacre_proofs")
 
     async def may_make(self, user, room):

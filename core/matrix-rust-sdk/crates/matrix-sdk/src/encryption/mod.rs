@@ -2015,19 +2015,26 @@ impl Encryption {
             if !self.went_back().await? {
                 return Ok(());
             }
+            // First, or nobody would hear of it if the app ended in between.
+            self.client.state_store().set_custom_value(WENT_BACK, vec![1]).await?;
             self.replace_keys().await?;
         }
         self.use_up_one_time_keys().await;
-        self.client.state_store().set_custom_value(WENT_BACK, vec![1]).await?;
         Ok(())
     }
 
     /// Not part of the upstream SDK: whether this store turned out to be from a
-    /// copy since this was asked the last time, while the server still takes its
-    /// session.
+    /// copy, while the server still takes its session, and nobody was told yet.
     #[cfg(feature = "post-quantum")]
-    pub async fn take_went_back(&self) -> Result<bool> {
-        Ok(self.client.state_store().remove_custom_value(WENT_BACK).await?.is_some())
+    pub async fn is_from_a_copy(&self) -> Result<bool> {
+        Ok(self.client.state_store().get_custom_value(WENT_BACK).await?.is_some())
+    }
+
+    /// To be called once somebody was told.
+    #[cfg(feature = "post-quantum")]
+    pub async fn told_that_its_from_a_copy(&self) -> Result<()> {
+        self.client.state_store().remove_custom_value(WENT_BACK).await?;
+        Ok(())
     }
 
     #[cfg(feature = "post-quantum")]

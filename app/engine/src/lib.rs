@@ -106,7 +106,7 @@ struct Inner {
     /// How often in a row the newest keys couldn't be put into the backup.
     backup_failed: AtomicUsize,
     /// The server is being asked whether an ended session is over for good.
-    asking: AtomicBool,
+    asking: AtomicU64,
     /// The server ended the session of this account, and that couldn't be saved: the disk is full.
     ended: std::sync::Mutex<Option<String>>,
     /// An account that may have been made, though no answer said so.
@@ -241,7 +241,7 @@ impl Engine {
             identity_asked: AtomicBool::new(false),
             page_unsure: AtomicBool::new(false),
             backup_failed: AtomicUsize::new(0),
-            asking: AtomicBool::new(false),
+            asking: AtomicU64::new(0),
             ended: Default::default(),
             unfinished: Default::default(),
             code_kept: Default::default(),

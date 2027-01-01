@@ -460,9 +460,10 @@ who sent them, here and in the next backup; a copy that comes another way does. 
 device still has the keys that seal them. So a device that knows of a removal takes in no more of them, and takes back what they
 have said since; what the others know they say themselves, encrypted. And a device that was there before this one gets
 the key of a new backup only once a device that speaks to this one knows it.
-A copy of the app's folder is the same device twice. Whoever changes the password or signs in once more there ends
-the other's sign-in, but it has the same keys, and can open what is sent to that device if it gets hold of it. So the app says that there may be a
-copy, and that removing the device and signing in as a new one ends it.
+A copy of the app's folder is the same device twice. Both have the same sign-in, and once that is renewed, which happens every
+few minutes, only one of them has it. Whoever knows the password signs in once more there and ends the other's. But the other one still has
+the same keys, and can open what is sent to that device if it gets hold of it. So the app says that there may be a copy, and
+what ends it: a new password, signing out and in again, which makes another device, and new keys.
 Only a new identity ends all of this for good. That a device was once compared with pictures ends with the identity, too: a
 device counts by itself only from the comparison until its owner has another identity, and gets none of the new private keys. A backup key that another device sent is thrown away then, too, if it still waits.
 

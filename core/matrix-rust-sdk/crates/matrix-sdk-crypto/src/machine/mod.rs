@@ -153,6 +153,9 @@ const UNFINISHED_RESET: &str = "unfinished_cross_signing_reset";
 /// Where it says that the store was put back from a copy.
 #[cfg(feature = "post-quantum")]
 const WENT_BACK: &str = "went-back";
+/// When that was noted the last time, in milliseconds.
+#[cfg(feature = "post-quantum")]
+const WENT_BACK_AT: &str = "went-back-at";
 
 /// A builder object to help creating an [`OlmMachine`] instance.
 pub struct OlmMachineBuilder {
@@ -1707,19 +1710,33 @@ impl OlmMachine {
 
     /// The same for a message of this very device whose room key we never had.
     /// Nothing proves that it's from us, so the server can only have this once
-    /// until the next start.
+    /// until the next start. And what was sent before this was noted the last
+    /// time says nothing new, however often somebody reads it.
     #[cfg(feature = "post-quantum")]
     async fn look_at_missing_own_key(
         &self,
-        sender: &UserId,
-        content: &RoomEventEncryptionScheme,
+        event: &EncryptedEvent,
     ) -> StoreResult<()> {
+        let (sender, content) = (&event.sender, &event.content.scheme);
         let RoomEventEncryptionScheme::MegolmV1AesSha2(content) = content else { return Ok(()) };
         if sender == self.user_id()
             && content.device_id.as_deref() == Some(self.device_id())
-            && !self.inner.missed_own_key.swap(true, Ordering::Relaxed)
+            && !self.inner.missed_own_key.load(Ordering::Relaxed)
         {
+            const DAY: u64 = 24 * 60 * 60 * 1000;
+            let noted = self.store().get_custom_value(WENT_BACK_AT).await?;
+            let noted = noted.and_then(|at| at.try_into().ok()).map(u64::from_be_bytes);
+            let sent = u64::from(event.origin_server_ts.get());
+            if noted.is_some_and(|noted| sent <= noted)
+                || self.inner.missed_own_key.swap(true, Ordering::Relaxed)
+            {
+                return Ok(());
+            }
             self.note_that_store_went_back().await?;
+            let now = u64::from(MilliSecondsSinceUnixEpoch::now().get());
+            // The clock here can be behind. But the time is the server's word.
+            let at = sent.clamp(now, now.saturating_add(DAY));
+            self.store().set_custom_value(WENT_BACK_AT, at.to_be_bytes().to_vec()).await?;
         }
         Ok(())
     }
@@ -3281,7 +3298,7 @@ impl OlmMachine {
 
         #[cfg(feature = "post-quantum")]
         if let Err(MegolmError::MissingRoomKey(_)) = &result {
-            self.look_at_missing_own_key(&event.sender, &event.content.scheme).await?;
+            self.look_at_missing_own_key(&event).await?;
         }
 
         if let Err(e) = &result {
