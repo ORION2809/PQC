@@ -30,11 +30,14 @@ fn items<'a>(
         return Ok(items);
     }
     // The very first versions wrote no target.
-    match store.get_default_collection() {
-        Ok(collection) => Ok(collection.search_items(names(service, user))?),
-        Err(Error::NoResult) => Ok(Vec::new()),
-        Err(error) => Err(error.into()),
+    let found = store.search_items(names(service, user))?;
+    let mut items = Vec::new();
+    for item in found.unlocked.into_iter().chain(found.locked) {
+        if !item.get_attributes()?.contains_key("target") {
+            items.push(item);
+        }
     }
+    Ok(items)
 }
 
 /// Nothing when there is none. Everything else that goes wrong is an error, because whoever hears
