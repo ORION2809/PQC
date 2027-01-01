@@ -317,9 +317,9 @@ function useWithheld(room: string, items: Item[]) {
   useEffect(() => {
     const isNews = inOrder()
     const wait = window.setTimeout(() => {
-      asked.current = { room, at: Date.now() }
+      asked.current = { room, at: performance.now() }
       run<Withheld>('timeline.missing', { room }).then((said) => isNews() && setWithheld(said), () => {})
-    }, Math.max(4000, asked.current.room === room ? asked.current.at + 12_000 - Date.now() : 0))
+    }, Math.max(4000, asked.current.room === room ? asked.current.at + 12_000 - performance.now() : 0))
     return () => clearTimeout(wait)
   }, [room, newest, many, inOrder])
   return withheld

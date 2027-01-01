@@ -749,6 +749,16 @@ impl EventCache {
         }
     }
 
+    /// Not part of the upstream SDK: nobody searches any more. In years the
+    /// indexes of all rooms are a hundred megabytes, and a message that closes
+    /// them may not come for hours. The next search opens them again.
+    #[cfg(feature = "experimental-search")]
+    pub async fn close_search(&self) {
+        if let Ok(client) = self.inner.client() {
+            client.search_index().close_now_and_then(std::time::Duration::ZERO).await;
+        }
+    }
+
     /// Not part of the upstream SDK: words are cut in another way now than when
     /// these rooms were indexed. Once, all that is stored of them is indexed again.
     #[cfg(feature = "experimental-search")]

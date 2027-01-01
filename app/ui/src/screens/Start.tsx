@@ -4,8 +4,9 @@ import { Button, Cancel, Confirm, Dialog, Field, Mark, useHeld } from '../parts/
 import { call } from '../call'
 import { code, run, words } from '../engine'
 import { unlock } from '../lock'
-import { app, attempt, connection, kept, newRecovery, readAlong, recoveryInSettings, recoveryKept, recoveryLater, refresh, rooms, say, signedOutByServer, signOut, usePart, useSecretOnScreen, useStore } from '../store'
+import { app, attempt, connection, kept, newRecovery, readAlong, recoveryInSettings, recoveryKept, recoveryLater, refresh, rooms, say, saidLater, signedOutByServer, signOut, usePart, useSecretOnScreen, useStore } from '../store'
 import { shortName, counted } from '../format'
+import { AskSignOut } from '../parts/SignOut'
 import type { AppState } from '../types'
 import { clearCopy, clearOnReturn, copySecret, saveFile } from '../system'
 
@@ -130,7 +131,7 @@ export function Welcome() {
     >
       {out && (
         <p className="warning" role="alert">
-          The server signed this device out, so its chats were deleted here. Sign in again to get back what the server still has{out.had_lock ? ', and turn the app lock on again in Settings' : ''}. If you didn’t do that on another device, change your password.
+          The server signed this device out, so its chats were deleted here. Sign in again to get back what the server still has{out.had_lock ? ', and turn the app lock on again in Settings' : ''}. If you didn’t do that on another device, change your password. If you deleted your account, there’s nothing more to do.
         </p>
       )}
       <form onSubmit={submit} className="stack">
@@ -257,7 +258,7 @@ export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
         <Button look="main" wide busy={busy} onClick={() => create()}>Create recovery key</Button>
         {app.get().recovery_made && !busy && <button type="button" className="link" onClick={() => setHas(true)}>I already kept the one from before</button>}
         {offline && hasChats && !busy && <button type="button" className="link" onClick={() => { recoveryLater.set(true); onDone?.(false) }}>Look at your chats until there’s a connection</button>}
-        {!inSettings && !busy && <SignOut />}
+        {!inSettings && !busy && <SignOut noKey />}
         {has && <KeptBefore onClose={() => setHas(false)} onKept={(state) => { setHas(false); recoveryKept.set(true); app.set(state); onDone?.(true) }} />}
         {asking && <Prove title="Make a new recovery key" action="Go on" onDone={(proven) => { setAsking(false); if (proven) void create() }} />}
         {oldBackup && <OldBackup onClose={() => setOldBackup(false)} onOpened={() => setOldBackup(false)} onLost={() => { setOldBackup(false); void create(true) }} />}
@@ -412,10 +413,11 @@ export function Approve() {
         setBusy(true)
         setProblem(null)
         try {
-          const { restored, locked, came, whole } = await run<Unlocked>('trust.unlock_recovery', { recovery_key: key })
+          const { restored, locked, came, backup, whole } = await run<Unlocked>('trust.unlock_recovery', { recovery_key: key })
           if (whole === false) say('Approved, but the server kept back the key with which you compare pictures and make a new recovery key. Another of your devices can give it to this one. If you have none, ask whoever runs the server.', 'error')
           if (locked) say('Approved, but the server’s backup doesn’t open with this key. Older messages stay closed here.', 'error')
-          else if (came === false) say('Approved, but the server didn’t hand over the backup of your messages. Nacre asks again when you open a chat.', 'error')
+          else if (backup === false) say('Approved. The server has no backup of older messages, so they stay closed here.', 'error')
+          else if (came === false) say('Approved, but your older messages aren’t here yet: the server didn’t hand over their backup. Nacre goes on asking for it while it’s open.', 'error')
           else say(restored ? 'Approved. The messages that the server still has are back.' : 'Approved.')
         } catch (error) {
           // A slip in typing afterwards says nothing else about it.
@@ -445,30 +447,19 @@ export function Approve() {
 }
 
 /** It can take a while: the last keys go to the server first. */
-function SignOut() {
+function SignOut({ noKey }: { noKey?: boolean }) {
   const [busy, setBusy] = useState(false)
   const [leaving, setLeaving] = useState(false)
   return (
     <>
       <button type="button" className="link" disabled={busy} aria-busy={busy} onClick={() => setLeaving(true)}>{busy ? 'Signing out…' : 'Sign out'}</button>
-      {leaving && (
-        <Confirm title="Sign out?" action="Sign out" danger onDone={async (yes) => {
-          if (yes) {
-            setBusy(true)
-            await signOut()
-            setBusy(false)
-          }
-          setLeaving(false)
-        }}>
-          <p>Your chats go from this device, if it has any. When you sign in again, your recovery key or another device opens the messages that the server still has. Older ones don’t come back.</p>
-        </Confirm>
-      )}
+      {leaving && <AskSignOut noKey={noKey} onBusy={setBusy} onClose={() => setLeaving(false)} />}
     </>
   )
 }
 
 /** `locked`: the server has a backup that this key doesn’t open. `came`: false if the server had none now, or didn’t hand it over. `whole`: false if it kept one of the account’s keys to itself. */
-interface Unlocked { restored: number; locked: boolean; came?: boolean; whole?: boolean }
+interface Unlocked { restored: number; locked: boolean; came?: boolean; backup?: boolean; whole?: boolean }
 
 /** This device was approved but never got the key of the backup. A new recovery key would lock what's in there for good. */
 function OldBackup({ onClose, onOpened, onLost }: { onClose: () => void; onOpened: () => void; onLost: () => void }) {
@@ -497,7 +488,7 @@ function OldBackup({ onClose, onOpened, onLost }: { onClose: () => void; onOpene
           try {
             const { locked, came } = await run<Unlocked>('trust.unlock_recovery', { recovery_key: key })
             if (!locked) {
-              if (came === false) say('That’s the right key, but the server didn’t hand over the backup. Nacre asks again when you open a chat.', 'error')
+              if (came === false) say('That’s the right key, but the server didn’t hand over the backup yet. Nacre goes on asking for it while it’s open.', 'error')
               else say('Your older messages are back.')
               return onOpened()
             }
@@ -570,7 +561,10 @@ export function StartOver({ seen, lost, doubt, onClose }: { seen?: boolean; lost
             setProblem(code(error) === 'wrong_password' ? 'That isn’t your password.' : words(error))
             setBusy(false)
             // Whoever has closed this would take the old keys for worthless.
-            if (!here.current) say(`${seen ? 'You don’t have new keys.' : 'Nothing has started over.'} ${words(error)}`, 'error')
+            if (here.current) return
+            // Without an answer it can have worked, and the app goes on looking.
+            const unknown = ['offline', 'server', 'internal', 'locked', 'signed_out'].includes(code(error))
+            saidLater(unknown ? `The server didn’t say whether you have new keys. Nacre goes on looking.` : `${seen ? 'You don’t have new keys.' : 'Nothing has started over.'} ${words(error)}`, ['locked', 'signed_out'].includes(code(error)))
           }
         }}>{seen ? 'Get new keys' : 'Start over'}</Button>
       </>
@@ -619,7 +613,7 @@ export function Damaged() {
           setSure(false)
         }}>
           <p>The chats on this device can’t be brought back after that. Your account and your other devices stay as they are.</p>
-          <p>What this device was until now stays in your list under Devices. Sign it out there afterwards.</p>
+          <p>What this device was until now stays in your list under Devices. Remove it there afterwards.</p>
         </Confirm>
       )}
     </Frame>
@@ -659,7 +653,7 @@ export function SignInAgain() {
           setLeaving(false)
         }}>
           <p>Your chats go from this device. What only this device has is lost.</p>
-          <p>What this device was until now can stay in your list under Devices. Sign it out there afterwards.</p>
+          <p>What this device was until now can stay in your list under Devices. Remove it there afterwards.</p>
         </Confirm>
       )}
     </Frame>
@@ -702,7 +696,7 @@ export function Lock() {
         }}>
           <p>Nobody can bring the passcode back. Everything that Nacre keeps on this device is deleted.</p>
           <p>Your account stays. Sign in again and approve this device with your recovery key or another device. The messages that the server still has come back then.</p>
-          <p>What this device was until now stays in your list under Devices. Sign it out there afterwards.</p>
+          <p>What this device was until now stays in your list under Devices. Remove it there afterwards.</p>
         </Confirm>
       )}
     </Frame>

@@ -147,6 +147,12 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
     }
   }, [ring])
 
+  // On another device they can leave the chat or block the caller meanwhile. That isn't a call that was missed.
+  const wasThere = useRef(false)
+  wasThere.current ||= Boolean(room)
+  const isOver = room ? room.over || room.blocked : wasThere.current
+  useEffect(() => void (isOver && stopRinging(ring)), [isOver, ring])
+
   const [caller, setCaller] = useState<string | null>(null)
   useEffect(() => {
     run<RoomInfo>('rooms.info', { room: ring.room }).then(({ people }) => setCaller(people.find((one) => one.user_id === ring.from)?.name ?? null), () => {})

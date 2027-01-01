@@ -1,19 +1,24 @@
 import { Search } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { people } from '../format'
 import { code, run } from '../engine'
 import { mediaUrl, sentOn, stillOf, toBase64 } from '../media'
 import { isCalled } from '../names'
 import { app, attempt, forwardLeft, isGoingOut, rooms, say, useStore } from '../store'
+import { closedByApp } from '../system'
 import type { Item } from '../types'
+import { sameNames, whose } from '../whose'
 import { Avatar, Dialog, Empty } from './basics'
 
 /** Forwarding encrypts the message again for the other chat. It says that it was forwarded, not who wrote it. */
 export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => void }) {
   const list = useStore(rooms) ?? []
+  const same = useMemo(() => sameNames(list), [list])
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
   const here = useRef(true)
+  /** They closed it themselves, because it was the wrong chat for example. A press on a notification closes it too, and means nothing. */
+  const closed = useRef(false)
   /** They heard that it may say where it was made, and chose the chat once more. */
   const heard = useRef(false)
   useEffect(() => { here.current = true; return () => void (here.current = false) }, [])
@@ -34,7 +39,7 @@ export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => vo
     const sent = await attempt(isGoingOut((async () => {
       await run('timeline.need', { room })
       if (item.type === 'text' || !item.file) {
-        if (gone.current) return false
+        if (gone.current || closed.current) return false
         await run('timeline.send', { room, text: item.text, forwarded: true })
       } else {
         const { info, name: file, source, waveform } = item.file
@@ -45,8 +50,9 @@ export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => vo
           return false
         }
         const data = await toBase64(bytes)
-        if (gone.current) return false
-        await run('timeline.send_file', { room, name: file, mime: info?.mimetype ?? 'application/octet-stream', data, caption: item.text, width: info?.w, height: info?.h, duration: info?.duration, waveform: waveform?.map((level) => level / 1024), ...(await stillOf(bytes)), forwarded: true })
+        const still = await stillOf(bytes)
+        if (gone.current || closed.current) return false
+        await run('timeline.send_file', { room, name: file, mime: info?.mimetype ?? 'application/octet-stream', data, caption: item.text, width: info?.w, height: info?.h, duration: info?.duration, waveform: waveform?.map((level) => level / 1024), ...still, forwarded: true })
       }
       // The engine closes it by itself later on. The person can be in that chat by now.
       return true
@@ -61,7 +67,7 @@ export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => vo
     }
   }
   return (
-    <Dialog title="Forward to" onClose={onClose}>
+    <Dialog title="Forward to" onClose={() => { closed.current = !closedByApp(); onClose() }}>
       <div className="search">
         <Search size={17} aria-hidden />
         <input type="search" placeholder="Search chats" aria-label="Search chats" value={query} onChange={(event) => setQuery(event.target.value)} autoFocus />
@@ -70,7 +76,7 @@ export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => vo
         {shown.map((room) => (
           <button key={room.id} type="button" className="person" onClick={() => send(room.id, room.name)} disabled={busy !== null}>
             <Avatar name={room.name} seed={room.contact ?? room.id} url={room.avatar} size={40} />
-            <span><b>{room.name}</b><small>{room.direct ? room.contact : people(room.people)}</small></span>
+            <span><b>{room.name}</b><small>{room.direct ? room.contact : same.has(room.id) ? whose(room) : people(room.people)}</small></span>
             {busy === room.id && <span className="spinner" />}
           </button>
         ))}

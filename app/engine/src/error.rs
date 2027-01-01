@@ -60,6 +60,14 @@ impl From<VaultError> for Error {
                 "damaged",
                 "What Nacre keeps on this device can’t be opened.",
             ),
+            VaultError::InUse => Self::new(
+                "in_use",
+                if cfg!(target_os = "macos") {
+                    "Nacre is already open on this Mac, perhaps without a window. Click it in the Dock, or quit it there and try again."
+                } else {
+                    "Nacre is already open on this device, perhaps without a window. Close it there, and try again."
+                },
+            ),
             VaultError::Wait(left) => {
                 let seconds = left.as_secs() + 1;
                 let left = match seconds.div_ceil(60) {
@@ -88,7 +96,13 @@ impl From<VaultError> for Error {
                     "Nacre may not write to the folder where it keeps your chats. Give your user account the rights to it, or start the device again.",
                 )
             }
-            other => Self::new("storage", other.to_string()),
+            other => {
+                tracing::warn!("The vault can't be read or written: {other}");
+                Self::new(
+                    "storage",
+                    "Nacre can’t read its files on this device right now. Start the device again, and try once more.",
+                )
+            }
         }
     }
 }
@@ -267,6 +281,12 @@ pub(crate) fn of_a_store(error: &(dyn std::error::Error + 'static)) -> Error {
     )
 }
 
+/// What a part of the library or the system says about itself helps nobody who reads it on the screen.
+pub(crate) fn unforeseen(words: impl std::fmt::Display) -> Error {
+    tracing::warn!("Nobody has written words for this: {words}");
+    Error::new("internal", "That didn’t work. Try again.")
+}
+
 fn internal(error: &impl std::fmt::Display) -> Error {
     let words = error.to_string();
     if says_full(&words) {
@@ -294,7 +314,7 @@ fn internal(error: &impl std::fmt::Display) -> Error {
         Some((_, "M_NOT_FOUND")) => Error::new("not_found", "The server doesn’t know that."),
         Some((_, "M_UNKNOWN_TOKEN")) => signed_out(),
         Some((_, code)) => answered(code),
-        None => Error::new("internal", words),
+        None => unforeseen(words),
     }
 }
 
@@ -354,7 +374,8 @@ impl From<matrix_sdk_ui::timeline::Error> for Error {
 
 impl From<serde_json::Error> for Error {
     fn from(error: serde_json::Error) -> Self {
-        Self::bad_request(error.to_string())
+        tracing::warn!("It doesn't have the form it should have: {error}");
+        Self::bad_request("That didn’t work. Try again.")
     }
 }
 

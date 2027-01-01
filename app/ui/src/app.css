@@ -272,6 +272,8 @@ input[type='search']::-webkit-search-cancel-button { display: none; }
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.35);
 }
 :root[data-theme='dark'] .avatar { box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.08); }
+/* An iPhone offers a menu of its own for every picture. The app has one, or none is meant. */
+img { -webkit-touch-callout: none; }
 .avatar img { width: 100%; height: 100%; object-fit: cover; }
 
 .row { display: flex; align-items: center; gap: 0.875rem; width: 100%; min-height: 3.375rem; padding: 0.625rem 0.875rem; border-radius: var(--r-m); transition: background var(--fast); }

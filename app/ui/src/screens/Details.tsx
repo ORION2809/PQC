@@ -179,7 +179,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
       )}
       {asking === 'leave' && (
         <Confirm title={gone ? 'Delete this chat?' : 'Leave this group?'} action={gone ? 'Delete' : 'Leave'} danger onDone={(yes) => (yes ? leave() : setAsking(null))}>
-          <p>{room.over ? 'It goes from your devices.' : info.direct ? 'It goes from your devices. The other person keeps their copy.' : 'You won’t get new messages from it, and it goes from your devices.'}{heir && ` You’re its only admin, so ${heir.name ?? shortName(heir.user_id)} becomes one.`}</p>
+          <p>{room.over ? 'It goes from your devices.' : info.direct ? 'It goes from your devices. The other person keeps their copy, sees that you left, and can’t write to you there any more.' : 'You won’t get new messages from it, and it goes from your devices.'}{heir && ` You’re its only admin, so ${heir.name ?? shortName(heir.user_id)} becomes one.`}</p>
         </Confirm>
       )}
       {asking === 'block' && other && (
@@ -216,7 +216,10 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
       {asking && typeof asking === 'object' && 'user_id' in asking && (
         <Confirm title={`Remove ${asking.name ?? shortName(asking.user_id)}?`} action="Remove" danger onDone={async (yes) => {
           if (yes) {
-            await attempt(run('rooms.remove', { room: room.id, user: asking.user_id }))
+            await attempt(run('rooms.remove', { room: room.id, user: asking.user_id }).catch((error) => {
+              if (code(error) !== 'removed_later') throw error
+              say(`${asking.name ?? shortName(asking.user_id)} is out of ${info.name}. The server hears of it as soon as there’s a connection.`)
+            }))
             await onChange()
           }
           over()

@@ -502,14 +502,16 @@ export const MOVES = {
   /** Sends, and the app is killed at that very moment. */
   sendandcrash: { often: 0.25, plan: async (g, c) => { const room = await here(g, c); return room && { room, texts: [message(c, g), message(c, g)], after: c.dice.between(0, 400) } }, async go(g, { room, texts, after }) { await at(g, room); for (const text of texts) await write(g, text); await wait(after); await g.crash(500); if (!(await until(async () => ['home', 'Locked.'].includes((await g.look()).heading), 40_000))) throw new Error(`after the app was killed it shows “${(await g.look()).heading}”`); if ((await g.look()).heading === 'Locked.') await unlock(g) } },
   lock: {
-    often: 0.15, plan: async () => ({ code: '271828' }),
-    async go(g, { code }) {
+    often: 0.15, plan: async (g, c) => ({ code: '271828', stay: c.dice.pick([0, 0, 4000, 25_000]) }),
+    async go(g, { code, stay = 0 }) {
       await settings(g, 'App lock')
       await wait(200)
       if (await g.page.getByLabel('Again').count()) { await g.page.getByLabel('Passcode', { exact: true }).fill(code); await g.page.getByLabel('Again').fill(code); await g.button('Turn on').click(); if (!(await until(async () => (await g.button('Lock now').count()) > 0, 20_000))) throw new Error('the lock doesn’t turn on') }
       g.owner.code = code
       await g.button('Lock now').click()
       if (!(await until(async () => (await g.look()).heading === 'Locked.', 15_000))) throw new Error('the app doesn’t lock')
+      // The others go on writing, and calling, meanwhile.
+      await wait(stay)
       const left = await g.page.evaluate(() => document.querySelectorAll('.bubble, .chat-row').length)
       await unlock(g, code)
       if (left) return { finding: 'locked-shows-chats', words: 'Chats can be seen while the app is locked', private: true }
@@ -533,9 +535,12 @@ export const MOVES = {
         await g.page.getByLabel('New password').fill(next)
         await g.page.getByLabel('Again').fill(next)
         if (rest) await g.page.getByRole('switch', { name: /Sign out my other/ }).click()
+        const hash = () => c.world.ask(`select password_hash hash from users where name = '${g.owner.user}'`)[0]?.hash, before = hash()
         await g.button('Change password').click()
         // The words are gone after some seconds, and on a slow machine nobody has seen them by then. The boxes are empty only when it worked.
         const said = await until(async () => (await g.page.getByText('Your password is changed').count()) || (await g.page.getByLabel('New password').inputValue().catch(() => next)) === '' ? 'changed' : (await g.page.locator('.settings .field-error, .settings [role=alert]').allTextContents()).join(' ') || null, 60_000)
+        // The line broke just then, and the app says that it doesn't know. The server does.
+        if (/didn’t say/.test(said ?? '')) { await shut(g); await wait(3000); if (hash() !== before) g.owner.password = next; return { note: `no answer about the password, and it ${hash() === before ? 'is the old one' : 'is changed'}` } }
         if (said !== 'changed') { await shut(g); return g.engine.line.mode === 'good' && !/reached/.test(said) ? { finding: 'password-refused', words: 'A new password isn’t taken', seen: { said } } : { note: `no new password: ${said}` } }
         g.owner.password = next
         await shut(g)
@@ -663,6 +668,73 @@ export const MOVES = {
       if (!pressed) throw new Skip('no chat in sight')
       const right = await until(async () => { const now = await g.look(); return now.open && now.title === pressed }, 6000)
       if (!right) { const now = await g.look(); return { finding: 'wrong-chat-opens', words: 'After pressing several chats quickly, another one than the last is open', seen: { pressed, title: now.title, open: now.open } } }
+    },
+  },
+  /** Looks at something else while the chat stays open. What comes meanwhile isn't read before this person is back. */
+  lookaway: {
+    often: 0.8, plan: async (g, c) => { const room = await here(g, c); return room && { room, ms: c.dice.pick([1500, 6000, 15_000, 30_000]), hides: g.size !== 'desktop' || c.dice.chance(0.3) } },
+    async go(g, { room, ms, hides }) {
+      await at(g, room)
+      const turn = (away) => g.page.evaluate(([away, hides]) => {
+        document.hasFocus = () => !away
+        if (hides) for (const [name, value] of [['visibilityState', away ? 'hidden' : 'visible'], ['hidden', away]]) Object.defineProperty(document, name, { configurable: true, get: () => value })
+        if (hides) document.dispatchEvent(new Event('visibilitychange'))
+        window.dispatchEvent(new Event(away ? 'blur' : 'focus'))
+        if (!away) { delete document.hasFocus; delete document.visibilityState; delete document.hidden }
+      }, [away, hides])
+      const line = async () => (await g.rooms())?.find((one) => one.id === room)
+      await wait(800)
+      await turn(true)
+      try {
+        await wait(400)
+        const times = () => g.page.evaluate(() => window.ear.times['timeline.read'] ?? 0)
+        const before = await times(), had = (await line())?.unread ?? 0
+        await wait(ms)
+        const after = await times(), now = (await line())?.unread ?? 0
+        if (after > before) return { finding: 'read-unseen', words: 'What came while nobody looked counts as read', seen: { room, asked: after - before, had, now, hides } }
+      } finally { await turn(false).catch(() => {}) }
+      await wait(500)
+      await g.page.locator('.to-end').click({ timeout: 1000 }).catch(() => {})
+    },
+  },
+  /** Sends something big, and writes in another chat while it's on its way. */
+  sendandgo: {
+    often: 0.6, plan: async (g, c) => {
+      const all = (await chats(g)).filter((one) => !one.archived)
+      const room = await here(g, c), other = all.length > 1 ? c.dice.pick(all).id : null
+      return room && other && room !== other ? { room, other, kind: c.dice.pick(['photo', 'video', 'big']), token: c.book.token(c.dice), text: message(c, g), back: c.dice.chance(0.5) } : null
+    },
+    async go(g, { room, other, kind, token, text, back }, c) {
+      await at(g, room)
+      await g.page.getByTestId('files').setInputFiles([file(c, kind, token)])
+      await g.page.getByRole('dialog').getByRole('button', { name: 'Send', exact: true }).click()
+      // The window with the files goes once they are on their way.
+      if (!(await until(async () => !(await g.look()).dialogs.length, 40_000))) { const { toasts } = await g.look(); await g.tidy(); return { note: `the file wasn’t sent: ${toasts.map((one) => one.text)}` } }
+      await at(g, other)
+      await write(g, text)
+      if (back) await at(g, room)
+    },
+  },
+  /** Begins something that can't be taken back, is asked, and says no. Nothing happens then. */
+  secondthoughts: {
+    often: 0.7, plan: async (g, c) => {
+      const what = c.dice.pick(['leave', 'delete', 'block'])
+      if (what === 'leave') { const room = await some(g, c); return room && { what, room } }
+      if (what === 'block') { const one = c.dice.pick((await chats(g)).filter((one) => one.direct)); return one && { what, room: one.id } }
+      const one = await own(g, c, (one) => one.own)
+      return one && { what, room: one.room, event: one.event }
+    },
+    async go(g, { what, room, event }) {
+      const command = { leave: 'rooms.leave', delete: 'timeline.delete', block: 'people.block' }[what]
+      const times = () => g.page.evaluate((command) => window.ear.times[command] ?? 0, command)
+      const before = await times()
+      if (what === 'delete') { await at(g, room); await g.menu(event, 'Delete for everyone') }
+      else { await details(g, room); await g.page.locator('.details .row', { hasText: what === 'leave' ? /Leave group|Delete chat/ : 'Block' }).click() }
+      const dialog = g.page.getByRole('dialog').last()
+      await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+      if (!(await until(async () => !(await g.look()).dialogs.length, 4000))) throw new Error('“Cancel” doesn’t close the question')
+      await wait(600)
+      if ((await times()) > before) return { finding: 'did-it-anyway', words: `“Cancel” was pressed, and it happened all the same: ${what}`, seen: { command, room } }
     },
   },
   /** Presses a quote, and wants to see the message that it is about. */

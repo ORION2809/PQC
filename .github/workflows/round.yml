@@ -23,7 +23,7 @@ jobs:
       matrix: { seed: "${{ fromJSON(needs.plan.outputs.linux) }}" }
     runs-on: ubuntu-24.04
     timeout-minutes: 110
-    env: { CARGO_INCREMENTAL: 0 }
+    env: { CARGO_INCREMENTAL: 0, CARGO_NET_RETRY: 10 }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -60,7 +60,7 @@ jobs:
     if: needs.plan.outputs.phones != '0'
     runs-on: ubuntu-24.04
     timeout-minutes: 150
-    env: { CARGO_TARGET_DIR: /mnt/target, CARGO_INCREMENTAL: 0, API: 35 }
+    env: { CARGO_TARGET_DIR: /mnt/target, CARGO_INCREMENTAL: 0, CARGO_NET_RETRY: 10, API: 35 }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -147,7 +147,7 @@ jobs:
     if: needs.plan.outputs.phones != '0' && needs.plan.outputs.iphones == 'true'
     runs-on: macos-15
     timeout-minutes: 170
-    env: { CARGO_INCREMENTAL: 0 }
+    env: { CARGO_INCREMENTAL: 0, CARGO_NET_RETRY: 10 }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4

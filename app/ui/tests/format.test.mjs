@@ -120,6 +120,14 @@ test('Two people who call each other at the same moment had one call', () => {
     const now = howCallsEnded(both(mine, !mine).slice(0, 4), me, true, true)
     assert.deepEqual([...now], [['one', 'met']])
   }
+  // Ann gives up after four seconds, and Ben calls back right away. Nobody was talking.
+  const back = howCallsEnded([call('one', true, 0), move(me, 100), { ...move(me, 4000), empty: true }, call('two', false, 8000), move(ben, 8100), { ...move(ben, 30_000), empty: true }], me, false, true)
+  assert.deepEqual([...back].sort(), [['one', 'unanswered'], ['two', 'missed']])
+  // As the engine writes it: Ben is in the call a moment before the note of it stands there.
+  const early = howCallsEnded([move(me, 0), call('one', true, 100), { ...move(me, 4000), empty: true }, move(ben, 7900), call('two', false, 8000), { ...move(ben, 30_000), empty: true }], me, false, true)
+  assert.deepEqual([...early].sort(), [['one', 'unanswered'], ['two', 'missed']])
+  const hour = howCallsEnded([call('one', true, 0), move(ben, 1000), { ...move(me, 5 * minute), empty: true }, { ...move(ben, 5 * minute), empty: true }, move(ben, 65 * minute), call('two', false, 65 * minute + 100), move(me, 66 * minute), { ...move(me, 68 * minute), empty: true }], me, false, true)
+  assert.deepEqual([...hour].sort(), [['one', '5'], ['two', '2']])
   // One after the other are two calls, and in a group so are two at once.
   const later = howCallsEnded([call('one', true, 0), move(me, 100), call('two', false, 5 * minute), move(ben, 5 * minute + 100)], me, false, true)
   assert.deepEqual([...later].sort(), [['one', 'unanswered'], ['two', 'missed']])

@@ -17,7 +17,7 @@ on:
       desktop: { description: "Also Windows and Linux, unsigned, without a release", type: boolean, default: false }
 permissions: { contents: read, actions: read }
 concurrency: { group: "release-${{ github.ref }}", cancel-in-progress: true }
-env: { CARGO_INCREMENTAL: 0, PYTHONUTF8: 1, GH_REPO: "${{ github.repository }}", BUILT_BY: "${{ inputs.trial && inputs.built_by || github.run_id }}" }
+env: { CARGO_INCREMENTAL: 0, CARGO_NET_RETRY: 10, PYTHONUTF8: 1, GH_REPO: "${{ github.repository }}", BUILT_BY: "${{ inputs.trial && inputs.built_by || github.run_id }}" }
 
 jobs:
   # Everything that can be known before an hour of building.

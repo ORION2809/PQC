@@ -205,6 +205,8 @@ async function line(ports, seed, port = 0) {
       request.resume()
       return void answer.writeHead(me.mode === 'ill' ? 500 : 429, { 'content-type': 'application/json' }).end(me.mode === 'ill' ? '{"errcode":"M_UNKNOWN","error":"Internal server error"}' : '{"errcode":"M_LIMIT_EXCEEDED","error":"Too Many Requests","retry_after_ms":20000}')
     }
+    // 'nolist': only the news fail, each time.
+    if (me.mode === 'nolist' && /\/sync(\?|$)/.test(request.url)) { me.counts.nolist = (me.counts.nolist ?? 0) + 1; request.resume(); return void answer.writeHead(500, { 'content-type': 'application/json' }).end('{"errcode":"M_UNKNOWN","error":"Internal server error"}') }
     // 'nohistory': everything but what was said before.
     if (me.mode === 'busy' && /\/register(\?|$)/.test(request.url)) { request.resume(); return void answer.writeHead(429, { 'content-type': 'application/json' }).end('{"errcode":"M_LIMIT_EXCEEDED","error":"Too Many Requests","retry_after_ms":200}') }
     if (me.mode === 'nohistory' && /\/messages(\?|$)/.test(request.url)) return request.destroy()

@@ -283,7 +283,7 @@ impl SearchIndex {
 
     /// Not part of the upstream SDK: close all indexes if that wasn't done for so
     /// long. The next message or search opens those that it needs.
-    async fn close_now_and_then(&self, after: Duration) {
+    pub(crate) async fn close_now_and_then(&self, after: Duration) {
         if matches!(self.search_index_store_kind, SearchIndexStoreKind::InMemory)
             || self.closed.lock().unwrap().elapsed() < after
         {

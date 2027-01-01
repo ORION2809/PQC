@@ -3,14 +3,15 @@
 //! An iPhone takes a picture of every app that goes to the background. It shows it in the list of
 //! open apps and keeps it in a file. That picture mustn't show a chat.
 
-use std::ptr::NonNull;
+use std::{ptr::NonNull, sync::Mutex};
 
 use block2::RcBlock;
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSNotificationName};
 use objc2_ui_kit::{
     UIApplication, UIApplicationDidEnterBackgroundNotification,
-    UIApplicationWillEnterForegroundNotification, UIColor, UIView, UIViewAutoresizing,
+    UIApplicationWillEnterForegroundNotification, UIBackgroundTaskIdentifier, UIColor, UIDevice,
+    UIStatusBarStyle, UIView, UIViewAutoresizing,
 };
 
 /// "NACR", so that the cover is found again.
@@ -26,6 +27,7 @@ pub fn install() {
         )
     };
     on(away, |main| {
+        let_it_finish(main);
         for window in windows(main) {
             if window.viewWithTag(TAG).is_some() {
                 continue;
@@ -40,11 +42,55 @@ pub fn install() {
         }
     });
     on(back, |main| {
+        is_finished(main);
         for window in windows(main) {
             if let Some(cover) = window.viewWithTag(TAG) {
                 cover.removeFromSuperview();
             }
         }
+    });
+}
+
+/// An iPhone stops an app a few seconds after it was left, and a message that was just sent would wait until it's
+/// opened again. For half a minute it may go on.
+fn let_it_finish(main: MainThreadMarker) {
+    is_finished(main);
+    let time_is_up = RcBlock::new(|| {
+        // Whoever doesn't say so here is ended.
+        if let Some(main) = MainThreadMarker::new() {
+            is_finished(main);
+        }
+    });
+    let app = UIApplication::sharedApplication(main);
+    let task = app.beginBackgroundTaskWithExpirationHandler(Some(&time_is_up));
+    *GOES_ON.lock().expect("not poisoned") = Some(task);
+}
+
+fn is_finished(main: MainThreadMarker) {
+    let task = GOES_ON.lock().expect("not poisoned").take();
+    if let Some(task) = task {
+        UIApplication::sharedApplication(main).endBackgroundTask(task);
+    }
+}
+
+static GOES_ON: Mutex<Option<UIBackgroundTaskIdentifier>> = Mutex::new(None);
+
+/// `dark`: the page is dark at the top, whatever the system goes by, so the clock up there has to be light.
+/// `at_ear`: they talk, and a cheek mustn't press anything. The screen goes off as long as something is close to it.
+#[tauri::command]
+pub fn phone_looks(app: tauri::AppHandle, dark: bool, at_ear: bool) {
+    let _ = app.run_on_main_thread(move || {
+        let Some(main) = MainThreadMarker::new() else {
+            return;
+        };
+        let style = match dark {
+            true => UIStatusBarStyle::LightContent,
+            false => UIStatusBarStyle::DarkContent,
+        };
+        // Info.ios.plist says that the app decides this, and not each view.
+        #[allow(deprecated)]
+        UIApplication::sharedApplication(main).setStatusBarStyle_animated(style, true);
+        UIDevice::currentDevice(main).setProximityMonitoringEnabled(at_ear);
     });
 }
 

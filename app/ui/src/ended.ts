@@ -18,7 +18,11 @@ export function howCallsEnded(items: Item[], me: string, goingOn: boolean, direc
     const call = items[at]
     if (!direct || call.declined_by?.length) return -1
     for (let before = at - 1; before >= 0 && call.at - items[before].at < 10_000; before--) {
-      if (items[before].kind === 'call') return items[before].own !== call.own && !items[before].declined_by?.length ? before : -1
+      const first = items[before]
+      if (first.kind !== 'call') continue
+      // The first one had given up by then, and this is another call: the other one calls back.
+      const gaveUp = items.slice(before + 1, at).some((item) => goesInOrOut(item) && item.empty && item.sender === first.sender)
+      return first.own !== call.own && !first.declined_by?.length && !gaveUp ? before : -1
     }
     return -1
   }
@@ -28,6 +32,9 @@ export function howCallsEnded(items: Item[], me: string, goingOn: boolean, direc
     const last = end === items.length
     const other = met(at)
     const moves = items.slice((other < 0 ? at : other) + 1, end).filter(goesInOrOut)
+    // Whoever calls goes in a moment before the note of it. That belongs to the next call, and isn't an answer to this one.
+    const next = items[end]
+    while (direct && next && moves.length && goesIn(moves.at(-1)!) && moves.at(-1)!.sender === next.sender && next.at - moves.at(-1)!.at < 10_000) moves.pop()
     end = other < 0 ? at : other
     if (other >= 0) {
       ended.set(items[other].id, 'met')

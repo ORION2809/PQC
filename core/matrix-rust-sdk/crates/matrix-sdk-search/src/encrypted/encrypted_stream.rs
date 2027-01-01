@@ -163,10 +163,11 @@ impl<
             return;
         }
 
-        if std::thread::panicking() {
-            let _ = self.finalize();
-        } else {
-            self.finalize().unwrap();
+        // Whoever needs to know whether the file is complete asks for it with
+        // `finalize()` or `terminate()`. A full disk isn't a reason to take the
+        // whole thread down, along with everything else that it had to do.
+        if let Err(error) = self.finalize() {
+            tracing::warn!("An encrypted file was given up before it was complete: {error}");
         }
     }
 }

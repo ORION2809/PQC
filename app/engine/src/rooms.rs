@@ -388,6 +388,7 @@ impl Engine {
                     && began.elapsed() < LEAVES_FOR
                 {
                     tokio::time::sleep(Duration::from_secs(4)).await;
+                    hand_over_later(&room).await;
                     left = active.delete_chat(&room, true).await;
                 }
                 if heard.load(Ordering::Relaxed) && left.as_ref().is_err_and(Error::is_for_now) {
@@ -403,6 +404,7 @@ impl Engine {
                             if room.state() != RoomState::Joined {
                                 return;
                             }
+                            hand_over_later(&room).await;
                             if active.delete_chat(&room, true).await.is_ok() {
                                 if let Ok(list) = room_list(&active).await {
                                     engine.emit("rooms.list", list);
@@ -460,6 +462,7 @@ impl Engine {
                             tracing::warn!("The others hear of the new name later: {error}");
                             let_in::tell_later(&active, &room);
                         }
+                        active.spawn(name_it_as_signed(room.clone()));
                     }
                 }
                 if let Some(topic) = topic {
@@ -623,7 +626,13 @@ impl Engine {
                         let_in::tell_who_was_taken_out(&room, &user, false).await;
                     });
                 }
-                removed?;
+                // It counts already, so it mustn't sound as if it hadn't worked.
+                if removed.is_err() {
+                    return Err(Error::new(
+                        "removed_later",
+                        "They’re out of this group. The server hears of it as soon as there’s a connection.",
+                    ));
+                }
                 done()
             }
             "rooms.set_role" => {
@@ -2314,7 +2323,27 @@ async fn say_how_long(room: Room, seconds: u64) {
     }
 }
 
-/// The same for the name of a group.
+/// Two people can give a group a name at the same moment. In the group the one counts that was signed last, and
+/// whoever is asked into it reads the one that the server got last.
+async fn name_it_as_signed(room: Room) {
+    for wait in [6, 30] {
+        let Some(name) = let_in::name(&room).await else {
+            return;
+        };
+        tokio::time::sleep(Duration::from_secs(wait)).await;
+        // The other name counts, or a newer one. Whoever gave it says it to the server.
+        if let_in::name(&room).await.as_ref() != Some(&name) {
+            return;
+        }
+        if room.name().is_some_and(|there| there.trim() != name)
+            && let Err(error) = crate::error::soon(room.set_name(name)).await
+        {
+            tracing::info!("The server keeps another name for a group: {error}");
+        }
+    }
+}
+
+/// How long messages stay is said again until the server has it, and so is the name of a group.
 async fn name_it_later(room: Room, name: String) {
     for wait in [2, 5, 10, 30, 60, 300, 900] {
         tokio::time::sleep(Duration::from_secs(wait)).await;
@@ -2719,7 +2748,7 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
         _ => (false, false, false, false),
     };
     let reader = Reader::of(room);
-    let (value, at) = match RoomExt::latest_event(room).await {
+    let (mut value, at) = match RoomExt::latest_event(room).await {
         LatestEventValue::Remote {
             timestamp,
             sender,
@@ -2795,7 +2824,25 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
         let gone = json!({ "own": false, "content": { "kind": "disappeared" } });
         return (gone, Some(sent));
     }
+    value.get_mut("content").map(only_a_line);
     (value, at)
+}
+
+/// The list shows one line of it, and goes to the page as a whole with every message that comes: of a long
+/// text only the beginning, and nothing with which a file is opened.
+fn only_a_line(content: &mut Value) {
+    let Some(content) = content.as_object_mut() else {
+        return;
+    };
+    content.remove("reply");
+    if let Some(Value::String(text)) = content.get_mut("text")
+        && let Some((end, _)) = text.char_indices().nth(1000)
+    {
+        text.truncate(end);
+    }
+    if let Some(file) = content.get_mut("file") {
+        *file = json!({ "name": file["name"] });
+    }
 }
 
 /// When this person came into a chat.
@@ -2895,21 +2942,22 @@ async fn heir_now(room: &Room, gone: &[OwnedUserId]) -> Option<OwnedUserId> {
         let made_it = |member: &RoomMember| member.power_level() == UserPowerLevel::Infinite;
         may_change_roles(&list, user) || known(user).is_some_and(made_it)
     };
-    let others: Vec<_> = there
-        .joined
-        .keys()
-        .filter(|user| *user != own && !gone.contains(user))
-        .collect();
-    if !may(own) || others.iter().any(|user| may(user)) {
+    if !may(own) {
         return None;
     }
-    let first = others
-        .iter()
-        .filter_map(|user| known(user))
-        .min_by_key(|member| since(member));
-    first
-        .map(|member| member.user_id().to_owned())
-        .or_else(|| others.first().map(|user| (*user).clone()))
+    let mut others: Vec<_> = there.joined.into_keys().collect();
+    // The server goes on showing somebody who said that they left while their line was bad.
+    let left = let_in::were_taken_out(room, &others).await;
+    let left = left.unwrap_or_default();
+    others.retain(|user| user != own && !gone.contains(user) && !left.contains(user));
+    if others.iter().any(|user| may(user)) {
+        return None;
+    }
+    // Whoever is there the longest, and those last whom this device doesn't know yet.
+    others.into_iter().min_by_key(|user| {
+        let known = known(user);
+        (known.is_none(), known.map(since))
+    })
 }
 
 /// A chat that is being left. It's tried again for a while, so nothing else begins to leave it as well.
@@ -3334,6 +3382,12 @@ async fn hand_over(room: &Room, gone: &[OwnedUserId]) {
     }
 }
 
+/// The same for a group that is left later, because there was no connection the first time. Nobody else
+/// could give anyone the rights of an admin after that.
+pub(crate) async fn hand_over_later(room: &Room) {
+    let _ = tokio::time::timeout(Duration::from_secs(8), hand_over(room, &[])).await;
+}
+
 /// The same for every group, before an account goes. The password has to be right already.
 pub(crate) async fn hand_all_over(client: &Client, password: &str) -> Result<()> {
     let rooms = client.joined_rooms();
@@ -3446,6 +3500,21 @@ fn setting(event: &Value) -> timer::AtTheServer {
 mod tests {
     use matrix_sdk::ruma::user_id;
     use serde_json::json;
+
+    #[test]
+    fn the_list_of_chats_holds_only_what_its_line_shows() {
+        let mut long = json!({
+            "kind": "message", "type": "file", "text": "అ".repeat(20_000), "reply": { "event": "$1" },
+            "file": { "name": "plan.pdf", "source": { "url": "mxc://x/1" }, "waveform": [1, 2] },
+        });
+        super::only_a_line(&mut long);
+        let text = "అ".repeat(1000);
+        let short = json!({ "kind": "message", "type": "file", "text": text, "file": { "name": "plan.pdf" } });
+        assert_eq!(long, short);
+        let mut nothing = json!(null);
+        super::only_a_line(&mut nothing);
+        assert!(nothing.is_null());
+    }
 
     /// An admin who goes can leave a group in which nobody writes, or in which somebody is an admin without a word.
     #[test]

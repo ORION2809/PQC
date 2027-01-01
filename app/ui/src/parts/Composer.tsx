@@ -8,7 +8,7 @@ import { hush, prepare, type Ready, VoiceRecorder } from '../media'
 import { asWritten, askedFor, byName, calledThen, direction, fileName, folded, hasWord, mentionedIn } from '../names'
 import { app, attempt, draftOf, dropVoice, isGoingOut, halfChanged, handOver, inHand, keepAnswer, keepChange, keepDraft, keepVoice, namedIn, leftBehind, leftChoosing, putBack, say, sendVoice, unsentFiles, unsentVoices, useOne, usePart, useStore } from '../store'
 import { CLOSED } from '../phase'
-import { closedByApp, watchDrops, whenHidden } from '../system'
+import { closedByApp, PHONE, watchDrops, whenHidden } from '../system'
 import type { Item, Person, RoomInfo, RoomSummary } from '../types'
 import { Avatar, Button, composing, Confirm, Dialog, endOfWriting, IconButton, measured, onEnter, useQuiet } from './basics'
 import { EmojiPicker } from './Emoji'
@@ -148,11 +148,12 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
     void keepVoice(room.id, voice, answered.current)
   }
   useEffect(() => { if (speaks) waits() }, [speaks])
-  // Android gives an app that isn't in front only silence. The rest of the message would be empty.
+  // Android gives an app that isn't in front only silence. The rest of the message would be empty. An iPhone lets it
+  // listen on, for calls, and somebody who reads their mail meanwhile doesn't expect that.
   // On a Mac the app goes on when its window is closed, and nobody would see that it still listens.
   useEffect(() => whenHidden(() => waits()), [])
   useEffect(() => {
-    if (!window.NacreScreen) return
+    if (!PHONE) return
     const look = () => { if (document.visibilityState === 'hidden') waits() }
     document.addEventListener('visibilitychange', look)
     return () => document.removeEventListener('visibilitychange', look)
@@ -206,7 +207,7 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
         keptMentions.current = mentions.current
       }
       // Whom it names already. With two people of one name, the words alone don't say it.
-      const then = calledThen(editing.item.text ?? '', editing.item.mentions ?? [], (user) => [nameOf(user), shortName(user)])
+      const then = calledThen(editing.item.text ?? '', editing.item.mentions ?? [], (user) => [nameOf(user), shortName(user)], editing.item.reply?.sender)
       mentions.current = new Map(editing.item.mentions?.map((user) => [user, then.get(user) ?? nameOf(user)]))
       const ids = [editing.item.event, editing.item.transaction].filter((id) => !!id) as string[]
       // It was changed since, on another device for example. Going on from the older words would undo that.
@@ -308,7 +309,9 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
       // After a break only the newest messages are loaded, and this one can be further up. The engine knows it.
       const named = mentions.current
       const kept = (from: string) => keepChange(nameOfItem(asItIs ?? editing.item), room.id, words, from, named)
-      const change = { room: room.id, event, transaction, text: words, mentions: mentionsOf(words), ...(!asItIs && { began: editing.item.text }) }
+      // Every answer names the person it answers. One that still waits is written anew, and would lose that.
+      const answered = [editing.item.reply?.sender].filter((user) => !event && user && user !== me && editing.item.mentions?.includes(user)) as string[]
+      const change = { room: room.id, event, transaction, text: words, mentions: [...new Set([...mentionsOf(words), ...answered])], ...(!asItIs && { began: editing.item.text }) }
       const answer = await attempt(isGoingOut(run<{ newcomers?: string[]; changed?: string } | null>('timeline.edit', change)).then((answer) => answer ?? {}))
       if (answer?.changed !== undefined) {
         kept(answer.changed)

@@ -479,6 +479,7 @@ impl Active {
         self.timelines.lock().await.remove(room.room_id().as_str());
         crate::let_in::forget(room).await;
         crate::timer::forget(room).await;
+        crate::spent::forget(&self.client, room.room_id()).await;
         if let Some(cache) = self.client.event_cache() {
             match cache.stored_events(room.room_id()).await {
                 Ok(events) => {
@@ -668,6 +669,7 @@ impl Active {
                         && gone[id].next == NOT_YET
                         && (gone[id].announced || rooms::is_with_blocked(&room).await) =>
                 {
+                    rooms::hand_over_later(&room).await;
                     match self.delete_chat(&room, gone[id].announced).await {
                         Ok(()) => changed = true,
                         Err(error) => tracing::info!("A chat is left later: {error}"),

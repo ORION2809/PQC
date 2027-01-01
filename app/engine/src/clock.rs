@@ -21,7 +21,7 @@ const TOO_FAR: i64 = 26 * 60 * 60 * 1000;
 const STORE_KEY: &[u8] = b"nacre.clock";
 
 /// Milliseconds that the server's clock is ahead of the one here.
-fn ahead() -> i64 {
+pub(crate) fn ahead() -> i64 {
     believed(server_clock::ahead())
 }
 
@@ -39,6 +39,28 @@ pub(crate) fn there() -> u64 {
 /// Whether this device's clock is wrong by days. Nothing that is worked out from it then holds.
 pub(crate) fn is_far_off() -> bool {
     server_clock::ahead().is_some_and(|ahead| ahead.abs() > TOO_FAR)
+}
+
+/// The time by the server's clock for who is in a call and until when it rings. Nothing of that is signed or
+/// lasts, so the server's word is good enough here also if this device's clock is wrong by days. Otherwise
+/// everyone else would seem to have left the call long ago, and no call would ring.
+pub(crate) fn in_calls() -> u64 {
+    let told = server_clock::last_told().filter(|_| is_far_off());
+    told.map_or_else(there, |told| at_least(Some(told)))
+}
+
+/// The same as [`there_at_least`].
+pub(crate) fn in_calls_at_least() -> u64 {
+    if is_far_off() {
+        in_calls().max(latest())
+    } else {
+        there_at_least()
+    }
+}
+
+/// A time by [`in_calls`] as the clock here shows it at that moment.
+pub(crate) fn in_calls_here(at: u64) -> u64 {
+    (now().saturating_add(at)).saturating_sub(in_calls())
 }
 
 /// The time by the server's clock, whatever this device's clock shows. Nothing if the server hasn't

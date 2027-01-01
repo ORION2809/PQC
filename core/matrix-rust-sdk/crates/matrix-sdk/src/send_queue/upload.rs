@@ -374,6 +374,8 @@ impl RoomSendQueue {
         self.inner.notifier.notify_one();
 
         let send_handle = SendHandle {
+
+            queued: None,
             room: self.clone(),
             transaction_id: send_event_txn.clone().into(),
             media_handles: vec![MediaHandles { upload_thumbnail_txn, upload_file_txn }],
@@ -513,6 +515,8 @@ impl RoomSendQueue {
         self.inner.notifier.notify_one();
 
         let send_handle = SendHandle {
+
+            queued: None,
             room: self.clone(),
             transaction_id: send_event_txn.clone().into(),
             media_handles,

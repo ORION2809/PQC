@@ -8,7 +8,7 @@ import { DRAWN_SMALL, hold as keep, mediaUrl, playUrl, plays, askedLast, quietSi
 import { shownName } from '../pictures'
 import { calledThen, direction, elsewhere, fileName, links, pieces, plainName, steady, unpiled } from '../names'
 import { attempt, notToBeSent, say, today, useStore } from '../store'
-import { openLink, saveFile } from '../system'
+import { APPLE_TOUCH, openLink, saveFile } from '../system'
 import type { FileInfo, Item, Quote } from '../types'
 import { Avatar, Confirm, IconButton, Menu, modal, spot, useHold, useNear } from './basics'
 import { ForwardDialog } from './Forward'
@@ -294,7 +294,7 @@ function Body({ item, nameOf, early }: { item: Item; nameOf: (user: string) => s
     default:
       return <span className="body">This version of Nacre can’t show this.</span>
   }
-  const text = item.text ? <span className="body" dir={direction(item.text)}>{linked(item.text, item.mentions, nameOf)}</span> : null
+  const text = item.text ? <span className="body" dir={direction(item.text)}>{linked(item.text, item.mentions, nameOf, item.reply?.sender)}</span> : null
   if (item.type === 'text' || !item.file) return text
   return (
     <>
@@ -307,13 +307,14 @@ function Body({ item, nameOf, early }: { item: Item; nameOf: (user: string) => s
 /** So many links and names are marked in one message, at most. */
 const MOST_PARTS = 400
 /** Links are made here from plain text. Messages never carry markup. */
-function linked(text: string, mentions: string[] | undefined, nameOf: (user: string) => string): ReactNode[] {
+function linked(text: string, mentions: string[] | undefined, nameOf: (user: string) => string, answered?: string): ReactNode[] {
   // The longest first, or “@Jonas” would be “@Jo” and three letters.
   const users = (mentions ?? []).slice(0, 100)
-  const then = users.length ? calledThen(text, users, (user) => [nameOf(user), shortName(user)]) : null
+  const then = users.length ? calledThen(text, users, (user) => [nameOf(user), shortName(user)], answered) : null
   const names = users.flatMap((user) => [`@${nameOf(user)}`, `@${shortName(user)}`, `@${then!.get(user) ?? ''}`]).filter((name) => name.length > 1).sort((a, b) => b.length - a.length)
   const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const named = names.length ? new RegExp(`(${names.map(escape).join('|')})`, 'gi') : null
+  // “@Jonas” isn't Jo, also when Jonas isn't in the chat. In the east, words stand right behind a name.
+  const named = names.length ? new RegExp(`(${names.map(escape).join('|')})(?!(?![\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}])[\\p{L}\\p{M}\\p{N}])`, 'giu') : null
   const marked = (part: string, key: number): ReactNode[] =>
     named && parts.length <= MOST_PARTS && part.split(named).length <= MOST_PARTS ? part.split(named).map((one, index) => (index % 2 ? <span key={`${key} ${index}`} className="mention">{one}</span> : pieces(one))).flat() : pieces(part)
   const whole = unpiled(steady(text))
@@ -403,7 +404,7 @@ export async function save(file: FileInfo, shown = false) {
     let writes: ReturnType<typeof setTimeout> | undefined
     // Whoever closes the app in the middle has half a film.
     const begins = () => { writes = setTimeout(() => say(`Saving “${fileName(file.name)}”. That can take a moment.`), 1500) }
-    if (await saveFile(name, bytes, false, begins).finally(() => clearTimeout(writes))) say('Saved.')
+    if (await saveFile(name, bytes, false, begins).finally(() => clearTimeout(writes))) say(APPLE_TOUCH ? 'Saved in Files.' : 'Saved.')
   })())
   beingSaved.delete(key)
 }

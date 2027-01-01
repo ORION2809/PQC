@@ -119,7 +119,7 @@ if (window.NacreScreen) {
   // so it isn't asked where people write messages or their passcode.
   let fills: boolean | undefined
   const fill = () => {
-    const on = app.get().phase === 'signed_out' || secretsShown.get() > 0
+    const on = ['signed_out', 'needs_password'].includes(app.get().phase) || secretsShown.get() > 0
     if (on !== fills) screen.fills?.((fills = on))
   }
   for (const store of [app, secretsShown]) store.subscribe(fill)
@@ -139,6 +139,25 @@ if (window.NacreScreen) {
     keep()
   })
   screen.ready()
+}
+
+if (APPLE_TOUCH && '__TAURI_INTERNALS__' in window) {
+  let told = ''
+  let planned = 0
+  // These screens are dark at the top in both themes.
+  const look = () => {
+    planned = 0
+    const dark = root.dataset.theme === 'dark' || !!document.querySelector('.call, .viewer, .start')
+    const now = call.get()
+    const at_ear = !!now && now.status !== 'connecting' && !now.camera && !now.seats.some((seat) => seat.camera || seat.screen)
+    if (`${dark} ${at_ear}` === told) return
+    told = `${dark} ${at_ear}`
+    void import('@tauri-apps/api/core').then(({ invoke }) => invoke('phone_looks', { dark, atEar: at_ear })).catch(() => {})
+  }
+  const soon = () => void (planned ||= requestAnimationFrame(look))
+  new MutationObserver(soon).observe(root, { attributeFilter: ['data-theme'], childList: true, subtree: true })
+  call.subscribe(soon)
+  soon()
 }
 
 if (shieldScreenHere) {

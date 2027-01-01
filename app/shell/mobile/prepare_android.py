@@ -94,6 +94,15 @@ if "useLegacyPackaging" not in text:
     text, changed = re.subn(r"(?m)^android \{\n", "android {\n    packaging { jniLibs { useLegacyPackaging = true } }\n", text, count=1)
     assert changed, "The Android project looks different now"
     gradle.write_text(text)
+# What builds the app is the file that was looked at when this was written. A new version of it needs its
+# sum here: it stands at the same address with ".sha256" behind it.
+SUMS = {"gradle-9.9.2-bin.zip": "971fcd7150ca4ba04852c0b2ca0d2d0ab9468e14b03473eab19528809914c76b"}
+wrapper = main.parents[2] / "gradle/wrapper/gradle-wrapper.properties"
+text = wrapper.read_text()
+if "distributionSha256Sum" not in text:
+    name = re.search(r"distributionUrl=.*/(\S+)", text)[1]
+    assert name in SUMS, f"{name} is new here. Put its sum into {pathlib.Path(__file__).name}"
+    wrapper.write_text(f"{text.rstrip()}\ndistributionSha256Sum={SUMS[name]}\n")
 icons = here.parent / "icons/android"
 if icons.exists():
     shutil.copytree(icons, main / "res", dirs_exist_ok=True)

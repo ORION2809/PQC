@@ -48,7 +48,7 @@ keyring = { version = "3", default-features = false, features = ["apple-native"]
 block2 = "0.6"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSDate", "NSDictionary", "NSError", "NSNotification", "NSObject", "NSOperation", "NSString", "NSURL", "NSValue"] }
-objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "UIApplication", "UIColor", "UIInterface", "UIPasteboard", "UIResponder", "UIView", "UIWindow"] }
+objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "UIApplication", "UIColor", "UIDevice", "UIInterface", "UIPasteboard", "UIResponder", "UIView", "UIWindow"] }
 security-framework = "3"
 
 [target.'cfg(windows)'.dependencies]

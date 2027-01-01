@@ -22,12 +22,12 @@ use matrix_sdk::{
     Client, Room, RoomState,
     room::MessagesOptions,
     ruma::{
-        OwnedEventId, OwnedRoomId, events::ignored_user_list::IgnoredUserListEventContent,
+        OwnedEventId, OwnedRoomId, RoomId, events::ignored_user_list::IgnoredUserListEventContent,
         serde::Raw, uint,
     },
 };
 use matrix_sdk_ui::sync_service::State;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{Active, Engine, Result, disappearing};
 
@@ -38,24 +38,35 @@ const SPARE: u64 = 2 * 24 * 60 * 60 * 1000;
 const FIRST: Duration = Duration::from_secs(2 * 60);
 const EVERY: Duration = Duration::from_secs(12 * 60 * 60);
 
+/// What is known of the keys of one chat. Each has a value of its own, written when that chat is done: in two years
+/// there are a hundred thousand keys, and the app is locked or closed long before all have been looked at.
 #[derive(Default, Serialize, Deserialize)]
-struct Spent {
+struct Chat {
     /// When it was looked for the last time. All times are the server's, in milliseconds since 1970.
     looked: u64,
     /// Since when a key wasn't needed.
-    keys: BTreeMap<OwnedRoomId, BTreeMap<String, u64>>,
-    /// A message for each key that still needs it. As long as that one is there, nothing else has to be looked at.
-    #[serde(default)]
+    keys: BTreeMap<String, u64>,
     needed_by: Needs,
     /// Those that were taken out of the backup, because the server has none of their messages any more.
     #[serde(default)]
-    left_out: BTreeMap<OwnedRoomId, BTreeSet<String>>,
+    left_out: BTreeSet<String>,
     /// The name of that backup. Another device that doesn't know better can have put them into a new one.
     #[serde(default)]
     left_out_of: Option<String>,
 }
 
-type Needs = BTreeMap<OwnedRoomId, BTreeMap<String, OwnedEventId>>;
+/// A message for each key that still needs it. As long as that one is there, nothing else has to be looked at.
+type Needs = BTreeMap<String, OwnedEventId>;
+
+/// When all chats were done for the last time. Earlier versions had everything in here.
+#[derive(Default, Serialize, Deserialize)]
+struct Spent {
+    looked: u64,
+    #[serde(default, skip_serializing)]
+    keys: BTreeMap<OwnedRoomId, BTreeMap<String, u64>>,
+    #[serde(default, skip_serializing)]
+    needed_by: BTreeMap<OwnedRoomId, Needs>,
+}
 
 const DAY: u64 = 24 * 60 * 60 * 1000;
 /// So many go from the backup each time that it's looked at, twice a day. It takes a few questions to the server for each.
@@ -88,12 +99,51 @@ fn times() -> (u64, Duration, Duration) {
     (SPARE, FIRST, EVERY)
 }
 
-async fn saved(client: &Client) -> Spent {
-    let saved = client.state_store().get_custom_value(STORE_KEY).await;
+fn key(room: &RoomId) -> Vec<u8> {
+    format!("nacre.spent_keys {room}").into_bytes()
+}
+
+async fn saved<T: Default + DeserializeOwned>(client: &Client, key: &[u8]) -> T {
+    let saved = client.state_store().get_custom_value(key).await;
     let saved = saved.ok().flatten();
     saved
         .and_then(|saved| serde_json::from_slice(&saved).ok())
         .unwrap_or_default()
+}
+
+async fn save(client: &Client, key: &[u8], what: &impl Serialize) -> Result<()> {
+    let store = client.state_store();
+    store
+        .set_custom_value(key, serde_json::to_vec(what)?)
+        .await
+        .map_err(disappearing::internal)?;
+    Ok(())
+}
+
+/// Nothing of a chat that went from this device.
+pub(crate) async fn forget(client: &Client, room: &RoomId) {
+    let _ = client.state_store().remove_custom_value(&key(room)).await;
+}
+
+/// Gives each chat what an earlier version knew of it.
+async fn divide(client: &Client, mut all: Spent) -> Result<Spent> {
+    if all.keys.is_empty() && all.needed_by.is_empty() {
+        return Ok(all);
+    }
+    for room in client.rooms() {
+        let id = room.room_id();
+        let one = Chat {
+            looked: 0,
+            keys: all.keys.remove(id).unwrap_or_default(),
+            needed_by: all.needed_by.remove(id).unwrap_or_default(),
+            ..Chat::default()
+        };
+        if !one.keys.is_empty() || !one.needed_by.is_empty() {
+            save(client, &key(id), &one).await?;
+        }
+    }
+    save(client, STORE_KEY, &all).await?;
+    Ok(all)
 }
 
 /// Whether somebody could still want to open this.
@@ -135,13 +185,12 @@ async fn unneeded(
     };
     for key in keys {
         let id = room.room_id();
-        if let Some(needs) = before.get(id).and_then(|keys| keys.get(&key))
+        if let Some(needs) = before.get(&key)
             && let Some(event) = disappearing::on_this_device(room, needs).await
             && needs_its_key(event.raw(), &is_gone_there)
         {
             newest.extend(when(&event).map(|at| (key.clone(), at)));
-            let all = needed_by.entry(id.to_owned()).or_default();
-            all.insert(key, needs.clone());
+            needed_by.insert(key, needs.clone());
             continue;
         }
         let events = cache.stored_events_of_session(id, &key).await;
@@ -155,8 +204,7 @@ async fn unneeded(
             Some(event) => {
                 newest.extend(when(event).map(|at| (key.clone(), at)));
                 if let Some(event) = event.event_id() {
-                    let all = needed_by.entry(id.to_owned()).or_default();
-                    all.insert(key, event.to_owned());
+                    needed_by.insert(key, event.to_owned());
                 }
             }
             None if is_sure => unneeded.push(key),
@@ -209,17 +257,15 @@ impl Active {
         let today = crate::clock::written_down().max(now);
         let now = now.min(crate::clock::surely_now());
         let encryption = self.client.encryption();
-        let before = saved(&self.client).await;
+        // So that a chat which was done today isn't looked at again after a break.
+        let is_done = |looked: u64| (looked..looked + every.as_millis() as u64).contains(&now);
+        let all = saved::<Spent>(&self.client, STORE_KEY).await;
         // A phone breaks its connection many times a day, and there can be thousands of keys.
-        if (before.looked..before.looked + every.as_millis() as u64).contains(&now) {
+        if is_done(all.looked) {
             return Ok(());
         }
-        let mut spent = Spent {
-            looked: now,
-            left_out_of: encryption.symmetric_backup().version().await?,
-            ..Spent::default()
-        };
-        let is_same_backup = spent.left_out_of == before.left_out_of;
+        let mut all = divide(&self.client, all).await?;
+        let backup = encryption.symmetric_backup().version().await?;
         let mut left = LEFT_OUT_AT_ONCE;
         for room in self.client.rooms() {
             // One that this user left, or that somebody else ended, can still be read here.
@@ -228,6 +274,15 @@ impl Active {
                 continue;
             }
             let id = room.room_id();
+            let before = saved::<Chat>(&self.client, &key(id)).await;
+            if is_done(before.looked) {
+                continue;
+            }
+            let mut spent = Chat {
+                looked: now,
+                left_out_of: backup.clone(),
+                ..Chat::default()
+            };
             // A server that doesn't say for how long it keeps messages keeps them for a month, like most.
             let gone = |at| is_gone_there(at, now, kept.unwrap_or(0));
             let looked = unneeded(&room, &before.needed_by, &mut spent.needed_by, gone).await;
@@ -238,8 +293,8 @@ impl Active {
                     continue;
                 }
             };
-            let mut left_out = before.left_out.get(id).cloned().unwrap_or_default();
-            left_out.retain(|key| is_same_backup && newest.contains_key(key));
+            let mut left_out = before.left_out;
+            left_out.retain(|key| before.left_out_of == backup && newest.contains_key(key));
             for (key, newest) in &newest {
                 if left == 0 || left_out.contains(key) {
                     continue;
@@ -256,13 +311,11 @@ impl Active {
                     }
                 }
             }
-            if !left_out.is_empty() {
-                spent.left_out.insert(id.to_owned(), left_out);
-            }
+            spent.left_out = left_out;
             // Nothing more comes there.
             let mut up_to_date = is_over.then_some(true);
             for key in unneeded {
-                let since = before.keys.get(id).and_then(|keys| keys.get(&key));
+                let since = before.keys.get(&key);
                 let since = since.copied().unwrap_or(today).min(today);
                 if now.saturating_sub(since) >= spare {
                     if up_to_date.is_none() {
@@ -282,19 +335,12 @@ impl Active {
                         }
                     }
                 }
-                spent
-                    .keys
-                    .entry(id.to_owned())
-                    .or_default()
-                    .insert(key, since);
+                spent.keys.insert(key, since);
             }
+            save(&self.client, &key(id), &spent).await?;
         }
-        let store = self.client.state_store();
-        store
-            .set_custom_value(STORE_KEY, serde_json::to_vec(&spent)?)
-            .await
-            .map_err(disappearing::internal)?;
-        Ok(())
+        all.looked = now;
+        save(&self.client, STORE_KEY, &all).await
     }
 }
 

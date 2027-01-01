@@ -10,7 +10,7 @@ on:
     branches: [main, deployment]
 concurrency: { group: "server-${{ github.ref }}", cancel-in-progress: false }
 permissions: { contents: read }
-env: { CARGO_INCREMENTAL: 0, OUTSIDE: 203.0.113.7, INSIDE: 172.30.0.10, NAME: 203-0-113-7.sslip.io }
+env: { CARGO_INCREMENTAL: 0, CARGO_NET_RETRY: 10, OUTSIDE: 203.0.113.7, INSIDE: 172.30.0.10, NAME: 203-0-113-7.sslip.io }
 
 jobs:
   arm:

@@ -24,7 +24,7 @@
     "targets": "all",
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
     "category": "SocialNetworking",
-    "linux": { "deb": { "recommends": ["gnome-keyring | kwalletmanager | keepassxc"] } },
+    "linux": { "deb": { "recommends": ["gnome-keyring | kwalletmanager | keepassxc", "gstreamer1.0-libav"] } },
     "shortDescription": "Private chat and calls",
     "macOS": { "minimumSystemVersion": "13.3", "entitlements": "Entitlements.plist" },
     "iOS": { "minimumSystemVersion": "16.0" },

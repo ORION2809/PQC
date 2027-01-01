@@ -349,8 +349,15 @@ impl TimelineItemContent {
         in_reply_to: Option<InReplyToDetails>,
         thread_summary: Option<ThreadSummary>,
     ) -> Self {
-        let remove_reply_fallback =
-            if in_reply_to.is_some() { RemoveReplyFallback::Yes } else { RemoveReplyFallback::No };
+        // Not part of the upstream SDK: only what older apps wrote begins with whom
+        // it answers. Other lines that begin with “> <” are somebody's own words.
+        let has_fallback =
+            ["> <@", "> * <@"].iter().any(|begins| msgtype.body().starts_with(begins));
+        let remove_reply_fallback = if in_reply_to.is_some() && has_fallback {
+            RemoveReplyFallback::Yes
+        } else {
+            RemoveReplyFallback::No
+        };
 
         Self::MsgLike(MsgLikeContent {
             kind: MsgLikeKind::Message(Message::from_event(

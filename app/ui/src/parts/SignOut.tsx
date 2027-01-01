@@ -1,0 +1,48 @@
+import { useEffect, useRef, useState } from 'react'
+import { run } from '../engine'
+import { app, draftOf, goingOut, leftOver, openRoom, signOut, unsentFiles, unsentVoices } from '../store'
+import { Confirm } from './basics'
+
+interface Lost { unsent: number; keys_behind: boolean }
+
+/** Asked wherever somebody can sign out. `noKey`: nobody has kept a recovery key yet, or the old one opens nothing any more. */
+export function AskSignOut({ noKey, onClose, onBusy }: { noKey?: boolean; onClose: () => void; onBusy?: (busy: boolean) => void }) {
+  /** What waits for a connection goes with the account, and nobody would know. */
+  const [lost, setLost] = useState<Lost | null | undefined>()
+  const looks = useRef<Promise<Lost | null>>(null)
+  // What only this device knows of: files, voice messages, and what is half written.
+  const [waits] = useState(() => {
+    const [open, drafts] = [openRoom.get(), Object.values(leftOver.get())]
+    return goingOut.size > 0 || unsentFiles.size > 0 || Object.keys(unsentVoices.get()).length > 0 || drafts.some((text) => text.trim()) || Boolean(open && draftOf(open).trim())
+  })
+  useEffect(() => {
+    const look = run<Lost>('account.unsent').catch(() => null)
+    looks.current = look
+    void look.then((now) => { if (looks.current === look) setLost(now) })
+    return () => void (looks.current = null)
+  }, [])
+  return (
+    <Confirm title="Sign out?" action="Sign out" danger onDone={async (yes) => {
+      if (yes && lost === undefined) {
+        const now = await looks.current
+        // They haven't read yet what would be lost.
+        if (!now || now.unsent || now.keys_behind) return
+      }
+      if (yes) {
+        onBusy?.(true)
+        await signOut()
+        onBusy?.(false)
+      }
+      onClose()
+    }}>
+      {noKey
+        ? <p>Your chats go from this device, if it has any. You haven’t kept a recovery key yet. Without one, and without another approved device, nobody can open your messages again, and you would have to start over.</p>
+        : <p>Your chats go from this device, if it has any. When you sign in again, your recovery key or another device opens the messages that the server still has. Older ones don’t come back.</p>}
+      {lost === undefined && <p role="status">Looking whether something you wrote still waits here…</p>}
+      {lost === null && <p className="warning">Nacre couldn’t look whether something you wrote still waits here. It would be lost.</p>}
+      {(Boolean(lost?.unsent) || waits) && <p className="warning">Something you wrote hasn’t been sent yet. It would be lost.</p>}
+      {lost?.keys_behind && <p className="warning">The server hasn’t taken the keys of your newest messages yet. If this is your only device, nobody could open those again.</p>}
+      {app.get().has_passcode && <p>App lock goes off as well. Turn it on again after you sign in.</p>}
+    </Confirm>
+  )
+}

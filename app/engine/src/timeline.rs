@@ -479,8 +479,18 @@ impl Engine {
                     return Err(Error::bad_request("An edited message can’t be empty."));
                 }
                 // A change holds its text twice, for apps that don't know changes.
-                must_fit(text, LONGEST / 2)?;
                 let id = args.id()?;
+                // One that still waits is only written anew.
+                let waits =
+                    |id: &TimelineEventItemId| matches!(id, TimelineEventItemId::TransactionId(_));
+                if waits(&active.names.newest(id.clone())) {
+                    must_fit(text, LONGEST)?;
+                } else if must_fit(text, LONGEST / 2).is_err() {
+                    return Err(Error::new(
+                        "too_long",
+                        "This message is too long to be changed. Delete it, and send it again in parts.",
+                    ));
+                }
                 if let TimelineEventItemId::EventId(event) = active.names.newest(id.clone()) {
                     // Another device of this person's changed it meanwhile. That would be undone without a word.
                     if let Some(began) = &args.began
@@ -1352,6 +1362,7 @@ impl Engine {
             behind = cache.is_search_behind().await;
             let all = rooms.iter().map(|room| room.room_id().to_owned());
             cache.open_search_of(all.collect()).await;
+            close_search_later(active);
         }
         // Whether a chat has older ones that aren't shown.
         let mut more = false;
@@ -1701,6 +1712,21 @@ fn without(draft: &str, words: &str) -> Option<String> {
     })
 }
 
+/// A minute after the last search what it opened goes out of memory again.
+fn close_search_later(active: &Active) {
+    static SEARCHES: AtomicU64 = AtomicU64::new(0);
+    let this = SEARCHES.fetch_add(1, Ordering::Relaxed) + 1;
+    let client = active.client.clone();
+    active.spawn(async move {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        if SEARCHES.load(Ordering::Relaxed) == this
+            && let Some(cache) = client.event_cache()
+        {
+            cache.close_search().await;
+        }
+    });
+}
+
 /// The server takes 65,536 bytes for an event. Encryption makes four out of three, and there's more
 /// in it than the text.
 const LONGEST: usize = 46_000;
@@ -1972,7 +1998,10 @@ fn warning(shield: TimelineEventShieldState) -> Option<&'static str> {
 }
 
 fn is_forwarded(event: &EventTimelineItem) -> bool {
-    event.original_json().is_some_and(is_passed_on)
+    match event.original_json() {
+        Some(event) => is_passed_on(event),
+        None => queued(event).is_some_and(|content| content[FORWARDED] == json!(true)),
+    }
 }
 
 /// Whether whoever sent it says that somebody else wrote it.
@@ -1981,13 +2010,18 @@ pub(crate) fn is_passed_on<T>(event: &Raw<T>) -> bool {
     content.is_some_and(|content| content[FORWARDED] == json!(true))
 }
 
+/// The content of a message that still waits here, with what the library has no type for.
+fn queued(event: &EventTimelineItem) -> Option<Value> {
+    serde_json::from_str(event.queued_json()?.json().get()).ok()
+}
+
 /// Whoever sent this didn't have the chat in front of them: it was passed on from somewhere else, or
 /// it waited for a connection and came after messages that they don't know.
 fn is_apart(event: &EventTimelineItem) -> bool {
     let content = event
         .original_json()
         .and_then(|raw| raw.get_field::<Value>("content").ok());
-    let Some(Some(content)) = content else {
+    let Some(Some(content)) = content.or_else(|| Some(queued(event))) else {
         return false;
     };
     [FORWARDED, LATE]

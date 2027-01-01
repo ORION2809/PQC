@@ -1,6 +1,6 @@
 import { ArrowLeft, Bell, Camera, ChevronRight, Download, FileText, KeyRound, Laptop, LockKeyhole, LogOut, Palette, Shield, ShieldAlert, ShieldCheck, ShieldX, Trash2, UserRound, UserX } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Avatar, Button, Cancel, Confirm, Dialog, Field, onEnter, IconButton, Row, Switch, useChooser, useHeld, useQuiet } from '../parts/basics'
+import { Avatar, Button, Cancel, Dialog, Field, onEnter, IconButton, Row, Switch, useChooser, useHeld, useQuiet } from '../parts/basics'
 import { code, listen, run, words } from '../engine'
 import { exactly, shortName } from '../format'
 import { lockNow } from '../lock'
@@ -8,14 +8,14 @@ import { portrait } from '../media'
 import { DOWNLOAD, newer, RELEASES, version } from '../newest'
 import { LOCKS_AFTER, locksAfter } from '../phase'
 import { callsShown, allowNotifications, askSystem, permitted, SYSTEM_KEEPS_THEM } from '../notifications'
-import { app, attempt, chooseReceipts, draftOf, goingOut, leftOver, openRoom, unsentFiles, unsentVoices, connection, identities, lockAfter, notify, passwordStays, readReceipts, say, shieldScreen, signOut, stayConnected, textSize, theme, type Theme, usePart, useStore } from '../store'
+import { app, attempt, chooseReceipts, connection, identities, lockAfter, notify, saidLater, readReceipts, say, shieldScreen, stayConnected, textSize, theme, type Theme, usePart, useStore } from '../store'
 import { call } from '../call'
-import { closedByApp, ENDS_WITH_WINDOW, openLink, PHONE, shieldScreenHere } from '../system'
+import { closedByApp, ENDS_WITH_WINDOW, openLink, PHONE, REFUSES_SILENTLY, shieldScreenHere } from '../system'
 import type { Person } from '../types'
+import { AskSignOut } from '../parts/SignOut'
 import { PersonRow } from './NewChat'
 import { Prove, Recovery, StartOver } from './Start'
 
-interface Lost { unsent: number; keys_behind: boolean }
 type Page = 'main' | 'profile' | 'protection' | 'devices' | 'lock' | 'notifications' | 'look' | 'blocked' | 'licences' | 'account'
 const TITLES: Record<Page, string> = {
   main: 'Settings', profile: 'Your profile', protection: 'Protection', devices: 'Devices', lock: 'App lock', notifications: 'Notifications',
@@ -36,21 +36,6 @@ export function Settings({ onClose }: { onClose: () => void }) {
   const minutes = useStore(lockAfter)
   const [mine, next] = [useStore(version), useStore(newer)]
   const [leaving, setLeaving] = useState(false)
-  /** Nothing yet while the engine looks, which takes seconds on a bad line. */
-  const [lost, setLost] = useState<Lost | null | undefined>(null)
-  // What only this device knows of: files, voice messages, and what is half written.
-  const [waits, setWaits] = useState(false)
-  /** What waits for a connection goes with the account, and nobody would know. */
-  const looks = useRef<Promise<Lost | null>>(null)
-  const leave = () => {
-    const look = run<Lost>('account.unsent').catch(() => null)
-    looks.current = look
-    setLost(undefined)
-    void look.then((now) => { if (looks.current === look) setLost(now) })
-    const [open, drafts] = [openRoom.get(), Object.values(leftOver.get())]
-    setWaits(goingOut.size > 0 || unsentFiles.size > 0 || Object.keys(unsentVoices.get()).length > 0 || drafts.some((text) => text.trim()) || Boolean(open && draftOf(open).trim()))
-    setLeaving(true)
-  }
   const pages: Record<Page, () => ReactNode> = {
     main: () => (
       <>
@@ -72,7 +57,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
         ] as const).map(([target, icon, title, hint]) => (
           <Row key={target} icon={icon} title={title} hint={hint ?? undefined} onClick={() => setPage(target)} end={<ChevronRight size={16} aria-hidden />} />
         ))}
-        <Row icon={LogOut} title="Sign out" danger onClick={leave} />
+        <Row icon={LogOut} title="Sign out" danger onClick={() => setLeaving(true)} />
         {mine && <p className="fine"><span data-testid="version">Nacre {mine}</span> · <a href={RELEASES} target="_blank" rel="noopener noreferrer">All versions</a></p>}
       </>
     ),
@@ -90,24 +75,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
     <Dialog title={TITLES[page]} onClose={onClose} wide>
       {page !== 'main' && <IconButton icon={ArrowLeft} label="Back to settings" look="dialog-back" onClick={() => setPage('main')} />}
       <div ref={shown} className="settings" key={page}>{pages[page]()}</div>
-      {leaving && (
-        <Confirm title="Sign out?" action="Sign out" danger onDone={async (yes) => {
-          if (yes && lost === undefined) {
-            const now = await looks.current
-            // They haven't read yet what would be lost.
-            if (!now || now.unsent || now.keys_behind) return
-          }
-          if (yes) await signOut()
-          setLeaving(false)
-        }}>
-          <p>Your chats go from this device. When you sign in again, your recovery key or another device opens the messages that the server still has. Older ones don’t come back.</p>
-          {lost === undefined && <p role="status">Looking whether something you wrote still waits here…</p>}
-          {lost === null && <p className="warning">Nacre couldn’t look whether something you wrote still waits here. It would be lost.</p>}
-          {(Boolean(lost?.unsent) || waits) && <p className="warning">Something you wrote hasn’t been sent yet. It would be lost.</p>}
-          {lost?.keys_behind && <p className="warning">The server hasn’t taken the keys of your newest messages yet. If this is your only device, nobody could open those again.</p>}
-          {state.has_passcode && <p>App lock goes off as well. Turn it on again after you sign in.</p>}
-        </Confirm>
-      )}
+      {leaving && <AskSignOut onClose={() => setLeaving(false)} />}
     </Dialog>
   )
 }
@@ -326,19 +294,34 @@ export function BlockedBefore() {
   )
 }
 
+/** The server can fail once while the line is good. Nothing would ask again. */
+function NotLoaded({ problem, again }: { problem: string; again: () => void }) {
+  return (
+    <div className="stack">
+      <p role="alert">This couldn’t be loaded. {problem}</p>
+      <Button onClick={again}>Try again</Button>
+    </div>
+  )
+}
+
 function DevicesPage({ onAccount }: { onAccount: () => void }) {
   const [list, setList] = useState<Device[] | null>(null)
   const [removing, setRemoving] = useState<Device | null>(null)
   const [renaming, setRenaming] = useState<Device | null>(null)
   const [approving, setApproving] = useState<string | null>(null)
-  const load = useCallback(() => attempt(run<{ devices: Device[] }>('trust.devices')).then((answer) => answer && setList(answer.devices)), [])
+  const [problem, setProblem] = useState<string | null>(null)
+  const load = useCallback(() => {
+    setProblem(null)
+    return run<{ devices: Device[] }>('trust.devices').then(({ devices }) => setList(devices), (error) => setProblem(words(error)))
+  }, [])
   const seen = useStore(identities)
   // Whoever opened this without a connection sees the list once there is one.
   const online = useStore(connection) !== 'offline'
   useEffect(() => void ((online || !list) && load()), [load, seen, online])
-  if (!list) return <span className="spinner" />
+  if (!list) return problem ? <NotLoaded problem={problem} again={load} /> : <span className="spinner" />
   return (
     <div className="stack">
+      {problem && <NotLoaded problem={problem} again={load} />}
       <p>Remove any device you don’t know. If one isn’t approved, it can’t read your messages, but someone has your password, and could sign out your devices. Those would delete their chats.</p>
       {[...list].sort((a, b) => Number(b.this) - Number(a.this)).map((device) => (
         <section className="card" key={device.id}>
@@ -530,7 +513,7 @@ function NotificationsPage() {
   return (
     <div className="stack">
       <section className="card">
-        <Switch label="Show notifications" hint={PHONE && !window.NacreScreen ? 'An iPhone or iPad only shows them while Nacre is open. Nothing arrives while it’s closed.' : ENDS_WITH_WINDOW ? 'Closing the window closes Nacre, and nothing arrives then. You can make the window small instead.' : on && !rings ? 'Calls are switched off for Nacre in Android’s settings, so this phone doesn’t ring while another app is open.' : undefined} on={on} onChange={async (on) => {
+        <Switch label="Show notifications" hint={PHONE && !window.NacreScreen ? 'An iPhone or iPad only shows them while Nacre is open. Nothing arrives while it’s closed.' : ENDS_WITH_WINDOW ? 'Closing the window closes Nacre, and nothing arrives then. You can make the window small instead.' : on && !rings ? 'Calls are switched off for Nacre in Android’s settings, so this phone doesn’t ring while another app is open.' : on && REFUSES_SILENTLY ? 'If nothing shows, allow notifications for Nacre in your system’s settings too.' : undefined} on={on} onChange={async (on) => {
           if (on && !(await allowNotifications())) return say('Allow notifications for Nacre in your system’s settings.', 'error')
           notify.set({ ...now, on })
         }} />
@@ -565,8 +548,13 @@ function BlockedPage() {
   const [people, setPeople] = useState<string[] | null>(null)
   const [busy, setBusy] = useState<string[]>([])
   const online = useStore(connection) !== 'offline'
-  useEffect(() => void attempt(run<{ people: string[] }>('people.blocked')).then((answer) => answer && setPeople(answer.people)), [online])
-  if (!people) return <span className="spinner" />
+  const [problem, setProblem] = useState<string | null>(null)
+  const load = useCallback(() => {
+    setProblem(null)
+    return run<{ people: string[] }>('people.blocked').then(({ people }) => setPeople(people), (error) => setProblem(words(error)))
+  }, [])
+  useEffect(() => void load(), [load, online])
+  if (!people) return problem ? <NotLoaded problem={problem} again={load} /> : <span className="spinner" />
   if (people.length === 0) return <p>You haven’t blocked anyone.</p>
   return (
     <div className="people">
@@ -611,10 +599,10 @@ function AccountPage() {
           setAgain('')
           setProblem(null)
         } catch (error) {
-          const unknown = ['offline', 'locked'].includes(code(error)) && 'The server didn’t say whether your password is changed. Try both at the next sign-in, or change it once more.'
+          const unknown = ['offline', 'locked', 'signed_out'].includes(code(error)) && 'The server didn’t say whether your password is changed. Try both at the next sign-in, or change it once more.'
           setProblem({ code: code(error), text: unknown || words(error) })
           // Whoever has left this page would take the new one for theirs.
-          if (!here.current) passwordStays(unknown || `Your password isn’t changed. ${words(error)}`, code(error) === 'locked')
+          if (!here.current) saidLater(unknown || (code(error) === 'others_out' ? words(error) : `Your password isn’t changed. ${words(error)}`), code(error) === 'locked')
         }
         setBusy(false)
       }}>
@@ -633,9 +621,12 @@ function AccountPage() {
       {asking === 'seen' && <StartOver seen onClose={() => setAsking(null)} />}
       {asking === 'delete' && (
         <OneField title="Delete your account?" label="Your password" action="Delete for good" secret danger onDone={async (password) => {
-          if (password === null || (await attempt(run('account.delete', { password }).then(() => true, notTheirs)))) setAsking(null)
+          if (password === null) return setAsking(null)
+          if (!(await attempt(run('account.delete', { password }).then(() => true, notTheirs)))) return
+          say('Your account is deleted.')
+          setAsking(null)
         }}>
-          <p>Your account, your backup and your chats on this device go. Others keep what you sent them. This can’t be undone, and nobody can use the address again.</p>
+          <p>Your account and your backup go, and your chats on all your devices. Others keep what you sent them. This can’t be undone, and nobody can use the address again.</p>
         </OneField>
       )}
     </div>

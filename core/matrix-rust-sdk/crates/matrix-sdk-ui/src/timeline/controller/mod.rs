@@ -1404,6 +1404,8 @@ impl<P: RoomDataProvider> TimelineController<P> {
                         .is_some_and(|item| item.transaction_id() == Some(&echo.transaction_id))
                 });
                 if !is_there {
+                    let mut send_handle = send_handle;
+                    send_handle.queued = Some(serialized_event.raw().0.clone());
                     self.handle_local_event(
                         echo.transaction_id.clone(),
                         content,

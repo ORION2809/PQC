@@ -125,12 +125,28 @@ pub async fn save_end(
     saving: State<'_, Saving>,
     number: u32,
 ) -> Result<(), String> {
-    let Some(mut open) = saving.take(number) else {
+    let Some(open) = saving.take(number) else {
         return Err("Nothing is being saved".to_owned());
     };
-    let done = open.file.flush();
+    // On a stick or on another computer it takes until now that there was no space, and that can last.
+    let (open, done) = tauri::async_runtime::spawn_blocking(move || {
+        let done = all_of_it(&open.file);
+        (open, done)
+    })
+    .await
+    .map_err(|error| error.to_string())?;
     close(&app, open);
     done.map_err(|error| error.to_string())
+}
+
+/// Whoever reads “Saved” can pull the stick out.
+fn all_of_it(file: &std::fs::File) -> std::io::Result<()> {
+    use std::io::ErrorKind::{InvalidInput, Unsupported};
+    match file.sync_all() {
+        // Some places have no word for it.
+        Err(error) if [InvalidInput, Unsupported].contains(&error.kind()) => Ok(()),
+        done => done,
+    }
 }
 
 /// Whoever opens it is asked before it starts as a program, also if only a part of it is there.

@@ -329,6 +329,37 @@ mod tests {
         assert!(terminated.load(Ordering::SeqCst), "The underlying writer wasn't terminated");
     }
 
+    /// A writer on a disk that has room for the beginning of a file only.
+    struct FullDisk(usize);
+
+    impl Write for FullDisk {
+        fn write(&mut self, buf: &[u8]) -> IoResult<usize> {
+            if self.0 < buf.len() {
+                return Err(std::io::ErrorKind::StorageFull.into());
+            }
+            self.0 -= buf.len();
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> IoResult<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_full_disk_is_an_error_and_no_panic() {
+        let mut writer = AesWriter::<Aes256Ctr, HmacReset<Sha256>, _>::new(
+            FullDisk(IV_SIZE),
+            &[0u8; KEY_SIZE],
+            &[0u8; KEY_SIZE],
+            IV_SIZE,
+        )
+        .unwrap();
+
+        assert!(writer.write_all(b"data").is_err());
+        drop(writer);
+    }
+
     #[test]
     fn write_terminate_and_read_back() {
         let tmpdir = tempdir().unwrap();

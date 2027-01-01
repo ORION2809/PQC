@@ -4,7 +4,7 @@ import { run } from './engine'
 import { cleaned, cleanVideo, isPlaylist, kindOf, moves, plainName, safeType, saysMore, sizeOf, scaleFor } from './pictures'
 import { fileKey as keyOf, filesAway, notHere } from './store'
 import { stayAwake } from './awake'
-import { PHONE } from './system'
+import { APPLE_TOUCH, PHONE } from './system'
 import type { MediaSource } from './types'
 
 /** `list`: it names other files, and nothing plays it. */
@@ -405,11 +405,11 @@ export const inUse = () =>
   VoiceRecorder.running > 0 || Boolean(sounding && !sounding.paused) || [...document.querySelectorAll('video')].some((video) => !video.paused && (!video.muted || !!video.closest('.viewer')))
 
 /** What helps when the system doesn't give a microphone or a camera. Allowing it only does if it was that. */
-export function whyNot(what: 'microphone' | 'camera', error: unknown, allow = `Allow the ${what} for Nacre in your system’s settings.`): string {
+export function whyNot(what: 'microphone' | 'camera', error: unknown): string {
   const name = (error as Error | undefined)?.name ?? ''
   if (['NotFoundError', 'OverconstrainedError'].includes(name)) return `No ${what} was found. Connect one and try again.`
   if (['NotReadableError', 'AbortError'].includes(name)) return `The ${what} doesn’t answer. Another app may be using it.`
-  return allow
+  return `Nacre may not use the ${what}. Allow it for Nacre in your system’s settings, and try again.`
 }
 
 /** Records a voice message and measures how loud it is over time. */
@@ -426,7 +426,7 @@ export class VoiceRecorder {
   static async start(onLevel: (level: number) => void): Promise<VoiceRecorder> {
     if (!window.MediaRecorder || !navigator.mediaDevices) throw { code: 'no_recorder', message: 'This system can’t record sound.' }
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }).catch((error) => {
-      throw { code: 'microphone', message: whyNot('microphone', error, 'Allow the microphone to record a voice message.') }
+      throw { code: 'microphone', message: whyNot('microphone', error) }
     })
     // AAC first: iPhones play WebM only since iOS 17.4.
     const mimeType = ['audio/mp4;codecs=mp4a.40.2', 'audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus'].find((type) => MediaRecorder.isTypeSupported(type))
@@ -444,6 +444,8 @@ export class VoiceRecorder {
     const samples = new Float32Array(meter.fftSize)
     voice.recorder.ondataavailable = ({ data }) => voice.chunks.push(data)
     voice.recorder.addEventListener('stop', () => { VoiceRecorder.running--; if (!VoiceRecorder.running) window.NacreScreen?.records?.(false); stayAwake('voice', VoiceRecorder.running > 0); voice.over = performance.now(); clearInterval(voice.timer) })
+    // Somebody calls on the phone, or talks to the phone itself: another app has the microphone now, and the rest would be empty.
+    if (APPLE_TOUCH) stream.getAudioTracks()[0]?.addEventListener('mute', () => { if (voice.recorder.state !== 'inactive') voice.recorder.stop() })
     voice.recorder.start(250)
     VoiceRecorder.running++
     window.NacreScreen?.records?.(true)

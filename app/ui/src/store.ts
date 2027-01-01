@@ -276,9 +276,9 @@ export async function sendVoice(room: string, voice: Voice, about: Answers & { d
 /** Files that were still going out when the app locked. How many, and nothing more: it's locked. */
 let leftByLock = 0
 let voicesLeft = 0
-/** A new password that didn't go through after its page was left. Said again after the lock, which takes messages off the screen. */
+/** What became of a new password or new keys after that page was left. Said after the lock, which takes messages off the screen. */
 let passwordWords = ''
-export function passwordStays(words: string, locks: boolean) {
+export function saidLater(words: string, locks: boolean) {
   if (app.get().phase === 'ready' && !locks) return say(words, 'error')
   passwordWords = words
 }
@@ -318,10 +318,11 @@ app.subscribe(() => {
     choosing = false
   }
 })
+const STILL_LISTED = 'This device can still be in your list. Look under Devices on another one, and remove it there.'
 /** Signing out. Without a connection the server doesn't hear of it, and the person has to know. */
 export async function signOut() {
   const answer = await attempt(run<{ still_listed?: boolean; asked?: boolean } | null>('account.logout'))
-  if (answer?.still_listed) say(answer.asked === false ? 'This device can still be in your list. Look under Devices on another one, and remove it there.' : 'The server can’t be reached, so this device is still in your list. Remove it under Devices on another one.', 'error')
+  if (answer?.still_listed) say(answer.asked === false ? STILL_LISTED : 'The server can’t be reached, so this device is still in your list. Remove it under Devices on another one.', 'error')
 }
 /** What still waits in a chat that someone left goes along to the new one with them. An answer has nothing to answer there. */
 export function waitsThere(from: string, to: string) {
@@ -344,7 +345,8 @@ export async function keepVoice(room: string, voice: VoiceRecorder, reply_to?: s
   if (!ready || life !== now || gone.has(room)) return
   if (rooms.get()?.find((one) => one.id === room)?.over) return say('Your voice message isn’t sent, because nothing can be sent to this chat any more.', 'error')
   letWait(room, { ...ready, reply_to })
-  say('Your voice message isn’t sent. It waits in its chat.')
+  // A phone ends apps that nobody looks at, and what somebody said is only kept in memory.
+  say(PHONE ? 'Your voice message isn’t sent. It waits in its chat as long as Nacre is open.' : 'Your voice message isn’t sent. It waits in its chat.')
 }
 /** Messages the engine didn't take, as they stand at the top of their chat's text box. `number`: in which order they were sent. */
 const refused = new Map<string, { number: number; words: string }[]>()
@@ -450,8 +452,8 @@ const shortened = new Map<string, number>()
  *  A chat that isn't on the screen is closed, and opens like any other the next time. */
 export function shorten(room: string) {
   const items = chats.get()[room]?.items ?? []
-  if (!tooLong(items) || items.some((item) => item.state === 'sending' || item.state === 'waiting') || Date.now() - (shortened.get(room) ?? 0) < 30_000) return
-  shortened.set(room, Date.now())
+  if (!tooLong(items) || items.some((item) => item.state === 'sending' || item.state === 'waiting') || performance.now() - (shortened.get(room) ?? -30_000) < 30_000) return
+  shortened.set(room, performance.now())
   if (room === openRoom.get()) return void load(room, true)
   sessions.delete(room)
   chats.set(({ [room]: _, ...others }) => others)
@@ -671,8 +673,10 @@ export const markRead = (room: string, upTo: { event?: string; left?: number } =
 const LONG = 20_000
 let awake = Date.now()
 let slept = { from: 0, to: 0 }
+/** Milliseconds that the server's clock is ahead of this device's. It writes the times of messages. */
+let ahead = 0
 /** Whether a message is from the time that this device has just slept through. Nobody has seen it come. */
-export const cameAsleep = (at: number) => at > slept.from && at <= slept.to && Date.now() - slept.to < 120_000
+export const cameAsleep = (at: number) => at - ahead > slept.from && at - ahead <= slept.to && Date.now() - slept.to < 120_000
 /** When the last sleep was over. */
 export const lastSleep = () => slept.to
 /** Told when this device wakes up, or its line comes back. */
@@ -681,7 +685,7 @@ function wake() {
   awoke.set(Date.now())
   if (Date.now() - awake > LONG) slept = { from: awake, to: Date.now() }
   awake = Date.now()
-  if (app.get().phase === 'ready') void run('app.wake').catch(() => {})
+  if (app.get().phase === 'ready') void run<{ ahead: number }>('app.wake').then((now) => void (ahead = now?.ahead ?? 0), () => {})
 }
 addEventListener('online', wake)
 document.addEventListener('visibilitychange', () => {
@@ -710,7 +714,7 @@ listen('timeline.not_changed', ({ room, why, message, text }: { room: string; wh
   const there = name ? ` in ${name}` : ''
   say(why === 'left' ? `They have left this chat, so your change${there} wasn’t sent.` : why === 'refused' ? `The server didn’t take your change${there}, so the message is as it was. Your words are still there when you choose “Edit”.` : why === 'elsewhere' ? `You changed that message${there} on another device as well, later than here. That change stays, and the one from here wasn’t sent.` : `Someone has joined since that message was sent, so your change${there} wasn’t sent. Change it again if they may read it.`, 'error')
 })
-listen('rooms.not_sent', ({ name, waited }: { name: string; waited: number }) => say(`You left ${name} on another device. ${waited === 1 ? 'A message that waited here wasn’t sent' : `${waited} messages that waited here weren’t sent`}.`, 'error'))
+listen('rooms.not_sent', ({ name, waited }: { name: string; waited: number }) => say(`You deleted the chat “${name}” on another device. ${waited === 1 ? 'A message that waited here wasn’t sent' : `${waited} messages that waited here weren’t sent`}.`, 'error'))
 listen('app.missed_events', () => void refresh())
 /** Chats that went from this device. The text box of one goes a moment later, and keeps nothing any more. */
 const gone = new Set<string>()
@@ -802,6 +806,8 @@ listen('calls.ringing', (ring: Ringing) => ringing.set((all) => {
 }))
 /** Stays until somebody signs in: the chats that were here are gone, and nobody asked for it on this device. */
 export const signedOutByServer = kept<{ had_lock: boolean } | null>('signed-out-by-server', null)
+listen('account.is_deleted', () => say('Your account is deleted.'))
+listen('account.still_listed', () => say(STILL_LISTED, 'error'))
 listen('account.signed_out_by_server', ({ had_lock }: { had_lock?: boolean }) => signedOutByServer.set({ had_lock: Boolean(had_lock) }))
 
 /** Goes up then, so that an answer to an earlier question isn't kept. */
@@ -885,7 +891,7 @@ export async function refresh() {
     // five seconds. A phone answers once it's unlocked.
     else if (code(error) === 'device_storage' && !PHONE && ['starting', 'closed'].includes(phase)) app.set((now) => ({ ...now, phase: 'closed', problem: words(error) }))
     // As with a disk that is full or can't be written. The logo alone would say nothing about it.
-    else if (['storage', 'disk_full', 'internal'].includes(code(error)) && ['starting', 'closed'].includes(phase)) {
+    else if (['storage', 'disk_full', 'internal', 'in_use'].includes(code(error)) && ['starting', 'closed'].includes(phase)) {
       app.set((now) => ({ ...now, phase: 'closed', problem: words(error) }))
       clearTimeout(opensLater)
       opensLater = setTimeout(() => { if (app.get().phase === 'closed') void refresh() }, 10_000)
