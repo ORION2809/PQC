@@ -30,7 +30,7 @@ const many = (g, room, count, word) => g.page.evaluate(async ([room, count, word
 
 /**
  * Answers for a while in the engine's place, on this device's page: `error` and `ok` instead of doing it, `with` changes what
- * the engine says, and `hold` keeps the answer back until `honest`, also one of the test's own. `say` is something that the engine would say by itself.
+ * the engine says, `wait` lets it begin later, and `hold` keeps the answer back until `honest`, also one of the test's own. `say` is something that the engine would say by itself.
  */
 const tamper = async (g, rules) => {
   await g.page.evaluate((rules) => {
@@ -41,6 +41,7 @@ const tamper = async (g, rules) => {
       const { id, command, args } = typeof text === 'string' && text.startsWith('{"id"') ? JSON.parse(text) : {}, rule = rules[command]
       // What the test itself asks has numbers of its own.
       if (!rule || id >= 1e9) return send.call(this, text)
+      if (rule.wait) return void setTimeout(() => send.call(this, text), rule.wait)
       const answer = (said) => this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ id, ...said }) }))
       if (rule.hold) {
         const said = rule.error || rule.ok ? Promise.resolve(rule.error ? { error: rule.error } : { ok: rule.ok }) : window.ear.run(command, args).then((ok) => ({ ok }), ({ message }) => ({ error: { code: 'unknown', message } }))
@@ -11059,9 +11060,9 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
     words: 'On a slow line somebody corrects a message, sees the old words still there, and corrects it again: the box shows the old words, and the app says that another device changed it',
     async run({ ann, pair }) {
       const mark = `first ${Date.now() % 100_000}`, seen = {}; await ann.enter(pair); await ann.field.fill(mark); await ann.page.keyboard.press('Enter'); const mine = await until(async () => (await ann.messages()).findLast((one) => one.text === mark && one.event), 10_000); if (!mine) return { there: null, seen }
-      const slow = await tamper(ann, { 'timeline.edit': { hold: true } })
+      const slow = await tamper(ann, { 'timeline.edit': { wait: 2500 } })
       await ann.menu(mine.event, 'Edit'); await wait(300); await ann.field.fill(`${mark} second`); await ann.page.keyboard.press('Enter'); await wait(900); await ann.menu(mine.event, 'Edit'); await wait(400); seen.box = await box(ann)
-      await ann.field.fill(`${mark} third`); await slow.honest(); seen.came = Boolean(await until(async () => (await ann.messages()).some((one) => one.text === `${mark} second`), 10_000)); await wait(300); await ann.page.keyboard.press('Enter')
+      await ann.field.fill(`${mark} third`); seen.came = Boolean(await until(async () => (await ann.messages()).some((one) => one.text === `${mark} second`), 10_000)); await wait(300); await slow.honest(); await ann.page.keyboard.press('Enter')
       await wait(700); seen.blamed = (await ann.toasts?.() ?? []).some((one) => /another device/.test(JSON.stringify(one))) || /another device/.test(await ann.page.locator('body').innerText()); seen.third = Boolean(await until(async () => (await ann.messages()).some((one) => one.text === `${mark} third`), 8000)); await ann.page.keyboard.press('Escape'); await ann.field.fill('')
       return { there: seen.came ? seen.box !== `${mark} second` || seen.blamed || !seen.third : null, seen }
     },
@@ -11073,6 +11074,55 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       const high = () => field.evaluate((one) => ({ height: one.clientHeight, all: one.scrollHeight })); seen.one = await high(); await field.fill('This is the harbour in the evening, and if you look closely you can see our boat behind the red one, where we sat for two hours. '.repeat(1)); await wait(200); seen.three = await high()
       await field.fill('word '.repeat(300)); await wait(200); seen.most = await high(); await field.fill(''); await wait(200); seen.again = await high(); await ann.page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click()
       return { there: seen.three.height + 2 < seen.three.all || seen.three.height <= seen.one.height || seen.most.height > seen.one.height * 5 || Math.abs(seen.again.height - seen.one.height) > 2, seen }
+    },
+  },
+  B847: {
+    words: 'Somebody with a phone and a computer signs out on the phone, and signs in there again: older messages carry a warning about their sender, or don’t open any more',
+    async run({ ben }, c) {
+      const uma = await c.add(`uma${Date.now() % 1000}`, ['desktop', 'phone']), [desk, phone] = uma.gadgets, seen = {}, room = await c.together(uma, [ben.owner], 'Old and new'); await ask(ben, 'timeline.open', { room }); await ask(desk, 'timeline.open', { room })
+      for (const text of ['one from ben', 'two from ben']) await ask(ben, 'timeline.send', { room, text, mentions: [] }); await ask(desk, 'timeline.send', { room, text: 'one from uma', mentions: [] })
+      await phone.enter(room); if (!await until(async () => (await phone.messages()).filter((one) => /from/.test(one.text)).length === 3, 15_000)) return { there: null, seen: 'nothing came' }
+      await wait(8000); await phone.home(); await settings(phone); await phone.page.locator('.settings .row', { hasText: 'Sign out' }).click(); await wait(400); await phone.button('Sign out').last().click(); await phone.button('Create account').waitFor({ timeout: 30_000 }); await c.signIn(phone); await wait(500); await phone.home()
+      if (!await until(async () => (await phone.rooms()).some((one) => one.id === room), 30_000)) return { there: null, seen: 'no chat' }
+      await phone.enter(room); const look = async () => (await phone.messages()).filter((one) => one.event && !one.quiet || /key/.test(one.text)).map(({ text, warning }) => ({ text: text.slice(0, 60), warning: warning ?? null }))
+      await until(async () => (await look()).filter((one) => /from (ben|uma)/.test(one.text)).length === 3, 20_000); seen.soon = await look(); await wait(25_000); await phone.reload(); await wait(3000); await phone.home(); await phone.enter(room); await wait(4000); seen.later = await look()
+      return { there: seen.later.some((one) => one.warning) || seen.later.filter((one) => /from (ben|uma)/.test(one.text)).length < 3, seen }
+    },
+  },
+  B848: {
+    words: 'Somebody loses their phone in the middle of a call and removes it on their computer: everybody else’s chat says for hours that a call goes on',
+    async run({ ben }, c) {
+      const ida = await c.add(`ida${Date.now() % 1000}`, ['desktop', 'phone']), [desk, phone] = ida.gadgets, seen = {}, room = await c.together(ida, [ben.owner, cleo.owner], 'Lost in a call'); await ask(ben, 'timeline.open', { room })
+      const device = (await ask(phone, 'trust.devices')).devices.find((one) => one.this).id, goesOn = async (g) => Boolean((await g.rooms()).find((one) => one.id === room)?.in_call)
+      await phone.enter(room); await phone.button('Voice call').click(); if (!await until(() => goesOn(ben), 20_000)) return { there: null, seen: 'no call' }
+      await wait(1500); await phone.engine.kill(); seen.removed = (await ask(desk, 'trust.remove_device', { device, password: PASSWORD })).error ?? true; await wait(40_000); seen.soon = await goesOn(ben)
+      if (seen.soon) await until(async () => { await ask(cleo, 'timeline.send', { room, text: 'hello?', mentions: [] }); return !await goesOn(ben) }, 120_000, 10_000); seen.later = await goesOn(ben); ida.gadgets.splice(1, 1)
+      return { there: seen.removed === true ? seen.later : null, seen }
+    },
+  },
+  B849: {
+    words: 'Somebody removes their phone on the computer, and signs in there again a moment later: older messages carry a warning about their sender, or don’t open any more',
+    async run({ ben }, c) {
+      const una = await c.add(`una${Date.now() % 1000}`, ['desktop', 'phone']), [desk, phone] = una.gadgets, seen = {}, room = await c.together(una, [ben.owner], 'Removed and back'); await ask(ben, 'timeline.open', { room }); await ask(desk, 'timeline.open', { room })
+      for (const text of ['one from ben', 'two from ben']) await ask(ben, 'timeline.send', { room, text, mentions: [] }); await ask(desk, 'timeline.send', { room, text: 'one from una', mentions: [] })
+      await phone.enter(room); if (!await until(async () => (await phone.messages()).filter((one) => /from/.test(one.text)).length === 3, 15_000)) return { there: null, seen: 'nothing came' }
+      await wait(8000); const device = (await ask(phone, 'trust.devices')).devices.find((one) => one.this).id; seen.removed = (await ask(desk, 'trust.remove_device', { device, password: PASSWORD })).error ?? true
+      if (!await until(async () => (await phone.button('I already have an account').or(phone.button('Sign in')).count()) > 0, 60_000)) return { there: null, seen }
+      await c.signIn(phone); await wait(500); await phone.home(); if (!await until(async () => (await phone.rooms()).some((one) => one.id === room), 30_000)) return { there: null, seen: 'no chat' }
+      await ask(ben, 'timeline.send', { room, text: 'three from ben', mentions: [] }); await phone.enter(room); const look = async () => (await phone.messages()).filter((one) => one.event && (!one.quiet || /key/.test(one.text))).map(({ text, warning }) => ({ text: text.slice(0, 60), warning: warning ?? null }))
+      await until(async () => (await look()).filter((one) => /from (ben|una)/.test(one.text)).length === 4, 20_000); seen.soon = await look(); await wait(60_000); await phone.home(); await phone.enter(room); await wait(4000); seen.later = await look(); seen.saved = (await ask(desk, 'trust.protection')).backup ?? null
+      return { there: seen.later.some((one) => one.warning) || seen.later.filter((one) => /from (ben|una)/.test(one.text)).length < 4, seen }
+    },
+  },
+  B850: {
+    words: 'While somebody writes, a notice takes the place of the text box for a moment. On a computer what they type on stands in front of the words from before, on a phone it goes nowhere',
+    async run({ ann, cleo, group }) {
+      const seen = {}; await ann.enter(group); await wait(800); await ann.field.click(); await ann.field.fill(''); await ann.page.keyboard.type('one '); const there = () => ann.field.count(), other = await tamper(ann, { 'rooms.strangers': { with: { people: [cleo.owner.user] } } })
+      try { await other.say('trust.identities', { people: [] }); seen.went = Boolean(await until(async () => !await there(), 8000, 30)) } finally { await other.honest() }
+      await other.say('trust.identities', { people: [] }); seen.back = Boolean(await until(async () => await there(), 8000, 30)); await wait(100); await ann.page.keyboard.type('two'); await wait(300); seen.box = await box(ann)
+      // The same for whoever comes back to a draft.
+      await ann.enter(pair); await wait(700); await ann.enter(group); await wait(700); await ann.page.keyboard.type(' three'); await wait(300); seen.later = await box(ann); await ann.field.fill('')
+      return { there: seen.went && seen.back ? seen.box !== 'one two' || seen.later !== 'one two three' : null, seen }
     },
   },
 }

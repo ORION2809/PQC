@@ -38,7 +38,10 @@ function lateFiles(room: RoomSummary, files: File[]) {
   say(`${files.length === 1 ? 'The file you chose waits' : 'The files you chose wait'} in ${room.name}.`)
 }
 let written = 0
+/** The text box that had the keyboard when it went away. */
+let wroteIn = { room: '', at: -Infinity }
 
+const CHANGE_WAITS = 'Your change isn’t saved yet. It waits there until you choose “Edit” again.'
 const CHANGED_ELSEWHERE = 'You changed this message on another device meanwhile. Look at it there above. If you save again, your words here replace it.'
 
 export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, called }: { room: RoomSummary; /** When the message that somebody was changing went away. */ cut: number; info: RoomInfo | null; editing: Editing; asItIs?: Item; onEditing: (editing: Editing) => void; nameOf: (user: string) => string; called: (user: string, name?: string | null) => string }) {
@@ -195,6 +198,16 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
   const savedAt = useRef(-Infinity)
   const isOwn = (item: Item, words: string) => idsOf(item).some((id) => ownWords.current.get(id)?.has(words))
 
+  // One of the lines that stand in the place of the box can come and go within a moment, while somebody writes.
+  // What they type after that would go nowhere.
+  useLayoutEffect(() => {
+    const field = box.current
+    if (wroteIn.room === room.id && performance.now() - wroteIn.at < 5000 && document.activeElement === document.body) field?.focus()
+    // By itself the cursor stands in front of a draft, and what somebody types on would go there.
+    if (field && document.activeElement === field) field.setSelectionRange(field.value.length, field.value.length)
+    return () => { if (box.current && document.activeElement === box.current) wroteIn = { room: room.id, at: performance.now() } }
+  }, [room.id])
+
   // While a message is being changed its text is in the box. What was there before comes back
   // afterwards, whichever way that ends: saved, stopped, or by picking “Reply”.
   useLayoutEffect(() => {
@@ -208,7 +221,7 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
     if (editing && was?.kind === 'edit' && !again && text.trim() && text !== was.item.text) {
       // The server can have it since, and then it has another name.
       keepChange(nameOfItem(shown.current && isSame(shown.current, was.item) ? shown.current : was.item), room.id, text, was.item.text ?? '', mentions.current)
-      say('Your change isn’t saved yet. It waits there until you choose “Edit” again.')
+      say(CHANGE_WAITS)
     }
     // “Edit” again, on the message that is being changed: what stands in the box goes on.
     const goesOnHere = again && text !== was!.item.text && !halfChanged.has(nameOfItem(editing.item))
@@ -254,7 +267,10 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
   useEffect(() => () => {
     latest.current.here = false
     const { editing, text, asItIs } = latest.current
-    if (editing?.kind === 'edit' && text.trim() && text !== editing.item.text) keepChange(nameOfItem(asItIs ?? editing.item), room.id, text, editing.item.text ?? '', mentions.current)
+    if (editing?.kind === 'edit' && text.trim() && text !== editing.item.text) {
+      keepChange(nameOfItem(asItIs ?? editing.item), room.id, text, editing.item.text ?? '', mentions.current)
+      if (halfChanged.has(nameOfItem(asItIs ?? editing.item))) say(CHANGE_WAITS)
+    }
     if (!(editing?.kind === 'edit' ? kept.current : text).trim()) namedIn(room.id).clear()
     keepDraft(room.id, latest.current.editing?.kind === 'edit' ? kept.current : latest.current.text, 0)
     if (typed.current) run('timeline.typing', { room: room.id, on: false }).catch(() => {})
