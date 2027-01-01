@@ -152,6 +152,10 @@ pub enum Error {
 impl Error {
     /// Not part of the upstream SDK: what was read is no use, and never will be.
     fn is_damaged(&self) -> bool {
+        use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+        if let Self::Sqlite(error) = self {
+            return matches!(error.sqlite_error_code(), Some(DatabaseCorrupt | NotADatabase));
+        }
         matches!(
             self,
             Self::Decode(_)

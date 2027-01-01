@@ -32,9 +32,18 @@ export const whenHidden = (then: () => void) => when('window_hidden', then)
 /** Android lets a call use a Bluetooth headset only if the person allows it. It asks when one is connected. */
 /** Asked once at a time: the answer to a second question would go to nobody, and the call would wait for the first one. */
 let headset: Promise<void> | null = null
+/** There was something to ask while the app wasn't in front. Only then it's asked on coming back: whoever said no isn't asked at each return. */
+let waited = false
+export const headsetWaited = () => waited && !(waited = false)
 export const headsetAllowed = () => (headset ??= askForHeadset().finally(() => { headset = null }))
 const askForHeadset = () => new Promise<void>((done) => {
+  // Android shows a question only for the app that is in front, and one at a time: behind another app, or while it asks for the
+  // microphone, this one would never be answered.
   if (!window.NacreScreen?.headset?.()) return done()
+  if (!inView()) {
+    waited = true
+    return done()
+  }
   window.nacreHeadset = done
   // While that question stands, Android answers every other one with nothing, and the microphone would stay closed.
   setTimeout(done, 300_000)

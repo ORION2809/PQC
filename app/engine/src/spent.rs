@@ -94,13 +94,13 @@ fn is_gone_there(newest: u64, now: u64, days: u32) -> bool {
 const UNKNOWN_KEY: &[u8] = b"nacre.unknown_rooms";
 /// By then the server has deleted what they open.
 const UNKNOWN_FOR: u64 = 33 * DAY;
-fn unknown_for() -> u64 {
+fn unknown_for(kept: Option<u32>) -> u64 {
     // So that a test doesn't take a month.
     #[cfg(debug_assertions)]
     if let Ok(short) = std::env::var("NACRE_UNKNOWN_KEYS") {
         return short.parse().unwrap_or(UNKNOWN_FOR);
     }
-    UNKNOWN_FOR
+    UNKNOWN_FOR.max((u64::from(kept.unwrap_or(0)) + 3) * DAY)
 }
 
 const MOST_UNKNOWN: usize = 20_000;
@@ -359,8 +359,12 @@ impl Active {
     }
 
     /// The server has nothing any more that these keys of invitations open, whether somebody has said yes, no or nothing.
-    async fn drop_keys_of_invitations(&self, now: u64) -> Result<()> {
+    async fn drop_keys_of_invitations(&self, now: u64, kept: Option<u32>) -> Result<()> {
         for room in self.client.invited_rooms() {
+            // They were in it before, and can read that as long as they like.
+            if crate::gone::has_messages(&room).await {
+                continue;
+            }
             self.note_keys_of_invitation(room.room_id()).await?;
         }
         let all = {
@@ -373,9 +377,11 @@ impl Active {
             let gone = match here.map(|room| room.state()) {
                 // They came. What its messages need is looked at like that of every chat.
                 Some(RoomState::Joined | RoomState::Left | RoomState::Banned) => keys,
+                // It may keep them for good, and they can still accept.
+                Some(RoomState::Invited) if kept.is_none() => continue,
                 _ => {
                     let mut old = keys;
-                    old.retain(|_, since| now.saturating_sub(*since) > unknown_for());
+                    old.retain(|_, since| now.saturating_sub(*since) > unknown_for(kept));
                     let some: Vec<_> = old.keys().take(left).cloned().collect();
                     old.retain(|key, _| some.contains(key));
                     left -= some.len();
@@ -396,7 +402,7 @@ impl Active {
         save(&self.client, INVITED_KEY, &all).await
     }
 
-    async fn drop_unknown_keys(&self, now: u64) -> Result<()> {
+    async fn drop_unknown_keys(&self, now: u64, kept: Option<u32>) -> Result<()> {
         let all: Unknown = saved(&self.client, UNKNOWN_KEY).await;
         // Those go in another way.
         let deleted = self.chats_whose_keys_go().await;
@@ -407,7 +413,7 @@ impl Active {
                 done.insert(room);
                 continue;
             }
-            if now.saturating_sub(since) <= unknown_for() || left == 0 {
+            if now.saturating_sub(since) <= unknown_for(kept) || left == 0 {
                 continue;
             }
             // What this device got from the backup may be of a chat that the server keeps to itself.
@@ -447,10 +453,10 @@ impl Active {
         if is_done(all.looked) {
             return Ok(());
         }
-        if let Err(error) = self.drop_unknown_keys(now).await {
+        if let Err(error) = self.drop_unknown_keys(now, kept).await {
             tracing::info!("Keys of chats that aren't here stay for now: {error}");
         }
-        if let Err(error) = self.drop_keys_of_invitations(now).await {
+        if let Err(error) = self.drop_keys_of_invitations(now, kept).await {
             tracing::info!("Keys of invitations stay for now: {error}");
         }
         let mut all = divide(&self.client, all).await?;

@@ -106,7 +106,7 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
     const chat = () => rooms.get()?.find((one) => one.id === ring.room)
     let told = false
     // Windows and a Mac keep each of them, so there it's said once.
-    const tell = () => { const about = chat(); return Boolean(about && ((SYSTEM_KEEPS_THEM && told) || (showCall(about, ring.video ? 'Video call' : 'Voice call', true) && ((told = !inView()), true)))) }
+    const tell = () => { const about = chat(); return Boolean(about && ((SYSTEM_KEEPS_THEM && told) || (showCall(about, ring.video ? 'Video call' : 'Voice call', ring.until) && ((told = !inView()), true)))) }
     if (tell()) setSeen(true)
     // It began on the screen, and goes on ringing behind another app or in the dark.
     const away = () => void (inView() || wasMissed || tell())
@@ -356,7 +356,7 @@ function FullCall({ now }: { now: Call }) {
   const [picked, setPicked] = useState(view.picked)
   useEffect(() => void (view.picked = picked), [picked])
   // Whoever stops has to be picked again the next time. Somebody whose line broke is only away for a moment.
-  const isOver = now.seats.some((seat) => seat.identity === picked && !seat.away && !seat.screen)
+  const isOver = now.seats.some((seat) => seat.identity === picked && !seat.away && !seat.screen && !seat.shares)
   useEffect(() => { if (isOver) setPicked(null) }, [isOver])
   const screens = now.seats.filter((seat) => seat.screen)
   const known = view.order.filter((one) => screens.some((seat) => seat.identity === one))
@@ -530,9 +530,10 @@ function SmallCall({ now }: { now: Call }) {
   return (
     <div className="small-call" data-testid="small-call">
       {/* Its words change every second, and a screen reader would say them each time. */}
-      <button type="button" className="small-call-main" aria-label={`Open the call with ${now.name}${sends || only}`} onClick={() => call.set({ ...now, small: false })}>
+      <button type="button" className="small-call-main" onClick={() => call.set({ ...now, small: false })}>
+        <span className="unseen">Open the call with {now.name}{sends || only}</span>
         {picture ? <Picture key={`${picture.identity} ${Boolean(picture.screen)}`} track={(picture.screen ?? picture.camera)!} contain={Boolean(picture.screen)} /> : <Avatar name={now.name} seed={now.contact ?? now.room} url={now.avatar} size={38} />}
-        <span><b>{now.name}</b><small>{statusWords(now) || clock}{sends || only}</small></span>
+        <span aria-hidden><b>{now.name}</b><small>{statusWords(now) || clock}{sends || only}</small></span>
         <Maximize2 size={16} aria-hidden />
       </button>
       <span className="unseen" role="status">{statusWords(now)}</span>

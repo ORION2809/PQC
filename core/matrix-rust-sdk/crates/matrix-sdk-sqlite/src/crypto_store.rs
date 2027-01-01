@@ -214,8 +214,11 @@ impl SqliteCryptoStore {
         // Not part of the upstream SDK, so it doesn't take a number of its versions.
         // After each new room key somebody asks which ones aren't in the backup yet,
         // and without this all keys of years are read for it.
-        let index = store.write().await?.execute(INDEX_OF_WHAT_ISNT_BACKED_UP, ()).await;
-        index.map_err(Error::from)?;
+        // And every hour which ones don't say who sent them.
+        for index in [INDEX_OF_WHAT_ISNT_BACKED_UP, INDEX_OF_WHAT_HAS_NO_SENDER] {
+            let index = store.write().await?.execute(index, ()).await;
+            index.map_err(Error::from)?;
+        }
 
         Ok(store)
     }
@@ -375,6 +378,11 @@ const DEHYDRATED_DEVICE_PICKLE_KEY: &str = "dehydrated_device_pickle_key";
 /// Small: nearly all are in the backup, and those aren't in here.
 const INDEX_OF_WHAT_ISNT_BACKED_UP: &str = "CREATE INDEX IF NOT EXISTS nacre_not_backed_up \
     ON inbound_group_session (session_id) WHERE backed_up = FALSE";
+
+/// Not part of the upstream SDK: of nearly all it's known who sent them, and
+/// those aren't in here. The numbers are those of `SenderDataType`.
+const INDEX_OF_WHAT_HAS_NO_SENDER: &str = "CREATE INDEX IF NOT EXISTS nacre_without_sender \
+    ON inbound_group_session (session_id) WHERE ifnull(sender_data_type, 1) <= 3";
 
 /// Not part of the upstream SDK: how the name of a custom value begins, see
 /// `SqliteCryptoStore::custom_name`.
@@ -997,6 +1005,16 @@ trait SqliteObjectCryptoStoreExt: SqliteAsyncConnExt {
     async fn get_inbound_group_sessions(&self) -> Result<Vec<(Vec<u8>, bool)>> {
         Ok(self
             .prepare("SELECT data, backed_up FROM inbound_group_session", |mut stmt| {
+                stmt.query(())?.mapped(|row| Ok((row.get(0)?, row.get(1)?))).collect()
+            })
+            .await?)
+    }
+
+    async fn get_inbound_group_sessions_without_sender(&self) -> Result<Vec<(Vec<u8>, bool)>> {
+        let asks = "SELECT data, backed_up FROM inbound_group_session \
+                    WHERE ifnull(sender_data_type, 1) <= 3";
+        Ok(self
+            .prepare(asks, |mut stmt| {
                 stmt.query(())?.mapped(|row| Ok((row.get(0)?, row.get(1)?))).collect()
             })
             .await?)
@@ -1639,6 +1657,17 @@ impl CryptoStore for SqliteCryptoStore {
             .collect())
     }
 
+    async fn get_inbound_group_sessions_without_sender(&self) -> Result<Vec<InboundGroupSession>> {
+        Ok(self
+            .read()
+            .await?
+            .get_inbound_group_sessions_without_sender()
+            .await?
+            .into_iter()
+            .filter_map(|(value, backed_up)| self.readable_inbound_group_session(value, backed_up))
+            .collect())
+    }
+
     async fn get_inbound_group_sessions_by_room_id(
         &self,
         room_id: &RoomId,
@@ -2230,6 +2259,17 @@ mod tests {
                 .await
                 .unwrap();
             assert!(plan.contains("nacre_not_backed_up"), "{plan}");
+            // Neither are those that don't say who sent them.
+            let plan: String = conn
+                .query_row(
+                    "EXPLAIN QUERY PLAN SELECT data, backed_up FROM inbound_group_session \
+                     WHERE ifnull(sender_data_type, 1) <= 3",
+                    (),
+                    |row| row.get(3),
+                )
+                .await
+                .unwrap();
+            assert!(plan.contains("nacre_without_sender"), "{plan}");
             drop(conn);
             store.close().await.unwrap();
         }

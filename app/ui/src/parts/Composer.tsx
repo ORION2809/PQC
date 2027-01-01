@@ -6,7 +6,7 @@ import { code, run, words as problem } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
 import { hush, prepare, type Ready, VoiceRecorder } from '../media'
 import { asWritten, askedFor, byName, calledThen, direction, fileName, folded, hasWord, mentionedIn } from '../names'
-import { answerOf, app, attempt, captionsOnTheirWay, chats, draftOf, dropVoice, elsewhere, isGoingOut, halfChanged, handOver, inHand, keepAnswer, keepChange, keepDraft, keepVoice, namedIn, leftBehind, leftChoosing, deviceNow, putBack, rooms, say, sendVoice, unsentFiles, unsentVoices, useOne, usePart, useStore, openRoom } from '../store'
+import { answerOf, app, attempt, captionsOnTheirWay, changing, chats, draftOf, dropVoice, elsewhere, isGoingOut, halfChanged, handOver, inHand, keepAnswer, keepChange, keepDraft, keepVoice, namedIn, leftBehind, leftChoosing, deviceNow, putBack, rooms, say, sendVoice, unsentFiles, unsentVoices, useOne, usePart, useStore, openRoom } from '../store'
 import { CLOSED } from '../phase'
 import { closedByApp, PHONE, pastedPicture, watchDrops, whenHidden } from '../system'
 import type { Item, Person, RoomInfo, RoomSummary } from '../types'
@@ -164,6 +164,13 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
     inHand.add(here)
     return () => void inHand.delete(here)
   }, [busy])
+  const changes = editing?.kind === 'edit' && Boolean(text.trim()) && text !== editing.item.text
+  useEffect(() => {
+    if (!changes) return
+    const here = {}
+    changing.add(here)
+    return () => void changing.delete(here)
+  }, [changes])
   const waits = (leaves = false) => {
     if (leaves) left.current++
     const voice = recording.current
@@ -401,8 +408,14 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
       const kept = (from: string) => keepChange(nameOfItem(asItIs ?? editing.item), room.id, words, from, names)
       // Every answer names the person it answers. One that still waits is written anew, and would lose that.
       const answered = [editing.item.reply?.sender].filter((user) => !event && user && user !== me && editing.item.mentions?.includes(user)) as string[]
-      const change = { room: room.id, event, transaction, text: words, mentions: [...new Set([...await named, ...answered])], ...(!asItIs && { began: editing.item.text }) }
-      const answer = await attempt(isGoingOut(run<{ newcomers?: string[]; changed?: string } | null>('timeline.edit', change)).then((answer) => answer ?? {}))
+      // In a group whose people aren't here yet the names can take seconds, and closing the app asks about it from the start.
+      const ready = (async () => ({ room: room.id, event, transaction, text: words, mentions: [...new Set([...await named, ...answered])], ...(!asItIs && { began: editing.item.text }) }))()
+      const goes = isGoingOut(ready.then((change) => run<{ newcomers?: string[]; changed?: string } | null>('timeline.edit', change)))
+      // The lock can come first. Then it's said that a change was lost.
+      kept(editing.item.text ?? '')
+      const change = await ready
+      halfChanged.delete(nameOfItem(asItIs ?? editing.item))
+      const answer = await attempt(goes.then((answer) => answer ?? {}))
       // It shows a moment after that. If it didn’t go, the older words are right.
       if (answer && answer.changed === undefined && !answer.newcomers?.length) setTimeout(isThere, 2000)
       else isThere()

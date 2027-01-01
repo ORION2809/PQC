@@ -620,6 +620,15 @@ impl EventCache {
         self.inner.all_caches_for_room(room_id).await?.stored_events().await
     }
 
+    /// Not part of the upstream SDK: the saved events of a room with this type.
+    pub async fn stored_events_of_type(
+        &self,
+        room_id: &RoomId,
+        event_type: &str,
+    ) -> Result<Vec<matrix_sdk_base::event_cache::Event>> {
+        self.inner.all_caches_for_room(room_id).await?.stored_events_of_type(event_type).await
+    }
+
     /// Not part of the upstream SDK: the saved events of a room that need this
     /// room key.
     pub async fn stored_events_of_session(

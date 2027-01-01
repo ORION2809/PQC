@@ -1400,7 +1400,7 @@ impl Store {
 
     fn deserialize_value<T: DeserializeOwned>(&self, value: &[u8]) -> Result<T> {
         let deserialized =
-            rmp_serde::from_slice(value).map_err(|e| CryptoStoreError::Backend(e.into()))?;
+            rmp_serde::from_slice(value).map_err(|_| CryptoStoreError::UnpicklingError)?;
         Ok(deserialized)
     }
 

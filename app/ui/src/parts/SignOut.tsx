@@ -2,21 +2,19 @@ import { useEffect, useRef, useState } from 'react'
 import { run } from '../engine'
 import { SYSTEM_KEEPS_THEM } from '../notifications'
 import { call } from '../call'
-import { app, draftOf, goingOut, leftOver, notify, openRoom, signOut, unsentFiles, unsentVoices, usePart } from '../store'
+import { app, changing, draftOf, halfChanged, leftOver, notify, openRoom, signOut, usePart, wouldLose } from '../store'
 import { Confirm } from './basics'
 
 interface Lost { unsent: number; keys_behind: boolean; only_device?: boolean }
 
-/** Asked wherever somebody can sign out. `noKey`: nobody has kept a recovery key yet, or the old one opens nothing any more. */
-export function AskSignOut({ noKey, onClose, onBusy }: { noKey?: boolean; onClose: () => void; onBusy?: (busy: boolean) => void }) {
-  /** What waits for a connection goes with the account, and nobody would know. */
+/** What waits for a connection goes with the account, and nobody would know. */
+function useLosses() {
   const [lost, setLost] = useState<Lost | null | undefined>()
   const looks = useRef<Promise<Lost | null>>(null)
-  const calling = usePart(call, (now) => now !== null)
-  // What only this device knows of: files, voice messages, and what is half written.
+  // What only this page knows of: files, voice messages, also while somebody speaks, and what is half written or half changed.
   const [waits] = useState(() => {
     const [open, drafts] = [openRoom.get(), Object.values(leftOver.get())]
-    return goingOut.size > 0 || unsentFiles.size > 0 || Object.keys(unsentVoices.get()).length > 0 || drafts.some((text) => text.trim()) || Boolean(open && draftOf(open).trim())
+    return wouldLose() || changing.size > 0 || halfChanged.size > 0 || drafts.some((text) => text.trim()) || Boolean(open && draftOf(open).trim())
   })
   useEffect(() => {
     const look = run<Lost>('account.unsent').catch(() => null)
@@ -24,6 +22,19 @@ export function AskSignOut({ noKey, onClose, onBusy }: { noKey?: boolean; onClos
     void look.then((now) => { if (looks.current === look) setLost(now) })
     return () => void (looks.current = null)
   }, [])
+  return { lost, waits, looks }
+}
+/** Nobody can send it any more once the account is gone. */
+export function StillWaits() {
+  const { lost, waits } = useLosses()
+  if (waits || lost?.unsent) return <p className="warning">Something you wrote hasn’t been sent yet. It would be lost.</p>
+  return lost === null ? <p className="warning">Nacre couldn’t look whether something you wrote still waits here. It would be lost.</p> : null
+}
+
+/** Asked wherever somebody can sign out. `noKey`: nobody has kept a recovery key yet, or the old one opens nothing any more. */
+export function AskSignOut({ noKey, onClose, onBusy }: { noKey?: boolean; onClose: () => void; onBusy?: (busy: boolean) => void }) {
+  const { lost, waits, looks } = useLosses()
+  const calling = usePart(call, (now) => now !== null)
   return (
     <Confirm title="Sign out?" action="Sign out" danger onDone={async (yes) => {
       if (yes && lost === undefined) {

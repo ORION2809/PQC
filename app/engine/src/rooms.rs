@@ -54,7 +54,9 @@ use serde_json::{Value, json};
 use crate::{
     Active, Engine, Error, Result,
     aside::{self, What},
-    done, ended, flips,
+    done, ended,
+    error::soon,
+    flips,
     let_in::{self, Look},
     long, looks,
     names::{self, Picture},
@@ -83,6 +85,15 @@ struct UserArg {
 struct RoomUser {
     room: OwnedRoomId,
     user: OwnedUserId,
+}
+
+#[derive(Deserialize)]
+struct Remove {
+    room: OwnedRoomId,
+    user: OwnedUserId,
+    /// Only an invitation is taken back. Whoever accepted it meanwhile stays.
+    #[serde(default)]
+    invitation: bool,
 }
 
 #[derive(Deserialize)]
@@ -447,7 +458,11 @@ impl Engine {
                         "You leave this group as soon as there’s a connection.",
                     ));
                 }
-                left?;
+                if let Err(error) = left {
+                    let stays = room.clone();
+                    active.spawn(async move { stay_after_all(&stays).await });
+                    return Err(error);
+                }
                 self.show_chat(&active, room.room_id()).await?;
                 let (engine, account) = (self.clone(), Arc::downgrade(&active));
                 active.spawn(async move {
@@ -658,8 +673,19 @@ impl Engine {
                 done()
             }
             "rooms.remove" => {
-                let RoomUser { room, user } = parse(args)?;
+                let Remove {
+                    room,
+                    user,
+                    invitation,
+                } = parse(args)?;
                 let room = self.room(&active, &room)?;
+                // Only once: the server could say so each time, and they would go on getting the keys.
+                if invitation && has_come_in(&room, &user).await && is_told_first(&room, &user) {
+                    return Err(Error::new(
+                        "came_in",
+                        "They’ve accepted the invitation, and are in the group now.",
+                    ));
+                }
                 // First: the server decides when its answer comes, and the app can end before that. The
                 // others have to hear of it all the same.
                 let (asking, again) = let_in::Asking::begin(&room, &user).await;
@@ -719,7 +745,16 @@ impl Engine {
                 let Role { room, user, admin } = parse(args)?;
                 let room = self.room(&active, &room)?;
                 // The others can have given it up meanwhile.
-                if !admin && user == room.own_user_id() && leaves_nobody(&room).await {
+                let gives_up = !admin && user == room.own_user_id();
+                let nobody = match gives_up {
+                    true => leaves_nobody(&room).await,
+                    false => Ok(false),
+                };
+                if !matches!(nobody, Ok(false)) {
+                    // The word that this one goes can be out already, also if what the others say didn't come.
+                    let stays = room.clone();
+                    active.spawn(async move { stay_after_all(&stays).await });
+                    nobody?;
                     return Err(Error::new(
                         "only_admin",
                         "You’re the only admin now. Make somebody else one first.",
@@ -740,7 +775,13 @@ impl Engine {
                         "They aren’t in this group any more.",
                     ));
                 }
-                set_level(&room, &user, if admin { 100 } else { 0 }).await?;
+                if let Err(error) = set_level(&room, &user, if admin { 100 } else { 0 }).await {
+                    if gives_up {
+                        let stays = room.clone();
+                        active.spawn(async move { stay_after_all(&stays).await });
+                    }
+                    return Err(error);
+                }
                 done()
             }
             "rooms.pin" => {
@@ -859,9 +900,11 @@ impl Engine {
                     }
                     // The server tells only of those who share a chat with this person. Whether there is
                     // somebody shows when a chat with them starts.
-                    if people.is_empty()
-                        && let Some(user) = alone.filter(|user| client.user_id() != Some(&**user))
-                    {
+                    // That counts next to others as well: “@ann” isn't Anna.
+                    if let Some(user) = alone.filter(|user| {
+                        client.user_id() != Some(&**user)
+                            && !people.iter().any(|one| one["user_id"] == user.as_str())
+                    }) {
                         people.push(json!({ "user_id": user, "guess": true }));
                     }
                 }
@@ -3253,7 +3296,10 @@ pub(crate) async fn came_after(
             .position(|event| event.event_id() == message.event_id());
         if place.is_none() {
             // And these aren't. A message this old didn't come at the same moment as somebody.
-            let all = cache.stored_events(room.room_id()).await;
+            // Only the news about people count, and a large group has far more than those.
+            let all = cache
+                .stored_events_of_type(room.room_id(), "m.room.member")
+                .await;
             events = all.map_err(crate::disappearing::internal)?;
             events.sort_by_key(|event| event.timestamp());
         }
@@ -3694,18 +3740,41 @@ async fn heir_now(room: &Room, gone: &[OwnedUserId]) -> Option<OwnedUserId> {
 
 /// Whether a group would be without an admin if this one gives the role up. Another one can leave at the same
 /// moment: they say so first, and whoever gives the role up says it too. So one of the two sees the other.
-async fn leaves_nobody(room: &Room) -> bool {
-    let gone = tokio::time::timeout(Duration::from_secs(8), Box::pin(which_admins_go(room)));
-    let gone = match gone.await {
-        Ok(Ok(gone)) => gone,
-        _ => Vec::new(),
-    };
-    match Box::pin(after_this_one(room, &gone)).await {
+async fn leaves_nobody(room: &Room) -> Result<bool> {
+    // Without an answer nobody knows, and this one can press it again.
+    let gone = soon(Box::pin(which_admins_go(room))).await?;
+    Ok(match Box::pin(after_this_one(room, &gone)).await {
         After::AnotherAdmin => false,
         After::Heir(_) => true,
         // Only the two of them, and the other one goes.
         After::Nobody => !gone.is_empty(),
-    }
+    })
+}
+
+/// Somebody can accept an invitation at the moment when it's taken back, and this device doesn't know it yet.
+async fn has_come_in(room: &Room, user: &UserId) -> bool {
+    let ask = get_state_event_for_key::v3::Request::new(
+        room.room_id().to_owned(),
+        StateEventType::RoomMember,
+        user.to_string(),
+    );
+    // Until they're out they get the keys, so a slow line doesn't hold that up.
+    let limit = Duration::from_secs(5);
+    let Ok(Ok(answer)) = tokio::time::timeout(limit, room.client().send(ask).into_future()).await
+    else {
+        return false;
+    };
+    let said: Option<Value> = serde_json::from_str(answer.event_or_content.get()).ok();
+    said.is_some_and(|said| said["membership"] == "join")
+}
+
+/// Whoever presses it once more, though they've read that this person is in the group, wants them out.
+fn is_told_first(room: &Room, user: &UserId) -> bool {
+    static TOLD: std::sync::Mutex<BTreeSet<(OwnedRoomId, OwnedUserId)>> =
+        std::sync::Mutex::new(BTreeSet::new());
+    let mut told = TOLD.lock().expect("not poisoned");
+    let which = (room.room_id().to_owned(), user.to_owned());
+    !told.remove(&which) && told.insert(which)
 }
 
 /// Nobody has come into this group yet, and its only member goes. Whoever accepts later would hear that the
@@ -4290,7 +4359,10 @@ async fn which_admins_go(room: &Room) -> Result<Vec<OwnedUserId>> {
             Err(error) => return Err(Error::from(error)),
         };
         let word: Value = serde_json::from_str(word.event_or_content.get())?;
-        Ok(word["origin_server_ts"].as_u64().map(|at| (user, at)))
+        // Without a time in it they took it back.
+        let goes = word["content"]["at"].is_u64();
+        let at = word["origin_server_ts"].as_u64().filter(|_| goes);
+        Ok(at.map(|at| (user, at)))
     };
     let (mine, all) = tokio::join!(when(own.to_owned()), join_all(admins.into_iter().map(when)));
     let all = all.into_iter().collect::<Result<Vec<_>>>()?;
@@ -4298,6 +4370,37 @@ async fn which_admins_go(room: &Room) -> Result<Vec<OwnedUserId>> {
     // One from long ago is from somebody who has come back, or who couldn't leave.
     let goes = |(user, at): (OwnedUserId, u64)| (at.abs_diff(mine) < GOES_FOR).then_some(user);
     Ok(all.into_iter().flatten().filter_map(goes).collect())
+}
+
+/// It didn't work, and this admin is still there. Another one who leaves in the next minutes would make somebody
+/// else an admin otherwise.
+pub(crate) async fn stay_after_all(room: &Room) {
+    // Another press can come meanwhile, and its word stays.
+    let until = crate::clock::there();
+    // What didn't work was often the connection. After two minutes the word doesn't count any more anyway.
+    for pause in [0, 5, 15, 40] {
+        tokio::time::sleep(Duration::from_secs(pause)).await;
+        match take_back_that_one_goes(room, until).await {
+            Err(error) if error.is_for_now() => (),
+            _ => return,
+        }
+    }
+}
+
+async fn take_back_that_one_goes(room: &Room, until: u64) -> Result<()> {
+    let own = room.own_user_id();
+    let ask = get_state_event_for_key::v3::Request::new(
+        room.room_id().to_owned(),
+        GOES.into(),
+        own.to_string(),
+    );
+    let said = room.client().send(ask).await?;
+    let said: Value = serde_json::from_str(said.event_or_content.get())?;
+    if said["at"].as_u64().is_some_and(|at| at <= until) {
+        room.send_state_event_raw(GOES, own.as_str(), json!({}))
+            .await?;
+    }
+    Ok(())
 }
 
 /// Leaves a group with an admin, before the only one goes. It's no reason to stay if that fails.
@@ -4353,7 +4456,8 @@ pub(crate) async fn step_back_later(room: &Room) {
 }
 
 /// The same for every group, before an account goes. The password has to be right already.
-pub(crate) async fn hand_all_over(client: &Client, password: &str) -> Result<()> {
+/// Gives those where the other admins heard that this one goes.
+pub(crate) async fn hand_all_over(client: &Client, password: &str) -> Result<Vec<Room>> {
     let rooms = client.joined_rooms();
     let after = join_all(rooms.iter().map(|room| after_this_one(room, &[]))).await;
     let (mut left_alone, mut shared) = (Vec::new(), Vec::new());
@@ -4365,8 +4469,9 @@ pub(crate) async fn hand_all_over(client: &Client, password: &str) -> Result<()>
         }
     }
     if left_alone.is_empty() && shared.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
+    let told = shared.iter().map(|room| (*room).clone()).collect();
     crate::account::check_password(client, password).await?;
     join_all(left_alone.into_iter().map(|room| hand_over(room, &[]))).await;
     // The other admin can go at the same moment, and then each would leave the group to the other.
@@ -4376,7 +4481,7 @@ pub(crate) async fn hand_all_over(client: &Client, password: &str) -> Result<()>
         }
     }));
     let _ = tokio::time::timeout(Duration::from_secs(8), shared).await;
-    Ok(())
+    Ok(told)
 }
 
 /// While the chat is being read in anew its roles can be missing for a moment, and then nobody would be an admin.

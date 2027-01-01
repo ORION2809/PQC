@@ -146,7 +146,10 @@ async fn all(client: &Client) -> All {
 /// If it can't be read right now, it isn't empty: whoever changes it would forget all the others, and
 /// what was deleted could come back.
 async fn for_sure(client: &Client) -> Result<All> {
-    let saved = client.state_store().get_custom_value(STORE_KEY).await?;
+    read(client.state_store().get_custom_value(STORE_KEY).await?)
+}
+
+fn read(saved: Option<Vec<u8>>) -> Result<All> {
     let mut gone: All = match saved {
         Some(saved) => serde_json::from_slice(&saved)?,
         None => All::default(),
@@ -1457,10 +1460,11 @@ pub(crate) async fn waits_from_before(room: &Room, has_news: bool) -> Option<Wai
     };
     let oldest = waiting.iter().filter_map(written).min()?;
     let client = room.client();
-    if crate::error::kept(&client, STORE_KEY).await.is_err() {
+    let Ok(kept) = crate::error::kept(&client, STORE_KEY).await else {
         return Some(Waits::WhoKnows);
-    }
-    let all = all(&client).await;
+    };
+    let mut all = read(kept).unwrap_or_default();
+    all.retain(|_, one| !one.back);
     let gone = all.get(room.room_id());
     // By a clock that is wrong by days everything here would be from before.
     let is_from_then = |gone: &&Gone| oldest <= gone.at && !crate::clock::is_far_off();

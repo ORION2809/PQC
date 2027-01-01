@@ -12,7 +12,7 @@ import { app, attempt, chooseReceipts, connection, identities, lockAfter, notify
 import { call } from '../call'
 import { closedByApp, ENDS_WITH_WINDOW, openLink, PHONE, REFUSES_SILENTLY, shieldScreenHere } from '../system'
 import type { Person } from '../types'
-import { AskSignOut } from '../parts/SignOut'
+import { AskSignOut, StillWaits } from '../parts/SignOut'
 import { PersonRow } from './NewChat'
 import { Prove, ReadAlong, Recovery, StartOver } from './Start'
 
@@ -272,7 +272,7 @@ export function NewDevices() {
     const only = signIns.length === 1
     const answer = (mine: boolean) => attempt(run('trust.know_sign_ins', { devices: signIns.map((one) => one.id), mine }))
     return (
-      <Dialog key={`in ${signedIn}`} sudden title="Did you sign in on another device?" onClose={() => setLaterToo(signedIn)} footer={
+      <Dialog key={`in ${signedIn}`} sudden title="Did you sign in on another device?" onClose={() => closedByApp() || setLaterToo(signedIn)} footer={
         <>
           <Button look="plain" className="danger-text" onClick={() => { void answer(false); setOfSignIns(true); setRemoves(there); setPage('account') }}>No</Button>
           <Button onClick={() => answer(true)}>Yes, that was me</Button>
@@ -311,7 +311,7 @@ export function NewDevices() {
     </Dialog>
   )
   return (
-    <Dialog key={`new ${which}`} sudden title={one ? 'Did you add this device?' : 'Did you add these devices?'} onClose={() => setLater(which)} footer={
+    <Dialog key={`new ${which}`} sudden title={one ? 'Did you add this device?' : 'Did you add these devices?'} onClose={() => closedByApp() || setLater(which)} footer={
       <>
         <Button look="plain" className="danger-text" onClick={() => {
           // Of several, nobody has said yet which one. And one that is still there has to be removed first.
@@ -751,6 +751,7 @@ function AccountPage({ onDevices }: { onDevices?: () => void }) {
           setAsking(null)
         }}>
           {calling && <p>Your call ends.</p>}
+          <StillWaits />
           <p>Your account and your backup go, and your chats on this device. Your other devices delete theirs once Nacre is opened there with a connection. Others keep what you sent them. The server keeps your address and its public keys, and your name in groups for as long as these are there. In a group whose only admin you are, another member becomes admin. This can’t be undone, and nobody can use the address again.</p>
         </OneField>
       )}
@@ -761,7 +762,7 @@ function AccountPage({ onDevices }: { onDevices?: () => void }) {
 function LicencesPage() {
   const [text, setText] = useState('')
   useEffect(() => {
-    fetch('./licences.txt').then((answer) => (answer.ok ? answer.text() : 'The list is missing from this build.')).then(setText, () => {})
+    fetch('./licences.txt').then((answer) => (answer.ok ? answer.text() : 'The list is missing from this build.')).then(setText, () => setText('The list can’t be opened right now.'))
   }, [])
   return (
     <>

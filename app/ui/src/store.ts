@@ -309,6 +309,8 @@ export function isGoingOut<T>(work: Promise<T>) {
 }
 /** Chats in whose text box somebody has picked files or speaks right now. */
 export const inHand = new Set<unknown>()
+/** Text boxes in which a message is being changed right now, and nothing of that is kept yet. */
+export const changing = new Set<unknown>()
 /** Files that are being written where somebody wanted them. Half a film is left otherwise. */
 export const beingWritten = new Set<unknown>()
 /** What only this page knows, and what is gone when the app ends. */
@@ -874,7 +876,8 @@ function nothingGoesThere(room: RoomSummary) {
   voicesOf(room.id, [])
   unsentFiles.delete(room.id)
   const what = [begun && 'what you had begun to write', voices && (voices === 1 ? 'a voice message' : `${voices} voice messages`), files && (files === 1 ? 'a file' : `${files} files`)].filter(Boolean).join(' and ')
-  if (what) say(`${room.over ? 'You’re no longer in' : 'You deleted'} ${room.direct ? `the chat with ${room.name}` : room.name}, so this isn’t sent: ${what}.`, 'error')
+  // A group goes on for the others.
+  if (what) say(`${room.over ? 'You’re no longer in' : room.direct ? 'You deleted' : 'You left'} ${room.direct ? `the chat with ${room.name}` : room.name}, so this isn’t sent: ${what}.`, 'error')
 }
 /** What was said and written in a chat goes from the memory of this window with it. */
 /** What the engine said last about the chats that were open, until the next answer is there. */

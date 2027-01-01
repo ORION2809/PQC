@@ -12,7 +12,7 @@ import { Boundary, Failed } from './parts/Boundary'
 import { useAutoLock } from './lock'
 import { useNotifications } from './notifications'
 import { app, attempt, beingWritten, connection, dayIs, readAlong, refusedToday, recoveryInSettings, recoveryKept, recoveryLater, recoveryRefused, refresh, say, textSize, theme, today, usePart, useStore, wentBack, wouldLose } from './store'
-import { ENDS_WITH_WINDOW, inShell, whenClosed } from './system'
+import { closedByApp, ENDS_WITH_WINDOW, inShell, whenClosed } from './system'
 
 /** In a new day and in another time zone, whatever shows a time is written anew. Nobody loses what they're filling in. */
 let trips = 0
@@ -77,6 +77,8 @@ function ReadAlong() {
   if (!server || calling || ['locked', 'closed', 'damaged', 'starting'].includes(phase)) return null
   return (
     <Confirm sudden title="Let somebody on the way read along?" action="Connect anyway" danger onDone={async (yes) => {
+      // Somebody pressed a notification, and nobody has read this yet.
+      if (!yes && closedByApp()) return
       if (yes) await attempt(run('app.let_read_along', { on: true, server }))
       else refusedToday.add(server)
       readAlong.set(null)

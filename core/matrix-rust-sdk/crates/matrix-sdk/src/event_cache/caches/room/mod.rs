@@ -156,7 +156,22 @@ impl RoomEventCache {
     pub async fn subscribe(&self) -> Result<(Vec<Event>, Subscriber<RoomEventCacheUpdate>)> {
         // Not part of the upstream SDK. The last subscriber can have gone only
         // just now, and the task that shrinks the room hasn't heard of it yet.
-        self.inner.state.write().await?.shrink_if_long_without_subscribers().await?;
+        {
+            let mut state = self.inner.state.write().await?;
+            state.shrink_if_long_without_subscribers().await?;
+            // Something may have failed after it had changed the room, and told nobody yet. What
+            // is given out below has it already, and would get it a second time.
+            let diffs = state.room_linked_chunk_mut().updates_as_vector_diffs();
+            if !diffs.is_empty() {
+                state.update_sender.send(
+                    RoomEventCacheUpdate::UpdateTimelineEvents(TimelineVectorDiffs {
+                        diffs,
+                        origin: EventsOrigin::Cache,
+                    }),
+                    Some(RoomEventCacheGenericUpdate { room_id: self.inner.room_id.clone() }),
+                );
+            }
+        }
 
         let state = self.inner.state.read().await?;
         let events =
@@ -349,10 +364,12 @@ impl RoomEventCache {
     /// was found to be right only now.
     #[cfg(feature = "post-quantum")]
     pub(crate) async fn insert_redaction(&self, redaction: Event) -> Result<()> {
-        let state = self.inner.state.write().await?;
+        let mut state = self.inner.state.write().await?;
+        state.state.only_looks_again = true;
         let timeline = Timeline { limited: false, prev_batch: None, events: vec![redaction] };
 
-        self.inner
+        let done = self
+            .inner
             .handle_timeline_inner(
                 state,
                 timeline,
@@ -360,7 +377,12 @@ impl RoomEventCache {
                 BTreeMap::new(),
                 None,
             )
-            .await
+            .await;
+        if done.is_err() {
+            // It may not have got that far, and what comes next is from the server.
+            self.inner.state.write().await?.state.only_looks_again = false;
+        }
+        done
     }
 
     /// Not part of the upstream SDK: count what is unread once more, after our
@@ -1734,6 +1756,104 @@ mod timed_tests {
         sync_events(&room_event_cache, vec![ev_v]).await;
         sync_events(&room_event_cache, vec![ev_u]).await;
         assert_eq!(event_ids(&room_event_cache).await, ["$y", "$w", "$v", "$b", "$u"]);
+    }
+
+    /// Not part of the upstream SDK: an answer changed the room, and then the
+    /// disk was full, before anybody was told. Whoever opens the chat then has it
+    /// once, and so has whoever had it open.
+    #[async_test]
+    async fn test_what_was_told_to_nobody_isnt_told_twice() {
+        use ruma::user_id;
+
+        let room_id = TestRoom::Default;
+        let client = MockClientBuilder::new(None).build().await;
+        client.base_client().get_or_create_room(room_id.into(), RoomState::Joined);
+        let (cache, _drop_handles) =
+            client.event_cache().unwrap().room(room_id.into()).await.unwrap();
+
+        let f = EventFactory::new().room(room_id).sender(user_id!("@alice:localhost"));
+        let ev = |id: &str| f.text_msg(id).event_id(&EventId::parse(id).unwrap()).into_event();
+        sync_events(&cache, vec![ev("$1")]).await;
+        let (events, mut news) = cache.subscribe().await.unwrap();
+        let mut first = events.into_iter().collect::<eyeball_im::Vector<_>>();
+
+        cache
+            .inner
+            .state
+            .write()
+            .await
+            .unwrap()
+            .room_linked_chunk_mut()
+            .push_live_events(None, &[ev("$2")]);
+
+        let (events, mut later) = cache.subscribe().await.unwrap();
+        let mut second = events.into_iter().collect::<eyeball_im::Vector<_>>();
+        sync_events(&cache, vec![ev("$3")]).await;
+
+        for (news, has) in [(&mut news, &mut first), (&mut later, &mut second)] {
+            while let Ok(update) = news.try_recv() {
+                if let RoomEventCacheUpdate::UpdateTimelineEvents(told) = update {
+                    told.diffs.into_iter().for_each(|diff| diff.apply(has));
+                }
+            }
+            let has = has.iter().map(|event| event.event_id().unwrap().as_str());
+            assert_eq!(has.collect::<Vec<_>>(), ["$1", "$2", "$3"]);
+        }
+    }
+
+    /// Not part of the upstream SDK: on a slow line our own event can be here
+    /// before one that the server had first. A redaction that was looked at once
+    /// more isn't an answer of the server, and says nothing about ours.
+    #[cfg(feature = "post-quantum")]
+    #[async_test]
+    async fn test_an_own_event_that_was_here_first_goes_where_the_server_has_it() {
+        use ruma::{MilliSecondsSinceUnixEpoch, UInt, user_id};
+
+        let room_id = TestRoom::Default;
+        let client = MockClientBuilder::new(None).build().await;
+        let own_user_id = client.user_id().unwrap().to_owned();
+        client.base_client().get_or_create_room(room_id.into(), RoomState::Joined);
+        let (cache, _drop_handles) =
+            client.event_cache().unwrap().room(room_id.into()).await.unwrap();
+
+        let f = EventFactory::new().room(room_id);
+        let ev = |id: &str, user: &ruma::UserId, at: u64| {
+            let event = f.text_msg(id).sender(user).event_id(&EventId::parse(id).unwrap());
+            event.server_ts(MilliSecondsSinceUnixEpoch(UInt::new_saturating(at))).into_event()
+        };
+        let (alice, bob, carol) =
+            (user_id!("@alice:localhost"), user_id!("@bob:localhost"), user_id!("@carol:localhost"));
+
+        for reloads in [false, true] {
+            let n = if reloads { 10_000 } else { 0 };
+            let id = |name: &str| format!("${name}{n}");
+            sync_events(&cache, vec![ev(&id("x"), alice, n + 1_000)]).await;
+            // Its answer took a second, and Bob's was with the server before.
+            let sent = ev(&id("a"), &own_user_id, n + 4_000);
+            cache.insert_sent_event_from_send_queue(sent).await.unwrap();
+            if reloads {
+                // What is stored doesn't say that it waits for its echo.
+                let mut state = cache.inner.state.write().await.unwrap();
+                let place = state.room_linked_chunk().revents().next().unwrap().0;
+                let mut event = state.room_linked_chunk().revents().next().unwrap().1.clone();
+                event.waiting_on_remote_echo = false;
+                state.room_linked_chunk_mut().replace_event_at(place, event).unwrap();
+            } else {
+                let redaction = f
+                    .redaction(event_id!("$long-gone"))
+                    .sender(alice)
+                    .event_id(event_id!("$redaction"))
+                    .into_event();
+                cache.insert_redaction(redaction).await.unwrap();
+            }
+            sync_events(&cache, vec![ev(&id("b"), bob, n + 2_000)]).await;
+            let news = vec![ev(&id("a"), &own_user_id, n + 3_000), ev(&id("d"), carol, n + 5_000)];
+            sync_events(&cache, news).await;
+
+            let has = event_ids(&cache).await;
+            let has = has.iter().filter(|one| *one != "$redaction").collect::<Vec<_>>();
+            assert_eq!(has[has.len() - 4..], [&id("x"), &id("b"), &id("a"), &id("d")]);
+        }
     }
 
     /// Not part of the upstream SDK: a homeserver leaves out what people wrote

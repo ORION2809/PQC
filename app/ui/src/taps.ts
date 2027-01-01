@@ -21,7 +21,14 @@ export function repeats(at: number, x: number, y: number) {
 /** Someone did something else in between. */
 export const anew = () => void (last.at = -Infinity)
 
+/** A key that is held presses whatever gets the focus meanwhile: the first line of the menu it opened, or “Create”. */
+const held = (event: KeyboardEvent) => {
+  if (event.key !== 'Enter' || !event.repeat || !(event.target instanceof Element)) return
+  if (event.target.closest('button, a, summary, [role=button], [role=menuitem], [role=switch]')) event.preventDefault()
+}
+
 export function listenForTaps() {
+  addEventListener('keydown', held, true)
   for (const other of ['keydown', 'input', 'contextmenu']) addEventListener(other, anew, true)
   addEventListener('click', (event) => {
     // The keyboard has no place on the screen, and a program knows what it does.

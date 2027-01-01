@@ -142,9 +142,19 @@ fits(said[0] == 200 and not {"displayname", "avatar_url"} & said[1].keys(), "an 
 _, first = ask("PUT", f"{here}/state/m.room.encryption/", {"algorithm": "m.megolm.v1.aes-sha2"}, ann["access_token"])
 for way in ("event", "context"):
     at = f"{here}/{way}/{urllib.parse.quote(first['event_id'])}"
-    fits(ask("GET", at, token=ann["access_token"])[0] == 200 and ask("GET", at, token=ben["access_token"])[0] == 403, f"nobody reads along who is only invited, by {way}")
+    found = [ask("GET", at, token=one["access_token"])[0] for one in (ann, ben)]
+    fits(found == [200, 403], f"nobody reads along who is only invited, by {way}", found)
+_, another = ask("POST", f"{CLIENT}/createRoom", begins | {"power_level_content_override": usual}, ben["access_token"])
+another = f"{CLIENT}/rooms/{another['room_id'].replace('!', '%21')}"
+found = [ask("GET", f"{another}/{way}/{urllib.parse.quote(first['event_id'])}", token=ben["access_token"])[0] for way in ("event", "context")]
+fits(found == [404, 404], "nor by way of another chat", found)
+ask("POST", f"{here}/leave", {}, ben["access_token"])
+found = [ask("GET", way, token=ben["access_token"])[0] for way in (at, f"{here}/messages?dir=b")]
+fits(found == [403, 403], "nor after saying no", found)
+ask("POST", f"{here}/invite", {"user_id": ben["user_id"]}, ann["access_token"])
 ask("POST", f"{CLIENT}/join/{room['room_id'].replace('!', '%21')}", {}, ben["access_token"])
-fits(ask("GET", at, token=ben["access_token"])[0] == 200, "and once they're in, they do")
+found = ask("GET", f"{here}/messages?dir=b", token=ben["access_token"])
+fits(found[0] == 200 and found[1]["chunk"], "and once they're in, they do", found)
 fits(ask("GET", profile, token=ann["access_token"])[0] == 200, "in a chat with that person they are")
 _, levels = ask("GET", f"{here}/state/m.room.power_levels/", token=ann["access_token"])
 sets = lambda kind, content: ask("PUT", f"{here}/state/{kind}/", content, ann["access_token"])[0]

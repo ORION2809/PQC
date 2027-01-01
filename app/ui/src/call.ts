@@ -27,7 +27,7 @@ import { shortName } from './format'
 import { beside, type Key, older, userOf, withKey } from './keys'
 import { twins } from './names'
 import { askNobodyElse, sendEvenly, Voices } from './quiet'
-import { headsetAllowed, inView, LINUX } from './system'
+import { headsetAllowed, headsetWaited, inView, LINUX } from './system'
 import type { Ringing, RoomInfo, RoomSummary } from './types'
 
 export type Seat = {
@@ -44,6 +44,8 @@ export type Seat = {
   /** The chat says that this device is in the call, and gets everybody's key. But it isn't connected, or the media
    *  server doesn't say so. */
   away?: boolean
+  /** They share their screen. The picture itself can still be on its way. */
+  shares?: boolean
   /** Whoever is there isn't the person whom this user knows by that name, as far as anyone can tell. Nothing of theirs plays. */
   other?: boolean
 }
@@ -61,6 +63,8 @@ export type Call = {
   nowhere?: boolean
   /** On an Android phone: whether its speaker is on. Nothing where there's no choice. */
   loud?: boolean
+  /** Sound goes to a headset, and nobody holds the phone at their ear. */
+  headset?: boolean
   call: string
   status: 'connecting' | 'waiting' | 'on' | 'reconnecting'
   since: number | null
@@ -306,6 +310,7 @@ function seat(participant: Participant): Seat {
     muted: participant.isLocal && live ? !isHeard(live.room) : !participant.isMicrophoneEnabled,
     camera: track(Track.Source.Camera),
     screen: track(Track.Source.ScreenShare),
+    shares: Boolean(participant.getTrackPublication(Track.Source.ScreenShare)),
     weak: participant.connectionQuality === ConnectionQuality.Poor || participant.connectionQuality === ConnectionQuality.Lost,
     other: changed.has(participant.identity),
     open: participant.isLocal || (keyed(participant.identity) && [...participant.trackPublications.values()].every((one) => one.isEncrypted) && !live?.undecodable.has(participant.identity) && !missing.has(participant.identity)),
@@ -472,8 +477,8 @@ function look() {
       status,
       since: now.since ?? (answered ? performance.now() : null),
       // While they are being switched on, what counts is what the person wants.
-      mic: starting || recovering ? wanted.mic : isHeard(room),
-      camera: starting || recovering ? wanted.camera : isSeen(room),
+      mic: starting || remakes() ? wanted.mic : isHeard(room),
+      camera: starting || remakes() ? wanted.camera : isSeen(room),
       screen: isShared(room),
     }
   })
@@ -1010,6 +1015,8 @@ const wait = (ms: number) => new Promise((done) => setTimeout(done, ms))
 
 /** A new connection for the same call, when the old one is beyond repair. */
 let recovering = false
+/** The old connection still works during the repair, until there's a ticket for the new one. What is pressed counts at once. */
+let holds = false
 /** What the person switched on, for a new connection. The old one has let go of it by then. */
 const wanted = { mic: true, camera: false }
 /** Something is being switched on or off right now. */
@@ -1063,6 +1070,8 @@ async function recover(hears = true) {
   }
 }
 
+/** What is pressed now is a wish for the new connection. */
+const remakes = () => recovering && !(holds && works())
 const works = () => live?.room.state === ConnectionState.Connected
 
 async function joinAgain(hears: boolean) {
@@ -1072,7 +1081,7 @@ async function joinAgain(hears: boolean) {
   const wasAlone = alone && !unsure
   unsure = !wasAlone
   for (const pause of [0, 1000, 3000, 6000, 10_000]) {
-    const goesOn = hears && works()
+    const goesOn = holds = hears && works()
     if (!goesOn) call.set((value) => value && { ...value, status: 'reconnecting', seats: [] })
     await wait(pause)
     if (over()) return
@@ -1080,6 +1089,7 @@ async function joinAgain(hears: boolean) {
       // The chat server can be away for a moment while people hear each other very well.
       const early = goesOn ? await run<Ticket>('calls.ticket') : null
       if (over()) return
+      holds = false
       call.set((value) => value && { ...value, status: 'reconnecting', seats: [] })
       await drop()
       if (over()) return
@@ -1117,6 +1127,7 @@ async function joinAgain(hears: boolean) {
     }
   }
   if (over()) return
+  holds = false
   if (hears && works()) {
     const { room } = live!
     void wait(30_000).then(() => { if (live?.room === room && works()) void recover() })
@@ -1346,7 +1357,7 @@ export async function leaveCall() {
 
 /** While a call is still being made, a button only says what the person wants. Off counts at once. */
 const later = (change: Partial<Call>) => {
-  if (live && !starting && !recovering) return false
+  if (live && !starting && !remakes()) return false
   call.set((now) => now && { ...now, ...change })
   return true
 }
@@ -1365,7 +1376,10 @@ async function micGoes(on: boolean) {
   const press = ++pressed.mic
   wanted.mic = on
   if (later({ mic: on }) && (on || !live)) return
-  await attempt(whileSwitching(turnMic(live!.room, on)).catch((error) => {
+  const { room } = live!
+  await attempt(whileSwitching(turnMic(room, on)).catch((error) => {
+    // The new connection has taken its place, and switches on what is wanted.
+    if (on && live?.room !== room) return
     if (on && press === pressed.mic) wanted.mic = false
     throw { message: whyNot('microphone', error) }
   }))
@@ -1377,7 +1391,9 @@ export async function setCamera(on: boolean) {
   const press = ++pressed.camera
   wanted.camera = on
   if (later({ camera: on }) && (on || !live)) return
-  await attempt(whileSwitching(turnCamera(live!.room, on)).catch((error) => {
+  const { room } = live!
+  await attempt(whileSwitching(turnCamera(room, on)).catch((error) => {
+    if (on && live?.room !== room) return
     if (on && press === pressed.camera) wanted.camera = false
     throw { message: whyNot('camera', error) }
   }))
@@ -1396,9 +1412,9 @@ export async function setScreen(on: boolean) {
     return look()
   }
   // Someone who presses it as soon as the call stands. The system doesn't let the app wait for long.
-  for (let tries = 0; call.get() && (starting || recovering) && tries < 60; tries++) await wait(50)
+  for (let tries = 0; call.get() && (starting || remakes()) && tries < 60; tries++) await wait(50)
   if (!call.get()) return
-  if (!live || starting || recovering) return say('The call is still connecting. You can share your screen in a moment.')
+  if (!live || starting || remakes()) return say('The call is still connecting. You can share your screen in a moment.')
   const { room } = live
   if (choosing || room.localParticipant.isScreenShareEnabled) return
   choosing = true
@@ -1524,7 +1540,7 @@ async function route() {
       if (track?.isMuted) await (track as LocalAudioTrack).restartTrack()
     })).catch(() => {})
   }
-  if (live?.room === room) call.set((now) => now && { ...now, loud: room.getActiveDevice('audioinput') === loud })
+  if (live?.room === room) call.set((now) => now && { ...now, loud: room.getActiveDevice('audioinput') === loud, headset: Boolean(headsets) && ![loud, ear].includes(room.getActiveDevice('audioinput')) })
 }
 export async function setLoud(loud: boolean) {
   if (speaker.turn !== turn) speaker = { turn, headsets: '' }
@@ -1544,6 +1560,8 @@ if (window.NacreScreen) {
     // As it begins, the call asks by itself.
     if (live && call.get()?.status !== 'connecting') void headsetAllowed().then(route)
   }
+  // Or while something else was in front, where nobody can be asked.
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && headsetWaited()) window.nacreDevices?.() })
   
   /** The phone's own calls take the microphone, and nobody in this one would know why it's quiet. */
   window.nacrePhoneCall = (on) => {

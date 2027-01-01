@@ -2233,7 +2233,7 @@ impl EventCacheStoreIntegrationTests for DynEventCacheStore {
                 .sender(User::Alice)
                 .text_msg("* comté")
                 .event_id(&EventId::parse(format!("$late{number}:matrix.org")).unwrap())
-                .server_ts(ruma::MilliSecondsSinceUnixEpoch(ruma::UInt::from(4 - number % 4)))
+                .server_ts(ruma::MilliSecondsSinceUnixEpoch(ruma::UInt::from(40 - number % 4 * 10 - number)))
                 .edit(eid2, RoomMessageEventContentWithoutRelation::text_plain("comté"));
             self.save_event(room_id.into(), edit.into_event()).await.unwrap();
         }

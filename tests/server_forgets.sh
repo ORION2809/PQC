@@ -71,10 +71,8 @@ is "$(sql -c 'select count(*) from current_state_delta_stream d where not exists
 is "$(sql -c 'select count(*) from devices where ip is not null and last_seen < (extract(epoch from now()) * 1000)::bigint - 7 * 86400000')" 0 "nothing says where a device was last"
 is "$(sql -c 'select count(*) from user_daily_visits where timestamp < (extract(epoch from now()) * 1000)::bigint - 7 * 86400000')" 0 "nothing says on which days someone used it"
 is "$(find $files -type f | wc -l)" "$(sql -c "select count(*) from local_media_repository m where exists (select 1 from profiles p where p.avatar_url like '%/' || m.media_id) or exists (select 1 from room_memberships r where r.avatar_url like '%/' || m.media_id) or exists (select 1 from room_stats_state r where r.avatar like '%/' || m.media_id)")" "only pictures of people and groups are left"
-still_there() { runuser -u postgres -- psql -qX -c checkpoint; grep -raFlf "$samples" /var/lib/postgresql/*/main/base | wc -l; }
-# Whoever looks at the database at that moment keeps what was deleted in its files until the next night.
-[ "$(still_there)" = 0 ] || { sleep 15; systemctl start nacre-forget; }
-is "$(still_there)" 0 "PostgreSQL's files on the disk don't hold them either"
+runuser -u postgres -- psql -qX -c checkpoint
+is "$(grep -raFlf "$samples" /var/lib/postgresql/*/main/base | wc -l)" 0 "PostgreSQL's files on the disk don't hold them either"
 echo "     in its log of changes, which it writes over by and by: $(grep -raFlf "$samples" /var/lib/postgresql/*/main/pg_wal | wc -l) files"
 echo "Still there: $(sql -c 'select count(*) from users') accounts, $(sql -c 'select count(*) from rooms') chats with $(sql -c "select count(*) from current_state_events where type = 'm.room.member'") memberships, $(sql -c 'select count(*) from e2e_room_keys') sealed keys, $(sql -c 'select count(*) from receipts_linearized') read marks"
 

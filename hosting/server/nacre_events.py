@@ -27,7 +27,8 @@ from synapse.http.server import JsonResource
 from synapse.module_api import DirectServeJsonResource, parse_json_object_from_request
 from synapse.module_api.errors import Codes, SynapseError
 from synapse.rest.client.login import LoginRestServlet
-from synapse.rest.client.room import RoomEventContextServlet, RoomEventServlet
+from synapse.rest.client.relations import RelationPaginationServlet, ThreadsServlet
+from synapse.rest.client.room import RoomEventContextServlet, RoomEventServlet, RoomMessageListRestServlet
 from synapse.spam_checker_api import RegistrationBehaviour
 from synapse.types import UserID
 from synapse.util.async_helpers import Linearizer
@@ -349,20 +350,34 @@ class Events:
             servlet._account_ratelimiter = Tries(api, servlet._account_ratelimiter, "nacre_sign_ins")
 
         LoginRestServlet.__init__ = also_by_network
-        for one in (RoomEventServlet, RoomEventContextServlet):
+        for one in (RoomMessageListRestServlet, RoomEventServlet, RoomEventContextServlet, RelationPaginationServlet, ThreadsServlet):
             one.on_GET = self.only_who_is_in(one.on_GET)
         self.members = api._hs.get_room_member_handler()
         self.count_invite, self.members.ratelimit_invite = self.members.ratelimit_invite, self.only_of_members
         self.set_keys, store.set_e2e_device_keys = store.set_e2e_device_keys, self.since_the_first
 
     def only_who_is_in(self, answer):
-        """Somebody who is only invited is shown as that, and doesn't read along. The other ways are shut in the Caddyfile."""
-        async def on_GET(servlet, request, room_id, event_id):
-            who = await servlet.auth.get_user_by_req(request, allow_guest=True)
-            what, _ = await self.api._store.get_local_current_membership_for_user_in_room(who.user.to_string(), room_id)
-            if what == "invite":
-                raise SynapseError(403, "Accept the invitation first", Codes.FORBIDDEN)
-            return await answer(servlet, request, room_id, event_id)
+        """Somebody who is only invited is shown as that, and doesn't read along. Nor does whoever said no: to Synapse they
+        are like those who left, and it gives them what was written since the invitation. The other ways are shut in the
+        Caddyfile."""
+        store = self.api._store
+
+        async def on_GET(servlet, request, room_id, **names):
+            # Not by the request itself: that takes this only once.
+            who = await servlet.auth.get_user_by_access_token(servlet.auth.get_access_token_from_request(request))
+            who = who.user.to_string()
+            what, _ = await store.get_local_current_membership_for_user_in_room(who, room_id)
+            if what != "join":
+                was_in = {"user_id": who, "room_id": room_id, "membership": "join"}
+                was_in = await store.db_pool.simple_select_onecol("room_memberships", was_in, "event_id", "nacre_was_in")
+                if what == "invite" or not was_in:
+                    raise SynapseError(403, "Only for those who are in the chat", Codes.FORBIDDEN)
+            # Synapse looks only at the chat in the address, and not whether the event is from there.
+            event = names.get("event_id") or names.get("parent_id")
+            event = event and await store.get_event(event, allow_none=True, allow_rejected=True)
+            if event and event.room_id != room_id:
+                raise SynapseError(404, "Event not found.", Codes.NOT_FOUND)
+            return await answer(servlet, request, room_id, **names)
 
         return on_GET
 

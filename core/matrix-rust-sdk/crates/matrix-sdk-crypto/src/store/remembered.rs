@@ -360,7 +360,7 @@ impl Store {
     /// The room keys that don't say who sent them, or that could say what they
     /// like about it, see [`Self::import_from_doubted_backup`].
     pub async fn sessions_without_sender(&self) -> Result<Vec<(OwnedRoomId, String)>> {
-        let sessions = self.get_inbound_group_sessions().await?;
+        let sessions = self.get_inbound_group_sessions_without_sender().await?;
         let doubted = sessions.iter().filter(|session| session.is_doubted());
         Ok(doubted.map(|one| (one.room_id().to_owned(), one.session_id().to_owned())).collect())
     }
