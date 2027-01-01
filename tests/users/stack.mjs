@@ -207,6 +207,8 @@ async function line(ports, seed, port = 0) {
     }
     // 'nolist': only the news fail, each time.
     if (me.mode === 'nolist' && /\/sync(\?|$)/.test(request.url)) { me.counts.nolist = (me.counts.nolist ?? 0) + 1; request.resume(); return void answer.writeHead(500, { 'content-type': 'application/json' }).end('{"errcode":"M_UNKNOWN","error":"Internal server error"}') }
+    // 'nobackup': only the keys that go into the backup don't get there.
+    if (me.mode === 'nobackup' && request.method === 'PUT' && /\/room_keys\/keys/.test(request.url)) { me.counts.nobackup = (me.counts.nobackup ?? 0) + 1; request.resume(); return void answer.writeHead(502, { 'content-type': 'text/html' }).end('<h1>Bad gateway</h1>') }
     // 'nohistory': everything but what was said before.
     if (me.mode === 'busy' && /\/register(\?|$)/.test(request.url)) { request.resume(); return void answer.writeHead(429, { 'content-type': 'application/json' }).end('{"errcode":"M_LIMIT_EXCEEDED","error":"Too Many Requests","retry_after_ms":200}') }
     if (me.mode === 'nohistory' && /\/messages(\?|$)/.test(request.url)) return request.destroy()

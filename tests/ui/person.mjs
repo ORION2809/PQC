@@ -96,7 +96,8 @@ export function words({ app, page, problems, server, back = () => page.evaluate(
     },
     back,
     sees: (text) => page.locator('.bubble', { hasText: text }).last().waitFor(),
-    chat: (name) => page.locator('.chat-list .chat-row', { hasText: name }).first(),
+    // By its name: a group can say under its own that somebody joined.
+    chat: (name) => page.locator('.chat-list .chat-row', { has: page.locator('.chat-top b', { hasText: name }) }).first(),
     shot: (path) => page.screenshot({ path }),
   }
   return me

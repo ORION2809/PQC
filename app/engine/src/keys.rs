@@ -142,7 +142,10 @@ impl Active {
                     let found = backup.restore_one(room, session).await;
                     drop(turn);
                     match found.map_err(Error::from) {
-                        Ok(true) => return missing.is_done(&key),
+                        Ok(true) => {
+                            crate::senders::look();
+                            return missing.is_done(&key);
+                        }
                         Ok(false) => break,
                         Err(error) => {
                             tracing::info!("The backup didn't give a key: {error}");
