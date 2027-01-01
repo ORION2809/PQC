@@ -173,6 +173,10 @@ export function modal(dialog: HTMLDialogElement) {
   }
 }
 
+/** Whether a window lies over the page that stands in this part of it. Such a part must not be `inert`: a file that
+ *  was picked before and comes late opens a window in it, and that couldn't be pressed, nor anything else. */
+export const holdsWindow = (part: Element | null | undefined) => Boolean(part?.querySelector('dialog:modal'))
+
 /** A dialog that keeps the keyboard inside, closes with Escape and gives the focus back. */
 /** `onAside`: what Escape, “Back” and a press beside the window do, when that isn't the same as “Close”. */
 /** `sudden`: as with `Confirm`, for all of its buttons. */

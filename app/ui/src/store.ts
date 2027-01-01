@@ -787,7 +787,19 @@ function nothingGoesThere(room: RoomSummary) {
   if (what) say(`${room.over ? 'You’re no longer in' : 'You deleted'} ${room.direct ? `the chat with ${room.name}` : room.name}, so this isn’t sent: ${what}.`, 'error')
 }
 /** What was said and written in a chat goes from the memory of this window with it. */
+/** What the engine said last about the chats that were open, until the next answer is there. */
+const heard = new Map<string, unknown>()
+export const heardOf = (room: string, what: string) => heard.get(`${room} ${what}`)
+export function keepHeard(room: string, what: string, answer: unknown) {
+  const name = `${room} ${what}`
+  heard.delete(name)
+  heard.set(name, answer)
+  // The lists of people can be long.
+  if (heard.size > 90) heard.delete(heard.keys().next().value!)
+}
+
 function forgetWordsOf(room: string) {
+  for (const name of [...heard.keys()]) if (name.startsWith(`${room} `)) heard.delete(name)
   if (saving?.room === room) {
     clearTimeout(saving.timer)
     saving = null
@@ -872,6 +884,7 @@ function forget() {
   forgetMedia()
   if (saving) clearTimeout(saving.timer)
   saving = null
+  heard.clear()
   drafts.clear()
   answers.clear()
   named.clear()

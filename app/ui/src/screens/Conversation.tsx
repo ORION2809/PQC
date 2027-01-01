@@ -1,6 +1,6 @@
 import { ArrowDown, ArrowLeft, Info, Phone, ShieldAlert, ShieldCheck, Shield, Video, WifiOff } from 'lucide-react'
 import { memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Avatar, Button, Dots, Empty, IconButton, layers, Mark, measured, useEarly, useMatches } from '../parts/basics'
+import { Avatar, Button, Dots, Empty, holdsWindow, IconButton, layers, Mark, measured, useEarly, useMatches } from '../parts/basics'
 import { Boundary } from '../parts/Boundary'
 import { Composer, type Editing } from '../parts/Composer'
 import { Busy, type Called, MessageRow, Note } from '../parts/Message'
@@ -10,7 +10,7 @@ import { countsAsUnread, gist, inOneLine, isBubble, people, day, keysOf, withDay
 import { twins } from '../names'
 import { goesInOrOut, howCallsEnded } from '../ended'
 import { inView, isCovered, OPEN_WINDOWS } from '../system'
-import { type Absence, absences, answerOf, answersNothing, app, attempt, cameAsleep, chats, connection, draftOf, followed, identities, keepAnswer, keyNews, keepDraft, lastSleep, leftOver, loadOlder, markRead, NEW_AT_MOST, notToBeSent, openChat, openRoom, say, shorten, stillWaits, today, typing, useOne, usePart, useStore, waitingVoice, waitsThere, wantedEvent, rooms } from '../store'
+import { type Absence, absences, heardOf, keepHeard, answerOf, answersNothing, app, attempt, cameAsleep, chats, connection, draftOf, followed, identities, keepAnswer, keyNews, keepDraft, lastSleep, leftOver, loadOlder, markRead, NEW_AT_MOST, notToBeSent, openChat, openRoom, say, shorten, stillWaits, today, typing, useOne, usePart, useStore, waitingVoice, waitsThere, wantedEvent, rooms } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
 
@@ -68,8 +68,19 @@ function useKeyNews(info: RoomInfo | null) {
   return seen
 }
 
+/** Begins with what was said when the chat was open the last time. On a slow phone the text box would be there
+ *  first and go away again, under the fingers of whoever began to write, each time that somebody's keys are in doubt. */
+function useHeard<Answer>(room: string, what: string, first: Answer) {
+  const [answer, setAnswer] = useState<Answer>(() => (heardOf(room, what) as Answer | undefined) ?? first)
+  const take = (answer: Answer) => {
+    keepHeard(room, what, answer)
+    setAnswer(answer)
+  }
+  return [answer, take] as const
+}
+
 export function useRoomInfo(room: string) {
-  const [info, setInfo] = useState<RoomInfo | null>(null)
+  const [info, setInfo] = useHeard<RoomInfo | null>(room, 'info', null)
   const seen = useKeyNews(info)
   const load = useAsking(() => run<RoomInfo>('rooms.info', { room }), setInfo)
   useEffect(() => void load(), [room, load, seen])
@@ -83,7 +94,7 @@ type ChangedPerson = { user: string; identity: string; again: boolean; otherwise
 
 /** People in the chat whose security identity changed and wasn't looked at yet. */
 function useChanged(room: string, seen: number) {
-  const [changed, setChanged] = useState<ChangedPerson[]>([])
+  const [changed, setChanged] = useHeard<ChangedPerson[]>(room, 'changed', [])
   const ask = useAsking(() => run<{ people: ChangedPerson[] }>('trust.changed', { room }), ({ people }) => setChanged(people))
   useEffect(() => void ask(), [room, seen, ask])
   return changed
@@ -91,7 +102,7 @@ function useChanged(room: string, seen: number) {
 
 /** People in a group whom nobody let in who belongs there. Only the server says that they’re in it. */
 function useStrangers(room: string, seen: number, newest?: string) {
-  const [strangers, setStrangers] = useState<{ people: string[]; out: string[]; by: Record<string, string> }>({ people: [], out: [], by: {} })
+  const [strangers, setStrangers] = useHeard<{ people: string[]; out: string[]; by: Record<string, string> }>(room, 'strangers', { people: [], out: [], by: {} })
   const ask = useAsking(() => run<{ people: string[]; out?: string[]; by?: Record<string, string> }>('rooms.strangers', { room }), ({ people, out = [], by = {} }) => setStrangers({ people, out, by }))
   useEffect(() => void ask(), [room, seen, newest, ask])
   return strangers
@@ -124,6 +135,12 @@ function OpenChat({ room }: { room: RoomSummary }) {
   // On a narrow screen the details lie over the whole chat, and the keyboard would go on in what nobody sees.
   const narrow = useMatches('(max-width: 760px)')
   const covering = details && narrow
+  const page = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    const look = () => { page.current?.toggleAttribute('inert', covering && !holdsWindow(page.current)) }
+    look()
+    return layers.subscribe(look)
+  }, [covering])
   const [editing, setEditing] = useState<Editing>(null)
   // One that waited gets another name on its way, and it's known by both only for a moment.
   const sentAs = useRef<Item | undefined>(undefined)
@@ -197,7 +214,7 @@ function OpenChat({ room }: { room: RoomSummary }) {
 
   return (
     <>
-      <main className="conversation" inert={covering} aria-label={`Chat with ${room.name}`}>
+      <main ref={page} className="conversation" aria-label={`Chat with ${room.name}`}>
         <header>
           <IconButton icon={ArrowLeft} label="Back to chats" look="back" onClick={() => (history.state?.chat ? history.back() : openRoom.set(null))} />
           <h1><button type="button" className="conversation-title" onClick={() => setDetails(!details)}>

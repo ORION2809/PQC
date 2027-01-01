@@ -22,7 +22,11 @@ async function at(g, room) {
   if (!(await g.enter(room))) throw new Skip('the chat isn’t in the list any more')
   if (!(await until(async () => { const now = await g.look(); return now.draft !== null || now.changed || now.blocked }, 12_000, 80))) throw new Error('the chat has no place to write')
   // A slow phone hears a moment later that someone's identity changed, and takes the box away.
-  if (await g.page.evaluate(() => Boolean(window.NacreScreen))) await wait(1500)
+  if (await g.page.evaluate(() => Boolean(window.NacreScreen))) {
+    const waits = await g.page.evaluate((room) => window.ear.run('trust.changed', { room }).then(({ people }) => people.length, () => 0), room).catch(() => 0)
+    if (waits) await until(async () => (await g.look()).changed, 20_000, 200)
+    else await wait(1500)
+  }
   const now = await g.look()
   if (now.blocked) throw new Skip(`nothing can be written there: ${(await g.page.locator('.blocked').allTextContents()).join(' ').slice(0, 150)}`)
   const strangers = g.page.getByTestId('strangers')

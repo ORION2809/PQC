@@ -1,7 +1,7 @@
 import { ChevronDown, LayoutGrid, Maximize2, MessageCircle, Mic, MicOff, MonitorUp, MonitorX, PhoneOff, Phone, Settings2, ShieldCheck, SwitchCamera, UserRound, Video, VideoOff, WifiOff } from 'lucide-react'
 import { type Track, TrackEvent } from 'livekit-client'
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Avatar, Button, Dialog, layers, letterOf } from '../parts/basics'
+import { Avatar, Button, Dialog, holdsWindow, layers, letterOf } from '../parts/basics'
 import { call, type Call, canShareScreen, choose, chosen, devices, flipCamera, joinCall, leaveCall, type Seat, setCamera, setMic, setScreen } from '../call'
 import { listen, run } from '../engine'
 import { length } from '../format'
@@ -280,9 +280,12 @@ function useCovering() {
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null
     const below = document.querySelector('.home')
-    below?.toggleAttribute('inert', true)
+    const look = () => { below?.toggleAttribute('inert', !holdsWindow(below)) }
+    look()
+    const stop = layers.subscribe(look)
     box.current?.focus()
     return () => {
+      stop()
       below?.toggleAttribute('inert', false)
       giveBack(before)
     }
