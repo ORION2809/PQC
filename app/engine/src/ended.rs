@@ -36,30 +36,75 @@ fn newest_of(room: &RoomId) -> Vec<u8> {
     format!("{NEWEST}{room}").into_bytes()
 }
 
-/// When the newest message of a chat that has an end was written, and when it ends. Once everything
-/// in a chat has ended nothing else says when somebody last wrote there.
-pub(crate) async fn remember_newest(client: &Client, room: &RoomId, sent: u64, end: u64) {
-    if newest_in(client, room)
-        .await
-        .is_some_and(|(at, _)| at >= sent)
-    {
+/// When the newest messages of a chat that have an end were written, and when they end. Once they have
+/// ended nothing else says when somebody last wrote there. It's more than one, because the newest can be taken back.
+pub(crate) async fn remember_newest(
+    client: &Client,
+    room: &RoomId,
+    (id, sent, end): (&EventId, u64, u64),
+) {
+    const KEPT: usize = 5;
+    // They come in from several places at once.
+    static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ONE_AT_A_TIME.lock().await;
+    let mut all = newest_in(client, room).await;
+    let is_known = all.iter().any(|(known, ..)| known.as_deref() == Some(id));
+    if is_known || all.len() >= KEPT && all.iter().all(|(_, at, _)| *at >= sent) {
         return;
     }
-    let value = format!("{sent} {end}").into_bytes();
+    all.push((Some(id.to_owned()), sent, end));
+    all.sort_by_key(|(_, at, _)| std::cmp::Reverse(*at));
+    all.truncate(KEPT);
+    let line = |(id, sent, end): (Option<OwnedEventId>, u64, u64)| {
+        let id = id.map(|id| format!(" {id}")).unwrap_or_default();
+        format!("{sent} {end}{id}")
+    };
+    let value = all.into_iter().map(line).collect::<Vec<_>>().join("\n");
+    let value = value.into_bytes();
     let store = client.state_store();
     if let Err(error) = store.set_custom_value(&newest_of(room), value).await {
         tracing::warn!("When someone last wrote couldn't be saved: {error}");
     }
 }
 
-pub(crate) async fn newest_in(client: &Client, room: &RoomId) -> Option<(u64, u64)> {
+/// The newest first. What an earlier version wrote names no message.
+async fn newest_in(client: &Client, room: &RoomId) -> Vec<(Option<OwnedEventId>, u64, u64)> {
     let saved = client
         .state_store()
         .get_custom_value(&newest_of(room))
         .await;
-    let saved = String::from_utf8(saved.ok().flatten()?).ok()?;
-    let (sent, end) = saved.split_once(' ')?;
-    Some((sent.parse().ok()?, end.parse().ok()?))
+    let saved = saved.ok().flatten().unwrap_or_default();
+    let read = |line: &str| {
+        let mut parts = line.split(' ');
+        let (sent, end) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+        Some((parts.next().and_then(|id| id.try_into().ok()), sent, end))
+    };
+    String::from_utf8_lossy(&saved)
+        .lines()
+        .filter_map(read)
+        .collect()
+}
+
+/// When the newest message was written that disappeared from a chat by itself. One that somebody took
+/// back before its end never did.
+pub(crate) async fn last_that_ended(room: &Room) -> Option<u64> {
+    let now = crate::disappearing::now();
+    for (id, sent, end) in newest_in(&room.client(), room.room_id()).await {
+        if end > now {
+            continue;
+        }
+        let times = match &id {
+            Some(id) => times_of(room, id).await,
+            None => None,
+        };
+        let deleted_at = times.and_then(|times| times["deleted_at"].as_u64());
+        // To the second no device knows the other's time.
+        let was_taken_back = deleted_at.is_some_and(|at| crate::clock::here(at) + 10_000 < end);
+        if !was_taken_back {
+            return Some(sent);
+        }
+    }
+    None
 }
 
 pub(crate) async fn forget_newest(client: &Client, room: &RoomId) {

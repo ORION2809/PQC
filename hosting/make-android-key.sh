@@ -16,29 +16,41 @@ fail() { echo "$*" >&2; exit 1; }
 command -v gh > /dev/null || fail "GitHub's program gh isn't here. Install it from https://cli.github.com and run this again."
 me=$(gh api user --jq .login 2> /dev/null) || fail "Sign in first: gh auth login"
 [ "$(gh api "repos/$repo" --jq .permissions.admin)" = true ] || fail "You're signed in at GitHub as $me, who doesn't own $repo. Use: gh auth switch"
-[ ! -e "$file" ] || fail "There is a key already: $file. It's never made a second time."
-
 umask 077
 work=$(mktemp -d)
 trap 'rm -rf "$work"; unset password' EXIT
-password=$(openssl rand -base64 30 | tr -d '/+=\n' | cut -c1-32)
-export password
-openssl req -x509 -newkey rsa:4096 -sha256 -days 10950 -subj "/CN=Nacre Chat" -keyout "$work/key.pem" -out "$work/cert.pem" -passout env:password 2> /dev/null
-openssl pkcs12 -export -inkey "$work/key.pem" -in "$work/cert.pem" -name nacre -out "$work/nacre-android.p12" -passin env:password -passout env:password
-openssl pkcs12 -in "$work/nacre-android.p12" -passin env:password -nokeys 2> /dev/null | grep 'BEGIN CERTIFICATE' > /dev/null || fail "The key file can't be read back."
-fingerprint=$(openssl x509 -in "$work/cert.pem" -noout -fingerprint -sha256 | cut -d= -f2)
+if [ -e "$file" ]; then
+  # It's never made a second time. But GitHub may not have all of it, if this was stopped half way.
+  echo "There is a key already: $file. GitHub gets it once more."
+  read -r -s -p "Paste its password from your password manager: " password
+  echo
+  export password
+  openssl pkcs12 -in "$file" -passin env:password -nokeys 2> /dev/null > "$work/cert.pem" && grep 'BEGIN CERTIFICATE' "$work/cert.pem" > /dev/null ||
+    fail "That password doesn't open it. If no version of the app was ever signed with this key, move the file somewhere else and run this again."
+  fingerprint=$(openssl x509 -in "$work/cert.pem" -noout -fingerprint -sha256 | cut -d= -f2)
+  before=$(gh variable get ANDROID_FINGERPRINT --repo "$repo" --env release 2> /dev/null || true)
+  [ -z "$before" ] || [ "$before" = "$fingerprint" ] || fail "GitHub knows another key, $before. Nobody could update from one to the other, so nothing was changed."
+else
+  password=$(openssl rand -base64 30 | tr -d '/+=\n' | cut -c1-32)
+  export password
+  openssl req -x509 -newkey rsa:4096 -sha256 -days 10950 -subj "/CN=Nacre Chat" -keyout "$work/key.pem" -out "$work/cert.pem" -passout env:password 2> /dev/null
+  openssl pkcs12 -export -inkey "$work/key.pem" -in "$work/cert.pem" -name nacre -out "$work/nacre-android.p12" -passin env:password -passout env:password
+  openssl pkcs12 -in "$work/nacre-android.p12" -passin env:password -nokeys 2> /dev/null | grep 'BEGIN CERTIFICATE' > /dev/null || fail "The key file can't be read back."
+  fingerprint=$(openssl x509 -in "$work/cert.pem" -noout -fingerprint -sha256 | cut -d= -f2)
 
-mkdir -p "$folder"
-cp "$work/nacre-android.p12" "$file"
-printf %s "$password" | pbcopy
-echo
-echo "1. The password for the key is copied. Save it in your password manager as \"Nacre Android key\"."
-read -r -p "   Press Enter when it's saved. "
-read -r -s -p "2. Paste it here from your password manager, to be sure: " again
-echo
-[ "$again" = "$password" ] || { rm -f "$file"; printf '' | pbcopy; fail "That's another one. Nothing was kept, so run this again."; }
-unset again
-printf '' | pbcopy
+  printf %s "$password" | pbcopy
+  echo
+  echo "1. The password for the key is copied. Save it in your password manager as \"Nacre Android key\"."
+  read -r -p "   Press Enter when it's saved. "
+  read -r -s -p "2. Paste it here from your password manager, to be sure: " again
+  echo
+  [ "$again" = "$password" ] || { printf '' | pbcopy; fail "That's another one. Nothing was kept, so run this again."; }
+  unset again
+  printf '' | pbcopy
+  # Not any earlier: without its password the file is worth nothing.
+  mkdir -p "$folder"
+  cp "$work/nacre-android.p12" "$file"
+fi
 
 # Only a run on main gets the key, and only after you pressed "Approve".
 id=$(gh api user --jq .id)

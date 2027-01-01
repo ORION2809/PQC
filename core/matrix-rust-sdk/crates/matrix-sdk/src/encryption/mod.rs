@@ -697,7 +697,14 @@ impl Client {
         self.encryption().update_state_after_keys_query(&response).await;
         #[cfg(feature = "post-quantum")]
         {
-            self.open_waiting_messages().await;
+            // Whoever asked can stop waiting for this at any moment, when the line breaks or
+            // after some seconds. An Olm message opens only once: left half way, its session
+            // has moved on, and what was in it is on no disk.
+            let client = self.clone();
+            let opening = spawn(async move { client.open_waiting_messages().await });
+            if let Err(error) = opening.await {
+                warn!(?error, "Opening the messages that waited broke off");
+            }
             self.exchange_checked_notes().await;
         }
 

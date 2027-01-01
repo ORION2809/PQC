@@ -822,7 +822,7 @@ mod tests {
         RoomState,
         event_cache::{
             Gap,
-            store::{EventCacheStore as _, MemoryStore},
+            store::{ControlledMemoryStore, EventCacheStore as _, MemoryStore},
         },
         linked_chunk::{ChunkIdentifier, LinkedChunkId, Position, Update},
         locks::Mutex,
@@ -1186,6 +1186,90 @@ mod tests {
         );
         // Nobody asks for more than what was missing.
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+
+    /// The gap is stored, and the deletion that came with it can't be: the disk is
+    /// full at that moment. What was missed comes all the same.
+    #[async_test]
+    async fn test_a_gap_fills_when_a_deletion_beside_it_fails_once() {
+        for good in 0..4 {
+            a_gap_fills_when_one_write_fails(good).await;
+        }
+    }
+
+    async fn a_gap_fills_when_one_write_fails(good: usize) {
+        let server = MatrixMockServer::new().await;
+        let disk = ControlledMemoryStore::new();
+        let store = disk.clone();
+        let client = server
+            .client_builder()
+            .on_builder(|builder| {
+                builder.with_enable_automatic_back_pagination(true).store_config(
+                    StoreConfig::new(CrossProcessLockConfig::multi_process("full"))
+                        .event_cache_store(store),
+                )
+            })
+            .build()
+            .await;
+        let cache = client.event_cache().unwrap();
+        let room_id: &RoomId = TestRoom::Default.into();
+        let f = EventFactory::new().room(room_id).sender(client.user_id().unwrap());
+        let message = |id: &str| f.text_msg(id).event_id(&EventId::parse(id).unwrap());
+
+        let known = JoinedRoomBuilder::new(room_id).add_timeline_event(message("$1"));
+        server.sync_room(&client, known).await;
+
+        server
+            .mock_room_messages()
+            .match_from("missed")
+            .ok(RoomMessagesResponseTemplate::default().end_token("before").events(vec![
+                message("$2").into_raw_timeline(),
+                message("$1").into_raw_timeline(),
+            ]))
+            .mount()
+            .await;
+        disk.fail_one_write_after(Some(good));
+        let news = || {
+            JoinedRoomBuilder::new(room_id)
+                .set_timeline_limited()
+                .set_timeline_prev_batch("missed")
+                .add_timeline_event(message("$4"))
+                .add_timeline_event(
+                    f.redaction(event_id!("$1")).event_id(event_id!("$3")),
+                )
+        };
+        let taken_in = {
+            let answer = server.mock_sync().ok(|answer| {
+                answer.add_joined_room(news());
+            });
+            let _scope = answer.mount_as_scoped().await;
+            client.sync_once(Default::default()).await.is_ok()
+        };
+        // The same comes again when it couldn't be taken in.
+        if !taken_in {
+            server.sync_room(&client, news()).await;
+        }
+
+        let mut stored = Vec::new();
+        for _ in 0..200 {
+            stored = cache.stored_events(room_id).await.unwrap();
+            let gone = stored.iter().any(|event| event.raw().deserialize().unwrap().is_redacted());
+            if stored.len() == 4 && gone {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        stored.sort_by_key(|event| event.event_id().map(ToOwned::to_owned));
+        let left = stored.iter().map(|event| {
+            let event = event.raw().deserialize().unwrap();
+            (event.event_id().as_str().to_owned(), event.is_redacted())
+        });
+        assert_eq!(
+            left.collect::<Vec<_>>(),
+            [("$1", true), ("$2", false), ("$3", false), ("$4", false)]
+                .map(|(id, gone)| (id.to_owned(), gone)),
+            "after {good} good writes"
+        );
     }
 
     /// A device that was away from a busy chat for long misses more than one run

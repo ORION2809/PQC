@@ -135,6 +135,10 @@ pub struct RoomEventCacheState {
 
     /// Not part of the upstream SDK: the unread events that aren't in memory.
     unread_before: Option<UnreadBefore>,
+
+    /// Not part of the upstream SDK: when more was asked for to count what is
+    /// unread before a gap.
+    asked_for_unread: Option<Instant>,
 }
 
 /// Not part of the upstream SDK: how long a room counts as one that
@@ -247,6 +251,7 @@ impl RoomEventCacheState {
             subscribers_handle: Default::default(),
             back_pagination_queue,
             unread_before: None,
+            asked_for_unread: None,
         })
     }
 
@@ -1203,8 +1208,17 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         // Update the store.
         self.propagate_changes().await?;
 
-        // Post-process newly inserted events.
-        self.post_process_upserted_events(events.iter(), read_receipt_event.as_ref()).await?;
+        // Not part of the upstream SDK, which has no such queue. Before anything else can fail: the
+        // gap is stored by now, and if this answer comes once more, it brings nothing new.
+        if let Some(event_id) = last_before
+            && let Some(queue) = &self.state.back_pagination_queue
+        {
+            queue.fill_gap(&self.state.room_id, &event_id);
+        }
+
+        // Post-process newly inserted events. If that fails, the same answer comes again.
+        let processed =
+            self.post_process_upserted_events(events.iter(), read_receipt_event.as_ref()).await;
 
         if timeline.limited && has_new_gap {
             // If there was a previous batch token for a limited timeline,
@@ -1220,13 +1234,10 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
             self.state.unread_before = unread
                 .and_then(|unread| self.state.unread_out_of_memory(&unread))
                 .map(UnreadBefore::with_gap);
+            self.state.asked_for_unread = None;
         }
 
-        if let Some(event_id) = last_before
-            && let Some(queue) = &self.state.back_pagination_queue
-        {
-            queue.fill_gap(&self.state.room_id, &event_id);
-        }
+        processed?;
 
         let timeline_event_diffs = self.room_linked_chunk.updates_as_vector_diffs();
         note_shape(&self.state.room_id, &self.state.room_linked_chunk);
@@ -1386,6 +1397,20 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         let mut read_receipts = prev_read_receipts.clone();
 
         let client = room.client();
+        /// With each message in a busy group that nobody reads, up to twenty pieces
+        /// of its history would be loaded again, and go out of memory again.
+        const ASKS_AGAIN: std::time::Duration = std::time::Duration::from_secs(60);
+
+        let may_ask = {
+            let just_asked =
+                self.state.asked_for_unread.is_some_and(|asked| asked.elapsed() < ASKS_AGAIN);
+            let has_gap = self.state.unread_before.as_ref().is_some_and(UnreadBefore::has_gap);
+            let may_ask = !(just_asked && has_gap);
+            if may_ask && has_gap {
+                self.state.asked_for_unread = Some(Instant::now());
+            }
+            may_ask
+        };
         let event_filter = RoomReadReceiptEventFilter::new(&self.state, &client);
 
         compute_unread_counts(
@@ -1398,11 +1423,12 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
             self.state.back_pagination_queue.as_ref().filter(|_| {
                 receipt_event.is_some()
                     || !prev_read_receipts.pending.is_empty()
-                    || !self
-                        .state
-                        .unread_before
-                        .as_ref()
-                        .is_some_and(|before| before.fits(&self.state.room_linked_chunk))
+                    || may_ask
+                        && !self
+                            .state
+                            .unread_before
+                            .as_ref()
+                            .is_some_and(|before| before.fits(&self.state.room_linked_chunk))
             }),
         )
         .await;

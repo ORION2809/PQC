@@ -1,9 +1,8 @@
 // Starts the real interface for one person and gives short words for what they do.
-import { mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { electron } from './electron.mjs'
+import { passing } from '../passing.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
@@ -25,7 +24,7 @@ export async function person(profile, size = DESKTOP, server = SERVER) {
   const swipes = process.env.NACRE_SWIPE && size === PHONE
   const { app, page } = await electron({
     args: ['--no-sandbox', ...(process.env.NACRE_TEST_ANY_CERTIFICATE ? ['--ignore-certificate-errors'] : []), ...(swipes ? ['--user-agent=iPhone'] : []), join(here, 'window.cjs')],
-    env: { ...process.env, NACRE_WINDOW_DATA: mkdtempSync(join(tmpdir(), 'nacre-window-')), NACRE_WINDOW_SIZE: size, NACRE_WINDOW_URL: `${BRIDGE}/?profile=${profile}` },
+    env: { ...process.env, NACRE_WINDOW_DATA: passing('nacre-window'), NACRE_WINDOW_SIZE: size, NACRE_WINDOW_URL: `${BRIDGE}/?profile=${profile}` },
   })
   page.setDefaultTimeout(process.env.NACRE_PHONE === 'ios' ? 90_000 : 30_000)
   // Web views on phones that are some years old encrypt media in another way.

@@ -1154,7 +1154,9 @@ impl Engine {
                     () = tokio::time::sleep(pause), if only_some => all = true,
                     () = CATCHES_UP.notified() => (),
                 }
-                tokio::time::sleep(Duration::from_millis(60)).await;
+                // The whole list goes out, and with very many chats that is a lot for one message.
+                let gathers = u64::try_from(6 * many).unwrap_or(240).clamp(60, 240);
+                tokio::time::sleep(Duration::from_millis(gathers)).await;
                 loop {
                     match changes.try_recv() {
                         Ok(change) => drop(changed.insert(change.room_id)),
@@ -2964,10 +2966,16 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
             };
             let name = names::of(room, &sender, name);
             let is_twin = !is_own && has_a_twin(room, &sender, name.as_deref()).await;
-            let value = json!({
+            let mut value = json!({
                 "own": is_own, "sender": sender, "name": name, "twin": is_twin, "content": content,
             });
-            (value, Some(timestamp.get().into()))
+            let mut at: u64 = timestamp.get().into();
+            // New words for what was said last week don't make it today's.
+            if let Some(first) = said_first(room).await {
+                value["changed_at"] = json!(crate::disappearing::sane(at));
+                at = first;
+            }
+            (value, Some(at))
         }
         LatestEventValue::Local {
             timestamp,
@@ -2989,13 +2997,9 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
         // On a new device nothing is known of a chat in which nobody wrote for a month. The server deleted it.
         _ => (Value::Null, recency.or(came_in(room).await)),
     };
-    // Nothing that somebody wrote is here any more. A chat that was used yesterday isn't as old as
-    // the day on which this person came into it.
-    let of_nobody = ["membership", "profile", "state"];
-    let kind = value["content"]["kind"].as_str();
-    if kind.is_none_or(|kind| of_nobody.contains(&kind))
-        && let Some((sent, end)) = ended::newest_in(&room.client(), room.room_id()).await
-        && end <= crate::disappearing::now()
+    // The newest that somebody wrote isn't here any more. A chat that was used yesterday isn't as old as what is
+    // left in it, nor as the day on which this person came into it.
+    if let Some(sent) = ended::last_that_ended(room).await
         && at.is_none_or(|at| at < sent)
     {
         let gone = json!({ "own": false, "content": { "kind": "disappeared" } });
@@ -3022,6 +3026,16 @@ fn only_a_line(content: &mut Value) {
     }
 }
 
+/// When the message was written whose change is the newest thing in a chat.
+async fn said_first(room: &Room) -> Option<u64> {
+    let BaseLatest::Remote(event) = std::ops::Deref::deref(room).latest_event() else {
+        return None;
+    };
+    let first = timeline::changes(event.raw())?;
+    let first = crate::disappearing::on_this_device(room, &first).await?;
+    first.timestamp().map(|at| at.get().into())
+}
+
 /// When this person came into a chat.
 async fn came_in(room: &Room) -> Option<u64> {
     let kind = StateEventType::RoomMember;
@@ -3032,6 +3046,15 @@ async fn came_in(room: &Room) -> Option<u64> {
     let Ok(Some(Sync(own))) = own else {
         return None;
     };
+    // A new name or picture is written into every chat, and they were there before.
+    let unsigned = own.get_field::<Value>("unsigned").ok().flatten();
+    if unsigned.is_some_and(|unsigned| unsigned["prev_content"]["membership"] == "join") {
+        let begun = room.get_state_event(StateEventType::RoomCreate, "").await;
+        let Ok(Some(Sync(begun))) = begun else {
+            return None;
+        };
+        return begun.get_field("origin_server_ts").ok().flatten();
+    }
     own.get_field("origin_server_ts").ok().flatten()
 }
 

@@ -20,7 +20,7 @@ use std::{
 pub use matrix_sdk_base::latest_event::{LatestEventValue, LocalLatestEventValue};
 use matrix_sdk_base::{deserialized_responses::TimelineEvent, store::SerializableEventContent};
 use ruma::{
-    MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedTransactionId, TransactionId, UserId,
+    OwnedEventId, OwnedTransactionId, TransactionId, UserId,
     events::{
         AnyMessageLikeEventContent, AnySyncStateEvent, AnySyncTimelineEvent, SyncStateEvent,
         relation::Replacement,
@@ -92,7 +92,10 @@ impl Builder {
                         current_value_must_be_erased: erased,
                         edited_event_id,
                     }) => {
-                        current_value_must_be_erased = erased;
+                        // Not as in the upstream SDK, where the last one that
+                        // was looked at decided: an older event doesn't bring
+                        // back what was deleted.
+                        current_value_must_be_erased |= erased;
 
                         if let Some(edited_event_id) = edited_event_id {
                             // This is an edit. Whether it's valid can only be said
@@ -178,12 +181,18 @@ impl Builder {
                         Ok(content) => {
                             // Not part of the upstream SDK: it was queued before
                             // this app started, and is here already.
-                            if let Some(position) =
-                                buffer_of_values_for_local_events.position(transaction_id)
+                            if buffer_of_values_for_local_events
+                                .position(transaction_id)
+                                .is_some()
                             {
-                                return Some(
-                                    buffer_of_values_for_local_events.buffer[position].1.clone(),
-                                );
+                                return Self::new_local_or_remote(
+                                    buffer_of_values_for_local_events,
+                                    room_event_cache,
+                                    current_event,
+                                    own_user_id,
+                                    power_levels,
+                                )
+                                .await;
                             }
 
                             // Not part of the upstream SDK: new words for what the
@@ -210,7 +219,7 @@ impl Builder {
                             .is_break()
                             {
                                 let local_value = LocalLatestEventValue {
-                                    timestamp: MilliSecondsSinceUnixEpoch::now(),
+                                    timestamp: crate::server_clock::there(),
                                     content: serialized_event_content.clone(),
                                 };
 
@@ -288,13 +297,18 @@ impl Builder {
             // a new one.
             RoomSendQueueUpdate::SentEvent { transaction_id, event_id } => {
                 if let Some(position) = buffer_of_values_for_local_events.position(transaction_id) {
+                    // Not part of the upstream SDK: new words stand where the
+                    // old ones stood, and not above what came after them.
+                    let is_edit =
+                        buffer_of_values_for_local_events.edited.contains_key(transaction_id);
                     let (_, value) = buffer_of_values_for_local_events.remove(position);
+                    let is_over = is_edit && current_event.timestamp() > value.timestamp();
 
                     // The sent event is the last of the buffer. Let's compute a
                     // proper “detached” one if and only if the sent one was the
                     // last local one: not from the buffer, not from the Event
                     // Cache!.
-                    if buffer_of_values_for_local_events.last().is_none() {
+                    if !is_over && buffer_of_values_for_local_events.last().is_none() {
                         // Try to resolve to a remote value from the event cache
                         // first. The remote echo might already have been
                         // processed before we get here.
@@ -316,7 +330,16 @@ impl Builder {
                             | LatestEventValue::LocalCannotBeSent(local_value)
                             // Technically impossible, but it's not harmful to handle this that way.
                             | LatestEventValue::LocalHasBeenSent { value: local_value, .. } => {
-                                return Some(LatestEventValue::LocalHasBeenSent { event_id: event_id.clone(), value: local_value })
+                                // Not part of the upstream SDK: it counts from
+                                // when it got there, which can be much later
+                                // than when it was written.
+                                let timestamp = if is_edit {
+                                    local_value.timestamp
+                                } else {
+                                    crate::server_clock::there().max(local_value.timestamp)
+                                };
+                                let value = LocalLatestEventValue { timestamp, ..local_value };
+                                return Some(LatestEventValue::LocalHasBeenSent { event_id: event_id.clone(), value })
                             }
                             LatestEventValue::Remote(_) | LatestEventValue::RemoteInvite { .. } | LatestEventValue::None => unreachable!("Impossible to get a remote `LatestEventValue`"),
                         };
@@ -449,10 +472,9 @@ impl Builder {
         let local = buffer_of_values_for_local_events.last().map(|(_, value)| value.clone());
 
         // Not part of the upstream SDK: what couldn't be sent stays until somebody does
-        // something about it. What others wrote since then is newer.
-        if let Some(value) = local
-            && let LatestEventValue::LocalCannotBeSent(_) = value
-        {
+        // something about it, and a large file is on its way for minutes. What others
+        // wrote since then is newer.
+        if let Some(value) = local {
             let time = value.timestamp();
             let remote = Self::new_remote(
                 room_event_cache,
@@ -466,8 +488,6 @@ impl Builder {
             .filter(|remote| remote.timestamp() > time);
 
             Some(remote.unwrap_or(value))
-        } else if let Some((_, value)) = buffer_of_values_for_local_events.last() {
-            Some(value.clone())
         } else {
             Self::new_remote(
                 room_event_cache,
@@ -537,6 +557,32 @@ fn new_words(
     Some((event_id.clone(), value))
 }
 
+/// Not part of the upstream SDK: the same for an edit that waits since before
+/// this app started. Its words are what the list showed then, and nothing says
+/// any more for which event.
+fn same_words(
+    edit: &AnyMessageLikeEventContent,
+    serialized: &SerializableEventContent,
+    current: &LatestEventValue,
+) -> Option<(OwnedEventId, LatestEventValue)> {
+    let AnyMessageLikeEventContent::RoomMessage(RoomMessageEventContent {
+        relates_to: Some(Relation::Replacement(Replacement { event_id, .. })),
+        ..
+    }) = edit
+    else {
+        return None;
+    };
+    let (LatestEventValue::LocalIsSending(shown) | LatestEventValue::LocalCannotBeSent(shown)) =
+        current
+    else {
+        return None;
+    };
+    let words: serde_json::Value = serialized.raw().0.get_field("m.new_content").ok()??;
+    let shown_words: serde_json::Value = shown.content.raw().0.deserialize_as_unchecked().ok()?;
+    (words == shown_words)
+        .then(|| (event_id.clone(), LatestEventValue::LocalIsSending(shown.clone())))
+}
+
 /// A buffer of the current [`LatestEventValue`] computed for local events seen
 /// by the send queue. It is used by
 /// [`LatestEvent::buffer_of_values_for_local_events`].
@@ -588,21 +634,35 @@ impl BufferOfValuesForLocalEvents {
 
     /// Not part of the upstream SDK: what the send queue holds from before this
     /// app started, or before it was locked.
-    pub fn fill(&mut self, echoes: Vec<LocalEcho>) {
+    /// `current` is what the list shows.
+    pub fn fill(&mut self, echoes: Vec<LocalEcho>, current: &LatestEventValue) {
         for LocalEcho { transaction_id, content } in echoes {
             let LocalEchoContent::Event { serialized_event, send_handle, send_error } = content
             else {
                 continue;
             };
-            let suits = serialized_event
-                .deserialize()
-                .is_ok_and(|content| filter_any_message_like_event_content(content, None).is_break());
-            if !suits || self.position(&transaction_id).is_some() {
+            let Ok(content) = serialized_event.deserialize() else { continue };
+            if self.position(&transaction_id).is_some() {
                 continue;
             }
-            let value = LocalLatestEventValue {
-                timestamp: send_handle.created_at,
-                content: serialized_event,
+            let value = if let Some((edited, value)) =
+                new_words(&content, &serialized_event, current, self)
+                    .or_else(|| same_words(&content, &serialized_event, current))
+            {
+                self.edited.insert(transaction_id.clone(), edited);
+                let (LatestEventValue::LocalIsSending(value)
+                | LatestEventValue::LocalCannotBeSent(value)) = value
+                else {
+                    continue;
+                };
+                value
+            } else if filter_any_message_like_event_content(content, None).is_break() {
+                LocalLatestEventValue {
+                    timestamp: crate::server_clock::there_at(send_handle.created_at),
+                    content: serialized_event,
+                }
+            } else {
+                continue;
             };
             let value = match send_error {
                 Some(_) => LatestEventValue::LocalCannotBeSent(value),

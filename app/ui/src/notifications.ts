@@ -123,7 +123,7 @@ export function useNotifications(state: AppState) {
         else if (isNew && (room.invited || at !== (room.at ?? 0)) && isForNow(room)) announce(room, me)
         else if (isNew && room.preview?.own && room.unread > (old?.unread ?? 0)) lookAgain(room.id, me)
         // A correction makes no sound. A phone would make one, so there the first words stay.
-        else if (!PHONE && !later.has(room.id) && at !== undefined && at < (room.at ?? 0) && room.preview?.content.edited && notify.get().show_content && isForNow(room)) show(room, me, true)
+        else if (!PHONE && !later.has(room.id) && at !== undefined && (shown.get(room.id)?.changed ?? at) < (room.preview?.changed_at ?? 0) && room.preview?.content.edited && notify.get().show_content && isForNow(room)) show(room, me, true)
       }
       before = new Map(list.map((room) => [room.id, room]))
     })
@@ -293,11 +293,11 @@ function show(room: RoomSummary, me: string, quiet = false) {
       ? `${room.preview?.content.kind === 'message' ? wrote(room, room.preview) : ''}${gist(room.preview?.content, me, room.preview?.sender, room.preview?.name)}`
       : 'New message'
   const close = post(room, body, room.id, quiet)
-  if (close) shown.set(room.id, { at: room.at ?? 0, close })
+  if (close) shown.set(room.id, { at: room.at ?? 0, changed: room.preview?.changed_at, close })
 }
 
 /** The last notification of each chat, and when what it says was written. */
-const shown = new Map<string, { at: number; close: () => void }>()
+const shown = new Map<string, { at: number; changed?: number; close: () => void }>()
 
 function takeBack(room: string) {
   shown.get(room)!.close()

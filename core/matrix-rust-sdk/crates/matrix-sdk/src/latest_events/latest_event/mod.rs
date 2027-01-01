@@ -106,7 +106,10 @@ impl LatestEvent {
         let Some(room) = self.weak_room.get() else { return };
 
         match room.send_queue().subscribe().await {
-            Ok((echoes, _)) => self.buffer_of_values_for_local_events.fill(echoes),
+            Ok((echoes, _)) => {
+                let current = self.current_value.get().await;
+                self.buffer_of_values_for_local_events.fill(echoes, &current);
+            }
             Err(error) => warn!("What waits to be sent can't be read: {error}"),
         }
     }
@@ -142,17 +145,6 @@ impl LatestEvent {
         // from the send queue)?
         let last_local = self.buffer_of_values_for_local_events.last_value().cloned();
 
-        if matches!(
-            last_local,
-            Some(LatestEventValue::LocalIsSending(_) | LatestEventValue::LocalHasBeenSent { .. })
-        ) {
-            // In this case, we don't overwrite the current value with a newly
-            // computed one from the event cache.
-            self.bring_back_local(last_local).await;
-
-            return NeedMoreEvents::No;
-        }
-
         let current_event = self.current_value.get().await;
         let (new_value, need_more_events) = Builder::new_remote(
             room_event_cache,
@@ -166,15 +158,25 @@ impl LatestEvent {
         trace!(value = ?new_value, ?need_more_events, "Computed a remote `LatestEventValue`");
 
         // Not part of the upstream SDK: one that can't be sent stays until
-        // somebody does something about it. What others say after it is newer,
-        // and would never show otherwise.
+        // somebody does something about it, and a large file is on its way for
+        // minutes. What others say after it is newer, and would never show
+        // otherwise.
         if let Some(local) = &last_local
             && new_value.as_ref().and_then(|new| new.timestamp()) <= local.timestamp()
         {
-            if new_value.is_some() {
+            let (is_local, is_gone) = {
+                let current = self.current_value.read().await;
+                let is_gone = matches!(
+                    &*current,
+                    LatestEventValue::None | LatestEventValue::RemoteInvite { .. }
+                );
+                (current.is_local(), is_gone)
+            };
+            // An invitation to a room that the user has been in before replaces
+            // everything. Once they are there again, what they have tried to
+            // send counts again.
+            if !is_local && (is_gone || new_value.is_some()) {
                 self.update(local.clone()).await;
-            } else {
-                self.bring_back_local(last_local).await;
             }
 
             return need_more_events;
@@ -185,20 +187,6 @@ impl LatestEvent {
         }
 
         need_more_events
-    }
-
-    /// Not part of the upstream SDK: an invitation to a room that the user has
-    /// been in before replaces everything. Once they are there again, what they
-    /// have tried to send counts again.
-    async fn bring_back_local(&mut self, last_local: Option<LatestEventValue>) {
-        let is_gone = matches!(
-            self.current_value.read().await.deref(),
-            LatestEventValue::None | LatestEventValue::RemoteInvite { .. }
-        );
-
-        if is_gone && let Some(last_local) = last_local {
-            self.update(last_local).await;
-        }
     }
 
     /// Update the inner latest event value, based on the send queue
@@ -316,6 +304,10 @@ impl LatestEvent {
                     _,
                     LatestEventValue::LocalIsSending(_) | LatestEventValue::LocalCannotBeSent(_),
                 ) => true,
+
+                // Not part of the upstream SDK: the same event as the server
+                // has it. It knows when it came there, and when it ends.
+                (LatestEventValue::LocalHasBeenSent { .. }, LatestEventValue::Remote(_)) => true,
 
                 // If both event IDs are known, do an update if they're
                 // different. If either is unknown, the two values cannot be
@@ -893,6 +885,117 @@ mod tests_latest_event {
         assert_matches!(latest_event.current_value.get().await, LatestEventValue::Remote(value) => {
             assert_eq!(value.event_id(), Some(event_id!("$after")));
         });
+    }
+
+    /// A large file is on its way for minutes. What others say meanwhile shows,
+    /// and once the file is there, it counts from then.
+    #[async_test]
+    async fn test_what_others_say_shows_while_a_file_goes_out() {
+        crate::server_clock::is_the_same_for_tests();
+        let room_id = room_id!("!r0");
+        let me = user_id!("@me:localhost");
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let f = EventFactory::new().room(room_id).sender(user_id!("@mnt_io:matrix.org"));
+        let room = server.sync_joined_room(&client, room_id).await;
+        let (cache, _drop_handles) = client.event_cache().unwrap().room(room_id).await.unwrap();
+        let mut latest_event = With::inner(LatestEvent::new(
+            &WeakRoom::new(client.downgrade(), room_id.to_owned()),
+            None,
+        ));
+        let queue = client.send_queue().for_room(room);
+        let transaction_id = OwnedTransactionId::from("txnid0");
+        let content = new_local_echo_content(&queue, &transaction_id, "a film");
+        let echo = LocalEcho { transaction_id: transaction_id.clone(), content };
+        let update = RoomSendQueueUpdate::NewLocalEvent(echo);
+        latest_event.update_with_send_queue(&update, &cache, me, None).await;
+        latest_event.update_with_event_cache(&cache, me, None).await;
+        assert_matches!(
+            latest_event.current_value.get().await,
+            LatestEventValue::LocalIsSending(_)
+        );
+
+        // Somebody says something.
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let said_at = MilliSecondsSinceUnixEpoch::now();
+        let said = f.text_msg("hello").event_id(event_id!("$said")).server_ts(said_at);
+        server
+            .sync_room(&client, JoinedRoomBuilder::new(room_id).add_timeline_event(said))
+            .await;
+        latest_event.update_with_event_cache(&cache, me, None).await;
+        assert_matches!(latest_event.current_value.get().await, LatestEventValue::Remote(value) => {
+            assert_eq!(value.event_id(), Some(event_id!("$said")));
+        });
+
+        // The file is there.
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let film = owned_event_id!("$film");
+        let update = RoomSendQueueUpdate::SentEvent { transaction_id, event_id: film.clone() };
+        latest_event.update_with_send_queue(&update, &cache, me, None).await;
+        let sent = latest_event.current_value.get().await;
+        assert_matches!(sent, LatestEventValue::LocalHasBeenSent { .. });
+        assert!(sent.timestamp() > Some(said_at));
+
+        // The server's own time is the one that stays, and with the event comes
+        // when it ends.
+        let at = MilliSecondsSinceUnixEpoch((u64::from(said_at.get()) + 7_000).try_into().unwrap());
+        let film = f.text_msg("a film").sender(me).event_id(&film).server_ts(at);
+        server
+            .sync_room(&client, JoinedRoomBuilder::new(room_id).add_timeline_event(film))
+            .await;
+        latest_event.update_with_event_cache(&cache, me, None).await;
+        let there = latest_event.current_value.get().await;
+        assert_matches!(there, LatestEventValue::Remote(_));
+        assert_eq!(there.timestamp(), Some(at));
+    }
+
+    /// New words that wait to be sent still show after the app was started again.
+    #[async_test]
+    async fn test_a_waiting_edit_shows_after_a_start() {
+        use ruma::events::{
+            AnyMessageLikeEventContent,
+            room::message::{ReplacementMetadata, RoomMessageEventContent},
+        };
+
+        let room_id = room_id!("!r0");
+        let me = user_id!("@me:localhost");
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let f = EventFactory::new().room(room_id).sender(me);
+        let said = f.text_msg("old words").event_id(event_id!("$said"));
+        let room = server
+            .sync_room(&client, JoinedRoomBuilder::new(room_id).add_timeline_event(said))
+            .await;
+        let (cache, _drop_handles) = client.event_cache().unwrap().room(room_id).await.unwrap();
+        let weak_room = WeakRoom::new(client.downgrade(), room_id.to_owned());
+        let mut latest_event = With::inner(LatestEvent::new(&weak_room, None));
+        latest_event.update_with_event_cache(&cache, me, None).await;
+        let time = latest_event.current_value.get().await.timestamp();
+
+        let queue = room.send_queue();
+        queue.set_enabled(false);
+        let (_, mut updates) = queue.subscribe().await.unwrap();
+        let edit = RoomMessageEventContent::text_plain("new words")
+            .make_replacement(ReplacementMetadata::new(event_id!("$said").to_owned(), None));
+        queue.send(AnyMessageLikeEventContent::RoomMessage(edit)).await.unwrap();
+        let update = updates.recv().await.unwrap();
+        latest_event.update_with_send_queue(&update, &cache, me, None).await;
+        let shows = async |latest_event: &LatestEvent| {
+            let value = latest_event.current_value.get().await;
+            assert_eq!(value.timestamp(), time);
+            assert_matches!(value, LatestEventValue::LocalIsSending(value) => {
+                let content = value.content.deserialize().unwrap();
+                assert_matches!(content, AnyMessageLikeEventContent::RoomMessage(message) => {
+                    assert_eq!(message.body(), "new words");
+                });
+            });
+        };
+        shows(&latest_event).await;
+
+        // The app starts again, and something happens in the chat.
+        let mut latest_event = With::inner(LatestEvent::new(&weak_room, None));
+        latest_event.update_with_event_cache(&cache, me, None).await;
+        shows(&latest_event).await;
     }
 
     /// A message was sent, and more was said at once than the channel holds.

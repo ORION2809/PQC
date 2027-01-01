@@ -283,6 +283,15 @@ pub(crate) fn of_a_store(error: &(dyn std::error::Error + 'static)) -> Error {
     if lost {
         return VaultError::Damaged.into();
     }
+    let newer = std::iter::successors(Some(error), |error| error.source())
+        .any(|error| error.to_string().contains("from a newer version"));
+    if newer {
+        tracing::warn!("{error}");
+        return Error::new(
+            "storage",
+            "A newer version of Nacre was used on this device. Your chats are all there. Install the newest version to open them.",
+        );
+    }
     tracing::warn!("The databases don't open right now: {error}");
     Error::new(
         "storage",
@@ -424,6 +433,14 @@ mod tests {
         assert_eq!(why("database disk image is malformed"), "damaged");
         assert_eq!(why("disk I/O error"), "storage");
         assert_eq!(why("unable to open database file"), "storage");
+        let newer = std::io::Error::other(
+            "The database is from a newer version: 30, and this one knows 22",
+        );
+        assert!(
+            of_a_store(&Outside(newer))
+                .message
+                .starts_with("A newer version")
+        );
     }
 
     #[test]

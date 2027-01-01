@@ -713,6 +713,12 @@ pub(crate) trait SqliteKeyValueStoreAsyncConnExt: SqliteAsyncConnExt {
     /// Clears the given value for the given key.
     async fn clear_kv(&self, key: &str) -> rusqlite::Result<()>;
 
+    /// Get the version of the database, if this code knows it.
+    async fn known_db_version(&self, newest: u8) -> Result<u8, OpenStoreError> {
+        let version = self.db_version().await?;
+        if version > newest { Err(OpenStoreError::NewerVersion(version, newest)) } else { Ok(version) }
+    }
+
     /// Get the version of the database.
     async fn db_version(&self) -> Result<u8, OpenStoreError> {
         let kv_exists = self.kv_table_exists().await.map_err(OpenStoreError::LoadVersion)?;

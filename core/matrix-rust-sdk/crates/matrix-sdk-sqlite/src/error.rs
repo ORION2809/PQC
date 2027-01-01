@@ -52,6 +52,11 @@ pub enum OpenStoreError {
     #[error("Invalid database version")]
     InvalidVersion,
 
+    /// Not part of the upstream SDK, which goes on with tables that it doesn't
+    /// know: a later version of the app has written this database.
+    #[error("The database is from a newer version: {0}, and this one knows {1}")]
+    NewerVersion(u8, u8),
+
     /// Failed to apply migrations.
     #[error("Failed to run migrations: {0}")]
     Migration(#[from] Error),

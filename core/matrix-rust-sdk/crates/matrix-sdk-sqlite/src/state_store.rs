@@ -77,6 +77,8 @@ mod keys {
 
 /// The filename used for the SQLITE database file used by the state store.
 pub const DATABASE_NAME: &str = "matrix-sdk-state.sqlite3";
+/// The last one that `run_migrations` makes.
+const DATABASE_VERSION: u8 = 18;
 
 /// An SQLite-based state store.
 #[derive(Clone)]
@@ -170,7 +172,7 @@ impl SqliteStateStore {
 
         conn.enable_incremental_auto_vacuum().await?;
 
-        let mut version = conn.db_version().await?;
+        let mut version = conn.known_db_version(DATABASE_VERSION).await?;
 
         if version == 0 {
             init(&conn).await?;

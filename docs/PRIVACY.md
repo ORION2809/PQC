@@ -15,7 +15,8 @@ nowhere else, and never the same as the recovery key.
 ## On the device
 
 All chats with their pictures and files, keys and settings. This is where the history lives. Everything but the theme and similar settings is
-encrypted with a secret from the system's own key storage. Signing out deletes it.
+encrypted with a secret from the system's own key storage. Signing out deletes it. Removing the app from a computer doesn't:
+whoever installs it there again finds the chats open, so sign out first. On a phone, removing the app deletes them.
 Whoever can read the disk without that secret still sees when the app was used, how many and how large the pictures and
 files are, and how often somebody tried a wrong passcode. What was deleted is gone from the files for whoever has the secret, too, but
 the encrypted bytes can stay in parts of the disk that nothing uses any more. The encrypted part also keeps the names of

@@ -73,12 +73,18 @@ pub fn ahead() -> Option<i64> {
 /// What the server writes on an event that it gets now, as far as this device
 /// can tell. A difference that no time zone explains isn't believed.
 pub(crate) fn there() -> ruma::MilliSecondsSinceUnixEpoch {
+    there_at(ruma::MilliSecondsSinceUnixEpoch::now())
+}
+
+/// The same for a time that this device wrote down.
+pub(crate) fn there_at(
+    here: ruma::MilliSecondsSinceUnixEpoch,
+) -> ruma::MilliSecondsSinceUnixEpoch {
     use ruma::{MilliSecondsSinceUnixEpoch, UInt};
     const TOO_FAR: u64 = 26 * 60 * 60 * 1000;
-    let now = MilliSecondsSinceUnixEpoch::now();
     let ahead = ahead().filter(|ahead| ahead.unsigned_abs() <= TOO_FAR).unwrap_or(0);
-    let there = u64::from(now.get()).saturating_add_signed(ahead);
-    UInt::new(there).map_or(now, MilliSecondsSinceUnixEpoch)
+    let there = u64::from(here.get()).saturating_add_signed(ahead);
+    UInt::new(there).map_or(here, MilliSecondsSinceUnixEpoch)
 }
 
 /// The same if the server told the time since this device started, and its

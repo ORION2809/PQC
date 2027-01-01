@@ -72,6 +72,8 @@ mod keys {
 
 /// The database name.
 pub const DATABASE_NAME: &str = "matrix-sdk-event-cache.sqlite3";
+/// The last one that `run_migrations` makes.
+const DATABASE_VERSION: u8 = 22;
 
 /// The string used to identify a chunk of type events, in the `type` field in
 /// the database.
@@ -262,7 +264,7 @@ impl SqliteEventCacheStore {
 
         conn.enable_incremental_auto_vacuum().await?;
 
-        let version = conn.db_version().await?;
+        let version = conn.known_db_version(DATABASE_VERSION).await?;
 
         run_migrations(&conn, version).await?;
 
