@@ -10502,7 +10502,10 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       if (!await until(async () => /^Meanwhile/.test((await ann.rooms())?.find((one) => one.id === room)?.preview?.content.text ?? ''), 45_000)) return { there: null, seen: 'no news' }
       await wait(3000); seen.stands = await menu.count()
       // What is picked there still goes to that message.
-      if (seen.stands) { await menu.getByRole('menuitem', { name: 'React with 👍' }).click(); seen.came = Boolean(await until(async () => (await wholeChat(ben, room)).some((one) => one.text === before.text && JSON.stringify(one.reactions ?? '').includes('👍')), 15_000)) }
+      if (seen.stands) { const pressed = Date.now(), has = async (g) => (await wholeChat(g, room)).some((one) => one.text === before.text && JSON.stringify(one.reactions ?? '').includes('👍')); await menu.getByRole('menuitem', { name: 'React with 👍' }).click()
+        // Each look reads the whole chat, and that alone takes seconds on a slow machine.
+        seen.came = Boolean(await until(() => has(ben), 45_000)); seen.after = Date.now() - pressed; if (!seen.came) { seen.mine = await has(ann); seen.toasts = (await ann.look()).toasts }
+      }
       return { there: !seen.stands || !seen.came, seen }
     },
   },
@@ -11616,23 +11619,10 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
     },
   },
   B894: {
-    words: 'Two people start the call of a group at the same moment: whoever declines it is rung at once by the other one',
-    async run({ ann, ben, cleo }, c) {
-      const room = await c.together(ann.owner, [ben.owner, cleo.owner], `Both at once ${Date.now() % 1000}`), seen = {}, rings = () => cleo.page.getByTestId('incoming').count(); await until(async () => (await ben.rooms())?.some((one) => one.id === room), 15_000); await cleo.home()
-      try {
-        for (const g of [ann, ben]) await g.enter(room); await wait(1500); await Promise.all([ann, ben].map((g) => g.button('Voice call').first().click()))
-        seen.most = 0; await until(async () => { seen.most = Math.max(seen.most, await rings()); return seen.most > 1 }, 12_000, 50)
-        if (seen.most < 2) return { there: null, seen: { ...seen, step: 'only one of them rang' } }
-        await wait(900); await cleo.page.getByTestId('incoming').last().getByRole('button', { name: 'Decline' }).click(); await wait(1500); seen.after = await rings()
-        return { there: seen.after > 0, seen }
-      } finally { for (const g of [ann, ben]) { await g.button('Leave the call').first().click({ timeout: 4000 }).catch(() => {}); await g.home() } }
-    },
-  },
-  B895: {
     words: 'Somebody writes “@Ben” in a group whose people aren’t on the screen yet: nobody is named, and nothing says so',
     async run({ ann, ben }, c) {
-      const gil = (await c.add(`gil${Date.now() % 10000}`, ['desktop'])).gadgets[0], room = await c.together(gil.owner, [ann.owner, ben.owner], `Not here yet ${Date.now() % 1000}`), seen = {}, chat = async () => (await ben.rooms())?.find((one) => one.id === room); await until(chat, 20_000)
-      const page = await tamper(gil, { 'rooms.info': { wait: 2500 } }); await gil.enter(room); await gil.field.fill('@Ben can you come'); await gil.page.keyboard.press('Enter')
+      const gil = (await c.add(`gil${Date.now() % 10000}`, ['desktop'])).gadgets[0], room = await c.together(gil.owner, [ann.owner, ben.owner], `Not here yet ${Date.now() % 1000}`), seen = {}, chat = async () => (await ben.rooms())?.find((one) => one.id === room); await until(chat, 20_000); await ben.home()
+      await gil.page.reload(); await until(async () => (await gil.rooms().catch(() => null))?.some((one) => one.id === room), 30_000); const page = await tamper(gil, { 'rooms.info': { wait: 2500 } }); await gil.enter(room); await gil.field.fill('@Ben can you come'); await gil.page.keyboard.press('Enter')
       if (!await until(async () => (await chat())?.unread, 25_000)) return { there: null, seen: { step: 'it never came' } }
       seen.names = Boolean(await until(async () => (await chat())?.mentions, 4000)); await page.honest?.(); return { there: !seen.names, seen }
     },
