@@ -86,7 +86,13 @@ export function words({ app, page, problems, server, back = () => page.evaluate(
       await page.getByRole('heading', { name: 'Approve this device.' }).waitFor()
     },
     async say(text) {
-      await page.getByRole('textbox', { name: 'Message', exact: true }).fill(text)
+      const box = page.getByRole('textbox', { name: 'Message', exact: true })
+      // Another line can take the place of the box for a moment, and the words would go nowhere. A person sees that.
+      for (let tries = 0; tries < 5; tries++) {
+        await box.fill(text)
+        await new Promise((next) => setTimeout(next, 50))
+        if ((await box.inputValue()) === text) break
+      }
       await button('Send').click()
     },
     back,
