@@ -1729,7 +1729,7 @@ impl Engine {
                 };
                 let kind = message.raw.get_field::<String>("type").ok().flatten();
                 // Whatever holds one of them up, the next one can be a ring.
-                let work = engine.receive(&active, kind.as_deref(), &message.raw, &info);
+                let work = Box::pin(engine.receive(&active, kind.as_deref(), &message.raw, &info));
                 let done =
                     tokio::time::timeout(MESSAGE_TAKES, crate::long("a word on a call", work));
                 if let Err(reason) = done.await.unwrap_or(Err("it took too long")) {
@@ -1831,7 +1831,7 @@ impl Engine {
                 tracing::info!("Someone rings");
                 // Without waiting here: the next message may be a key.
                 let engine = self.clone();
-                active.spawn(async move { engine.ring_here(&room, ring, &sender).await });
+                active.spawn(async move { Box::pin(engine.ring_here(&room, ring, &sender)).await });
                 Ok(())
             }
             Some(DECLINE_EVENT) => {
@@ -1889,7 +1889,7 @@ impl Engine {
                 () = asks => (),
             }
         };
-        let is_there = crate::long("who rings", is_there);
+        let is_there = crate::long("who rings", Box::pin(is_there));
         if tokio::time::timeout(RING_WAITS, is_there).await.is_err() {
             tracing::warn!("Someone rang without a call");
             return;

@@ -75,6 +75,10 @@ use tokio::{
 };
 
 pub use error::{Error, Result};
+
+/// How much room every thread has on which an engine works, in bytes.
+pub const STACK: usize = 8 * 1024 * 1024;
+
 use vault::{Secret, Vault};
 
 /// Something the interface should know about.

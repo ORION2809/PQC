@@ -342,8 +342,23 @@ fn page_comes_back(app: &AppHandle) {
     });
 }
 
+/// Threads have 2 MB each otherwise. Leaving a group, or a call that rings, went past that in a test, and then the whole
+/// app is gone at once. Nothing is taken before it's used.
+fn room_to_work() {
+    let work = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(nacre_engine::STACK)
+        .build();
+    if let Ok(work) = work {
+        tauri::async_runtime::set(work.handle().clone());
+        // It works as long as the app is there.
+        std::mem::forget(work);
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    room_to_work();
     #[cfg(target_os = "linux")]
     memory::stays_here();
     // With these another program could open a way into the page for debugging, past the app lock.

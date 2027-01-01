@@ -938,3 +938,10 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 956 | A device that the app asks about can be answered under Devices too | Whoever closed the question to look there first could only remove it |
 | 957 | In a group call a screen reader says who joins and who leaves | Only the pictures said so |
 | 958 | Where the server says that this person left or was taken out of a chat, the app takes that up, also when the news of it never came | The server tells of it once, and that answer can get lost with the connection. The chat then seemed to go on, and nothing worked in it |
+| 959 | An invitation into a chat for two that nobody is in any more goes from the list by itself | Whoever asked had deleted it before the other one answered. It led nowhere, and their next one made no sound |
+| 960 | Starting a chat with somebody who has asked this person makes a new one only if that invitation is gone. Any other problem is said | On a bad line both of them had a chat of their own |
+| 961 | Whoever comes back to a chat that stood open, and to more than fits on the screen, goes on at the first new message, if nobody can have seen them | All of it counted as read, on every device. A window beside another one doesn't count: there it can have been read |
+| 962 | "Hasn't accepted yet" stands before "Verified" | Nothing else says that the other one isn't in the chat yet |
+| 963 | The name that somebody typed for a new account is kept on the device until the server has it | The app could be closed in that moment, and everybody saw the username |
+| 964 | A chat or a group can be there although the server answered with an error of its own, not only when no answer came | The next try made a second one |
+| 965 | The threads the engine works on have 8 MB each, and the largest pieces of work are kept on the heap | When both admins left a group at the same moment, the work went past the 2 MB a thread has otherwise, and the whole app was gone |

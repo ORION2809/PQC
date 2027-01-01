@@ -153,6 +153,12 @@ export function NewChat({ onClose }: { onClose: () => void }) {
     if (!matchMedia('(pointer: coarse)').matches) document.querySelector<HTMLElement>('.dialog input[type=search]')?.focus()
     setGroup((all) => (all!.some((one) => one.user_id === person.user_id) ? all!.filter((one) => one.user_id !== person.user_id) : [...all!, person]))
   }
+  /** With the keyboard, when it's clear who is meant. */
+  const only = () => {
+    if (!query.trim() || busy || lost || more || people?.length !== 1) return
+    const [person] = people
+    void (group ? toggle(person) : go(person.user_id, 'rooms.start_chat', { user: person.user_id }))
+  }
   const create = () => name.trim() && !busy && go('group', 'rooms.start_group', { name, people: group!.map((one) => one.user_id) })
 
   if (group && naming) {
@@ -175,7 +181,7 @@ export function NewChat({ onClose }: { onClose: () => void }) {
     )}>
       <div className="search">
         <Search size={17} aria-hidden />
-        <input type="search" value={query} onChange={(event) => { setProblem(null); setQuery(event.target.value) }} placeholder={`Name or @name:${server ?? 'server'}`} aria-label="Find people" autoFocus autoCapitalize="none" spellCheck={false} />
+        <input type="search" value={query} onChange={(event) => { setProblem(null); setQuery(event.target.value) }} onKeyDown={onEnter(only)} placeholder={`Name or @name:${server ?? 'server'}`} aria-label="Find people" autoFocus autoCapitalize="none" spellCheck={false} />
       </div>
       {group && group.length > 0 && (
         <div className="picked">

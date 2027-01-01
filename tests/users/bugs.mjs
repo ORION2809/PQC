@@ -12039,6 +12039,55 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !seen.inside || !/^Notifications/.test(seen.back) || !/added, 1 chosen/.test(seen.told), seen }
     },
   },
+  B927: {
+    words: 'Somebody begins a chat with a person and deletes it before they answer: the invitation stays there, leads nowhere, and the next one makes no sound',
+    async run({ ben }, c) {
+      const cid = await c.add(`cid${Date.now() % 1000}`, ['desktop']), [g] = cid.gadgets, seen = {}, asks = async () => (await ben.rooms())?.find((one) => one.invited && one.inviter?.user_id === cid.user)
+      const { room } = await ask(g, 'rooms.start_chat', { user: ben.owner.user }); seen.came = Boolean(await until(asks, 20_000)); seen.left = (await ask(g, 'rooms.leave', { room })).error ?? true; await wait(3000)
+      ben.engine.line.set('cut'); await wait(2000); ben.engine.line.set('good'); seen.gone = Boolean(await until(async () => !(await asks()), 40_000, 1000))
+      return { there: seen.came && seen.left === true ? !seen.gone : null, seen }
+    },
+  },
+  B928: {
+    words: 'Under “New chat” an address with words around it finds nobody, and Enter does nothing with the only person who stands there',
+    async run({ ann, ben, pair }) {
+      const seen = {}, { page } = ann; await ann.home(); await ann.button('New chat').first().click(); const field = page.getByLabel('Find people'); await field.fill(`My address is ${ben.owner.user}, write to me`)
+      seen.found = Boolean(await until(async () => await page.locator('.people .person').count() === 1, 8000)); if (!seen.found) { await field.fill(ben.owner.user); await until(async () => await page.locator('.people .person').count() === 1, 8000) }
+      await wait(500); await field.press('Enter'); await wait(2500); seen.open = (await ann.look()).title; seen.dialog = (await ann.look()).dialogs.length; await ann.tidy(); return { there: !seen.found || seen.dialog > 0, seen }
+    },
+  },
+  B929: {
+    words: 'A group stands open on a phone that lies in a pocket, and forty messages come: whoever takes it out again stands at the last one, and all of them count as read',
+    async run({ ann, ben }, c) {
+      const seen = {}, room = await c.together(ann.owner, [ben.owner], `In the pocket ${Date.now() % 1000}`), { page } = ben; await ask(ann, 'timeline.open', { room }); await ask(ann, 'timeline.send', { room, text: 'before', mentions: [] }); await ben.enter(room); await until(async () => (await ben.messages()).some((one) => one.text === 'before'), 20_000); await wait(1500)
+      const show = (on) => page.evaluate((on) => { if (on) { delete document.visibilityState; delete document.hasFocus } else { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' }); document.hasFocus = () => false } document.dispatchEvent(new Event('visibilitychange')); dispatchEvent(new Event(on ? 'focus' : 'blur')) }, on)
+      const isSeen = (text) => page.evaluate((text) => { const view = document.querySelector('.timeline').getBoundingClientRect(); return [...document.querySelectorAll('.timeline .bubble')].some((one) => one.innerText.includes(text) && one.getBoundingClientRect().top >= view.top - 5 && one.getBoundingClientRect().bottom <= view.bottom + 5) }, text)
+      await show(false); try { for (let n = 1; n <= 40; n++) await ask(ann, 'timeline.send', { room, text: `news ${n} of forty`, mentions: [] }); await until(async () => (await ben.rooms())?.find((one) => one.id === room)?.unread >= 40, 30_000); await wait(1500) } finally { await show(true) }
+      await wait(2500); seen.first = await isSeen('news 1 of'); seen.last = await isSeen('news 40 of'); seen.unread = (await ben.rooms())?.find((one) => one.id === room)?.unread
+      await page.evaluate(() => { const view = document.querySelector('.timeline'); view.scrollTop = view.scrollHeight }); seen.read = Boolean(await until(async () => !(await ben.rooms())?.find((one) => one.id === room)?.unread, 15_000))
+      return { there: !seen.first || !seen.unread || !seen.read, seen }
+    },
+  },
+  B930: {
+    words: 'What was written between an invitation and its “Accept” never gets “Read”, though the other one has read it',
+    async run({ ann }, c) {
+      const ivo = await c.add(`ivo${Date.now() % 1000}`, ['phone']), [g] = ivo.gadgets, seen = {}, { page } = ann; const { room } = await ask(ann, 'rooms.start_chat', { user: ivo.user }); await ann.enter(room)
+      for (const text of ['are you there?', 'I have a question']) { await ann.field.fill(text); await ann.field.press('Enter'); await wait(700) }
+      await until(async () => (await g.rooms())?.some((one) => one.id === room), 20_000); await ask(g, 'rooms.accept', { room }); await until(async () => (await g.rooms())?.find((one) => one.id === room && !one.invited), 20_000); await g.enter(room); await wait(2000); await g.field.fill('yes, tell me'); await g.field.press('Enter'); await until(async () => (await ann.messages()).some((one) => one.text === 'yes, tell me'), 20_000); await wait(3000)
+      seen.marks = await page.locator('.message[data-own="true"]').evaluateAll((all) => all.map((one) => `${one.querySelector('.bubble')?.innerText.split('\n')[0]}: ${[...one.querySelectorAll('[aria-label], title')].map((mark) => mark.getAttribute('aria-label')).filter((words) => /^(Read|Sent)/.test(words ?? '')).join()}`))
+      return { there: seen.marks.length ? !seen.marks.every((one) => /Read/.test(one)) : null, seen }
+    },
+  },
+  B931: {
+    words: 'The app is closed while an account is being made: the name that was typed is gone, and everybody sees the username',
+    async run(_, c) {
+      const g = (await c.blank('tom')).gadgets[0], seen = {}, name = `olu${Date.now() % 100_000}`, { line } = g.engine
+      for (const [label, text] of [['Server', line.url], ['Your name', 'Olu Adeyemi'], ['Username', name], ['Password', 'long enough 123'], ['Again', 'long enough 123']]) if (await g.page.getByLabel(label, { exact: true }).count()) await g.page.getByLabel(label, { exact: true }).fill(text)
+      const called = () => c.world.ask(`select displayname name from profiles where user_id = '${name}' or full_user_id = '@${name}:pqc.localhost'`)[0]?.name
+      try { line.hangs = /\/profile\/[^?]*\/displayname/; await g.button('Create account').click(); seen.made = Boolean(await until(async () => called() !== undefined, 30_000)); await wait(6000); await g.crash(300) } finally { line.hangs = null }
+      await until(async () => (await g.look()).heading !== undefined, 20_000); seen.named = Boolean(await until(async () => called() === 'Olu Adeyemi', 40_000, 1000)); seen.called = called(); return { there: seen.made ? !seen.named : null, seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })
