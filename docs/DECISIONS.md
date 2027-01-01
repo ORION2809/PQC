@@ -813,3 +813,5 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 916 | A group's name or picture counts from the press on “Save”, not from the server's answer | On a slow line an older name won over a newer one, for everybody |
 | 917 | Somebody who was blocked on a device without a connection, and written with on another one since, stays blocked, but the chat isn't deleted | It went from both devices with all that was written in those days |
 | 918 | “Cancel” while a file is being handed over takes that file back too | It went out after the window had closed |
+| 919 | A message that somebody is led to (by a quote or the search) is said to a screen reader, and gets the keyboard unless they write or type just then | It only lit up for a moment, and whoever can't see that heard nothing |
+| 920 | Several messages that come at once are said as “3 new messages” with the newest one, and what comes while a window lies over the chat is said when that closes | Only the last one was said, or none |

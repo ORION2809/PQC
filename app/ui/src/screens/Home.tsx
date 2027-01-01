@@ -41,7 +41,19 @@ export function Home() {
       }
       if (command && key === 'k') {
         event.preventDefault()
-        document.querySelector<HTMLInputElement>('.chat-list input[type=search]')?.focus()
+        const field = () => document.querySelector<HTMLInputElement>('.chat-list input[type=search]')
+        // In a narrow window the open chat covers the list. Without this the name would go out as a message.
+        if (openRoom.get() && !field()?.getClientRects().length && !document.querySelector(OPEN_WINDOWS)) {
+          if (history.state?.chat) history.back()
+          else openRoom.set(null)
+          let tries = 0
+          const look = setInterval(() => {
+            if (field()?.getClientRects().length) field()!.focus()
+            else if (++tries < 20) return
+            clearInterval(look)
+          }, 50)
+        }
+        field()?.focus()
       }
       if (event.altKey && !writes && (event.key === 'ArrowDown' || event.key === 'ArrowUp') && !document.querySelector(OPEN_WINDOWS)) {
         // As they stand in the list: pinned ones first, and only those of the chosen kind.

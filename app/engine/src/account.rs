@@ -1001,6 +1001,16 @@ impl Engine {
             .build();
         // Nothing answers at a wrong address, and that took four minutes.
         let limit = if known.is_some() { 600 } else { 40 };
+        let client = async {
+            let client = Box::pin(client).await;
+            // An address that was typed in full is only asked with the first question.
+            if known.is_none()
+                && let Ok(client) = &client
+            {
+                let _ = client.server_versions().await;
+            }
+            client
+        };
         let client = tokio::time::timeout(Duration::from_secs(limit), Box::pin(client)).await;
         let client = client.map_err(|_| {
             Error::new(

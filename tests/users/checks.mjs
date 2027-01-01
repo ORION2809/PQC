@@ -102,7 +102,7 @@ export async function check({ world, book, people, note, shots }) {
       messages.readAt = book.now()
       // Until this person says that a new identity is fine, what was deleted with it doesn't count here.
       // Until they accept somebody's new identity, nothing of that person's opens, changes or reacts. A slow phone shows the question late.
-      messages.undecided = (await g.look()).changed || Boolean(await g.page.evaluate((room) => window.ear.run('trust.changed', { room }).then(({ people }) => people.length, () => 0), room).catch(() => 0))
+      messages.undecided = (await g.look()).changed || Boolean(await g.page.evaluate((room) => window.ear.run('trust.changed', { room }).then(({ people }) => people.length, () => 0), room.id).catch(() => 0))
       mine.set(room.id, messages)
       book.seen(room.id, messages)
       await g.toEnd()

@@ -537,8 +537,15 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
   // Looked at right after everything is drawn, and again when a window opens or closes.
   const layer = useStore(layers)
   const [behind, setBehind] = useState(isCovered)
+  /** What is said beside a window isn't heard. It's said when that closes. */
+  const [hasWindow, setHasWindow] = useState(false)
+  /** The message that a quote or the search led to. */
+  const [found, setFound] = useState('')
   useEffect(() => {
-    const look = () => setBehind(isCovered())
+    const look = () => {
+      setBehind(isCovered())
+      setHasWindow(Boolean(document.querySelector('dialog:modal')))
+    }
     look()
     const narrow = matchMedia('(max-width: 760px)')
     narrow.addEventListener('change', look)
@@ -925,6 +932,8 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
   }
   const reply = useCallback((item: Item) => onEdit({ kind: 'reply', item }), [onEdit])
   const edit = useCallback((item: Item) => onEdit({ kind: 'edit', item }), [onEdit])
+  const shownNow = useRef(shown)
+  shownNow.current = shown
   const show = (event: string, behavior: ScrollBehavior) => {
     const target = box.current!.querySelector(`[data-event="${CSS.escape(event)}"]`)
     if (!target) return false
@@ -933,6 +942,14 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
     ;(target as HTMLElement).style.scrollMarginTop = isLong ? '4rem' : ''
     target.scrollIntoView({ block: isLong ? 'start' : 'center', behavior })
     target.classList.add('found')
+    // For whoever can't see it. Who writes goes on writing.
+    const item = shownNow.current.find((one) => one.event === event)
+    setFound(item ? `${called(item.sender, item.name)}: ${gist(item, me)}` : '')
+    setTimeout(() => setFound(''), 4000)
+    if (!document.activeElement?.matches('textarea, input') && !matchMedia('(pointer: coarse)').matches) {
+      ;(target as HTMLElement).tabIndex = -1
+      ;(target as HTMLElement).focus({ preventScroll: true })
+    }
     setTimeout(() => target.classList.remove('found'), 1600)
     return true
   }
@@ -1113,8 +1130,11 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
 
   // A screen reader says what comes from others, and nothing else that changes: the whole list would be
   // read out again when older messages load. It goes with the message.
-  const [heard, setHeard] = useState(() => ({ old: arrived?.at ?? 0, id: '' }))
-  if (arrived && countsAsUnread(arrived) && arrived.at > heard.old && arrived.id !== heard.id) setHeard({ old: arrived.at, id: arrived.id })
+  const [heard, setHeard] = useState(() => ({ old: arrived?.at ?? 0, id: '', several: 0 }))
+  if (arrived && countsAsUnread(arrived) && arrived.at > heard.old && arrived.id !== heard.id) {
+    // Several can come at once, after a break.
+    setHeard({ old: arrived.at, id: arrived.id, several: shown.filter((item) => item.at > heard.old && countsAsUnread(item)).length })
+  }
   const says = heard.id ? shown.find((item) => item.id === heard.id) : undefined
 
   /** The server could say that somebody switched the timer off, while it goes on by what people signed. */
@@ -1140,7 +1160,8 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
   const came = shown.filter((item) => item.kind === 'membership' && item.person === me && ['Invited', 'Joined', 'InvitationAccepted'].includes(item.change ?? '')).map((item) => item.at)
   return (
     <>
-      <span className="unseen" role="status">{says && <span key={heard.id}>{`${called(says.sender, says.name)}: ${gist(says, me)}`}</span>}</span>
+      <span className="unseen" role="status">{says && !covered && !hasWindow && <span key={heard.id}>{`${heard.several > 1 ? `${heard.several} new messages. ` : ''}${called(says.sender, says.name)}: ${gist(says, me)}`}</span>}</span>
+      <span className="unseen" role="status">{found}</span>
       <Busy.Provider value={busy}><div className="timeline" ref={box} onScroll={onScroll} tabIndex={0} role="log" aria-live="off" aria-label="Messages">
         <div className="timeline-inner">
           {/* It turns only while someone can see it: an animation costs battery, also out of sight. */}

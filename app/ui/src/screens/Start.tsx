@@ -431,6 +431,8 @@ export function Approve() {
     >
       <form className="stack" onSubmit={async (event) => {
         event.preventDefault()
+        // Enter reaches it also while the button turns.
+        if (busy) return
         setBusy(true)
         setProblem(null)
         try {

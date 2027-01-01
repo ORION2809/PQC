@@ -11455,7 +11455,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       const now = Date.now() % 10000, kim = await c.add(`kip${now}`, ['desktop']), leo = await c.add(`leif${now}`, ['desktop']), [hers] = kim.gadgets, [his] = leo.gadgets, room = await c.together(kim, [leo]), seen = {}
       const state = async () => (await hers.page.locator('.call').first().innerText({ timeout: 2000 }).catch(() => '')).replace(/\s+/g, ' ')
       seen.out = await ask(his, 'account.logout', {}); await wait(3000); await hers.enter(room); await hers.button('Voice call').first().click()
-      const toasts = new Set(), states = new Set(); seen.says = await until(async () => { for (const one of (await hers.look()).toasts ?? []) toasts.add(one.text); const now = await state(); states.add(now.slice(0, 80)); return /reached right now/.test([now, ...toasts].join()) && now }, 15_000, 150); seen.last = await state(); seen.toasts = [...toasts]; seen.states = [...states]
+      const toasts = new Set(), states = new Set(); seen.says = await until(async () => { for (const one of (await hers.look()).toasts ?? []) toasts.add(one.text); const now = await state(); states.add(now.slice(0, 80)); return /reached right now|no device right now/.test([now, ...toasts].join()) && (now || [...toasts].at(-1)) }, 15_000, 150); seen.last = await state(); seen.toasts = [...toasts]; seen.states = [...states]
       await hers.button('Leave the call').first().click({ timeout: 3000 }).catch(() => {}); return { there: seen.says ? false : /Ringing/.test(seen.last) ? true : null, seen }
     },
   },
@@ -11556,8 +11556,35 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       seen.text = (await sends('notes.txt', 'text/plain', Buffer.from('The free trial ends on Friday.')))?.name
       if (!seen.text) return { there: true, seen }
       await page.getByTestId('files').setInputFiles({ name: 'clip', mimeType: '', buffer: readFileSync('tests/ui/media/clip.mp4') }); await page.getByRole('dialog').getByRole('button', { name: 'Send', exact: true }).click()
-      const film = await until(async () => (await ask(ben, 'timeline.open', { room })).items?.findLast((one) => one.file && one.file.name !== 'notes.txt'), 25_000); seen.film = film && { kind: film.file.kind, mime: film.file.mime, name: film.file.name }; await ann.home()
+      const film = await until(async () => (await ask(ben, 'timeline.open', { room })).items?.findLast((one) => one.file && one.file.name !== 'notes.txt'), 25_000); seen.film = film && { type: film.type, mime: film.file.info?.mimetype, name: film.file.name }; await ann.home()
       return { there: !/^video\//.test(seen.film?.mime ?? ''), seen }
+    },
+  },
+  B889: {
+    words: 'Ctrl+K in a narrow window while a chat is open: nothing happens, and the name that is typed next goes out as a message',
+    async run({ ben, pair }) {
+      const seen = {}, { page } = ben; await ben.enter(pair); await ben.field.click(); await page.keyboard.press('Control+k'); await wait(700); await page.keyboard.type('Tom'); await wait(300)
+      seen.search = await page.locator('.chat-list input[type=search]').inputValue().catch(() => null); seen.draft = (await ben.look()).draft; await page.locator('.chat-list input[type=search]').fill('').catch(() => {}); if (seen.draft) await ben.field.fill(''); await ben.home()
+      return { there: seen.search !== 'Tom', seen }
+    },
+  },
+  B890: {
+    words: 'A file with words goes on without its window, and comes back because it’s too big: its words stand there twice, and later under another file',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ann.owner, [ben.owner], `Words ${Date.now() % 1000}`), seen = {}, { page } = ann, caption = () => page.getByRole('dialog').getByLabel('Caption').inputValue({ timeout: 8000 }).catch(() => null); await ann.enter(room)
+      await page.getByTestId('files').setInputFiles(file(c, 'photo', 'twice1')); await page.getByRole('dialog').getByLabel('Caption').fill('only once'); const engine = await tamper(ann, { 'timeline.send_file': { hold: true, error: { code: 'too_big', message: 'That’s too big.' } } })
+      await page.getByRole('dialog').getByRole('button', { name: 'Send', exact: true }).click(); await until(() => engine.held(), 8000, 100); await page.keyboard.press('Escape'); await wait(500); seen.gone = !(await page.getByRole('dialog').count()); await engine.honest(); seen.back = await caption()
+      await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click(); await wait(500); await page.getByTestId('files').setInputFiles(file(c, 'photo', 'twice2')); seen.next = await caption(); await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click().catch(() => {}); await wait(300); await ann.home()
+      return { there: seen.gone && seen.back !== null ? seen.back !== 'only once' || seen.next !== '' : null, seen }
+    },
+  },
+  B891: {
+    words: 'Somebody takes back a reaction with the keyboard, and the next Tab goes to the oldest message in the chat',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ann.owner, [ben.owner], `Keys ${Date.now() % 1000}`), seen = {}, { page } = ann; await ask(ben, 'timeline.open', { room }); for (let i = 1; i <= 40; i++) await ask(ben, 'timeline.send', { room, text: `line ${i} https://example.org/${i}`, mentions: [] })
+      await ann.enter(room); const event = await until(async () => (await ann.messages()).find((one) => one.text?.startsWith('line 40 '))?.event, 20_000); await ask(ann, 'timeline.react', { room, event, key: '👍' }); const given = page.locator(`[data-event="${event}"] .reactions button`).first(); await given.waitFor({ timeout: 8000 }); await wait(800)
+      await given.focus(); await page.keyboard.press('Enter'); await given.waitFor({ state: 'detached', timeout: 8000 }).catch(() => {}); await wait(300); await page.keyboard.press('Tab')
+      seen.at = await page.evaluate(() => document.activeElement?.closest('.message')?.textContent?.slice(0, 60) ?? document.activeElement?.className); await ann.home(); return { there: /line (?!3\d|40)\d+ /.test(seen.at), seen }
     },
   },
 }

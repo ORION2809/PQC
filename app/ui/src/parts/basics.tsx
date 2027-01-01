@@ -516,14 +516,24 @@ export function Toasts() {
   // One that comes just as its window closes would stand in a new box from the start, and a screen reader says
   // nothing of that. So the box is there a moment before the words are.
   const [ready, setReady] = useState(false)
+  /** Those that were said before the box moved. */
+  const said = useRef(new Set<unknown>())
+  const here = useRef(all)
+  here.current = all
   useEffect(() => {
     const timer = setTimeout(() => setReady(true), 100)
-    return () => { clearTimeout(timer); setReady(false) }
+    return () => {
+      clearTimeout(timer)
+      setReady((was) => {
+        if (was) said.current = new Set(here.current.map(({ id }) => id))
+        return false
+      })
+    }
   }, [inside])
   return createPortal(
     <div ref={box} className="toasts" popover="manual" role="status" aria-live="polite">
       {ready && all.map((toast) => (
-        <div key={toast.id} className={`toast ${toast.tone}`}>{toast.text}</div>
+        <div key={toast.id} className={`toast ${toast.tone}`} aria-hidden={said.current.has(toast.id) || undefined}>{toast.text}</div>
       ))}
     </div>,
     inside ?? document.body,

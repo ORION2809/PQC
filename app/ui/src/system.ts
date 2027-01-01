@@ -29,7 +29,10 @@ export const whenClosed = (ask: () => void) => when('close_asked', ask)
 export const whenHidden = (then: () => void) => when('window_hidden', then)
 
 /** Android lets a call use a Bluetooth headset only if the person allows it. It asks when one is connected. */
-export const headsetAllowed = () => new Promise<void>((done) => {
+/** Asked once at a time: the answer to a second question would go to nobody, and the call would wait for the first one. */
+let headset: Promise<void> | null = null
+export const headsetAllowed = () => (headset ??= askForHeadset().finally(() => { headset = null }))
+const askForHeadset = () => new Promise<void>((done) => {
   if (!window.NacreScreen?.headset?.()) return done()
   window.nacreHeadset = done
   // While that question stands, Android answers every other one with nothing, and the microphone would stay closed.
