@@ -224,14 +224,13 @@ pub(crate) async fn start(client: &Client) -> Result<()> {
         note_ours(client, ours);
     }
     let mut before = Vec::new();
+    let mut has_rules = false;
     if is_new {
         // From before this was signed. A device that has just signed in has no chats yet.
         // The rules themselves: what is noted with each chat can be from before the last change.
         let rules = client.notification_settings().await;
         let rooms = client.joined_rooms();
-        if !rooms.is_empty() {
-            set_ours(client, true).await?;
-        }
+        has_rules = !rooms.is_empty();
         for room in rooms {
             let tags = room.tags().await?.unwrap_or_default();
             let mode = rules.get_user_defined_room_notification_mode(room.room_id());
@@ -262,6 +261,10 @@ pub(crate) async fn start(client: &Client) -> Result<()> {
         }
     })
     .await?;
+    // After the list, or the rules would go by an empty one if that couldn't be saved.
+    if has_rules {
+        set_ours(client, true).await?;
+    }
     Ok(())
 }
 
@@ -425,6 +428,10 @@ enum Done {
 ///
 /// `is_removing` if the user is just removing a device here. Until that's done, what the account has counts.
 async fn settle(client: &Client, is_removing: bool) -> Result<(Done, News)> {
+    // It couldn't be saved when the account was opened, and what stood there before is known only to that.
+    if load(client).await?.is_none() {
+        start(client).await?;
+    }
     let There { signed, unsigned } = there(client).await?;
     let before = load(client).await?.unwrap_or_else(nothing);
     let before = before.list(clock::heard_at());
