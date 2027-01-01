@@ -557,9 +557,39 @@ impl Engine {
                         online = running(&now);
                     }
                 };
-                let _ = tokio::time::timeout(Duration::from_secs(60 * 60), broke).await;
+                let space = engine.space_again(&weak);
+                tokio::select! {
+                    () = tokio::time::sleep(Duration::from_secs(60 * 60)) => (),
+                    () = broke => (),
+                    () = space => (),
+                }
             }
         });
+    }
+
+    /// Waits until something fits on the disk that didn't before. Somebody who made room wouldn't see their own photo
+    /// for an hour otherwise.
+    async fn space_again(&self, active: &Weak<Active>) {
+        let mut pause = Duration::from_secs(15);
+        loop {
+            tokio::time::sleep(pause).await;
+            let Some(active) = active.upgrade() else {
+                return;
+            };
+            let smallest = active
+                .look_at_waiting(|all| {
+                    let all = all.iter().filter(|one| one.no_space && !one.gone);
+                    all.map(|one| one.size.unwrap_or(LIMITS.file)).min()
+                })
+                .await;
+            drop(active);
+            let Some(size) = smallest else { continue };
+            if has_space(&self.store_dir(), size.min(LIMITS.file)).await {
+                return;
+            }
+            // To find out writes as much as the file has.
+            pause = (pause * 2).min(Duration::from_secs(30 * 60));
+        }
     }
 
     /// What a message brings along gets here by itself, a moment later.

@@ -4934,7 +4934,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       await ann.page.locator('[data-testid="files"]').setInputFiles({ name, mimeType: 'image/svg+xml', buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40"/></svg>') })
       await ann.page.locator('dialog[open]').waitFor(); await wait(500); await ann.page.locator('dialog[open]').getByRole('button', { name: 'Send', exact: true }).click()
       const anyway = ann.button('Send anyway'); await until(async () => await anyway.count() || !(await ann.page.locator('dialog[open]').count()), 5000); if (await anyway.count()) await anyway.click()
-      const last = () => ben.page.evaluate(() => { const one = [...document.querySelectorAll('.bubble')].at(-1); return { text: one?.innerText, picture: Boolean(one?.querySelector('.picture-button')) } })
+      const last = () => ben.page.evaluate(() => { const one = [...document.querySelectorAll('.bubble')].at(-1); return { text: one?.innerText.replace(/\n/g, ''), picture: Boolean(one?.querySelector('.picture-button')) } })
       if (!(await until(async () => { const now = await last(); return now.picture || now.text?.includes(name) }, 15_000))) return { there: null, seen: await last() }
       await wait(1500); const seen = await last()
       return { there: seen.picture || !seen.text.includes(name), seen }
