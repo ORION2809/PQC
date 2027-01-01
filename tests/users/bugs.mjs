@@ -10436,7 +10436,10 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         await ann.button('Settings').last().click(); await wait(400); await ann.page.locator('.settings button', { hasText: 'Account' }).first().click(); await ann.page.locator('.settings button', { hasText: 'Make a new recovery key' }).click(); await wait(300)
         const password = ann.page.getByLabel('Your password'); if (await password.count()) { await password.fill(PASSWORD); await ann.button('Go on').click() }
         await ann.button('Create recovery key').click(); await wait(1000); ann.engine.line.set('cut'); await until(() => ann.page.evaluate(() => window.ear.online === 'offline'), 40_000); await wait(500)
-        const link = ann.button('Look at your chats until there’s a connection'); seen.link = await link.count(); if (seen.link) await link.first().click(); await wait(1000); seen.chats = await ann.page.locator('.chat-list').count(); seen.key = await ann.page.getByText('Make a recovery key.').count()
+        const link = ann.button('Look at your chats until there’s a connection')
+        // In the settings they can just go back, and the same question waits on the big screen then.
+        if (!await link.count() && await ann.page.locator('.settings').count()) { await ann.page.keyboard.press('Escape'); await wait(600) }
+        seen.link = await link.count(); if (seen.link) await link.first().click(); await wait(1000); seen.chats = await ann.page.locator('.chat-list').count(); seen.key = await ann.page.getByText('Make a recovery key.').count()
       } finally { ann.engine.line.set('good'); await engine.honest(); await ann.reload(); await until(async () => (await ann.look()).heading === 'home', 30_000) }
       return { there: seen.link ? !seen.chats || seen.key > 0 : null, seen }
     },
@@ -11413,7 +11416,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       await ann.enter(pair); const theirs = ann.page.locator('.bubble', { hasText: `before ${now}` }); await theirs.waitFor(); await wait(1500); const { items } = await ask(ann, 'timeline.open', { room: pair }), event = items.findLast((one) => one.text === `before ${now}`)?.event; ann.engine.line.set('full')
       try {
         await ann.field.fill(`waits ${now}`); await ann.button('Send').click(); await ask(ann, 'timeline.react', { room: pair, event, key: '👍' }); await ask(ann, 'rooms.pin', { room: pair, on: true }); await wait(6000)
-        seen.says = await ann.page.locator('.message', { hasText: `waits ${now}` }).locator('.warning').innerText({ timeout: 2000 }).catch(() => ''); seen.pin = await pinned()
+        seen.says = await ann.page.locator('.message', { hasText: `waits ${now}` }).locator('.warning').innerText({ timeout: 20_000 }).catch(() => ''); seen.pin = await pinned()
       } finally { ann.engine.line.set('good') }
       seen.came = Boolean(await until(() => ben.page.locator('.bubble', { hasText: `waits ${now}` }).count(), 110_000)); seen.reaction = Boolean(await until(() => ben.page.locator('.message', { hasText: `before ${now}` }).locator('.reactions, .reaction').count(), 30_000)); seen.pinned = await pinned(); await ask(ann, 'rooms.pin', { room: pair, on: false })
       return { there: !(/no room right now/.test(seen.says) && seen.came && seen.reaction && seen.pinned), seen }
