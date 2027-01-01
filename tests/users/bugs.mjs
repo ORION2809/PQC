@@ -12088,6 +12088,75 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       await until(async () => (await g.look()).heading !== undefined, 20_000); seen.named = Boolean(await until(async () => called() === 'Olu Adeyemi', 40_000, 1000)); seen.called = called(); return { there: seen.made ? !seen.named : null, seen }
     },
   },
+  B932: {
+    words: 'Without a connection somebody reads four of seven messages, and the four end: the list says that nothing is unread any more',
+    async run({ ann, ben, pair }, c) {
+      const room = await c.together(ann.owner, [ben.owner], `Four end ${Date.now() % 1000}`), seen = {}; await ben.enter(room); await ann.enter(pair)
+      const find = async () => (await ann.rooms()).find((one) => one.id === room), say = (text, disappearing) => ask(ben, 'timeline.send', { room, text, mentions: [], disappearing })
+      for (const text of ['one', 'two', 'three', 'four']) await say(text, 30); const ends = Date.now() + 33_000
+      for (const text of ['five', 'six', 'seven']) await say(text, 0)
+      const four = await until(async () => { const { items } = await ask(ann, 'timeline.open', { room }); return items?.some((one) => one.text === 'seven') && items.find((one) => one.text === 'four' && one.expires_at)?.event }, 15_000); seen.first = (await find())?.unread; if (!four || seen.first !== 7) return { there: null, seen }
+      try {
+        ann.engine.line.set('cut'); await ask(ann, 'timeline.read', { room, event: four, left: 3, quietly: false })
+        seen.read = await until(async () => (await find()).unread === 3, 10_000); if (!seen.read) return { there: null, seen: { ...seen, now: (await find()).unread } }
+        await wait(ends - Date.now() + 5000); seen.after = (await find()).unread
+      } finally { ann.engine.line.set('good') }
+      return { there: seen.after !== 3, seen }
+    },
+  },
+  B933: {
+    words: 'Somebody takes back a message that would have disappeared. A device that was away meanwhile keeps “Message deleted” for good, and the others don’t',
+    async run({ ben }, c) {
+      const { lena, first, away } = await twoDevices(c), room = await c.together(lena, [ben.owner], `Back early ${Date.now() % 1000}`), seen = {}, line = async (g) => (await ask(g, 'timeline.open', { room })).items?.find((one) => one.kind === 'deleted'); await until(async () => (await away.rooms())?.some((one) => one.id === room), 20_000)
+      away.engine.line.set('cut')
+      try {
+        await ask(first, 'rooms.change', { room, disappearing: 3600 }); await ben.enter(room); await until(async () => (await ask(ben, 'rooms.info', { room })).disappearing === 3600, 20_000); await ask(ben, 'timeline.send', { room, text: 'by mistake', mentions: [] })
+        const event = await until(async () => (await ask(first, 'timeline.open', { room })).items?.find((one) => one.text === 'by mistake' && one.event)?.event, 15_000); if (!event) return { there: null, seen: 'it didn’t come' }
+        await ask(ben, 'timeline.delete', { room, event }); if (!await until(() => line(first), 15_000)) return { there: null, seen: 'not deleted' }
+      } finally { away.engine.line.set('good') }
+      const late = await until(() => line(away), 30_000); if (!late) return { there: null, seen: 'the other device has no line' }; await wait(3000)
+      Object.assign(seen, { here: (await line(first)).expires_at, there: (await line(away)).expires_at }); return { there: !seen.here ? null : Math.abs((seen.there ?? 0) - seen.here) > 60_000, seen }
+    },
+  },
+  B934: {
+    words: 'On a system without calls it rings, and “Answer” only says so. After that nothing on any device tells of the missed call',
+    async run({ ann, ben, pair }, c) {
+      const seen = {}; await ann.page.evaluate(() => { window.hadCalls = { script: window.RTCRtpScriptTransform, streams: RTCRtpSender.prototype.createEncodedStreams }; delete window.RTCRtpScriptTransform; window.RTCRtpScriptTransform = undefined; RTCRtpSender.prototype.createEncodedStreams = undefined })
+      try {
+        await ann.home(); await ben.enter(pair); await ben.button('Voice call').first().click(); const box = ann.page.getByTestId('incoming'); await box.waitFor({ timeout: 20_000 }); await wait(1500); seen.says = (await box.innerText()).split('\n'); seen.answer = await box.getByRole('button', { name: 'Answer' }).isVisible()
+        if (seen.answer) { await box.getByRole('button', { name: 'Answer' }).click(); await wait(4000) }
+        await ben.button('Leave the call').first().click(); await wait(4000); seen.list = (await ann.rooms()).find((one) => one.id === pair)?.missed_call ?? null
+      } finally { await ann.page.evaluate(() => { window.RTCRtpScriptTransform = window.hadCalls.script; RTCRtpSender.prototype.createEncodedStreams = window.hadCalls.streams }); await ann.tidy() }
+      return { there: seen.answer, seen }
+    },
+  },
+  B935: {
+    words: 'An admin who is blocked by somebody switches off that messages disappear. Whoever unblocks them after that keeps the old time, and their own messages go on disappearing for everybody',
+    async run({ ben, cleo }, c) {
+      const { lena, first } = await twoDevices(c), uma = await c.add(`uma${Date.now() % 10000}`, ['phone']), [other] = uma.gadgets, seen = {}
+      const room = await c.together(uma, [lena, ben.owner, cleo.owner], `Old time ${Date.now() % 1000}`), stays = async (g) => (await ask(g, 'rooms.info', { room })).disappearing ?? 0
+      await ask(other, 'rooms.change', { room, disappearing: 3600 }); if (!await until(async () => await stays(first) === 3600, 20_000)) return { there: null, seen: 'no timer' }
+      await first.home(); seen.blocked = (await ask(first, 'people.block', { user: uma.user, on: true })).error ?? true; await wait(3000)
+      await ask(other, 'rooms.change', { room, disappearing: 0 }); await wait(20_000); seen.before = await stays(first)
+      seen.back = (await ask(first, 'people.block', { user: uma.user, on: false })).error ?? true
+      await wait(2000); await first.enter(room); await until(async () => await stays(first) === 0, 15_000); seen.after = await stays(first)
+      return { there: seen.before !== 3600 ? null : seen.after !== 0, seen }
+    },
+  },
+  B936: {
+    words: 'Somebody is taken out of a group and asked back. A message that its sender deleted meanwhile can still be read on their device',
+    async run({ ann, ben, cleo }, c) {
+      const room = await c.together(ben.owner, [cleo.owner, ann.owner], `Out and in ${Date.now() % 1000}`), seen = {}, shown = async () => (await ask(ann, 'timeline.open', { room })).items?.find((one) => one.event === seen.event)
+      await cleo.enter(room); await ann.enter(room); await ask(cleo, 'timeline.send', { room, text: 'taken back later', mentions: [] })
+      for (const text of ['one', 'two', 'three']) await ask(cleo, 'timeline.send', { room, text, mentions: [] })
+      seen.event = await until(async () => (await ask(ann, 'timeline.open', { room })).items?.find((one) => one.text === 'taken back later' && one.event)?.event, 15_000); if (!seen.event) return { there: null, seen: 'it didn’t come' }
+      await ask(ben, 'rooms.remove', { room, user: ann.owner.user }); if (!await until(async () => !(await ann.rooms()).some((one) => one.id === room && !one.left), 15_000)) seen.note = 'still listed'
+      await wait(1500); await ask(cleo, 'timeline.delete', { room, event: seen.event }); await wait(1500)
+      seen.asked = (await ask(ben, 'rooms.invite', { room, user: ann.owner.user })).error ?? true; await until(async () => (await ann.rooms()).some((one) => one.id === room && one.invited), 20_000); seen.in = (await ask(ann, 'rooms.accept', { room })).error ?? true
+      await wait(4000); await ann.enter(room); await until(async () => (await shown())?.kind === 'deleted', 20_000); const last = await shown(); seen.kind = last?.kind ?? null; seen.text = last?.text ?? null
+      return { there: seen.in !== true ? null : seen.text === 'taken back later', seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

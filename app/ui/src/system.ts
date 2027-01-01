@@ -11,6 +11,7 @@ const COMPUTER = inApp && !PHONE
 export const REFUSES_SILENTLY = COMPUTER && !/Linux/.test(navigator.userAgent)
 /** Its keyboard: Ctrl moves within a text there, and Command is for the app. */
 export const MAC = /Macintosh/.test(navigator.userAgent)
+export const LINUX = /Linux/.test(navigator.userAgent) && !PHONE
 /** Closing the window ends the app. On a Mac only the window goes. */
 export const ENDS_WITH_WINDOW = COMPUTER && !/Macintosh/.test(navigator.userAgent)
 
@@ -159,9 +160,9 @@ const KINDS: Record<string, string> = {
  * The web view of Linux says that something was dropped, but not which files. There the window says
  * how they are called, and hands over what is in them. See dropped.rs.
  */
-export function watchDrops(take: (files: File[], unread: number) => void) {
+export function watchDrops(take: (files: File[], unread: number, more: number) => void) {
   if (!inApp || PHONE || !/Linux/.test(navigator.userAgent)) return () => {}
-  const stop = import('@tauri-apps/api/event').then(({ listen }) => listen<{ names: string[]; left_out: number }>('dropped', async ({ payload: { names, left_out } }) => {
+  const stop = import('@tauri-apps/api/event').then(({ listen }) => listen<{ names: string[]; left_out: number; more?: number }>('dropped', async ({ payload: { names, left_out, more = 0 } }) => {
     // Whoever drops a second photo while the first one still stands there wants to send both.
     if (!(names.length + left_out) || [...document.querySelectorAll(OPEN_WINDOWS)].some((one) => !one.querySelector('.file-previews'))) return
     const { invoke } = await import('@tauri-apps/api/core')
@@ -169,7 +170,7 @@ export function watchDrops(take: (files: File[], unread: number) => void) {
       invoke<ArrayBuffer>('read_dropped', { index }).then((bytes) => [new File([bytes], name, { type: KINDS[name.slice(name.lastIndexOf('.') + 1).toLowerCase()] ?? '' })], () => []),
     ))
     const files = read.flat()
-    take(files, names.length - files.length + left_out)
+    take(files, names.length - files.length + left_out, more)
   }))
   return () => void stop.then((over) => over())
 }

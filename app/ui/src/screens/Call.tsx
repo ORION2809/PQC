@@ -2,7 +2,7 @@ import { ChevronDown, LayoutGrid, Maximize2, MessageCircle, Mic, MicOff, Monitor
 import { type Track, TrackEvent } from 'livekit-client'
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Avatar, Button, Dialog, holdsWindow, layers, letterOf } from '../parts/basics'
-import { call, type Call, canShareScreen, choose, chosen, devices, flipCamera, joinCall, leaveCall, type Seat, setCamera, setLoud, setMic, setScreen } from '../call'
+import { call, type Call, canCall, canShareScreen, choose, chosen, devices, flipCamera, joinCall, leaveCall, type Seat, setCamera, setLoud, setMic, setScreen } from '../call'
 import { listen, run } from '../engine'
 import { missedCall } from '../notes'
 import { length } from '../format'
@@ -267,6 +267,7 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
       <span>
         <b>{ring.room_name}</b>
         <small>{room && !room.direct ? `${caller ? `${caller} (${ring.from})` : ring.from} calls the group${ring.video ? ' with video' : ''}` : `${ring.video ? 'Video call' : 'Voice call'} · ${ring.from}`}</small>
+        {!canCall() && <small>Answer on another device. This one can’t take calls.</small>}
       </span>
       <Round icon={<PhoneOff size={22} />} label="Decline" look="end" early={early} onClick={() => {
         for (const one of together()) {
@@ -274,7 +275,7 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
           void run('calls.decline', { room: one.room, event: one.event }).catch(() => {})
         }
       }} />
-      <Round icon={ring.video ? <Video size={22} /> : <Phone size={22} />} label="Answer" look="go" early={early} onClick={() => answer(ring.video)} />
+      {canCall() && <Round icon={ring.video ? <Video size={22} /> : <Phone size={22} />} label="Answer" look="go" early={early} onClick={() => answer(ring.video)} />}
     </dialog>
   )
 }

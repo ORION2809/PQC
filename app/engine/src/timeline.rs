@@ -830,6 +830,7 @@ impl Engine {
         let (items, session) = Box::pin(self.listen(active, &room, &mut timelines)).await?;
         self.close_old(active, &mut timelines);
         drop(timelines);
+        self.hear_the_timer(active, &room);
 
         let draft = room.load_composer_draft(None).await?;
         let answers = draft.as_ref().and_then(|draft| match &draft.draft_type {

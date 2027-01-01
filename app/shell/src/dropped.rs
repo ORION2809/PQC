@@ -13,8 +13,8 @@ use tauri::{Emitter, Manager, State, WindowEvent, ipc::Response};
 
 /// Twice what the server takes.
 const MOST_BYTES: u64 = 200 * 1024 * 1024;
-/// More than the page sends at a time.
-const MOST_FILES: usize = 40;
+/// As many as the page sends at a time.
+const MOST_FILES: usize = 20;
 
 #[derive(Default)]
 pub struct Dropped(Mutex<Vec<Option<PathBuf>>>);
@@ -28,15 +28,16 @@ pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
     std::thread::spawn(move || {
         let all = paths.len();
         let mut files = only_files(paths);
-        // Folders, and links from a browser. How many go at once is the page's to say.
+        // Folders, and links from a browser.
         let left_out = all - files.len();
+        let more = files.len().saturating_sub(MOST_FILES);
         files.truncate(MOST_FILES);
         let names: Vec<_> = files.iter().map(|path| name_of(path)).collect();
         let dropped = window.state::<Dropped>();
         *dropped.0.lock().unwrap() = files.into_iter().map(Some).collect();
         drop(window.emit(
             "dropped",
-            serde_json::json!({ "names": names, "left_out": left_out }),
+            serde_json::json!({ "names": names, "left_out": left_out, "more": more }),
         ));
     });
 }

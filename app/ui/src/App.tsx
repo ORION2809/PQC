@@ -113,8 +113,10 @@ function Closing() {
     return () => clearInterval(looks)
   }, [])
   const on = calls || holds || writes
+  // With app lock on, closing the window locks a Mac's too, and then a voice message or files are lost.
+  const locks = useStore(app).has_passcode
   const [asked, setAsked] = useState(false)
-  useEffect(() => void inShell('in_call', { on: ENDS_WITH_WINDOW ? on : calls, holds: on, asked }), [on, calls, asked])
+  useEffect(() => void inShell('in_call', { on: ENDS_WITH_WINDOW ? on : calls || Boolean(holds && locks), holds: on, asked }), [on, calls, holds, locks, asked])
   useEffect(() => whenClosed(() => setAsked(true)), [])
   // The question was about a call that is over, or files that have gone out.
   useEffect(() => { if (!on) setAsked(false) }, [on])

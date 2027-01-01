@@ -922,3 +922,7 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 963 | The name that somebody typed for a new account is kept on the device until the server has it | The app could be closed in that moment, and everybody saw the username |
 | 964 | A chat or a group can be there although the server answered with an error of its own, not only when no answer came | The next try made a second one |
 | 965 | The threads the engine works on have 8 MB each, and the largest pieces of work are kept on the heap | When both admins left a group at the same moment, the work went past the 2 MB a thread has otherwise, and the whole app was gone |
+| 966 | Where a system has no calls, as on Linux, a call still rings, without “Answer”, and says that another device can take it | “Answer” could only fail there, and it took the missed call away on every device |
+| 967 | On a Mac with app lock, closing the window asks first when a voice message or files wait | The window's closing locks the app, and the lock throws both away |
+| 968 | “Message deleted” goes when the message would have ended, also on a device that never had it open | It stayed there for good, and on the other devices it was gone |
+| 969 | When somebody opens a chat, the app looks once more for who set how long messages stay, if the server has a newer setting than it knows from people | It looked only once, three seconds after the news. Whoever had blocked that admin kept the old time for good |

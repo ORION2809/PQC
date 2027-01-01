@@ -19,7 +19,7 @@ import {
   VideoPresets,
 } from 'livekit-client'
 import MediaWorker from './media-worker?worker'
-import { code, listen, run, words } from './engine'
+import { code, inApp, listen, run, words } from './engine'
 import { hush, whyNot } from './media'
 import { whoStays } from './stays'
 import { app, attempt, identities, kept, ringing, say, Store, rooms } from './store'
@@ -27,7 +27,7 @@ import { shortName } from './format'
 import { beside, type Key, older, userOf, withKey } from './keys'
 import { twins } from './names'
 import { askNobodyElse, sendEvenly, Voices } from './quiet'
-import { headsetAllowed, inView } from './system'
+import { headsetAllowed, inView, LINUX } from './system'
 import type { Ringing, RoomInfo, RoomSummary } from './types'
 
 export type Seat = {
@@ -491,10 +491,13 @@ export function pressesCall() {
   return () => press === presses
 }
 
+/** Nacre’s own app on Linux can’t: its web view has no calls. */
+export const canCall = () => isE2EESupported()
+
 /** `joins`: into a call that the chat shows. If a group's is over by then, nobody is rung for another one. `rings`: whether it may ring for the others if nobody is there. Not for someone who answers: they say which ring, as `answers`. `into`: the call that everyone goes to. `moves`: the app does it by itself, so a small call stays small, and whoever writes meanwhile isn't disturbed. */
 export async function joinCall(chat: Chat, video: boolean, { mic = true, rings = true, joins = false, answers = null, into = null, moves = false }: { mic?: boolean; rings?: boolean; joins?: boolean; answers?: Ringing | null; into?: string | null; moves?: boolean } = {}) {
-  if (!isE2EESupported()) {
-    throw { code: 'no_media_encryption', message: 'This system can’t encrypt calls, so Nacre doesn’t start one. Update it and try again.' }
+  if (!canCall()) {
+    throw { code: 'no_media_encryption', message: LINUX && inApp ? 'Nacre has no calls on Linux yet. Call from your phone or another computer.' : 'This system can’t encrypt calls, so Nacre doesn’t start one. Update it and try again.' }
   }
   if (joins && !chat.direct) rings = false
   // Pressed twice.

@@ -266,7 +266,10 @@ impl Reads {
             }
             return;
         }
-        for (name, seen) in [("unread", read.unread), ("mentions", read.mentions)] {
+        // Messages that end go out of the number by themselves, and the oldest ones end first: those that were read.
+        let gone = read.total.saturating_sub(now);
+        let seen = read.unread.saturating_sub(gone);
+        for (name, seen) in [("unread", seen), ("mentions", read.mentions)] {
             chat[name] = json!(chat[name].as_u64().unwrap_or(0).saturating_sub(seen));
         }
         if read.marked && !read.told {
