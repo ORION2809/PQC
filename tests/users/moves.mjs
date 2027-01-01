@@ -197,7 +197,8 @@ export const MOVES = {
       await g.field.fill(text)
       // Words that change a message aren't a draft.
       const { editing } = await g.look()
-      await wait(pause)
+      const mark = (set) => g.page.evaluate((set) => { const box = document.querySelector('.composer textarea'); if (!box) return 'no box'; if (set) box.marked = true; return Boolean(box.marked) }, set).catch(String)
+      await mark(true); await wait(pause); const same = await mark(false)
       await g.enter(other)
       await wait(300)
       await at(g, room)
@@ -207,7 +208,7 @@ export const MOVES = {
       const late = !kept && (await until(async () => (await g.look()).draft === text, 3000))
       const saved = kept ? undefined : await g.page.evaluate((room) => window.ear.run('timeline.open', { room }).then(({ draft }) => draft, String), room).catch(String)
       await g.field.fill('')
-      if (!kept) return { finding: 'draft-lost', words: 'A half-written message is gone after a look into another chat', seen: { draft, text, pause, saved, editing, late: Boolean(late) } }
+      if (!kept) return { finding: 'draft-lost', words: 'A half-written message is gone after a look into another chat', seen: { draft, text, pause, saved, editing, same, late: Boolean(late) } }
     },
   },
   attach: {

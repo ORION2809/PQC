@@ -11114,6 +11114,17 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: seen.later.some((one) => one.warning) || seen.later.filter((one) => /from (ben|una)/.test(one.text)).length < 4, seen }
     },
   },
+  B850: {
+    words: 'While somebody writes, a notice takes the place of the text box for a moment. On a computer what they type on stands in front of the words from before, on a phone it goes nowhere',
+    async run({ ann, cleo, group }) {
+      const seen = {}; await ann.enter(group); await wait(800); await ann.field.click(); await ann.field.fill(''); await ann.page.keyboard.type('one '); const there = () => ann.field.count(), other = await tamper(ann, { 'rooms.strangers': { with: { people: [cleo.owner.user] } } })
+      try { await other.say('trust.identities', { people: [] }); seen.went = Boolean(await until(async () => !await there(), 8000, 30)) } finally { await other.honest() }
+      await other.say('trust.identities', { people: [] }); seen.back = Boolean(await until(async () => await there(), 8000, 30)); await wait(100); await ann.page.keyboard.type('two'); await wait(300); seen.box = await box(ann)
+      // The same for whoever comes back to a draft.
+      await ann.enter(pair); await wait(700); await ann.enter(group); await wait(700); await ann.page.keyboard.type(' three'); await wait(300); seen.later = await box(ann); await ann.field.fill('')
+      return { there: seen.went && seen.back ? seen.box !== 'one two' || seen.later !== 'one two three' : null, seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

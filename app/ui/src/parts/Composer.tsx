@@ -38,6 +38,8 @@ function lateFiles(room: RoomSummary, files: File[]) {
   say(`${files.length === 1 ? 'The file you chose waits' : 'The files you chose wait'} in ${room.name}.`)
 }
 let written = 0
+/** The text box that had the keyboard when it went away. */
+let wroteIn = { room: '', at: -Infinity }
 
 const CHANGE_WAITS = 'Your change isn’t saved yet. It waits there until you choose “Edit” again.'
 const CHANGED_ELSEWHERE = 'You changed this message on another device meanwhile. Look at it there above. If you save again, your words here replace it.'
@@ -195,6 +197,16 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
   const goingOut = useRef(new Map<string, string>())
   const savedAt = useRef(-Infinity)
   const isOwn = (item: Item, words: string) => idsOf(item).some((id) => ownWords.current.get(id)?.has(words))
+
+  // One of the lines that stand in the place of the box can come and go within a moment, while somebody writes.
+  // What they type after that would go nowhere.
+  useLayoutEffect(() => {
+    const field = box.current
+    if (wroteIn.room === room.id && performance.now() - wroteIn.at < 5000 && document.activeElement === document.body) field?.focus()
+    // By itself the cursor stands in front of a draft, and what somebody types on would go there.
+    if (field && document.activeElement === field) field.setSelectionRange(field.value.length, field.value.length)
+    return () => { if (box.current && document.activeElement === box.current) wroteIn = { room: room.id, at: performance.now() } }
+  }, [room.id])
 
   // While a message is being changed its text is in the box. What was there before comes back
   // afterwards, whichever way that ends: saved, stopped, or by picking “Reply”.
