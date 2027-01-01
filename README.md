@@ -297,8 +297,12 @@ sudo nacre-invite 10 48    # one code for ten people, two days
 ```
 
 Each command prints one code. The second one works ten times, so whoever has it can pass it on.
-`sudo nacre-person` shows who has an account, gives someone who forgot theirs a new password, and closes the
-account of someone who has left.
+
+```sh
+sudo nacre-person                  # shows who has an account
+sudo nacre-person password NAME    # a new password for someone who forgot theirs
+sudo nacre-person remove NAME      # closes the account of someone who has left
+```
 
 ### 4. Connect phones and computers
 

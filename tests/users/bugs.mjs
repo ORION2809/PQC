@@ -12148,13 +12148,26 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
     async run({ ann, ben, cleo }, c) {
       const room = await c.together(ben.owner, [cleo.owner, ann.owner], `Out and in ${Date.now() % 1000}`), seen = {}, shown = async () => (await ask(ann, 'timeline.open', { room })).items?.find((one) => one.event === seen.event)
       await cleo.enter(room); await ann.enter(room); await ask(cleo, 'timeline.send', { room, text: 'taken back later', mentions: [] })
-      for (const text of ['one', 'two', 'three']) await ask(cleo, 'timeline.send', { room, text, mentions: [] })
+      for (let n = 0; n < 16; n++) await ask(cleo, 'timeline.send', { room, text: `number ${n}`, mentions: [] })
       seen.event = await until(async () => (await ask(ann, 'timeline.open', { room })).items?.find((one) => one.text === 'taken back later' && one.event)?.event, 15_000); if (!seen.event) return { there: null, seen: 'it didn’t come' }
       await ask(ben, 'rooms.remove', { room, user: ann.owner.user }); if (!await until(async () => !(await ann.rooms()).some((one) => one.id === room && !one.left), 15_000)) seen.note = 'still listed'
       await wait(1500); await ask(cleo, 'timeline.delete', { room, event: seen.event }); await wait(1500)
       seen.asked = (await ask(ben, 'rooms.invite', { room, user: ann.owner.user })).error ?? true; await until(async () => (await ann.rooms()).some((one) => one.id === room && one.invited), 20_000); seen.in = (await ask(ann, 'rooms.accept', { room })).error ?? true
       await wait(4000); await ann.enter(room); await until(async () => (await shown())?.kind === 'deleted', 20_000); const last = await shown(); seen.kind = last?.kind ?? null; seen.text = last?.text ?? null
       return { there: seen.in !== true ? null : seen.text === 'taken back later', seen }
+    },
+  },
+  B937: {
+    words: 'The line breaks while an account is made, and the person types another password before the next try: it works, but only the first password counts',
+    async run(_, c) {
+      const seen = {}, name = `paula${Date.now() % 100_000}`, [first, second] = ['a good long one 1', 'another long one 2'], on = (g, command, args) => ask(g, command, { server: g.engine.line.url, ...args })
+      const g = (await c.blank('mei')).gadgets[0]; g.engine.line.set('unheard'); seen.lost = (await on(g, 'account.register', { username: name, password: first })).code ?? true; g.engine.line.set('good')
+      if (seen.lost === true) return { there: null, seen }
+      seen.again = (await on(g, 'account.register', { username: name, password: second })).error ?? true
+      const h = (await c.blank('kofi')).gadgets[0]; seen.signsIn = (await on(h, 'account.login', { username: name, password: second })).error ?? true
+      const i = (await c.blank('tom')).gadgets[0]; i.engine.line.set('unheard'); await on(i, 'account.register', { username: `${name}x`, password: first }); i.engine.line.set('good')
+      seen.other = (await on(i, 'account.register', { username: `${name}y`, password: first })).error ?? true; seen.then = (await on(i, 'account.register', { username: `${name}y`, password: first })).error ?? true
+      return { there: seen.again !== true || seen.signsIn !== true || !String(seen.other).includes(`${name}x`) || seen.then !== true, seen }
     },
   },
 }

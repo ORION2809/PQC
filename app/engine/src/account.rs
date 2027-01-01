@@ -146,6 +146,46 @@ struct Register {
     invite_code: Option<String>,
 }
 
+/// The last try can have made the account although its answer got lost, and the server goes by that one: asked once
+/// more it would sign them in there, whatever they typed since. Then the account gets the new password, and is signed
+/// in to. With another name they hear of it.
+async fn made_before(client: &Client, before: &Unfinished, args: &Register) -> Result<bool> {
+    let id = matrix_sdk::ruma::DeviceId::new();
+    let device = args.device.clone().unwrap_or_else(default_device_name);
+    let login = client
+        .matrix_auth()
+        .login_username(&before.username, &before.password)
+        .device_id(id.as_str())
+        .initial_device_display_name(&device)
+        .request_refresh_token()
+        .send();
+    if let Err(refused) = login.await.map_err(Error::from) {
+        return if refused.is_for_now() {
+            Err(refused)
+        } else {
+            Ok(false)
+        };
+    }
+    if before.username != new_name(&args.username) {
+        if let Err(error) = client.logout().await {
+            tracing::info!("A device of an account that was made before stays: {error}");
+        }
+        let name = &before.username;
+        return Err(Error::new(
+            "name_taken",
+            format!(
+                "Your last try did make an account: “{name}”, with the password that you typed then. Sign in with these."
+            ),
+        ));
+    }
+    let request = assign!(change_password::v3::Request::new(args.password.clone()), {
+        auth: Some(password_auth(client, &before.password, None)),
+        logout_devices: false,
+    });
+    client.send(request).await?;
+    Ok(true)
+}
+
 #[derive(Deserialize)]
 struct Login {
     server: String,
@@ -1132,8 +1172,23 @@ impl Engine {
         // Without a connection this ends here, and what is known about the last try stays.
         let client = self.client(&args.server, None).await?;
         let before = self.0.unfinished.lock().expect("not poisoned").take();
-        let result =
-            Box::pin(self.make_account(client, &args, before.as_ref() == Some(&this), left));
+        let made = match &before {
+            Some(before) if before.server == this.server && *before != this => {
+                Box::pin(made_before(&client, before, &args)).await
+            }
+            _ => Ok(false),
+        };
+        let made = match made {
+            Ok(made) => made,
+            Err(error) => {
+                if error.code != "name_taken" {
+                    *self.0.unfinished.lock().expect("not poisoned") = before;
+                }
+                return Err(error);
+            }
+        };
+        let tried = before.as_ref() == Some(&this);
+        let result = Box::pin(self.make_account(client, &args, tried, made, left));
         let result = result.await;
         // The server can have made the account although its answer got lost. The next try would
         // hear that the name is taken, by nobody else than the one who asks. The same goes for a step
@@ -1153,9 +1208,14 @@ impl Engine {
         client: Client,
         args: &Register,
         tried: bool,
+        made: bool,
         left: Option<OwnedDeviceId>,
     ) -> Result<()> {
-        let there = match self.ask_for_account(&client, args).await {
+        let asked = match made {
+            true => Ok(()),
+            false => self.ask_for_account(&client, args).await,
+        };
+        let there = match asked {
             Err(error) if tried && error.code == "name_taken" => {
                 let device = args.device.clone().unwrap_or_else(default_device_name);
                 // The server notes each sign-in by that, and the user's other devices ask about it.
@@ -1172,7 +1232,7 @@ impl Engine {
                 }
                 true
             }
-            result => result.map(|()| false)?,
+            result => result.map(|()| made)?,
         };
 
         self.save_session(&client, &args.server).await?;

@@ -398,6 +398,10 @@ impl PaginatedCache for Arc<RoomEventCacheInner> {
             None
         };
 
+        // Not part of the upstream SDK: who was out of the room meanwhile never gets
+        // the redactions themselves, and events that we know are ignored below.
+        state.redact_as_these(&events).await?;
+
         let DeduplicationOutcome {
             all_events: mut events,
             mut in_memory_duplicated_event_ids,

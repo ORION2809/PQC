@@ -1168,6 +1168,7 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
             for event in &events {
                 self.maybe_apply_new_redaction(event).await?;
             }
+            self.redact_as_these(&events).await?;
             let timeline_event_diffs = self.room_linked_chunk.updates_as_vector_diffs();
 
             return Ok((false, timeline_event_diffs));
@@ -1556,6 +1557,25 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         };
 
         self.redact_our_copy(&target_event_id, event.raw().cast_ref_unchecked()).await
+    }
+
+    /// Not part of the upstream SDK: of events that we have already, only the
+    /// news that they were redacted meanwhile counts.
+    pub(super) async fn redact_as_these(&mut self, events: &[Event]) -> Result<(), EventCacheError> {
+        for event in events {
+            let Some(event_id) = event.event_id() else { continue };
+            let unsigned = event.raw().get_field::<serde_json::Value>("unsigned").ok().flatten();
+            let Some(redaction) = unsigned.and_then(|mut all| Some(all.get_mut("redacted_because")?.take()))
+            else {
+                continue;
+            };
+            if let Ok(redaction) = ruma::serde::Raw::new(&redaction)
+                && !redaction.json().get().eq("null")
+            {
+                self.redact_our_copy(event_id, redaction.cast_ref_unchecked()).await?;
+            }
+        }
+        Ok(())
     }
 
     /// Replace what we have of an event by its redacted form, if we knew about
