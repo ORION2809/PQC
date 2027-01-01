@@ -281,7 +281,7 @@ It's done when it says *Ready*. If it stands still right after the programs from
 version, and it waits for that. If it says *Stopped*, it tries again every ten minutes until it works, so correct the
 cause and wait: most often a port is still closed, or a name doesn't lead to the machine yet. If the connection broke
 or the machine started again meanwhile, run the same command once more. And if you mistyped the name at the top, stop
-the script with Ctrl+C, correct it, and run `sudo rm /etc/nacre/name` before you start it again.
+the script with Ctrl+C, correct it, and run `sudo rm -f /etc/nacre/name /etc/nacre/turn-name` before you start it again.
 
 Then open `https://chat.example.com`, with your name, on another device. It has to say that this is a Nacre server. If
 nothing comes, port 443 is closed at your provider. Once two people are in, try a call between a phone on mobile data

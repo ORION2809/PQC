@@ -21,7 +21,7 @@
 //! as it was.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     time::Duration,
 };
 
@@ -118,7 +118,7 @@ impl EventCacheInner {
         // The application can have ended right after our user ignored someone,
         // before this was counted again.
         self.count_unread_of(ignored.clone()).await;
-        let (mut pause, mut tries) = (PAUSE, 0);
+        let (mut pause, mut tries) = (PAUSE, BTreeMap::<OwnedUserId, usize>::new());
 
         loop {
             let again = tokio::select! {
@@ -141,7 +141,7 @@ impl EventCacheInner {
                     if waiting == before {
                         continue;
                     }
-                    (pause, tries) = (PAUSE, 0);
+                    (pause, tries) = (PAUSE, BTreeMap::new());
                     !before.is_empty()
                 }
                 _ = matrix_sdk_common::sleep::sleep(pause), if !waiting.is_empty() => {
@@ -156,7 +156,6 @@ impl EventCacheInner {
             }
 
             let mut left = BTreeSet::new();
-            let mut without_key = BTreeSet::new();
             // Whom the homeserver still ignores for our user it leaves out of
             // every answer. It can hear later than this device that they aren't
             // ignored any more.
@@ -171,17 +170,18 @@ impl EventCacheInner {
                 }
                 match self.look_for_missed_changes_of(&client, user, again).await {
                     Outcome::Done => continue,
-                    Outcome::WithoutKey => drop(without_key.insert(user.clone())),
+                    Outcome::WithoutKey => {
+                        let tries = tries.entry(user.clone()).or_default();
+                        *tries += 1;
+                        if *tries >= TRIES_WITHOUT_KEY {
+                            continue;
+                        }
+                    }
                     Outcome::Failed => (),
                 }
                 left.insert(user.clone());
             }
-            tries += usize::from(!without_key.is_empty());
-            if tries >= TRIES_WITHOUT_KEY {
-                // The others weren't asked about yet.
-                left.retain(|user| !without_key.contains(user));
-                tries = 0;
-            }
+            tries.retain(|user, _| left.contains(user));
             if left != waiting {
                 waiting = left;
                 save(&client, WAITING, &waiting).await;

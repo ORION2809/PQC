@@ -5,7 +5,12 @@ set -uo pipefail
 name=$(< /etc/nacre/name)
 if [ -f /etc/nacre/answers ]; then set -a; . /etc/nacre/answers; set +a; fi
 bad=0
+# Somebody looks at it, and it takes a moment.
+[ ! -t 1 ] || echo "nacre-check: one moment"
 wrong() { echo "nacre-check: $*"; bad=1; }
+# Something to do, though everything runs. nacre-update doesn't go back to another version for that.
+said=''
+tell() { echo "nacre-check: $*"; said=yes; }
 ask() { curl -s -o /dev/null -w '%{http_code}' --max-time 20 --resolve "$name:443:127.0.0.1" "$@"; }
 
 for _ in $(seq 60); do
@@ -27,23 +32,26 @@ answer=$(ask -X POST -H 'content-type: application/json' -d '{}' "https://$name/
 # machines can hear of the new one later.
 at=$(getent ahostsv4 "$(< /etc/nacre/turn-name)" | awk 'NR == 1 { print $1 }')
 [ -z "$at" ] || [ "$at" = "$(< /etc/nacre/ip)" ] || [[ $at == 127.* ]] ||
-  echo "nacre-check: calls won't connect. $(< /etc/nacre/turn-name) leads to $at, and this server takes itself for $(< /etc/nacre/ip). If a proxy stands in front of that name, take it away: calls don't go through one. If the machine has moved, see \"Moving to another machine\" in docs/HOSTING.md"
+  tell "calls won't connect. $(< /etc/nacre/turn-name) leads to $at, and this server takes itself for $(< /etc/nacre/ip). If a proxy stands in front of that name, take it away: calls don't go through one. If the machine has moved, see \"Moving to another machine\" in docs/HOSTING.md"
 # Only said as well. The version before wouldn't make a copy either.
 if [ -d /var/backups/nacre ] && [ -z "$(find /var/backups/nacre -name 'synapse-*.dump' -mmin -4320)" ]; then
-  echo "nacre-check: there's been no new copy of the database for three days. See: journalctl -u nacre-backup"
+  tell "there's been no new copy of the database for three days. See: journalctl -u nacre-backup"
 fi
 if [ -f /etc/nacre/tls/fullchain.pem ] && ! openssl x509 -checkend $((20 * 86400)) -noout -in /etc/nacre/tls/fullchain.pem > /dev/null; then
-  echo "nacre-check: the certificate ends within twenty days and wasn't renewed, and then no app connects. See: sudo certbot renew"
+  tell "the certificate ends within twenty days and wasn't renewed, and then no app connects. See: sudo certbot renew"
 fi
 if systemctl is-failed -q nacre-forget 2> /dev/null; then
-  echo "nacre-check: what is over wasn't cleared last night. See: journalctl -u nacre-forget"
+  tell "what is over wasn't cleared last night. See: journalctl -u nacre-forget"
 fi
 if systemctl is-failed -q nacre-guard 2> /dev/null || [ -e /run/nacre/uncounted ]; then
-  echo "nacre-check: nobody looks whether the disk runs full. See: journalctl -u nacre-guard"
+  tell "nobody looks whether the disk runs full. See: journalctl -u nacre-guard"
 fi
+[ ! -e /run/nacre/no-writing ] || tell "the disk is so full that nobody can write. See \"The disk\" in docs/HOSTING.md"
+[ -e /run/nacre/no-writing ] || [ ! -e /run/nacre/no-files ] || tell "the disk is so full that nobody can send files. See \"The disk\" in docs/HOSTING.md"
 sleep 5
 for one in postgresql synapse livekit nacre-ticket caddy nginx nacre-network; do
   systemctl is-active -q "$one" || wrong "$one doesn't run"
 done
 [ "$before" = "$(systemctl show -p NRestarts synapse livekit nacre-ticket caddy)" ] || wrong "something keeps starting again"
+[ ! -t 1 ] || [ $bad != 0 ] || [ "$said" ] || echo "nacre-check: everything runs"
 exit $bad

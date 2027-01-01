@@ -309,7 +309,10 @@ class Events:
         if (known, approved) == before:
             return
         # One that was approved could read everything. Whoever knows the password can sign in as often as they like after it.
-        newest = sorted(known, key=lambda one: (one in approved, known[one]))[-MOST_SIGN_INS:]
+        # Each has its own: whoever knows the password can sign in as often as they like, and that takes none of those away.
+        could_read = [one for one in known if one in approved]
+        others = [one for one in known if one not in approved]
+        newest = [one for these in (could_read, others) for one in sorted(these, key=known.get)[-MOST_SIGN_INS:]]
         await data.put_global(user, SIGN_INS, {"all": {one: known[one] for one in newest}, "approved": [one for one in approved if one in newest]})
 
     async def what_is_wrong(self, user, device, name):

@@ -439,6 +439,16 @@ async fn settle(client: &Client, is_removing: bool) -> Result<(Done, News)> {
     let unsigned = signed.as_ref().or(unsigned.as_ref());
     let sees_nothing =
         is_approved && unsigned.is_some_and(|marks| receipts_in(marks) == Some(false));
+    if let Some(signed) = signed.as_ref().filter(|_| is_any_out) {
+        let (often, pause) = own::HEAR_IT_FIRST;
+        for _ in 0..often {
+            let here = load(client).await?.unwrap_or_else(nothing);
+            if !own::says_newer(signed, &here.list(clock::heard_at())) {
+                break;
+            }
+            tokio::time::sleep(pause).await;
+        }
+    }
     let marks = change(client, |book| {
         if let Some(there) = signed.as_ref().filter(|_| !is_any_out) {
             book.see(there, heard_at);
@@ -463,7 +473,7 @@ async fn settle(client: &Client, is_removing: bool) -> Result<(Done, News)> {
     // Another device signed something else, so it may have missed what this one said, and won't believe the
     // account either.
     if is_any_out && signed.is_some() {
-        own::tell_about_lists(client).await?;
+        own::tell_about_lists_again(client).await?;
     }
     let words = serde_json::to_string(&marks)?;
     let place = RoomId::parse(NOWHERE).expect("this is one");

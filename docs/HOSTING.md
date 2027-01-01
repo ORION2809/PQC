@@ -112,9 +112,7 @@ starts `nacre-update`, which does the first setup the same way as every later up
   96% nobody can write, and it goes on by itself once there's room. `NACRE_NO_FILES_AT` and
   `NACRE_NO_WRITING_AT` in `/etc/nacre/answers` change the two. `journalctl -u nacre-guard` says when
   that was. To make room, enlarge the disk at your provider, and then run
-  `sudo nacre-update again`, since each person's share goes by its size. Or keep messages and files for fewer days; that needs 1.5 GB of free room, and with
-  less the line `NACRE_ROOM=200` in the same file, until that is done. Take it out again then: with it nobody is warned
-  that the disk is too small. This shows who takes the most room:
+  `sudo nacre-update again`, since each person's share goes by its size. Or keep messages and files for fewer days. This shows who takes the most room:
   `sudo -u synapse psql synapse -c 'select user_id, pg_size_pretty(sum(media_length)) from local_media_repository group by 1 order by sum(media_length) desc limit 5'`
 - **Backups:** a copy of the database every night in `/var/backups/nacre`, kept for two days. Older ones
   would keep old messages alive. **They lie on the same disk as the server.** If that disk dies, all accounts are gone, and

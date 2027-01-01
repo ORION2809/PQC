@@ -281,7 +281,7 @@ async fn test_a_message_names_the_one_before_it_with_all_its_names() {
         (names(&["a:1"]), json!("a:1")),
         (names(&["a:2", "a:3"]), json!(["a:2", "a:3"])),
         // A server that refuses it so often doesn't keep it from being named.
-        (many.clone(), json!(many[1..])),
+        (many.clone(), json!([&many[..1], &many[2..]].concat())),
     ]
     .into_iter()
     .enumerate()

@@ -95,6 +95,10 @@ if [ -n "${NACRE_IP:-}" ] && [ "$only" != get ]; then
   [[ $NACRE_IP =~ ^[0-9]+(\.[0-9]+){3}$ ]]
   echo "$NACRE_IP" > /etc/nacre/ip
 fi
+# Until there's a certificate nobody has used the name for the calls. So a mistyped one can be corrected.
+if [ -n "${NACRE_TURN_NAME:-}" ] && [ "$only" != get ] && [ ! -s /etc/letsencrypt/live/nacre/fullchain.pem ]; then
+  echo "$NACRE_TURN_NAME" > /etc/nacre/turn-name
+fi
 name=$(< /etc/nacre/name) turn=$(< /etc/nacre/turn-name) ip=$(< /etc/nacre/ip)
 [ "$name" != "$turn" ] || { say "Calls need a name of their own: NACRE_TURN_NAME is the same as NACRE_NAME"; exit 1; }
 say "$name"

@@ -505,6 +505,9 @@ struct Book {
     /// Whom this user took out, and what the others hear about it with each message.
     #[serde(default)]
     out_here: BTreeMap<OwnedUserId, Out>,
+    /// Those of them whom the user took out on this device. Of the others it only heard.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    out_by_hand: BTreeSet<OwnedUserId>,
     /// Whom this user is taking out: how often they had gone before that, and whether somebody else has said
     /// meanwhile that they're out.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -640,12 +643,16 @@ impl Book {
     /// The newest ones are enough, and a message shouldn't get long.
     fn only_newest_out(&mut self) {
         while self.out_here.len() > MOST_OUT {
-            let oldest = self.out_here.values().min_by_key(|out| out.at);
+            // A device that isn't the user's any more could name as many as it likes.
+            let by_hand = |out: &&Out| (self.out_by_hand.contains(&out.user), out.at);
+            let oldest = self.out_here.values().min_by_key(by_hand);
             let Some(oldest) = oldest.map(|out| out.user.clone()) else {
                 break;
             };
             self.out_here.remove(&oldest);
         }
+        let out_here = &self.out_here;
+        self.out_by_hand.retain(|user| out_here.contains_key(user));
     }
 
     /// Whom this user took out since they signed that. The messages say it for a while only, and of a few.
@@ -687,7 +694,10 @@ impl Book {
     /// The chat was here before there were books, and these are in it.
     fn were_there(&mut self, there: Vec<(OwnedUserId, Option<u64>)>, own: &UserId) {
         for (user, since) in there {
-            if user != own && !self.words.has(&user) {
+            // Another device can have said meanwhile that they're out.
+            let is_known =
+                self.words.inside.contains_key(&user) || self.words.outside.contains_key(&user);
+            if user != own && !is_known {
                 self.words.let_in(&user);
                 // They can have left while this device was away, and the news of it comes later than this.
                 match since {
@@ -1406,10 +1416,6 @@ impl Book {
         self.take_in(&said.words.clone().until(now), &heard);
         self.settle();
         for out in out.into_iter().take(MOST_OUT) {
-            // One that isn't the user's any more could name so many that those who were there don't fit.
-            if !before.inside.contains_key(&out.user) && !before.outside.contains_key(&out.user) {
-                continue;
-            }
             let at = out.at.min(now);
             self.say_out_too(Out {
                 at,
@@ -2081,6 +2087,7 @@ pub(crate) async fn put_out(room: &Room, user: &UserId) -> Result<Before> {
             often,
             still: None,
         };
+        book.out_by_hand.insert(user.clone());
         book.out_here.insert(user, out);
         book.only_newest_out();
     })
@@ -5666,9 +5673,12 @@ mod tests {
             ..Known::default()
         };
         let mut book = Book::default();
+        // One whom the user took out here, before all of those.
+        book.out_here.insert(somebody(999), out(&somebody(999), 0));
+        book.out_by_hand.insert(somebody(999));
         book.hear(known, false, now, now, "");
         assert_eq!(book.out_here[&eve].at, now);
-        assert!(book.out_here.len() <= MOST_OUT);
+        assert!(book.out_here.len() <= MOST_OUT && book.out_here.contains_key(&somebody(999)));
 
         // It went by somebody else's word. Nothing of that counts but whom it knows itself.
         let mut known = Known {

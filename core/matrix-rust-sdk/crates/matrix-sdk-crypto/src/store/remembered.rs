@@ -265,7 +265,7 @@ impl Store {
             None => Vec::new(),
         };
         places.push(place.to_owned());
-        tried.push((name, places[places.len().saturating_sub(TRIES)..].to_vec()));
+        tried.push((name, first_and_last(&places, TRIES)));
         let old = tried.len().saturating_sub(MESSAGES);
         self.set_custom_value(&key, serde_json::to_vec(&tried[old..])?).await?;
         Ok(tried.pop().map(|(_, places)| places).unwrap_or_default())
@@ -275,11 +275,11 @@ impl Store {
         if places.is_empty() {
             return Ok(());
         }
-        // The one that the server took is the newest. If it refused it often enough before
-        // that, nobody would ever hear of this message otherwise.
-        let newest = &places[places.len().saturating_sub(TRIES - 1)..];
+        // If the server refused it often enough before it took it, nobody would ever hear
+        // of this message otherwise.
+        let names = first_and_last(places, TRIES - 1);
         let key = key("last-sent", &[room_id.as_bytes()]);
-        self.set_custom_value(&key, newest.join(" ").into_bytes()).await
+        self.set_custom_value(&key, names.join(" ").into_bytes()).await
     }
 
     /// The room is deleted here. Whoever knows it could see by these that this
@@ -472,4 +472,14 @@ impl Store {
         }
         self.remove_custom_value(&key).await
     }
+}
+
+/// Of too many tries the first one and the newest. The server took one of these: the
+/// newest, or the first one, if only its answer got lost.
+fn first_and_last(places: &[String], most: usize) -> Vec<String> {
+    if places.len() <= most {
+        return places.to_vec();
+    }
+    let newest = &places[places.len() + 1 - most..];
+    places[..1].iter().chain(newest).cloned().collect()
 }

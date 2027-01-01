@@ -526,6 +526,34 @@ pub(crate) async fn give_backup_key(client: &Client, devices: &[&Device]) -> Res
     Ok(missed.is_empty())
 }
 
+/// It was away for so long that the server doesn't have what it was sent any more, and it asks what it missed. The key
+/// can be another one by now.
+pub(crate) async fn give_backup_key_again(client: &Client, device: &Device) -> Result<()> {
+    let mark = devices::mark(device);
+    if devices::unclear(client).await?(&mark) || devices::unheard(client).await?(&mark) {
+        return Ok(());
+    }
+    let backup = client.encryption().symmetric_backup();
+    if backup.version().await?.is_none() {
+        return Ok(());
+    }
+    let Some(key) = backup.key().await? else {
+        return Ok(());
+    };
+    // Should this one get lost, it's sent again with the next look at the devices, see `give_backup_key`.
+    let store = client.state_store();
+    let saved = store.get_custom_value(GIVEN).await?;
+    if let Some(mut given) = saved.and_then(|saved| serde_json::from_slice::<Given>(&saved).ok())
+        && given.devices.remove(&mark).is_some()
+    {
+        store
+            .set_custom_value(GIVEN, serde_json::to_vec(&given)?)
+            .await?;
+    }
+    send_backup_key(client, vec![device], &key).await?;
+    Ok(())
+}
+
 /// One question for the pictures after the other. The last one, and which of the user's own devices it was
 /// for.
 static ASKING: tokio::sync::Mutex<Option<(String, Option<OwnedDeviceId>)>> =

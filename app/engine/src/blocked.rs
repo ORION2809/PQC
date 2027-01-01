@@ -305,6 +305,19 @@ async fn settle(client: &Client, is_removing: bool) -> Result<Done> {
     let is_alone = crate::trust::devices_to_tell(client).await?.is_empty();
     let is_new = crate::own::is_being_told(client).await? && !is_alone;
     let is_unclear = there.signed.is_none() || is_any_out;
+    if is_any_out
+        && !is_alone
+        && let Some(signed) = &there.signed
+    {
+        let (often, pause) = crate::own::HEAR_IT_FIRST;
+        for _ in 0..often {
+            let here = load(client).await?.unwrap_or_default().list();
+            if !crate::own::says_newer(signed, &here) {
+                break;
+            }
+            tokio::time::sleep(pause).await;
+        }
+    }
     let heard_at = clock::heard_at();
     let book = change(client, |book| {
         if let Some(signed) = there.signed.as_ref().filter(|_| !is_any_out) {
@@ -326,7 +339,8 @@ async fn settle(client: &Client, is_removing: bool) -> Result<Done> {
         return Ok(Done::Later);
     }
     if !book.said_by_server.is_empty() {
-        return Ok(Done::Asks);
+        // Another device is about to say it.
+        return Ok(if is_new { Done::Later } else { Done::Asks });
     }
     // Also if nobody was ever blocked. Then a new device of theirs sees that it's so.
     if there.people == book.blocked() && there.signed.as_ref() == Some(&book.list()) {
@@ -335,7 +349,7 @@ async fn settle(client: &Client, is_removing: bool) -> Result<Done> {
     // Another device signed something else, so it may have missed what this one said, and won't believe the
     // account either.
     if is_any_out && there.signed.is_some() {
-        crate::own::tell_about_lists(client).await?;
+        crate::own::tell_about_lists_again(client).await?;
     }
     Ok(if send(client, &book).await? {
         Done::Sent
@@ -424,6 +438,12 @@ pub(crate) async fn people(client: &Client) -> Result<Vec<OwnedUserId>> {
 
 /// Those of whom only the server says that the user had blocked them.
 pub(crate) async fn unclear(client: &Client) -> Result<Vec<OwnedUserId>> {
+    // Another device is about to say it. Who answers “unblock” meanwhile would unblock them everywhere.
+    if crate::own::is_being_told(client).await?
+        && !crate::trust::devices_to_tell(client).await?.is_empty()
+    {
+        return Ok(Vec::new());
+    }
     let book = load(client).await?.unwrap_or_default();
     Ok(book.said_by_server.into_iter().take(MOST_ASKED).collect())
 }

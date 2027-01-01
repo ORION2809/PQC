@@ -1108,6 +1108,9 @@ async fn answer(client: &Client, message: &ToDeviceMessage) -> Result<()> {
             return Ok(());
         }
     }
+    if let Err(error) = trust::give_backup_key_again(client, &by).await {
+        tracing::info!("A device that was away doesn't get the backup's key now: {error}");
+    }
     let mut answered = answered().lock().expect("not poisoned");
     let last = answered.remove(&whom);
     answered.insert(whom, Answered::once_more(last, since));
@@ -1271,13 +1274,15 @@ async fn send(client: &Client, devices: Vec<&Device>, known: &Known) -> Result<V
 async fn with_who_is_out(client: &Client, known: &Known) -> Result<Value> {
     const MOST: usize = 10;
     let (out, since) = devices::who_is_out(client).await?;
+    let here = devices::removed_here(client).await?;
     let mut newest: Vec<_> = out.into_iter().collect();
-    newest.sort_by_key(|(_, at)| std::cmp::Reverse(*at));
+    // First those that the user removed here. The removed one could have told another device of many that never were.
+    newest.sort_by_key(|(id, at)| (!here.contains(id), std::cmp::Reverse(*at)));
     newest.truncate(MOST);
     let out = newest.into_iter().collect();
     let who = Known {
         out_since: of_these(&since, &out),
-        out_here: removed_here(&devices::removed_here(client).await?, &out),
+        out_here: removed_here(&here, &out),
         out,
         ..Known::default()
     };
@@ -1356,9 +1361,54 @@ pub(crate) async fn tell_about_group(client: &Client, room: &RoomId) -> Result<(
 /// believe what is signed about that in the account.
 pub(crate) async fn tell_about_lists(client: &Client) -> Result<()> {
     note_lists(client).await?;
-    tell_soon(client);
+    // Not in two seconds: the signed list goes out at the same time, and the others would put their own in its place.
+    // Only whoever goes through many of them one after the other waits, since each time all of it goes out.
+    let last = LISTS_TOLD
+        .lock()
+        .expect("not poisoned")
+        .insert(aside::account(client), Instant::now());
+    if last.is_some_and(|last| last.elapsed() < Duration::from_secs(2)) {
+        tell_soon(client);
+        return Ok(());
+    }
+    let client = client.clone();
+    tokio::spawn(async move {
+        if let Err(error) = tell_what_is_unheard(&client).await {
+            tracing::info!("The other devices hear later who is blocked: {error}");
+        }
+    });
     Ok(())
 }
+
+/// When the lists were told last, by the account and device.
+static LISTS_TOLD: std::sync::Mutex<BTreeMap<Option<aside::Account>, Instant>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// The account has another list than this device, so another one may have missed what was said here. Not if it was just
+/// said.
+pub(crate) async fn tell_about_lists_again(client: &Client) -> Result<()> {
+    let last = LISTS_TOLD
+        .lock()
+        .expect("not poisoned")
+        .get(&aside::account(client))
+        .copied();
+    if last.is_some_and(|last| last.elapsed() < Duration::from_secs(10)) {
+        return Ok(());
+    }
+    tell_about_lists(client).await
+}
+
+/// Another device has signed something newer than what is known here. It says so encrypted as well, and that can come a
+/// moment later. Whoever writes the own list back at once undoes at the server what the user has just said there.
+pub(crate) fn says_newer(signed: &List, here: &List) -> bool {
+    let is_newer = |(what, there): (&String, &crate::lists::Since)| {
+        here.get(what).is_none_or(|known| known.at < there.at)
+    };
+    signed.iter().any(is_newer)
+}
+
+/// How often, and how long it waits for that.
+pub(crate) const HEAR_IT_FIRST: (u8, Duration) = (8, Duration::from_secs(2));
 
 /// The others hear it when the app starts, if not before.
 pub(crate) async fn note_lists(client: &Client) -> Result<()> {

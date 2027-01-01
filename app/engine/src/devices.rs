@@ -1168,6 +1168,26 @@ pub(crate) async fn are_out(
     all = said;
     since.retain(|id, _| !denied.contains_key(id));
     ask_once_more(client, by, believed(denied, &known, None, to_sign())).await?;
+    // That one is out isn't news each time again because its time is still to come.
+    let (out, latest) = (kept_out(client).await?, to_sign());
+    all.retain(|id, at| *at <= latest || !out.contains(id));
+    // It comes with everything that the others say, and is mostly nothing new.
+    let was_due = load::<bool>(client, DOUBTS_DUE).await?.is_some();
+    let noted: Removed = load(client, SINCE).await?.unwrap_or_default();
+    let said_by: SaidBy = load(client, OUT_BY).await?.unwrap_or_default();
+    let is_noted = |(id, at): (&OwnedDeviceId, &u64)| {
+        *at <= 1 || noted.get(id).is_some_and(|first| first <= at)
+    };
+    let is_known = |(id, at): (&OwnedDeviceId, &u64)| {
+        known.get(id).is_some_and(|last| last >= at)
+            && said_by.get(id).is_some_and(|all| all.contains_key(by))
+    };
+    if !was_due
+        && all.iter().all(|one| is_noted(one) && is_known(one))
+        && since.iter().all(is_noted)
+    {
+        return Ok(());
+    }
     let is_full = known.len() + all.len() > MOST_OUT;
     let mut seen = seen(client).await?;
     if is_full {
@@ -1176,7 +1196,6 @@ pub(crate) async fn are_out(
     }
     let seen = is_full.then_some(&*seen);
     // Once the time is noted, the same word again is no news.
-    let was_due = load::<bool>(client, DOUBTS_DUE).await?.is_some();
     put(client, DOUBTS_DUE, &true).await?;
     let is_first = note_since(client, &all).await? | note_since(client, &since).await?;
     // Also whoever says it with an earlier time than somebody else did. If the user says then that it's theirs, that
