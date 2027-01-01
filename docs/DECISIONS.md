@@ -862,3 +862,8 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 947 | An answer with "200 OK" that isn't the server's own kind of answer counts as no connection | A Wi-Fi where one has to sign in first answers everything with its own page. The app took that for a yes when somebody left a group, and the server never heard of it |
 | 948 | The name of a new recovery key and the key of a new backup are noted here before the server hears of them | If only the answer got lost, the next try asked for a key that nobody has |
 | 949 | A recovery key counts with anything between its groups, as long as it's a whole one without that | Some write the groups down with dashes, and the app said that a letter is wrong |
+| 950 | An invitation that was taken back shows no chat, also when something was written there meanwhile. Only whoever has done something in it themselves was ever there | It stayed in the list as an empty chat that is over |
+| 951 | A computer that nobody has touched for two minutes also announces what comes in the chat on its screen | The app counts that as unread, and made no sound |
+| 952 | What is older than ten minutes when a chat is first heard of isn't announced | On a new device the older chats come after the first ones, and each of them made a sound |
+| 953 | A film that somebody closes before it's here stops loading, unless it was on its way by itself | All of it came, and the next one shared the line with it |
+| 954 | Where the server refuses older messages, the chat says so and doesn't ask again until it's opened anew | It looked as if they were still on their way |

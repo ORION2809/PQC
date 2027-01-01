@@ -11937,6 +11937,60 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: seen.first === true ? null : seen.second !== true, seen }
     },
   },
+  B919: {
+    words: '“Missed call” disappears by itself with the next news from any chat, before anybody has seen it',
+    async run({ ann, ben, cleo, pair, group }) {
+      const seen = {}; await settings(ann, 'Notifications'); await listens(ann); await ann.home()
+      await ann.page.evaluate(() => { document.hasFocus = () => false })
+      try {
+        await ben.enter(pair); await ben.button('Voice call').first().click(); await ann.page.getByTestId('incoming').waitFor({ timeout: 20_000 }); await wait(1500); await ben.button('Leave the call').first().click()
+        const missed = () => ann.page.evaluate(() => window.notes.some((one) => one.body === 'Missed call' && !one.closed)); seen.came = Boolean(await until(missed, 15_000))
+        for (const text of ['are you coming?', 'we begin at six']) { await ask(cleo, 'timeline.send', { room: group, text, mentions: [] }); await wait(2500) }
+        seen.stays = await missed()
+      } finally { await ann.page.evaluate(() => { delete document.hasFocus }) }
+      return { there: seen.came ? !seen.stays : null, seen }
+    },
+  },
+  B920: {
+    words: 'Somebody asks to compare pictures while the app is behind another window: nothing says so',
+    async run({ ann, ben }) {
+      const seen = {}; await settings(ann, 'Notifications'); await listens(ann); await ann.home(); await ann.page.evaluate(() => { document.hasFocus = () => false })
+      const notes = () => ann.page.evaluate(() => window.notes.filter((one) => /compare pictures/.test(one.body)))
+      try {
+        seen.asked = (await ask(ben, 'trust.verify', { user: ann.owner.user })).error ?? true; if (!await until(() => ann.button('Start').count(), 20_000)) return { there: null, seen }
+        seen.notes = await until(async () => { const all = await notes(); return all.length && all }, 3000); await ann.page.getByRole('dialog').getByRole('button', { name: 'Decline' }).first().click(); await wait(1500); seen.after = await notes()
+      } finally { await ann.page.evaluate(() => { delete document.hasFocus }); for (const g of [ann, ben]) for (let n = 0; n < 3 && await g.page.locator('dialog[open]').count(); n++) { await g.page.keyboard.press('Escape'); await wait(400) } }
+      return { there: !seen.notes?.length || seen.after.some((one) => !one.closed), seen }
+    },
+  },
+  B921: {
+    words: 'Two quick taps on an open photo make it large and small again, and two fingers do nothing with it',
+    async run({ ann, ben, pair }) {
+      const seen = {}, { page } = ben, photos = page.locator('.picture-button[aria-label^="Open photo"] img'); await ben.enter(pair); const before = await photos.count()
+      await ann.enter(pair); await ann.page.getByTestId('files').setInputFiles({ name: 'map.png', mimeType: 'image/png', buffer: await ann.page.screenshot() }); await ann.page.getByRole('dialog').getByRole('button', { name: 'Send', exact: true }).click()
+      if (!await until(async () => (await photos.count()) > before, 20_000)) return { there: null, seen: 'no photo' }
+      await wait(1500); await photos.last().click(); const stage = page.locator('.viewer-stage'), image = stage.locator('img'); await image.waitFor(); await wait(900); const wide = async () => Math.round((await image.boundingBox()).width), at = await image.boundingBox(), [x, y] = [at.x + at.width / 2, at.y + at.height / 2]
+      seen.first = await wide(); await page.mouse.dblclick(x, y); await wait(500); seen.twice = await wide(); await page.mouse.click(x, y); await wait(500); seen.back = await wide()
+      const cdp = await page.context().newCDPSession(page), fingers = (type, far) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: far ? [{ x: x - far, y, id: 1 }, { x: x + far, y, id: 2 }] : [] })
+      await fingers('touchStart', 30); for (const far of [40, 50, 60]) { await fingers('touchMove', far); await wait(60) } seen.apart = await wide(); for (const far of [45, 25, 15]) { await fingers('touchMove', far); await wait(60) } seen.together = await wide(); await fingers('touchEnd'); await cdp.detach()
+      await ben.tidy(); return { there: seen.twice <= seen.first || seen.back !== seen.first || seen.apart < seen.first * 1.5 || seen.together !== seen.first, seen }
+    },
+  },
+  B922: {
+    words: 'Somebody closes a large film again before it’s here: all of it still comes, and the next one shares the line with it',
+    async run({ ann, ben }, c) {
+      const seen = {}, { page } = ann, { line } = ann.engine, room = await c.together(ann.owner, [ben.owner], `Large film ${Date.now() % 1000}`), dropped = () => line.counts.dropped ?? 0; await ben.enter(room)
+      const film = Buffer.alloc(400_000, 7); film.write('\0\0\0\x18ftypisom\0\0\0\0isommp42', 0, 'latin1')
+      // Two come by themselves at a time. The third one waits for its turn, and comes now because somebody opens it.
+      line.late = { path: /\/download\//, ms: 60_000 }
+      try {
+        for (const name of ['one.mp4', 'two.mp4', 'wedding.mp4']) { film.writeUInt32LE(name.length * 77, 9000); seen.sent = (await ask(ben, 'timeline.send_file', { room, name, mime: 'video/mp4', data: film.toString('base64') })).error ?? true }
+        await ann.enter(room); const films = page.locator('.picture-button[aria-label^="Open video"]'); seen.came = await until(async () => await films.count() === 3, 30_000); await wait(2500)
+        seen.before = dropped(); await films.last().click(); await page.locator('.viewer').waitFor(); await wait(2000); seen.meanwhile = dropped(); await page.locator('.viewer').getByRole('button', { name: 'Close' }).click(); seen.stopped = Boolean(await until(async () => dropped() > seen.meanwhile, 5000))
+      } finally { line.late = null }
+      return { there: seen.came ? !seen.stopped : null, seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

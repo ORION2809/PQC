@@ -610,7 +610,7 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 .wave i[data-past='true'] { opacity: 1; }
 .sound small { font-size: 0.75rem; opacity: 0.8; font-variant-numeric: tabular-nums; }
 
-.viewer { border: 0; padding-block: 0; background: #041213; color: #eef6f4; width: 100vw; height: 100dvh; max-width: none; max-height: none; }
+.viewer { touch-action: pan-x pan-y; border: 0; padding-block: 0; background: #041213; color: #eef6f4; width: 100vw; height: 100dvh; max-width: none; max-height: none; }
 .viewer[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); place-items: center; animation: show var(--normal); }
 .viewer header { width: 100%; display: flex; align-items: center; gap: 0.5rem; padding: calc(0.625rem + var(--top)) 1rem 0.625rem; }
 .viewer header span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

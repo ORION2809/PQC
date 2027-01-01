@@ -247,7 +247,7 @@ function OpenChat({ room }: { room: RoomSummary }) {
         ) : chat.problem ? (
           <div className="timeline"><Empty title="This chat didn’t open">{chat.problem}</Empty></div>
         ) : (
-          <Timeline room={room} details={details} items={chat.items} sure={chat.sure} told={chat.told ?? 0} atStart={chat.atStart} writable={writable} me={me} nameOf={nameOf} called={called} same={same} timer={info?.disappearing} onEdit={setEditing} />
+          <Timeline room={room} details={details} items={chat.items} sure={chat.sure} told={chat.told ?? 0} atStart={chat.atStart || Boolean(chat.refused)} refused={chat.refused} writable={writable} me={me} nameOf={nameOf} called={called} same={same} timer={info?.disappearing} onEdit={setEditing} />
         )}
         {room.over ? (
           <Over room={room.id} />
@@ -541,7 +541,7 @@ function withoutSetup(items: Item[], direct: boolean) {
   })
 }
 
-function Timeline({ room, details, items, sure, told, atStart, writable, me, nameOf, called, same, timer, onEdit }: { room: RoomSummary; details: boolean; items: Item[]; sure: boolean; told: number; atStart: boolean; writable: boolean; me: string; nameOf: (user: string) => string; called: Called; same: Set<string>; timer?: number | null; onEdit: (editing: Editing) => void }) {
+function Timeline({ room, details, items, sure, told, atStart, refused, writable, me, nameOf, called, same, timer, onEdit }: { room: RoomSummary; details: boolean; items: Item[]; sure: boolean; told: number; atStart: boolean; refused?: boolean; writable: boolean; me: string; nameOf: (user: string) => string; called: Called; same: Set<string>; timer?: number | null; onEdit: (editing: Editing) => void }) {
   const box = useRef<HTMLDivElement>(null)
   const inCall = usePart(call, (now) => now?.small === false)
   // Looked at right after everything is drawn, and again when a window opens or closes.
@@ -1186,7 +1186,7 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
       <Busy.Provider value={busy}><div className="timeline" ref={box} onScroll={onScroll} tabIndex={0} role="log" aria-live="off" aria-label="Messages">
         <div className="timeline-inner">
           {/* It turns only while someone can see it: an animation costs battery, also out of sight. */}
-          {atStart && start === 0 ? <Beginning room={room} /> : <span className={`older ${outOfSight || pauses ? 'spinner still' : 'spinner'}`} role="status" aria-label={outOfSight ? undefined : pauses ? 'Scroll up for older messages' : 'Loading older messages'} />}
+          {atStart && start === 0 ? refused ? <p className="day"><span>The server doesn’t give this device what was written before.</span></p> : <Beginning room={room} /> : <span className={`older ${outOfSight || pauses ? 'spinner still' : 'spinner'}`} role="status" aria-label={outOfSight ? undefined : pauses ? 'Scroll up for older messages' : 'Loading older messages'} />}
           {withThoseAside(drawn.map((item, place) => {
             const index = start + place
             if (item.kind === 'day') return <Day key={item.id} at={item.at} away={between(absent, shown[index - 1], shown[index + 1])} />

@@ -748,6 +748,16 @@ impl Engine {
                 }
                 Some(json!({ "data": STANDARD.encode(bytes) }))
             }
+            // The film that was opened last is closed, and isn't here yet.
+            "media.stop" => {
+                #[derive(Deserialize)]
+                struct Stop {
+                    source: MediaSource,
+                }
+                let Stop { source } = parse(args)?;
+                active.stop_fetching(&source);
+                Some(Value::Null)
+            }
             // Which files aren't on this device and only come when someone asks.
             // How large a file can be, if that's known by now.
             "media.limit" => Some(json!(longest_file(&active.client).await)),

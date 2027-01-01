@@ -290,7 +290,7 @@ async function line(ports, seed, port = 0) {
         from.on('error', () => answer.destroy())
       })
       forward.on('error', () => answer.destroy())
-      answer.on('close', () => { if (!mute) forward.destroy() })
+      answer.on('close', () => { if (!answer.writableFinished && /\/download\//.test(request.url)) me.counts.dropped = (me.counts.dropped ?? 0) + 1; if (!mute) forward.destroy() })
       request.on('error', () => forward.destroy())
       if (me.late?.body || /\/sync(\?|$)/.test(request.url)) request.on('data', (part) => { asked += part })
       if (/\/media\/.*\/upload(\?|$)/.test(request.url)) me.counts.uploads = (me.counts.uploads ?? 0) + 1
