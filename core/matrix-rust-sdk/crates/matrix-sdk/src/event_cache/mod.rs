@@ -28,7 +28,7 @@
 #![forbid(missing_docs)]
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::HashMap,
     fmt,
     num::NonZeroUsize,
     ops::Deref,
@@ -695,6 +695,7 @@ impl EventCache {
         room: &Room,
         ignored: &[OwnedUserId],
     ) -> std::result::Result<(), crate::Error> {
+        #[cfg(feature = "post-quantum")]
         let client = room.client();
         let mut options = MessagesOptions::backward();
         options.limit = uint!(30);
@@ -703,7 +704,8 @@ impl EventCache {
         let mut events = newest.chunk;
         events.reverse();
         // Some are never saved, and would count as left out each time.
-        let fit: BTreeSet<OwnedEventId> = {
+        #[cfg(feature = "post-quantum")]
+        let fit: std::collections::BTreeSet<OwnedEventId> = {
             let store = match client.event_cache_store().lock().await? {
                 MappedCrossProcessLockState::Clean(store)
                 | MappedCrossProcessLockState::Dirty(store) => store,
@@ -711,6 +713,7 @@ impl EventCache {
             let fit = known_events::keep_known_events(room, &store, events.clone()).await?;
             fit.iter().filter_map(|event| event.event_id().map(ToOwned::to_owned)).collect()
         };
+        #[cfg(feature = "post-quantum")]
         events.retain(|event| event.event_id().is_some_and(|event_id| fit.contains(event_id)));
         let (cache, _keep) = self.room(room.room_id()).await?;
         let mut known = Vec::new();

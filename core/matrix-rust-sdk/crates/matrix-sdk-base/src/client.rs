@@ -1173,6 +1173,22 @@ impl BaseClient {
                 };
 
                 let mut members = self.state_store.get_user_ids(room_id, filter).await?;
+                // Not part of the upstream SDK: only those whom the app sees there as well,
+                // and can warn of. The list of names is one of its own, and whoever can write
+                // into the folder could put somebody on it whom nobody is shown.
+                #[cfg(feature = "post-quantum")]
+                if let Some(room) = self.get_room(room_id) {
+                    let there = room.members(filter).await?;
+                    let there: BTreeSet<_> = (there.iter())
+                        .filter(|member| filter.matches(member.membership()))
+                        .map(|member| member.user_id())
+                        .collect();
+                    let before = members.len();
+                    members.retain(|member| there.contains(&**member));
+                    if members.len() != before {
+                        warn!(?room_id, "Somebody stands among the members without having come");
+                    }
+                }
                 if let Some(only) = only {
                     members.retain(|member| only.contains(member));
                 }

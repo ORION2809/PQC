@@ -165,7 +165,7 @@ impl SqliteMediaStore {
             Self::open_with_pool(pool, path, pool_config, runtime_config, secret).await
         };
         let is_older = match config.at_least {
-            Some((.., media)) => {
+            Some((_, _, media, _)) => {
                 let pool = config.build_pool_of_connections(DATABASE_NAME)?;
                 let version = pool.get().await?.db_version().await;
                 // There can be none yet.

@@ -6,7 +6,7 @@ import { call, type Call, canShareScreen, choose, chosen, devices, flipCamera, j
 import { listen, run } from '../engine'
 import { missedCall } from '../notes'
 import { length } from '../format'
-import { app, attempt, connection, markRead, openChat, ringing, rooms, say, stopRinging, usePart, useStore } from '../store'
+import { app, attempt, connection, markRead, openChat, openRoom, ringing, rooms, say, stopRinging, usePart, useStore } from '../store'
 import { endCall, GOES_ON, showCall, SYSTEM_KEEPS_THEM } from '../notifications'
 import { VoiceRecorder } from '../media'
 import { closeWindows, guardPresses, headsetAllowed, inView, OPEN_WINDOWS } from '../system'
@@ -122,11 +122,13 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
       // In a group the others can be in it, and then nobody has missed it yet.
       const goesOn = about?.direct === false && talking
       // They can have answered on another device while this one slept or had no connection. The list knows that, sometimes a moment later.
-      if (about?.direct && !missedCall(about)) {
+      // In the chat that is on the screen it's read at once, and the list doesn't count it.
+      const isMissed = (one: NonNullable<typeof about>) => Boolean(missedCall(openRoom.get() === one.id ? { ...one, mentions: 1 } : one))
+      if (about?.direct && !isMissed(about)) {
         const until = Date.now() + 8000
         const look = setInterval(() => {
           const now = chat()
-          if (now && missedCall(now) && !ringing.get().some((one) => one.room === ring.room)) { clearInterval(look); speak(now, false) }
+          if (now && isMissed(now) && !ringing.get().some((one) => one.room === ring.room)) { clearInterval(look); speak(now, false) }
           else if (Date.now() > until) { clearInterval(look); endCall(ring.room) }
         }, 300)
         return

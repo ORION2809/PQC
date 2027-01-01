@@ -137,7 +137,7 @@ pub(crate) struct SavedSession {
     seen_there: Option<u64>,
     /// The versions that the databases had the last time.
     #[serde(default)]
-    pub(crate) stores: Option<(u8, u8, u8)>,
+    pub(crate) stores: Option<(u8, u8, u8, u8)>,
     /// For which server the user lets somebody on the way read along, if for any. The file about that lies there for
     /// anybody to write, and is only for the time before the sign-in. Nothing from a version that didn't note it here.
     #[serde(default)]

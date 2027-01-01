@@ -3468,6 +3468,10 @@ async fn take_back_invitations(room: &Room) {
     }
     let asked = members.iter().filter(is(MembershipState::Invite));
     for member in asked {
+        // They can have come meanwhile, and then it's their group.
+        if !let_in::is_asked(room, member.user_id()).await {
+            continue;
+        }
         if let Err(error) = room.kick_user(member.user_id(), None).await {
             tracing::warn!("An invitation into a group with nobody in it stays: {error}");
         }

@@ -1533,6 +1533,12 @@ pub(crate) async fn is_in(room: &Room, user: &UserId) -> bool {
     place.is_some_and(|(what, _)| ["join", "invite"].contains(&what.as_str()))
 }
 
+/// Whether they were asked to come and haven't answered, by what the server says now.
+pub(crate) async fn is_asked(room: &Room, user: &UserId) -> bool {
+    let place = their_place(room, user).await;
+    place.is_some_and(|(what, _)| what == "invite")
+}
+
 /// Whether they're in the chat, as the server says it now, and since when.
 async fn their_place(room: &Room, user: &UserId) -> Option<(String, u64)> {
     let mut ask = get_state_event_for_key::v3::Request::new(

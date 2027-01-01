@@ -362,7 +362,14 @@ impl Engine {
             }
             "timeline.close" => {
                 let RoomArg { room } = parse(args)?;
-                let open = active.timelines.lock().await.remove(room.as_str());
+                let mut timelines = active.timelines.lock().await;
+                active
+                    .on_screen
+                    .lock()
+                    .expect("not poisoned")
+                    .take_if(|on_screen| *on_screen == room);
+                let open = timelines.remove(room.as_str());
+                drop(timelines);
                 drop(open);
                 done()
             }
@@ -769,10 +776,23 @@ impl Engine {
     }
 
     async fn timeline(&self, active: &Active, room: &OwnedRoomId) -> Result<Arc<Timeline>> {
-        let timelines = active.timelines.lock().await;
-        let open = timelines.get(room.as_str());
-        open.map(|open| open.timeline.clone())
-            .ok_or_else(|| Error::not_found("chat"))
+        let mut tries = 0;
+        loop {
+            let open = active.timelines.lock().await.get(room.as_str()).cloned();
+            if let Some(open) = open {
+                return Ok(open.timeline.clone());
+            }
+            // The one on the screen is read anew now and then, and isn't there for a moment.
+            let is_on_screen = || {
+                let on_screen = active.on_screen.lock().expect("not poisoned");
+                on_screen.as_ref() == Some(room)
+            };
+            if tries == 60 || !is_on_screen() {
+                return Err(Error::not_found("chat"));
+            }
+            tries += 1;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 
     async fn open_timeline(

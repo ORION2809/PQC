@@ -135,7 +135,7 @@ pub struct SqliteStoreConfig {
     /// The runtime configuration to apply when opening an SQLite connection.
     runtime_config: RuntimeConfig,
     /// See [`SqliteStoreConfig::at_least()`].
-    at_least: Option<(u8, u8, u8)>,
+    at_least: Option<(u8, u8, u8, u8)>,
 }
 
 impl fmt::Debug for SqliteStoreConfig {
@@ -194,19 +194,26 @@ impl SqliteStoreConfig {
     }
 
     /// Not part of the upstream SDK: the versions that the state store, the
-    /// crypto store and the media store have once this has opened them.
-    #[cfg(all(feature = "state-store", feature = "crypto-store", feature = "media-store"))]
-    pub const VERSIONS: (u8, u8, u8) = (
+    /// crypto store, the media store and the event cache store have once this has
+    /// opened them.
+    #[cfg(all(
+        feature = "state-store",
+        feature = "crypto-store",
+        feature = "media-store",
+        feature = "event-cache-store"
+    ))]
+    pub const VERSIONS: (u8, u8, u8, u8) = (
         state_store::DATABASE_VERSION,
         crypto_store::DATABASE_VERSION,
         media_store::DATABASE_VERSION,
+        event_cache_store::DATABASE_VERSION,
     );
 
     /// Not part of the upstream SDK: they had these versions the last time, so
     /// older ones aren't opened, nor new ones made. The version stands there for
     /// anybody to change, and what is from an older one is taken over as it is.
     /// Files can be fetched again, so that store begins anew then.
-    pub fn at_least(mut self, versions: Option<(u8, u8, u8)>) -> Self {
+    pub fn at_least(mut self, versions: Option<(u8, u8, u8, u8)>) -> Self {
         self.at_least = versions;
         self
     }

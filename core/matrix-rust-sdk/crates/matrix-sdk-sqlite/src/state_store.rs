@@ -622,6 +622,8 @@ impl SqliteStateStore {
         };
         // The table, the column, what it's named in its place, and by what the row is found.
         for (table, column, name, by) in [
+            (keys::STATE_EVENT, "data", keys::STATE_EVENT, "room_id, NULL"),
+            (keys::PROFILE, "data", keys::PROFILE, "room_id, NULL"),
             (keys::KV_BLOB, "value", keys::KV_BLOB, "key, NULL"),
             (keys::SEND_QUEUE, "content", keys::SEND_QUEUE, "room_id, transaction_id"),
             (
@@ -654,7 +656,7 @@ impl SqliteStateStore {
                 ) = read.query_row((row,), |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
                 let (first, second) = (id(&first), id(&second));
                 let place = [name.as_bytes(), &first, &second];
-                let place = if table == keys::KV_BLOB { &place[..2] } else { &place[..] };
+                let place = if by.ends_with("NULL") { &place[..2] } else { &place[..] };
                 match self.bind_value(place, &value) {
                     Some(value) => write.execute((value, row))?,
                     None => {
@@ -663,6 +665,24 @@ impl SqliteStateStore {
                     }
                 };
             }
+        }
+        // These were written in another form.
+        let members: Vec<(i64, Vec<u8>, Vec<u8>)> = txn
+            .prepare("SELECT rowid, room_id, data FROM member")?
+            .query_map((), |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<Result<_, _>>()?;
+        for (row, room_id, data) in members {
+            let place = [keys::MEMBER.as_bytes(), &room_id];
+            let bound = self.deserialize_value::<OwnedUserId>(&data).and_then(|user_id| {
+                self.encode_value_at(&place, serde_json::to_vec(&user_id)?)
+            });
+            match bound {
+                Ok(data) => txn.execute("UPDATE member SET data = ? WHERE rowid = ?", (data, row))?,
+                Err(error) => {
+                    warn!("A member can't be read, so they go: {error}");
+                    txn.execute("DELETE FROM member WHERE rowid = ?", (row,))?
+                }
+            };
         }
         Ok(())
     }
@@ -726,6 +746,26 @@ impl SqliteStateStore {
 
     fn decode_kv_blob(&self, key: &Key, value: &[u8]) -> Result<Vec<u8>> {
         Ok(self.decode_value_at(&[keys::KV_BLOB.as_bytes(), key], value)?.into_owned())
+    }
+
+    /// What belongs to a room opens as of that room only. `table` is where it stands.
+    fn encode_state(
+        &self,
+        table: &str,
+        room_id: &Key,
+        value: &impl Serialize,
+    ) -> Result<Vec<u8>> {
+        self.encode_value_at(&[table.as_bytes(), room_id], serde_json::to_vec(value)?)
+    }
+
+    fn decode_state<T: DeserializeOwned>(
+        &self,
+        table: &str,
+        room_id: &Key,
+        value: &[u8],
+    ) -> Result<T> {
+        let value = self.decode_value_at(&[table.as_bytes(), room_id], value)?;
+        Ok(serde_json::from_slice(&value)?)
     }
 
     async fn get_kv_blob_at(&self, key: Key) -> Result<Option<Vec<u8>>> {
@@ -1605,7 +1645,11 @@ impl StateStore for SqliteStateStore {
 
                         for (state_key, raw_state_event) in state_events {
                             let encoded_state_key = this.encode_key(keys::STATE_EVENT, &state_key);
-                            let data = this.serialize_json(&raw_state_event)?;
+                            let data = this.encode_state(
+                                keys::STATE_EVENT,
+                                &encoded_room_id,
+                                &raw_state_event,
+                            )?;
 
                             let event_id: Option<String> =
                                 raw_state_event.get_field("event_id").ok().flatten();
@@ -1636,7 +1680,8 @@ impl StateStore for SqliteStateStore {
                                 let user_id = this.encode_key(keys::MEMBER, &state_key);
                                 let membership = this
                                     .encode_key(keys::MEMBER, member_event.membership().as_str());
-                                let data = this.serialize_value(&state_key)?;
+                                let data =
+                                    this.encode_state(keys::MEMBER, &encoded_room_id, &state_key)?;
 
                                 txn.set_member(
                                     &encoded_room_id,
@@ -1651,7 +1696,8 @@ impl StateStore for SqliteStateStore {
                                 {
                                     let room_id = this.encode_key(keys::PROFILE, &room_id);
                                     let user_id = this.encode_key(keys::PROFILE, &state_key);
-                                    let data = this.serialize_json(&profile)?;
+                                    let data =
+                                        this.encode_state(keys::PROFILE, &room_id, &profile)?;
                                     txn.set_profile(&room_id, &user_id, &data)?;
                                 }
                             }
@@ -1668,7 +1714,11 @@ impl StateStore for SqliteStateStore {
 
                         for (state_key, raw_stripped_state_event) in stripped_state_events {
                             let encoded_state_key = this.encode_key(keys::STATE_EVENT, &state_key);
-                            let data = this.serialize_json(&raw_stripped_state_event)?;
+                            let data = this.encode_state(
+                                keys::STATE_EVENT,
+                                &encoded_room_id,
+                                &raw_stripped_state_event,
+                            )?;
                             txn.set_state_event(
                                 &encoded_room_id,
                                 &encoded_event_type,
@@ -1695,7 +1745,7 @@ impl StateStore for SqliteStateStore {
                                     keys::MEMBER,
                                     member_event.content.membership.as_str(),
                                 );
-                                let data = this.serialize_value(&state_key)?;
+                                let data = this.encode_state(keys::MEMBER, &room_id, &state_key)?;
 
                                 txn.set_member(&room_id, &user_id, &membership, true, &data)?;
                             }
@@ -1766,7 +1816,10 @@ impl StateStore for SqliteStateStore {
 
                         if let Some(Ok(raw_event)) = txn
                             .get_state_event_by_id(&encoded_room_id, &event_id)?
-                            .map(|value| this.deserialize_json::<Raw<AnySyncStateEvent>>(&value))
+                            .map(|value| {
+                                let place = (keys::STATE_EVENT, &encoded_room_id);
+                                this.decode_state::<Raw<AnySyncStateEvent>>(place.0, place.1, &value)
+                            })
                         {
                             let Some(event_type) = raw_event.get_field::<String>("type").ok().flatten()
                             else {
@@ -1793,7 +1846,8 @@ impl StateStore for SqliteStateStore {
                                 Some(because),
                             )
                             .map_err(Error::Redaction)?;
-                            let data = this.serialize_json(&redacted)?;
+                            let data =
+                                this.encode_state(keys::STATE_EVENT, &encoded_room_id, &redacted)?;
 
                             let event_type = this.encode_key(keys::STATE_EVENT, event_type);
                             let state_key = this.encode_key(keys::STATE_EVENT, state_key);
@@ -1959,14 +2013,22 @@ impl StateStore for SqliteStateStore {
         let event_type = self.encode_key(keys::STATE_EVENT, event_type.to_string());
         self.read()
             .await?
-            .get_maybe_stripped_state_events(room_id, event_type)
+            .get_maybe_stripped_state_events(room_id.clone(), event_type)
             .await?
             .into_iter()
             .map(|(stripped, data)| {
                 let ev = if stripped {
-                    RawAnySyncOrStrippedState::Stripped(self.deserialize_json(&data)?)
+                    RawAnySyncOrStrippedState::Stripped(self.decode_state(
+                        keys::STATE_EVENT,
+                        &room_id,
+                        &data,
+                    )?)
                 } else {
-                    RawAnySyncOrStrippedState::Sync(self.deserialize_json(&data)?)
+                    RawAnySyncOrStrippedState::Sync(self.decode_state(
+                        keys::STATE_EVENT,
+                        &room_id,
+                        &data,
+                    )?)
                 };
 
                 Ok(ev)
@@ -1989,14 +2051,22 @@ impl StateStore for SqliteStateStore {
         let state_keys = state_keys.iter().map(|k| self.encode_key(keys::STATE_EVENT, k)).collect();
         self.read()
             .await?
-            .get_maybe_stripped_state_events_for_keys(room_id, event_type, state_keys)
+            .get_maybe_stripped_state_events_for_keys(room_id.clone(), event_type, state_keys)
             .await?
             .into_iter()
             .map(|(stripped, data)| {
                 let ev = if stripped {
-                    RawAnySyncOrStrippedState::Stripped(self.deserialize_json(&data)?)
+                    RawAnySyncOrStrippedState::Stripped(self.decode_state(
+                        keys::STATE_EVENT,
+                        &room_id,
+                        &data,
+                    )?)
                 } else {
-                    RawAnySyncOrStrippedState::Sync(self.deserialize_json(&data)?)
+                    RawAnySyncOrStrippedState::Sync(self.decode_state(
+                        keys::STATE_EVENT,
+                        &room_id,
+                        &data,
+                    )?)
                 };
 
                 Ok(ev)
@@ -2014,11 +2084,11 @@ impl StateStore for SqliteStateStore {
 
         self.read()
             .await?
-            .get_profiles(room_id, user_ids)
+            .get_profiles(room_id.clone(), user_ids)
             .await?
             .into_iter()
             .next()
-            .map(|(_, data)| self.deserialize_json(&data))
+            .map(|(_, data)| self.decode_state(keys::PROFILE, &room_id, &data))
             .transpose()
     }
 
@@ -2040,7 +2110,7 @@ impl StateStore for SqliteStateStore {
 
         self.read()
             .await?
-            .get_profiles(room_id, user_ids)
+            .get_profiles(room_id.clone(), user_ids)
             .await?
             .into_iter()
             .map(|(user_id, data)| {
@@ -2048,7 +2118,7 @@ impl StateStore for SqliteStateStore {
                     user_ids_map
                         .remove(user_id.as_slice())
                         .expect("returned user IDs were requested"),
-                    self.deserialize_json(&data)?,
+                    self.decode_state(keys::PROFILE, &room_id, &data)?,
                 ))
             })
             .collect()
@@ -2122,10 +2192,10 @@ impl StateStore for SqliteStateStore {
             .collect();
         self.read()
             .await?
-            .get_user_ids(room_id, memberships)
+            .get_user_ids(room_id.clone(), memberships)
             .await?
             .iter()
-            .map(|data| self.deserialize_value(data))
+            .map(|data| self.decode_state(keys::MEMBER, &room_id, data))
             .collect()
     }
 
@@ -3933,7 +4003,13 @@ mod migration_tests {
             let value = db.serialize_value(&"token".to_owned()).unwrap();
             conn.set_kv_blob(token, value).await.unwrap();
         }
-        assert!(is_on_disk());
+        // SQLite moves it from its log to the file just now.
+        let mut tries = 0;
+        while !is_on_disk() {
+            tries += 1;
+            assert!(tries < 50);
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
 
         // This also upgrades the database.
         let store = SqliteStateStore::open(&path, Some(SECRET)).await.unwrap();

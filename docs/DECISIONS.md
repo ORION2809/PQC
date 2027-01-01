@@ -763,6 +763,9 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 759 | When a key of a call was made goes by the server’s clock, if it’s known | After a restart with the clock put right, nobody heard the one whose clock had been ahead |
 | 760 | A frame of a call without its time isn’t sent | The number that it’s sealed with is made from it, and all frames would have had the same |
 | 761 | A chat’s key for sending that turns out to be of another chat isn’t used | It would be handed to the people of this one |
+| 762 | Saved messages, and what is known of a chat and its people, open as of that chat only, and keys go only to those whom the app sees in it | Whoever can write into the app’s folder could have shown somebody’s answer in another chat, or have had a chat’s keys go to somebody unseen |
+| 763 | What is written while the chat on the screen is read anew waits for it | It failed with the words that the chat isn’t here any more |
+| 764 | When the last one leaves a group, each invitation is looked up at the server before it’s taken back | Somebody can have accepted it meanwhile |
 | 800 | Which files are still to come is written at most every two seconds, and told to the page at most once a second | On the first day of a new phone it was half a megabyte, three times for each photo. Whoever closes the app hard in these two seconds has the file when they open it |
 | 801 | Photos in a chat are read from the disk two screens or so before they come into view, and let go when they're far away again | The oldest of a hundred came first, and the ones on the screen last |
 | 802 | A group's call that rang and that others are in is said to go on, and isn't called missed. “Answer” takes part in it, also after whoever rang has left | Nobody has missed what they can still join |
