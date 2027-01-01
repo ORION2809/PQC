@@ -10717,8 +10717,9 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   },
   B864: {
     words: 'The phone never says that the recorder has stopped or that its sound is closed, as an iPhone can: a voice message is gone without a word when it’s sent, or the app thinks that it still records',
-    async run({ ann, ben, pair }) {
-      await ann.enter(pair); await ben.enter(pair); const before = await ben.page.locator('.bubble .sound').count(), mine = await ann.page.locator('.bubble .sound').count()
+    async run({ ann, ben }, c) {
+      // A chat of its own: other tests leave words or files in the box of the one they share, and then the button for it isn’t there.
+      const room = await c.together(ann.owner, [ben.owner], `Spoken ${Date.now() % 1000}`); await ann.enter(room); await ben.enter(room); const before = await ben.page.locator('.bubble .sound').count(), mine = await ann.page.locator('.bubble .sound').count()
       await ann.page.evaluate(() => {
         const close = AudioContext.prototype.close, hear = EventTarget.prototype.addEventListener
         window.soundAsItWas = () => { AudioContext.prototype.close = close; EventTarget.prototype.addEventListener = hear }
