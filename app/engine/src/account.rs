@@ -1006,8 +1006,12 @@ impl Engine {
             // An address that was typed in full is only asked with the first question.
             if known.is_none()
                 && let Ok(client) = &client
+                && let Err(matrix_sdk::HttpError::Reqwest(error)) = client.server_versions().await
+                && error.is_timeout()
             {
-                let _ = client.server_versions().await;
+                return Err(ClientBuildError::Http(matrix_sdk::HttpError::Reqwest(
+                    error,
+                )));
             }
             client
         };
