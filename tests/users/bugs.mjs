@@ -9342,7 +9342,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
     async run({ ben }, c) {
       const { lena, first, away } = await twoDevices(c), room = await c.together(lena, [ben.owner]), seen = {}; await ben.home(); await away.home(); await first.enter(room)
       const engine = await tamper(away, { 'calls.ring': { hold: true, ok: { ring: null } } }); await first.button('Voice call').first().click()
-      try { await ben.page.getByTestId('incoming').waitFor({ timeout: 20_000 }); await away.enter(room); await away.button('Join').first().click({ timeout: 20_000 }); await wait(8000); seen.rings = await engine.held() } finally { await engine.honest(); for (const g of [away, first]) await g.button('Leave the call').first().click({ timeout: 3000 }).catch(() => {}); await wait(1500) }
+      try { await ben.page.getByTestId('incoming').waitFor({ timeout: 20_000 }); await until(() => away.enter(room), 20_000); await away.button('Join').first().click({ timeout: 20_000 }); await wait(8000); seen.rings = await engine.held() } finally { await engine.honest(); for (const g of [away, first]) await g.button('Leave the call').first().click({ timeout: 3000 }).catch(() => {}); await wait(1500) }
       return { there: seen.rings > 0, seen }
     },
   },
@@ -9827,7 +9827,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
     async run({ cleo }, c) {
       const g = (await c.blank('mei')).gadgets[0], seen = { said: [] }, args = { server: g.engine.line.url, username: cleo.owner.user.slice(1).split(':')[0], password: cleo.owner.password ?? PASSWORD }, sign = async () => seen.said.push((await ask(g, 'account.login', args)).error ?? 'in')
       const devices = async () => (await ask(cleo, 'trust.devices')).devices.length; seen.before = await devices()
-      try { for (let n = 0; n < 2; n++) { g.engine.line.set('unheard'); await sign(); g.engine.line.set('good') } if (!seen.said.includes('in')) await sign(); await wait(2500); seen.now = await devices() } finally { g.engine.line.set('good'); await ask(g, 'account.logout') }
+      try { for (let n = 0; n < 2; n++) { g.engine.line.set('deaf'); await sign(); g.engine.line.set('good') } if (!seen.said.includes('in')) await sign(); await wait(2500); seen.now = await devices() } finally { g.engine.line.set('good'); await ask(g, 'account.logout') }
       return { there: seen.said[0] !== 'in' && seen.said.includes('in') ? seen.now !== seen.before + 1 : null, seen }
     },
   },
@@ -9879,7 +9879,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   B743: {
     words: '“Mute”, and the server’s answer gets lost: the chat stands there as not muted, and whoever names the person in it isn’t noticed any more',
     async run({ ann, ben }, c) {
-      const room = await c.together(ben.owner, [ann.owner], `Half muted ${Date.now() % 1000}`), seen = {}, muted = async () => (await ann.rooms()).find((one) => one.id === room)?.muted; ann.engine.line.set('unheard')
+      const room = await c.together(ben.owner, [ann.owner], `Half muted ${Date.now() % 1000}`), seen = {}, muted = async () => (await ann.rooms()).find((one) => one.id === room)?.muted; ann.engine.line.set('deaf')
       try { seen.error = (await ask(ann, 'rooms.mute', { room, on: true })).error } finally { ann.engine.line.set('good') }
       await wait(6000); seen.shows = await muted(); await ask(ann, 'rooms.mute', { room, on: false }); await wait(1500); seen.after = await muted()
       return { there: !seen.shows || seen.after, seen }
@@ -9900,10 +9900,21 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
     async run({ ann }) {
       const { page } = ann, seen = {}, tell = (event, data) => page.evaluate(([event, data]) => window.ear.say(event, data), [event, data]), state = () => page.evaluate(() => window.ear.state), honest = await state()
       try {
-        await ann.home(); await tell('app.state', { ...honest, protection: { ...honest.protection, device_approved: false } }); await tell('trust.verification', { flow: 'one', step: 'asked', user: ann.owner.user, own_device: true, incoming: true }); await wait(500); seen.first = await page.getByRole('dialog').first().getAttribute('aria-label') ?? (await page.getByRole('dialog').first().innerText()).slice(0, 80)
+        await ann.home(); await tell('app.state', { ...honest, protection: { ...honest.protection, device_approved: false } }); await tell('trust.verification', { flow: 'one', step: 'asked', user: ann.owner.user, own_device: true, incoming: true }); await page.getByRole('dialog').first().waitFor({ timeout: 15_000 }); seen.first = await page.getByRole('dialog').first().getAttribute('aria-label') ?? (await page.getByRole('dialog').first().innerText()).slice(0, 80)
         await tell('app.state', honest); await wait(500); seen.then = (await page.getByRole('dialog').first().innerText()).slice(0, 200)
       } finally { await tell('trust.verification', { flow: 'one', step: 'cancelled', user: ann.owner.user, own_device: true, incoming: true }); await ann.reload() }
       return { there: /Approve this device/.test(`${seen.first} ${seen.then}`) || /just signed in/.test(seen.then) ? /just signed in/.test(seen.then) : null, seen }
+    },
+  },
+  B746: {
+    words: '“Don’t send” for a message that the server had already, and the other person is blocked before the line is back: they keep the message, and nobody says so',
+    async run({ ann, ben }) {
+      const room = (await ask(ann, 'rooms.start_chat', { user: ben.owner.user })).room, seen = {}, text = `sent by mistake ${Date.now()}`, there = async () => (await ask(ben, 'timeline.open', { room })).items?.some((one) => one.text === text)
+      try {
+        await ask(ann, 'timeline.open', { room }); ann.engine.line.set('deaf'); await ask(ann, 'timeline.send', { room, text, mentions: [] }); seen.came = Boolean(await until(there, 15_000, 100)); ann.engine.line.set('cut')
+        const mine = (await ask(ann, 'timeline.open', { room })).items.find((one) => one.text === text); seen.cancel = (await ask(ann, 'timeline.cancel', { room, transaction: mine?.transaction, event: mine?.event })).error; await ask(ann, 'people.block', { user: ben.owner.user, on: true }); ann.engine.line.set('good'); await wait(8000); seen.blocked = await there()
+      } finally { ann.engine.line.set('good'); await ask(ann, 'people.block', { user: ben.owner.user, on: false }) }
+      seen.gone = Boolean(await until(async () => !(await there()), 30_000)); return { there: seen.came && !seen.cancel ? !seen.gone : null, seen }
     },
   },
 }

@@ -162,9 +162,10 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
     if (!room) throw new Error('the new chat didn’t open')
     for (const one of others) {
       const [phone] = one.gadgets
-      if (!(await until(async () => (await phone.look()).invites, 20_000))) throw new Error(`${one.id} got no invitation`)
-      // Someone else's invitation can wait there as well.
+      // Two people have one chat: a test that begins once more finds the one from before.
       const there = async () => (await phone.rooms())?.some((other) => other.id === room && !other.invited)
+      if (!(await until(async () => (await phone.look()).invites || (await there()), 20_000))) throw new Error(`${one.id} got no invitation`)
+      // Someone else's invitation can wait there as well.
       for (let tries = 0; tries < 5 && !(await there()); tries++) {
         await move(phone, 'accept')
         await until(there, 8000) || await until(async () => (await phone.look()).invites, 15_000)

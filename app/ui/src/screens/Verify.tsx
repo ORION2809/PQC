@@ -16,6 +16,9 @@ export function VerificationDialog() {
   // Only then can the pictures have been different.
   const compared = useRef<string | null>(null)
   if (flow?.step === 'compare') compared.current = flow.flow
+  // The recovery key can have approved this device since it was asked. It's still the other one that asks.
+  const stood = useRef('')
+  if (flow?.own_device && flow.incoming && protection?.device_approved === false) stood.current = flow.flow
   // The pictures come when the other side wants, where “Start” stood a moment ago.
   const [early, setEarly] = useState(true)
   useEffect(() => {
@@ -51,9 +54,6 @@ export function VerificationDialog() {
     verification.set(null)
   }
   // The one that waits for it can be asked, too.
-  // And the recovery key can have approved it since. It's still the other one that asks.
-  const stood = useRef('')
-  if (flow.own_device && flow.incoming && protection?.device_approved === false) stood.current = flow.flow
   const newHere = stood.current === flow.flow
   const title = newHere ? 'Approve this device' : flow.own_device ? (flow.incoming && me ? 'New device' : 'Approve with another device') : `Check it’s really ${other}`
 
