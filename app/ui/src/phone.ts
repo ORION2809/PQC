@@ -141,6 +141,25 @@ if (window.NacreScreen) {
   screen.ready()
 }
 
+if (APPLE_TOUCH && '__TAURI_INTERNALS__' in window) {
+  let told = ''
+  let planned = 0
+  // These screens are dark at the top in both themes.
+  const look = () => {
+    planned = 0
+    const dark = root.dataset.theme === 'dark' || !!document.querySelector('.call, .viewer, .start')
+    const now = call.get()
+    const at_ear = !!now && now.status !== 'connecting' && !now.camera && !now.seats.some((seat) => seat.camera || seat.screen)
+    if (`${dark} ${at_ear}` === told) return
+    told = `${dark} ${at_ear}`
+    void import('@tauri-apps/api/core').then(({ invoke }) => invoke('phone_looks', { dark, atEar: at_ear })).catch(() => {})
+  }
+  const soon = () => void (planned ||= requestAnimationFrame(look))
+  new MutationObserver(soon).observe(root, { attributeFilter: ['data-theme'], childList: true, subtree: true })
+  call.subscribe(soon)
+  soon()
+}
+
 if (shieldScreenHere) {
   let shielded = false
   const shield = () => {

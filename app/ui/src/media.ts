@@ -4,7 +4,7 @@ import { run } from './engine'
 import { cleaned, cleanVideo, isPlaylist, kindOf, moves, plainName, safeType, saysMore, sizeOf, scaleFor } from './pictures'
 import { fileKey as keyOf, filesAway, notHere } from './store'
 import { stayAwake } from './awake'
-import { PHONE } from './system'
+import { APPLE_TOUCH, PHONE } from './system'
 import type { MediaSource } from './types'
 
 /** `list`: it names other files, and nothing plays it. */
@@ -444,6 +444,8 @@ export class VoiceRecorder {
     const samples = new Float32Array(meter.fftSize)
     voice.recorder.ondataavailable = ({ data }) => voice.chunks.push(data)
     voice.recorder.addEventListener('stop', () => { VoiceRecorder.running--; if (!VoiceRecorder.running) window.NacreScreen?.records?.(false); stayAwake('voice', VoiceRecorder.running > 0); voice.over = performance.now(); clearInterval(voice.timer) })
+    // Somebody calls on the phone, or talks to the phone itself: another app has the microphone now, and the rest would be empty.
+    if (APPLE_TOUCH) stream.getAudioTracks()[0]?.addEventListener('mute', () => { if (voice.recorder.state !== 'inactive') voice.recorder.stop() })
     voice.recorder.start(250)
     VoiceRecorder.running++
     window.NacreScreen?.records?.(true)

@@ -30,12 +30,10 @@ enum NotificationError: LocalizedError {
 
 func makeNotificationContent(_ notification: Notification) throws -> UNNotificationContent {
   let content = UNMutableNotificationContent()
-  content.title = NSString.localizedUserNotificationString(
-    forKey: notification.title, arguments: nil)
+  // Somebody's own words, and no text of the app that has to be translated: "50% off" would lose letters.
+  content.title = notification.title
   if let body = notification.body {
-    content.body = NSString.localizedUserNotificationString(
-      forKey: body,
-      arguments: nil)
+    content.body = body
   }
 
   var userInfo: [String: Any] = [:]

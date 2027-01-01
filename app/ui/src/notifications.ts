@@ -21,7 +21,10 @@ export async function askSystem() {
   if (inApp && PHONE) {
     const { invoke } = await import('@tauri-apps/api/core')
     // The page still believes what was true when the app started. Asked now, it learns it without a question to the person.
-    if (Notification.permission !== 'granted' && (await invoke('plugin:notification|is_permission_granted').catch(() => null))) await Notification.requestPermission()
+    const allowed = await invoke<boolean | null>('plugin:notification|is_permission_granted').catch(() => null)
+    if (Notification.permission !== 'granted' && allowed) await Notification.requestPermission()
+    // Nor does it learn that somebody has switched them off since.
+    if (APPLE_TOUCH && allowed === false) return void permitted.set(false)
   }
   permitted.set('Notification' in window && Notification.permission === 'granted' && messagesShown())
   callsShown.set(window.NacreScreen?.shows?.('calls') !== false)

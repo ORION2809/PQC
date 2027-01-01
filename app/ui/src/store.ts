@@ -345,7 +345,8 @@ export async function keepVoice(room: string, voice: VoiceRecorder, reply_to?: s
   if (!ready || life !== now || gone.has(room)) return
   if (rooms.get()?.find((one) => one.id === room)?.over) return say('Your voice message isn’t sent, because nothing can be sent to this chat any more.', 'error')
   letWait(room, { ...ready, reply_to })
-  say('Your voice message isn’t sent. It waits in its chat.')
+  // A phone ends apps that nobody looks at, and what somebody said is only kept in memory.
+  say(PHONE ? 'Your voice message isn’t sent. It waits in its chat as long as Nacre is open.' : 'Your voice message isn’t sent. It waits in its chat.')
 }
 /** Messages the engine didn't take, as they stand at the top of their chat's text box. `number`: in which order they were sent. */
 const refused = new Map<string, { number: number; words: string }[]>()

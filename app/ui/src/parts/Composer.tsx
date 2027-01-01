@@ -8,7 +8,7 @@ import { hush, prepare, type Ready, VoiceRecorder } from '../media'
 import { asWritten, askedFor, byName, calledThen, direction, fileName, folded, hasWord, mentionedIn } from '../names'
 import { app, attempt, draftOf, dropVoice, isGoingOut, halfChanged, handOver, inHand, keepAnswer, keepChange, keepDraft, keepVoice, namedIn, leftBehind, leftChoosing, putBack, say, sendVoice, unsentFiles, unsentVoices, useOne, usePart, useStore } from '../store'
 import { CLOSED } from '../phase'
-import { closedByApp, watchDrops, whenHidden } from '../system'
+import { closedByApp, PHONE, watchDrops, whenHidden } from '../system'
 import type { Item, Person, RoomInfo, RoomSummary } from '../types'
 import { Avatar, Button, composing, Confirm, Dialog, endOfWriting, IconButton, measured, onEnter, useQuiet } from './basics'
 import { EmojiPicker } from './Emoji'
@@ -148,11 +148,12 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
     void keepVoice(room.id, voice, answered.current)
   }
   useEffect(() => { if (speaks) waits() }, [speaks])
-  // Android gives an app that isn't in front only silence. The rest of the message would be empty.
+  // Android gives an app that isn't in front only silence. The rest of the message would be empty. An iPhone lets it
+  // listen on, for calls, and somebody who reads their mail meanwhile doesn't expect that.
   // On a Mac the app goes on when its window is closed, and nobody would see that it still listens.
   useEffect(() => whenHidden(() => waits()), [])
   useEffect(() => {
-    if (!window.NacreScreen) return
+    if (!PHONE) return
     const look = () => { if (document.visibilityState === 'hidden') waits() }
     document.addEventListener('visibilitychange', look)
     return () => document.removeEventListener('visibilitychange', look)

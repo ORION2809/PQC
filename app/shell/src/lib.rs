@@ -340,6 +340,8 @@ pub fn run() {
             closing::in_call,
             #[cfg(desktop)]
             closing::close_app,
+            #[cfg(target_os = "ios")]
+            cover::phone_looks,
             #[cfg(target_os = "linux")]
             dropped::read_dropped,
             driver::test_answer
@@ -356,6 +358,8 @@ pub fn run() {
         closing::in_call,
         #[cfg(desktop)]
         closing::close_app,
+        #[cfg(target_os = "ios")]
+        cover::phone_looks,
         #[cfg(target_os = "linux")]
         dropped::read_dropped
     ]);

@@ -8,7 +8,7 @@ import { DRAWN_SMALL, hold as keep, mediaUrl, playUrl, plays, askedLast, quietSi
 import { shownName } from '../pictures'
 import { calledThen, direction, elsewhere, fileName, links, pieces, plainName, steady, unpiled } from '../names'
 import { attempt, notToBeSent, say, today, useStore } from '../store'
-import { openLink, saveFile } from '../system'
+import { APPLE_TOUCH, openLink, saveFile } from '../system'
 import type { FileInfo, Item, Quote } from '../types'
 import { Avatar, Confirm, IconButton, Menu, modal, spot, useHold, useNear } from './basics'
 import { ForwardDialog } from './Forward'
@@ -404,7 +404,7 @@ export async function save(file: FileInfo, shown = false) {
     let writes: ReturnType<typeof setTimeout> | undefined
     // Whoever closes the app in the middle has half a film.
     const begins = () => { writes = setTimeout(() => say(`Saving “${fileName(file.name)}”. That can take a moment.`), 1500) }
-    if (await saveFile(name, bytes, false, begins).finally(() => clearTimeout(writes))) say('Saved.')
+    if (await saveFile(name, bytes, false, begins).finally(() => clearTimeout(writes))) say(APPLE_TOUCH ? 'Saved in Files.' : 'Saved.')
   })())
   beingSaved.delete(key)
 }
