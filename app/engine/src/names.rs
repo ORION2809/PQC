@@ -21,8 +21,11 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use matrix_sdk::{
     Client, Room,
-    deserialized_responses::{EncryptionInfo, VerificationLevel, VerificationState},
-    ruma::{OwnedRoomId, OwnedUserId, RoomId, UserId, events::AnySyncTimelineEvent, serde::Raw},
+    deserialized_responses::{EncryptionInfo, TimelineEvent, VerificationLevel, VerificationState},
+    ruma::{
+        OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UserId, events::AnySyncTimelineEvent,
+        serde::Raw,
+    },
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -415,6 +418,72 @@ pub(crate) async fn read(
     note(client, &info.sender, said).await
 }
 
+/// Somebody said a new name with this message.
+#[derive(Debug, PartialEq, Serialize)]
+pub(crate) struct NewName {
+    event: OwnedEventId,
+    user: OwnedUserId,
+    before: String,
+    now: String,
+}
+
+/// Where somebody in this chat said another name than before, and the server didn't. Whoever says it only inside
+/// the encryption could be called something else with each person, and nobody would see that it changed.
+pub(crate) async fn renamed(client: &Client, events: &[TimelineEvent]) -> Vec<NewName> {
+    let mut found = Vec::new();
+    for (at, one) in new_names(events) {
+        let info = events[at].encryption_info();
+        if info.is_some_and(|info| Some(&*info.sender) != client.user_id())
+            && is_from_them(client, info.expect("looked at just now")).await
+        {
+            found.push(one);
+        }
+    }
+    found
+}
+
+fn new_names(events: &[TimelineEvent]) -> Vec<(usize, NewName)> {
+    let text = |value: &Value| value.as_str().map(ToOwned::to_owned);
+    let mut told = BTreeSet::new();
+    let mut last: BTreeMap<OwnedUserId, (u64, String)> = BTreeMap::new();
+    let mut found = Vec::new();
+    for (at, event) in events.iter().enumerate() {
+        let Ok(Some(content)) = event.raw().get_field::<Value>("content") else {
+            continue;
+        };
+        let Some(info) = event.encryption_info() else {
+            let kind = event.raw().get_field::<String>("type").ok().flatten();
+            if kind.as_deref() == Some("m.room.member")
+                && let Some(name) = text(&content["displayname"])
+            {
+                told.insert((event.sender(), name));
+            }
+            continue;
+        };
+        let (Ok(said), Some(id)) = (Said::deserialize(&content[NAME]), event.event_id()) else {
+            continue;
+        };
+        let now = (said.name_since(), said.name.trim().to_owned());
+        let Some(before) = last.get(&info.sender) else {
+            last.insert(info.sender.clone(), now);
+            continue;
+        };
+        if now.0 <= before.0 || now.1 == before.1 {
+            continue;
+        }
+        let renamed = NewName {
+            event: id.to_owned(),
+            user: info.sender.clone(),
+            before: before.1.clone(),
+            now: now.1.clone(),
+        };
+        found.push((at, renamed));
+        last.insert(info.sender.clone(), now);
+    }
+    found.retain(|(_, one)| !told.contains(&(Some(one.user.clone()), one.now.clone())));
+    found
+}
+
 fn says_nothing_new(own: &UserId, user: &UserId, said: &Said) -> bool {
     let Some(before) = said_by(own, user) else {
         return false;
@@ -638,6 +707,41 @@ mod tests {
         assert_eq!(names[ann].name, "Anna");
         assert!(hear(&mut names, ann, said(&"x".repeat(1000), 5000), now));
         assert_eq!(names[ann].name.len(), 100);
+    }
+
+    #[test]
+    fn a_new_name_that_the_server_doesnt_know_is_told_of_once() {
+        let message = |id: &str, sender: &str, name: &str, at: u64| {
+            crate::missing::opened(serde_json::json!({
+                "type": "m.room.message", "event_id": id, "sender": sender, "origin_server_ts": 1,
+                "content": { "body": "Hello", NAME: { "name": name, "at": at } },
+            }))
+        };
+        let mut all = vec![
+            message("$1", "@mallory:x", "Mallory", 5),
+            message("$2", "@ann:x", "Ann", 5),
+            message("$3", "@mallory:x", "Dave Jones", 9),
+            message("$4", "@mallory:x", "Dave Jones", 9),
+            // From another device, which hasn't heard of it yet.
+            message("$5", "@mallory:x", "Mallory", 5),
+        ];
+        let found = super::new_names(&all);
+        assert_eq!(found.len(), 1);
+        let (at, one) = &found[0];
+        assert_eq!(
+            (*at, one.event.as_str(), one.user.as_str()),
+            (2, "$3", "@mallory:x")
+        );
+        assert_eq!((&*one.before, &*one.now), ("Mallory", "Dave Jones"));
+        // The server has a line for it.
+        let said = serde_json::json!({
+            "type": "m.room.member", "event_id": "$6", "sender": "@mallory:x", "state_key": "@mallory:x",
+            "origin_server_ts": 1, "content": { "membership": "join", "displayname": "Dave Jones" },
+        });
+        let said =
+            super::TimelineEvent::from_plaintext(super::Raw::new(&said).unwrap().cast_unchecked());
+        all.insert(2, said);
+        assert_eq!(super::new_names(&all), []);
     }
 
     /// Whoever says two names of the same moment has the same one with everybody.

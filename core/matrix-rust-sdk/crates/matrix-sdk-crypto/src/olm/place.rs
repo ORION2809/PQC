@@ -45,6 +45,10 @@ pub const AFTER: &str = "io.github.orion2809.after";
 /// milliseconds since 1970 by the server's clock. The server could pass it on
 /// hours later, as the answer to something else.
 pub const WRITTEN: &str = "io.github.orion2809.written";
+/// Where a device that opened this notes, next to [`PLACE`], that its sender made
+/// another message with the same name. Somebody else may have only that one.
+/// Nothing that was encrypted gets there.
+pub const NOT_THE_ONLY_ONE: &str = "io.github.orion2809.not_the_only_one";
 /// Clocks can be wrong, but not by more in honest hands for long.
 const TWO_DAYS: u64 = 2 * 24 * 60 * 60 * 1000;
 
@@ -176,10 +180,12 @@ pub fn newest_of<'a, T: 'a>(changes: impl IntoIterator<Item = &'a Raw<T>>) -> Op
             Some((session.to_owned(), index.parse().ok()?))
         });
         // Whoever has a stolen device could write from the year 3000, and nothing that
-        // its owner corrects would ever show.
+        // its owner corrects would ever show. It's held to the server's time and not to
+        // the one on this device's clock: the answer would be another one the day after
+        // tomorrow, with nothing new in the chat.
         let now = u64::from(MilliSecondsSinceUnixEpoch::now().get());
         let there = change.get_field::<u64>("origin_server_ts").ok().flatten();
-        let latest = now.max(there.unwrap_or(0)).saturating_add(TWO_DAYS);
+        let latest = there.unwrap_or(now).saturating_add(TWO_DAYS);
         let written = change.get_field::<u64>(WRITTEN).ok().flatten();
         let written = written.filter(|written| *written <= latest);
         let written = written.unwrap_or_else(|| {
@@ -249,6 +255,15 @@ mod tests {
         // Whoever has somebody's device says something from the year 3000.
         let now = u64::from(super::MilliSecondsSinceUnixEpoch::now().get());
         assert_eq!(newest_of([&change("a:0", u64::MAX), &change("b:0", now)]), Some(1));
+
+        // Nor does what somebody writes from in three days win once these are over.
+        let change = |place: &str, written: u64, there: u64| {
+            let change = json!({ PLACE: place, WRITTEN: written, "origin_server_ts": there });
+            Raw::new(&change).unwrap().cast_unchecked::<Value>()
+        };
+        let long_ago = now - 9 * super::TWO_DAYS;
+        let ahead = change("a:0", long_ago + 2 * super::TWO_DAYS, long_ago);
+        assert_eq!(newest_of([&ahead, &change("b:0", long_ago + 60_000, long_ago + 1)]), Some(1));
 
         // From an older version, or not encrypted.
         let old = || Raw::new(&json!({})).unwrap().cast_unchecked::<Value>();

@@ -439,7 +439,7 @@ impl Engine {
                     disappearing,
                 } = parse(args)?;
                 let is_forwarded = forwarded;
-                let timeline = self.timeline(&active, &room).await?;
+                let timeline = self.timeline_to_write(&active, &room).await?;
                 self.may_queue(timeline.room()).await?;
                 let text = text.trim_end();
                 if says_nothing(text) {
@@ -479,25 +479,14 @@ impl Engine {
             "timeline.send_file" => {
                 let args: SendFile = parse(args)?;
                 // Nobody has to look at the chat while several of them go out.
-                let timeline = match self.timeline(&active, &args.room).await {
-                    Err(_) => {
-                        let mut timelines = active.timelines.lock().await;
-                        if !timelines.contains_key(args.room.as_str()) {
-                            let known = self.room(&active, &args.room)?;
-                            Box::pin(self.listen(&active, &known, &mut timelines)).await?;
-                        }
-                        drop(timelines);
-                        self.timeline(&active, &args.room).await?
-                    }
-                    timeline => timeline?,
-                };
+                let timeline = self.timeline_to_write(&active, &args.room).await?;
                 self.may_queue(timeline.room()).await?;
                 Box::pin(self.send_file(&timeline, args)).await?;
                 done()
             }
             "timeline.edit" => {
                 let args: MessageArg = parse(args)?;
-                let timeline = self.timeline(&active, &args.room).await?;
+                let timeline = self.timeline_to_write(&active, &args.room).await?;
                 self.may_queue(timeline.room()).await?;
                 // The first line keeps the spaces it begins with, as when it was sent.
                 let text = args.text.as_deref().unwrap_or_default().trim_end();
@@ -557,7 +546,7 @@ impl Engine {
             }
             "timeline.react" => {
                 let args: MessageArg = parse(args)?;
-                let timeline = self.timeline(&active, &args.room).await?;
+                let timeline = self.timeline_to_write(&active, &args.room).await?;
                 self.may_queue(timeline.room()).await?;
                 let key = args.key.as_deref().unwrap_or_default();
                 if key.is_empty() || key.chars().count() > LONGEST_REACTION {
@@ -569,7 +558,7 @@ impl Engine {
             }
             "timeline.delete" => {
                 let args: MessageArg = parse(args)?;
-                let timeline = self.timeline(&active, &args.room).await?;
+                let timeline = self.timeline_to_write(&active, &args.room).await?;
                 match sent::name_now(&active, &timeline, args.id()?).await {
                     TimelineEventItemId::EventId(event) => {
                         active.take_back(timeline.room(), &event).await?;
@@ -586,7 +575,7 @@ impl Engine {
             }
             "timeline.retry" => {
                 let args: MessageArg = parse(args)?;
-                let timeline = self.timeline(&active, &args.room).await?;
+                let timeline = self.timeline_to_write(&active, &args.room).await?;
                 self.may_queue(timeline.room()).await?;
                 timeline.room().send_queue().set_enabled(true);
                 self.send_handle(&timeline, &args)
@@ -598,7 +587,7 @@ impl Engine {
             }
             "timeline.cancel" => {
                 let args: MessageArg = parse(args)?;
-                let timeline = self.timeline(&active, &args.room).await?;
+                let timeline = self.timeline_to_write(&active, &args.room).await?;
                 // It went just then, and “Don’t send” still means that nobody should read it.
                 if let TimelineEventItemId::EventId(event) = active.names.newest(args.id()?) {
                     active.take_back(timeline.room(), &event).await?;
@@ -775,6 +764,26 @@ impl Engine {
         })
     }
 
+    /// The same for what is written. The interface closes a long chat that isn't on the screen any more, and an
+    /// answer can come just then. Nothing that somebody wrote may fail for that.
+    async fn timeline_to_write(
+        &self,
+        active: &Arc<Active>,
+        room: &OwnedRoomId,
+    ) -> Result<Arc<Timeline>> {
+        if let Ok(timeline) = self.timeline(active, room).await {
+            return Ok(timeline);
+        }
+        let known = self.room(active, room)?;
+        let mut timelines = active.timelines.lock().await;
+        Box::pin(self.listen(active, &known, &mut timelines)).await?;
+        let open = timelines.get(room.as_str()).cloned();
+        self.close_old(active, &mut timelines);
+        drop(timelines);
+        open.map(|open| open.timeline.clone())
+            .ok_or_else(|| Error::not_found("chat"))
+    }
+
     async fn timeline(&self, active: &Active, room: &OwnedRoomId) -> Result<Arc<Timeline>> {
         let mut tries = 0;
         loop {
@@ -826,6 +835,8 @@ impl Engine {
         }
         let mut timelines = active.timelines.lock().await;
         let (items, session) = Box::pin(self.listen(active, &room, &mut timelines)).await?;
+        // Once more: one that was being closed can have taken it away.
+        *active.on_screen.lock().expect("not poisoned") = Some(room_id.clone());
         self.close_old(active, &mut timelines);
         drop(timelines);
 

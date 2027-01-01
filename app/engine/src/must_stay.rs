@@ -57,7 +57,7 @@ impl Engine {
         saved: &SavedSession,
     ) -> Result<()> {
         let there = there(client, &saved.must_stay).await?;
-        let stores = Some(SqliteStoreConfig::VERSIONS);
+        let stores = SqliteStoreConfig::VERSIONS.to_vec();
         if there != saved.must_stay || stores != saved.stores {
             let key = self.key().await?;
             let noted = self.change_saved(&key, |saved| {

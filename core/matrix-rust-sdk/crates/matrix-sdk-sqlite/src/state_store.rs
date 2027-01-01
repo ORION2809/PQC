@@ -108,6 +108,14 @@ impl fmt::Debug for SqliteStateStore {
     }
 }
 
+/// Who it is, what they are in the room, whether that was told with an invitation, and the value.
+type MemberRow = (Vec<u8>, Vec<u8>, bool, Vec<u8>);
+
+/// As a part of a place, see `encode_value_at`.
+fn yes_or_no(yes: bool) -> &'static [u8] {
+    if yes { b"1" } else { b"0" }
+}
+
 impl SqliteStateStore {
     /// Not part of the upstream SDK: a room whose latest message can't be read
     /// loses only that. One message that was nested deeply enough would keep
@@ -152,7 +160,7 @@ impl SqliteStateStore {
         let pool = config.build_pool_of_connections(DATABASE_NAME)?;
         let pool_config = config.pool_config;
         let runtime_config = config.runtime_config;
-        if let Some((state, ..)) = config.at_least {
+        if let Some(&state) = config.at_least.first() {
             pool.get().await?.refuse_older_version(state).await?;
         }
 
@@ -595,6 +603,14 @@ impl SqliteStateStore {
             debug!("Upgrading database to version 19");
             let this = self.clone();
             conn.with_immediate_transaction(move |txn| -> Result<()> {
+                // Somebody else can have opened it at the same moment, and was first.
+                let version: Vec<u8> =
+                    txn.query_row("SELECT value FROM kv WHERE key = 'version'", (), |row| {
+                        row.get(0)
+                    })?;
+                if version.first().is_some_and(|version| *version >= 19) {
+                    return Ok(());
+                }
                 this.bind_all(txn)?;
                 txn.set_db_version(19)?;
                 Ok(())
@@ -612,19 +628,23 @@ impl SqliteStateStore {
     /// From version 19 on, these values open in their place only. What can't be
     /// opened goes: nobody else than this store could have written it.
     fn bind_all(&self, txn: &Transaction<'_>) -> Result<()> {
-        if self.store_cipher.is_none() {
-            return Ok(());
-        }
-        let id = |place: &rusqlite::types::Value| match place {
-            rusqlite::types::Value::Blob(bytes) => bytes.clone(),
-            rusqlite::types::Value::Text(text) => text.clone().into_bytes(),
+        let id = |place: rusqlite::types::Value| match place {
+            rusqlite::types::Value::Blob(bytes) => bytes,
+            rusqlite::types::Value::Text(text) => text.into_bytes(),
+            rusqlite::types::Value::Integer(stripped) => yes_or_no(stripped != 0).to_vec(),
             _ => vec![],
         };
         // The table, the column, what it's named in its place, and by what the row is found.
         for (table, column, name, by) in [
-            (keys::STATE_EVENT, "data", keys::STATE_EVENT, "room_id, NULL"),
-            (keys::PROFILE, "data", keys::PROFILE, "room_id, NULL"),
-            (keys::KV_BLOB, "value", keys::KV_BLOB, "key, NULL"),
+            (
+                keys::STATE_EVENT,
+                "data",
+                keys::STATE_EVENT,
+                "room_id, event_type, state_key, stripped",
+            ),
+            (keys::PROFILE, "data", keys::PROFILE, "room_id, user_id"),
+            (keys::MEMBER, "data", keys::MEMBER, "room_id, user_id, membership, stripped"),
+            (keys::KV_BLOB, "value", keys::KV_BLOB, "key"),
             (keys::SEND_QUEUE, "content", keys::SEND_QUEUE, "room_id, transaction_id"),
             (
                 keys::DEPENDENTS_SEND_QUEUE,
@@ -639,6 +659,12 @@ impl SqliteStateStore {
                 "room_id, parent_transaction_id",
             ),
         ] {
+            // Who it is was written in another form, also without a key.
+            let in_new_form = table == keys::MEMBER;
+            if self.store_cipher.is_none() && !in_new_form {
+                continue;
+            }
+            let columns = by.split(',').count();
             let rows: Vec<i64> = txn
                 .prepare(&format!("SELECT rowid FROM {table} WHERE {column} IS NOT NULL"))?
                 .query_map((), |row| row.get(0))?
@@ -649,15 +675,22 @@ impl SqliteStateStore {
                 txn.prepare(&format!("UPDATE {table} SET {column} = ? WHERE rowid = ?"))?;
             let mut forget = txn.prepare(&format!("DELETE FROM {table} WHERE rowid = ?"))?;
             for row in rows {
-                let (value, first, second): (
-                    Vec<u8>,
-                    rusqlite::types::Value,
-                    rusqlite::types::Value,
-                ) = read.query_row((row,), |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
-                let (first, second) = (id(&first), id(&second));
-                let place = [name.as_bytes(), &first, &second];
-                let place = if by.ends_with("NULL") { &place[..2] } else { &place[..] };
-                match self.bind_value(place, &value) {
+                let (value, found_by): (Vec<u8>, Vec<Vec<u8>>) = read.query_row((row,), |row| {
+                    let found_by = (1..=columns).map(|column| Ok(id(row.get(column)?)));
+                    Ok((row.get(0)?, found_by.collect::<rusqlite::Result<_>>()?))
+                })?;
+                let place: Vec<&[u8]> = iter::once(name.as_bytes())
+                    .chain(found_by.iter().map(|one| one.as_slice()))
+                    .collect();
+                let bound = if in_new_form {
+                    let user_id = self.deserialize_value::<OwnedUserId>(&value).ok();
+                    user_id.and_then(|user_id| {
+                        self.encode_value_at(&place, serde_json::to_vec(&user_id).ok()?).ok()
+                    })
+                } else {
+                    self.bind_value(&place, &value)
+                };
+                match bound {
                     Some(value) => write.execute((value, row))?,
                     None => {
                         warn!("A row of {table} can't be opened, so it goes");
@@ -665,24 +698,6 @@ impl SqliteStateStore {
                     }
                 };
             }
-        }
-        // These were written in another form.
-        let members: Vec<(i64, Vec<u8>, Vec<u8>)> = txn
-            .prepare("SELECT rowid, room_id, data FROM member")?
-            .query_map((), |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-            .collect::<Result<_, _>>()?;
-        for (row, room_id, data) in members {
-            let place = [keys::MEMBER.as_bytes(), &room_id];
-            let bound = self.deserialize_value::<OwnedUserId>(&data).and_then(|user_id| {
-                self.encode_value_at(&place, serde_json::to_vec(&user_id)?)
-            });
-            match bound {
-                Ok(data) => txn.execute("UPDATE member SET data = ? WHERE rowid = ?", (data, row))?,
-                Err(error) => {
-                    warn!("A member can't be read, so they go: {error}");
-                    txn.execute("DELETE FROM member WHERE rowid = ?", (row,))?
-                }
-            };
         }
         Ok(())
     }
@@ -748,24 +763,26 @@ impl SqliteStateStore {
         Ok(self.decode_value_at(&[keys::KV_BLOB.as_bytes(), key], value)?.into_owned())
     }
 
-    /// What belongs to a room opens as of that room only. `table` is where it stands.
+    /// What is known of a room opens in its row only: `place` is everything that
+    /// the row is found by, and for a member also what they are in the room.
     fn encode_state(
         &self,
         table: &str,
-        room_id: &Key,
+        place: &[&[u8]],
         value: &impl Serialize,
     ) -> Result<Vec<u8>> {
-        self.encode_value_at(&[table.as_bytes(), room_id], serde_json::to_vec(value)?)
+        let place = [&[table.as_bytes()], place].concat();
+        self.encode_value_at(&place, serde_json::to_vec(value)?)
     }
 
     fn decode_state<T: DeserializeOwned>(
         &self,
         table: &str,
-        room_id: &Key,
+        place: &[&[u8]],
         value: &[u8],
     ) -> Result<T> {
-        let value = self.decode_value_at(&[table.as_bytes(), room_id], value)?;
-        Ok(serde_json::from_slice(&value)?)
+        let place = [&[table.as_bytes()], place].concat();
+        Ok(serde_json::from_slice(&self.decode_value_at(&place, value)?)?)
     }
 
     async fn get_kv_blob_at(&self, key: Key) -> Result<Option<Vec<u8>>> {
@@ -912,7 +929,7 @@ trait SqliteConnectionStateStoreExt {
         &self,
         room_id: &[u8],
         event_id: &[u8],
-    ) -> rusqlite::Result<Option<Vec<u8>>>;
+    ) -> rusqlite::Result<Option<(Vec<u8>, Vec<u8>, bool, Vec<u8>)>>;
     fn remove_room_state_events(
         &self,
         room_id: &[u8],
@@ -1031,11 +1048,12 @@ impl SqliteConnectionStateStoreExt for rusqlite::Connection {
         &self,
         room_id: &[u8],
         event_id: &[u8],
-    ) -> rusqlite::Result<Option<Vec<u8>>> {
+    ) -> rusqlite::Result<Option<(Vec<u8>, Vec<u8>, bool, Vec<u8>)>> {
         self.query_one(
-            "SELECT data FROM state_event WHERE room_id = ? AND event_id = ?",
+            "SELECT event_type, state_key, stripped, data FROM state_event
+             WHERE room_id = ? AND event_id = ?",
             (room_id, event_id),
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .optional()
     }
@@ -1225,10 +1243,10 @@ trait SqliteObjectStateStoreExt: SqliteAsyncConnExt {
         room_id: Key,
         event_type: Key,
         state_keys: Vec<Key>,
-    ) -> Result<Vec<(bool, Vec<u8>)>> {
+    ) -> Result<Vec<(bool, Vec<u8>, Vec<u8>)>> {
         self.chunk_large_query_over(state_keys, None, move |txn, state_keys| {
             let sql = format!(
-                "SELECT stripped, data FROM state_event
+                "SELECT stripped, state_key, data FROM state_event
                  WHERE room_id = ? AND event_type = ? AND state_key IN ({})",
                 state_keys.host_parameters()
             );
@@ -1240,7 +1258,7 @@ trait SqliteObjectStateStoreExt: SqliteAsyncConnExt {
             Ok(txn
                 .prepare(&sql)?
                 .query(params)?
-                .mapped(|row| Ok((row.get(0)?, row.get(1)?)))
+                .mapped(|row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
                 .collect::<Result<_, _>>()?)
         })
         .await
@@ -1250,14 +1268,14 @@ trait SqliteObjectStateStoreExt: SqliteAsyncConnExt {
         &self,
         room_id: Key,
         event_type: Key,
-    ) -> Result<Vec<(bool, Vec<u8>)>> {
+    ) -> Result<Vec<(bool, Vec<u8>, Vec<u8>)>> {
         Ok(self
             .prepare(
-                "SELECT stripped, data FROM state_event
+                "SELECT stripped, state_key, data FROM state_event
                  WHERE room_id = ? AND event_type = ?",
                 |mut stmt| {
                     stmt.query((room_id, event_type))?
-                        .mapped(|row| Ok((row.get(0)?, row.get(1)?)))
+                        .mapped(|row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
                         .collect()
                 },
             )
@@ -1308,16 +1326,19 @@ trait SqliteObjectStateStoreExt: SqliteAsyncConnExt {
         .await
     }
 
-    async fn get_user_ids(&self, room_id: Key, memberships: Vec<Key>) -> Result<Vec<Vec<u8>>> {
+    async fn get_user_ids(&self, room_id: Key, memberships: Vec<Key>) -> Result<Vec<MemberRow>> {
+        const COLUMNS: &str = "user_id, membership, stripped, data";
+        let in_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<MemberRow> {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        };
         let res = if memberships.is_empty() {
-            self.prepare("SELECT data FROM member WHERE room_id = ?", |mut stmt| {
-                stmt.query((room_id,))?.mapped(|row| row.get(0)).collect()
-            })
-            .await?
+            let sql = format!("SELECT {COLUMNS} FROM member WHERE room_id = ?");
+            self.prepare(sql, move |mut stmt| stmt.query((room_id,))?.mapped(in_row).collect())
+                .await?
         } else {
             self.chunk_large_query_over(memberships, None, move |txn, memberships| {
                 let sql = format!(
-                    "SELECT data FROM member WHERE room_id = ? AND membership IN ({})",
+                    "SELECT {COLUMNS} FROM member WHERE room_id = ? AND membership IN ({})",
                     memberships.host_parameters(),
                 );
 
@@ -1327,7 +1348,7 @@ trait SqliteObjectStateStoreExt: SqliteAsyncConnExt {
                 Ok(txn
                     .prepare(&sql)?
                     .query(params)?
-                    .mapped(|row| row.get(0))
+                    .mapped(in_row)
                     .collect::<Result<_, _>>()?)
             })
             .await?
@@ -1647,7 +1668,12 @@ impl StateStore for SqliteStateStore {
                             let encoded_state_key = this.encode_key(keys::STATE_EVENT, &state_key);
                             let data = this.encode_state(
                                 keys::STATE_EVENT,
-                                &encoded_room_id,
+                                &[
+                                    &encoded_room_id,
+                                    &encoded_event_type,
+                                    &encoded_state_key,
+                                    yes_or_no(false),
+                                ],
                                 &raw_state_event,
                             )?;
 
@@ -1680,8 +1706,9 @@ impl StateStore for SqliteStateStore {
                                 let user_id = this.encode_key(keys::MEMBER, &state_key);
                                 let membership = this
                                     .encode_key(keys::MEMBER, member_event.membership().as_str());
-                                let data =
-                                    this.encode_state(keys::MEMBER, &encoded_room_id, &state_key)?;
+                                let place =
+                                    [&*encoded_room_id, &*user_id, &*membership, yes_or_no(false)];
+                                let data = this.encode_state(keys::MEMBER, &place, &state_key)?;
 
                                 txn.set_member(
                                     &encoded_room_id,
@@ -1696,8 +1723,11 @@ impl StateStore for SqliteStateStore {
                                 {
                                     let room_id = this.encode_key(keys::PROFILE, &room_id);
                                     let user_id = this.encode_key(keys::PROFILE, &state_key);
-                                    let data =
-                                        this.encode_state(keys::PROFILE, &room_id, &profile)?;
+                                    let data = this.encode_state(
+                                        keys::PROFILE,
+                                        &[&room_id, &user_id],
+                                        &profile,
+                                    )?;
                                     txn.set_profile(&room_id, &user_id, &data)?;
                                 }
                             }
@@ -1716,7 +1746,12 @@ impl StateStore for SqliteStateStore {
                             let encoded_state_key = this.encode_key(keys::STATE_EVENT, &state_key);
                             let data = this.encode_state(
                                 keys::STATE_EVENT,
-                                &encoded_room_id,
+                                &[
+                                    &encoded_room_id,
+                                    &encoded_event_type,
+                                    &encoded_state_key,
+                                    yes_or_no(true),
+                                ],
                                 &raw_stripped_state_event,
                             )?;
                             txn.set_state_event(
@@ -1745,7 +1780,8 @@ impl StateStore for SqliteStateStore {
                                     keys::MEMBER,
                                     member_event.content.membership.as_str(),
                                 );
-                                let data = this.encode_state(keys::MEMBER, &room_id, &state_key)?;
+                                let place = [&*room_id, &*user_id, &*membership, yes_or_no(true)];
+                                let data = this.encode_state(keys::MEMBER, &place, &state_key)?;
 
                                 txn.set_member(&room_id, &user_id, &membership, true, &data)?;
                             }
@@ -1816,9 +1852,9 @@ impl StateStore for SqliteStateStore {
 
                         if let Some(Ok(raw_event)) = txn
                             .get_state_event_by_id(&encoded_room_id, &event_id)?
-                            .map(|value| {
-                                let place = (keys::STATE_EVENT, &encoded_room_id);
-                                this.decode_state::<Raw<AnySyncStateEvent>>(place.0, place.1, &value)
+                            .map(|(event_type, state_key, stripped, value)| {
+                                let place = [&*encoded_room_id, &event_type, &state_key, yes_or_no(stripped)];
+                                this.decode_state::<Raw<AnySyncStateEvent>>(keys::STATE_EVENT, &place, &value)
                             })
                         {
                             let Some(event_type) = raw_event.get_field::<String>("type").ok().flatten()
@@ -1846,11 +1882,10 @@ impl StateStore for SqliteStateStore {
                                 Some(because),
                             )
                             .map_err(Error::Redaction)?;
-                            let data =
-                                this.encode_state(keys::STATE_EVENT, &encoded_room_id, &redacted)?;
-
                             let event_type = this.encode_key(keys::STATE_EVENT, event_type);
                             let state_key = this.encode_key(keys::STATE_EVENT, state_key);
+                            let place = [&*encoded_room_id, &*event_type, &*state_key, yes_or_no(false)];
+                            let data = this.encode_state(keys::STATE_EVENT, &place, &redacted)?;
 
                             txn.set_state_event(
                                 &encoded_room_id,
@@ -2013,20 +2048,21 @@ impl StateStore for SqliteStateStore {
         let event_type = self.encode_key(keys::STATE_EVENT, event_type.to_string());
         self.read()
             .await?
-            .get_maybe_stripped_state_events(room_id.clone(), event_type)
+            .get_maybe_stripped_state_events(room_id.clone(), event_type.clone())
             .await?
             .into_iter()
-            .map(|(stripped, data)| {
+            .map(|(stripped, state_key, data)| {
+                let place = [&*room_id, &*event_type, &state_key, yes_or_no(stripped)];
                 let ev = if stripped {
                     RawAnySyncOrStrippedState::Stripped(self.decode_state(
                         keys::STATE_EVENT,
-                        &room_id,
+                        &place,
                         &data,
                     )?)
                 } else {
                     RawAnySyncOrStrippedState::Sync(self.decode_state(
                         keys::STATE_EVENT,
-                        &room_id,
+                        &place,
                         &data,
                     )?)
                 };
@@ -2051,20 +2087,25 @@ impl StateStore for SqliteStateStore {
         let state_keys = state_keys.iter().map(|k| self.encode_key(keys::STATE_EVENT, k)).collect();
         self.read()
             .await?
-            .get_maybe_stripped_state_events_for_keys(room_id.clone(), event_type, state_keys)
+            .get_maybe_stripped_state_events_for_keys(
+                room_id.clone(),
+                event_type.clone(),
+                state_keys,
+            )
             .await?
             .into_iter()
-            .map(|(stripped, data)| {
+            .map(|(stripped, state_key, data)| {
+                let place = [&*room_id, &*event_type, &state_key, yes_or_no(stripped)];
                 let ev = if stripped {
                     RawAnySyncOrStrippedState::Stripped(self.decode_state(
                         keys::STATE_EVENT,
-                        &room_id,
+                        &place,
                         &data,
                     )?)
                 } else {
                     RawAnySyncOrStrippedState::Sync(self.decode_state(
                         keys::STATE_EVENT,
-                        &room_id,
+                        &place,
                         &data,
                     )?)
                 };
@@ -2088,7 +2129,9 @@ impl StateStore for SqliteStateStore {
             .await?
             .into_iter()
             .next()
-            .map(|(_, data)| self.decode_state(keys::PROFILE, &room_id, &data))
+            .map(|(user_id, data)| {
+                self.decode_state(keys::PROFILE, &[&room_id, &user_id], &data)
+            })
             .transpose()
     }
 
@@ -2118,7 +2161,7 @@ impl StateStore for SqliteStateStore {
                     user_ids_map
                         .remove(user_id.as_slice())
                         .expect("returned user IDs were requested"),
-                    self.decode_state(keys::PROFILE, &room_id, &data)?,
+                    self.decode_state(keys::PROFILE, &[&room_id, &user_id], &data)?,
                 ))
             })
             .collect()
@@ -2195,7 +2238,10 @@ impl StateStore for SqliteStateStore {
             .get_user_ids(room_id.clone(), memberships)
             .await?
             .iter()
-            .map(|data| self.decode_state(keys::MEMBER, &room_id, data))
+            .map(|(user_id, membership, stripped, data)| {
+                let place = [&*room_id, user_id, membership, yes_or_no(*stripped)];
+                self.decode_state(keys::MEMBER, &place, data)
+            })
             .collect()
     }
 
@@ -4092,9 +4138,110 @@ mod migration_tests {
         assert!(store.get_custom_value(b"after").await.is_err());
 
         drop(store);
-        let config = config.at_least(Some(SqliteStoreConfig::VERSIONS));
+        let config = config.at_least(&SqliteStoreConfig::VERSIONS);
         let error = SqliteStateStore::open_with_config(&config).await.unwrap_err();
         assert!(error.to_string().contains(", and the last time it had "), "{error}");
+    }
+
+    #[async_test]
+    async fn test_who_is_in_a_room_opens_in_its_row_only_also_from_before() {
+        use matrix_sdk_base::{
+            MinimalRoomMemberEvent, RoomMemberships, StateChanges,
+            deserialized_responses::RawAnySyncOrStrippedState,
+        };
+        use ruma::{
+            events::{AnySyncStateEvent, room::member::SyncRoomMemberEvent},
+            serde::Raw,
+        };
+
+        let path = new_path();
+        let room = room_id!("!group:x");
+        let (ann, ben) = (user_id!("@ann:x"), user_id!("@ben:x"));
+        let open = || SqliteStateStore::open(&path, Some(SECRET));
+        let store = open().await.unwrap();
+        let mut changes = StateChanges::default();
+        for (user, membership) in [(ann, "join"), (ben, "leave")] {
+            let event = Raw::new(&json!({
+                "type": "m.room.member", "state_key": user, "sender": user, "origin_server_ts": 1,
+                "event_id": format!("$of-{}", user.localpart()),
+                "content": { "membership": membership, "displayname": user.localpart() },
+            }));
+            let event = event.unwrap().cast_unchecked::<SyncRoomMemberEvent>();
+            changes.add_state_event(
+                room,
+                event.deserialize_as_unchecked().unwrap(),
+                event.clone().cast_unchecked(),
+            );
+            let profile = MinimalRoomMemberEvent::from(event.deserialize().unwrap());
+            changes.profiles.entry(room.to_owned()).or_default().insert(user.to_owned(), profile);
+        }
+        store.save_changes(&changes).await.unwrap();
+
+        // As version 18 left it.
+        let conn = store.write().await.unwrap();
+        for user in [ann, ben] {
+            let member = store.serialize_value(&user.to_owned()).unwrap();
+            let id = store.encode_key(keys::MEMBER, user);
+            conn.execute("UPDATE member SET data = ? WHERE user_id = ?", (member, id)).await.unwrap();
+            let event: Raw<AnySyncStateEvent> = match store
+                .get_state_event(room, StateEventType::RoomMember, user.as_str())
+                .await
+                .unwrap()
+                .unwrap()
+            {
+                RawAnySyncOrStrippedState::Sync(event) => event.cast_unchecked(),
+                RawAnySyncOrStrippedState::Stripped(_) => panic!("it's a whole one"),
+            };
+            let (data, id) =
+                (store.serialize_json(&event).unwrap(), store.encode_key(keys::STATE_EVENT, user));
+            conn.execute("UPDATE state_event SET data = ? WHERE state_key = ?", (data, id))
+                .await
+                .unwrap();
+            let profile = store.get_profile(room, user).await.unwrap().unwrap();
+            let (data, id) =
+                (store.serialize_json(&profile).unwrap(), store.encode_key(keys::PROFILE, user));
+            conn.execute("UPDATE profile SET data = ? WHERE user_id = ?", (data, id)).await.unwrap();
+        }
+        conn.set_kv("version", vec![18]).await.unwrap();
+        drop(conn);
+        store.close().await.unwrap();
+
+        let store = open().await.unwrap();
+        assert_eq!(store.get_user_ids(room, RoomMemberships::JOIN).await.unwrap(), [ann]);
+        assert_eq!(store.get_user_ids(room, RoomMemberships::empty()).await.unwrap().len(), 2);
+        for user in [ann, ben] {
+            let there =
+                store.get_state_event(room, StateEventType::RoomMember, user.as_str()).await.unwrap();
+            assert!(there.is_some());
+            let profile = store.get_profile(room, user).await.unwrap().unwrap();
+            assert_eq!(
+                profile.content.displayname.as_deref(),
+                Some(user.localpart())
+            );
+        }
+
+        // Whoever can write into the folder puts Ben back into the group, by Ann's rows.
+        let conn = store.write().await.unwrap();
+        for (table, columns) in
+            [("member", "membership"), ("state_event", "data"), ("profile", "data")]
+        {
+            let who = if table == "state_event" { "state_key" } else { "user_id" };
+            conn.execute(
+                format!(
+                    "UPDATE {table} SET {columns} = (SELECT {columns} FROM {table} WHERE {who} = ?) \
+                     WHERE {who} = ?"
+                ),
+                (store.encode_key(table, ann), store.encode_key(table, ben)),
+            )
+            .await
+            .unwrap();
+        }
+        drop(conn);
+        assert!(store.get_user_ids(room, RoomMemberships::JOIN).await.is_err());
+        let there = store.get_state_event(room, StateEventType::RoomMember, ben.as_str()).await;
+        assert!(there.is_err());
+        assert!(store.get_profile(room, ben).await.is_err());
+        assert!(store.get_profile(room, ann).await.unwrap().is_some());
     }
 
     #[async_test]

@@ -243,14 +243,12 @@ impl SymmetricBackup {
             // Only the answer got lost the last time.
             Some(backup) if is_new && backup.fits(&key) => {
                 self.start_version(&key, backup.version, Vec::new(), true).await?;
-                self.client.state_store().remove_custom_value(BEGUN_KEY).await?;
             }
             Some(backup) if backup.fits(&key) => self.use_version(&key, backup.version).await?,
             _ => {
                 let version = self.new_version(&key).await?;
                 if is_new {
                     self.start_version(&key, version, Vec::new(), true).await?;
-                    self.client.state_store().remove_custom_value(BEGUN_KEY).await?;
                 } else {
                     self.use_version(&key, version).await?;
                 }
@@ -262,7 +260,9 @@ impl SymmetricBackup {
     /// The key of a backup that is being made. It's noted before the server
     /// hears of it: if only the answer got lost, nobody could open that backup.
     async fn begun_key(&self) -> Result<SymmetricBackupKey> {
-        if let Some(key) = self.noted_key().await? {
+        if let Some(key) = self.noted_key().await?
+            && !self.is_over(&key).await?
+        {
             return Ok(key);
         }
         let key = SymmetricBackupKey::new();
@@ -851,6 +851,11 @@ impl SymmetricBackup {
     /// it, and nothing more may be closed with it then. If this stops half way,
     /// calling it again, or making a new backup, goes on from there.
     pub async fn delete(&self) -> Result<()> {
+        // Also one that the server never heard of, or didn't confirm.
+        if let Some(noted) = self.noted_key().await? {
+            self.give_up(&noted.to_base64()).await?;
+        }
+        self.client.state_store().remove_custom_value(BEGUN_KEY).await?;
         if let Some(state) = self.state().await? {
             let mut left = self.left_versions().await?;
             left.push(state.version.clone());
@@ -1086,6 +1091,8 @@ impl SymmetricBackup {
             self.save(&state).await?;
             before.map(|before| before.key.clone())
         };
+        // Whichever key it is now, none is being made any more.
+        self.client.state_store().remove_custom_value(BEGUN_KEY).await?;
         // Now that the new one is saved, or a device that is closed in between would have none.
         if let Some(before) = before.map(Zeroizing::new)
             && before != given

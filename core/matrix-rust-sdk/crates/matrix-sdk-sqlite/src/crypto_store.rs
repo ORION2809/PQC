@@ -177,7 +177,7 @@ impl SqliteCryptoStore {
         let pool = config.build_pool_of_connections(DATABASE_NAME)?;
         let pool_config = config.pool_config();
         let runtime_config = config.runtime_config();
-        if let Some((_, crypto, ..)) = config.at_least {
+        if let Some(&crypto) = config.at_least.get(1) {
             pool.get().await?.refuse_older_version(crypto).await?;
         }
 

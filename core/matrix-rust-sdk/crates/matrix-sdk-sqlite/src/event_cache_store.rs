@@ -91,7 +91,12 @@ struct Encryption {
 }
 
 impl Encryption {
-    fn encode_event(&self, room_id: &Key, event: &TimelineEvent) -> Result<EncodedEvent> {
+    fn encode_event(
+        &self,
+        room_id: &Key,
+        event_id: &Key,
+        event: &TimelineEvent,
+    ) -> Result<EncodedEvent> {
         let serialized = serde_json::to_vec(event)?;
 
         // Extract the relationship info here.
@@ -108,10 +113,11 @@ impl Encryption {
             .map(|state_key| self.encode_key(keys::EVENTS, state_key));
 
         // The content may be encrypted.
-        // Not part of the upstream SDK: it opens in its room only. Otherwise whoever can
-        // write into the folder, but doesn't know the key, could show somebody's answer
-        // in another chat.
-        let content = self.encode_value_at(&[keys::EVENTS.as_bytes(), room_id], serialized)?;
+        // Not part of the upstream SDK: it opens in its room and as itself only. Otherwise
+        // whoever can write into the folder, but doesn't know the key, could show somebody's
+        // answer in another chat or in place of another answer.
+        let place = [keys::EVENTS.as_bytes(), room_id, event_id];
+        let content = self.encode_value_at(&place, serialized)?;
 
         Ok(EncodedEvent {
             content,
@@ -124,15 +130,25 @@ impl Encryption {
 
     /// Not part of the upstream SDK: a single event that can't be read doesn't
     /// take the others with it. It keeps its place, without anything in it.
-    fn decode_event_or_nothing(&self, room_id: &Key, raw_encoded_event: &[u8]) -> Event {
-        self.decode_event(room_id, raw_encoded_event).unwrap_or_else(|error| {
+    fn decode_event_or_nothing(
+        &self,
+        room_id: &[u8],
+        event_id: &[u8],
+        raw_encoded_event: &[u8],
+    ) -> Event {
+        self.decode_event(room_id, event_id, raw_encoded_event).unwrap_or_else(|error| {
             tracing::error!("A stored event can't be read: {error}");
             Event::from_plaintext(Raw::from_json_string("{}".to_owned()).expect("valid JSON"))
         })
     }
 
-    fn decode_event(&self, room_id: &Key, raw_encoded_event: &[u8]) -> Result<Event> {
-        let place = [keys::EVENTS.as_bytes(), room_id];
+    fn decode_event(
+        &self,
+        room_id: &[u8],
+        event_id: &[u8],
+        raw_encoded_event: &[u8],
+    ) -> Result<Event> {
+        let place = [keys::EVENTS.as_bytes(), room_id, event_id];
         Ok(serde_json::from_slice(&self.decode_value_at(&place, raw_encoded_event)?)?)
     }
 
@@ -242,7 +258,7 @@ impl SqliteEventCacheStore {
         let runtime_config = config.runtime_config();
 
         let pool = config.build_pool_of_connections(DATABASE_NAME)?;
-        if let Some((.., events)) = config.at_least {
+        if let Some(&events) = config.at_least.get(3) {
             let conn = pool.get().await?;
             // There can be none yet.
             if conn.db_version().await? != 0 {
@@ -303,7 +319,7 @@ impl SqliteEventCacheStore {
         Ok(this)
     }
 
-    /// From version 24 on, an event opens in its room only. One that can't be read
+    /// From version 24 on, an event opens in its room and as itself only. One that can't be read
     /// keeps its place, without anything in it, see `decode_event_or_nothing`.
     async fn bind_events(&self) -> Result<()> {
         debug!("Upgrading database to version 24");
@@ -311,6 +327,14 @@ impl SqliteEventCacheStore {
         self.write()
             .await?
             .with_immediate_transaction(move |txn| {
+                // Somebody else can have opened it at the same moment, and was first.
+                let version: Vec<u8> =
+                    txn.query_row("SELECT value FROM kv WHERE key = 'version'", (), |row| {
+                        row.get(0)
+                    })?;
+                if version.first().is_some_and(|version| *version >= 24) {
+                    return Ok(());
+                }
                 let rows: Vec<(Vec<u8>, Vec<u8>)> = txn
                     .prepare("SELECT event_id, room_id FROM events")?
                     .query_map((), |row| Ok((row.get(0)?, row.get(1)?)))?
@@ -323,7 +347,7 @@ impl SqliteEventCacheStore {
                 for (event_id, room_id) in rows {
                     let content: Vec<u8> =
                         read.query_row((&event_id, &room_id), |row| row.get(0))?;
-                    let place = [keys::EVENTS.as_bytes(), &room_id];
+                    let place = [keys::EVENTS.as_bytes(), &room_id, &event_id];
                     if let Some(content) = encryption.bind_value(&place, &content) {
                         write.execute((content, &event_id, &room_id))?;
                     }
@@ -549,17 +573,18 @@ impl TransactionExtForLinkedChunks for Transaction<'_> {
 
         for event_data in self
             .prepare(
-                "SELECT events.content \
+                "SELECT events.event_id, events.content \
                     FROM event_chunks ec, events \
                     WHERE events.event_id = ec.event_id AND events.room_id = ? \
                         AND ec.chunk_id = ? AND ec.linked_chunk_id = ? \
                     ORDER BY ec.position ASC",
             )?
             .query_map((room_id, chunk_id.index(), linked_chunk_id), |row| {
-                row.get::<_, Vec<u8>>(0)
+                Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?))
             })?
         {
-            events.push(encryption.decode_event_or_nothing(room_id, &event_data?));
+            let (event_id, content) = event_data?;
+            events.push(encryption.decode_event_or_nothing(room_id, &event_id, &content));
         }
 
         Ok(events)
@@ -1022,7 +1047,7 @@ impl EventCacheStore for SqliteEventCacheStore {
                                 let hashed_session_id = event.kind.session_id().map(|s| encryption.encode_key(keys::EVENTS, s));
                                 let hashed_event_type = encryption.encode_key(keys::EVENTS, event_type);
                                 let timestamp = event.timestamp.map(|ts| u64::from(ts.get()));
-                                let encoded_event = encryption.encode_event(&hashed_room_id, &event)?;
+                                let encoded_event = encryption.encode_event(&hashed_room_id, &hashed_event_id, &event)?;
 
                                 content_statement.execute((
                                     &hashed_room_id,
@@ -1068,7 +1093,7 @@ impl EventCacheStore for SqliteEventCacheStore {
                         {
                             let hashed_session_id = event.kind.session_id().map(|s| encryption.encode_key(keys::EVENTS, s));
                             let hashed_event_type = encryption.encode_key(keys::EVENTS, event_type);
-                            let encoded_event = encryption.encode_event(&hashed_room_id, &event)?;
+                            let encoded_event = encryption.encode_event(&hashed_room_id, &hashed_event_id, &event)?;
 
                             let timestamp = event.timestamp.map(|ts| u64::from(ts.get()));
                             txn.execute(
@@ -1862,14 +1887,18 @@ impl EventCacheStore for SqliteEventCacheStore {
             .with_transaction(move |txn| -> Result<_> {
                 let Some(event) = txn
                     .prepare("SELECT content FROM events WHERE event_id = ? AND room_id = ?")?
-                    .query_one((hashed_event_id, &hashed_room_id), |row| row.get::<_, Vec<u8>>(0))
+                    .query_one((&hashed_event_id, &hashed_room_id), |row| row.get::<_, Vec<u8>>(0))
                     .optional()?
                 else {
                     // Event is not found.
                     return Ok(None);
                 };
 
-                Ok(Some(encryption.decode_event_or_nothing(&hashed_room_id, &event)))
+                Ok(Some(encryption.decode_event_or_nothing(
+                    &hashed_room_id,
+                    &hashed_event_id,
+                    &event,
+                )))
             })
             .await
     }
@@ -1922,16 +1951,19 @@ impl EventCacheStore for SqliteEventCacheStore {
             .with_transaction(move |txn| -> Result<_> {
                 let mut results = Vec::new();
                 let mut statement = txn.prepare(
-                    "SELECT content \
+                    "SELECT event_id, content \
                     FROM events \
                     WHERE room_id = ? AND timestamp < ? \
                     ORDER BY timestamp ASC",
                 )?;
-                let rows = statement
-                    .query_map((&hashed_room_id, cutoff_ms), |row| row.get::<_, Vec<u8>>(0))?;
+                let rows = statement.query_map((&hashed_room_id, cutoff_ms), |row| {
+                    Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?))
+                })?;
 
                 for row in rows {
-                    let event = encryption.decode_event_or_nothing(&hashed_room_id, &row?);
+                    let (event_id, content) = row?;
+                    let event =
+                        encryption.decode_event_or_nothing(&hashed_room_id, &event_id, &content);
                     results.push(event);
                 }
 
@@ -1963,19 +1995,24 @@ impl EventCacheStore for SqliteEventCacheStore {
                 // non-state events) when it's `NULL`. Either way, the query
                 // uses the `events_state_key_timestamp_idx` index.
                 let mut statement = txn.prepare(
-                    "SELECT content \
+                    "SELECT event_id, content \
                     FROM events \
                     WHERE room_id = ? AND state_key IS ? AND timestamp < ? \
                     ORDER BY timestamp ASC",
                 )?;
                 let rows = statement
                     .query_map((&hashed_room_id, &hashed_state_key, cutoff_ms), |row| {
-                        row.get::<_, Vec<u8>>(0)
+                        Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?))
                     })?;
 
                 let mut results = Vec::new();
                 for row in rows {
-                    results.push(encryption.decode_event_or_nothing(&hashed_room_id, &row?));
+                    let (event_id, content) = row?;
+                    results.push(encryption.decode_event_or_nothing(
+                        &hashed_room_id,
+                        &event_id,
+                        &content,
+                    ));
                 }
 
                 Ok(results)
@@ -2008,18 +2045,18 @@ impl EventCacheStore for SqliteEventCacheStore {
                 #[allow(clippy::redundant_clone)]
                 let (query, keys) = match (hashed_event_type, hashed_session_id) {
                     (None, None) => {
-                        ("SELECT content FROM events WHERE room_id = ?", params![hashed_room_id])
+                        ("SELECT event_id, content FROM events WHERE room_id = ?", params![hashed_room_id])
                     }
                     (None, Some(session_id)) => (
-                        "SELECT content FROM events WHERE room_id = ?1 AND session_id = ?2",
+                        "SELECT event_id, content FROM events WHERE room_id = ?1 AND session_id = ?2",
                         params![hashed_room_id, session_id.to_owned()],
                     ),
                     (Some(event_type), None) => (
-                        "SELECT content FROM events WHERE room_id = ? AND event_type = ?",
+                        "SELECT event_id, content FROM events WHERE room_id = ? AND event_type = ?",
                         params![hashed_room_id, event_type.to_owned()]
                     ),
                     (Some(event_type), Some(session_id)) => (
-                        "SELECT content FROM events WHERE room_id = ?1 AND event_type = ?2 AND session_id = ?3",
+                        "SELECT event_id, content FROM events WHERE room_id = ?1 AND event_type = ?2 AND session_id = ?3",
                         params![hashed_room_id, event_type.to_owned(), session_id.to_owned()],
                     ),
                 };
@@ -2027,9 +2064,12 @@ impl EventCacheStore for SqliteEventCacheStore {
                 let mut statement = txn.prepare(query)?;
 
                 statement
-                    .query_map(keys, |row| row.get::<_, Vec<u8>>(0))?
+                    .query_map(keys, |row| {
+                        Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?))
+                    })?
                     .map(|maybe_encoded_event| {
-                        Ok(encryption.decode_event_or_nothing(&hashed_room_id, &maybe_encoded_event?))
+                        let (event_id, content) = maybe_encoded_event?;
+                        Ok(encryption.decode_event_or_nothing(&hashed_room_id, &event_id, &content))
                     })
                     .collect::<Result<Vec<_>>>()
             })
@@ -2056,7 +2096,8 @@ impl EventCacheStore for SqliteEventCacheStore {
 
         let hashed_room_id = self.encryption.encode_room_id(keys::EVENTS, room_id);
         let hashed_event_id = self.encryption.encode_event_id(keys::EVENTS, event_id);
-        let encoded_event = self.encryption.encode_event(&hashed_room_id, &event)?;
+        let encoded_event =
+            self.encryption.encode_event(&hashed_room_id, &hashed_event_id, &event)?;
 
         self.write()
             .await?
@@ -2121,6 +2162,7 @@ fn find_event_relations_transaction(
             row.get::<_, Vec<u8>>(0)?,
             row.get::<_, Option<u64>>(1)?,
             row.get::<_, Option<usize>>(2)?,
+            row.get::<_, Vec<u8>>(3)?,
         ))
     };
 
@@ -2129,8 +2171,8 @@ fn find_event_relations_transaction(
         let mut related = Vec::new();
 
         for result in transaction {
-            let (event, chunk_id, index): (Vec<u8>, Option<u64>, _) = result?;
-            let event = encryption.decode_event_or_nothing(&hashed_room_id, &event);
+            let (event, chunk_id, index, event_id): (Vec<u8>, Option<u64>, _, Vec<u8>) = result?;
+            let event = encryption.decode_event_or_nothing(&hashed_room_id, &event_id, &event);
 
             // Only build the position if both the chunk_id and position were
             // present; in theory, they should either be present at the same
@@ -2149,7 +2191,7 @@ fn find_event_relations_transaction(
         && filters.is_empty().not()
     {
         let query = format!(
-            "SELECT events.content, event_chunks.chunk_id, event_chunks.position \
+            "SELECT events.content, event_chunks.chunk_id, event_chunks.position, events.event_id \
             FROM events \
             LEFT JOIN event_chunks ON events.event_id = event_chunks.event_id AND event_chunks.linked_chunk_id = ? \
             WHERE events.relates_to = ? AND events.room_id = ? AND events.rel_type IN ({})",
@@ -2187,7 +2229,7 @@ fn find_event_relations_transaction(
 
         collect_results(transaction)
     } else {
-        let query = "SELECT events.content, event_chunks.chunk_id, event_chunks.position \
+        let query = "SELECT events.content, event_chunks.chunk_id, event_chunks.position, events.event_id \
             FROM events \
             LEFT JOIN event_chunks ON events.event_id = event_chunks.event_id AND event_chunks.linked_chunk_id = ? \
             WHERE events.relates_to = ? AND events.room_id = ?";
@@ -2370,6 +2412,25 @@ mod tests {
             let there = store.find_event(ben, id).await.unwrap().unwrap();
             assert_eq!(there.event_id(), None, "it's Ann's");
         }
+
+        // Nor does it open as another one of the same room.
+        let conn = store.write().await.unwrap();
+        let (old_id, new_id) = (
+            store.encryption.encode_event_id(keys::EVENTS, old),
+            store.encryption.encode_event_id(keys::EVENTS, new),
+        );
+        let (from, to) = (hashed(ben), hashed(ann));
+        conn.execute("UPDATE events SET room_id = ? WHERE room_id = ?", (to, from)).await.unwrap();
+        conn.execute(
+            "UPDATE events SET content = (SELECT content FROM events WHERE event_id = ?) \
+             WHERE event_id = ?",
+            (new_id, old_id),
+        )
+        .await
+        .unwrap();
+        drop(conn);
+        assert_eq!(store.find_event(ann, new).await.unwrap().unwrap().event_id(), Some(new));
+        assert_eq!(store.find_event(ann, old).await.unwrap().unwrap().event_id(), None);
     }
 
     #[async_test]

@@ -38,8 +38,16 @@ use crate::{
 
 /// How many messages of a session are remembered in one place.
 const MESSAGES_PER_ENTRY: u32 = 128;
-/// One byte for the message's place, and the start of the hash of its event ID.
-const RECORD_SIZE: usize = 1 + 16;
+/// One byte for the message's place, the start of the hash of its event ID, and
+/// the start of the hash of what is encrypted in it.
+const RECORD_SIZE: usize = 1 + HASH + HASH;
+const HASH: usize = 16;
+/// As earlier versions wrote it, without the last one.
+const SHORT_RECORD_SIZE: usize = 1 + HASH;
+/// What stands there in its place: nobody knows it any more.
+const UNKNOWN: [u8; HASH] = [0; HASH];
+/// So many messages with one name are told apart. Honest devices make one.
+const WITH_ONE_NAME: usize = 4;
 /// Of a message that nobody took for days, only so many of the last tries are known.
 const TRIES: usize = 16;
 /// Set in the first byte until the message is in the chat. It was opened, but
@@ -60,6 +68,17 @@ fn key(purpose: &str, parts: &[&[u8]]) -> String {
 /// Whether a record is about the message at this place.
 fn is_of(record: &[u8], place: u8) -> bool {
     record[0] & !NOT_IN_CHAT == place
+}
+
+/// What became of a message that was opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Came {
+    /// It's new, or came as this event before.
+    AsThis,
+    /// The same one came as another event.
+    AsAnother,
+    /// Its sender made another one for the same place in the session.
+    NotTheOnlyOne,
 }
 
 fn owner_key(room_id: &RoomId, session_id: &str, owner: &UserId) -> String {
@@ -94,12 +113,17 @@ fn source_of(who: &DeviceId) -> String {
 type DoubtedBackups = BTreeMap<String, MilliSecondsSinceUnixEpoch>;
 
 impl Store {
-    /// Remember which event a message came as. Returns `false` if it came as
-    /// another event before.
+    /// Remember which event a message came as.
     ///
     /// An honest device encrypts one message at each index of a session. The
     /// event ID is the server's word, so without this the server could show
     /// one message several times.
+    ///
+    /// Somebody with an app of their own can encrypt two messages at one index.
+    /// Whichever came first would be the only one here, and for somebody else,
+    /// or a new device, that's the other one. So neither is left out, and the
+    /// second one says it. `encrypted` is what only its sender could make: not
+    /// the signatures, which they could make again for the same message.
     ///
     /// Someone else who sends a copy under their own name doesn't count,
     /// otherwise they could keep the original from being shown.
@@ -110,29 +134,51 @@ impl Store {
         message_index: u32,
         sender: &UserId,
         event_id: &EventId,
-    ) -> Result<bool> {
+        encrypted: &[u8],
+    ) -> Result<Came> {
         let entry = (message_index / MESSAGES_PER_ENTRY).to_be_bytes();
-        let key = key(
-            "megolm-messages",
-            &[room_id.as_bytes(), session_id.as_bytes(), sender.as_bytes(), &entry],
-        );
+        let parts = [room_id.as_bytes(), session_id.as_bytes(), sender.as_bytes(), &entry];
         let place = (message_index % MESSAGES_PER_ENTRY) as u8;
-        let event = Sha256::digest(event_id.as_bytes());
+        let (event, encrypted) =
+            (Sha256::digest(event_id.as_bytes()), Sha256::digest(encrypted));
+        let (event, encrypted) = (&event[..HASH], &encrypted[..HASH]);
 
         // Two copies may be decrypted at the same time.
         let _guard = self.inner.remembered_messages_lock.lock().await;
-        let mut records = self.get_custom_value(&key).await?.unwrap_or_default();
+        let mut records = self.messages_at(&parts).await?;
 
-        if let Some(record) = records.chunks_exact(RECORD_SIZE).find(|record| is_of(record, place))
+        let known: Vec<_> = records
+            .chunks_exact(RECORD_SIZE)
+            .filter(|record| is_of(record, place))
+            .map(|record| record[1..].split_at(HASH))
+            .collect();
+        let came = if known.is_empty() { Came::AsThis } else { Came::NotTheOnlyOne };
+        // The first one knew of no other.
+        if let Some(at) = known.iter().position(|known| known.0 == event) {
+            return Ok(if at == 0 { Came::AsThis } else { Came::NotTheOnlyOne });
+        }
+        if known.len() >= WITH_ONE_NAME
+            || known.iter().any(|known| known.1 == encrypted || known.1 == UNKNOWN)
         {
-            return Ok(record[1..] == event[..RECORD_SIZE - 1]);
+            return Ok(Came::AsAnother);
         }
 
         records.push(place | NOT_IN_CHAT);
-        records.extend_from_slice(&event[..RECORD_SIZE - 1]);
-        self.set_custom_value(&key, records).await?;
+        records.extend_from_slice(event);
+        records.extend_from_slice(encrypted);
+        self.set_custom_value(&key("megolm-messages-2", &parts), records).await?;
 
-        Ok(true)
+        Ok(came)
+    }
+
+    /// The records of one entry, also as an earlier version left them.
+    async fn messages_at(&self, parts: &[&[u8]]) -> Result<Vec<u8>> {
+        if let Some(records) = self.get_custom_value(&key("megolm-messages-2", parts)).await? {
+            return Ok(records);
+        }
+        let short = self.get_custom_value(&key("megolm-messages", parts)).await?;
+        let short = short.unwrap_or_default();
+        Ok(short.chunks_exact(SHORT_RECORD_SIZE).flat_map(|one| [one, &UNKNOWN].concat()).collect())
     }
 
     /// These messages are in the chat now.
@@ -145,19 +191,17 @@ impl Store {
         room_id: &RoomId,
         messages: impl IntoIterator<Item = (&str, u32, &UserId)>,
     ) -> Result<()> {
-        let mut places = BTreeMap::<String, Vec<u8>>::new();
+        let mut places = BTreeMap::<(&str, &UserId, [u8; 4]), Vec<u8>>::new();
         for (session_id, message_index, sender) in messages {
             let entry = (message_index / MESSAGES_PER_ENTRY).to_be_bytes();
-            let key = key(
-                "megolm-messages",
-                &[room_id.as_bytes(), session_id.as_bytes(), sender.as_bytes(), &entry],
-            );
-            places.entry(key).or_default().push((message_index % MESSAGES_PER_ENTRY) as u8);
+            let places = places.entry((session_id, sender, entry)).or_default();
+            places.push((message_index % MESSAGES_PER_ENTRY) as u8);
         }
 
         let _guard = self.inner.remembered_messages_lock.lock().await;
-        for (key, places) in places {
-            let Some(mut records) = self.get_custom_value(&key).await? else { continue };
+        for ((session_id, sender, entry), places) in places {
+            let parts = [room_id.as_bytes(), session_id.as_bytes(), sender.as_bytes(), &entry];
+            let mut records = self.messages_at(&parts).await?;
             let mut is_new = false;
             for record in records.chunks_exact_mut(RECORD_SIZE) {
                 if record[0] & NOT_IN_CHAT != 0 && places.contains(&(record[0] & !NOT_IN_CHAT)) {
@@ -166,7 +210,7 @@ impl Store {
                 }
             }
             if is_new {
-                self.set_custom_value(&key, records).await?;
+                self.set_custom_value(&key("megolm-messages-2", &parts), records).await?;
             }
         }
         Ok(())
@@ -181,12 +225,9 @@ impl Store {
         sender: &UserId,
     ) -> Result<bool> {
         let entry = (message_index / MESSAGES_PER_ENTRY).to_be_bytes();
-        let key = key(
-            "megolm-messages",
-            &[room_id.as_bytes(), session_id.as_bytes(), sender.as_bytes(), &entry],
-        );
+        let parts = [room_id.as_bytes(), session_id.as_bytes(), sender.as_bytes(), &entry];
         let place = (message_index % MESSAGES_PER_ENTRY) as u8;
-        let records = self.get_custom_value(&key).await?.unwrap_or_default();
+        let records = self.messages_at(&parts).await?;
 
         Ok(records.chunks_exact(RECORD_SIZE).any(|record| record[0] == place))
     }

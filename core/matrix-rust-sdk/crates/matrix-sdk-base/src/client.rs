@@ -1187,6 +1187,8 @@ impl BaseClient {
                     members.retain(|member| there.contains(&**member));
                     if members.len() != before {
                         warn!(?room_id, "Somebody stands among the members without having come");
+                        // The next time the server is asked who is there.
+                        room.mark_members_missing();
                     }
                 }
                 if let Some(only) = only {

@@ -118,6 +118,8 @@ use matrix_sdk_common::{
 };
 pub use memorystore::MemoryStore;
 #[cfg(feature = "post-quantum")]
+pub(crate) use remembered::Came;
+#[cfg(feature = "post-quantum")]
 pub use remembered::SenderOf;
 pub use traits::{CryptoStore, DynCryptoStore, IntoCryptoStore};
 

@@ -55,7 +55,7 @@ with whom and how it ended, and IP addresses for as long as the server's setting
 blocked, or had blocked once, and when, which chats are for two and with whom, which they muted, pinned, archived or marked unread,
 whether they switched read receipts off, and what they type to find a person. The server can't mute or block anybody in someone's name: these lists are signed. But it
 could say that a message was read on another device, and then this one shows no notification for it. In the same way it could
-say that somebody has read what it never gave them: “Read” is the server's word, and only an answer proves more. And for each device its kind of system, when it signed in, whether it was approved, when it was used last, and with which other
+say that somebody has read what it never gave them: “Read” is the server's word, and only an answer proves more. So is whether a call was missed, and how long it took. And for each device its kind of system, when it signed in, whether it was approved, when it was used last, and with which other
 devices it exchanged keys.
 
 The names of someone's devices can be read by everyone with an account on the same server. From the keys that such a device gives out, they can

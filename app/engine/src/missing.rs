@@ -11,6 +11,9 @@
 //! says when it was written, too, and the chat shows that if the server gives another time, or puts it
 //! behind something that was written much later. And if a message stands behind one that names it, the
 //! chat shows that too: two answers that change places say something else.
+//!
+//! And somebody with an app of their own can have people see different words in the same place. Where
+//! this device holds a sign of that, the chat says it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -22,7 +25,9 @@ use matrix_sdk::{
         events::ignored_user_list::IgnoredUserListEventContent,
     },
 };
-use matrix_sdk_base::crypto::olm::{AFTER, PLACE, PLACES, WRITTEN};
+use matrix_sdk_base::crypto::olm::{
+    self, AFTER, NOT_THE_ONLY_ONE, PLACE, PLACES, WRITTEN, is_about, is_one_of,
+};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json, value::RawValue};
 
@@ -32,6 +37,7 @@ use crate::{
     clock::there,
     disappearing::{internal, is_deleted},
     let_in::OUT,
+    names::{self, NewName},
 };
 
 /// About as many of the newest messages are looked at, or more if more of them are on the screen.
@@ -106,6 +112,8 @@ struct One {
     event: Option<OwnedEventId>,
     /// When its device sent it, by the server's clock.
     written: Option<u64>,
+    /// It's a change of this one, and has no place of its own in the chat.
+    changes: Option<OwnedEventId>,
 }
 
 fn read<T: DeserializeOwned>(event: &TimelineEvent, name: &str) -> Option<T> {
@@ -125,6 +133,40 @@ fn names(event: &TimelineEvent, name: &str) -> Vec<String> {
         Some(Names::Any(names)) if names.len() <= MOST_NAMES => names,
         _ => vec![],
     }
+}
+
+/// How an event belongs to another one, and to which.
+fn related(event: &TimelineEvent) -> Option<(String, OwnedEventId)> {
+    let content: Value = read(event, "content")?;
+    let relation = &content["m.relates_to"];
+    let id = relation["event_id"].as_str()?.try_into().ok()?;
+    Some((relation["rel_type"].as_str()?.to_owned(), id))
+}
+
+/// Of which messages somebody had other words when they reacted, and who. Their app says inside the encryption
+/// which message it was, by its name and by what was in it.
+fn other_words(events: &[TimelineEvent]) -> Vec<OtherWords> {
+    let here: BTreeMap<_, _> = events
+        .iter()
+        .filter(|event| event.encryption_info().is_some())
+        .filter_map(|event| Some((event.event_id()?, event)))
+        .collect();
+    let found = events.iter().filter_map(|event| {
+        let by = event.encryption_info()?.sender.clone();
+        let (kind, id) = related(event)?;
+        let message = here.get(&*id).filter(|_| kind == "m.annotation")?;
+        // With another name it's the server that gave it to this one.
+        let is_it = olm::belongs_to(event.raw()).is_some_and(|names| {
+            !olm::names_of(message.raw()).is_empty() && is_one_of(message.raw(), &names)
+        });
+        let answers = olm::answers(event.raw());
+        (is_it && !is_deleted(message.raw()) && !is_about(&answers, message.raw()))
+            .then_some(OtherWords { event: id, by })
+    });
+    let mut found: Vec<_> = found.collect();
+    found.sort_unstable();
+    found.dedup();
+    found
 }
 
 impl One {
@@ -150,6 +192,9 @@ impl One {
             at: event.timestamp().map_or(0, |at| at.get().into()),
             event: event.event_id().map(ToOwned::to_owned),
             written: info.and_then(|_| read(event, WRITTEN)),
+            changes: related(event)
+                .filter(|(kind, _)| kind == "m.replace")
+                .map(|(_, id)| id),
         }
     }
 }
@@ -167,6 +212,7 @@ fn late(all: &[One]) -> Vec<Late> {
                 event,
                 written,
                 disagrees,
+                changes: one.changes.clone(),
             }));
         } else {
             // By the time that the sender gives alone, one message could make those after it look late.
@@ -271,6 +317,15 @@ pub(crate) struct Late {
     written: u64,
     /// The server gives another time.
     disagrees: bool,
+    /// Not a message, but a change of this one.
+    changes: Option<OwnedEventId>,
+}
+
+/// Somebody reacted to a message with this name that said something else.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub(crate) struct OtherWords {
+    event: OwnedEventId,
+    by: OwnedUserId,
 }
 
 #[derive(Debug, Serialize)]
@@ -278,6 +333,10 @@ pub(crate) struct Withheld {
     missing: Vec<Missing>,
     late: Vec<Late>,
     moved: Vec<OwnedEventId>,
+    /// Their sender made two of them with the same name.
+    not_the_only_one: Vec<OwnedEventId>,
+    other_words: Vec<OtherWords>,
+    renamed: Vec<NewName>,
 }
 
 /// The newest events that this device has of a chat, as far back as somebody has scrolled. What the server
@@ -380,11 +439,46 @@ pub(crate) async fn in_chat(
             });
         }
     }
+    let not_the_only_one = events
+        .iter()
+        .filter(|event| read(event, NOT_THE_ONLY_ONE) == Some(true))
+        .filter_map(|event| event.event_id().map(ToOwned::to_owned));
     Ok(Withheld {
+        not_the_only_one: not_the_only_one.collect(),
+        other_words: other_words(events),
+        renamed: names::renamed(&client, events).await,
         missing,
         late: late(&all),
         moved: moved(&all),
     })
+}
+
+/// An event as it's opened, for tests: `{"sender": "@ann:x", "event_id": "$1", …}`.
+#[cfg(test)]
+pub(crate) fn opened(event: Value) -> TimelineEvent {
+    use matrix_sdk::{
+        deserialized_responses::{
+            AlgorithmInfo, DecryptedRoomEvent, EncryptionInfo, VerificationState,
+        },
+        ruma::serde::Raw,
+    };
+    let info = EncryptionInfo {
+        sender: event["sender"].as_str().unwrap().try_into().unwrap(),
+        sender_device: None,
+        forwarder: None,
+        algorithm_info: AlgorithmInfo::MegolmV1AesSha2 {
+            curve25519_key: "key".to_owned(),
+            sender_claimed_keys: Default::default(),
+            session_id: None,
+        },
+        verification_state: VerificationState::Verified,
+    };
+    let opened = DecryptedRoomEvent {
+        event: Raw::new(&event).unwrap().cast_unchecked(),
+        encryption_info: std::sync::Arc::new(info),
+        unsigned_encryption_info: None,
+    };
+    TimelineEvent::from_decrypted(opened, None)
 }
 
 #[cfg(test)]
@@ -393,8 +487,58 @@ mod tests {
         deserialized_responses::TimelineEvent,
         ruma::{OwnedEventId, device_id, event_id, serde::Raw, user_id},
     };
+    use matrix_sdk_base::crypto::olm::{BELONGS_TO, PLACE, SALT, WRITTEN, fingerprint};
+    use serde_json::{Value, json};
 
-    use super::{Absence, Blocked, DAY, LONGEST, One, longest};
+    use super::{Absence, Blocked, DAY, LONGEST, One, longest, opened, other_words};
+
+    #[test]
+    fn who_had_other_words_when_they_reacted_is_told() {
+        let message = |id: &str, words: &str, place: &str| {
+            opened(json!({
+                "type": "m.room.message", "event_id": id, "sender": "@mallory:x", "origin_server_ts": 1,
+                "content": { "msgtype": "m.text", "body": words, SALT: "salt" }, PLACE: place,
+            }))
+        };
+        let pay = message("$1", "I’ll pay", "session:7");
+        let not = message("$1", "I won’t pay", "session:7");
+        let reaction = |names: Value| {
+            let (name, print) = fingerprint(pay.raw()).unwrap();
+            opened(json!({
+                "type": "m.reaction", "event_id": "$2", "sender": "@bob:x", "origin_server_ts": 2,
+                "content": {
+                    "m.relates_to": { "rel_type": "m.annotation", "event_id": "$1", "key": "👍" },
+                    BELONGS_TO: names, name: print,
+                },
+            }))
+        };
+        let right = || reaction(json!("session:7"));
+        assert_eq!(other_words(&[pay.clone(), right()]), []);
+        let found = other_words(&[not.clone(), right(), right()]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (found[0].event.as_str(), found[0].by.as_str()),
+            ("$1", "@bob:x")
+        );
+        // The server gave another message this name, and Bob is right.
+        assert_eq!(
+            other_words(&[not.clone(), reaction(json!("session:3"))]),
+            []
+        );
+        assert_eq!(other_words(&[right()]), []);
+    }
+
+    #[test]
+    fn a_change_with_a_false_time_is_told_of_at_its_message() {
+        let change = opened(json!({
+            "type": "m.room.message", "event_id": "$2", "sender": "@ann:x", "origin_server_ts": 1_000,
+            "content": { "m.relates_to": { "rel_type": "m.replace", "event_id": "$1" } },
+            WRITTEN: 90_000_000,
+        }));
+        let late = super::late(&[One::new(&change)]);
+        assert_eq!(late[0].changes.as_deref(), Some(event_id!("$1")));
+        assert!(late[0].disagrees);
+    }
 
     fn one(place: &str, after: &str) -> One {
         let some = |text: &str| text.split_whitespace().map(ToOwned::to_owned).collect();
@@ -408,6 +552,7 @@ mod tests {
             at: 1000,
             event: Some(event_id!("$one").to_owned()),
             written: None,
+            changes: None,
         }
     }
 

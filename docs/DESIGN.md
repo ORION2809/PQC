@@ -705,8 +705,8 @@ still read nothing.
 A member with an app of their own making can encrypt two texts for the same place, and a server that helps them can hand one to
 some and the other to the rest. Nobody notices that by itself. But a reply and a reaction hold a fingerprint of what they're
 about: `"io.github.orion2809.answers.whole"`, SHA-256 of the sender, the kind, the words, the files with their names and keys, the
-salt, and what that message answers itself. A reaction doesn't show with words that its sender didn't see, and a reply says that
-it answered something else. That's about the first words. Later changes of a message aren't in it, and the message says that it
+salt, and what that message answers itself. A reaction doesn't show with words that its sender didn't see, and the chat says above
+them that somebody reacted to other words; a reply says that it answered something else. That's about the first words. Later changes of a message aren't in it, and the message says that it
 was changed.
 
 Nobody can make a server pass a message on, but it shouldn't go unnoticed. Next to the content of each event, inside the
@@ -741,9 +741,15 @@ only after it had passed on something that was written more than ten minutes lat
 set or hasn't heard from the server since the start, leaves the time out, and then nothing is said.
 
 The order in the chat is the server's word as well. If a message stands behind one of the same device that names it, the
-chat says that the server changed the order. Between two devices it can still do so within ten minutes, and nobody
+chat says that it was sent before. Between two devices it can still do so within ten minutes, and nobody
 is told. Of several changes of a message the one counts that was written last, wherever the server puts it: within a session
 that's the higher number, and otherwise the later time inside the encryption.
+
+All of that is the word of the sender's app, and the chat says so: an app of somebody's own can write any time into a
+message, or name one that was never sent.
+
+If the server hands both of the two texts for one place to everyone, both show, and the one that a device opens second says
+that there are two.
 
 In a chat where messages disappear, a server can say of one that it was deleted when its time was over. Then nothing shows
 in its place, and nothing is said about it.
