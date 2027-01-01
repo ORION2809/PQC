@@ -909,15 +909,30 @@ async fn whoever_joins_hears_from_the_others_who_somebody_is() {
 #[tokio::test(flavor = "multi_thread")]
 async fn those_who_stay_still_vouch_for_each_other() {
     let Some(server) = server() else { return };
+    let to_bob = Liar::new(&server).await;
     let ((alice, _, _), (bob, bob_id, _), (carol, carol_id, _), (dave, dave_id, _)) = tokio::join!(
         register(&server, "alice"),
-        register(&server, "bob"),
+        register(&to_bob.address, "bob"),
         register(&server, "carol"),
         register(&server, "dave")
     );
+    // Bob hears who Carol is only some time after he has come in.
+    let carols = carol_id.clone();
+    to_bob.tell(move |path, answer| {
+        if let Some(answer) = answer
+            .as_object_mut()
+            .filter(|_| path.contains("/keys/query"))
+        {
+            for keys in answer.values_mut().filter_map(Value::as_object_mut) {
+                keys.remove(&carols);
+            }
+        }
+    });
     let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
     are_there(&[&alice, &bob, &carol], &room, 3).await;
     all_belong(&bob, &room).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    to_bob.be_honest();
     let admin = json!({ "room": room, "user": bob_id, "admin": true });
     alice.run("rooms.set_role", admin).await;
     tokio::time::sleep(Duration::from_secs(3)).await;

@@ -2511,6 +2511,19 @@ impl Engine {
                     }
                 }
                 engine.emit("trust.identities", json!({ "people": people }));
+                // Only whoever knows their keys can say to others in a group who they are.
+                if let Some(active) = account.upgrade()
+                    && let Some(changed) = active.people_changed.get()
+                {
+                    for room in active.client.joined_rooms() {
+                        for user in people.iter().filter(|user| ***user != own) {
+                            if matches!(room.get_member_no_sync(user).await, Ok(Some(_))) {
+                                let _ = changed.send(room.room_id().to_owned());
+                                break;
+                            }
+                        }
+                    }
+                }
                 // Compared on another device. What waited here for that goes now.
                 let changed: Vec<_> = change.changed.keys().cloned().collect();
                 let (sending, weak) = (engine.clone(), account.clone());
