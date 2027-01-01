@@ -474,11 +474,13 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
       else if (thrown && editing?.kind === 'reply') onEditing(null)
     }} />{chosen}</>
   }
-  const about = editing && (
+  // Its writer can have corrected it meanwhile. The answer quotes what it says now.
+  const its = editing?.kind === 'reply' ? (asItIs ?? editing.item) : editing?.item
+  const about = editing && its && (
     <div className="editing">
       <span>
-        <b>{editing.kind === 'edit' ? 'Edit message' : `Reply to ${!editing.item.sender ? 'an earlier message' : editing.item.own ? 'yourself' : (editing.item.name ?? nameOf(editing.item.sender))}`}</b>
-        {editing.item.sender && <small dir={direction(editing.item.text)}>{gist(editing.item, me)}</small>}
+        <b>{editing.kind === 'edit' ? 'Edit message' : `Reply to ${!editing.item.sender ? 'an earlier message' : editing.item.own ? 'yourself' : called(editing.item.sender, editing.item.name)}`}</b>
+        {editing.item.sender && <small dir={direction(its.text)}>{gist(its, me)}</small>}
       </span>
       <IconButton icon={X} label="Stop" size={17} onClick={() => {
         // The voice message that waits below it isn't an answer any more either.

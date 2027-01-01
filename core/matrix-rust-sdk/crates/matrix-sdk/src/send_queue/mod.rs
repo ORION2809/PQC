@@ -1137,7 +1137,7 @@ impl RoomSendQueue {
                                 &update_sender,
                                 room_id,
                                 RoomSendQueueUpdate::SentEvent {
-                                    transaction_id: txn_id,
+                                    transaction_id: txn_id.clone(),
                                     event_id: event_id.clone(),
                                 },
                             );
@@ -1180,6 +1180,14 @@ impl RoomSendQueue {
                                     &event_type,
                                     event.into_json(),
                                 );
+                                // As the server says it to this device. Without it, the timeline
+                                // can't tell which local echo this is before it hears of the
+                                // answer, and shows the message twice, or with the words from
+                                // before it was rewritten.
+                                #[cfg(feature = "post-quantum")]
+                                {
+                                    event["unsigned"]["transaction_id"] = txn_id.as_str().into();
+                                }
                                 // As it stands in what the others get.
                                 #[cfg(feature = "post-quantum")]
                                 if encryption_info.is_some()

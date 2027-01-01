@@ -140,9 +140,12 @@ pub(crate) async fn start(client: &Client) -> Result<()> {
     let mut before = Vec::new();
     if is_new {
         // From before this was signed. A device that has just signed in has no chats yet.
+        // The rules themselves: what is noted with each chat can be from before the last change.
+        let rules = client.notification_settings().await;
         for room in client.joined_rooms() {
             let tags = room.tags().await?.unwrap_or_default();
-            let mode = room.cached_user_defined_notification_mode();
+            let mode = rules.get_user_defined_room_notification_mode(room.room_id());
+            let mode = mode.await;
             if mode == Some(RoomNotificationMode::Mute) {
                 before.push(name(room.room_id(), What::Muted));
             }

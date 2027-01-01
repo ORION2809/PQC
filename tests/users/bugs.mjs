@@ -7906,9 +7906,14 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         await wait([200, 300, 400, 500, 600, 700, 900, 1100, 1300, 1600, 2000, 3000][n]); ann.engine.fullDisk(true); if (n % 3 === 1) { await ann.enter(second); await wait(300); await ann.enter(pair) }
         await wait(2000); seen.push((await look()).at(-1)); ann.engine.fullDisk(false); await wait(500); await until(async () => !await ann.page.getByRole('dialog').count(), 20_000); await ann.tidy()
       }
-      await until(async () => { const now = await look(); return now.length && now.every((one) => /shown/.test(one)) }, 15_000)
-      const after = await look(); await ann.enter(second); await ann.enter(pair); await wait(2500); const again = await look()
-      return { there: again.some((one) => !/shown/.test(one)), seen: { seen, after, again } }
+      // A picture far above the window isn't opened before somebody comes near it.
+      const all = async () => {
+        const each = ann.page.locator('.message', { hasText: /shore \d/ }), said = []
+        for (let n = 0; n < await each.count(); n++) { const one = each.nth(n); await one.scrollIntoViewIfNeeded(); await until(async () => await one.locator('img').count(), 6000, 100); said.push(await one.evaluate((one) => `${one.innerText.match(/shore \d+/)[0]} ${one.querySelector('img') ? 'shown' : one.querySelector('.picture-gone')?.dataset.why ?? 'waits'} ${one.dataset.state ?? ''}`)) }
+        return said
+      }
+      await wait(2000); const after = await all(); await ann.enter(second); await ann.enter(pair); await wait(1500); const again = await all()
+      return { there: !again.length || again.some((one) => !/shown/.test(one)), seen: { seen, after, again } }
     },
   },
   B571: {
@@ -9342,7 +9347,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
     async run({ ben }, c) {
       const { lena, first, away } = await twoDevices(c), room = await c.together(lena, [ben.owner]), seen = {}; await ben.home(); await away.home(); await first.enter(room)
       const engine = await tamper(away, { 'calls.ring': { hold: true, ok: { ring: null } } }); await first.button('Voice call').first().click()
-      try { await ben.page.getByTestId('incoming').waitFor({ timeout: 20_000 }); await until(() => away.enter(room), 20_000); await away.button('Join').first().click({ timeout: 20_000 }); await wait(8000); seen.rings = await engine.held() } finally { await engine.honest(); for (const g of [away, first]) await g.button('Leave the call').first().click({ timeout: 3000 }).catch(() => {}); await wait(1500) }
+      try { await ben.page.getByTestId('incoming').waitFor({ timeout: 20_000 }); await until(() => away.enter(room), 20_000); await away.page.getByRole('button', { name: /^Join/ }).first().click({ timeout: 20_000 }); await wait(8000); seen.rings = await engine.held() } finally { await engine.honest(); for (const g of [away, first]) await g.button('Leave the call').first().click({ timeout: 3000 }).catch(() => {}); await wait(1500) }
       return { there: seen.rings > 0, seen }
     },
   },
@@ -9911,10 +9916,78 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
     async run({ ann, ben }) {
       const room = (await ask(ann, 'rooms.start_chat', { user: ben.owner.user })).room, seen = {}, text = `sent by mistake ${Date.now()}`, there = async () => (await ask(ben, 'timeline.open', { room })).items?.some((one) => one.text === text)
       try {
-        await ask(ann, 'timeline.open', { room }); ann.engine.line.set('deaf'); await ask(ann, 'timeline.send', { room, text, mentions: [] }); seen.came = Boolean(await until(there, 15_000, 100)); ann.engine.line.set('cut')
+        // With the keys shared already, the next one needs only its own request.
+        await ask(ann, 'timeline.open', { room }); await ask(ann, 'timeline.send', { room, text: `${text} before`, mentions: [] }); await until(async () => (await ask(ben, 'timeline.open', { room })).items?.some((one) => one.text === `${text} before`), 20_000); await wait(1500); ann.engine.line.set('deaf'); await ask(ann, 'timeline.send', { room, text, mentions: [] }); seen.came = Boolean(await until(there, 15_000, 100)); ann.engine.line.set('cut')
         const mine = (await ask(ann, 'timeline.open', { room })).items.find((one) => one.text === text); seen.cancel = (await ask(ann, 'timeline.cancel', { room, transaction: mine?.transaction, event: mine?.event })).error; await ask(ann, 'people.block', { user: ben.owner.user, on: true }); ann.engine.line.set('good'); await wait(8000); seen.blocked = await there()
       } finally { ann.engine.line.set('good'); await ask(ann, 'people.block', { user: ben.owner.user, on: false }) }
       seen.gone = Boolean(await until(async () => !(await there()), 30_000)); return { there: seen.came && !seen.cancel ? !seen.gone : null, seen }
+    },
+  },
+  B747: {
+    words: 'A hundred and thirty people are invited to a group at once: that one line is all that is left of the chat, and nothing can be scrolled',
+    async run({ ann, pair, second }) {
+      await ann.enter(pair); await ask(ann, 'timeline.send', { room: pair, text: 'a pattern for the others', mentions: [] }); const like = await until(async () => (await ask(ann, 'timeline.open', { room: pair })).items.find((one) => one.text === 'a pattern for the others' && one.event), 10_000), seen = {}, from = Date.now() - 3_000_000
+      const words = Array.from({ length: 60 }, (_, n) => ({ ...like, id: `w${n}`, event: `$w${n}`, text: `before them ${n}`, at: from + n * 1000 })), came = Array.from({ length: 130 }, (_, n) => ({ ...like, id: `m${n}`, event: `$m${n}`, kind: 'membership', change: 'Invited', person: `@guest${n}:pqc.localhost`, person_name: `Guest ${n}`, text: undefined, at: from + 100_000 + n }))
+      await ann.enter(second); const page = await tamper(ann, { 'timeline.open': { with: { items: [...words, ...came] } } })
+      try {
+        await ann.page.locator(`.chat-row[data-room="${pair}"]`).click(); await wait(1500); seen.drawn = await ann.page.locator('.message').count(); seen.says = (await ann.page.locator('.timeline .note').last().innerText()).slice(-20)
+        const view = await ann.page.locator('.timeline').boundingBox(); await ann.page.mouse.move(view.x + 200, view.y + 200); for (let n = 0; n < 12; n++) { await ann.page.mouse.wheel(0, -900); await wait(100) } seen.up = (await texts(ann)).includes('before them 0')
+      } finally { await page.honest(); await ann.enter(second); await ann.reload() }
+      return { there: seen.drawn < 50 || !seen.up, seen }
+    },
+  },
+  B748: {
+    words: 'Somebody reads further up in a chat where messages disappear, and when the time of one is over that they don’t even see, they are thrown hundreds of messages down',
+    async run({ ann, pair, second }) {
+      await ann.enter(pair); await ask(ann, 'timeline.send', { room: pair, text: 'one more pattern', mentions: [] }); const like = await until(async () => (await ask(ann, 'timeline.open', { room: pair })).items.find((one) => one.text === 'one more pattern' && one.event), 10_000), seen = {}, from = Date.now() - 3_000_000, over = Date.now() + 16_000
+      const words = Array.from({ length: 400 }, (_, n) => ({ ...like, id: `w${n}`, event: `$w${n}`, text: `a while ago ${n}`, at: from + n * 1000, ...(n < 380 && n % 30 > 3 && n % 30 < 15 && { expires_at: over }) }))
+      await ann.enter(second); const page = await tamper(ann, { 'timeline.open': { with: { items: words } } }), place = () => ann.page.evaluate(() => { const view = document.querySelector('.timeline').getBoundingClientRect(); return Number([...document.querySelectorAll('.message')].find((one) => one.getBoundingClientRect().top >= view.top)?.innerText.match(/a while ago (\d+)/)?.[1]) })
+      try {
+        await ann.page.locator(`.chat-row[data-room="${pair}"]`).click(); await wait(800); const view = await ann.page.locator('.timeline').boundingBox(); await ann.page.mouse.move(view.x + 200, view.y + 200); seen.at = await place()
+        for (let n = 0; n < 60 && seen.at > 200; n++) { await ann.page.mouse.wheel(0, -700); await wait(60); seen.at = await place() }
+        await wait(600); seen.at = await place(); await wait(Math.max(0, over - Date.now()) + 2500); seen.then = await place()
+      } finally { await page.honest(); await ann.enter(second); await ann.reload() }
+      return { there: seen.at < 260 ? Math.abs(seen.then - seen.at) > 20 : null, seen }
+    },
+  },
+  B749: {
+    words: 'A hit of the search is far back in a chat with new messages, and somebody stops looking for it: all the new ones count as read, and nobody has seen them',
+    async run({ ann, ben, second }, c) {
+      const word = `zeppelin${Date.now() % 10_000}`, room = await longChat(c, ann, ben, 'Stopped looking', 130, word), seen = {}, { page } = ann, unread = async () => (await ann.rooms()).find((one) => one.id === room)?.unread; await ann.enter(second); await ann.reload(); await ann.enter(second); await sayMany(ben, room, 'Quite new', 30, 'and not short either, so that they don’t all fit on one screen of this size')
+      if (!await until(async () => (await unread()) >= 30, 30_000)) return { there: null, seen: await unread() }
+      const engine = await tamper(ann, { 'timeline.older': { hold: true, ok: { at_start: false } } })
+      try {
+        await page.getByLabel('Search chats and messages').fill(word); const hit = page.locator('.list-scroll ul button.chat-row', { hasText: word }).last(); await hit.waitFor({ timeout: 10_000 }); await hit.click(); await wait(1000); seen.looks = await engine.held()
+        const view = await page.locator('.timeline').boundingBox(); await page.mouse.move(view.x + 200, view.y + 200); await page.mouse.wheel(0, 30); await wait(2500); seen.unread = await unread(); seen.line = await page.locator('.new-line').count(); seen.button = await page.locator('.to-end').getAttribute('aria-label', { timeout: 1000 }).catch(() => null)
+      } finally { await engine.honest(); await ann.tidy(); await ann.home() }
+      return { there: seen.looks ? !seen.unread : null, seen }
+    },
+  },
+  B750: {
+    words: 'Messages come while the menu of an older one is open: closing it takes the reader back up, and the chat doesn’t follow its end any more',
+    async run({ ann, ben, pair }) {
+      const { page } = ann, seen = {}, mark = `menu ${Date.now() % 10_000}`, text = `${mark} first`; await ann.enter(pair); await ask(ben, 'timeline.send', { room: pair, text, mentions: [] }); const event = await until(async () => (await ann.messages()).find((one) => one.text === text)?.event, 15_000); await ben.home()
+      const row = page.locator(`[data-event="${event}"]`); await row.hover(); await row.getByRole('button', { name: /React/ }).first().click(); await page.locator('.menu').waitFor({ timeout: 4000 }); for (let n = 0; n < 8; n++) await ask(ben, 'timeline.send', { room: pair, text: `${mark} ${n} ${'and some more words to fill the window '.repeat(8)}`, mentions: [] })
+      if (!await until(async () => (await ann.messages()).some((one) => one.text.startsWith(`${mark} 7`)), 20_000)) return { there: null, seen: 'they didn’t come' }
+      await wait(800); const gap = () => page.locator('.timeline').evaluate((one) => Math.round(one.scrollHeight - one.scrollTop - one.clientHeight)); seen.before = await gap(); await page.keyboard.press('Escape'); await wait(800); seen.after = await gap()
+      return { there: seen.before < 60 ? seen.after > 60 : null, seen }
+    },
+  },
+  B751: {
+    words: 'A tap on a quote of a long message leads to the middle of it, and its beginning is above the window',
+    async run({ ann, ben, pair }) {
+      const { page } = ann, seen = {}, mark = `long ${Date.now() % 10_000}`; await ann.enter(pair); await ask(ben, 'timeline.send', { room: pair, text: `${mark} begins\n${'a line of it\n'.repeat(70)}`, mentions: [] }); const event = await until(async () => (await ann.messages()).find((one) => one.text.startsWith(`${mark} begins`))?.event, 15_000)
+      await sayMany(ben, pair, mark, 15); await ask(ben, 'timeline.send', { room: pair, text: `${mark} answer`, reply_to: event, mentions: [] }); const answer = page.locator('.message', { hasText: `${mark} answer` }); await answer.waitFor({ timeout: 15_000 }); await wait(800); await answer.locator('.quoted').click(); await wait(2500)
+      seen.top = await page.locator(`[data-event="${event}"]`).evaluate((one) => Math.round(one.getBoundingClientRect().top - document.querySelector('.timeline').getBoundingClientRect().top))
+      return { there: seen.top < 0, seen }
+    },
+  },
+  B752: {
+    words: 'A message is deleted while its menu is open: an empty box stays over the chat and swallows the next click',
+    async run({ ann, ben, pair }) {
+      const { page } = ann, seen = {}, text = `gone at once ${Date.now() % 10_000}`; await ann.enter(pair); await ask(ben, 'timeline.send', { room: pair, text, mentions: [] }); const event = await until(async () => (await ann.messages()).find((one) => one.text === text)?.event, 15_000); await wait(500)
+      await ann.bubble(event).click({ button: 'right', position: { x: 12, y: 12 } }); await page.locator('.menu').waitFor({ timeout: 4000 }); await ask(ben, 'timeline.delete', { room: pair, event }); await until(async () => !(await ann.messages()).some((one) => one.text === text), 15_000); await wait(500); seen.menus = await page.locator('.menu').count(); await page.keyboard.press('Escape')
+      return { there: seen.menus > 0, seen }
     },
   },
 }

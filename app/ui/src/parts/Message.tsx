@@ -119,6 +119,9 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, w
   const cancel = async () => {
     if ((await attempt(run<{ cancelled: boolean }>('timeline.cancel', which)))?.cancelled) notToBeSent.set(item.transaction ?? null)
   }
+  // Deleted at that moment: nothing in the menu is about it any more.
+  const isOver = item.kind !== 'message'
+  useEffect(() => { if (isOver) setMenu(null) }, [isOver])
   const react = (key: string) => void attempt(run('timeline.react', { ...which, key }))
   const name = item.name ?? nameOf(item.sender)
 

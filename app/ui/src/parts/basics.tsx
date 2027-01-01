@@ -405,7 +405,11 @@ export function Menu({ at, entries, onClose, head }: { at: { x: number; y: numbe
     if (!shown) return
     const before = document.activeElement as HTMLElement | null
     box.current!.querySelector<HTMLElement>('button')?.focus()
-    return () => before?.focus?.()
+    return () => {
+      // As with a dialog: nothing moves for it, no keyboard comes up, and whoever is somewhere else by now stays there.
+      const isBack = document.activeElement && document.activeElement !== document.body
+      if (!isBack && before?.isConnected && !(matchMedia('(pointer: coarse)').matches && before.matches('input, textarea'))) before.focus({ preventScroll: true })
+    }
   }, [shown])
   const close = useRef(onClose)
   close.current = onClose
