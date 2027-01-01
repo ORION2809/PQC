@@ -26,7 +26,7 @@ export function AskSignOut({ noKey, onClose, onBusy }: { noKey?: boolean; onClos
       if (yes && lost === undefined) {
         const now = await looks.current
         // They haven't read yet what would be lost.
-        if (!now || now.unsent || now.keys_behind) return
+        if (!now || now.unsent || now.keys_behind || now.only_device) return
       }
       if (yes) {
         onBusy?.(true)

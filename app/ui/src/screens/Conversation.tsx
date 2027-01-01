@@ -1,6 +1,6 @@
 import { ArrowDown, ArrowLeft, Info, Phone, ShieldAlert, ShieldCheck, Shield, Video, WifiOff } from 'lucide-react'
 import { memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Avatar, Button, Dots, Empty, IconButton, layers, Mark, measured, useMatches } from '../parts/basics'
+import { Avatar, Button, Dots, Empty, IconButton, layers, Mark, measured, useEarly, useMatches } from '../parts/basics'
 import { Boundary } from '../parts/Boundary'
 import { Composer, type Editing } from '../parts/Composer'
 import { Busy, type Called, MessageRow, Note } from '../parts/Message'
@@ -226,7 +226,7 @@ function OpenChat({ room }: { room: RoomSummary }) {
         ) : room.left && room.contact ? (
           <Left room={room} contact={room.contact} />
         ) : changed.length > 0 ? (
-          <Changed people={changed} nameOf={nameOf} />
+          <Changed key={changed[0].user + changed[0].identity} people={changed} nameOf={nameOf} />
         ) : strangers.length > 0 ? (
           <Strangers room={room.id} people={strangers} out={takenOut} by={invitedBy} nameOf={nameOf} mayRemove={!!info?.can.remove} />
         ) : !room.encrypted ? (
@@ -367,6 +367,8 @@ function OngoingCall({ room, me, many, nameOf }: { room: RoomSummary; me: string
 
 function Changed({ people: all, nameOf }: { people: ChangedPerson[]; nameOf: (user: string) => string }) {
   const { busy, act } = useActs()
+  // The next one's question stands under the finger that answered the first.
+  const early = useEarly(true)
   // One after the other: whoever has asked the first hasn't asked the rest.
   const people = all.slice(0, 1)
   const names = people.map(({ user }) => `${nameOf(user)} (${user})`).join(', ')
@@ -381,7 +383,7 @@ function Changed({ people: all, nameOf }: { people: ChangedPerson[]; nameOf: (us
           ? 'It isn’t the one that you were told about before. Ask them once more, or better, compare pictures.'
           : people.some((one) => one.otherwise && !one.own_device) ? 'It would look like this if someone got in between you, or if one of the others is wrong. Nothing is sent until you decide. What is written in their name still shows here, and may not be from them.'
           : 'That happens when someone starts over with a new account identity. It would also happen if someone got in between you. Ask them in person or on the phone. Nothing is sent until you decide, and what they write now stays closed.'}{all.length > 1 && ` ${all.length === 2 ? 'One more person' : `${all.length - 1} more people`} changed too, and you’re asked about them next.`}</p>
-        <div className="pair">
+        <div className="pair" inert={early}>
           {again
             ? <Button busy={busy === 'say'} onClick={() => act('say', people.map(({ user, identity }) => run('trust.ask_again', { user, identity })))}>I’ll ask again</Button>
             : <Button busy={busy === 'say'} onClick={() => act('say', people.map(({ user, identity }) => run('trust.accept_identity', { user, identity })))}>I asked them, it’s fine</Button>}

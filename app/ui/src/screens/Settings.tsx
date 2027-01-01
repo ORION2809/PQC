@@ -239,7 +239,7 @@ export function NewDevices() {
     const only = signIns.length === 1
     const answer = (mine: boolean) => attempt(run('trust.know_sign_ins', { devices: signIns.map((one) => one.id), mine }))
     return (
-      <Dialog sudden title="Did you sign in on another device?" onClose={() => setLaterToo(signedIn)} footer={
+      <Dialog key={`in ${signedIn}`} sudden title="Did you sign in on another device?" onClose={() => setLaterToo(signedIn)} footer={
         <>
           <Button look="plain" className="danger-text" onClick={() => { void answer(false); setPage(there ? 'devices' : 'account') }}>No</Button>
           <Button onClick={() => answer(true)}>Yes, that was me</Button>
@@ -254,7 +254,7 @@ export function NewDevices() {
     )
   }
   if (waits && (!which || later === which)) return (
-    <Dialog title="Is your password changed?" footer={
+    <Dialog key="password" title="Is your password changed?" footer={
       <>
         <Button look="plain" onClick={() => attempt(run('account.leave_password'))}>Leave it</Button>
         <Button look="main" onClick={() => setPage('account')}>Change it</Button>
@@ -267,7 +267,7 @@ export function NewDevices() {
   const one = added.length === 1
   const there = added.filter((device) => !device.gone)
   if (cut.length) return (
-    <Dialog sudden title={one ? 'This device isn’t removed yet' : 'These devices aren’t removed yet'} footer={
+    <Dialog key={`cut ${which}`} sudden title={one ? 'This device isn’t removed yet' : 'These devices aren’t removed yet'} footer={
       <>
         <Button look="plain" onClick={() => attempt(run('trust.know_devices', { devices: added.map((device) => device.mark) }))}>Keep {one ? 'it' : 'them'}</Button>
         <Button look="main" onClick={() => setPage('devices')}>Remove {one ? 'it' : 'them'}</Button>
@@ -278,7 +278,7 @@ export function NewDevices() {
     </Dialog>
   )
   return (
-    <Dialog sudden title={one ? 'Did you add this device?' : 'Did you add these devices?'} onClose={() => setLater(which)} footer={
+    <Dialog key={`new ${which}`} sudden title={one ? 'Did you add this device?' : 'Did you add these devices?'} onClose={() => setLater(which)} footer={
       <>
         <Button look="plain" className="danger-text" onClick={() => setPage(there.length ? 'devices' : 'account')}>No</Button>
         <Button onClick={() => attempt(run('trust.know_devices', { devices: added.map((device) => device.mark) }))}>{one ? 'Yes, it’s mine' : 'Yes, they’re mine'}</Button>

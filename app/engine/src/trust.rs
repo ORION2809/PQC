@@ -59,6 +59,8 @@ pub(crate) struct Protection {
     pub backup: bool,
     /// A device that was removed knows the key of it.
     pub backup_shared: bool,
+    /// Without all keys of the identity this device can't make a recovery key.
+    pub keys_here: bool,
     /// The server hasn't taken the newest keys for a while.
     pub backup_late: bool,
     /// The server hasn't refused to show this device's certificate to others.
@@ -71,7 +73,7 @@ impl Protection {
     pub fn phase(&self) -> &'static str {
         if !self.device_approved {
             "needs_approval"
-        } else if self.recovery_known && !self.recovery {
+        } else if self.recovery_known && !self.recovery && self.keys_here {
             "needs_recovery"
         } else {
             "ready"
@@ -711,6 +713,8 @@ impl Engine {
                 // Someone who finds the app open can't take the account's key with them.
                 // Whether there is one, only this device can say for sure.
                 let has_one = encryption.symmetric_backup().key().await?.is_some()
+                    // After starting over the account names none, and the next one is as good as the first.
+                    || encryption.has_unfinished_cross_signing_reset().await?
                     || encryption.secret_storage().is_enabled().await?;
                 // The one that is there can also be from a try that broke off, on a bad line.
                 let unseen = Unseen::load(client).await.filter(|one| one.first);
@@ -1411,13 +1415,14 @@ impl Engine {
         if recovery.is_none() {
             self.0.page_unsure.store(true, Ordering::Relaxed);
         }
+        let keys = encryption.cross_signing_status().await;
         Ok(Protection {
             identity: !refused && identity,
             device_approved: device.is_some_and(|device| device.is_cross_signed_by_owner())
-                && encryption
-                    .cross_signing_status()
-                    .await
+                && keys
+                    .as_ref()
                     .is_some_and(|keys| keys.has_master && keys.has_self_signing),
+            keys_here: keys.is_some_and(|keys| keys.is_complete()),
             recovery: recovery.unwrap_or(false),
             recovery_known: recovery.is_some(),
             backup,
@@ -2174,8 +2179,9 @@ impl Engine {
             async move {
                 let store = client.state_store();
                 let waits = store.get_custom_value(NEW_RECOVERY).await;
-                if matches!(waits, Ok(Some(_)))
-                    && !engine.has_unseen_recovery(&client).await
+                // One that waits here keeps the page for itself.
+                let waits = matches!(waits, Ok(Some(_)));
+                if (!waits || !engine.has_unseen_recovery(&client).await)
                     && let Ok(state) = engine.state().await
                 {
                     engine.emit("app.state", state);

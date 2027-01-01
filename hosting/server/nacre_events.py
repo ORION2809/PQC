@@ -438,7 +438,8 @@ class Events:
         await self.delete_devices(user, devices)
         for device in devices:
             self.approved.pop((user, device), None)
-        for device, signature in approved.items():
+        # In the tests somebody takes a device off the server by hand, as if the server had been put back to a copy.
+        for device, signature in approved.items() if not self.free else ():
             # What stood beside the keys is gone with them, and `was_approved` looks here.
             if not await self.was_approved(user, device):
                 row = {"user_id": user, "key_id": by, "target_user_id": user, "target_device_id": device, "signature": signature}

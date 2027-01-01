@@ -276,11 +276,12 @@ export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
           <Button onClick={async () => {
             if (await copySecret(key).then(() => false, () => true)) return say('That couldn’t be copied. Save it as a file, or write it down.', 'error')
             setCopied(true)
+            setOnlyCopied(false)
             say('Copied. Other apps can read it until you come back here.')
           }}><Copy size={17} aria-hidden /> Copy</Button>
           <Button onClick={() => attempt(saveFile('nacre-recovery-key.txt', new Blob([`Nacre recovery key\n\n${key}\n`], { type: 'text/plain' }), true))}><Download size={17} aria-hidden /> Save file</Button>
         </div>
-        {onlyCopied && <p className="notice" role="alert"><ShieldAlert size={18} aria-hidden /> So far it’s only on the clipboard, and that will be emptied. Paste it into a password manager or a note first, or write it down. Then go on.</p>}
+        {copied && onlyCopied && <p className="notice" role="alert"><ShieldAlert size={18} aria-hidden /> So far it’s only on the clipboard, and that will be emptied. Paste it into a password manager or a note first, or write it down. Then go on.</p>}
         <Button look="main" wide onClick={() => {
           // Nobody has left the app since, so it can't be anywhere else yet. What is on the clipboard would pass for a copy.
           if (copied && !onlyCopied) return setOnlyCopied(true)

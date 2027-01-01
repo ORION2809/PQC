@@ -1339,6 +1339,12 @@ pub(crate) async fn is_out(room: &Room, user: &UserId) -> bool {
 
 /// Whether they're in the chat, as the server says it now, and since when.
 async fn their_place(room: &Room, user: &UserId) -> Option<(String, u64)> {
+    let event = their_event(room, user).await?;
+    let what = event["content"]["membership"].as_str()?;
+    Some((what.to_owned(), event["origin_server_ts"].as_u64()?))
+}
+
+async fn their_event(room: &Room, user: &UserId) -> Option<Value> {
     let mut ask = get_state_event_for_key::v3::Request::new(
         room.room_id().to_owned(),
         StateEventType::RoomMember,
@@ -1346,16 +1352,19 @@ async fn their_place(room: &Room, user: &UserId) -> Option<(String, u64)> {
     );
     ask.format = get_state_event_for_key::v3::StateEventFormat::Event;
     let answer = crate::error::soon(room.client().send(ask)).await.ok()?;
-    let event: Value = serde_json::from_str(answer.event_or_content.get()).ok()?;
-    let what = event["content"]["membership"].as_str()?;
-    Some((what.to_owned(), event["origin_server_ts"].as_u64()?))
+    serde_json::from_str(answer.event_or_content.get()).ok()
 }
 
-/// Whether this user came into the chat after that. Nothing if the server doesn't say.
-pub(crate) async fn came_since(room: &Room, at: u64) -> Option<bool> {
-    let (what, since) = their_place(room, room.own_user_id()).await?;
+/// Whether this user came into the chat after that, as far as the server says.
+pub(crate) async fn came_since(room: &Room, at: u64) -> bool {
+    let Some(event) = their_event(room, room.own_user_id()).await else {
+        return false;
+    };
+    let since = event["origin_server_ts"].as_u64().unwrap_or(0);
+    // Whoever gives themselves another name or picture comes in anew, as the server writes it down.
+    let was_in = event["unsigned"]["prev_content"]["membership"] == "join";
     // The times are the server's, and known here to about a second.
-    Some(what == "join" && since > at.saturating_add(10_000))
+    event["content"]["membership"] == "join" && !was_in && since > at.saturating_add(10_000)
 }
 
 /// Not later than now, though this device knows the server's time only to about a second. Otherwise
@@ -1365,7 +1374,7 @@ async fn about_now(room: &Room, user: &UserId) -> u64 {
     now.max(let_in_at(room, user).await)
 }
 
-async fn let_in_at(room: &Room, user: &UserId) -> u64 {
+pub(crate) async fn let_in_at(room: &Room, user: &UserId) -> u64 {
     let book = load::<Book>(&room.client(), &key(room)).await;
     book.map_or(0, |book| book.words.at.get(user).copied().unwrap_or(0))
 }
@@ -1770,8 +1779,14 @@ async fn finish_taking_out(active: &Arc<Active>, room: &Room) -> Result<()> {
                 && let Some(mine) = signed.read(room, own).await
                 && mine.words.has(&user)
                 && mine.words.most(&user) > book.words.most(&user)
+                // Not an older one, and not one of a device that was removed.
+                && mine.words.at.get(&user).is_some_and(|at| *at > went)
+                && !crate::devices::is_any_out(&client).await?
             {
-                change(room, |book| drop(book.half_out.remove(&user))).await?;
+                change(room, |book| {
+                    book.half_out.remove(&user);
+                })
+                .await?;
                 continue;
             }
             learn_from(room, said, None).await?
@@ -3350,13 +3365,20 @@ async fn known_as_then(room: &Room, book: &Book) -> Result<Fine> {
 }
 
 /// Another device of this user knows it.
-pub(crate) async fn hear(client: &Client, room: &RoomId, mut known: Known, by: &str) -> Result<()> {
+/// Returns whether that was news.
+pub(crate) async fn hear(
+    client: &Client,
+    room: &RoomId,
+    mut known: Known,
+    by: &str,
+) -> Result<bool> {
     let is_new = crate::own::is_new(client).await?;
     if was_misled(client, &mut known.said).await? {
         tracing::warn!("Another device of this user believed somebody else in a chat");
         known.without_what_was_heard();
     }
-    change_at(client, room, |book| {
+    let before: Book = load(client, &key_of(room)).await?;
+    let after = change_at(client, room, |book| {
         book.hear(known, is_new, right_now(), words_until(), by);
     })
     .await?;
@@ -3366,7 +3388,7 @@ pub(crate) async fn hear(client: &Client, room: &RoomId, mut known: Known, by: &
     {
         tracing::info!("Who is in a chat is looked at later: {error}");
     }
-    Ok(())
+    Ok(after != before)
 }
 
 async fn accepted_as(client: &Client, user: &UserId) -> Result<Option<String>> {

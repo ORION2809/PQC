@@ -202,7 +202,8 @@ async fn a_device_that_was_away_for_long_hears_what_was_deleted_meanwhile() {
         }
     };
     asks().await;
-    sleep(Duration::from_secs(4)).await;
+    // For so long the phone takes another question for the same one.
+    sleep(Duration::from_secs(95)).await;
     let still = laptop.run(list, json!({})).await;
     assert_eq!(still["rooms"].as_array().unwrap().len(), 2, "{still:#}");
     is_away.store(false, Ordering::Relaxed);

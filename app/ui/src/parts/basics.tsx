@@ -242,15 +242,15 @@ export function Dialog({ title, onClose, onAside, children, wide, footer, sudden
       }}
       onKeyDown={(event) => event.key === 'Escape' && !close.current && event.preventDefault()}
       // Two quick clicks on what opened it are no press beside it.
-      onMouseDown={(event) => event.target === box.current && performance.now() - opened.current > 400 && close.current?.()}
+      onMouseDown={(event) => event.target === box.current && performance.now() - opened.current > (sudden ? 700 : 400) && close.current?.()}
     >
       <div className="dialog-body" tabIndex={-1}>
         <header>
           <h2>{title}</h2>
-          {onClose && <IconButton icon={X} label="Close" onClick={onClose} />}
+          {onClose && <IconButton icon={X} label="Close" onClick={() => { if (!early) onClose() }} />}
         </header>
         <div className="dialog-content">{children}</div>
-        {footer && <footer aria-disabled={early || undefined} onClickCapture={(event) => { if (early) event.stopPropagation() }}>{footer}</footer>}
+        {footer && <footer inert={early}>{footer}</footer>}
       </div>
     </dialog>
   )

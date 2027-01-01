@@ -299,6 +299,11 @@ pub(crate) async fn tell_who_is_out(client: &Client) -> Result<()> {
     if devices::who_is_out(client).await?.0.is_empty() {
         return Ok(());
     }
+    let store = client.state_store();
+    // Until January 2027 nobody wrote down who has heard it.
+    if store.get_custom_value(SAID).await?.is_some() {
+        return say_who_is_out(client).await.map(drop);
+    }
     // One that isn't reached now hears it later. Until then it gives the removed one everything.
     note_who_is_out(client).await?;
     say_who_is_out(client).await.map(drop)
@@ -311,28 +316,30 @@ async fn note_who_is_out(client: &Client) -> Result<()> {
 }
 
 /// That has nothing to do with what else they should know: to work that out can take minutes, and can fail.
-/// Returns whether all of them have heard it.
-pub(crate) async fn say_who_is_out(client: &Client) -> Result<bool> {
+/// Returns whether all of them have heard it, and when it's said again.
+pub(crate) async fn say_who_is_out(client: &Client) -> Result<(bool, Option<Duration>)> {
     // Two at once would each say it.
     static TURN: Mutex<()> = Mutex::const_new(());
     let _turn = TURN.lock().await;
     let today = surely_now();
     let said = change_said(client, |said| {
-        if said.as_ref().is_some_and(|said| !said.is_lately(today)) {
-            *said = None;
+        // What's left says that it was said.
+        if let Some(said) = said.as_mut().filter(|said| !said.is_lately(today)) {
+            said.to.clear();
         }
     });
-    let Some(said) = said.await? else {
-        return Ok(true);
+    let Some(said) = said.await?.filter(|said| said.is_lately(today)) else {
+        return Ok((true, None));
     };
     let devices = trust::devices_to_tell(client).await?;
     let (due, rest): (Vec<_>, Vec<_>) = devices
         .iter()
         .partition(|device| said.is_due(&devices::mark(device), today));
     if due.is_empty() {
-        return Ok(rest
+        let all = rest
             .iter()
-            .all(|device| said.was_heard(&devices::mark(device))));
+            .all(|device| said.was_heard(&devices::mark(device)));
+        return Ok((all, said.next(today)));
     }
     let mut missed = BTreeSet::new();
     for known in who_is_out(client).await? {
@@ -342,14 +349,14 @@ pub(crate) async fn say_who_is_out(client: &Client) -> Result<bool> {
         .iter()
         .filter(|device| !missed.contains(device.device_id()));
     let reached: Vec<_> = reached.map(|device| devices::mark(device)).collect();
-    change_said(client, |now| {
+    let now = change_said(client, |now| {
         // Another one can have been removed meanwhile.
         if let Some(now) = now.as_mut().filter(|now| now.at == said.at) {
             reached.iter().for_each(|mark| now.was_said(mark, today));
         }
     })
     .await?;
-    Ok(missed.is_empty())
+    Ok((missed.is_empty(), now.and_then(|now| now.next(today))))
 }
 
 /// Something that is said more than once. An app that is closed right when it gets it doesn't get it from the server a
@@ -382,6 +389,14 @@ impl Said {
             // Also if the clock was set back since.
             usize::from(*often) <= SAY_AGAIN.len() && (now >= *next || next - now > DAY)
         })
+    }
+
+    /// When somebody hears it once more.
+    fn next(&self, now: u64) -> Option<Duration> {
+        let to = self.to.values();
+        let to = to.filter(|(often, _)| usize::from(*often) <= SAY_AGAIN.len());
+        let next = to.map(|(_, next)| next.saturating_sub(now)).min();
+        next.map(|next| Duration::from_millis(next.max(1000)))
     }
 
     fn was_heard(&self, mark: &str) -> bool {
@@ -1501,9 +1516,9 @@ async fn hear(active: &Active, message: ToDeviceMessage) -> Result<News> {
         rooms::hear_with(client, &room, &with).await?;
     }
     for (room, group) in known.groups {
-        let_in::hear(client, &room, group, &by_whom).await?;
-        // Somebody may not be a stranger any more.
-        if let Some(changed) = active.people_changed.get() {
+        let is_news = let_in::hear(client, &room, group, &by_whom).await?;
+        // Somebody may not be a stranger any more. Not without news: two devices would tell each other without end.
+        if is_news && let Some(changed) = active.people_changed.get() {
             let _ = changed.send(room);
         }
     }

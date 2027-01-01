@@ -1250,8 +1250,12 @@ async fn look(active: &Active) -> Result<Next> {
     let present = moment();
     let next = due.filter(|at| *at > present).min();
     let next = next.map(|at| Duration::from_millis(at - present));
-    let is_done = matches!((&told, &given, &all_hear), (Ok(true), Ok(true), Ok(true)))
-        && is_cut_clear.is_ok();
+    let again = all_hear.as_ref().ok().and_then(|(_, again)| *again);
+    let next = next.into_iter().chain(again).min();
+    let is_done = matches!(
+        (&told, &given, &all_hear),
+        (Ok(true), Ok(true), Ok((true, _)))
+    ) && is_cut_clear.is_ok();
     Ok(if is_done {
         Next::In(next)
     } else {

@@ -196,7 +196,9 @@ type Members = { room: string; call: string | null; members: { identity: string;
 listen('calls.members', ({ room, call: running, members: all }: Members) => {
   const now = call.get()
   if (now?.room === room) {
+    const had = live && hasCompany(live.room)
     members = new Set(all.map((one) => one.identity))
+    if (live && had && !now.direct) void leaveWhenLeft(live.room)
     changed = new Set(all.filter((one) => one.fine === false).map((one) => one.identity))
     changed.forEach(silence)
     if (all.some(({ identity }) => !now.names[userOf(identity)])) void nameThem(room)
@@ -1047,10 +1049,13 @@ const COMES_BACK = 120_000
 /** Also if this one's own connection is made anew in between. */
 let aloneSince: number | null = null
 
+/** The user's own laptop is nobody else. */
+const hasCompany = (room: Room) => [...room.remoteParticipants.values()].some((one) => belongs(one) && userOf(one.identity) !== userOf(room.localParticipant.identity))
+
 /** Everybody else has left a group's call. Whoever put the phone down would be heard by anybody who joins later. */
 async function leaveWhenLeft(room: Room) {
   const since = performance.now()
-  while (live?.room === room && ![...room.remoteParticipants.values()].some(belongs)) {
+  while (live?.room === room && !hasCompany(room)) {
     if (performance.now() - since > COMES_BACK) {
       say('Everybody else has left the call.')
       return leaveCall()

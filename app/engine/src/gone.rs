@@ -736,14 +736,13 @@ impl Active {
                         && gone[id].next == NOT_YET
                         && (gone[id].announced || rooms::is_with_blocked(&room).await) =>
                 {
-                    match crate::let_in::came_since(&room, gone[id].at).await {
-                        // They left on another device too, and were asked back there.
-                        Some(true) => {
-                            self.is_back(&room).await?;
-                            continue;
-                        }
-                        Some(false) => (),
-                        None => continue,
+                    // They left on another device too, and were asked back there. The server alone can't say so: one of
+                    // the others has to have let them in since.
+                    if crate::let_in::let_in_at(&room, room.own_user_id()).await > gone[id].at
+                        && crate::let_in::came_since(&room, gone[id].at).await
+                    {
+                        self.is_back(&room).await?;
+                        continue;
                     }
                     rooms::hand_over_later(&room).await;
                     match self.delete_chat(&room, gone[id].announced).await {
