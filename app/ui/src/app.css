@@ -619,7 +619,8 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 .viewer img, .viewer video { max-width: 100%; max-height: 100%; min-height: 0; object-fit: contain; }
 .viewer-stage { display: flex; width: 100%; height: 100%; min-height: 0; }
 .viewer-stage:focus { outline: none; }
-.viewer-stage img { margin: auto; cursor: zoom-in; }
+/* Both a black and a white drawing without a background can be seen on this. */
+.viewer-stage img { margin: auto; cursor: zoom-in; background: #8d9896; }
 .viewer-stage[data-large=true] { overflow: auto; overscroll-behavior: contain; }
 .viewer-stage[data-large=true] img { max-width: none; max-height: none; flex: none; cursor: zoom-out; }
 

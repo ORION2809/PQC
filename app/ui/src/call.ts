@@ -214,7 +214,13 @@ listen('calls.members', ({ room, call: running, members: all }: Members) => {
   const now = call.get()
   if (now?.room === room) {
     const had = live && hasCompany(live.room)
+    const answered = now.direct && [...members].some((one) => userOf(one) === now.contact)
     members = new Set(all.map((one) => one.identity))
+    if (answered && !now.since && awaits === turn && ![...members].some((one) => userOf(one) === now.contact)) {
+      // They answered, and hung up or gave up while they were still connecting. Nothing rings there any more.
+      awaits = null
+      if (live) void endWhenAlone(live.room, 3000)
+    }
     if (live && had && !now.direct) void leaveWhenLeft(live.room)
     changed = new Set(all.filter((one) => one.fine === false).map((one) => one.identity))
     changed.forEach(silence)
@@ -504,10 +510,16 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
   if (call.get()?.room === chat.id && call.get()?.status === 'connecting') return
   // Only the last press counts.
   const press = ++presses
+  if (call.get() && call.get()?.room !== chat.id && !moves && !answers) {
+    // The call that is on doesn't end for one that can't be.
+    await Promise.race([canBe(chat, joins), wait(3000)])
+    if (press !== presses) return
+  }
   const small = moves && Boolean(call.get()?.small)
   // The app goes over by itself, and nobody chose another side of the phone to be seen.
   const side = moves ? facing : undefined
   const isSharing = moves && shared.length > 0
+  const wasHeld = moves && held === turn
   if (call.get()) await goodbye()
   if (press !== presses) return
   facing = side
@@ -516,6 +528,8 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
   const before = leaving
   Object.assign(wanted, { mic, camera: video })
   const mine = ++turn
+  // The phone call goes on, and this one is still muted because of it.
+  if (wasHeld) held = mine
   const over = () => turn !== mine
   starting = true
   alone = true
@@ -548,7 +562,7 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
       if (over() || !people) return
       const other = chat.direct && people.find((person) => !person.me)
       if (!other || !other.invited) return
-      say(`${chat.name} hasn’t accepted this chat yet, so nothing rings there.`)
+      say(notYet(chat))
       void leaveCall()
     })
     for (let tries = 1; ; tries++) {
@@ -601,6 +615,18 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
     if (code(error) !== 'left') throw error
   }
 }
+
+/** Whether somebody would be there, or could be rung. If nobody can say, it's tried. */
+async function canBe(chat: Chat, joins: boolean) {
+  if (chat.direct) {
+    const { people } = await run<RoomInfo>('rooms.info', { room: chat.id }).catch(() => ({ people: [] }))
+    if (people.find((person) => !person.me)?.invited) throw { code: 'invited', message: notYet(chat) }
+  } else if (joins) {
+    const { members } = await run<{ members: unknown[] }>('calls.members', { room: chat.id }).catch(() => ({ members: [null] }))
+    if (!members.length) throw { code: 'call_over', message: 'The call is over.' }
+  }
+}
+const notYet = (chat: Chat) => `${chat.name} hasn’t accepted this chat yet, so nothing rings there.`
 
 /** What the media library says is for whoever wrote it. The engine and this file throw words for people. */
 function noWay(error: unknown) {
@@ -1111,13 +1137,15 @@ async function endWhenAlone(room: Room, patience = 0) {
   const now = call.get(), me = userOf(room.localParticipant.identity)
   // It still rings at the other one's. Their own line can have broken, or their phone handed it over to their laptop.
   if (awaits === turn && !now?.since) return
-  aloneSince ??= performance.now()
+  // From now on, and not since this one's own line broke: theirs can have broken with it, and come back a little later.
+  const from = performance.now()
+  aloneSince ??= from
   while (now?.direct && live?.room === room && ![...room.remoteParticipants.values()].some((one) => belongs(one) && userOf(one.identity) !== me)) {
     const { members: there } = await run<{ members: { user: string }[] }>('calls.members', { room: now.room }).catch(() => ({ members: [{ user: '' }] }))
     // Not how many: right after a break this device may not be among them again yet.
     if (!there.some(({ user }) => user !== me)) {
       if (live?.room !== room) return
-      if (performance.now() - (aloneSince ??= performance.now()) >= patience) {
+      if (performance.now() - from >= patience) {
         say('The call ended.')
         return leaveCall()
       }
@@ -1251,7 +1279,14 @@ const later = (change: Partial<Call>) => {
 
 /** What is pressed while the one before is still at work counts. */
 const pressed = { mic: 0, camera: 0 }
-export async function setMic(on: boolean) {
+/** Which call was muted because of a call of the phone. */
+let held = -1
+/** What the person presses. That counts after a call of the phone, too. */
+export function setMic(on: boolean) {
+  held = -1
+  return micGoes(on)
+}
+async function micGoes(on: boolean) {
   if (!on) muted.mic++
   const press = ++pressed.mic
   wanted.mic = on
@@ -1435,34 +1470,42 @@ if (window.NacreScreen) {
     // As it begins, the call asks by itself.
     if (live && call.get()?.status !== 'connecting') void headsetAllowed().then(route)
   }
-  /** Which call was muted because of it. */
-  let held = -1
+  
   /** The phone's own calls take the microphone, and nobody in this one would know why it's quiet. */
   window.nacrePhoneCall = (on) => {
     onPhone = on
     if (live) sound(live.room)
     if (on && call.get() && wanted.mic) {
       held = turn
-      void setMic(false)
+      void micGoes(false)
       say('You’re on a phone call, so this one is muted until that ends.')
     } else if (!on && held === turn) {
       held = -1
       if (wanted.mic) return
-      void setMic(true).then(() => wanted.mic && say('Your microphone is on again.'))
+      void micGoes(true).then(() => wanted.mic && say('Your microphone is on again.'))
     }
   }
 }
+/** Whether the person chose one, and the list has no entry for what the system uses. A Mac has none, and no system has one for cameras. */
+export const canGoBack = (kind: MediaDeviceKind, all: MediaDeviceInfo[]) => Boolean(picked.get()[kind]) && !all.some((one) => one.deviceId === 'default')
 export async function choose(kind: MediaDeviceKind, id: string) {
+  // Back to what the system uses, where nothing of that name can be asked for.
+  const back = id === 'default' && canGoBack(kind, await devices(kind))
+  const keep = () => {
+    const { [kind]: _, ...others } = picked.get()
+    picked.set(back ? others : { ...others, [kind]: id })
+  }
   const refused = (error: unknown) => {
     say(kind === 'audiooutput' ? 'This speaker can’t be used right now.' : whyNot(kind === 'audioinput' ? 'microphone' : 'camera', error), 'error')
     return false
   }
   // The call is still being made. It takes them once it's there.
-  if (!live) return void picked.set({ ...picked.get(), [kind]: id })
+  if (!live) return keep()
   const { room } = live
   const source = kind === 'audioinput' ? Track.Source.Microphone : Track.Source.Camera
   const before = kind === 'audiooutput' ? undefined : room.localParticipant.getTrackPublication(source)?.track?.mediaStreamTrack.getSettings().deviceId
-  const works = await room.switchActiveDevice(kind, id).catch(async (error) => {
+  const goes = back ? room.switchActiveDevice(kind, kind === 'audiooutput' ? '' : id, false).then(() => true) : room.switchActiveDevice(kind, id)
+  const works = await goes.catch(async (error) => {
     refused(error)
     if (kind === 'audiooutput') return false
     // LiveKit has stopped the one before, and goes on asking for this one.
@@ -1472,7 +1515,7 @@ export async function choose(kind: MediaDeviceKind, id: string) {
   if (!works) return
   const camera = kind === 'videoinput' && room.localParticipant.getTrackPublication(source)?.track
   if (camera) darkIfOff(camera)
-  picked.set({ ...picked.get(), [kind]: id })
+  keep()
   if (kind === 'audioinput') {
     speaker.loud = undefined
     void route()

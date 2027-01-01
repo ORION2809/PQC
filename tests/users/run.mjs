@@ -63,7 +63,16 @@ function finding(one) {
 const halfOut = new Map()
 /** Somebody has just left and told everyone, and the server says it a moment later. The app says that too. */
 const hasJustLeft = (room, text, user) => { const last = whoCame(room, user).members; return /in this group any more/.test(text) && Array.isArray(last) && last.some((line) => { const [at, who, what] = line.split(' '); return what === 'leave' && text.includes(who) && (Date.now() - Date.parse(`${new Date().toISOString().slice(0, 11)}${at}Z`)) < 90_000 }) }
-hooks.strange = (g, room, text) => !hasJustLeft(room, text, g.owner.user) && clock() - (halfOut.get(room) ?? -Infinity) > 300 && finding({ check: 'stranger', words: 'The app says that nobody let somebody into the group', device: g.name, room: names.get(room), seen: { text: text.split('\n')[0], log: g.said?.(/Nobody let/), ...whoCame(room, g.owner.user) } })
+// Whoever leaves tells the others first. On a bad line the server hears of it half a minute later, and only then is it
+// known here that they left.
+const isOnTheWayOut = async (room, text, user) => {
+  const isKnown = () => hasJustLeft(room, text, user) || clock() - (halfOut.get(room) ?? -Infinity) < 300
+  if (isKnown()) return true
+  if (!/in this group any more/.test(text)) return false
+  for (let times = 0; times < 24; times++) { await new Promise((then) => setTimeout(then, 5000)); if (isKnown()) return true }
+  return false
+}
+hooks.strange = async (g, room, text) => !(await isOnTheWayOut(room, text, g.owner.user)) && finding({ check: 'stranger', words: 'The app says that nobody let somebody into the group', device: g.name, room: names.get(room), seen: { text: text.split('\n')[0], log: g.said?.(/Nobody let/), ...whoCame(room, g.owner.user) } })
 /** Who came into a chat, who asked them and when, and what this person's devices know of it. */
 function whoCame(room, user) {
   try {

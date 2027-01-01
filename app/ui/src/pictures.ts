@@ -372,8 +372,25 @@ export function isPlaylist(bytes: Uint8Array): boolean {
   // A film can be nothing but the address of another one.
   if (namesAnother(bytes)) return true
   const start = bytes.slice(from, from + 512)
+  // It begins with the length of its first part, and 60 is also the sign with which a page begins.
+  const isFilm = !start[0] && !start[1] && letters(start, 4, 4) === 'ftyp'
   return ['utf-8', 'utf-16le', 'utf-16be'].some((letters) => {
     const text = new TextDecoder(letters).decode(start)
-    return /#EXTM3U/i.test(text) || /^[\s\0]*(#(?!!AMR)|\[playlist\]|<|https?:)/i.test(text)
+    return /#EXTM3U/i.test(text) || !isFilm && /^[\s\0]*(#(?!!AMR)|\[playlist\]|<|https?:)/i.test(text)
   })
+}
+
+/** Whether a film's file says that there's sound in it and no picture. One whose picture can't be shown here says that there is one. */
+export function isOnlySound(bytes: Uint8Array) {
+  const has = (...sign: number[]) => {
+    for (let at = bytes.indexOf(sign[0]); at >= 0; at = bytes.indexOf(sign[0], at + 1)) if (sign.every((one, index) => bytes[at + index] === one)) return true
+    return false
+  }
+  const kind = kindOf(bytes)
+  const handler = (what: string) => has(...[...`hdlr\0\0\0\0\0\0\0\0${what}`].map((letter) => letter.charCodeAt(0)))
+  if (kind === 'mp4') return handler('soun') && !handler('vide')
+  // The kind of each track: 1 is a picture, 2 is sound. They stand at the beginning.
+  const start = bytes.subarray(0, 65536)
+  const track = (what: number) => start.some((one, at) => one === 0x83 && start[at + 1] === 0x81 && start[at + 2] === what)
+  return kind === 'webm' && track(2) && !track(1)
 }

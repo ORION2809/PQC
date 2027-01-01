@@ -12304,6 +12304,66 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !seen.right || !(seen.join <= 360), seen }
     },
   },
+  B948: {
+    words: 'Somebody answers a call, and their connection to it never comes about: the one who called hears it ring for 50 seconds, and then that nobody answered',
+    async run({ ann, ben, pair }, c) {
+      const seen = {}, rtc = await lines(ben); await ann.enter(pair); await rtc.fail(99)
+      try {
+        await ann.button('Voice call').first().click(); await ben.button('Answer').first().click({ timeout: 30_000 }); const from = Date.now()
+        seen.answered = Boolean(await until(async () => (await ask(ann, 'calls.members', { room: pair })).members?.some((one) => one.user === ben.owner.user), 10_000))
+        seen.gaveUp = Boolean(await until(async () => !(await ben.look()).call, 30_000)); const gone = Date.now(); seen.took = gone - from
+        seen.ended = Boolean(await until(async () => !(await ann.look()).call, 60_000)); seen.rang = Date.now() - gone
+      } finally { await rtc.back(); if ((await ann.look()).call) await ann.button('Leave the call').first().click().catch(() => {}) }
+      return { there: !seen.answered || !seen.gaveUp ? null : !seen.ended || seen.rang > 15_000, seen }
+    },
+  },
+  B949: {
+    words: 'In a call, somebody presses “Voice call” in a chat that the other person hasn’t accepted yet, or “Join” for a call that is just over: the call that is on ends for nothing',
+    async run({ ann, ben, cleo, pair, group }, c) {
+      const seen = {}, on = async () => (await ann.look()).call === 'on', tom = (await c.blank('tom')).gadgets[0], name = `new${Date.now() % 100_000}`
+      const there = await ask(tom, 'account.register', { server: tom.engine.line.url, username: name, password: 'a long enough password 12' }); if (there.error) return { there: null, seen: there }
+      const chat = await ask(ann, 'rooms.start_chat', { user: `@${name}:${ann.owner.user.split(':')[1]}` }), room = chat.room; if (!room) return { there: null, seen: chat }
+      await ann.enter(pair); await ann.button('Voice call').first().click(); await ben.button('Answer').first().click({ timeout: 30_000 }); if (!await until(on, 30_000)) return { there: null, seen: 'no call' }
+      try {
+        await ann.button('Make the call small').click(); await wait(500); await ann.enter(room); await ann.page.locator('.conversation').getByRole('button', { name: 'Voice call' }).first().click(); await wait(4000); seen.still = await on(); seen.said = (await ann.look()).notes
+        if (seen.still) {
+          const page = await tamper(ann, { 'calls.join': { hold: true } }); await ask(cleo, 'calls.join', { room: group, video: false }); await ann.enter(group); const join = ann.page.locator('.ongoing').getByRole('button', { name: 'Join' }); await join.waitFor({ timeout: 20_000 })
+          await ann.page.evaluate(() => { window.before = window.ear.event; window.ear.event = (name, data) => name === 'rooms.changed' || window.before(name, data) }); await ask(cleo, 'calls.leave'); await wait(300); await join.click().catch(() => {}); await wait(3000); seen.join = await on(); await ann.page.evaluate(() => { window.ear.event = window.before }); await page.honest()
+        }
+      } finally { await ask(cleo, 'calls.leave'); for (const g of [ann, ben]) if ((await g.look()).call) await g.button('Leave the call').first().click().catch(() => {}) }
+      return { there: !seen.still || seen.join === false, seen }
+    },
+  },
+  B950: {
+    words: 'In a call for two both lines break for more than half a minute, and one is back some seconds before the other: the call ends, although both are coming back',
+    async run({ ann, ben, pair }, c) {
+      const seen = {}, all = [ann, ben], on = async (g) => (await g.look()).call === 'on', rtc = [await lines(ann), await lines(ben)]
+      await ann.enter(pair); await ann.button('Voice call').first().click(); await ben.button('Answer').first().click({ timeout: 30_000 }); if (!await until(() => on(ann), 30_000)) return { there: null, seen: 'no call' }
+      try {
+        for (const one of rtc) await one.fail(999)
+        for (const g of all) g.engine.line.set('cut')
+        await c.world.restartMedia(); await wait(36_000); seen.during = [(await ann.look()).call, (await ben.look()).call]
+        ann.engine.line.set('good'); await rtc[0].fail(0); await wait(7000); ben.engine.line.set('good'); await rtc[1].fail(0)
+        seen.back = Boolean(await until(async () => await on(ann) && await on(ben), 30_000, 300)); seen.after = [(await ann.look()).call, (await ben.look()).call]
+      } finally { for (const g of all) g.engine.line.set('good'); for (const one of rtc) await one.back(); for (const g of all) if ((await g.look()).call) await g.button('Leave the call').first().click().catch(() => {}) }
+      return { there: seen.during.some((one) => !one) ? null : !seen.back, seen }
+    },
+  },
+  B951: {
+    words: 'The first file fails while a second one goes out: it stands in the window again, and what was written for it is lost',
+    async run({ ann, pair }) {
+      const seen = {}, { page } = ann, box = page.getByRole('dialog'); await ann.enter(pair); const sends = await tamper(ann, { 'timeline.send_file': { hold: true } }), held = (many) => until(async () => await sends.held() >= many, 8000)
+      const give = async (name, words) => { await page.getByTestId('files').setInputFiles({ name, mimeType: 'text/plain', buffer: Buffer.from(name) }); await box.getByRole('textbox').fill(words); await box.getByRole('button', { name: /^Send/ }).first().click() }
+      try {
+        await page.evaluate(() => { const send = WebSocket.prototype.send; window.first = null; window.sendsOn = () => { WebSocket.prototype.send = send }; WebSocket.prototype.send = function (text) { const one = typeof text === 'string' && text.startsWith('{"id"') ? JSON.parse(text) : {}; if (one.command === 'timeline.send_file' && !window.first) return void (window.first = () => this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ id: one.id, error: { code: 'too_big', message: 'Files can be up to 1 MB.' } }) }))); return send.call(this, text) } })
+        await give('one.txt', 'what the first one is'); if (!await until(() => page.evaluate(() => Boolean(window.first)), 8000)) return { there: null, seen: 'the first one never went' }
+        await page.keyboard.press('Escape'); await box.waitFor({ state: 'detached', timeout: 5000 }); await give('two.txt', ''); if (!await held(1)) return { there: null, seen: 'the second one never went' }
+        await page.evaluate(() => window.first()); await wait(500); await sends.honest(); await wait(1500)
+        seen.files = await box.innerText({ timeout: 3000 }).then((words) => words.replace(/\s+/g, ' ').slice(0, 160), () => null); seen.words = await box.getByRole('textbox').inputValue({ timeout: 2000 }).catch(() => null)
+      } finally { await page.evaluate(() => window.sendsOn?.()); await sends.honest(); await ann.reload() }
+      return { there: !/one\.txt/.test(seen.files ?? '') ? null : seen.words !== 'what the first one is', seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

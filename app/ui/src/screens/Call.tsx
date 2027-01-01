@@ -2,7 +2,7 @@ import { ChevronDown, LayoutGrid, Maximize2, MessageCircle, Mic, MicOff, Monitor
 import { type Track, TrackEvent } from 'livekit-client'
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Avatar, Button, Dialog, holdsWindow, layers, letterOf } from '../parts/basics'
-import { call, type Call, canCall, canShareScreen, choose, chosen, devices, flipCamera, joinCall, leaveCall, type Seat, setCamera, setLoud, setMic, setScreen } from '../call'
+import { call, type Call, canCall, canGoBack, canShareScreen, choose, chosen, devices, flipCamera, joinCall, leaveCall, type Seat, setCamera, setLoud, setMic, setScreen } from '../call'
 import { listen, run } from '../engine'
 import { missedCall } from '../notes'
 import { length } from '../format'
@@ -545,7 +545,7 @@ function DeviceDialog({ onClose }: { onClose: () => void }) {
           <label key={kind} className="field"><span>{label}</span>
             <select value={chosen(kind) ?? 'default'} onChange={async (event) => { await choose(kind, event.target.value); again((n) => n + 1) }}>
               {/* A Mac doesn't list what the system itself uses. */}
-              {!all[kind].some(({ deviceId }) => deviceId === (chosen(kind) ?? 'default')) && <option value={chosen(kind) ?? 'default'}>The one the system uses</option>}
+              {!all[kind].some(({ deviceId }) => deviceId === (chosen(kind) ?? 'default')) ? <option value={chosen(kind) ?? 'default'}>The one the system uses</option> : canGoBack(kind, all[kind]) && <option value="default">The one the system uses</option>}
               {all[kind].map((device, index) => <option key={device.deviceId} value={device.deviceId}>{device.label || `${label} ${index + 1}`}</option>)}
             </select>
           </label>

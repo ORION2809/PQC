@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { run } from './engine'
 import { inCall, leaveCall } from './call'
-import { inUse } from './media'
+import { inUse, VoiceRecorder } from './media'
 import { canLock, locksAfter } from './phase'
 import { captionsStay, lockAfter, refresh, ringing, shutUntil, unsaved } from './store'
 import { whenHidden } from './system'
@@ -36,6 +36,8 @@ export async function lockNow() {
 
 /** Whoever sends a sound says how long it is, and one that goes on for ever would keep the app open. */
 const LISTENS = 60 * 60_000
+/** And a recording that somebody forgot would do the same. */
+const SPEAKS = 4 * 60 * 60_000
 
 /** With app lock on, lock after a while without use, or in the background. */
 export function useAutoLock(state: AppState) {
@@ -64,7 +66,7 @@ export function useAutoLock(state: AppState) {
       // Whoever speaks into a voice message or listens to one touches nothing meanwhile. A computer
       // that slept in the middle of that has locked by now.
       // After a call it counts from the end, or whoever is called back after a break would hear nothing.
-      else if ((inCall() && !slept) || (inUse() && Date.now() - touched < LISTENS)) {
+      else if ((inCall() && !slept) || (inUse() && Date.now() - touched < (VoiceRecorder.running ? SPEAKS : LISTENS))) {
         last = Date.now()
         ran = performance.now()
       }
