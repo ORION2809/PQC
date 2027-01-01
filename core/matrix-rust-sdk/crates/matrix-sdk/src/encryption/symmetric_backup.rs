@@ -35,6 +35,7 @@ use zeroize::{Zeroize, Zeroizing};
 use super::secret_storage::{SecretStorageError, SecretStore};
 use crate::Client;
 
+const BEGUN_KEY: &[u8] = b"symmetric_backup.begun";
 const STATE_KEY: &[u8] = b"io.github.orion2809.symmetric_backup";
 const LEFT_KEY: &[u8] = b"io.github.orion2809.symmetric_backup_left";
 /// Names of the keys that count no more, and that were in use here.
@@ -236,20 +237,52 @@ impl SymmetricBackup {
     pub async fn enable(&self) -> Result<SymmetricBackupKey> {
         let (key, is_new) = match self.key().await? {
             Some(key) => (key, false),
-            None => (SymmetricBackupKey::new(), true),
+            None => (self.begun_key().await?, true),
         };
         match self.server_backup().await? {
+            // Only the answer got lost the last time.
+            Some(backup) if is_new && backup.fits(&key) => {
+                self.start_version(&key, backup.version, Vec::new(), true).await?;
+                self.client.state_store().remove_custom_value(BEGUN_KEY).await?;
+            }
             Some(backup) if backup.fits(&key) => self.use_version(&key, backup.version).await?,
             _ => {
                 let version = self.new_version(&key).await?;
                 if is_new {
                     self.start_version(&key, version, Vec::new(), true).await?;
+                    self.client.state_store().remove_custom_value(BEGUN_KEY).await?;
                 } else {
                     self.use_version(&key, version).await?;
                 }
             }
         }
         Ok(key)
+    }
+
+    /// The key of a backup that is being made. It's noted before the server
+    /// hears of it: if only the answer got lost, nobody could open that backup.
+    async fn begun_key(&self) -> Result<SymmetricBackupKey> {
+        if let Some(key) = self.noted_key().await? {
+            return Ok(key);
+        }
+        let key = SymmetricBackupKey::new();
+        let noted = Zeroizing::new(key.to_base64().as_bytes().to_vec());
+        self.client.state_store().set_custom_value(BEGUN_KEY, noted.to_vec()).await?;
+        Ok(key)
+    }
+
+    async fn noted_key(&self) -> Result<Option<SymmetricBackupKey>> {
+        let noted = self.client.state_store().get_custom_value(BEGUN_KEY).await?;
+        let noted = noted.map(Zeroizing::new);
+        let noted = noted.as_ref().and_then(|noted| std::str::from_utf8(noted).ok());
+        Ok(noted.and_then(|noted| SymmetricBackupKey::from_base64(noted).ok()))
+    }
+
+    /// Whether the backup that the server holds is the one that this device was
+    /// just making, and only the answer got lost.
+    pub async fn was_just_begun(&self) -> Result<bool> {
+        let Some(key) = self.noted_key().await? else { return Ok(false) };
+        Ok(self.server_backup().await?.is_some_and(|backup| backup.fits(&key)))
     }
 
     /// Set the backup up with a key that another device made.

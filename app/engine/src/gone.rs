@@ -478,6 +478,12 @@ impl Active {
                 room.leave().await?;
             }
         }
+        self.forget_its_place(room).await?;
+        self.clear(room, true).await?;
+        self.gone_now(room).await
+    }
+
+    async fn forget_its_place(&self, room: &Room) -> Result<()> {
         // If it was muted, the account would go on saying that there was such a chat.
         let settings = self.client.notification_settings().await;
         let unmuted = settings
@@ -498,8 +504,7 @@ impl Active {
                 tracing::info!("The account still has the place of a deleted chat: {error}");
             }
         }
-        self.clear(room, true).await?;
-        self.gone_now(room).await
+        Ok(())
     }
 
     /// Whether there are messages from after that time, going by what this device has. Clocks differ
@@ -969,6 +974,10 @@ impl Active {
                         0 => String::new(),
                         _ => rooms::name(&room).await,
                     };
+                    // The answer got lost when it was left, or the app was closed then.
+                    if first && let Err(error) = self.forget_its_place(&room).await {
+                        tracing::info!("A deleted chat can still count as muted: {error}");
+                    }
                     // One that can't be cleared now doesn't keep the others here.
                     match self.clear(&room, first).await {
                         Ok(()) => {

@@ -13,7 +13,7 @@ use matrix_sdk::{
     encryption::{
         VerificationState,
         identities::UserIdentity,
-        secret_storage::SecretStorageError,
+        secret_storage::{SecretStorageError, SecretStorageKey},
         symmetric_backup::{BackupError, SymmetricBackup},
         verification::{
             SasState, SasVerification, Verification, VerificationRequest, VerificationRequestState,
@@ -792,6 +792,7 @@ impl Engine {
                     && !backup.is_enabled().await?
                     && encryption.secret_storage().is_enabled().await?
                     && backup.server_backup().await?.is_some()
+                    && !backup.was_just_begun().await?
                 {
                     return Err(Error::new(
                         "old_backup",
@@ -820,19 +821,20 @@ impl Engine {
                 }
                 // From here on it doesn't, and nobody has seen the new one until the interface says
                 // so. If the app ends before that, it asks for another one.
-                let mut unseen = Unseen {
+                // Its name is noted first: the server can have it while only the answer gets lost.
+                let new = SecretStorageKey::new();
+                let unseen = Unseen {
                     before: recovery_before(client).await?,
-                    made: None,
+                    made: Some(new.key_id().to_owned()),
                     first,
                 };
                 unseen.save(client).await?;
                 let store = encryption
                     .secret_storage()
                     .create_secret_store()
+                    .with_key(&new)
                     .await
                     .map_err(secret_storage)?;
-                unseen.made = Some(store.key_id().to_owned());
-                unseen.save(client).await?;
                 store.export_secrets().await.map_err(secret_storage)?;
                 // The server can have shown another identity just now, and then this device has no keys of its own.
                 if !is_whole().await {
@@ -3076,10 +3078,7 @@ async fn in_long_time<T>(work: impl Future<Output = T>) -> Result<T> {
 /// trust. That's what a dishonest server would want, and it can bring it about by showing another account's
 /// things. So what the key says about itself is one thing, and what the server shows another.
 fn not_unlocked(error: SecretStorageError, typed: &str) -> Error {
-    use matrix_sdk::encryption::{
-        identities::ManualVerifyError,
-        secret_storage::{ImportError, SecretStorageKey},
-    };
+    use matrix_sdk::encryption::{identities::ManualVerifyError, secret_storage::ImportError};
     let said = |code, message| Error::new(code, message);
     let is_whole = SecretStorageKey::is_whole(&only_the_key(typed));
     match error {
@@ -3140,7 +3139,17 @@ fn only_the_key(typed: &str) -> String {
                 .all(|(word, part)| word.trim_end_matches(':').eq_ignore_ascii_case(part))
     };
     let title = titles.iter().find(|title| is_title(title));
-    words[title.map_or(0, |title| title.len())..].join(" ")
+    let key = words[title.map_or(0, |title| title.len())..].join(" ");
+    // Some write the groups down with something between them. Other apps allow words of one's own, so only if it's
+    // a whole key without that.
+    let signs: String = key
+        .chars()
+        .filter(|sign| sign.is_ascii_alphanumeric())
+        .collect();
+    if SecretStorageKey::is_whole(&signs) {
+        return signs;
+    }
+    key
 }
 
 #[cfg(test)]
@@ -3150,6 +3159,16 @@ mod tests {
     };
 
     use super::{not_unlocked, only_the_key, tidy};
+
+    #[test]
+    fn a_key_can_be_typed_with_something_between_its_groups() {
+        let key = SecretStorageKey::new().to_base58();
+        let plain = key.replace(' ', "");
+        for between in ["-", " - ", ".", ", ", "–"] {
+            assert_eq!(only_the_key(&key.replace(' ', between)), plain);
+        }
+        assert_eq!(only_the_key("four words-of my own"), "four words-of my own");
+    }
 
     #[test]
     fn a_whole_key_is_never_called_wrong() {

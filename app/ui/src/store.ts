@@ -332,7 +332,7 @@ let savesLeft: string[] = []
 /** What became of a new password or new keys after that page was left. Said after the lock, which takes messages off the screen. */
 let passwordWords = ''
 export function saidLater(words: string, locks: boolean) {
-  if (app.get().phase === 'ready' && !locks) return say(words, 'error')
+  if (!shut() && app.get().phase !== 'signed_out' && !locks) return say(words, 'error')
   passwordWords = words
 }
 /** Somebody tried passcodes, some time before the right one. It's said once the app is open. */
