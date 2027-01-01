@@ -1330,7 +1330,7 @@ impl Engine {
             if code_of(&error) == "M_NACRE_OTHER_DEVICE" {
                 return Error::new(
                     "other_device",
-                    "The server knows this device by another key. Sign out here and sign in again. What the server still has comes back with your recovery key.",
+                    "The server knows this device by another key. Remove it under Devices on another device of yours, and sign in here again. If you have no other one, sign out here. What the server still has comes back with your recovery key.",
                 );
             }
             wrong_password(error)
@@ -1380,7 +1380,7 @@ impl Engine {
     }
 
     /// A server that was put back to a copy doesn't know this device, and calls it by what only proves which one it is.
-    async fn call_it_by_its_name(client: &Client) {
+    pub(crate) async fn call_it_by_its_name(client: &Client) {
         let own = client.device_id().expect("signed in").to_owned();
         let all = crate::error::soon(client.devices()).await;
         let named = all.is_ok_and(|all| {

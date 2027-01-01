@@ -2253,7 +2253,21 @@ impl Encryption {
             }
             return Ok(false);
         }
-        if let Some(device) = self.get_own_device().await?
+        let own = self.get_own_device().await?;
+        // It signed in once more at a server that was put back to a copy, and the app
+        // ended before its keys were there again.
+        if let Some(device) = &own
+            && let Some(known) = answer.device_keys.get(olm.user_id())
+            && answer.failures.is_empty()
+            && !known.contains_key(device.device_id())
+        {
+            let mut request = upload_keys::v3::Request::new();
+            request.device_keys = Some(device.as_device_keys().to_raw());
+            self.client.send(request).await?;
+            self.query_own_keys(olm).await;
+            return Ok(true);
+        }
+        if let Some(device) = own
             && !device.is_cross_signed_by_owner()
         {
             match device.verify().await {

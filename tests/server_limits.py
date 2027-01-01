@@ -284,6 +284,8 @@ identity = {
 }
 status, answer = ask("POST", f"{CLIENT}/keys/device_signing/upload", identity, ben["access_token"])
 fits(status == 200, "somebody has an identity", answer)
+half = {"master_key": part(secrets.token_bytes(32), "master")}
+fits(ask("POST", f"{CLIENT}/keys/device_signing/upload", half, ben["access_token"])[0] == 400, "and nobody half of one")
 _, thief = come(login)
 # The same keys as before, or it would be another device.
 own = ask("POST", f"{CLIENT}/keys/query", {"device_keys": {ben["user_id"]: []}}, ben["access_token"])[1]["device_keys"][ben["user_id"]][ben["device_id"]]
@@ -317,6 +319,7 @@ for method, path, body, words in [
 ]:
     fits(may(method, path, body) == 403, words, may(method, path, body))
 fits(ask("POST", UPLOAD, picture(), thief["access_token"])[0] == 403, "nor sends files")
+fits(may("PUT", f"sendToDevice/{'x' * 400}/1", {"messages": {ben["user_id"]: {"*": {}}}}) == 403, "nor something with an endless name")
 long = "x" * 400_000
 word = lambda i: may("PUT", f"sendToDevice/m.dummy/long{i}", {"messages": {ben["user_id"]: {ben["device_id"]: {"it": long[:60_000]}}}})
 fits({word(i) for i in range(20)} == {200, 429}, "nor fills what waits for the others")
@@ -331,6 +334,32 @@ fits(ask("POST", f"{CLIENT}/logout", {}, thief["access_token"])[0] == 200, "and 
 noted = ask("GET", f"{CLIENT}/user/{ben['user_id']}/account_data/io.github.orion2809.sign_ins", token=ben["access_token"])[1]
 strange = [one for one in noted.get("all", {}) if one.startswith("?")]
 fits(len(strange) == 1, "but it's written down for the owner", noted)
+# Somebody with the password starts over, and the owner's devices are the ones that nobody approved.
+_, carl = person("carl")
+keep = ben
+ben, signs_2, master_2 = carl, secrets.token_bytes(32), secrets.token_bytes(32)
+whole_identity = lambda master, signs: {
+    "master_key": part(master, "master"),
+    "self_signing_key": signed_by(master, ben["user_id"], part(signs, "self_signing")),
+    "user_signing_key": signed_by(master, ben["user_id"], part(others, "user_signing")),
+}
+by_password = {"type": "m.login.password", "identifier": {"type": "m.id.user", "user": carl["user_id"]}, "password": "a long pass phrase"}
+
+
+def starts_over(who, master, signs):
+    keys = of_device(secrets.token_bytes(32), who)
+    plain = {name: keys[name] for name in ("user_id", "device_id", "algorithms", "keys")}
+    keys["signatures"][who["user_id"]] |= signed_by(signs, who["user_id"], plain)["signatures"][who["user_id"]]
+    first = ask("POST", f"{CLIENT}/keys/upload", {"device_keys": keys}, who["access_token"])[0]
+    return first, ask("POST", f"{CLIENT}/keys/device_signing/upload", whole_identity(master, signs) | {"auth": by_password}, who["access_token"])[0]
+
+
+fits(starts_over(carl, master, signs) == (200, 200), "Carl has an identity")
+status, other = come(by_password)
+fits(starts_over(other, master_2, signs_2) == (200, 200), "somebody who knows the password makes another")
+fits(ask("POST", f"{CLIENT}/room_keys/version", backup, carl["access_token"])[0] == 403, "then the server wants the phone approved again")
+fits(ask("POST", f"{CLIENT}/delete_devices", {"auth": by_password, "devices": [other["device_id"]]}, carl["access_token"])[0] == 200, "but the phone can still sign that one out")
+ben = keep
 # A device that was approved and removed: its keys and the signature on them aren't secret.
 spare = login | {"device_id": "SPARE"}
 status, tablet = come(spare)

@@ -144,6 +144,13 @@ ABOUT_ITSELF = re.compile(r"/_matrix/client/[^/]+/(delete_devices|keys/(?:claim|
 # is thrown away when it gets too much, see nacre-guard, and so would be what the owner sent. The share of its own is
 # for the owner's new phone, while somebody else uses up the rest.
 MOST = {"keys": (2_000_000, 20_000_000), "words": (100_000, 1_000_000)}
+# So many devices get a share of their own in an hour.
+SHARES = 20
+# What nacre-guard counts for each of them beside what stands in it.
+PER_KEY, PER_WORD = 200, 500
+IDENTITY = re.compile(r"/_matrix/client/[^/]+/keys/device_signing/upload/?")
+# The password is asked for once more there.
+WITH_PASSWORD = re.compile(r"/_matrix/client/[^/]+/(account/password|delete_devices)/?")
 # Nothing else the app says "forbidden" to means that it can be tried again later.
 NOT_APPROVED, OTHER_DEVICE, TOO_OLD = "M_NACRE_NOT_APPROVED", "M_NACRE_OTHER_DEVICE", "M_NACRE_PROOF_TOO_OLD"
 # One without a name, for example, would be asked for nothing here.
@@ -282,6 +289,9 @@ class Events:
         words = f"nacre sign-in\n{self.api.server_name}\n{user}\n{device}\n{at}"
         if not is_signed_by(known, words.encode(), signature):
             return OTHER_DEVICE
+        if time.time() < self.began - 1:
+            # The clock was wrong when this started.
+            self.began = int(time.time()) - 1
         # Once each. After the server was put back to a copy, that's what the device is called for a moment.
         if abs(time.time() - int(at)) > PROOF_LASTS or int(at) <= self.proofs.get((user, device), self.began):
             return TOO_OLD
@@ -338,9 +348,38 @@ class Events:
         if who.app_service_id or self.free and device.startswith(self.free):
             return
         user = who.user.to_string()
+        if IDENTITY.fullmatch(path):
+            self.is_whole(request)
+        # Whoever has the password can start over, and then the owner's own devices are those that nobody approved.
+        if WITH_PASSWORD.fullmatch(path) and device and await self.was_ever_approved(user, device):
+            return
         if await self.is_approved(user, device) or await self.is_about_itself(path, request, user, device):
             return
         raise SynapseError(403, "Approve this device first", NOT_APPROVED)
+
+    def is_whole(self, request):
+        """Synapse takes a part of an identity, too. The rest would be one from before, which belongs to another: nobody new
+        could write to this person, and no device of theirs could be approved."""
+        try:
+            asked = json.loads(request.content.read())
+            if all(type(asked[one]) is dict and asked[one].get("keys") for one in ("master_key", "self_signing_key", "user_signing_key")):
+                return
+        except (KeyError, TypeError, ValueError):
+            pass
+        finally:
+            request.content.seek(0)
+        raise SynapseError(400, "An identity has three keys", Codes.BAD_JSON)
+
+    async def was_ever_approved(self, user, device):
+        """By this identity of the user, or by one from before."""
+        of_user = {"user_id": user, "keytype": "self_signing"}
+        rows = await self.api._store.db_pool.simple_select_list("e2e_cross_signing_keys", of_user, ("keydata",), "nacre_identities")
+        for (signing,) in rows[-50:]:
+            signing = json.loads(signing)
+            by = next(iter(signing.get("keys", {})), None)
+            if by and await self.signature_of(user, device, signing, by):
+                return True
+        return False
 
     async def is_about_itself(self, path, request, user, device):
         """It may ask the user's other devices to approve it, and look whether a password is right."""
@@ -349,30 +388,37 @@ class Events:
             return False
         try:
             asked = request.content.read()
-            length = len(asked)
+            length, asked = len(asked), json.loads(asked)
             if kind[1] != "sendToDevice":
-                self.spend(user, device, "keys", length)
+                every = [asked.get(one) or {} for one in ("one_time_keys", "fallback_keys", "org.matrix.msc2732.fallback_keys")]
+                self.spend(user, device, "keys", length + PER_KEY * sum(map(len, every)))
             if kind[1].endswith("upload"):
                 return True
-            asked = json.loads(asked)
             if kind[1] == "delete_devices":
                 return not set(asked["devices"]) - {device}
             if kind[1] == "keys/claim":
                 return not set(asked["one_time_keys"]) - {user}
-            if set(asked["messages"]) - {user}:
+            # The kind of it stands in the address, and is kept with each of them.
+            named = len(kind[2] or "")
+            if set(asked["messages"]) - {user} or named > 300:
                 return False
-            if "*" in asked["messages"].get(user, {}):
-                length *= len(await self.api._store.get_devices_by_user(user))
-            self.spend(user, device, "words", length)
+            to = asked["messages"].get(user, {})
+            many = len(to)
+            if "*" in to:
+                many = len(await self.api._store.get_devices_by_user(user))
+                length *= many
+            self.spend(user, device, "words", length + many * (PER_WORD + named))
             return True
-        except (KeyError, TypeError, ValueError):
+        except (AttributeError, KeyError, TypeError, ValueError):
             return False
         finally:
             request.content.seek(0)
 
     def spend(self, user, device, what, length):
         own, of_all = MOST[what]
-        if not self.fits((user, what, device), length, own) and not self.fits((user, what, None), length, of_all):
+        # Each sign-in would bring another share otherwise.
+        has_own = (user, what, device) in self.spent or self.fits((user, what, ("shares",)), 1, SHARES)
+        if not (has_own and self.fits((user, what, device), length, own)) and not self.fits((user, what, None), length, of_all):
             wait = {"retry_after_ms": 10 * 60 * 1000}
             raise SynapseError(429, "That's enough until somebody approves this device", Codes.LIMIT_EXCEEDED, wait)
 
@@ -435,15 +481,16 @@ class Events:
         by = next(iter(signing.get("keys", {})), None)
         approved = {device: await self.signature_of(user, device, signing, by) for device in devices} if by else {}
         approved = {device: signature for device, signature in approved.items() if signature}
-        await self.delete_devices(user, devices)
-        for device in devices:
-            self.approved.pop((user, device), None)
+        # First, or it's missing if something goes wrong after that.
         # In the tests somebody takes a device off the server by hand, as if the server had been put back to a copy.
         for device, signature in approved.items() if not self.free else ():
             # What stood beside the keys is gone with them, and `was_approved` looks here.
             if not await self.was_approved(user, device):
                 row = {"user_id": user, "key_id": by, "target_user_id": user, "target_device_id": device, "signature": signature}
                 await self.api._store.db_pool.simple_insert(SIGNATURES, row, "nacre_was_approved")
+        await self.delete_devices(user, devices)
+        for device in devices:
+            self.approved.pop((user, device), None)
         if approved:
             # Another device of the user may never have seen it, and would say that this one could read nothing.
             await self.change_sign_ins(user, lambda known, were: were.extend(one for one in approved if one in known and one not in were))

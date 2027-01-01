@@ -1885,6 +1885,8 @@ impl Engine {
                 }
             }
         }
+        // The server didn't take that from a device that nobody had approved.
+        Self::call_it_by_its_name(client).await;
         // What was written here before waits for nothing else.
         client.send_queue().try_again_as_verified().await;
     }

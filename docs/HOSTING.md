@@ -140,7 +140,7 @@ So GitHub holds no key to the server, and no port is open for updates. Whoever m
 repository decides what runs on the server. `https://…/.well-known/nacre/version` says which version
 that is, and `sudo nacre-update status` which ones were refused or wait for another try. If something on the
 machine has kept the lock for more than three hours, so that nothing gets in, it says that as well.
-`sudo nacre-update allow` takes what the branch holds now, also if it was refused before.
+`sudo nacre-update allow` takes what the branch holds now, also if it was refused before. For a version from before January 2027, run `sudo chown nacre-build: /var/lib/nacre-build` first, or it can’t be built.
 `status` also says when Ubuntu has put in a new kernel, which only counts after `sudo reboot`. That ends calls, so
 the server doesn't do it by itself.
 
