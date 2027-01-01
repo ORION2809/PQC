@@ -471,7 +471,19 @@ impl Engine {
             }
             "timeline.send_file" => {
                 let args: SendFile = parse(args)?;
-                let timeline = self.timeline(&active, &args.room).await?;
+                // Nobody has to look at the chat while several of them go out.
+                let timeline = match self.timeline(&active, &args.room).await {
+                    Err(_) => {
+                        let mut timelines = active.timelines.lock().await;
+                        if !timelines.contains_key(args.room.as_str()) {
+                            let known = self.room(&active, &args.room)?;
+                            Box::pin(self.listen(&active, &known, &mut timelines)).await?;
+                        }
+                        drop(timelines);
+                        self.timeline(&active, &args.room).await?
+                    }
+                    timeline => timeline?,
+                };
                 self.may_queue(timeline.room()).await?;
                 Box::pin(self.send_file(&timeline, args)).await?;
                 done()

@@ -317,13 +317,27 @@ async fn lies_by_chance(server: &str, seed: u64) {
         if step % 10 == 9 {
             for (at, (device, reader)) in people.iter().enumerate() {
                 for room in &rooms {
-                    let now = all_shown(device, room).await;
-                    let missing: Vec<&(usize, String, String)> = seen
-                        .iter()
-                        .filter(|(who, place, ..)| (*who, place) == (at, room))
-                        .filter(|(.., text)| !may_go.contains(text))
-                        .filter(|(.., text)| !now.iter().any(|(_, one)| one == text))
-                        .collect();
+                    let mut now = all_shown(device, room).await;
+                    let mut missing: Vec<&(usize, String, String)> = Vec::new();
+                    // What is older can take a few tries while the server lies.
+                    for _ in 0..8 {
+                        missing = seen
+                            .iter()
+                            .filter(|(who, place, ..)| (*who, place) == (at, room))
+                            .filter(|(.., text)| !may_go.contains(text))
+                            .filter(|(.., text)| !now.iter().any(|(_, one)| one == text))
+                            .collect();
+                        if missing.is_empty() {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        now = all_shown(device, room).await;
+                    }
+                    if !missing.is_empty() {
+                        let open = json!({ "room": room });
+                        let open = Box::pin(device.engine.dispatch("timeline.open", open));
+                        println!("{:#}", open.await.unwrap_or_default());
+                    }
                     assert!(
                         missing.is_empty(),
                         "gone from what {reader} had: {missing:?} (seed {seed}, step {step})\n{did_all:#?}"

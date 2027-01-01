@@ -27,7 +27,7 @@ answer=$(ask -X POST -H 'content-type: application/json' -d '{}' "https://$name/
 # machines can hear of the new one later.
 at=$(getent ahostsv4 "$(< /etc/nacre/turn-name)" | awk 'NR == 1 { print $1 }')
 [ -z "$at" ] || [ "$at" = "$(< /etc/nacre/ip)" ] || [[ $at == 127.* ]] ||
-  echo "nacre-check: calls won't connect. $(< /etc/nacre/turn-name) leads to $at, and this server takes itself for $(< /etc/nacre/ip). See \"Moving to another machine\" in docs/HOSTING.md"
+  echo "nacre-check: calls won't connect. $(< /etc/nacre/turn-name) leads to $at, and this server takes itself for $(< /etc/nacre/ip). If a proxy stands in front of that name, take it away: calls don't go through one. If the machine has moved, see \"Moving to another machine\" in docs/HOSTING.md"
 # Only said as well. The version before wouldn't make a copy either.
 if [ -d /var/backups/nacre ] && [ -z "$(find /var/backups/nacre -name 'synapse-*.dump' -mmin -4320)" ]; then
   echo "nacre-check: there's been no new copy of the database for three days. See: journalctl -u nacre-backup"

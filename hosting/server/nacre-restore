@@ -1,5 +1,6 @@
 #!/bin/bash
 # Puts the database back to a copy: sudo nacre-restore [the copy, or the newest in /var/backups/nacre]
+# It asks first. With --yes in front of the copy it doesn't.
 #
 # Everything since that copy is gone from the server, the sign-ins included. The apps hear from
 # `restored` below that it was the server that forgot them, and ask for the password. Without it they
@@ -9,12 +10,20 @@ set -euo pipefail
 (umask 077 && : >> /run/nacre-update.lock) && chmod 600 /run/nacre-update.lock
 exec 9> /run/nacre-update.lock
 umask 077
+sure=''
+if [ "${1:-}" = --yes ]; then sure=yes; shift; fi
 copy=${1:-$(find /var/backups/nacre -name 'synapse-*.dump' | sort | tail -1)}
 [ -s "$copy" ] || { echo "There's no copy at '$copy'"; exit 1; }
 about=/var/www/nacre/about
 sql() { runuser -u postgres -- psql -qX -v ON_ERROR_STOP=1 "$@"; }
 
 exec 8< "$copy"
+if [ ! "$sure" ]; then
+  echo "This goes back to $copy, written on $(date -r "$copy" '+%d %B %Y at %H:%M %Z')."
+  echo "Everything since then is gone from the server, and everyone has to enter their password again."
+  read -rp "Type yes to go on: " sure || sure=''
+  [ "$sure" = yes ] || { echo "Nothing was changed."; exit 1; }
+fi
 cd /
 # An update would start Synapse again in the middle of this. One that has begun comes to its end first,
 # and so does what runs at night.
@@ -80,6 +89,7 @@ sql -1 ${there:+-c 'alter database synapse rename to synapse_failed'} -c 'alter 
 trap 'systemctl start synapse' EXIT
 rm -f "$about/before"
 echo "Synapse starts with $copy. Everyone has to enter their password again, and earlier invite codes don't count any more."
+[ ! "$there" ] || echo "The database from before stays until the next night, under the name synapse_failed, in case this was the wrong copy."
 systemctl start synapse
 trap - EXIT
 nacre-person again 9>&-
