@@ -360,15 +360,37 @@ pub(crate) async fn to_ask_about(client: &Client) -> Result<Vec<Value>> {
     }
     // One that isn't there any more could read everything while it was.
     let there: Marks = there.iter().map(mark).collect();
+    // After starting over it isn't approved any more, and still signed in.
+    let own = client.user_id().expect("signed in");
+    let listed = client.encryption().get_user_devices(own).await;
+    let listed: Marks = match &listed {
+        Ok(listed) => listed.devices().map(|device| mark(&device)).collect(),
+        Err(_) => Marks::new(),
+    };
     let out = kept_out(client).await?;
     for (mark, at) in saved(client).await?.unwrap_or_default().0 {
         let id = <&DeviceId>::from(id_in(&mark));
         let is_due = at.is_some_and(|at| has_waited(&mark, at, later(id)));
         if is_due && !there.contains(&mark) && !out.contains(id) {
-            all.push(json!({ "id": id, "code": code(&mark), "mark": mark, "name": null, "at": at, "gone": true }));
+            all.push(json!({ "id": id, "code": code(&mark), "mark": mark, "name": null, "at": at, "gone": !listed.contains(&mark) }));
         }
     }
     Ok(all)
+}
+
+/// The user said that this one isn't theirs. It gets nothing from now on, and what it said since it came doesn't count,
+/// also if it's gone by itself. If it's still signed in, the user is asked to remove it, which takes the password.
+pub(crate) async fn is_strange(active: &Active, mark: &str) -> Result<()> {
+    let client = &active.client;
+    let known = saved(client).await?.unwrap_or_default();
+    let there = own_other_devices(client).await?;
+    let is_there = there.iter().any(|one| self::mark(one) == mark);
+    if !is_there && !known.0.contains_key(mark) {
+        return Ok(());
+    }
+    let begun = Begun::from([(id_in(mark).into(), Some(now()))]);
+    finish_removing(active, &begun, is_there).await?;
+    see_what_was_cut(client).await
 }
 
 /// The user said that these are theirs, by the marks that they were asked about: the server could show

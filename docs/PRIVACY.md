@@ -63,7 +63,7 @@ one name after the other for long enough, can find out which names are taken.
 ### How long it stays there
 
 A server set up with [hosting/](../hosting) deletes messages and files 30 days after they were sent,
-whether everyone has them or not. The devices keep theirs until they're signed out, except for large files that nobody opened in that time. What somebody deletes, or what
+whether everyone has them or not. The devices keep theirs until they're signed out, except for files that nobody opened in that time, if they're large or very many came at once. What somebody deletes, or what
 disappears, goes from the devices at once. Its locked text goes from the server about a day later, once the device that
 wrote it has been online, and after the 30 days at the latest, as a locked file does. The nightly copies of the database are two
 days old at most, and the one from before an update three days. Keys that waited, locked, for a device that was away

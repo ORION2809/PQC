@@ -276,8 +276,20 @@ another address than the one it has.
 
 ### After a break-in
 
-If someone was on the machine, don't clean it: set up a new one, as at the start. If only a copy of the
-database or of `/etc/nacre` got away, this makes it worthless. Synapse keeps sign-ins in the database in
+**If someone was on the machine,** don't clean it, set up a new one:
+
+1. On the old one, if you still trust its newest copy of the database, bring that copy somewhere safe, with
+   `/var/lib/nacre/removed` and `/var/lib/nacre/closed`. Of `/etc/nacre` take only `name`, `turn-name` and `answers`.
+   Never take a file that ends with `-secret`, and nothing from `tls`. Then switch the machine off. On Oracle, delete its
+   disk as well: a new machine would start from it otherwise, with whatever was left there.
+2. On the new one, before the first setup, put those three files in place and write the line with `restored`, as under
+   [Moving to another machine](#moving-to-another-machine). **Without that line every app that connects takes
+   its account for closed and deletes its chats.** The first setup writes it by itself if it makes an empty database.
+3. Do the first setup, and run `sudo nacre-restore` with the copy. Without a copy everybody
+   needs a new account.
+4. Make the stolen sign-ins and passwords worthless with the lines below, and ask everybody to choose a new password.
+
+**If only a copy of the database or of `/etc/nacre` got away,** this makes most of it worthless. Synapse keeps sign-ins in the database in
 clear, so whoever has the copy can act as anyone in it until they're gone.
 
     sudo systemctl stop nacre-update.timer caddy synapse livekit nacre-ticket
@@ -285,10 +297,14 @@ clear, so whoever has the copy can act as anyone in it until they're gone.
     date +%s%3N | sudo tee /var/www/nacre/about/restored
     sudo sh -c 'rm -f /etc/nacre/*-secret /var/backups/nacre/* /var/lib/nacre/before-update.dump*'
     sudo bash -c 'set -a; . /etc/nacre/answers; NACRE_VERSION=$(cat /var/lib/nacre/version) /var/lib/nacre/releases/$(cat /var/lib/nacre/version)/hosting/server/install.sh'
+    sudo certbot revoke --cert-name nacre --reason keycompromise --no-delete-after-revoke
     sudo certbot renew --force-renewal
     sudo systemctl start nacre-update.timer
 
-The line before the last two makes new secrets and starts everything. Then everyone has to sign in again. Because
+The line with `install.sh` makes new secrets and starts everything. The old certificate lies in `/etc/nacre/tls`, and apps don't
+ask whether one was revoked. Until it runs out, after 90 days at most, whoever has it and controls a network can stand in for
+the server there and read a password that's typed. So ask people to sign in again at home or with mobile data, and not in
+a network that they don't know. Then everyone has to sign in again. Because
 of the line with `restored`, see [above](#going-back-to-a-copy), the apps ask for the password and keep what they
 hold. Ask people to choose a new password as well. The stolen copy holds their old one only as a hash, but a
 short one can be found from it.

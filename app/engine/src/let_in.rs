@@ -1351,10 +1351,19 @@ async fn their_place(room: &Room, user: &UserId) -> Option<(String, u64)> {
     Some((what.to_owned(), event["origin_server_ts"].as_u64()?))
 }
 
-/// Whether one of the others has let this user in after that.
+/// Whether one of the others has let this user in after that, and they came. Either alone isn't enough: everybody in the
+/// chat can say the one, and the server the other. Who only has a new name looks as if they had just come.
 pub(crate) async fn was_let_in_since(room: &Room, at: u64) -> Result<bool> {
     learn(room).await?;
-    Ok(let_in_at(room, room.own_user_id()).await > at)
+    let own = room.own_user_id();
+    if let_in_at(room, own).await <= at {
+        return Ok(false);
+    }
+    let (what, since) = their_place(room, own)
+        .await
+        .ok_or_else(|| Error::new("offline", "The server can’t be reached."))?;
+    // The times are the server's, and known here to about a second.
+    Ok(what == "join" && since > at.saturating_add(10_000))
 }
 
 /// Not later than now, though this device knows the server's time only to about a second. Otherwise

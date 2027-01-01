@@ -248,6 +248,9 @@ if [ ! "$(sql -c "select 1 from pg_database where datname = 'synapse'")" ]; then
     false
   fi
   sql -c "create database synapse owner synapse encoding 'UTF8' locale 'C' template template0"
+  # If there was a server of this name before, its apps would take it for a removal and delete their chats.
+  install -d /var/www/nacre/about
+  [ -e /var/www/nacre/about/restored ] || date +%s%3N > /var/www/nacre/about/restored
 fi
 # The same for what was set for this one.
 sql -c 'alter database synapse reset all' -c 'alter database synapse connection limit -1'

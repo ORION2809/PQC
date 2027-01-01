@@ -1348,6 +1348,7 @@ await step(['C2'], 'Blocking hides someone and can be undone', async () => {
   await I.getByText('left this chat').waitFor()
   await settings(tomas, 'Blocked people')
   await T.locator('.person', { hasText: `ines${id}` }).click()
+  await T.getByRole('dialog', { name: 'Unblock?' }).getByRole('button', { name: 'Unblock' }).click()
   await T.getByText('You haven’t blocked anyone.').waitFor()
   await close(tomas)
 })

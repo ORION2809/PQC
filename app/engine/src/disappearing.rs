@@ -68,6 +68,9 @@ pub(crate) struct Ending {
     /// The server has done its part. Only the others have to hear of it.
     #[serde(default)]
     untold: bool,
+    /// They have, and only something that it said before is still at the server.
+    #[serde(default)]
+    told: bool,
 }
 
 impl Ending {
@@ -577,8 +580,27 @@ impl Engine {
             // Whoever isn't there any more can tell nobody.
             let goes_on = now().saturating_sub(ending.at) < 30 * DAY
                 && room.state() == matrix_sdk::RoomState::Joined;
+            let before = (ending.told, ending.edits.len());
+            let mut next = None;
+            // Each try would leave another deletion at the server otherwise.
+            if !ending.told {
+                // Whoever started over on another device has to be approved first, and signs nothing until then.
+                let can_say = room.client().encryption().cross_signing_status().await;
+                let can_say = can_say.is_some_and(|keys| keys.has_self_signing);
+                next = match room.tell_deletion_if_forgotten(id).await {
+                    Ok(told) if told || can_say => {
+                        ending.told = true;
+                        None
+                    }
+                    Ok(_) => Some(NOT_SOON),
+                    Err(error) if crate::timeline::is_refused(&error) => Some(NOT_SOON),
+                    Err(error) => {
+                        tracing::info!("The others hear later that a message was deleted: {error}");
+                        Some(TRY_AGAIN)
+                    }
+                };
+            }
             // What it said before can still be at the server.
-            let before = ending.edits.len();
             let mut left = Vec::new();
             for edit in std::mem::take(&mut ending.edits) {
                 if let Err(error) = room.redact(&edit, None, None).await.map_err(Error::from)
@@ -587,23 +609,14 @@ impl Engine {
                     left.push(edit);
                 }
             }
-            let now_left = left.len();
+            if !left.is_empty() {
+                next = Some(TRY_AGAIN);
+            }
             ending.edits = left;
-            if now_left < before {
+            if (ending.told, ending.edits.len()) != before {
                 active.put_ending(id, Some(ending)).await;
             }
-            if now_left > 0 {
-                return goes_on.then_some(TRY_AGAIN);
-            }
-            // Each try would leave another deletion at the server otherwise.
-            return match room.tell_deletion_if_forgotten(id).await {
-                Ok(_) => None,
-                Err(error) if crate::timeline::is_refused(&error) => goes_on.then_some(NOT_SOON),
-                Err(error) => {
-                    tracing::info!("The others hear later that a message was deleted: {error}");
-                    goes_on.then_some(TRY_AGAIN)
-                }
-            };
+            return next.filter(|_| goes_on);
         }
         match delete_on_the_server(room, id, false, &ending.edits, ending.taken_back).await {
             Ok(true) => None,
@@ -721,6 +734,7 @@ impl Active {
             doubt: None,
             unclear: crate::clock::is_far_off(),
             untold: false,
+            told: false,
         };
         self.put_ending(edit, Some(ending)).await;
         self.endings.changed.notify_one();
@@ -751,6 +765,7 @@ impl Active {
             doubt: None,
             unclear: crate::clock::is_far_off(),
             untold: false,
+            told: false,
         };
         crate::ended::remember(&self.client, id, ending.at).await;
         crate::ended::remember_newest(&self.client, &ending.room, there, ending.at).await;
@@ -774,6 +789,7 @@ impl Active {
             doubt: None,
             unclear: false,
             untold: false,
+            told: false,
         };
         let at_work = AtWork::on(&self.endings, id);
         rest.edits = edits_of(room, id).await?;
@@ -837,6 +853,7 @@ impl Active {
             doubt: None,
             unclear: false,
             untold: false,
+            told: false,
         };
         self.put_ending(id, Some(late)).await;
         self.endings.changed.notify_one();
@@ -940,6 +957,7 @@ mod tests {
             doubt: None,
             unclear: false,
             untold: false,
+            told: false,
         };
         // Both clocks agree.
         assert!(

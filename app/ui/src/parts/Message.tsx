@@ -234,7 +234,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, w
           if (yes) await attempt(run('timeline.delete', which))
           setDeleting(false)
         }}>
-          <p>The message goes from the devices in this chat as soon as they’re online. Whoever has left the chat keeps it. The server keeps a locked copy a little longer, of files until it deletes them anyway. Someone may have read or copied it already.</p>
+          <p>The message goes from the devices in this chat as soon as they’re online. Whoever was removed from the chat before keeps it. The server keeps a locked copy a little longer, of files until it deletes them anyway. Someone may have read or copied it already.</p>
         </Confirm>
       )}
       {forwarding && <ForwardDialog item={item} onClose={() => setForwarding(false)} />}

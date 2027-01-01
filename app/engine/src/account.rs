@@ -2382,12 +2382,15 @@ async fn what_became(saved: &SavedSession) -> Option<Became> {
         Some(seen) => at.is_some_and(|at| at > seen),
         None => was_put_back(at, server_time, saved.seen),
     };
+    let there = is_there(server, saved).await;
     if was_put_back {
-        return Some(Became::Ended);
+        // The server still knows about some that they were removed.
+        let is_gone = matches!(there, Some(Some(There::Removed)));
+        return Some(if is_gone { Became::Gone } else { Became::Ended });
     }
-    Some(match is_there(server, saved).await? {
+    Some(match there? {
         // It has run out, and the other half that renews it was used up by somebody else.
-        Some(true) => Became::Copied,
+        Some(There::Yes) => Became::Copied,
         _ if answer.soft_logout => Became::Ended,
         _ => Became::Gone,
     })
@@ -2402,16 +2405,26 @@ async fn is_still_listed(saved: Option<SavedSession>) -> bool {
         return true;
     };
     let asked = tokio::time::timeout(Duration::from_secs(8), is_there(&server, &saved)).await;
-    !matches!(asked, Ok(Some(None | Some(false))))
+    !matches!(asked, Ok(Some(None | Some(There::No | There::Removed))))
+}
+
+#[derive(Debug, PartialEq)]
+enum There {
+    Yes,
+    No,
+    /// It was approved once, and somebody removed it.
+    Removed,
 }
 
 /// Whether the server still has this device. Nobody can sign in with that, and the sign-in can't say it any more. One
 /// that isn't ours doesn't know the question, and then there's nothing in the answer. There's none at all if it's in
 /// trouble, and it has to be asked again.
-async fn is_there(server: &url::Url, saved: &SavedSession) -> Option<Option<bool>> {
+async fn is_there(server: &url::Url, saved: &SavedSession) -> Option<Option<There>> {
     #[derive(Deserialize)]
     struct Answer {
         there: bool,
+        #[serde(default)]
+        removed: bool,
     }
     let meta = &saved.session.meta;
     let question = json!({ "user": meta.user_id, "device": meta.device_id });
@@ -2425,7 +2438,11 @@ async fn is_there(server: &url::Url, saved: &SavedSession) -> Option<Option<bool
     let text = answer.text().await.ok()?;
     if status == 200 {
         let answer: Answer = serde_json::from_str(&text).ok()?;
-        return Some(Some(answer.there));
+        return Some(Some(match answer {
+            Answer { there: true, .. } => There::Yes,
+            Answer { removed: true, .. } => There::Removed,
+            _ => There::No,
+        }));
     }
     tracing::info!("The server doesn't say whether it still has the device: {status}");
     // Whatever else stands in the way, like a proxy, says nothing about the device.

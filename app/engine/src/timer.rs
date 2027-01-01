@@ -51,11 +51,6 @@ impl Said {
         self.seconds == seconds
     }
 
-    /// Whether what the server has is older than this.
-    pub(crate) fn is_after(&self, there: &AtTheServer) -> bool {
-        there.at.is_none_or(|at| at <= self.at)
-    }
-
     /// The later one counts. Of two from the same moment it has to be the same one for everybody, whichever the
     /// server hands out first: the shorter time.
     fn order(&self) -> (u64, u64) {
