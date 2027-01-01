@@ -816,32 +816,36 @@ impl RoomSendQueue {
         let (update_sender, _) = broadcast::channel(512);
 
         let queue = QueueStorage::new(client.downgrade(), room_id.clone());
-        let notifier = Arc::new(Notify::new());
+        let notifier = Arc::new(Bells::default());
 
         let weak_room = WeakRoom::new(client.downgrade(), room_id);
         let locally_enabled = Arc::new(AtomicBool::new(globally_enabled));
 
-        let task = client.task_monitor().spawn_infinite_task(
-            "send_queue",
-            Self::sending_task(
-                weak_room.clone(),
-                queue.clone(),
-                notifier.clone(),
-                global_update_sender.clone(),
-                update_sender.clone(),
-                locally_enabled.clone(),
-                global_error_sender,
-                is_dropping,
-                report_media_upload_progress,
-            ),
-        );
+        let tasks = [("send_queue", Lane::Rest), ("send_queue_files", Lane::Files)];
+        let tasks = tasks.map(|(name, lane)| {
+            client.task_monitor().spawn_infinite_task(
+                name,
+                Self::sending_task(
+                    lane,
+                    weak_room.clone(),
+                    queue.clone(),
+                    notifier.clone(),
+                    global_update_sender.clone(),
+                    update_sender.clone(),
+                    locally_enabled.clone(),
+                    global_error_sender.clone(),
+                    is_dropping.clone(),
+                    report_media_upload_progress.clone(),
+                ),
+            )
+        });
 
         Self {
             inner: Arc::new(RoomSendQueueInner {
                 room: weak_room,
                 global_update_sender,
                 update_sender,
-                _task: task,
+                _tasks: tasks,
                 queue,
                 notifier,
                 locally_enabled,
@@ -1044,9 +1048,10 @@ impl RoomSendQueue {
     #[allow(clippy::too_many_arguments)]
     #[instrument(skip_all, fields(room_id = %room.room_id()))]
     async fn sending_task(
+        lane: Lane,
         room: WeakRoom,
         queue: QueueStorage,
-        notifier: Arc<Notify>,
+        bells: Arc<Bells>,
         global_update_sender: broadcast::Sender<SendQueueUpdate>,
         update_sender: broadcast::Sender<RoomSendQueueUpdate>,
         locally_enabled: Arc<AtomicBool>,
@@ -1055,6 +1060,8 @@ impl RoomSendQueue {
         report_media_upload_progress: Arc<AtomicBool>,
     ) {
         trace!("spawned the sending task");
+        let notifier = bells.of(lane);
+        let mut sent_one = false;
 
         let room_id = room.room_id();
 
@@ -1068,8 +1075,18 @@ impl RoomSendQueue {
             // Try to apply dependent requests now; those applying to previously
             // failed attempts (local echoes) would succeed now.
             let mut new_updates = Vec::new();
-            if let Err(err) = queue.apply_dependent_requests(&mut new_updates).await {
+            // One task does that. What waits for a file to be there isn't a file itself.
+            if lane == Lane::Rest
+                && let Err(err) = queue.apply_dependent_requests(&mut new_updates).await
+            {
                 warn!("errors when applying dependent requests: {err}");
+            }
+            match lane {
+                // One file can wait for another, or for what was just sent.
+                Lane::Rest => bells.files.notify_one(),
+                // It's over with one, and its message can go out.
+                Lane::Files if std::mem::take(&mut sent_one) => bells.rest.notify_one(),
+                Lane::Files => (),
             }
 
             for up in new_updates {
@@ -1079,17 +1096,22 @@ impl RoomSendQueue {
             if !locally_enabled.load(Ordering::SeqCst) {
                 trace!("not enabled, sleeping");
                 // Wait for an explicit wakeup.
-                queue.something_to_do(&notifier).await;
+                queue.something_to_do(lane, notifier).await;
                 continue;
             }
 
-            let (queued_request, cancel_upload_rx) = match queue.peek_next_to_send().await {
-                Ok(Some(request)) => request,
+            let (queued_request, cancel_upload_rx) = match queue.peek_next_to_send(lane).await {
+                Ok(Next::Send(request, cancel_upload_rx)) => (request, cancel_upload_rx),
 
-                Ok(None) => {
+                Ok(Next::WaitFor(time)) => {
+                    let _ = timeout(notifier.notified(), time).await;
+                    continue;
+                }
+
+                Ok(Next::Nothing) => {
                     trace!("queue is empty, sleeping");
                     // Wait for an explicit wakeup.
-                    queue.something_to_do(&notifier).await;
+                    queue.something_to_do(lane, notifier).await;
                     continue;
                 }
 
@@ -1103,6 +1125,7 @@ impl RoomSendQueue {
             };
 
             let txn_id = queued_request.transaction_id.clone();
+            sent_one = true;
             trace!(txn_id = %txn_id, "received a request to send!");
 
             let Some(room) = room.get() else {
@@ -1204,8 +1227,13 @@ impl RoomSendQueue {
                     Default::default()
                 };
 
-            match Self::handle_request(&room, queued_request, cancel_upload_rx, http_progress).await
-            {
+            // What was written after a file wants to know how long that takes.
+            if lane == Lane::Files {
+                bells.rest.notify_one();
+            }
+            let result =
+                Self::handle_request(&room, queued_request, cancel_upload_rx, http_progress).await;
+            match result {
                 Ok((Some(parent_key), encryption_info, _place)) => match queue
                     .mark_as_sent_however_long(&txn_id, &parent_key, &is_dropping)
                     .await
@@ -1946,21 +1974,67 @@ struct RoomSendQueueInner {
 
     /// A notifier that's updated any time common data is touched (stopped or
     /// enabled statuses), or the associated room [`QueueStorage`].
-    notifier: Arc<Notify>,
+    notifier: Arc<Bells>,
 
     /// Should the room process new requests or not (because e.g. it might be
     /// running off the network)?
     locally_enabled: Arc<AtomicBool>,
 
-    /// Handle to the actual sending task. Unused, but kept alive along this
-    /// data structure.
-    _task: BackgroundTaskHandle,
+    /// Handles to the actual sending tasks, one for each [`Lane`]. Unused, but
+    /// kept alive along this data structure.
+    _tasks: [BackgroundTaskHandle; 2],
+}
+
+/// Not part of the upstream SDK, where one task sends everything of a room, one
+/// after the other: a large film holds up what was written after it for many
+/// minutes then. So files have a task of their own, and one that takes long is
+/// passed by what was written after it.
+#[derive(Clone, Copy, PartialEq)]
+enum Lane {
+    Files,
+    Rest,
+}
+
+/// Wakes up the tasks of a room.
+#[derive(Default)]
+struct Bells {
+    files: Notify,
+    rest: Notify,
+}
+
+impl Bells {
+    fn notify_one(&self) {
+        self.files.notify_one();
+        self.rest.notify_one();
+    }
+
+    fn of(&self, lane: Lane) -> &Notify {
+        match lane {
+            Lane::Files => &self.files,
+            Lane::Rest => &self.rest,
+        }
+    }
+}
+
+/// For this long a file goes first, as it was sent first. Most are through by
+/// then, and “that was yesterday” belongs behind its photo.
+const FILE_GOES_FIRST: Duration = Duration::from_secs(8);
+
+/// What a task of a room does next.
+enum Next {
+    Send(QueuedRequest, Option<oneshot::Receiver<()>>),
+    /// A file is on its way, and goes first for so much longer.
+    WaitFor(Duration),
+    Nothing,
 }
 
 /// Information about a request being sent right this moment.
 struct BeingSentInfo {
     /// Transaction id of the thing being sent.
     transaction_id: OwnedTransactionId,
+
+    /// Since when.
+    since: Instant,
 
     /// For an upload request, a trigger to cancel the upload before it
     /// completes.
@@ -1982,6 +2056,25 @@ impl BeingSentInfo {
     }
 }
 
+/// What is being sent at the moment: no more than one of each [`Lane`].
+#[derive(Default)]
+struct BeingSent(Vec<BeingSentInfo>);
+
+impl BeingSent {
+    fn get(&self, transaction_id: &TransactionId) -> Option<&BeingSentInfo> {
+        self.0.iter().find(|info| info.transaction_id == transaction_id)
+    }
+
+    fn has(&self, transaction_id: &TransactionId) -> bool {
+        self.get(transaction_id).is_some()
+    }
+
+    fn take(&mut self, transaction_id: &TransactionId) -> Option<BeingSentInfo> {
+        let at = self.0.iter().position(|info| info.transaction_id == transaction_id)?;
+        Some(self.0.remove(at))
+    }
+}
+
 /// A specialized lock that guards both against the state store and the
 /// [`Self::being_sent`] data.
 #[derive(Clone)]
@@ -1989,11 +2082,11 @@ struct StoreLock {
     /// Reference to the client, to get access to the underlying store.
     client: WeakClient,
 
-    /// The one queued request that is being sent at the moment, along with
-    /// associated data that can be useful to act upon it.
+    /// The queued requests that are being sent at the moment, along with
+    /// associated data that can be useful to act upon them.
     ///
     /// Also used as the lock to access the state store.
-    being_sent: Arc<Mutex<Option<BeingSentInfo>>>,
+    being_sent: Arc<Mutex<BeingSent>>,
 }
 
 impl StoreLock {
@@ -2011,9 +2104,9 @@ struct StoreLockGuard {
     /// Reference to the client, to get access to the underlying store.
     client: WeakClient,
 
-    /// The one queued request that is being sent at the moment, along with
-    /// associated data that can be useful to act upon it.
-    being_sent: OwnedMutexGuard<Option<BeingSentInfo>>,
+    /// The queued requests that are being sent at the moment, along with
+    /// associated data that can be useful to act upon them.
+    being_sent: OwnedMutexGuard<BeingSent>,
 }
 
 impl StoreLockGuard {
@@ -2070,8 +2163,8 @@ impl QueueStorage {
 
     /// Wait until there's something to do. Not part of the upstream SDK: also
     /// until a waiting change is tried again, because nobody else wakes this up.
-    async fn something_to_do(&self, notifier: &Notify) {
-        let wait = *self.changes_wait.lock();
+    async fn something_to_do(&self, lane: Lane, notifier: &Notify) {
+        let wait = self.changes_wait.lock().filter(|_| lane == Lane::Rest);
         match wait {
             Some(until) => {
                 let left = until.saturating_duration_since(Instant::now());
@@ -2116,10 +2209,7 @@ impl QueueStorage {
     ///
     /// It is required to call [`Self::mark_as_sent`] after it's been
     /// effectively sent.
-    async fn peek_next_to_send(
-        &self,
-    ) -> Result<Option<(QueuedRequest, Option<oneshot::Receiver<()>>)>, RoomSendQueueStorageError>
-    {
+    async fn peek_next_to_send(&self, lane: Lane) -> Result<Next, RoomSendQueueStorageError> {
         let mut guard = self.store.lock().await;
         let queued_requests =
             guard.client()?.state_store().load_send_queue_requests(&self.room_id).await?;
@@ -2128,7 +2218,30 @@ impl QueueStorage {
         // the chat as "not sent", and the ones after it go on. Upstream it holds
         // them all up, to keep the order. Then one file that's too big stopped
         // everything that was written after it, without a word about why.
-        if let Some(request) = queued_requests.iter().find(|queued| !queued.is_wedged()) {
+        let is_file =
+            |request: &QueuedRequest| matches!(request.kind, QueuedRequestKind::MediaUpload { .. });
+        let mut waiting = queued_requests.iter().filter(|queued| !queued.is_wedged()).peekable();
+        let request = match (lane, waiting.peek().copied()) {
+            // What stands before a file goes first.
+            (Lane::Files, first) => first.filter(|first| is_file(first)),
+            (Lane::Rest, Some(first)) if is_file(first) => {
+                let next = waiting.find(|request| !is_file(request));
+                if next.is_none() {
+                    return Ok(Next::Nothing);
+                }
+                let Some(info) = guard.being_sent.get(&first.transaction_id) else {
+                    // It's about to go. Whoever sends it says so.
+                    return Ok(Next::Nothing);
+                };
+                let left = FILE_GOES_FIRST.saturating_sub(info.since.elapsed());
+                if !left.is_zero() {
+                    return Ok(Next::WaitFor(left));
+                }
+                next
+            }
+            (Lane::Rest, first) => first,
+        };
+        if let Some(request) = request {
             let (cancel_upload_tx, cancel_upload_rx) =
                 if matches!(request.kind, QueuedRequestKind::MediaUpload { .. }) {
                     let (tx, rx) = oneshot::channel();
@@ -2137,21 +2250,21 @@ impl QueueStorage {
                     Default::default()
                 };
 
-            let prev = guard.being_sent.replace(BeingSentInfo {
-                transaction_id: request.transaction_id.clone(),
-                cancel_upload: cancel_upload_tx,
-            });
-
-            if let Some(prev) = prev {
+            if guard.being_sent.take(&request.transaction_id).is_some() {
                 error!(
-                    prev_txn = ?prev.transaction_id,
+                    txn_id = ?request.transaction_id,
                     "a previous request was still active while picking a new one"
                 );
             }
+            guard.being_sent.0.push(BeingSentInfo {
+                transaction_id: request.transaction_id.clone(),
+                since: Instant::now(),
+                cancel_upload: cancel_upload_tx,
+            });
 
-            Ok(Some((request.clone(), cancel_upload_rx)))
+            Ok(Next::Send(request.clone(), cancel_upload_rx))
         } else {
-            Ok(None)
+            Ok(Next::Nothing)
         }
     }
 
@@ -2159,11 +2272,8 @@ impl QueueStorage {
     /// with the given transaction id as not being sent anymore, so it can be
     /// removed from the queue later.
     async fn mark_as_not_being_sent(&self, transaction_id: &TransactionId) {
-        let was_being_sent = self.store.lock().await.being_sent.take();
-
-        let prev_txn = was_being_sent.as_ref().map(|info| info.transaction_id.as_ref());
-        if prev_txn != Some(transaction_id) {
-            error!(prev_txn = ?prev_txn, "previous active request didn't match that we expect (after transient error)");
+        if self.store.lock().await.being_sent.take(transaction_id).is_none() {
+            error!(txn_id = ?transaction_id, "a request wasn't active any more (after transient error)");
         }
     }
 
@@ -2177,14 +2287,8 @@ impl QueueStorage {
     ) -> Result<(), RoomSendQueueStorageError> {
         // Keep the lock until we're done touching the storage.
         let mut guard = self.store.lock().await;
-        let was_being_sent = guard.being_sent.take();
-
-        let prev_txn = was_being_sent.as_ref().map(|info| info.transaction_id.as_ref());
-        if prev_txn != Some(transaction_id) {
-            error!(
-                ?prev_txn,
-                "previous active request didn't match that we expect (after permanent error)",
-            );
+        if guard.being_sent.take(transaction_id).is_none() {
+            error!(txn_id = ?transaction_id, "a request wasn't active any more (after permanent error)");
         }
 
         Ok(guard
@@ -2273,12 +2377,8 @@ impl QueueStorage {
 
         // It counts as being sent until that's stored: see
         // `mark_as_sent_however_long`.
-        let prev_txn = guard.being_sent.as_ref().map(|info| info.transaction_id.as_ref());
-        if prev_txn != Some(transaction_id) {
-            error!(
-                ?prev_txn,
-                "previous active request didn't match that we expect (after successful send)",
-            );
+        if !guard.being_sent.has(transaction_id) {
+            error!(txn_id = ?transaction_id, "a request wasn't active any more (after successful send)");
         }
 
         let client = guard.client()?;
@@ -2295,7 +2395,7 @@ impl QueueStorage {
             warn!(txn_id = %transaction_id, "request marked as sent was missing from storage");
         }
 
-        guard.being_sent.take();
+        guard.being_sent.take(transaction_id);
 
         self.thumbnail_file_sizes.lock().remove(transaction_id);
         self.forget_tries(store, transaction_id).await;
@@ -2316,9 +2416,7 @@ impl QueueStorage {
     ) -> Result<bool, RoomSendQueueStorageError> {
         let guard = self.store.lock().await;
 
-        if guard.being_sent.as_ref().map(|info| info.transaction_id.as_ref())
-            == Some(transaction_id)
-        {
+        if guard.being_sent.has(transaction_id) {
             // Save the intent to redact the event.
             guard
                 .client()?
@@ -2471,8 +2569,7 @@ impl QueueStorage {
         let extra_content = extra_content.clone();
         let local_echo = upload::merge_extra_content(serializable.clone(), extra_content.clone())?;
 
-        if guard.being_sent.as_ref().map(|info| info.transaction_id.as_ref())
-            == Some(transaction_id)
+        if guard.being_sent.has(transaction_id)
             // If the server has it already, it keeps the first words, whatever comes with the
             // same transaction ID.
             || self.may_be_on_server(store, transaction_id).await?

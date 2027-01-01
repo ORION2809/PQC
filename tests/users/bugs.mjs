@@ -8768,10 +8768,11 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   },
   B641: {
     words: 'Somebody changes a message that was read and names you in it: “Mark as read” on that chat does nothing',
-    async run({ ann, ben, group }) {
+    async run({ ann, ben, group, second }) {
       const word = `named later ${Date.now() % 10000}`, seen = {}; await ann.enter(group); await ask(ben, 'timeline.open', { room: group }); await ask(ben, 'timeline.send', { room: group, text: word, mentions: [] }); let event
       if (!await until(async () => (event = (await ann.messages()).find((one) => one.text === word)?.event), 20_000)) return { there: null, seen }
-      await wait(1500); await ann.home(); await ask(ben, 'timeline.edit', { room: group, event, text: `${word} @Ann`, mentions: [ann.owner.user] })
+      // On a computer the chat stays open beside the list, and would be read at once.
+      await wait(1500); await ann.enter(second); await ask(ben, 'timeline.edit', { room: group, event, text: `${word} @Ann`, mentions: [ann.owner.user] })
       const named = async () => (await ann.rooms())?.find((one) => one.id === group)?.mentions; if (!await until(named, 20_000)) return { there: null, seen: { mentions: await named() } }
       await ann.page.locator(`[data-room="${group}"]`).first().click({ button: 'right' }); await ann.page.getByRole('menuitem', { name: 'Mark as read' }).click(); seen.gone = Boolean(await until(async () => !await named(), 10_000))
       return { there: !seen.gone, seen }
@@ -11748,8 +11749,8 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   },
   B905: {
     words: '“Mark as unread” and then “Mark as read” on a slow line: some seconds later the chat counts as unread again, on all devices',
-    async run({ ann, ben }, c) {
-      const room = await c.together(ann.owner, [ben.owner], `Marks ${Date.now() % 1000}`), seen = {}, { line } = ann.engine; await ann.home()
+    async run({ ann, ben, second }, c) {
+      const room = await c.together(ann.owner, [ben.owner], `Marks ${Date.now() % 1000}`), seen = {}, { line } = ann.engine; await ann.enter(second)
       const marked = async () => (await ask(ann, 'rooms.list')).rooms.find((one) => one.id === room)?.marked_unread; await ask(ben, 'timeline.open', { room }); await ask(ben, 'timeline.send', { room, text: 'hm', mentions: [] }); await until(async () => (await ann.rooms())?.find((one) => one.id === room)?.unread, 15_000)
       try {
         line.late = { path: /\/(receipt|read_markers)/, ms: 4000 }; await ask(ann, 'timeline.open', { room }); await wait(1500); const began = Date.now(), read = ask(ann, 'timeline.read', { room }).then((said) => { seen.took = Date.now() - began; return said }); await wait(600)
@@ -11795,6 +11796,24 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         line.refuse = null; line.set('good'); const began = Date.now(); seen.shows = Boolean(await until(async () => last.locator('img').count(), 70_000)); seen.after = Math.round((Date.now() - began) / 1000)
       } finally { line.refuse = null; line.set('good') }
       return { there: seen.before ? null : !seen.shows || seen.after > 20, seen }
+    },
+  },
+  B908: {
+    words: 'A large film is on its way on a slow line, and what is written after it waits for minutes, until the film is through',
+    async run({ ann, ben }, c) {
+      const seen = {}, room = await c.together(ann.owner, [ben.owner], `Film ${Date.now() % 1000}`), { line } = ann.engine, { page } = ann; await ann.enter(room); await ben.enter(room)
+      const send = async (one) => { await page.getByTestId('files').setInputFiles(one); await page.getByRole('dialog').getByRole('button', { name: /^Send/ }).click(); await until(async () => !(await ann.look()).dialogs.length, 20_000) }
+      const there = async () => (await ben.messages()).map((one) => one.text || one.file?.name || one.kind)
+      try {
+        line.uploads = 120_000; await send({ name: 'film.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(4_000_000, 7) }); const began = Date.now(); await wait(1500)
+        await ann.field.fill('call me'); await ann.button('Send').click(); seen.text = Boolean(await until(async () => (await there()).some((one) => one === 'call me'), 60_000)); seen.after = Math.round((Date.now() - began) / 1000)
+        seen.before = (await there()).includes('film.bin'); await ann.field.fill('and bring milk'); await ann.button('Send').click(); seen.second = Boolean(await until(async () => (await there()).some((one) => one === 'and bring milk'), 8000))
+        seen.film = Boolean(await until(async () => (await there()).includes('film.bin'), 70_000))
+        // What goes quickly stays in front of the words that were written after it.
+        line.uploads = 400_000; await send({ name: 'small.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(900_000, 7) }); await ann.field.fill('that was the small one'); await ann.button('Send').click(); await until(async () => (await there()).includes('that was the small one'), 20_000); const all = await there(); seen.order = [all.indexOf('small.bin'), all.indexOf('that was the small one')]
+        seen.waiting = (await ann.messages()).filter((one) => one.own && one.state !== 'sent').length
+      } finally { line.uploads = null }
+      return { there: !seen.text || seen.before || seen.after > 20 || !seen.second || !seen.film || seen.order[0] < 0 || seen.order[0] > seen.order[1] || seen.waiting > 0, seen }
     },
   },
 }
