@@ -76,6 +76,8 @@ window.nacreBack = () => {
   if (document.querySelector('.call, .emoji-picker')) return escape(document.body), true
   const details = document.querySelector<HTMLElement>('.details [aria-label="Close details"]')
   if (details) return details.click(), true
+  // A page without the chats, such as the one for a new recovery key, has nothing behind it.
+  if (!document.querySelector('.home')) return false
   // The list with what was found lies over all chats. Without the focus in its field: the keyboard would come again.
   if (!openRoom.get() && searched.get() && app.get().phase === 'ready') return searched.set(''), true
   if (!openRoom.get()) return false
@@ -83,6 +85,13 @@ window.nacreBack = () => {
   else openRoom.set(null)
   return true
 }
+
+/** A mouse with a button for “back” would close the chat behind whatever is open, with all that was typed there. */
+addEventListener('mouseup', (event) => {
+  if (event.button !== 3 && event.button !== 4) return
+  event.preventDefault()
+  if (event.button === 3) window.nacreBack?.()
+}, true)
 
 /** Nobody looks at anything in such a call, and a cheek presses what it touches. */
 const isAtEar = () => {

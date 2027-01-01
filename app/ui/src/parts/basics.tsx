@@ -329,7 +329,7 @@ export const letterOf = ({ key, code }: { key: string; code: string }) =>
 export const onEnter = (act: () => unknown) => (event: ReactKeyboardEvent) => {
   if (event.key !== 'Enter' || composing(event)) return
   event.preventDefault()
-  void act()
+  if (!('repeat' in event && event.repeat)) void act()
 }
 
 /** `sudden`: it opens by itself, perhaps right under a finger that taps twice. A press counts a moment later. */

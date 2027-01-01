@@ -120,9 +120,7 @@ export function Welcome() {
       if (code(error) === 'needs_invite_code') setNeedsInvite(true)
       // Once that is answered, they press the button again.
       if (code(error) === 'read_along') {
-        readAlong.set(address.trim())
-        // After a yes the words against it aren't true any more.
-        const stop = readAlong.subscribe(() => { if (readAlong.get()) return; stop(); if (!refusedToday.has(address.trim())) setProblem(null) })
+        asksAboutReading(address.trim(), () => setProblem(null))
       }
       setProblem({ code: code(error), text: words(error) })
       setBusy(false)
@@ -695,6 +693,12 @@ export function Damaged() {
   )
 }
 
+/** After a yes the words against it aren't true any more. */
+function asksAboutReading(server: string, then: () => void) {
+  readAlong.set(server)
+  const stop = readAlong.subscribe(() => { if (readAlong.get()) return; stop(); if (!refusedToday.has(server)) then() })
+}
+
 /** The server ended the session. Everything is still on this device, and closed. */
 export function SignInAgain() {
   const { account = '', copied } = useStore(app)
@@ -713,7 +717,7 @@ export function SignInAgain() {
         try {
           await run('account.sign_in_again', { password })
         } catch (error) {
-          if (code(error) === 'read_along') readAlong.set(account.slice(account.indexOf(':') + 1))
+          if (code(error) === 'read_along') asksAboutReading(account.slice(account.indexOf(':') + 1), () => setProblem(null))
           setProblem(code(error) === 'wrong_password' ? 'That password isn’t right. If whoever runs the server put it back to an older copy, try the password that you had before, or ask them: an account that is newer than the copy is gone.' : words(error))
           setBusy(false)
         }

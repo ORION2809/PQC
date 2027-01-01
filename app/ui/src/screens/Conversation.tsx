@@ -148,6 +148,9 @@ function OpenChat({ room }: { room: RoomSummary }) {
   useLayoutEffect(() => {
     const look = () => { page.current?.toggleAttribute('inert', covering && !holdsWindow(page.current)) }
     look()
+    // The window got narrow while somebody wrote: what has the focus now can't be reached any more.
+    const { activeElement: at } = document
+    if (covering && (at === document.body || page.current?.contains(at))) page.current?.parentElement?.querySelector<HTMLElement>('.details')?.focus({ preventScroll: true })
     return layers.subscribe(look)
   }, [covering])
   const [editing, setEditing] = useState<Editing>(null)

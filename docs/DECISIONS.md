@@ -1059,6 +1059,8 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 1055 | “Take back the invitation” asks the server first whether it was accepted, and then removes nobody | Somebody who accepted at that moment was thrown out of the group |
 | 1056 | A question that came while the app was behind another one stays when a pressed notification opens a chat | “Did you add this device?” was put off unseen, and “Let somebody on the way read along?” counted as no |
 | 1057 | The notice of a call goes when the ringing is over, also while the app is locked | It stood there as “Voice call” for days |
+| 1058 | A key that is held presses a button once | Enter on “React” opened the menu, pressed its first line, and so on, until it was let go: a 👍 went out, came back, and went out again |
+| 1059 | The mouse’s button for “back” closes what lies on top, as Android’s does | It closed the chat behind an open window, and a name that was typed there was gone |
 | 1200 | The private keys of one’s identity are kept aside for an hour when the server shows another one, and count again if it shows theirs again and no others came meanwhile | One wrong answer took them for good, and somebody with one device and no recovery key had to start over |
 | 1201 | When the server was put back to a copy from before the newest recovery key, the app asks for a new one | Settings said that there was one, and the one on paper opened nothing |
 | 1202 | That a contact was compared stays, also if the server has lost our signature, as long as they have the same key | After a restore everybody who was compared since the copy seemed to have another identity |

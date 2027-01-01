@@ -762,7 +762,7 @@ function AccountPage({ onDevices }: { onDevices?: () => void }) {
 function LicencesPage() {
   const [text, setText] = useState('')
   useEffect(() => {
-    fetch('./licences.txt').then((answer) => (answer.ok ? answer.text() : 'The list is missing from this build.')).then(setText, () => {})
+    fetch('./licences.txt').then((answer) => (answer.ok ? answer.text() : 'The list is missing from this build.')).then(setText, () => setText('The list can’t be opened right now.'))
   }, [])
   return (
     <>

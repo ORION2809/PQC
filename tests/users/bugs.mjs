@@ -12923,6 +12923,68 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !seen.rings || !seen.locked.length ? null : seen.after.length > 0, seen }
     },
   },
+  B1700: {
+    words: 'Whoever holds Enter a little too long on “React” sends a 👍, takes it back, and sends it again',
+    async run({ ann, pair }) {
+      const seen = {}, { page } = ann, now = Date.now(), pills = () => row.locator('.reactions button, .reaction').count(); await ann.enter(pair); await ann.field.fill(`held ${now}`); await page.keyboard.press('Enter'); const row = page.locator('.message', { hasText: `held ${now}` }); await row.waitFor({ timeout: 10_000 }); await wait(1500)
+      const button = row.getByRole('button', { name: /^(React|Add a reaction)/ }).first(); await row.hover(); await button.focus(); seen.pills = [await pills()]
+      try { for (let times = 0; times < 6; times++) { await page.keyboard.down('Enter'); await wait(250); seen.pills.push(await pills()) } } finally { await page.keyboard.up('Enter') }
+      seen.menu = (await ann.look()).menu; await page.keyboard.press('Escape'); return { there: seen.pills.some((many) => many !== seen.pills[0]) || !seen.menu, seen }
+    },
+  },
+  B1701: {
+    words: 'The mouse’s button for “back” closes the chat behind an open window, and what was typed there is gone',
+    async run({ ann, group }) {
+      const seen = {}, { page } = ann, back = () => page.evaluate(() => { const at = document.elementFromPoint(innerWidth / 2, innerHeight / 2); /* What the system's own window for pages does, unless the page says no. */ if (at.dispatchEvent(new MouseEvent('mouseup', { button: 3, bubbles: true, cancelable: true }))) history.back() }); await ann.enter(group)
+      try {
+        await ann.button('Chat details').first().click(); await wait(600); await ann.button('Close details').first().waitFor({ timeout: 8000 }); await page.getByRole('button', { name: 'Chats, open settings' }).click(); await page.getByRole('dialog').first().waitFor({ timeout: 5000 }); await wait(500); await back(); await wait(900)
+        seen.window = await page.getByRole('dialog').count(); seen.chat = (await ann.look()).open; seen.details = (await ann.look()).details; await back(); await wait(900); seen.then = { chat: (await ann.look()).open, details: (await ann.look()).details }
+      } finally { await ann.tidy() }
+      return { there: seen.window > 0 || !seen.chat || !seen.details || !seen.then.chat || seen.then.details, seen }
+    },
+  },
+  B1702: {
+    words: 'On the page for a new recovery key Android’s “back” does nothing, twice, if a chat was open before',
+    async run({ ben, pair }) {
+      const seen = {}, { page } = ben, tell = (more) => page.evaluate((more) => window.ear.say('app.state', { ...window.ear.state, ...more }), more); await ben.enter(pair)
+      try { await tell({ phase: 'needs_approval', replaced: true }); if (!await until(async () => !(await page.locator('.home').count()), 6000)) return { there: null, seen: 'the page didn’t come' }; seen.back = await page.evaluate(() => window.nacreBack()) } finally { await ben.reload() }
+      return { there: seen.back !== false, seen }
+    },
+  },
+  B1703: {
+    words: '“Sign in again” behind a network that reads along: after “Connect anyway” it still says that Nacre doesn’t connect',
+    async run({ ann }) {
+      const seen = {}, { page } = ann, tell = (more) => page.evaluate((more) => window.ear.say('app.state', { ...window.ear.state, ...more }), more); await ann.home()
+      const lies = await tamper(ann, { 'account.sign_in_again': { error: { code: 'read_along', message: 'Something between this device and the server opens the encrypted connection, so Nacre doesn’t connect.' } }, 'app.let_read_along': { ok: null } })
+      try {
+        await tell({ phase: 'needs_password', account: ann.owner.user }); await page.getByLabel('Password').fill('whatever it is'); await ann.button('Sign in').click(); const asks = page.getByRole('dialog', { name: 'Let somebody on the way read along?' }); await asks.waitFor({ timeout: 8000 }); seen.says = await page.getByText('so Nacre doesn’t connect').count(); await wait(900); await asks.getByRole('button', { name: 'Connect anyway' }).click(); await asks.waitFor({ state: 'detached', timeout: 5000 }); await wait(500); seen.after = await page.getByText('so Nacre doesn’t connect').count()
+      } finally { await lies.honest(); await ann.reload() }
+      return { there: !seen.says ? null : seen.after > 0, seen }
+    },
+  },
+  B1704: {
+    words: 'The window gets narrow while somebody writes beside the details: they cover the chat, and no key does anything any more',
+    async run({ ann, pair }) {
+      const seen = {}, { page } = ann, size = page.viewportSize(); await page.setViewportSize({ width: 1200, height: 800 }); await ann.enter(pair)
+      try { await ann.button('Chat details').first().click(); await ann.button('Close details').first().waitFor({ timeout: 8000 }); await ann.field.click(); await ann.field.fill('half a word'); await page.setViewportSize({ width: 600, height: 800 }); await wait(900); seen.at = await page.evaluate(() => document.activeElement?.className || document.activeElement?.tagName); await page.keyboard.press('Escape'); await wait(600); seen.details = (await ann.look()).details; seen.words = await ann.field.inputValue() } finally { await page.setViewportSize(size ?? { width: 1200, height: 800 }); await ann.field.fill('').catch(() => {}); await ann.tidy() }
+      return { there: seen.details || seen.words !== 'half a word', seen }
+    },
+  },
+  B1705: {
+    words: 'A call of the phone’s own comes during a Nacre call: the others go on hearing what is said there, or nobody hears this person after it',
+    async run({ ann, ben, pair }) {
+      const seen = {}, { page } = ben, leave = async (g) => { if ((await g.look()).call) await g.button('Leave the call').first().click().catch(() => {}) }, quiet = () => ann.page.locator('section.call').getByText(/ is muted/).count()
+      await page.addInitScript(() => { if (sessionStorage.getItem('android')) window.NacreScreen = { ready() {}, dark() {}, shield() {}, copySecret() {}, expects() {}, ring() {}, keep() {}, ear() {}, headset() { return false } } })
+      const own = (on) => page.evaluate((on) => window.nacrePhoneCall(on), on), says = (words) => until(async () => (await ben.look()).toasts.some((one) => words.test(one.text ?? one)), 4000)
+      try {
+        await page.evaluate(() => sessionStorage.setItem('android', '1')); await ben.reload(); await ben.enter(pair); await ann.enter(pair); await ann.button('Voice call').first().click(); await ben.button('Answer').first().click({ timeout: 30_000 }); await ann.page.locator('section.call[data-status=on]').waitFor({ timeout: 40_000 }); await wait(1500); seen.before = Boolean(await quiet())
+        await own(true); seen.muted = Boolean(await until(quiet, 8000)); seen.says = Boolean(await says(/phone call/)); await own(false); seen.back = Boolean(await until(async () => !(await quiet()), 8000)); seen.tells = Boolean(await says(/on again/))
+        // Whoever muted this themselves stays muted after the phone's call.
+        await page.touchscreen.tap(200, 300).catch(() => {}); await ben.button('Mute').first().click({ timeout: 8000 }); await until(quiet, 8000); await own(true); await wait(600); await own(false); await wait(2500); seen.stays = Boolean(await quiet())
+      } finally { await page.evaluate(() => sessionStorage.removeItem('android')); await leave(ben); await leave(ann); await ben.reload() }
+      return { there: seen.before ? null : !seen.muted || !seen.back || !seen.stays || !seen.says || !seen.tells, seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })
