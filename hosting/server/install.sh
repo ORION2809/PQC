@@ -54,7 +54,8 @@ memory=$(awk '/^MemTotal/ {print int($2 / 1024)}' /proc/meminfo)
 # more now and then, so a machine under 4 GB gets a swap file. The big one doesn't need it.
 # On a small disk it takes what can be spared, and never so much that nothing else fits.
 if [ "$memory" -lt 4096 ] && [ ! -s /swapfile ]; then
-  swap=$(($(df --output=avail -m / | tail -1) - ${NACRE_ROOM:-1500}))
+  # More than the next update asks for, or none would ever come.
+  swap=$(($(df --output=avail -m / | tail -1) - ${NACRE_ROOM:-1500} - 1000))
   [ "$swap" -le 4096 ] || swap=4096
   if [ "$swap" -ge 512 ]; then
     rm -f /swapfile.part
@@ -66,7 +67,8 @@ if [ "$memory" -lt 4096 ] && [ ! -s /swapfile ]; then
   fi
 fi
 if [ -s /swapfile ] && ! grep -q '^/swapfile ' /proc/swaps; then
-  swapon /swapfile
+  # Not in every container, and not on every kind of disk.
+  swapon /swapfile || say "It goes on without a swap file, and can run out of memory"
 fi
 
 say "Its name"
@@ -74,7 +76,7 @@ install -d -m 755 /etc/nacre
 if [ ! -s /etc/nacre/name ]; then
   # From the outside, since the machine itself often only knows its inner address.
   ip=${NACRE_IP:-$(curl -fsS4 --retry 5 https://checkip.amazonaws.com)}
-  [[ $ip =~ ^[0-9]+(\.[0-9]+){3}$ ]]
+  [[ $ip =~ ^[0-9]+(\.[0-9]+){3}$ ]] || { say "It needs a public IPv4 address. With NACRE_IP= you can name it"; exit 1; }
   echo "$ip" > /etc/nacre/ip
   # sslip.io answers with the address that stands in the name, so nobody has to buy a name for a test.
   # People's addresses end with it, so it can never change.
@@ -87,6 +89,7 @@ if [ -n "${NACRE_IP:-}" ] && [ "$only" != get ]; then
   echo "$NACRE_IP" > /etc/nacre/ip
 fi
 name=$(< /etc/nacre/name) turn=$(< /etc/nacre/turn-name) ip=$(< /etc/nacre/ip)
+[ "$name" != "$turn" ] || { say "Calls need a name of their own: NACRE_TURN_NAME is the same as NACRE_NAME"; exit 1; }
 say "$name"
 
 say "Users and secrets"
