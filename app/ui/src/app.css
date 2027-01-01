@@ -809,6 +809,7 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 
 .call :focus-visible, .small-call :focus-visible, .incoming :focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
 .call:focus { outline: none; }
+[data-own='true'] .bubble:not(.bare) :focus-visible, .viewer :focus-visible { outline-color: #fff; }
 .small-call { position: fixed; right: 1.25rem; bottom: calc(var(--composer, 1rem + var(--bottom)) + 0.625rem); z-index: 30; display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.625rem 0.5rem 0.5rem; border-radius: 1.5rem; color: #eef6f4; background: rgb(13 59 62 / 0.92); backdrop-filter: blur(16px); box-shadow: var(--shadow-float), inset 0 0 0 1px rgb(255 255 255 / 0.1); max-width: calc(100vw - 1.5rem); animation: rise var(--normal) var(--ease); }
 /* The newest messages, the last chats and the last people don't hide below it. */
 :root[data-small-call] :is(.timeline-inner, .list-scroll, .details-scroll, .start-inner)::after { content: ''; display: block; flex: none; height: 4.75rem; }
@@ -896,6 +897,9 @@ button.row:hover:not(:disabled) { background: var(--hover); }
   .dialog-content { flex: none; overflow: visible; }
   .chat-list { overflow-y: auto; }
   .chat-list > .list-scroll { flex: none; overflow: visible; }
+  .call[data-voice='true'] > header > .call-head { opacity: 1; }
+  .call-voice, .call-name, .call-words { display: none; }
+  .call-quiet { position: static; }
 }
 /* The same above the keyboard of an iPhone that lies on its side: the page stays as tall as it was there. */
 :root[data-low] .conversation { overflow-y: auto; }
@@ -928,6 +932,7 @@ button.row:hover:not(:disabled) { background: var(--hover); }
   [aria-checked='true'] > .switch { forced-color-adjust: none; background: Highlight; }
   [aria-checked='true'] > .switch i { background: HighlightText; }
   .wave i { forced-color-adjust: none; background: CanvasText; }
+  :is(.field, .search, .dialog-content) :is(input, select, textarea):focus-visible { outline: 3px solid Highlight !important; }
   :focus-visible, .call :focus-visible, .small-call :focus-visible, .incoming :focus-visible, .composer-field:focus-within { outline: 3px solid Highlight; outline-offset: 0; }
 }
 

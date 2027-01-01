@@ -692,6 +692,7 @@ trait SqliteConnectionExt {
     fn set_identity(&self, user_id: &[u8], data: &[u8]) -> rusqlite::Result<()>;
 
     fn add_olm_hash(&self, data: &[u8]) -> rusqlite::Result<()>;
+    fn forget_oldest_olm_hashes(&self) -> rusqlite::Result<()>;
 
     fn set_key_request(
         &self,
@@ -803,6 +804,18 @@ impl SqliteConnectionExt for rusqlite::Connection {
 
     fn add_olm_hash(&self, data: &[u8]) -> rusqlite::Result<()> {
         self.execute("INSERT INTO olm_hash (data) VALUES (?) ON CONFLICT DO NOTHING", (data,))?;
+        Ok(())
+    }
+
+    /// Not part of the upstream SDK, where each message that anybody sends to
+    /// this device leaves one for good. They only tell a message that the
+    /// server hands out again from one that can't be opened.
+    fn forget_oldest_olm_hashes(&self) -> rusqlite::Result<()> {
+        const MOST: i64 = 100_000;
+        self.execute(
+            "DELETE FROM olm_hash WHERE rowid <= (SELECT max(rowid) FROM olm_hash) - ?",
+            (MOST,),
+        )?;
         Ok(())
     }
 
@@ -1444,6 +1457,9 @@ impl CryptoStore for SqliteCryptoStore {
                 for hash in &changes.message_hashes {
                     let hash = rmp_serde::to_vec(hash)?;
                     txn.add_olm_hash(&hash)?;
+                }
+                if !changes.message_hashes.is_empty() {
+                    txn.forget_oldest_olm_hashes()?;
                 }
 
                 for request in changes.key_requests {
@@ -2959,6 +2975,31 @@ mod close_reopen_tests {
         assert!(account.is_ok(), "load_account should succeed after reopen");
         // No account was saved, so this should be None.
         assert!(account.unwrap().is_none());
+    }
+
+    /// Otherwise each message that anybody sends leaves one for good.
+    #[async_test]
+    async fn test_old_messages_are_forgotten_after_so_many_others() {
+        use matrix_sdk_crypto::{olm::OlmMessageHash, store::types::Changes};
+
+        use crate::utils::SqliteAsyncConnExt as _;
+
+        let store = new_store("so_many_hashes").await;
+        let of = |hash: &str| OlmMessageHash { sender_key: "key".into(), hash: hash.into() };
+        let save = async |hash: &str| {
+            let changes = Changes { message_hashes: vec![of(hash)], ..Default::default() };
+            store.save_changes(changes).await.unwrap();
+        };
+        save("first").await;
+        save("second").await;
+        assert!(store.is_message_known(&of("first")).await.unwrap());
+        let conn = store.write().await.unwrap();
+        conn.execute_batch("UPDATE olm_hash SET rowid = 100002 WHERE rowid = 2").await.unwrap();
+        drop(conn);
+        save("third").await;
+        assert!(!store.is_message_known(&of("first")).await.unwrap());
+        assert!(store.is_message_known(&of("second")).await.unwrap());
+        assert!(store.is_message_known(&of("third")).await.unwrap());
     }
 
     /// Nobody needs its messages on another device any more.

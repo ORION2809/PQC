@@ -132,6 +132,7 @@ const HOUR: Duration = Duration::from_secs(60 * 60);
 /// Followed by a person: the changed identity that this device told its user about first. What they
 /// ask that person counts for this one, and not for another that the server shows afterwards.
 const TOLD: &str = "nacre.told.";
+const DIFFERENT: &[u8] = b"nacre.different";
 
 /// A device that has just signed in can ask before the server has its keys. So the server is asked for them
 /// after these pauses.
@@ -406,10 +407,28 @@ async fn forget_waiting_keys(client: &Client) -> Result<()> {
     Ok(())
 }
 
-async fn own_fingerprint(client: &Client) -> Result<Option<String>> {
+pub(crate) async fn own_fingerprint(client: &Client) -> Result<Option<String>> {
     let user = client.user_id().expect("signed in");
     let identity = client.encryption().get_user_identity(user).await?;
     Ok(identity.and_then(|identity| identity.fingerprint()))
+}
+
+/// The user has got a new identity since this device was approved for the first time.
+const OTHER_IDENTITY: &[u8] = b"nacre.identity.other";
+
+/// Whether the user has started over, as far as this device knows by itself.
+pub(crate) async fn has_started_over(client: &Client) -> Result<bool> {
+    let store = client.state_store();
+    Ok(store.get_custom_value(LEFT_FOR).await?.is_some()
+        || store.get_custom_value(OTHER_IDENTITY).await?.is_some())
+}
+
+pub(crate) async fn note_other_identity(client: &Client) -> Result<()> {
+    let store = client.state_store();
+    Ok(store
+        .set_custom_value(OTHER_IDENTITY, vec![1])
+        .await
+        .map(drop)?)
 }
 
 /// Those that it didn't reach.
@@ -832,7 +851,7 @@ impl Engine {
                     active.backup_behind.notify_one();
                 }
                 let key = store.secret_storage_key();
-                self.set_proven(false);
+                self.not_proven_any_more();
                 if let Err(error) = encryption.forget_cross_signing_reset().await {
                     tracing::warn!("The new identity still counts as unfinished: {error}");
                 }
@@ -1017,12 +1036,13 @@ impl Engine {
                             "This device is approved now. Nothing had to start over.",
                         ));
                     }
+                    let begins = self.closed_so_far();
                     if let Err(error) = self.start_over(client, &password).await {
                         // The server may have the new identity all the same.
                         if error.code != "wrong_password" {
                             // What failed says nothing about the password.
                             let proven = account::check_password(client, &password).await;
-                            self.go_on_starting_over(&active, proven.is_ok());
+                            self.go_on_starting_over(&active, proven.is_ok().then_some(begins));
                         }
                         return Err(error);
                     }
@@ -1165,6 +1185,12 @@ impl Engine {
                 let ids = [device.clone()];
                 let remove = self.remove_device(client, device, password);
                 crate::devices::remove(&active, &ids, remove).await?;
+                // Nobody has to ask about it any more.
+                let ids = BTreeSet::from(ids);
+                match crate::sign_ins::answer(&active, &ids, false).await {
+                    Ok(()) => self.look_who_signed_in(&active).await,
+                    Err(error) => tracing::info!("It can be asked about once more: {error}"),
+                }
                 // It knew the key of the backup.
                 if let Ok(state) = self.state().await {
                     self.emit("app.state", state);
@@ -1175,12 +1201,15 @@ impl Engine {
                 let UserArg { user } = parse(args)?;
                 let identity = newest_identity(client, &user).await?;
                 let keys = Keys::of(client, &user).await?;
-                let verified = identity.as_ref().is_some_and(UserIdentity::is_verified);
+                let different = differs(client, &user).await?;
+                let verified =
+                    identity.as_ref().is_some_and(UserIdentity::is_verified) && !different;
                 Some(json!({
                     "user_id": user,
                     "known": identity.is_some(),
                     "keys": keys,
                     "verified": verified && !keys.is_some_and(Keys::stop_sending),
+                    "different": different,
                     "compared_before": identity
                         .as_ref()
                         .is_some_and(UserIdentity::was_verified_without_ml_dsa),
@@ -1199,7 +1228,7 @@ impl Engine {
                 let RoomArg { room } = parse(args)?;
                 let room = self.room(&active, &room)?;
                 let mut people = Vec::new();
-                let members = crate::rooms::members(&room).await?;
+                let members = crate::rooms::members_to_look_at(&room).await?;
                 for user in self.changed_identities(&room, members).await? {
                     let identity = encryption.get_user_identity(&user).await?;
                     // Before its first certificate comes, an identity is named by this key alone. That's
@@ -1425,7 +1454,10 @@ impl Engine {
                 let Flow::Sas(sas) = self.flow(&active, &flow).await? else {
                     return Err(Error::not_found("check"));
                 };
+                // Whether the other one hears of it or not.
+                let noted = self.they_differ(client, sas.other_user_id()).await;
                 sas.mismatch().await?;
+                noted?;
                 done()
             }
             "trust.verify_cancel" => {
@@ -1815,6 +1847,7 @@ impl Engine {
     /// The signature that approves this device goes through the server. Wait
     /// until it's back, so that the interface doesn't show the old state.
     async fn start_over(&self, client: &Client, password: &str) -> Result<()> {
+        let begins = self.closed_so_far();
         // First, or whoever mistyped it would wait for the whole backup to hear of it.
         account::check_password(client, password).await?;
         bring_what_is_left(client).await?;
@@ -1826,7 +1859,7 @@ impl Engine {
         }
         self.0.identity_refused.store(false, Ordering::Relaxed);
         // The new recovery key comes next.
-        self.set_proven(true);
+        self.was_proven(begins);
         self.leave_old_identity(client).await
     }
 
@@ -1861,7 +1894,7 @@ impl Engine {
 
     /// The answer to a new identity got lost, or the app ended before it came. If the server has
     /// it, this device goes on from there. Otherwise nobody could use it, not even its owner.
-    fn go_on_starting_over(&self, active: &Arc<Active>, proven: bool) {
+    fn go_on_starting_over(&self, active: &Arc<Active>, proven: Option<u64>) {
         let (engine, account) = (self.clone(), Arc::downgrade(active));
         active.spawn(async move {
             // An upload that hangs somewhere can still get there a little later.
@@ -1890,8 +1923,8 @@ impl Engine {
                 };
                 match resumed {
                     Ok(true) => {
-                        if proven {
-                            engine.set_proven(true);
+                        if let Some(begins) = proven {
+                            engine.was_proven(begins);
                         }
                         if let Ok(state) = engine.state().await {
                             engine.emit("app.state", state);
@@ -2255,6 +2288,11 @@ impl Engine {
                             tracing::warn!("The other devices may not hear of this: {error}");
                         }
                         forget_told(&active.client, sas.other_user_id()).await;
+                        let noted = note_different(&active.client, sas.other_user_id(), false);
+                        if let Err(error) = noted.await {
+                            tracing::error!("It isn't noted what a comparison said: {error}");
+                            keep_writing_different(&active);
+                        }
                         let (engine, user) = (self.clone(), sas.other_user_id().to_owned());
                         let account = account.clone();
                         // Asking the server who is in those chats can take a while on a bad line.
@@ -2276,6 +2314,16 @@ impl Engine {
                     return;
                 }
                 SasState::Cancelled(info) => {
+                    // The other one said so.
+                    if *info.cancel_code() == CancelCode::MismatchedSas
+                        && let Some(active) = account.upgrade()
+                    {
+                        let noted = self.they_differ(&active.client, sas.other_user_id());
+                        if let Err(error) = noted.await {
+                            tracing::error!("It isn't noted what a comparison said: {error}");
+                            keep_writing_different(&active);
+                        }
+                    }
                     let mut data = cancelled(
                         info.reason(),
                         info.cancel_code(),
@@ -2291,9 +2339,34 @@ impl Engine {
         }
     }
 
+    /// Somebody may be in between. Once the window with the pictures is closed, nothing else would say so.
+    async fn they_differ(&self, client: &Client, user: &UserId) -> Result<()> {
+        if Some(user) == client.user_id() {
+            return Ok(());
+        }
+        let noted = note_different(client, user, true).await;
+        // Also if the disk is full: it counts from now on, as long as the app runs.
+        self.emit("trust.identities", json!({ "people": [user] }));
+        if !noted? {
+            return Ok(());
+        }
+        if let Err(error) = crate::own::tell_about(client, user).await {
+            tracing::info!("The other devices hear later that pictures were different: {error}");
+        }
+        Ok(())
+    }
+
     pub(crate) fn watch_trust(&self, active: &Arc<Active>) {
         let client = active.client.clone();
         let weak = Arc::downgrade(active);
+        // The app was locked before this could be written down.
+        let waits = NOT_WRITTEN
+            .lock()
+            .expect("not poisoned")
+            .contains_key(&device_of(&client));
+        if waits {
+            keep_writing_different(active);
+        }
 
         // Someone asks to compare emoji: another device of ours, or a contact. The app only asks
         // devices directly, so a request in a chat isn't from it.
@@ -2353,7 +2426,7 @@ impl Engine {
                 }
             },
         );
-        self.go_on_starting_over(active, false);
+        self.go_on_starting_over(active, None);
         self.complete_identity(active);
         // New room keys go to the backup, a little later so that they go together.
         let (engine, encryption) = (self.clone(), client.encryption());
@@ -2732,6 +2805,171 @@ async fn remember_told(client: &Client, user: &UserId, identity: &str) -> Result
         .set_custom_value(key.as_bytes(), identity.into())
         .await?;
     Ok(())
+}
+
+/// Whether the pictures were different the last time that the user compared them with somebody, and when that was. Only
+/// of those with whom they ever were.
+pub(crate) type Different = BTreeMap<OwnedUserId, (bool, u64)>;
+
+/// More than anybody compares.
+const MOST: usize = 1000;
+
+/// What couldn't be written down yet, on a full disk for example, and of which device.
+static NOT_WRITTEN: std::sync::Mutex<BTreeMap<String, Different>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+fn device_of(client: &Client) -> String {
+    let (user, device) = (client.user_id(), client.device_id());
+    format!("{user:?} {device:?}")
+}
+
+/// An error if it can't be read right now: whoever took that for nobody would show somebody as verified again.
+pub(crate) async fn all_different(client: &Client) -> Result<Different> {
+    let saved = client.state_store().get_custom_value(DIFFERENT).await?;
+    let saved = saved.and_then(|saved| {
+        let read = serde_json::from_slice::<Different>(&saved);
+        read.inspect_err(|error| {
+            tracing::error!("It's damaged with whom pictures were different: {error}")
+        })
+        .ok()
+    });
+    let mut all = saved.unwrap_or_default();
+    let waiting = NOT_WRITTEN.lock().expect("not poisoned");
+    for (user, word) in waiting.get(&device_of(client)).into_iter().flatten() {
+        let word_here = all.entry(user.clone()).or_insert(*word);
+        if word.1 > word_here.1 {
+            *word_here = *word;
+        }
+    }
+    Ok(all)
+}
+
+/// Whether somebody may be in between, until a comparison says otherwise. An older one doesn't count any more.
+pub(crate) async fn differs(client: &Client, user: &UserId) -> Result<bool> {
+    let all = all_different(client).await?;
+    Ok(all.get(user).is_some_and(|(different, _)| *different))
+}
+
+/// Until it's written down.
+fn keep_writing_different(active: &Arc<Active>) {
+    let account = Arc::downgrade(active);
+    active.spawn(async move {
+        for wait in [5, 60].into_iter().chain([600; 100]) {
+            tokio::time::sleep(Duration::from_secs(wait)).await;
+            let Some(active) = account.upgrade() else {
+                return;
+            };
+            let client = &active.client;
+            let waiting = NOT_WRITTEN
+                .lock()
+                .expect("not poisoned")
+                .get(&device_of(client))
+                .cloned();
+            let Some(waiting) = waiting else { return };
+            if take_in_different(client, waiting.clone()).await.is_err() {
+                continue;
+            }
+            for user in waiting.keys() {
+                if let Err(error) = crate::own::tell_about(client, user).await {
+                    tracing::warn!("The other devices hear of this later: {error}");
+                }
+            }
+            return;
+        }
+    });
+}
+
+async fn note_different(client: &Client, user: &UserId, different: bool) -> Result<bool> {
+    if differs(client, user)
+        .await
+        .is_ok_and(|before| before == different)
+    {
+        return Ok(false);
+    }
+    let word = (different, crate::clock::heard_at());
+    let changed = take_in_different(client, [(user.to_owned(), word)].into()).await?;
+    if !changed.is_empty()
+        && let Err(error) = crate::own::note_about(client, user).await
+    {
+        tracing::warn!("The other devices may not hear of this: {error}");
+    }
+    Ok(!changed.is_empty())
+}
+
+/// Another device of this user says so. Its clock can have been ahead, and then nothing later would count.
+pub(crate) async fn hear_who_is_different(
+    client: &Client,
+    mut all: Different,
+) -> Result<Vec<OwnedUserId>> {
+    if all.is_empty() {
+        return Ok(Vec::new());
+    }
+    let now = crate::clock::heard_at();
+    all.values_mut().for_each(|(_, at)| *at = (*at).min(now));
+    // One that was stolen can name as many as it likes.
+    let known = all_different(client).await.unwrap_or_default();
+    if known.len() + all.len() > MOST {
+        all.retain(|user, _| known.contains_key(user));
+    }
+    take_in_different(client, all).await
+}
+
+/// The later word counts. Returns with whom that changes something.
+async fn take_in_different(client: &Client, more: Different) -> Result<Vec<OwnedUserId>> {
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    if more.is_empty() {
+        return Ok(Vec::new());
+    }
+    let _turn = TURN.lock().await;
+    // It counts at once, and until it's written down.
+    let mut waits = {
+        let mut waiting = NOT_WRITTEN.lock().expect("not poisoned");
+        let waiting = waiting.entry(device_of(client)).or_default();
+        waiting.clone()
+    };
+    let before = all_different(client).await;
+    let known = before.as_ref().ok().cloned().unwrap_or_default();
+    let mut changed = Vec::new();
+    for (user, (different, at)) in more {
+        let word = known.get(&user).copied();
+        // The same once more, for what isn't written down yet.
+        let is_known = |before| at < before || at == before && !waits.contains_key(&user);
+        if word.is_some_and(|(_, before)| is_known(before)) {
+            continue;
+        }
+        if word.is_some_and(|(before, _)| before) != different {
+            changed.push(user.clone());
+        }
+        waits.insert(user, (different, at));
+    }
+    let device = device_of(client);
+    NOT_WRITTEN
+        .lock()
+        .expect("not poisoned")
+        .insert(device.clone(), waits.clone());
+    before?;
+    let mut all = known;
+    for (user, word) in waits {
+        let here = all.entry(user).or_insert(word);
+        if word.1 >= here.1 {
+            *here = word;
+        }
+    }
+    while all.len() > MOST {
+        // With whom they were the same again says nothing that isn't so without it. A warning never goes for another.
+        let same = all.iter().filter(|(_, (different, _))| !different);
+        let oldest = same
+            .min_by_key(|(_, (_, at))| *at)
+            .map(|(user, _)| user.clone());
+        let Some(oldest) = oldest else { break };
+        all.remove(&oldest);
+    }
+    let store = client.state_store();
+    store
+        .set_custom_value(DIFFERENT, serde_json::to_vec(&all)?)
+        .await?;
+    NOT_WRITTEN.lock().expect("not poisoned").remove(&device);
+    Ok(changed)
 }
 
 async fn forget_told(client: &Client, user: &UserId) {

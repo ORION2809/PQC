@@ -35,8 +35,14 @@ declare -A caddy_sum=(
   [arm64]=9e5e76d7888542924de2c25353ae87c5f77e2a22c5b1198633cae13688922282e05383d142599205c88d8d80eee5e967d291214d7abce4835329a191b20dd6e0
 )
 
-if [ "$(df --output=avail -m /var | tail -1)" -lt "${NACRE_ROOM:-1500}" ]; then
-  say "There's too little room on the disk"
+needs=${NACRE_ROOM:-1500}
+if [ "$(df --output=avail -m /var | tail -1)" -lt "$needs" ]; then
+  say "There's too little room on the disk. It needs $needs MB"
+  exit 75
+fi
+if [ ! -s /etc/letsencrypt/live/nacre/fullchain.pem ] && [ "${NACRE_LETSENCRYPT_TERMS:-}" != yes ]; then
+  say "Let's Encrypt signs the certificate, and needs your yes to its terms first: https://letsencrypt.org/repository/"
+  say "To accept them, put this line into /etc/nacre/answers: NACRE_LETSENCRYPT_TERMS=yes"
   exit 75
 fi
 
@@ -73,15 +79,16 @@ fi
 
 say "Its name"
 install -d -m 755 /etc/nacre
-if [ ! -s /etc/nacre/name ]; then
+# Whoever sets up another machine after a break-in takes the names along, and only those.
+if [ ! -s /etc/nacre/name ] || [ ! -s /etc/nacre/turn-name ] || [ ! -s /etc/nacre/ip ]; then
   # From the outside, since the machine itself often only knows its inner address.
   ip=${NACRE_IP:-$(curl -fsS4 --retry 5 https://checkip.amazonaws.com)}
   [[ $ip =~ ^[0-9]+(\.[0-9]+){3}$ ]] || { say "It needs a public IPv4 address. With NACRE_IP= you can name it"; exit 1; }
   echo "$ip" > /etc/nacre/ip
   # sslip.io answers with the address that stands in the name, so nobody has to buy a name for a test.
   # People's addresses end with it, so it can never change.
-  echo "${NACRE_NAME:-${ip//./-}.sslip.io}" > /etc/nacre/name
-  echo "${NACRE_TURN_NAME:-turn-${ip//./-}.sslip.io}" > /etc/nacre/turn-name
+  [ -s /etc/nacre/name ] || echo "${NACRE_NAME:-${ip//./-}.sslip.io}" > /etc/nacre/name
+  [ -s /etc/nacre/turn-name ] || echo "${NACRE_TURN_NAME:-turn-${ip//./-}.sslip.io}" > /etc/nacre/turn-name
 fi
 # The machine can move, its name can't. Calls look for it at this address.
 if [ -n "${NACRE_IP:-}" ] && [ "$only" != get ]; then
@@ -281,12 +288,8 @@ say "Certificate"
 install -d /var/www/nacre /etc/letsencrypt/renewal-hooks/deploy
 install -m 755 "$here/nacre-certificate" /etc/letsencrypt/renewal-hooks/deploy/
 if [ ! -s /etc/letsencrypt/live/nacre/fullchain.pem ]; then
-  if [ "${NACRE_LETSENCRYPT_TERMS:-}" != yes ]; then
-    say "Let's Encrypt needs your yes to its terms first, see the top of this file"
-    false
-  fi
   systemctl stop caddy nginx
-  # No mail address goes to them.
+  # Their terms were accepted above. No mail address goes to them.
   certbot certonly -n --standalone --agree-tos --register-unsafely-without-email --key-type ecdsa \
     ${NACRE_ACME_SERVER:+--server "$NACRE_ACME_SERVER"} \
     --cert-name nacre -d "$name" -d "$turn"

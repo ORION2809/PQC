@@ -322,6 +322,58 @@ async fn a_new_device_hears_what_was_deleted_before() {
         .await;
 }
 
+/// On Alice's new phone only the server says whom a chat is with. When she sends the first message there, the phone asks
+/// for keys, and the server takes the time until it answers that to put somebody else in Bob's place.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_else_gets_the_first_message_from_a_new_phone() {
+    let Some(server) = server() else { return };
+    let to_phone = Liar::new(&server).await;
+    let ((old, alice_id, recovery), (bob, bob_id, _), (eve, eve_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        register(&server, "eve")
+    );
+    let room = chat(&old, &bob, &bob_id).await;
+    let said = json!({ "room": room, "text": "Before that" });
+    bob.run("timeline.send", said).await;
+    old.sees(&room, "Before that").await;
+    sleep(Duration::from_secs(4)).await;
+    drop(old);
+    let phone = signs_in(&to_phone.address, &alice_id, &recovery).await;
+    phone.sees(&room, "Before that").await;
+
+    let (asked, place, other) = (
+        Arc::new(AtomicBool::new(false)),
+        room.clone(),
+        eve_id.clone(),
+    );
+    let begins = asked.clone();
+    to_phone.tell(move |path, answer| {
+        if path.contains("/keys/claim") {
+            begins.store(true, Ordering::Relaxed);
+        }
+        if begins.load(Ordering::Relaxed) && answer.get("pos").is_some() {
+            let list = json!([{ "type": "m.direct", "content": { &other: [place] } }]);
+            answer["extensions"]["account_data"] = json!({ "global": list });
+        }
+    });
+    *to_phone.late.lock().unwrap() = Some(("/keys/claim", Duration::from_secs(3)));
+    let send = json!({ "room": room, "text": "For Bob alone" });
+    let (sent, ()) = tokio::join!(
+        phone.engine.dispatch("timeline.send", send.clone()),
+        async {
+            while !asked.load(Ordering::Relaxed) {
+                sleep(Duration::from_millis(50)).await;
+            }
+            // So that the server has something to say.
+            let more = json!({ "room": room, "text": "Are you there?" });
+            bob.run("timeline.send", more).await;
+        }
+    );
+    assert_eq!(sent.unwrap_err().code, "other_contact");
+    drop(eve);
+}
+
 /// Alice has lost her phone. She signs in on a new one and removes the other from there right away. Her old
 /// messages say who wrote them all the same.
 #[tokio::test(flavor = "multi_thread")]

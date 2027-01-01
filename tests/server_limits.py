@@ -163,6 +163,14 @@ ask("POST", f"{there}/kick", {"user_id": ben["user_id"]}, ann["access_token"])
 ask("PUT", f"{there}/state/m.room.member/{ben['user_id']}", {"membership": "invite", "displayname": "any words"}, ann["access_token"])
 said = ask("GET", f"{there}/state/m.room.member/{ben['user_id']}", token=ann["access_token"])[1]
 fits(said.get("membership") == "invite" and said.get("displayname") != "any words", "an invitation says nothing in somebody else's name", said)
+_, led = ask("POST", f"{CLIENT}/createRoom", others | {"name": "Led by \u001b[31mAnn\u202e", "invite": [ben["user_id"], cid["user_id"]]}, ann["access_token"])
+for one in (ben, cid):
+    ask("POST", f"{CLIENT}/rooms/{led['room_id'].replace('!', '%21')}/join", {}, one["access_token"])
+asked = lambda who: subprocess.run(["nacre-person", "remove", who["user_id"]], input="no", capture_output=True, text=True)
+said = asked(ann)
+fits("    Led by [31mAnn\n" in said.stdout and "Nothing was changed" in said.stderr, "before an admin is removed it says which groups have no other", said)
+said = asked(cid)
+fits("without an admin" not in said.stdout and "Nothing was changed" in said.stderr, "and nothing about groups that have one", said)
 fits(sets("m.room.retention", {"max_lifetime": 86400000}) == 403, "nor makes the server delete its messages early")
 fits(sets("m.room.name", {"name": "x" * 2000}) == 403, "a group has no name of 2,000 letters")
 status, sent = ask("PUT", f"{here}/state/m.room.encryption/", {"algorithm": "m.megolm.v1.aes-sha2"}, ann["access_token"])
@@ -252,6 +260,13 @@ anew = login | {"device_id": ben["device_id"]}
 phone = secrets.token_bytes(32)
 status, answer = ask("POST", f"{CLIENT}/keys/upload", {"device_keys": of_device(phone, ben)}, ben["access_token"])
 fits(status == 200, "a device says which keys it has", answer)
+# What Synapse doesn't look at must not take the others past it.
+for odd in ({"org.matrix.msc2732.fallback_keys": [1]}, {"one_time_keys": "x"}, {"fallback_keys": [1]}):
+    fits(ask("POST", f"{CLIENT}/keys/upload", {"device_keys": of_device(phone, ben) | {"more": "x" * 70_000}} | odd, ben["access_token"])[0] == 400, "nor keys that aren't any")
+# Everybody who shares a chat with Ben gets them, and can't write there before they have them.
+endless = of_device(phone, ben) | {"more": "x" * 70_000}
+fits(ask("POST", f"{CLIENT}/keys/upload", {"device_keys": endless}, ben["access_token"])[0] == 413, "and nothing endless beside them")
+fits(ask("POST", f"{CLIENT}/keys/upload", {"one_time_keys": {"odd:AAAAlong": "x" * 20_000}}, ben["access_token"])[0] == 413, "nor an endless key for one chat")
 status, answer = come(anew)
 fits(status == 403 and answer["errcode"] == "M_NACRE_OTHER_DEVICE", "whoever only knows the password can't sign in as somebody's phone", answer)
 for odd in ("", " ", [], 5, "x" * 256):
@@ -358,7 +373,8 @@ fits(may("PUT", f"sendToDevice/{'x' * 400}/1", {"messages": {ben["user_id"]: {"*
 long = "x" * 400_000
 word = lambda i: may("PUT", f"sendToDevice/m.dummy/long{i}", {"messages": {ben["user_id"]: {ben["device_id"]: {"it": long[:60_000]}}}})
 fits({word(i) for i in range(20)} == {200, 429}, "nor fills what waits for the others")
-many = lambda i: may("POST", "keys/upload", {"one_time_keys": {f"odd{i}:AAAA{i}": long}})
+filled = lambda i: {"one_time_keys": {f"odd{i}x{j}:AAAA{i}x{j}": long[:10_000] for j in range(40)}}
+many = lambda i: may("POST", "keys/upload", filled(i))
 fits({many(i) for i in range(70)} == {200, 429}, "nor leaves keys without end")
 big = {"messages": {ben["user_id"]: {ben["device_id"]: {f"it{i}": long[:50_000] for i in range(3)}}}}
 fits({may("PUT", f"sendToDevice/m.dummy/big{i}", big) for i in range(25)} == {429}, "nor takes the shares of others with what doesn't fit")
@@ -370,7 +386,18 @@ for i in range(20):
     ask("POST", f"{CLIENT}/logout", {}, more["access_token"])
 _, tablet = new_phone = come(login | {"device_id": "NEWPHONE"})
 of_new = lambda method, path, body: ask(method, f"{CLIENT}/{path}", body, tablet["access_token"])[0]
-fits(of_new("POST", "keys/upload", {"device_keys": of_device(secrets.token_bytes(32), tablet), "one_time_keys": {"odd:AAAA": long}}) == 200, "the owner's new phone still says its keys")
+# The thief, or somebody with many accounts, has signed in until there's no room for more.
+sql = lambda words: subprocess.run(["runuser", "-u", "synapse", "--", "psql", "-qAtX", "-d", "synapse", "-c", words], check=True, capture_output=True, text=True, cwd="/").stdout.split()
+sql(f"insert into devices (user_id, device_id) select '{ben['user_id']}', 'MANY' || n from generate_series(100, 199) n")
+sql(f"insert into e2e_device_keys_json (user_id, device_id, ts_added_ms, key_json) select '{ben['user_id']}', 'MANY' || n, n, '{{}}' from generate_series(100, 199) n")
+fits(of_new("POST", "keys/upload", {"device_keys": of_device(secrets.token_bytes(32), tablet)} | filled("new")) == 200, "the owner's new phone still says its keys")
+first = lambda: sql(f"select ts_added_ms from e2e_device_keys_json where user_id = '{ben['user_id']}' and device_id = 'NEWPHONE'")
+began = first()
+fits(of_new("POST", "keys/upload", {"device_keys": of_device(secrets.token_bytes(32), tablet) | {"more": 1}}) == 200 and first() == began, "and isn't younger by saying them again")
+left = sql(f"select device_id from devices where user_id = '{ben['user_id']}'")
+fits("MANY100" not in left and "MANY101" in left and ben["device_id"] in left, "and the oldest device that nobody approved made room for it", left)
+sql(f"delete from e2e_device_keys_json where user_id = '{ben['user_id']}' and device_id like 'MANY%'")
+sql(f"delete from devices where user_id = '{ben['user_id']}' and device_id like 'MANY%'")
 fits(of_new("PUT", "sendToDevice/m.dummy/new", {"messages": {ben["user_id"]: {ben["device_id"]: {"it": long[:5_000]}}}}) == 200, "and asks the others to approve it")
 fits(ask("POST", f"{CLIENT}/logout", {}, thief["access_token"])[0] == 200, "and can always sign out")
 noted = ask("GET", f"{CLIENT}/user/{ben['user_id']}/account_data/io.github.orion2809.sign_ins", token=ben["access_token"])[1]

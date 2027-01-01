@@ -703,6 +703,7 @@ impl EventCache {
         let mut events = newest.chunk;
         events.reverse();
         // Some are never saved, and would count as left out each time.
+        #[cfg(feature = "post-quantum")]
         let fit: BTreeSet<OwnedEventId> = {
             let store = match client.event_cache_store().lock().await? {
                 MappedCrossProcessLockState::Clean(store)
@@ -711,6 +712,7 @@ impl EventCache {
             let fit = known_events::keep_known_events(room, &store, events.clone()).await?;
             fit.iter().filter_map(|event| event.event_id().map(ToOwned::to_owned)).collect()
         };
+        #[cfg(feature = "post-quantum")]
         events.retain(|event| event.event_id().is_some_and(|event_id| fit.contains(event_id)));
         let (cache, _keep) = self.room(room.room_id()).await?;
         let mut known = Vec::new();
@@ -728,7 +730,12 @@ impl EventCache {
             }
             None if first_known == Some(0) || events.is_empty() => return Ok(()),
             // Only the start of what is saved here, and it's known that there is more before it.
-            None if first_known.is_some() && self.has_gaps(room.room_id()).await? => return Ok(()),
+            None if let Some(at) = first_known
+                && let Some(first) = events[at].event_id()
+                && self.stands_behind_a_gap(room.room_id(), first).await? =>
+            {
+                return Ok(());
+            }
             // Still older ones can be missing as well.
             None => Timeline { limited: true, prev_batch: newest.end, events },
         };
@@ -745,6 +752,32 @@ impl EventCache {
         updates.joined.insert(room.room_id().to_owned(), update);
         self.inner.handle_room_updates(updates).await?;
         Ok(())
+    }
+
+    /// Whether it's known that something is missing right before this event.
+    async fn stands_behind_a_gap(&self, room_id: &RoomId, event_id: &EventId) -> Result<bool> {
+        use matrix_sdk_base::{
+            event_cache::{Event, Gap},
+            linked_chunk::{ChunkContent, LinkedChunkId, RawChunk},
+        };
+        let Some(client) = self.inner.client.get() else { return Ok(false) };
+        let store = match client.event_cache_store().lock().await? {
+            MappedCrossProcessLockState::Clean(store)
+            | MappedCrossProcessLockState::Dirty(store) => store,
+        };
+        let chunks = store.load_all_chunks(LinkedChunkId::Room(room_id)).await?;
+        let first = |chunk: &RawChunk<Event, Gap>| match &chunk.content {
+            ChunkContent::Items(items) => {
+                items.first().and_then(|one| one.event_id().map(ToOwned::to_owned))
+            }
+            ChunkContent::Gap(_) => None,
+        };
+        let Some(chunk) = chunks.iter().find(|chunk| first(chunk).as_deref() == Some(event_id))
+        else {
+            return Ok(false);
+        };
+        let before = chunks.iter().find(|one| Some(one.identifier) == chunk.previous);
+        Ok(before.is_some_and(|one| matches!(one.content, ChunkContent::Gap(_))))
     }
 
     /// What the store alone can say. The caches of a room keep its newest events

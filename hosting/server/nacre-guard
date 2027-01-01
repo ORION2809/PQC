@@ -66,7 +66,14 @@ if [ "$all" -ge "$most" ] && { [ "$all" -ge $((before + most / 10)) ] || [ "$all
       union all select sender, pg_column_size(json) + pg_column_size(internal_metadata) from events join event_json using (event_id)
     )
     select rtrim(translate(encode(convert_to(split_part(substr(who, 2), ':', 1), 'utf8'), 'base64'), E'\n', ''), '=') || ' ' || who
-    from stored group by who having sum(size + 100) > $most * 1000000::bigint")
+    from stored group by who having sum(size + 100) > $most * 1000000::bigint") || {
+    # Again in ten minutes, and not every minute: what's short then is time, or room.
+    echo "$all $(($(date +%s) - 3000))" > $last
+    touch /run/nacre/uncounted
+    say "It couldn't be counted who keeps how much"
+    exit 1
+  }
+  rm -f /run/nacre/uncounted
   while read -r name who; do
     [ -z "$name" ] || [ -e "/run/nacre/stored/$name" ] || { touch "/run/nacre/stored/$name"; say "$who keeps more than $most MB here and can only read until there's less"; }
   done <<< "$over"

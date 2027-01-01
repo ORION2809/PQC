@@ -34,7 +34,7 @@ Not covered:
 | Attacker | Answer |
 |---|---|
 | Passive recorder, quantum later | Hybrid key agreement everywhere a content key travels |
-| Malicious homeserver or LiveKit server | Sees ciphertext; signed keys; no silent downgrade; can still block or delay |
+| Malicious homeserver or LiveKit server | Sees ciphertext; signed keys; no silent downgrade; can still block or delay, or sign a device out, which then deletes its chats |
 | Network attacker | TLS outside, end-to-end encryption inside |
 | Key theft at one moment | Forward secrecy, and healing at each change of direction, both hybrid |
 | Active quantum attacker at setup | Has to break ML-DSA-65 as well as Ed25519. Not covered for contacts and devices from before the certificates, see section 1 |
@@ -203,7 +203,7 @@ and its files off itself, by the time that it wrote down when the message came. 
 later one of what the server says and what stands inside the encryption. With an older time from the server
 it would go before anybody has read it, and its sender's own devices would sign its deletion. A server that keeps
 deletions back can't bring anything back. If the server's clock says that it isn't over yet, or the
-device hasn't heard from the server since its own clock was set, the message is only hidden. That lasts a day, and the app has to have run for an hour in one go. A clock that is wrong for a moment would empty it for good otherwise. And if that clock is set
+device hasn't heard from the server since its own clock was set, the message is only hidden. That lasts a day, and the app has to have run for an hour in one go. A clock that is wrong for a moment would empty it for good otherwise. The same goes if the server's clock went on by hours since the message came, or right before that (712). And if that clock is set
 back, the message goes all the same, two days after its end at the latest, by the time that the server told last. Whoever sets it back again each day can still put that off. The
 sender's device also deletes the message for everyone. Nobody else's does: whoever wrote it would see when
 that device is online, and could ask for it with a message that the app doesn't even show. If the sender's device

@@ -15,7 +15,7 @@ import { NobodyYet, PersonRow, Said, usePeople } from './NewChat'
 const MANY = 60
 
 export function useContact(user: string | undefined) {
-  const [contact, setContact] = useState<{ known: boolean; verified: boolean; changed: boolean; keys: Keys | null; compared_before: boolean } | null>(null)
+  const [contact, setContact] = useState<{ known: boolean; verified: boolean; different?: boolean; changed: boolean; keys: Keys | null; compared_before: boolean } | null>(null)
   const seen = useStore(identities)
   useEffect(() => {
     if (!user) return
@@ -150,7 +150,7 @@ export function Details({ room, info, problem, onChange, onClose }: { room: Room
               <PersonRow
                 key={person.user_id}
                 person={person}
-                end={<span className="person-tags">{person.verified && <ShieldCheck size={15} aria-label="Verified" />}{person.blocked ? <small>Blocked</small> : person.invited ? <small>Invited</small> : person.admin ? <small>Admin</small> : null}</span>}
+                end={<span className="person-tags">{person.different ? <ShieldAlert size={15} aria-label="The pictures were different" /> : person.verified && <ShieldCheck size={15} aria-label="Verified" />}{person.blocked ? <small>Blocked</small> : person.invited ? <small>Invited</small> : person.admin ? <small>Admin</small> : null}</span>}
                 onClick={person.me && !(person.admin && !person.role_stays && info.people.some((one) => one.admin && !one.me && !one.invited)) ? undefined : (event) => {
                   // Not the one that has the focus: a click gives it to nobody on a Mac.
                   const box = event.currentTarget.getBoundingClientRect()
@@ -237,7 +237,7 @@ export function Details({ room, info, problem, onChange, onClose }: { room: Room
       {asking === 'rename' && <Rename now={info.name} onDone={async (name) => { if (!name || (await change({ name }))) over() }} />}
       {asking === 'timer' && (
         <Dialog title="Disappearing messages" onClose={() => setAsking(null)}>
-          <p>New messages go from everyone’s devices this long after they were sent, read or not. The server keeps the locked text about a day longer, and locked files until it deletes them anyway. Someone can still keep a copy: a screenshot, a forwarded message, or a notification on a computer.</p>
+          <p>New messages go from everyone’s devices this long after they were sent, read or not, or once Nacre runs there again. The server keeps the locked text about a day longer, or until your app runs again, and locked files until it deletes them anyway. Someone can still keep a copy: a screenshot, a forwarded message, or a notification.</p>
           <div className="choices" role="radiogroup" aria-label="Keep messages for">
             {disappearChoices.map(([seconds, label]) => (
               <button key={seconds} type="button" role="radio" aria-checked={(info.disappearing ?? 0) === seconds} disabled={timing !== null} aria-busy={timing === seconds} onClick={async () => {
@@ -264,6 +264,9 @@ function Checked({ contact, verified, name, asked, compare }: { contact: ReturnT
   const keys = contact?.keys
   if (keys === 'needs_update' || keys === 'incomplete') {
     return <Row icon={ShieldAlert} title={keys === 'incomplete' ? 'Security keys incomplete' : 'Needs the new version'} hint={keysMissing(keys, [name], true)} />
+  }
+  if (contact?.different) {
+    return <Row icon={ShieldAlert} title="Not verified: the pictures were different" hint="Somebody may be in between. Share nothing private, and compare again in person." end={<Button busy={asked} onClick={compare}>Compare again</Button>} />
   }
   if (contact?.verified) {
     return contact.compared_before

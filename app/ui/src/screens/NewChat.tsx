@@ -142,10 +142,14 @@ export function NewChat({ onClose }: { onClose: () => void }) {
       setBusy(null)
     }
   }
+  /** For whoever can't see the names above the list. */
+  const [told, setTold] = useState('')
   const toggle = (person: Person) => {
     if (person.user_id === me) return setProblem('That’s your own address. You’re in the group anyway.')
     setProblem(null)
     setQuery('')
+    const out = group!.some((one) => one.user_id === person.user_id), many = group!.length + (out ? -1 : 1)
+    setTold(`${person.name ?? shortName(person.user_id)} ${out ? 'taken out' : 'added'}, ${many} chosen`)
     if (!matchMedia('(pointer: coarse)').matches) document.querySelector<HTMLElement>('.dialog input[type=search]')?.focus()
     setGroup((all) => (all!.some((one) => one.user_id === person.user_id) ? all!.filter((one) => one.user_id !== person.user_id) : [...all!, person]))
   }
@@ -189,6 +193,7 @@ export function NewChat({ onClose }: { onClose: () => void }) {
       {problem && <p className="field-error" role="alert">{problem}</p>}
       {!group && <Row icon={Users} title="New group" onClick={busy ? undefined : () => { setProblem(null); setGroup([]) }} />}
       <Said people={people} lost={lost} query={query} more={more} />
+      {group && <span className="unseen" role="status">{told}</span>}
       <div className="people">
         {people?.map((person) => (
           <PersonRow

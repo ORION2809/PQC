@@ -543,7 +543,13 @@ impl Engine {
                     }
                     if let Err(error) = gone {
                         // An earlier try can still be unclear.
-                        if !error.may_have_worked() && before.is_none() {
+                        if before.is_none() {
+                            if error.may_have_worked() {
+                                return Err(Error::new(
+                                    "others_unclear",
+                                    "Your password is still the old one. The server didn’t say whether your other devices are signed out. Try again.",
+                                ));
+                            }
                             store.remove_custom_value(PASSWORD_BEGUN).await?;
                         }
                         return Err(error);
@@ -614,18 +620,20 @@ impl Engine {
             "account.prove" => {
                 let Prove { password } = parse(args)?;
                 let password = password.ok_or_else(not_proven)?;
+                let begins = self.closed_so_far();
                 let client = self.active().await?.client.clone();
                 check_password(&client, &password).await?;
-                self.set_proven(true);
+                self.was_proven(begins);
                 done()
             }
             "account.delete" => {
                 let WithPassword { password } = parse(args)?;
-                let _guard = self.0.switching.lock().await;
+                let _deleting = self.0.deleting.lock().await;
                 // Pressed once more, while it took long: the account is gone by now.
                 if self.active().await.is_err() && !self.has_session().await? {
                     return Ok(done());
                 }
+                let begins = self.closed_so_far();
                 let active = self.active().await?;
                 crate::rooms::hand_all_over(&active.client, &password).await?;
                 let auth = password_auth(&active.client, &password, None);
@@ -637,6 +645,13 @@ impl Engine {
                     .deactivate(None, Some(auth), true)
                     .await;
                 if let Err(error) = deleted.map_err(wrong_password) {
+                    // The app was locked, or the server ended this session while it was still at it. That ended the
+                    // question, and there's nobody left to ask another one for.
+                    if self.closed_so_far() != begins {
+                        drop(active);
+                        let is_gone = !self.has_session().await.unwrap_or(true);
+                        return if is_gone { Ok(done()) } else { Err(error) };
+                    }
                     // The answer can get lost. With the account, its session is gone too.
                     let known = patiently!(active.client.whoami());
                     if error.code != "offline"
@@ -649,10 +664,19 @@ impl Engine {
                         return Err(error);
                     }
                 }
-                self.note_leaving();
-                active.sync.stop().await;
-                drop(active);
-                self.wipe().await?;
+                // Not before: the server can take its time, and the app has to be able to lock.
+                let _guard = self.0.switching.lock().await;
+                let is_same = self
+                    .active()
+                    .await
+                    .is_ok_and(|now| Arc::ptr_eq(&now, &active));
+                if is_same {
+                    self.note_leaving();
+                    active.sync.stop().await;
+                    drop(active);
+                    self.wipe().await?;
+                }
+                // Once it's unlocked it hears that the account is gone, see `note_deleting`.
                 done()
             }
             "account.profile" => Some(self.own_profile(&self.active().await?.client).await?),
@@ -751,8 +775,21 @@ impl Engine {
         }
     }
 
-    pub(crate) fn set_proven(&self, now: bool) {
-        *self.0.proven.lock().expect("not poisoned") = now.then(Instant::now);
+    pub(crate) fn not_proven_any_more(&self) {
+        *self.0.proven.lock().expect("not poisoned") = None;
+    }
+
+    /// How often the app was closed or locked. For [`Self::was_proven`], before the server is asked.
+    pub(crate) fn closed_so_far(&self) -> u64 {
+        self.0.closed.load(Ordering::SeqCst)
+    }
+
+    /// The password was right. If the app was locked while the server answered, that counts for nothing any more.
+    pub(crate) fn was_proven(&self, begins: u64) {
+        let mut proven = self.0.proven.lock().expect("not poisoned");
+        if self.closed_so_far() == begins {
+            *proven = Some(Instant::now());
+        }
     }
 
     /// Nothing happens without a passcode.
@@ -896,11 +933,14 @@ impl Engine {
             });
         };
         let client = &active.client;
+        let identity = crate::trust::own_fingerprint(client).await?;
         let protection = self.protection(client).await?;
-        let was_approved = self.was_approved(client, protection.phase()).await?;
+        let replaced = self
+            .is_replaced(client, protection.phase(), identity)
+            .await?;
         Ok(json!({
             "phase": protection.phase(),
-            "replaced": was_approved && protection.phase() == "needs_approval",
+            "replaced": replaced,
             "has_passcode": has_passcode,
             // From before six characters were asked for.
             "short_passcode": has_passcode && self.0.short_passcode.load(Ordering::SeqCst),
@@ -918,18 +958,35 @@ impl Engine {
         }))
     }
 
-    /// Whether this device was approved at any time, now included. If it isn't any more, somebody has started over.
-    async fn was_approved(&self, client: &Client, phase: &str) -> Result<bool> {
+    /// Whether this device was approved once, and the user has another identity now: somebody has started over. With the
+    /// same identity only this device lost its keys. The server can do that by showing another one for a moment.
+    async fn is_replaced(
+        &self,
+        client: &Client,
+        phase: &str,
+        // Before it was looked whether this device is approved.
+        looked_at: Option<String>,
+    ) -> Result<bool> {
         const WAS_APPROVED: &[u8] = b"nacre.was_approved";
         let store = client.state_store();
-        if store.get_custom_value(WAS_APPROVED).await?.is_some() {
-            return Ok(true);
+        let before = store.get_custom_value(WAS_APPROVED).await?;
+        let now = crate::trust::own_fingerprint(client).await?;
+        if now != looked_at {
+            // It came in between. The next look knows more.
+            return Ok(false);
         }
-        let is_approved = phase != "needs_approval";
-        if is_approved {
-            store.set_custom_value(WAS_APPROVED, vec![1]).await?;
+        let now = now.map(String::into_bytes);
+        if phase != "needs_approval" {
+            if let Some(now) = now.filter(|now| before.as_ref() != Some(now)) {
+                if before.is_some_and(|before| before != [1]) {
+                    crate::trust::note_other_identity(client).await?;
+                }
+                store.set_custom_value(WAS_APPROVED, now).await?;
+            }
+            return Ok(false);
         }
-        Ok(is_approved)
+        // An earlier version only noted that it was.
+        Ok(before.is_some_and(|before| before == [1] || now.is_some_and(|now| now != before)))
     }
 
     /// What couldn't be written down says so until the app is closed.
@@ -1444,7 +1501,7 @@ impl Engine {
             let name = all
                 .find(|one| one.device_id == own)
                 .and_then(|one| one.display_name);
-            name.is_some_and(|name| name.len() > 80 && name.contains(':'))
+            name.is_some_and(|name| is_proof(&name))
         });
         if named {
             let name = default_device_name();
@@ -1796,6 +1853,7 @@ impl Engine {
         }));
         self.watch_gone(&active);
         self.watch_spent_keys(&active);
+        self.watch_unknown_keys(&active);
         self.watch_trust(&active);
         self.watch_people(&active);
         self.watch_blocked(&active);
@@ -1825,9 +1883,11 @@ impl Engine {
     }
 
     async fn close(&self) {
-        self.set_proven(false);
+        self.not_proven_any_more();
         let active = self.0.active.write().await.take();
         self.0.closed.fetch_add(1, Ordering::SeqCst);
+        // An answer can have come just before that.
+        self.not_proven_any_more();
         if let Some(active) = active {
             // Else the question stays on the other device, and the next one would be refused.
             let _ = tokio::time::timeout(CHECKS_END, crate::trust::stop_checks(&active)).await;
@@ -1961,6 +2021,9 @@ impl Engine {
     async fn session_ended(&self, for_now: bool) -> Result<()> {
         // The server can say so while the account is still being opened. That comes only once.
         drop(self.0.switching.lock().await);
+        // The server ends the sessions of an account that is being deleted first, and answers at the very end.
+        let deleted = self.0.deleting.lock();
+        drop(tokio::time::timeout(Duration::from_secs(60), deleted).await);
         let active = self.active().await?;
         let Some(mut saved) = self.saved_session().await else {
             return Ok(());
@@ -2767,9 +2830,28 @@ fn new_name(typed: &str) -> String {
     name.to_lowercase()
 }
 
+/// What `proof_of_this_device` makes. A long name that somebody gave it can have a colon too.
+fn is_proof(name: &str) -> bool {
+    let sign = |one: char| one.is_ascii_alphanumeric() || "+/=_-".contains(one);
+    name.split_once(':').is_some_and(|(at, signature)| {
+        !at.is_empty()
+            && at.chars().all(|one| one.is_ascii_digit())
+            && signature.len() > 60
+            && signature.chars().all(sign)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_name_is_no_proof() {
+        assert!(is_proof(&format!("1798813870:{}", "aB3+/".repeat(20))));
+        assert!(!is_proof("రవి ఫోన్: ఇంట్లో వాడేది, ఆఫీసులో కాదు"));
+        assert!(!is_proof(&format!("My phone: {}", "a".repeat(80))));
+        assert!(!is_proof("12:30"));
+    }
 
     #[test]
     fn a_proof_lasts_five_minutes() {

@@ -1225,6 +1225,11 @@ async fn a_file_goes_only_with_the_message_it_came_with() {
     let source = &first["file"]["source"];
     // It comes by itself. From then on the server doesn't have it any more.
     tokio::time::sleep(Duration::from_secs(3)).await;
+    // Whoever describes it in another way gets it shown, and nobody would ever take that copy away.
+    let mut anew = source.clone();
+    anew["file"]["hashes"]["x"] = json!("AAAA");
+    let anew = json!({ "source": anew });
+    bob.run("media.get", anew.clone()).await;
     let forgotten = |request: &str| {
         let gone = json!({ "errcode": "M_NOT_FOUND", "error": "gone" });
         request.contains("/media/").then_some((404, gone))
@@ -1237,6 +1242,8 @@ async fn a_file_goes_only_with_the_message_it_came_with() {
         got.await.is_ok()
     };
     assert!(is_here(&bob).await);
+    let copy = bob.engine.dispatch("media.get", anew).await;
+    assert!(copy.is_err(), "a copy that belongs to no message stays");
 
     let mut other_key = source["file"].clone();
     other_key["key"]["k"] = json!("A".repeat(43));

@@ -38,6 +38,11 @@ pub(super) async fn comes(person: &Device, room: &str) {
 
 async fn are_there(who: &[&Device], room: &str, people: usize) {
     for one in who {
+        one.until("the chat", "rooms.list", json!({}), |list| {
+            let all = list["rooms"].as_array().unwrap();
+            all.iter().any(|one| one["id"] == *room)
+        })
+        .await;
         let there = json!({ "room": room });
         one.until("everyone", "rooms.info", there, |info| {
             let all = info["people"].as_array().unwrap();
@@ -513,20 +518,26 @@ async fn an_admin_who_was_away_can_invite_somebody_again() {
 /// nobody in any more.
 #[tokio::test(flavor = "multi_thread")]
 async fn whoever_is_out_lets_nobody_in_who_comes_later() {
-    comes_after_whoever_said_so(false).await;
+    comes_after_whoever_said_so(false, false).await;
 }
 
 /// The same with somebody who was in the group before.
 #[tokio::test(flavor = "multi_thread")]
 async fn whoever_is_out_lets_nobody_in_who_comes_back_later() {
-    comes_after_whoever_said_so(true).await;
+    comes_after_whoever_said_so(true, false).await;
 }
 
-async fn comes_after_whoever_said_so(was_here: bool) {
+/// The same while the server tells Alice only after the removal who is there.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_is_out_lets_nobody_in_while_the_server_says_nothing() {
+    comes_after_whoever_said_so(true, true).await;
+}
+
+async fn comes_after_whoever_said_so(was_here: bool, is_silent: bool) {
     let Some(server) = server() else { return };
-    let line = Between::new(&server).await;
+    let (line, alices) = (Between::new(&server).await, Between::new(&server).await);
     let ((alice, alice_id, _), (bob, bob_id, _), (carol, carol_id, _), (eve, eve_id, _)) = tokio::join!(
-        register(&server, "alice"),
+        register(&alices.address, "alice"),
         register(&server, "bob"),
         register(&line.address, "carol"),
         register(&server, "eve")
@@ -548,9 +559,14 @@ async fn comes_after_whoever_said_so(was_here: bool) {
         alice.run("rooms.invite", who.clone()).await;
         comes(&eve, &room).await;
         are_there(&[&alice, &bob, &carol], &room, 4).await;
-        alice.run("rooms.remove", who).await;
+        alice.run("rooms.remove", who.clone()).await;
         are_there(&[&alice, &bob, &carol], &room, 3).await;
         tokio::time::sleep(Duration::from_secs(2)).await;
+        if is_silent {
+            // After a removal the server is asked anew who is there.
+            alices.set(|request| request.contains("/members").then(|| (502, json!({}))));
+            alice.run("rooms.remove", who).await;
+        }
     }
 
     // The invitation never gets to the server, but her word does.
@@ -570,6 +586,7 @@ async fn comes_after_whoever_said_so(was_here: bool) {
 
     let carol_is_out = json!({ "room": room, "user": carol_id });
     alice.run("rooms.remove", carol_is_out).await;
+    alices.set(|_| None);
     are_there(&[&alice, &bob], &room, 2).await;
     let invite = json!({ "user_id": eve_id });
     forged

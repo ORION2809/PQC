@@ -395,7 +395,7 @@ fn is_over_at(
 /// it, in the name of its sender. Whether the message asks for a signature can
 /// only be said once it's here and open.
 pub(super) mod waiting {
-    use std::collections::BTreeMap;
+    use std::{collections::BTreeMap, time::Duration};
 
     use matrix_sdk_base::{crypto::has_signature, event_cache::Event};
     use ruma::{MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedUserId, serde::Raw};
@@ -406,7 +406,7 @@ pub(super) mod waiting {
     use super::{
         here, is_signed, may_redact, names_here, reason_in, reason_of, redacted_by, redaction_of,
     };
-    use crate::{Client, Room, event_cache::EventCache};
+    use crate::{Client, Room, client::WeakClient, event_cache::EventCache};
 
     const STORE_KEY: &[u8] = b"io.github.orion2809.waiting_deletions";
     /// The server could make up any number of them.
@@ -590,20 +590,64 @@ pub(super) mod waiting {
         }
     }
 
-    async fn save(client: &Client, all: &[Waiting]) {
-        let Ok(value) = serde_json::to_vec(all) else { return };
-        if let Err(error) = client.state_store().set_custom_value(STORE_KEY, value).await {
+    /// Returns whether that worked.
+    async fn save(client: &Client, all: &[Waiting]) -> bool {
+        let Ok(value) = serde_json::to_vec(all) else { return true };
+        let saved = client.state_store().set_custom_value(STORE_KEY, value).await;
+        if let Err(error) = &saved {
             warn!("Couldn't save the redactions that wait: {error}");
         }
+        saved.is_ok()
     }
 
     fn now() -> u64 {
         MilliSecondsSinceUnixEpoch::now().get().into()
     }
 
+    /// What couldn't be kept yet, and for which device. Its client can end before that works.
+    static NOT_KEPT: std::sync::Mutex<BTreeMap<String, Vec<Waiting>>> =
+        std::sync::Mutex::new(BTreeMap::new());
+
+    fn device_of(client: &Client) -> String {
+        format!("{:?} {:?}", client.user_id(), client.device_id())
+    }
+
+    /// Nobody tells of them a second time. So if they can't be kept right now, it's tried
+    /// again for as long as the application runs.
     pub(super) async fn add(client: &Client, new: impl IntoIterator<Item = Waiting>) {
+        if add_now(client, new.into_iter().collect()).await {
+            return;
+        }
+        let client = WeakClient::from_inner(&client.inner);
+        matrix_sdk_common::executor::spawn(async move {
+            for pause in [2, 10, 60].into_iter().chain([600; 100]) {
+                matrix_sdk_common::sleep::sleep(Duration::from_secs(pause)).await;
+                let Some(client) = client.get() else { return };
+                if add_now(&client, Vec::new()).await {
+                    return;
+                }
+            }
+        });
+    }
+
+    /// Returns whether all that there is to keep is kept.
+    async fn add_now(client: &Client, new: Vec<Waiting>) -> bool {
         let _turn = TURN.lock().await;
-        let Some(mut all) = load_for_sure(client).await else { return };
+        let device = device_of(client);
+        let mut new = new;
+        if let Some(before) = NOT_KEPT.lock().expect("not poisoned").remove(&device) {
+            new.extend(before);
+        }
+        let is_kept = keep(client, new.clone()).await;
+        if !is_kept {
+            new.truncate(MOST);
+            NOT_KEPT.lock().expect("not poisoned").insert(device, new);
+        }
+        is_kept
+    }
+
+    async fn keep(client: &Client, new: Vec<Waiting>) -> bool {
+        let Some(mut all) = load_for_sure(client).await else { return false };
         let mut is_new = false;
         for new in new {
             match all.iter_mut().find(|one| one.is_same(&new)) {
@@ -615,7 +659,7 @@ pub(super) mod waiting {
             is_new = true;
         }
         if !is_new {
-            return;
+            return true;
         }
         while all.len() > MOST {
             // The server can make up those without a signature.
@@ -644,8 +688,9 @@ pub(super) mod waiting {
                 all.remove(oldest);
             }
         }
-        save(client, &all).await;
+        let is_saved = save(client, &all).await;
         CAME.notify_one();
+        is_saved
     }
 
     impl EventCache {
@@ -784,6 +829,7 @@ pub(super) mod waiting {
         async fn look_again(&self, client: &Client, at: impl Fn(&Waiting) -> bool) {
             // Whoever adds one may hold a lock of the rooms, and to redact something takes
             // it. So nobody else has to wait while this looks.
+            add_now(client, Vec::new()).await;
             let all = {
                 let _turn = TURN.lock().await;
                 load(client).await
@@ -859,7 +905,7 @@ fn redaction_of(event: &Event) -> Option<Value> {
 }
 
 /// If the event was redacted, the sender of the redaction.
-fn redacted_by(event: &Event) -> Option<Option<OwnedUserId>> {
+pub(super) fn redacted_by(event: &Event) -> Option<Option<OwnedUserId>> {
     let redaction = redaction_of(event)?;
     let sender = redaction.get("sender").and_then(Value::as_str);
 

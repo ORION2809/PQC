@@ -97,18 +97,23 @@ impl EventCacheInner {
         mut ignored: Vec<OwnedUserId>,
         lists: &mut Subscriber<Vec<OwnedUserId>>,
     ) {
-        let mut waiting = match self.client() {
-            Ok(client) => {
-                // The application can have ended right after our user stopped
-                // ignoring someone.
-                let mut waiting = load(&client, WAITING).await;
-                waiting.extend(load(&client, IGNORED).await);
+        let mut pause = PAUSE;
+        let mut waiting = loop {
+            let Ok(client) = self.client() else { return };
+            // The application can have ended right after our user stopped
+            // ignoring someone.
+            let known = (load(&client, WAITING).await, load(&client, IGNORED).await);
+            // Whoever took what can't be read for nobody would write over it.
+            if let (Some(mut waiting), Some(was_ignored)) = known {
+                waiting.extend(was_ignored);
                 waiting.retain(|user| !ignored.contains(user));
                 save(&client, WAITING, &waiting).await;
                 save(&client, IGNORED, &ignored.iter().cloned().collect()).await;
-                waiting
+                break waiting;
             }
-            Err(_) => return,
+            drop(client);
+            matrix_sdk_common::sleep::sleep(pause).await;
+            pause = (pause * 2).min(LONGEST_PAUSE);
         };
         // The application can have ended right after our user ignored someone,
         // before this was counted again.
@@ -293,9 +298,12 @@ async fn ignored_at_the_homeserver(client: &Client) -> crate::Result<BTreeSet<Ow
     Ok(list.map(|list| list.ignored_users.into_keys().collect()).unwrap_or_default())
 }
 
-async fn load(client: &Client, key: &[u8]) -> BTreeSet<OwnedUserId> {
-    let saved = client.state_store().get_custom_value(key).await.ok().flatten();
-    saved.and_then(|saved| serde_json::from_slice(&saved).ok()).unwrap_or_default()
+/// Nothing if it can't be read right now.
+async fn load(client: &Client, key: &[u8]) -> Option<BTreeSet<OwnedUserId>> {
+    let saved = client.state_store().get_custom_value(key).await;
+    let saved = saved.inspect_err(|error| warn!("Couldn't read whose changes are missing: {error}"));
+    let saved = saved.ok()?;
+    Some(saved.and_then(|saved| serde_json::from_slice(&saved).ok()).unwrap_or_default())
 }
 
 async fn save(client: &Client, key: &[u8], users: &BTreeSet<OwnedUserId>) {

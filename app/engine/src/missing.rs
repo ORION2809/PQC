@@ -39,7 +39,14 @@ const NEWEST: usize = 500;
 /// To look at them takes a while, and it's done again with each message.
 const MOST: usize = 4000;
 /// The server deletes messages after some time, and this device could have been away until then.
-const LONGEST: u64 = 25 * 24 * 60 * 60 * 1000;
+const LONGEST: u64 = 25 * DAY;
+const DAY: u64 = 24 * 60 * 60 * 1000;
+
+/// By a server that deletes earlier than most. One that says less than a week isn't believed: it could take away any
+/// message then, and say that it was over.
+fn longest(kept: u64) -> u64 {
+    (kept.max(7 * DAY) - 2 * DAY).min(LONGEST)
+}
 
 /// More names than an app writes for one message. Whoever sends thousands would keep everybody's device busy
 /// with looking for them.
@@ -186,7 +193,13 @@ fn moved(all: &[One]) -> Vec<OwnedEventId> {
 
 /// Which of these messages, given by their position, come after one that isn't among them. Whether it
 /// was here earlier is still to be asked.
-fn suspicious(all: &[One], blocked: &Blocked, away: &[Absence], now: u64) -> Vec<usize> {
+fn suspicious(
+    all: &[One],
+    blocked: &Blocked,
+    away: &[Absence],
+    now: u64,
+    longest: u64,
+) -> Vec<usize> {
     // Only what somebody sent from there: who got a message knows its name, and could hide from others
     // that it's missing.
     let here: BTreeSet<_> = all
@@ -218,7 +231,7 @@ fn suspicious(all: &[One], blocked: &Blocked, away: &[Absence], now: u64) -> Vec
         let was_away = away
             .iter()
             .any(|away| away.from < one.at && away.to > all[earlier].at);
-        if !blank && !was_blocked && !was_away && now.saturating_sub(all[earlier].at) < LONGEST {
+        if !blank && !was_blocked && !was_away && now.saturating_sub(all[earlier].at) < longest {
             found.push(at);
         }
     }
@@ -341,7 +354,11 @@ pub(crate) async fn in_chat(
     let client = room.client();
     let all: Vec<One> = events.iter().map(One::new).collect();
     let mut missing = Vec::new();
-    for at in suspicious(&all, &blocked(&client).await?, away, there()) {
+    let (blocked, kept) = (
+        blocked(&client).await?,
+        crate::absence::files_last(&client).await,
+    );
+    for at in suspicious(&all, &blocked, away, there(), longest(kept)) {
         let Some(sender) = &all[at].sender else {
             continue;
         };
@@ -377,7 +394,7 @@ mod tests {
         ruma::{OwnedEventId, device_id, event_id, serde::Raw, user_id},
     };
 
-    use super::{Absence, Blocked, LONGEST, One};
+    use super::{Absence, Blocked, DAY, LONGEST, One, longest};
 
     fn one(place: &str, after: &str) -> One {
         let some = |text: &str| text.split_whitespace().map(ToOwned::to_owned).collect();
@@ -399,7 +416,7 @@ mod tests {
     }
 
     fn suspicious(all: &[One], now: u64) -> Vec<usize> {
-        super::suspicious(all, &Blocked::new(), &[], now)
+        super::suspicious(all, &Blocked::new(), &[], now, LONGEST)
     }
 
     fn blank() -> One {
@@ -478,10 +495,15 @@ mod tests {
         assert_eq!(suspicious(&deleted, now), none);
         // The server may have deleted it.
         assert_eq!(suspicious(&all(), LONGEST + 2000), none);
+        assert_eq!(longest(30 * DAY), LONGEST);
+        assert_eq!((longest(7 * DAY), longest(DAY)), (5 * DAY, 5 * DAY));
         // They were blocked meanwhile.
         for (until, found) in [(2000, vec![]), (500, vec![2])] {
             let blocked = Blocked::from([(user_id!("@ann:x").to_owned(), until)]);
-            assert_eq!(super::suspicious(&all(), &blocked, &[], now), found);
+            assert_eq!(
+                super::suspicious(&all(), &blocked, &[], now, LONGEST),
+                found
+            );
         }
         // This device was away for longer than the server keeps messages.
         for (to, found) in [(2000, vec![]), (500, vec![2])] {
@@ -491,7 +513,10 @@ mod tests {
                 days: 7,
             }];
             let blocked = Blocked::new();
-            assert_eq!(super::suspicious(&all(), &blocked, &away, now), found);
+            assert_eq!(
+                super::suspicious(&all(), &blocked, &away, now, LONGEST),
+                found
+            );
         }
         // From another device.
         let mut other = all();

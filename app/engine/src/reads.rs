@@ -400,6 +400,9 @@ impl Engine {
         let hush = matches!(hush, Ok(Some(false)));
         let only: BTreeSet<_> = waiting.keys().cloned().collect();
         for (id, read) in waiting {
+            // Each one can take a while, and they can have been switched off since.
+            let is_hushed = |now: &Read| now.quietly;
+            let hush = hush || active.reads.all().get(&id).is_some_and(is_hushed);
             let Read {
                 event,
                 quietly,

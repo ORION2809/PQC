@@ -8,7 +8,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use futures_util::future::join_all;
@@ -871,6 +871,61 @@ async fn an_invitation_that_is_over_takes_no_messages_along() {
     bob.sees(&room, "Kept for years").await;
 }
 
+/// The server shows Bob's new laptop an invitation from Carol in place of a chat that he has on his phone. He turns it
+/// down, and nothing that was said in the chat goes by that.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_declines_a_false_invitation_keeps_the_chat() {
+    let Some(server) = server() else { return };
+    let to_laptop = Liar::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, recovery), (_carol, carol_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol")
+    );
+    let room = group(&alice, &[(&bob, &bob_id)]).await;
+    let send = json!({ "room": room, "text": "Kept for years" });
+    alice.run("timeline.send", send).await;
+    bob.sees(&room, "Kept for years").await;
+    sleep(ARRIVED * 2).await;
+    let (place, from, to) = (room.clone(), carol_id.clone(), bob_id.clone());
+    to_laptop.tell(move |_, answer| {
+        if let Some(Value::Array(joined)) = answer.get_mut("joined_rooms") {
+            joined.retain(|one| *one != *place);
+        }
+        let Some(Value::Object(rooms)) = answer.get_mut("rooms") else {
+            return;
+        };
+        let member = |user: &str, name: &str| json!({ "type": "m.room.member", "state_key": user, "sender": from, "content": { "membership": name } });
+        if rooms.contains_key(&place) {
+            let state = [member(&to, "invite"), member(&from, "join")];
+            rooms.insert(place.clone(), json!({ "invite_state": state }));
+        }
+    });
+    let laptop = super::fresh::signs_in(&to_laptop.address, &bob_id, &recovery).await;
+    let is_asked = |list: &Value| {
+        let mut all = list["rooms"].as_array().unwrap().iter();
+        all.any(|one| one["id"] == *room && one["invited"] == true)
+    };
+    laptop
+        .until("the invitation", "rooms.list", json!({}), is_asked)
+        .await;
+    laptop.run("rooms.leave", json!({ "room": room })).await;
+    sleep(ARRIVED * 3).await;
+    bob.sees_whatever_is_missing(&room, "Kept for years").await;
+    // And its key is still in the backup.
+    to_laptop.be_honest();
+    let tablet = super::fresh::signs_in(&server, &bob_id, &recovery).await;
+    let invite = json!({ "room": room, "user": bob_id });
+    alice.run("rooms.invite", invite).await;
+    tablet
+        .until("the next one", "rooms.list", json!({}), is_asked)
+        .await;
+    tablet.run("rooms.accept", json!({ "room": room })).await;
+    tablet
+        .sees_whatever_is_missing(&room, "Kept for years")
+        .await;
+}
+
 /// Alice took Carol out of the group. The server shows Bob an invitation into it from her, although he's in it, and
 /// Carol as somebody who is there again. By accepting it he gets his group back, and not her.
 #[tokio::test(flavor = "multi_thread")]
@@ -1274,4 +1329,91 @@ async fn what_the_server_makes_up_hides_nothing_from_the_search() {
         finds,
     )
     .await;
+}
+
+/// The answer to a removal takes long, and the button is pressed once more. The second try waits for the first one:
+/// a late no to that would say that somebody belongs there whom the other try has put out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_try_to_remove_somebody_waits_for_the_first() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&between.address, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol")
+    );
+    let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
+    let kicks = Arc::new(Mutex::new(Vec::<Instant>::new()));
+    let seen = kicks.clone();
+    between.set(move |request| {
+        if !request.contains("/kick") {
+            return None;
+        }
+        let first = {
+            let mut all = seen.lock().unwrap();
+            all.push(Instant::now());
+            all.len() == 1
+        };
+        // The others go on meanwhile.
+        first.then(|| {
+            tokio::task::block_in_place(|| std::thread::sleep(Duration::from_secs(4)));
+            (403, json!({ "errcode": "M_FORBIDDEN", "error": "no" }))
+        })
+    });
+    let person = json!({ "room": room, "user": bob_id });
+    let first = alice.engine.dispatch("rooms.remove", person.clone());
+    let second = async {
+        sleep(Duration::from_secs(1)).await;
+        alice.engine.dispatch("rooms.remove", person.clone()).await
+    };
+    let (first, second) = tokio::join!(first, second);
+    assert_eq!(first.unwrap_err().code, "forbidden");
+    second.unwrap();
+    let times = kicks.lock().unwrap().clone();
+    assert!(times.len() == 2 && times[1] - times[0] >= Duration::from_secs(4));
+    let text = json!({ "room": room, "text": "Without Bob" });
+    alice.run("timeline.send", text).await;
+    carol.sees(&room, "Without Bob").await;
+    let bobs = bob.messages(&room, "what Bob has", |_| true).await;
+    assert!(find(&bobs, "Without Bob").is_none());
+}
+
+/// The server takes long to delete an account. The app can be locked meanwhile, and once it's unlocked it says that
+/// the account is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_app_locks_while_its_account_is_being_deleted() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let (mut alice, _, _) = register(&between.address, "alice").await;
+    alice
+        .run("app.set_passcode", json!({ "passcode": "271828" }))
+        .await;
+    between.set(|request| {
+        if request.contains("/deactivate") {
+            tokio::task::block_in_place(|| std::thread::sleep(Duration::from_secs(8)));
+        }
+        None
+    });
+    let engine = alice.engine.clone();
+    let deleted = tokio::spawn(async move {
+        let args = json!({ "password": PASSWORD });
+        engine.dispatch("account.delete", args).await
+    });
+    sleep(Duration::from_secs(2)).await;
+    let lock = alice.run("app.lock", json!({}));
+    timeout(Duration::from_secs(5), lock)
+        .await
+        .expect("it waits for the server");
+    assert_eq!(alice.run("app.state", json!({})).await["phase"], "locked");
+    timeout(Duration::from_secs(5), deleted)
+        .await
+        .expect("it still asks the server")
+        .unwrap()
+        .unwrap_err();
+    sleep(Duration::from_secs(8)).await;
+    alice
+        .run("app.unlock", json!({ "passcode": "271828" }))
+        .await;
+    let said = alice.event("account.signed_out_by_server", |_| true).await;
+    assert_eq!(said["was_deleting"], true);
 }

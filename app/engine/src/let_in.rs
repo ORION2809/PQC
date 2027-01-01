@@ -429,6 +429,9 @@ struct Book {
     /// Those whom this user let in. The others in the chat have to hear of it.
     #[serde(default)]
     mine: BTreeSet<OwnedUserId>,
+    /// This user's own words there could be read since they have this identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    own_words_of: Option<String>,
     /// Those whose invitation this user accepted. They also say who is out.
     #[serde(default)]
     hosts: BTreeSet<OwnedUserId>,
@@ -694,6 +697,11 @@ impl Book {
                 .retain(|user, _| !self.only_there(user) || noted.inside.contains_key(user));
         }
         words
+    }
+
+    /// Words that count although their author is out, see `partly`.
+    fn counts_partly(&self, place: &str, name: &String, user: &UserId) -> bool {
+        self.partly.get(place) == Some(name) && !self.went_long_ago(user)
     }
 
     /// What somebody said until then brings in nobody any more.
@@ -1562,8 +1570,12 @@ async fn about_now(room: &Room, user: &UserId) -> u64 {
 }
 
 pub(crate) async fn let_in_at(room: &Room, user: &UserId) -> u64 {
+    all_let_in_at(room).await.get(user).copied().unwrap_or(0)
+}
+
+pub(crate) async fn all_let_in_at(room: &Room) -> BTreeMap<OwnedUserId, u64> {
     let book = load::<Book>(&room.client(), &key(room)).await;
-    book.map_or(0, |book| book.words.at.get(user).copied().unwrap_or(0))
+    book.map(|book| book.words.at).unwrap_or_default()
 }
 
 /// When this user took them out. The server has just written it down, and whoever lets them in again
@@ -1971,6 +1983,7 @@ pub(crate) async fn put_out(room: &Room, user: &UserId) -> Result<Before> {
             out_here: book.out_here.get(user).cloned(),
             unsure: book.out_unsure.remove(user),
             gone: book.words.gone.get(user).copied(),
+            partly: None,
         };
         let often = book.words.inside.get(user).copied();
         let often = often.filter(|_| book.words.has(user));
@@ -1980,6 +1993,8 @@ pub(crate) async fn put_out(room: &Room, user: &UserId) -> Result<Before> {
         }
         book.words.put_out(user);
         book.words.went(user, at);
+        // Or they and the server could still bring in whomever they like.
+        before.partly = book.partly.remove(user.as_str());
         let user = user.to_owned();
         book.half_out.insert(user.clone(), came);
         let out = Out {
@@ -2005,13 +2020,25 @@ type Asked = (u64, OwnedUserId, OwnedRoomId, OwnedUserId, Instant);
 static ASKING: std::sync::Mutex<Vec<Asked>> = std::sync::Mutex::new(Vec::new());
 
 impl Asking {
-    pub(crate) fn begin(room: &Room, user: &UserId) -> Self {
+    /// Not while an earlier try for the same person still waits for its answer: a late no to that would
+    /// take back what a yes to this one has done. Returns whether there was one.
+    pub(crate) async fn begin(room: &Room, user: &UserId) -> (Self, bool) {
         static NUMBER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let number = NUMBER.fetch_add(1, Ordering::Relaxed);
         let (own, id) = (room.own_user_id().to_owned(), room.room_id().to_owned());
-        let one = (number, own, id, user.to_owned(), Instant::now());
-        ASKING.lock().expect("not poisoned").push(one);
-        Self(number)
+        let mut waited = false;
+        loop {
+            {
+                let mut all = ASKING.lock().expect("not poisoned");
+                let is_same = |one: &Asked| one.1 == own && one.2 == id && one.3 == user;
+                if !all.iter().any(is_same) {
+                    all.push((number, own, id, user.to_owned(), Instant::now()));
+                    return (Self(number), waited);
+                }
+            }
+            waited = true;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
     }
 
     fn all_in(room: &Room) -> Vec<OwnedUserId> {
@@ -2037,6 +2064,7 @@ pub(crate) struct Before {
     out_here: Option<Out>,
     unsure: Option<u64>,
     gone: Option<u64>,
+    partly: Option<String>,
 }
 
 /// The server says no: this user isn't an admin any more, for example.
@@ -2058,6 +2086,9 @@ pub(crate) async fn take_back(room: &Room, user: &UserId, before: Before) -> Res
             Some(out) => book.out_here.insert(user.to_owned(), out),
             None => book.out_here.remove(user),
         };
+        if let Some(partly) = before.partly.filter(|_| !is_out_anyway) {
+            book.partly.entry(user.to_string()).or_insert(partly);
+        }
         if let Some(unsure) = before.unsure.filter(|_| !is_out_anyway) {
             book.out_unsure.insert(user.to_owned(), unsure);
         }
@@ -2158,7 +2189,7 @@ impl Going {
     pub(crate) fn begin(active: &Arc<Active>, room: &Room, user: &UserId) -> Self {
         let place = (room.room_id().to_owned(), user.to_owned());
         let mut all = active.taking_out.lock().expect("not poisoned");
-        all.insert(place.clone());
+        all.push(place.clone());
         Self(Arc::downgrade(active), place)
     }
 }
@@ -2167,7 +2198,10 @@ impl Drop for Going {
     fn drop(&mut self) {
         if let Some(active) = self.0.upgrade() {
             let mut all = active.taking_out.lock().expect("not poisoned");
-            all.remove(&self.1);
+            // Somebody else's try, or a later one of the same person, goes on.
+            if let Some(at) = all.iter().position(|one| *one == self.1) {
+                all.swap_remove(at);
+            }
         }
     }
 }
@@ -2509,6 +2543,9 @@ async fn note_who_is_out(
                 book.said_so.insert(user.clone());
             } else {
                 book.stay.remove(user);
+                if *may {
+                    book.partly.remove(user.as_str());
+                }
             }
             let is_own = sender == room.own_user_id() && user != sender;
             // Whoever goes doesn't know how often others say that they came.
@@ -2545,7 +2582,7 @@ async fn note_who_is_out(
     Ok(after.words != before.words)
 }
 
-async fn left(room: &Room, user: &UserId, time: u64) -> Result<()> {
+async fn left(room: &Room, user: &UserId, by: &UserId, time: u64) -> Result<()> {
     let own = room.own_user_id();
     let (with, is_whole) = who_is_there(room, user).await?;
     change(room, |book| {
@@ -2557,6 +2594,9 @@ async fn left(room: &Room, user: &UserId, time: u64) -> Result<()> {
         }
         book.said_so.remove(user);
         book.stay.remove(user);
+        if by != user {
+            book.partly.remove(user.as_str());
+        }
         book.words.left_at(user, time);
         book.words.went(user, time.min(right_now() + CLOCKS_DIFFER));
         book.is_out_anyway(user, |words| words.left_at(user, time));
@@ -3007,7 +3047,7 @@ async fn learn_from(
         let next = all.iter().position(|(place, user, signed)| {
             user == own
                 || book.words.has(user)
-                || book.partly.get(place) == Some(&signed.name()) && !book.went_long_ago(user)
+                || book.counts_partly(place, &signed.name(), user)
                 || left.is_some_and(|(gone, _)| gone == user)
         });
         let Some(next) = next else { break };
@@ -3127,6 +3167,15 @@ async fn learn_from(
         };
         let are_there = everyone_there(room).await?;
         book = change(room, |book| {
+            // The server was asked something meanwhile, and answered when it liked. By now somebody can have
+            // taken them out.
+            if user != own
+                && left.is_none_or(|(gone, _)| gone != user)
+                && !book.words.has(&user)
+                && !book.counts_partly(&place, &signed.name(), &user)
+            {
+                return;
+            }
             if let Some((named, may)) = named {
                 // Somebody who may says it as well.
                 if may && user != own {
@@ -3164,6 +3213,7 @@ async fn learn_from(
             }
             for (out, may) in took_out {
                 if may {
+                    book.partly.remove(out.as_str());
                     let often = said.words.outside.get(&out).copied().unwrap_or(0);
                     if user != own {
                         book.is_out_anyway(&out, |words| words.out_after(&out, often));
@@ -4261,6 +4311,12 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
         Some(said) => said.read(room, own).await,
         None => None,
     };
+    if said.is_some()
+        && let fingerprint @ Some(_) = crate::trust::own_fingerprint(&room.client()).await?
+        && book.own_words_of != fingerprint
+    {
+        change(room, |book| book.own_words_of = fingerprint).await?;
+    }
     let (mut names_it, mut pictures_it) = (book.named_here, book.pictured_here);
     book.named_here |= name_is_lost;
     book.pictured_here |= picture_is_lost;
@@ -4491,7 +4547,8 @@ impl Engine {
                             .contains(&event.content.membership)
                     {
                         let time = event.origin_server_ts.get().into();
-                        if let Err(error) = left(&room, &event.state_key, time).await {
+                        if let Err(error) = left(&room, &event.state_key, &event.sender, time).await
+                        {
                             tracing::warn!("It isn't noted who left a chat: {error}");
                         }
                     }
@@ -4661,7 +4718,14 @@ impl Engine {
         let words = all_words(room).await?;
         let own = room.own_user_id();
         let is_lost = match words.get(own) {
-            Some(words) => words.read(room, own).await.is_none(),
+            // Without that the server has put something else there, and this user's yes would count for everybody.
+            Some(words) => {
+                let book: Book = load(&room.client(), &key(room)).await?;
+                let now = crate::trust::own_fingerprint(&room.client()).await?;
+                words.read(room, own).await.is_none()
+                    && (book.own_words_of.is_none() || book.own_words_of != now)
+                    && crate::trust::has_started_over(&room.client()).await?
+            }
             None => false,
         };
         change(room, |book| {

@@ -787,6 +787,13 @@ impl Engine {
 
     async fn is_with_somebody_blocked(&self, active: &Active, open: &OpenCall) -> bool {
         let Ok(blocked) = crate::blocked::people(&active.client).await else {
+            // It's asked again with the next look, and that one comes soon.
+            let look = open.look.clone();
+            let task = tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                look.notify_one();
+            });
+            keep(open, task.abort_handle());
             return false;
         };
         if blocked.is_empty() {
@@ -1137,8 +1144,18 @@ impl Engine {
         for member in &members {
             if !changed.contains_key(&member.user) {
                 let is_changed = self.is_changed_among(&open.room, &wrong, &member.user);
-                let is_changed = tokio::time::timeout_at(until, is_changed).await;
-                changed.insert(member.user.clone(), is_changed.unwrap_or(false));
+                let is_changed = match tokio::time::timeout_at(until, is_changed).await {
+                    Ok(is_changed) => is_changed,
+                    // Another member can have used up the time. What is known here needs no answer.
+                    Err(_) => {
+                        member.user != open.room.own_user_id()
+                            && self
+                                .identity_changed(&active.client, &member.user)
+                                .await
+                                .unwrap_or(true)
+                    }
+                };
+                changed.insert(member.user.clone(), is_changed);
             }
             shown.push(json!({
                 "user": member.user, "device": member.device, "identity": member.identity(),
@@ -1354,6 +1371,22 @@ impl Engine {
                 let look = encryption.request_user_identity(&member.user);
                 let _ = tokio::time::timeout_at(until, look).await;
                 device = known(&member).await;
+                // The answer can have shown somebody else, who approved that device.
+                let is_changed = self.is_changed_among(&open.room, &wrong, &member.user);
+                let is_changed = tokio::time::timeout_at(until, is_changed).await;
+                is_late |= is_changed.is_err();
+                if is_changed.unwrap_or(true) {
+                    device = None;
+                }
+            }
+            // So can the news that come by themselves, between that look and the device.
+            if member.user != open.room.own_user_id()
+                && self
+                    .identity_changed(&active.client, &member.user)
+                    .await
+                    .unwrap_or(true)
+            {
+                device = None;
             }
             match device {
                 Some(device)

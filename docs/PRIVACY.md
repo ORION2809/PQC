@@ -31,7 +31,8 @@ that folder, and the file goes when it's closed, or a little later.
 
 Notifications only say that there's something new. Whoever lets them show names and messages gives these
 words to the system. Windows and macOS keep them until they're cleared there, also when the message is
-deleted or the person signs out. On Linux and on phones the app takes them back, also when it's locked.
+deleted or the person signs out. On Linux and on phones the app takes them back while it runs, also when it's locked. On a phone they stay
+when the app is closed by hand or by the system, until it's opened again.
 An Android phone whose owner has switched on the notification history keeps them there for a day all the same.
 
 Pictures of people and groups that this device has shown stay on it, encrypted, until the person signs out, also when the chat
@@ -65,7 +66,8 @@ one name after the other for long enough, can find out which names are taken.
 
 A server set up with [hosting/](../hosting) deletes messages and files 30 days after they were sent,
 whether everyone has them or not. The devices keep theirs until they're signed out, except for files that nobody opened in that time, if they're large or very many came at once. What somebody deletes, or what
-disappears, goes from the devices at once. Its locked text goes from the server about a day later, once the device that
+disappears, goes from the devices once the app runs there with a connection. One that is away for longer than these 30 days can
+keep a message that somebody else deleted. Its locked text goes from the server about a day later, once the device that
 wrote it has been online, and after the 30 days at the latest, as a locked file does. The nightly copies of the database are two
 days old at most, and the one from before an update three days. Keys that waited, locked, for a device that was away
 stay a day or two longer than messages. So after 36 days nothing that anyone sent is left, in any copy. If no new copy can be made, because the disk

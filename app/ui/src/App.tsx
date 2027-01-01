@@ -7,11 +7,11 @@ import { Home } from './screens/Home'
 import { Approve, Closed, Damaged, Lock, Recovery, SignInAgain, Welcome } from './screens/Start'
 import { BlockedBefore, NewDevices } from './screens/Settings'
 import { VerificationDialog } from './screens/Verify'
-import { Confirm, Mark, Toasts } from './parts/basics'
+import { Button, Confirm, Dialog, Mark, Toasts } from './parts/basics'
 import { Boundary, Failed } from './parts/Boundary'
 import { useAutoLock } from './lock'
 import { useNotifications } from './notifications'
-import { app, attempt, beingWritten, connection, readAlong, refusedToday, recoveryInSettings, recoveryKept, recoveryLater, refresh, say, textSize, theme, today, usePart, useStore, wouldLose } from './store'
+import { app, attempt, beingWritten, connection, readAlong, refusedToday, recoveryInSettings, recoveryKept, recoveryLater, refresh, say, textSize, theme, today, usePart, useStore, wentBack, wouldLose } from './store'
 import { ENDS_WITH_WINDOW, inShell, whenClosed } from './system'
 
 /** In a new day and in another time zone, whatever shows a time is written anew. Nobody loses what they're filling in. */
@@ -60,6 +60,7 @@ export function App() {
       <Boundary instead={() => null}><Closing /></Boundary>
       <Boundary instead={() => null}><VerificationDialog /></Boundary>
       <Boundary instead={() => null}><NewDevices /></Boundary>
+      <Boundary instead={() => null}><WentBack phase={state.phase} /></Boundary>
       <Boundary instead={() => null}><BlockedBefore /></Boundary>
       <Boundary instead={() => null}><ReadAlong /></Boundary>
       <Toasts />
@@ -81,8 +82,23 @@ function ReadAlong() {
       readAlong.set(null)
     }}>
       <p>Something between this device and {server} opens the encrypted connection. That can be a company’s network, a virus scanner, or a server that made its certificate itself. Nacre doesn’t connect like this unless you say so.</p>
-      <p>Whoever it is would see what the server sees: your password when you type it, names, and who writes to whom and when. Your messages and calls stay closed to them. It holds until you sign out.</p>
+      <p>Whoever it is would see what the server sees: your password when you type it, names, and who writes to whom and when. They can’t read your messages or hear your calls, but with the password they could have your chats deleted. It holds until you sign out.</p>
     </Confirm>
+  )
+}
+
+/** The only sign of a copy in other hands, so nobody has to read it within seconds. */
+function WentBack({ phase }: { phase: string }) {
+  if (!useStore(wentBack) || phase !== 'ready') return null
+  const close = () => {
+    wentBack.set(false)
+    run('account.heard_it_went_back').catch(() => {})
+  }
+  return (
+    <Dialog sudden title="Is Nacre in use twice?" footer={<Button look="main" onClick={close}>I’ve read it</Button>}>
+      <p>This app was put back to an older state, or a second copy of it is in use.</p>
+      <p>If you copied or restored nothing, somebody may have your chats: change your password, sign out here, sign in again as a new device, and get new keys with “Someone saw my recovery key” in the settings.</p>
+    </Dialog>
   )
 }
 

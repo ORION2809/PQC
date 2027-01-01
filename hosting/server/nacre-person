@@ -177,7 +177,49 @@ if what == "again":
 user = who if who.startswith("@") else f"@{who}:{name}"
 if user not in people:
     sys.exit(f"{user} has no account here. sudo nacre-person shows who has.")
+
+
+def led_alone_by(user):
+    """What the groups are called in which nobody else could let anybody in, or make anybody an admin, once this person is out."""
+    at.execute(
+        "SELECT c.room_id, c.type, c.state_key, j.json FROM current_state_events AS c JOIN event_json AS j USING (event_id)"
+        " WHERE (c.type = 'm.room.member' AND c.membership = 'join' OR c.state_key = ''"
+        " AND c.type IN ('m.room.create', 'm.room.power_levels', 'm.room.name'))"
+        " AND c.room_id IN (SELECT room_id FROM current_state_events WHERE type = 'm.room.member' AND state_key = %s AND membership = 'join')",
+        (user,),
+    )
+    groups = {}
+    for room, kind, key, event in at.fetchall():
+        groups.setdefault(room, {}).setdefault(kind, {})[key] = json.loads(event)
+    for group in groups.values():
+        made, roles, called = ((group.get(kind) or {}).get("") or {} for kind in ("m.room.create", "m.room.power_levels", "m.room.name"))
+        levels, about = roles.get("content") or {}, made.get("content") or {}
+        # From the twelfth kind of room on, whoever made it can do everything, and no list says so.
+        makers = {made.get("sender"), *(about.get("additional_creators") or [])} if str(about.get("room_version", 1)) not in map(str, range(12)) else set()
+        needs = (levels.get("events") or {}).get("m.room.power_levels", levels.get("state_default", 50))
+
+        def leads(one):
+            return one in makers or (levels.get("users") or {}).get(one, levels.get("users_default", 0)) >= needs
+
+        others = group["m.room.member"].keys() - {user}
+        # Where only one stays, there's nobody to let in by then.
+        if len(others) > 1 and leads(user) and not any(map(leads, others)):
+            name = (called.get("content") or {}).get("name")
+            yield "".join(one for one in name if one.isprintable())[:80] if isinstance(name, str) and name else f"one without a name, with {len(others)} others"
+
+
 if what == "remove" and sure != "--yes":
+    try:
+        alone = list(led_alone_by(user))
+    # Whoever breaks into Synapse can write anything into it, and nobody would get removed any more.
+    except Exception as error:
+        alone = []
+        print(f"It can't be told whether groups are left without an admin: {type(error).__name__}")
+    if alone:
+        print("These groups are left without an admin for good. In the app, under the group's name, they can make somebody else one first:")
+        print("\n".join(f"    {one}" for one in alone[:50]))
+        if len(alone) > 50:
+            print(f"    and {len(alone) - 50} more")
     print(f"{user} is taken out of all chats, and their devices delete what they hold. This can't be taken back.")
     try:
         said = input("Type the name once more to go on: ").strip()

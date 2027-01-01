@@ -69,6 +69,8 @@ export type Call = {
   screen: boolean
   seats: Seat[]
   small: boolean
+  /** Somebody in the call, or whoever has a device of this person, is connected with one that isn't shown. */
+  unseen?: boolean
 }
 
 sendEvenly()
@@ -342,7 +344,8 @@ const PATIENCE = 30_000
  * first one passes them on. What counts is how long each person was there like that, whatever name the device has.
  */
 function strangers(room: Room) {
-  const look = whoStays(PATIENCE)
+  // For the whole call: whoever runs the server could break the line before that time is over, again and again.
+  const { look, withMore } = (watched ??= { look: whoStays(PATIENCE), withMore: new Set<string>() })
   // A clock that somebody sets meanwhile would accuse people, or hold a true warning back.
   let before = performance.now()
   return () => {
@@ -350,6 +353,8 @@ function strangers(room: Room) {
     before = performance.now()
     const there = new Set(room.state === 'connected' ? [...room.remoteParticipants.values()].filter((one) => !belongs(one)).map((one) => userOf(one.identity)) : [])
     const stays = look(there, new Set([...members].map(userOf)), passed)
+    if (stays?.isIn) withMore.add(stays.user)
+    if (room.state === 'connected') isUnseen('theirs', [...withMore].some((one) => there.has(one)))
     if (!stays) return
     const { user, isIn } = stays
     const who = call.get()?.names[user] ?? user
@@ -361,6 +366,14 @@ function strangers(room: Room) {
 const COMES_IN = 10_000
 /** Whether this person knows that another device of theirs is in this call without being connected. */
 let toldOfMine = false
+const unseen = { theirs: false, mine: false }
+let watched: { look: ReturnType<typeof whoStays>; withMore: Set<string> } | null = null
+/** As long as it lasts, the call doesn't show that only those who are in it hear it. */
+function isUnseen(whose: 'theirs' | 'mine', now: boolean) {
+  if (unseen[whose] === now) return
+  unseen[whose] = now
+  call.set((value) => value && { ...value, unseen: unseen.theirs || unseen.mine })
+}
 /** Says who of the members isn't connected. They have the keys all the same, so they're shown. */
 function absent(room: Room) {
   const since = new Map<string, number>()
@@ -372,6 +385,7 @@ function absent(room: Room) {
     const now = missing.filter((one) => performance.now() - since.get(one)! > COMES_IN)
     // Only the others see it there, and it can have been taken from this person.
     const mine = call.get()?.direct && missing.find((one) => performance.now() - since.get(one)! > 3 * COMES_IN && userOf(one) === userOf(room.localParticipant.identity))
+    isUnseen('mine', Boolean(mine))
     if (mine && !toldOfMine) {
       toldOfMine = true
       say('Another device of yours is in this call, but not connected as it should be. It may hear and see everything. If you don’t have it any more, remove it in Settings under Devices.', 'error')
@@ -1208,6 +1222,8 @@ async function hangUp() {
   missing.clear()
   members = new Set()
   away = new Set()
+  unseen.theirs = unseen.mine = false
+  watched = null
   call.set(null)
   await drop()
 }

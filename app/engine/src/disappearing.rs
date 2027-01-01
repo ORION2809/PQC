@@ -68,6 +68,9 @@ pub(crate) struct Ending {
     /// The end by the server's clock, for when this device's clock was set meanwhile.
     #[serde(default)]
     there: Option<u64>,
+    /// How far the server's clock was ahead of the one here when this was written down, in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ahead: Option<i64>,
     /// Since when this device's clock says that it's over and the server's doesn't.
     #[serde(default)]
     doubt: Option<u64>,
@@ -82,13 +85,34 @@ pub(crate) struct Ending {
     told: bool,
 }
 
+/// How far the server's clock is ahead, for an [`Ending`] of a message that was written then.
+///
+/// If whoever wrote it had the same time as this device, a server that is off by hours has just begun with that.
+fn ahead_for(written: Option<u64>) -> i64 {
+    unless_they_agree(now(), written, crate::clock::usually_ahead())
+}
+
+fn unless_they_agree(now: u64, written: Option<u64>, ahead: i64) -> i64 {
+    const SOON: u64 = 5 * 60 * 1000;
+    let agree = written.is_some_and(|written| written.abs_diff(now) < SOON);
+    if agree && ahead.unsigned_abs() > GRACE {
+        0
+    } else {
+        ahead
+    }
+}
+
 impl Ending {
     /// Whether the server's clock says that it's over too, or nobody has to ask it.
-    fn agrees(&self, there: Option<u64>) -> bool {
+    ///
+    /// Not if it says so only because it went on by hours since the message came. A server could empty what nobody
+    /// has read yet with one false time, and have the writer's own app delete it for everybody.
+    fn agrees(&self, now: u64, there: Option<u64>) -> bool {
         // The clocks differ a little, and the server tells its time in whole seconds.
         const A_LITTLE: u64 = 60_000;
         let Some(end) = self.there else { return true };
-        there.is_some_and(|there| end <= there + A_LITTLE)
+        let as_then = self.ahead.map(|ahead| now.saturating_add_signed(ahead));
+        there.is_some_and(|there| end <= as_then.unwrap_or(there).min(there) + A_LITTLE)
     }
 
     /// Whether it's over whatever this device's clock shows. Whoever holds the device could set that back, and
@@ -106,7 +130,7 @@ impl Ending {
     /// A clock that jumps twice would end that day at once. So the app has to have run for an hour as well since it
     /// began to doubt, which is `ran`.
     fn is_doubtful(&mut self, now: u64, there: Option<u64>, latest: u64, ran: Duration) -> bool {
-        if self.emptied || self.agrees(there) || self.is_surely_over(latest) {
+        if self.emptied || self.agrees(now, there) || self.is_surely_over(latest) {
             return false;
         }
         // If it's set back a little, that's another day.
@@ -687,8 +711,26 @@ impl Engine {
 impl Active {
     /// This device's clock was set, or the server's was heard for the first time. What ends then can end
     /// earlier. That it isn't over yet, the server's clock says anyway.
-    pub(crate) async fn reckon_endings_anew(&self) {
+    ///
+    /// `set_back` is by how much, in milliseconds. Without that the messages would stay for so much longer, see
+    /// [`Ending::agrees`]. That it was set forward can't be told from a device that slept.
+    pub(crate) async fn reckon_endings_anew(&self, set_back: i64) {
         self.change_endings(|all| {
+            if set_back > 0 {
+                let set = |(id, one): (&Which, &Ending)| {
+                    let ahead = Some(one.ahead?.saturating_add(set_back));
+                    Some((
+                        id.1.clone(),
+                        Ending {
+                            ahead,
+                            ..one.clone()
+                        },
+                    ))
+                };
+                for (id, ending) in all.iter().filter_map(set).collect::<Vec<_>>() {
+                    all.insert(id, ending);
+                }
+            }
             let earlier = |((_, id), ending): (&Which, &Ending)| {
                 let at = crate::clock::here(ending.there?);
                 let ending = ending.clone();
@@ -756,6 +798,7 @@ impl Active {
             return;
         };
         (ending.at, ending.there) = (at, Some(there));
+        ending.ahead = Some(ahead_for(None));
         (ending.unclear, ending.doubt) = (false, None);
         self.put_ending(&ending.room, id, Some(ending.clone()))
             .await;
@@ -779,6 +822,7 @@ impl Active {
             emptied: false,
             edits: vec![],
             there: Some(there),
+            ahead: Some(ahead_for(None)),
             doubt: None,
             unclear: crate::clock::is_far_off(),
             untold: false,
@@ -810,6 +854,7 @@ impl Active {
             emptied: false,
             edits: vec![],
             there: Some(there + seconds * 1000),
+            ahead: Some(ahead_for(json[WRITTEN].as_u64())),
             doubt: None,
             unclear: crate::clock::is_far_off(),
             untold: false,
@@ -838,6 +883,7 @@ impl Active {
             emptied: false,
             edits: vec![],
             there: None,
+            ahead: None,
             doubt: None,
             unclear: false,
             untold: false,
@@ -903,6 +949,7 @@ impl Active {
             emptied: false,
             edits: vec![],
             there: None,
+            ahead: None,
             doubt: None,
             unclear: false,
             untold: false,
@@ -1008,6 +1055,7 @@ mod tests {
             emptied: false,
             edits: vec![],
             there: Some(end),
+            ahead: Some(0),
             doubt: None,
             unclear: false,
             untold: false,
@@ -1044,6 +1092,21 @@ mod tests {
                 .clone()
                 .is_doubtful(real, None, end + 2 * DAY, moment)
         );
+        // The server's clock went on by a day all at once, and then it's over at the same time for both.
+        let early = end - 20 * 60 * 60 * 1000;
+        let mut jumped = ending.clone();
+        jumped.doubt = None;
+        assert!(jumped.is_doubtful(early, Some(early + DAY), early + DAY, long));
+        // This device's clock was behind by that from the beginning.
+        let mut behind = ending.clone();
+        (behind.doubt, behind.ahead) = (None, Some(DAY as i64));
+        assert!(!behind.is_doubtful(early, Some(early + DAY), early + DAY, long));
+        // Nor was it if the server began with that right before the message came: the two who write have the same time.
+        let (now, day) = (early, DAY as i64);
+        assert_eq!(unless_they_agree(now, Some(now - 1_000), day), 0);
+        assert_eq!(unless_they_agree(now, Some(now + DAY), day), day);
+        assert_eq!(unless_they_agree(now, None, day), day);
+        assert_eq!(unless_they_agree(now, Some(now), 60_000), 60_000);
         // Not if it was reckoned with a clock that was wrong by days.
         ending.unclear = true;
         assert!(!ending.is_surely_over(end + 2 * DAY));

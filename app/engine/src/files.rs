@@ -427,6 +427,12 @@ struct Named {
     small: bool,
 }
 
+/// Faces and pictures of groups aren't encrypted, and belong to no message. All others have to, or nothing would take
+/// them away again: whoever sends one can describe it in another way each time.
+fn is_new_from_a_message(file: &MediaSource, fetched: u64) -> bool {
+    matches!(file, MediaSource::Encrypted(_)) && fetched > 0
+}
+
 fn everything_in(message: &MessageType) -> Vec<Named> {
     // The interface gets the same description, so read it the same way.
     let file = crate::timeline::message_json(message)["file"].take();
@@ -758,11 +764,12 @@ impl Engine {
         if !enough {
             let claimed = active.is_claimed(file).await;
             let (result, fetched) = active.fetch_once(one.source.clone(), most).await;
-            if claimed {
-                active.forget_if_unclaimed(file).await;
-            }
+            let gone = (claimed || is_new_from_a_message(file, fetched))
+                && active.forget_if_unclaimed(file).await;
             active.add_to_today(one.from.clone(), fetched).await;
             match result {
+                // Nothing would take it away with its message. It's fetched when somebody opens it.
+                Ok(_) if gone => return self.is_here(active, file).await,
                 Ok(_) if is_cached(&active.client, &one.source).await => {
                     return self.is_here(active, file).await;
                 }
@@ -829,7 +836,7 @@ impl Engine {
         let most = at_most(&source, size, unasked);
         let claimed = active.is_claimed(&source).await;
         let (bytes, fetched) = active.fetch_once(source.clone(), most).await;
-        if claimed {
+        if claimed || is_new_from_a_message(&source, fetched) {
             active.forget_if_unclaimed(&source).await;
         }
         if unasked {
@@ -1198,11 +1205,19 @@ impl Active {
     }
 
     /// Its message was deleted, or ended, while the file was on its way.
-    async fn forget_if_unclaimed(&self, file: &MediaSource) {
+    /// Says whether it's gone.
+    async fn forget_if_unclaimed(&self, file: &MediaSource) -> bool {
         let _guard = self.files.owners.lock().await;
-        if !self.is_claimed(file).await {
+        let key = format!("{CAME_WITH}{}", name(file));
+        // What can't be read right now says nothing.
+        let unclaimed = matches!(
+            self.saved_for_sure::<CameWith>(key.as_bytes()).await,
+            Ok(None)
+        );
+        if unclaimed {
             remove(&self.client, file).await;
         }
+        unclaimed
     }
 
     /// Says whether all of them are gone.

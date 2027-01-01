@@ -7,6 +7,13 @@ let below: Place | null = null
 
 const REGIONS = '.details, .timeline, .chat-list, .dialog-body, .conversation'
 
+/** A button that was busy can be pressed again: the browser took the keyboard from it, and doesn't give it back. */
+export function giveBack(to?: Element | null) {
+  const element = last?.element as HTMLButtonElement | undefined
+  if (!element?.isConnected || element.disabled || (to && element !== to) || document.activeElement !== document.body) return
+  element.focus({ preventScroll: true })
+}
+
 if (typeof addEventListener === 'function') {
   addEventListener('focusin', (event) => {
     const element = event.target as Element

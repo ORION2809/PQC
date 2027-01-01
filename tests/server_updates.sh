@@ -221,7 +221,9 @@ as_synapse -c "update users set deactivated = 1, password_hash = null where name
 # And what a break-in left holds on to the database, and hides the tables from whoever puts it back.
 runuser -u postgres -- psql -qX -c 'alter role synapse set search_path = nowhere'
 as_synapse -c 'select pg_sleep(3600)' > /dev/null 2>&1 &
-nacre-restore | tee /tmp/said
+nacre-restore < /dev/null && exit 1
+is "$(as_synapse -c 'select one from public.mark')" "after it" "without a yes nacre-restore changes nothing"
+nacre-restore --yes | tee /tmp/said
 nacre-check
 is "$(as_synapse -c 'select one from public.mark')" "before the copy" "nacre-restore goes back to the newest copy"
 is "$(has "$code")" 0 "with no invite code that somebody has used since"
@@ -235,7 +237,7 @@ systemctl stop synapse
 runuser -u postgres -- psql -qX -c 'alter database synapse rename to elsewhere'
 nacre-update again && exit 1
 is "$(database)" "" "a server whose database is gone doesn't begin with an empty one"
-nacre-restore
+echo yes | nacre-restore
 nacre-check
 is "$(as_synapse -c 'select one from public.mark')" "before the copy" "and nacre-restore brings back the newest copy"
 # What Synapse can write may not become a part of its program.

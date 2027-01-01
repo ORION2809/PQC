@@ -674,15 +674,8 @@ async fn redact_own_event(
 ) -> Result<(), crate::Error> {
     let config = RequestConfig::new().disable_retry();
     let event = room.event(event_id, Some(config)).await?;
-    let there = event.raw().get_field::<serde_json::Value>("content").ok().flatten();
-    let same = match (&there, &content.deserialize_as_unchecked()?) {
-        (Some(serde_json::Value::Object(there)), serde_json::Value::Object(ours)) => {
-            ours.iter().all(|(key, value)| there.get(key) == Some(value))
-        }
-        _ => false,
-    };
 
-    if same && event.sender().as_deref() == Some(room.own_user_id()) {
+    if is_what_was_sent(room, &event, content)? {
         // This device may not have it under that ID yet.
         #[cfg(feature = "post-quantum")]
         let signed = room.sign_deletion_of(event_id, &event).await;
@@ -694,6 +687,68 @@ async fn redact_own_event(
     }
 
     Ok(())
+}
+
+/// Whether this event of the server is the one that this device sent.
+fn is_what_was_sent(
+    room: &Room,
+    event: &TimelineEvent,
+    content: &Raw<AnyMessageLikeEventContent>,
+) -> Result<bool, crate::Error> {
+    let there = event.raw().get_field::<serde_json::Value>("content").ok().flatten();
+    let ours = content.deserialize_as_unchecked()?;
+    let same = there.is_some_and(|there| says_the_same(&there, &ours));
+    Ok(same && event.sender().as_deref() == Some(room.own_user_id()))
+}
+
+fn says_the_same(there: &serde_json::Value, ours: &serde_json::Value) -> bool {
+    // What the app adds can be another thing in each try: that it goes out late, or a
+    // new name. The server can have taken the first one, and its answer got lost.
+    match (there, ours) {
+        (serde_json::Value::Object(there), serde_json::Value::Object(ours)) => ours
+            .iter()
+            .filter(|(key, _)| !key.starts_with("io.github.orion2809."))
+            .all(|(key, value)| there.get(key) == Some(value)),
+        _ => false,
+    }
+}
+
+/// The server names the event that it made of a message. Before an edit or a
+/// reaction that waited for that goes out under the name: it can be the name of
+/// another one, and everybody would see that one changed. `None` if it can't be
+/// said right now.
+async fn is_the_one_sent(room: &Room, parent: &SentRequestKey, waits: bool) -> Option<bool> {
+    let SentRequestKey::Event { event_id, event: content, .. } = parent else {
+        return Some(true);
+    };
+    let here = match room.client().event_cache() {
+        Some(event_cache) => match event_cache.room(room.room_id()).await {
+            Ok((cache, _handles)) => cache.find_event(event_id).await.ok().flatten(),
+            Err(_) => None,
+        },
+        None => None,
+    };
+    let event = match here {
+        Some(event) => event,
+        None if waits => return None,
+        None => match timeout(room.event(event_id, None), MESSAGE_WITHIN).await {
+            Ok(Ok(event)) => event,
+            Ok(Err(error)) if !is_recoverable(&error) => {
+                // Nothing is there that could be changed.
+                debug!("the server doesn't have what it says it took: {error}");
+                return Some(true);
+            }
+            _ => return None,
+        },
+    };
+    // What was changed since, or deleted, isn't the same any more.
+    match is_what_was_sent(room, &event, content) {
+        Ok(is_it) => Some(is_it),
+        Err(error) => {
+            warn!("couldn't compare what was sent: {error}");
+            Some(false)
+        }
+    }
 }
 
 fn tried_key(transaction_id: &TransactionId) -> Vec<u8> {
@@ -1106,7 +1161,7 @@ impl RoomSendQueue {
                     continue;
                 }
 
-                queue.mark_as_not_being_sent(&txn_id).await;
+                queue.mark_as_not_being_sent(&txn_id, Duration::ZERO).await;
 
                 match result {
                     Err(err) if is_recoverable(&err) => {
@@ -1441,7 +1496,7 @@ impl RoomSendQueue {
                 {
                     debug!(txn_id = %txn_id, "the server already has this reaction, dropping it");
 
-                    queue.mark_as_not_being_sent(&txn_id).await;
+                    queue.mark_as_not_being_sent(&txn_id, Duration::ZERO).await;
 
                     match queue.remove(&txn_id).await {
                         Ok(true) => send_update(
@@ -1483,7 +1538,9 @@ impl RoomSendQueue {
 
                         // In this case, we intentionally keep the request in
                         // the queue, but mark it as not being sent anymore.
-                        queue.mark_as_not_being_sent(&txn_id).await;
+                        let said_no = err.as_client_api_error().is_some();
+                        let more = if said_no { REFUSED } else { Duration::ZERO };
+                        queue.mark_as_not_being_sent(&txn_id, more).await;
 
                         // Let observers know about a failure _after_ we've
                         // marked the item as not being sent anymore. Otherwise,
@@ -1975,6 +2032,9 @@ impl Bells {
 /// then, and “that was yesterday” belongs behind its photo.
 const FILE_GOES_FIRST: Duration = Duration::from_secs(8);
 
+/// A server that takes messages and no files says so at once, each time.
+const REFUSED: Duration = Duration::from_secs(3);
+
 /// What a task of a room does next.
 enum Next {
     Send(QueuedRequest, Option<oneshot::Receiver<()>>),
@@ -2015,9 +2075,9 @@ impl BeingSentInfo {
 #[derive(Default)]
 struct BeingSent(
     Vec<BeingSentInfo>,
-    /// When each request was first tried. On a line that breaks again and again a file begins anew
-    /// every few seconds.
-    HashMap<OwnedTransactionId, Instant>,
+    /// For how long each file was on its way before, without the time in which nothing could be sent. On a
+    /// line that breaks again and again it begins anew every few seconds.
+    HashMap<OwnedTransactionId, Duration>,
 );
 
 impl BeingSent {
@@ -2027,6 +2087,12 @@ impl BeingSent {
 
     fn has(&self, transaction_id: &TransactionId) -> bool {
         self.get(transaction_id).is_some()
+    }
+
+    /// For how long a file has been on its way, with all its tries.
+    fn took(&self, transaction_id: &TransactionId) -> Duration {
+        let now = self.get(transaction_id).map(|info| info.since.elapsed());
+        self.1.get(transaction_id).copied().unwrap_or_default() + now.unwrap_or_default()
     }
 
     fn take(&mut self, transaction_id: &TransactionId) -> Option<BeingSentInfo> {
@@ -2190,20 +2256,17 @@ impl QueueStorage {
                     return Ok(Next::Nothing);
                 }
                 // Not always the first one: an older file can be tried again meanwhile.
-                let files = queued_requests.iter().filter(|request| is_file(request));
-                let since = files
-                    .filter_map(|file| guard.being_sent.get(&file.transaction_id))
-                    .map(|info| info.since)
-                    .min();
-                let Some(since) = since else {
+                let files = || queued_requests.iter().filter(|request| is_file(request));
+                let took = files().map(|file| guard.being_sent.took(&file.transaction_id)).max();
+                let left = FILE_GOES_FIRST.saturating_sub(took.unwrap_or_default());
+                if left.is_zero() {
+                    next
+                } else if files().any(|file| guard.being_sent.has(&file.transaction_id)) {
+                    return Ok(Next::WaitFor(left));
+                } else {
                     // It's about to go. Whoever sends it says so.
                     return Ok(Next::Nothing);
-                };
-                let left = FILE_GOES_FIRST.saturating_sub(since.elapsed());
-                if !left.is_zero() {
-                    return Ok(Next::WaitFor(left));
                 }
-                next
             }
             (Lane::Rest, first) => first,
         };
@@ -2226,14 +2289,9 @@ impl QueueStorage {
                 queued_requests.iter().any(|request| request.transaction_id == *id)
             };
             guard.being_sent.1.retain(|id, _| is_there(id));
-            let since = *guard
-                .being_sent
-                .1
-                .entry(request.transaction_id.clone())
-                .or_insert_with(Instant::now);
             guard.being_sent.0.push(BeingSentInfo {
                 transaction_id: request.transaction_id.clone(),
-                since,
+                since: Instant::now(),
                 cancel_upload: cancel_upload_tx,
             });
 
@@ -2246,8 +2304,12 @@ impl QueueStorage {
     /// Marks a request popped with [`Self::peek_next_to_send`] and identified
     /// with the given transaction id as not being sent anymore, so it can be
     /// removed from the queue later.
-    async fn mark_as_not_being_sent(&self, transaction_id: &TransactionId) {
-        if self.store.lock().await.being_sent.take(transaction_id).is_none() {
+    async fn mark_as_not_being_sent(&self, transaction_id: &TransactionId, more: Duration) {
+        let mut guard = self.store.lock().await;
+        if let Some(info) = guard.being_sent.take(transaction_id) {
+            let took = guard.being_sent.1.entry(info.transaction_id).or_default();
+            *took = took.saturating_add(info.since.elapsed() + more);
+        } else {
             error!(txn_id = ?transaction_id, "a request wasn't active any more (after transient error)");
         }
     }
@@ -3189,6 +3251,20 @@ impl QueueStorage {
         })
     }
 
+    /// Whether an edit or a reaction that waited for this event may go out now.
+    /// `None` if that can't be said yet. Then it's tried again a little later.
+    async fn may_go_to(&self, room: &Room, parent: &SentRequestKey) -> Option<bool> {
+        let waits = self.changes_wait.lock().is_some_and(|until| until > Instant::now());
+        let is_it = is_the_one_sent(room, parent, waits).await;
+        match is_it {
+            None if waits => (),
+            None => *self.changes_wait.lock() = Some(Instant::now() + CHANGES_WAIT),
+            Some(false) => warn!("the server names another event, so what waited for it stays"),
+            Some(true) => (),
+        }
+        is_it
+    }
+
     /// Try to apply a single dependent request, whether it's local or remote.
     ///
     /// This swallows errors that would retrigger every time if we retried
@@ -3210,16 +3286,21 @@ impl QueueStorage {
         match dependent_request.kind {
             DependentQueuedRequestKind::EditEvent { new_content, extra_content } => {
                 if let Some(parent_key) = parent_key {
+                    // The parent event has been sent, so send an edit event.
+                    let room = client
+                        .get_room(&self.room_id)
+                        .ok_or(RoomSendQueueError::RoomDisappeared)?;
+                    match self.may_go_to(&room, &parent_key).await {
+                        Some(true) => (),
+                        Some(false) => return Ok(true),
+                        None => return Ok(false),
+                    }
+
                     let Some(event_id) = parent_key.into_event_id() else {
                         return Err(RoomSendQueueError::StorageError(
                             RoomSendQueueStorageError::InvalidParentKey,
                         ));
                     };
-
-                    // The parent event has been sent, so send an edit event.
-                    let room = client
-                        .get_room(&self.room_id)
-                        .ok_or(RoomSendQueueError::RoomDisappeared)?;
 
                     // Check the event is one we know how to edit with an edit
                     // event.
@@ -3387,6 +3468,10 @@ impl QueueStorage {
                     let result = match parent_key {
                         #[cfg(feature = "post-quantum")]
                         SentRequestKey::Event { event_id, event, .. } => {
+                            if self.changes_wait.lock().is_some_and(|until| until > Instant::now())
+                            {
+                                return Ok(false);
+                            }
                             let redact = redact_own_event(
                                 &room,
                                 &event_id,
@@ -3398,6 +3483,7 @@ impl QueueStorage {
                                 Ok(result) => result,
                                 Err(_) => {
                                     warn!("redacting a cancelled event takes too long");
+                                    *self.changes_wait.lock() = Some(Instant::now() + CHANGES_WAIT);
                                     return Ok(false);
                                 }
                             }
@@ -3417,6 +3503,11 @@ impl QueueStorage {
 
                     if let Err(err) = result {
                         warn!("error when sending a redact for a cancelled event: {err}");
+                        if !is_recoverable(&err) {
+                            // Not any more in this room, for example.
+                            return Ok(true);
+                        }
+                        *self.changes_wait.lock() = Some(Instant::now() + CHANGES_WAIT);
                         return Ok(false);
                     }
                 } else {
@@ -3434,6 +3525,15 @@ impl QueueStorage {
 
             DependentQueuedRequestKind::ReactEvent { key } => {
                 if let Some(parent_key) = parent_key {
+                    let room = client
+                        .get_room(&self.room_id)
+                        .ok_or(RoomSendQueueError::RoomDisappeared)?;
+                    match self.may_go_to(&room, &parent_key).await {
+                        Some(true) => (),
+                        Some(false) => return Ok(true),
+                        None => return Ok(false),
+                    }
+
                     let Some(parent_event_id) = parent_key.into_event_id() else {
                         return Err(RoomSendQueueError::StorageError(
                             RoomSendQueueStorageError::InvalidParentKey,
@@ -4446,12 +4546,23 @@ mod tests {
 
     use super::{
         RoomSendQueueUpdate, TRY_AGAIN, build_redaction_event, build_timeline_event,
-        canonicalize_dependent_requests, is_recoverable, while_it_moves,
+        canonicalize_dependent_requests, is_recoverable, says_the_same, while_it_moves,
     };
     use crate::{
         SessionChange, TransmissionProgress,
         test_utils::{client::MockClientBuilder, mocks::MatrixMockServer},
     };
+
+    #[test]
+    fn test_a_second_try_that_says_more_is_the_same_message() {
+        let first = serde_json::json!({ "msgtype": "m.text", "body": "hi" });
+        let mut second = first.clone();
+        second["io.github.orion2809.late"] = true.into();
+        assert!(says_the_same(&first, &second));
+        assert!(says_the_same(&second, &first));
+        second["body"] = "no".into();
+        assert!(!says_the_same(&first, &second));
+    }
 
     #[tokio::test(start_paused = true)]
     async fn test_an_upload_may_be_slow_but_not_stand_still() {

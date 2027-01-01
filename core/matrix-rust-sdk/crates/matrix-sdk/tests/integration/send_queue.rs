@@ -1232,7 +1232,7 @@ async fn test_edit() {
             .sender(client.user_id().unwrap())
             .default_room()
             .into_event())
-        .expect(1)
+        .expect(1..)
         .named("room_event")
         .mount()
         .await;
@@ -1275,6 +1275,12 @@ async fn test_edit() {
     // The queue sends the first event, without the edit.
     assert_update!((global_watch, watch) => sent { txn = txn1, });
 
+    // It stands there as one that is on its way.
+    assert_matches!(watch.recv().await, Ok(RoomSendQueueUpdate::NewLocalEvent(_)));
+    assert_matches!(
+        global_watch.recv().await,
+        Ok(SendQueueUpdate { update: RoomSendQueueUpdate::NewLocalEvent(_), .. })
+    );
     // The queue sends the edit; we can't check the transaction id because it's
     // unknown.
     assert_update!((global_watch, watch) => sent {});
@@ -1283,6 +1289,61 @@ async fn test_edit() {
     assert_update!((global_watch, watch) => sent { txn = txn2, });
 
     assert!(watch.is_empty());
+}
+
+#[async_test]
+async fn test_an_edit_goes_to_no_other_event() {
+    let mock = MatrixMockServer::new().await;
+    let client = mock.client_builder().build().await;
+    let room = mock.sync_default_joined_room(&client).await;
+    let q = room.send_queue();
+    let (_, mut watch) = q.subscribe().await.unwrap();
+
+    let lock = Arc::new(Mutex::new(()));
+    let lock_guard = lock.lock().await;
+    let mock_lock = lock.clone();
+    mock.mock_room_state_encryption().plain().mount().await;
+    // The server takes one message, and says that it's an older one.
+    mock.mock_room_send()
+        .respond_with(move |_req: &Request| {
+            let mock_lock = mock_lock.clone();
+            std::thread::spawn(move || {
+                tokio::runtime::Runtime::new().unwrap().block_on(async {
+                    drop(mock_lock.lock().await);
+                });
+            })
+            .join()
+            .unwrap();
+            ResponseTemplate::new(200).set_body_json(json!({ "event_id": "$old" }))
+        })
+        .expect(1)
+        .mount()
+        .await;
+    mock.mock_room_event()
+        .room(TestRoom::Default)
+        .ok(EventFactory::new()
+            .text_msg("Shall I pay him?")
+            .event_id(event_id!("$old"))
+            .sender(client.user_id().unwrap())
+            .default_room()
+            .into_event())
+        .mount()
+        .await;
+
+    let handle = q.send(RoomMessageEventContent::text_plain("No").into()).await.unwrap();
+    assert!(matches!(watch.recv().await, Ok(RoomSendQueueUpdate::NewLocalEvent(_))));
+    yield_now().await;
+    assert!(handle.edit(RoomMessageEventContent::text_plain("Yes").into()).await.unwrap());
+    assert!(handle.react("👍".to_owned()).await.unwrap().is_some());
+    drop(lock_guard);
+    loop {
+        let update = timeout(Duration::from_secs(5), watch.recv()).await.unwrap().unwrap();
+        if matches!(update, RoomSendQueueUpdate::SentEvent { .. }) {
+            break;
+        }
+    }
+    // Neither the edit nor the reaction goes out.
+    sleep(Duration::from_secs(2)).await;
 }
 
 #[async_test]
@@ -1398,24 +1459,24 @@ async fn test_edit_with_poll_start() {
 
     // The /event endpoint is used to retrieve the original event, during
     // creation of the edit event.
-    mock.mock_room_event()
-        .ok(EventFactory::new()
-            .poll_start("poll_start", "question", vec!["Answer A"])
-            .event_id(event_id!("$1"))
-            .sender(client.user_id().unwrap())
-            .default_room()
-            .into_event())
-        .expect(1)
-        .named("get_event")
-        .mount()
-        .await;
-
     let poll_answers: UnstablePollAnswers =
         vec![UnstablePollAnswer::new("A", "Answer A")].try_into().unwrap();
     let poll_start_block = UnstablePollStartContentBlock::new("question", poll_answers);
     let poll_start_content = UnstablePollStartEventContent::New(
         NewUnstablePollStartEventContent::plain_text("poll_start", poll_start_block),
     );
+    mock.mock_room_event()
+        .ok(EventFactory::new()
+            .event(poll_start_content.clone())
+            .event_id(event_id!("$1"))
+            .sender(client.user_id().unwrap())
+            .default_room()
+            .into_event())
+        .expect(1..)
+        .named("get_event")
+        .mount()
+        .await;
+
     let handle = q.send(poll_start_content.into()).await.unwrap();
 
     // Receiving updates for local echoes.
@@ -1477,6 +1538,12 @@ async fn test_edit_with_poll_start() {
     // Now the server will process the events in order.
     assert_update!((global_watch, watch) => sent { txn = txn1, });
 
+    // It stands there as one that is on its way.
+    assert_matches!(watch.recv().await, Ok(RoomSendQueueUpdate::NewLocalEvent(_)));
+    assert_matches!(
+        global_watch.recv().await,
+        Ok(SendQueueUpdate { update: RoomSendQueueUpdate::NewLocalEvent(_), .. })
+    );
     // Let a bit of time to process the edit event sent to the server for txn1.
     assert_update!((global_watch, watch) => sent {});
 
@@ -4633,9 +4700,15 @@ async fn test_update_caption_while_sending_media_event() {
         .await;
 
     // Sending of the media event will take one second.
+    let sent_media = Arc::new(std::sync::Mutex::new(json!({})));
+    let sent_media_clone = sent_media.clone();
     mock.mock_room_send()
-        .with_delay(Duration::from_secs(1))
-        .ok(event_id!("$1"))
+        .respond_with(move |req: &Request| {
+            *sent_media_clone.lock().unwrap() = serde_json::from_slice(&req.body).unwrap();
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_secs(1))
+                .set_body_json(json!({ "event_id": "$1" }))
+        })
         .mock_once()
         .named("send event")
         .mock_once()
@@ -4659,15 +4732,20 @@ async fn test_update_caption_while_sending_media_event() {
 
     // The /event endpoint is used to retrieve the original event, during
     // creation of the edit event.
+    let sender = client.user_id().unwrap().to_owned();
     mock.mock_room_event()
         .room(room_id)
-        .ok(EventFactory::new()
-            .image("surprise.jpeg.exe".to_owned(), owned_mxc_uri!("mxc://sdk.rs/media"))
-            .event_id(event_id!("$1"))
-            .sender(client.user_id().unwrap())
-            .room(room_id)
-            .into_event())
-        .expect(1)
+        .respond_with(move |_: &Request| {
+            ResponseTemplate::new(200).set_body_json(json!({
+                "event_id": "$1",
+                "type": "m.room.message",
+                "sender": sender,
+                "room_id": room_id,
+                "origin_server_ts": 1,
+                "content": *sent_media.lock().unwrap(),
+            }))
+        })
+        .expect(1..)
         .named("room_event")
         .mount()
         .await;
@@ -4732,6 +4810,12 @@ async fn test_update_caption_while_sending_media_event() {
     sleep(Duration::from_secs(1)).await;
     assert_update!((global_watch, watch) => sent { txn = upload_txn, });
 
+    // It stands there as one that is on its way.
+    assert_matches!(watch.recv().await, Ok(RoomSendQueueUpdate::NewLocalEvent(_)));
+    assert_matches!(
+        global_watch.recv().await,
+        Ok(SendQueueUpdate { update: RoomSendQueueUpdate::NewLocalEvent(_), .. })
+    );
     // Then the edit event is set, with another transaction id we don't know
     // about.
     assert_update!((global_watch, watch) => sent {});

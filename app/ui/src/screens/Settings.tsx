@@ -28,9 +28,18 @@ export function Settings({ onClose }: { onClose: () => void }) {
   const shown = useRef<HTMLDivElement>(null), place = useRef(0)
   const setPage = (next: Page) => {
     if (page === 'main') place.current = shown.current?.parentElement?.scrollTop ?? 0
+    else left.current = page
     setShown(next)
   }
-  useLayoutEffect(() => void shown.current?.parentElement?.scrollTo(0, page === 'main' ? place.current : 0), [page])
+  /** The page that somebody comes back from. With a keyboard they go on at its row. */
+  const left = useRef<Page | null>(null)
+  useLayoutEffect(() => {
+    shown.current?.parentElement?.scrollTo(0, page === 'main' ? place.current : 0)
+    if (page !== 'main' || !left.current || matchMedia('(pointer: coarse)').matches) return
+    const rows = [...(shown.current?.querySelectorAll('button') ?? [])]
+    const row = left.current === 'profile' ? rows[0] : rows.find((one) => one.querySelector('.row-text > span')?.textContent === TITLES[left.current!])
+    row?.focus({ preventScroll: true })
+  }, [page])
   const state = useStore(app)
   const profile = useProfile(page === 'main')
   const minutes = useStore(lockAfter)
@@ -153,7 +162,7 @@ function ProfilePage() {
         {profile?.avatar && <button type="button" className="link" disabled={busy} onClick={() => save({ picture: '' })}>Remove the picture</button>}
       </div>
       <Field label="Name" hint="Your name and picture aren’t encrypted. The server and the people you share a chat with can see them.">
-        {(id) => <input id={id} value={name} onChange={(event) => { typed.current++; setName(event.target.value) }} onKeyDown={onEnter(() => { if (!busy && name.trim() && name !== profile?.name) void save({ name }) })} maxLength={60} />}
+        {(id) => <input id={id} value={name} onChange={(event) => { typed.current = event.target.value === (profile?.name ?? '') ? 0 : typed.current + 1; setName(event.target.value) }} onKeyDown={onEnter(() => { if (!busy && name.trim() && name !== profile?.name) void save({ name }) })} maxLength={60} />}
       </Field>
       <Button look="main" busy={busy} disabled={!name.trim() || name === profile?.name} onClick={() => save({ name })}>Save</Button>
     </div>
@@ -170,8 +179,9 @@ function ProtectionPage() {
     [protection.backup && !protection.backup_shared && !protection.backup_late, 'Your message keys are backed up', protection.backup && protection.backup_shared
       ? 'A device that you removed knows the key of your backup. Make a new recovery key under Account, and it’s locked with another one. If that device was lost or stolen, choose “Someone saw my recovery key” there instead.'
       : protection.backup && protection.backup_late ? 'The server doesn’t take the newest ones right now. Nacre tries again every minute.' : 'It holds the keys, not the messages, and is locked with a key that only your devices and your recovery key hold.'],
-    [state.has_passcode, 'App lock is on', 'Nacre asks for your passcode, and makes whoever guesses wait. Against someone who copies the device, only a long one helps.'],
+    [state.has_passcode && !state.short_passcode, 'App lock is on', state.short_passcode ? 'Your passcode is shorter than six characters. Choose a longer one under App lock.' : 'Nacre asks for your passcode, and makes whoever guesses wait. Against someone who copies the device, only a long one helps.'],
     // Only when it goes wrong. There's nothing to turn on.
+    ...(state.new_devices?.length || state.sign_ins?.length ? [[false, 'You know all your devices', 'One is waiting for your answer. Look under Devices.'] as [boolean, string, string]] : []),
     ...(protection.certificate_shown === false ? [[false, 'Others can see your security keys', 'Your server doesn’t show your security keys to others. New contacts can’t write to you until it does.'] as [boolean, string, string]] : []),
     [https && !state.read_along, 'The way to the server is encrypted', state.read_along ? 'Something on the way opens the connection, and you let it. It sees what the server sees, also your password when you type it, but not what you write. Once you sign out, Nacre asks again.' : 'The network sees that you use this server and when. Who you talk to it can only guess if it watches the other person’s line too. Messages are encrypted on top of it.'],
   ]
@@ -367,6 +377,13 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
     const timer = setInterval(() => { if (!document.hidden && !open.current) void load() }, 60_000)
     return () => clearInterval(timer)
   }, [load, online])
+  const { new_devices: added = [], sign_ins: signIns = [] } = useStore(app)
+  /** Somebody can have closed the question about it, to look here first. */
+  const waitsFor = (device: Device) => {
+    const one = added.find(({ id, gone, cut }) => id === device.id && !gone && !cut)
+    if (one) return () => run('trust.know_devices', { devices: [one.mark] })
+    return signIns.some(({ id, gone }) => id === device.id && !gone) ? () => run('trust.know_sign_ins', { devices: [device.id], mine: true }) : null
+  }
   if (!list) return problem ? <NotLoaded problem={problem} again={load} /> : <span className="spinner" />
   return (
     <div className="stack">
@@ -381,6 +398,7 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
           />
           <div className="card-actions">
             <Button look="plain" onClick={() => setRenaming(device)}>Rename</Button>
+            {waitsFor(device) && <Button look="plain" onClick={async () => { await attempt(waitsFor(device)!()); await load() }}>It’s mine</Button>}
             {!device.this && !device.approved && <Button look="plain" busy={approving === device.id} onClick={async () => { setApproving(device.id); await attempt(run('trust.verify', { device: device.id })); setApproving(null) }}>Approve</Button>}
             {!device.this && <Button look="plain" className="danger-text" onClick={() => setRemoving(device)}>Remove</Button>}
           </div>
@@ -690,7 +708,7 @@ function AccountPage({ onDevices }: { onDevices?: () => void }) {
           const unknown = !(code(error) === 'offline' && cut) && ['offline', 'server', 'internal', 'locked', 'signed_out'].includes(code(error)) && 'The server didn’t say whether your password is changed. Try both at the next sign-in, or change it once more.'
           setProblem({ code: code(error), text: unknown || words(error) })
           // Whoever has left this page would take the new one for theirs.
-          if (!here.current) saidLater(unknown || (code(error) === 'others_out' ? words(error) : `Your password isn’t changed. ${words(error)}`), code(error) === 'locked')
+          if (!here.current) saidLater(unknown || (['others_out', 'others_unclear'].includes(code(error)) ? words(error) : `Your password isn’t changed. ${words(error)}`), code(error) === 'locked')
         }
         setBusy(false)
       }}>
@@ -703,7 +721,7 @@ function AccountPage({ onDevices }: { onDevices?: () => void }) {
       </form>
       <section className="card">
         <Row icon={KeyRound} title="Make a new recovery key" hint="The old one stops working. If someone may have seen it, choose the next one instead." onClick={() => setAsking('proof')} />
-        <Row icon={KeyRound} title="Someone saw my recovery key" hint="Get a new security identity as well. Your contacts are told." onClick={() => setAsking('seen')} />
+        <Row icon={KeyRound} title="Someone saw my recovery key" hint="Get a new security identity as well, and tell your contacts." onClick={() => setAsking('seen')} />
         <Row icon={Trash2} title="Delete account" danger onClick={() => setAsking('delete')} />
       </section>
       {asking === 'proof' && <Prove title="Make a new recovery key" action="Go on" onDone={(proven) => setAsking(proven ? 'recovery' : null)}><p>The old one stops working. Have somewhere safe ready for the new one.</p></Prove>}

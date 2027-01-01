@@ -287,7 +287,7 @@ export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
             setOnlyCopied(false)
             say('Copied. Other apps can read it until you come back here.')
           }}><Copy size={17} aria-hidden /> Copy</Button>
-          <Button onClick={async () => { if (await attempt(saveFile('nacre-recovery-key.txt', new Blob([`Nacre recovery key\n\n${key}\n`], { type: 'text/plain' }), true))) say('Saved.') }}><Download size={17} aria-hidden /> Save file</Button>
+          <Button onClick={async () => { if (await attempt(saveFile('nacre-recovery-key.txt', new Blob([`Nacre recovery key\n\n${key}\n`], { type: 'text/plain' }), true))) { wasAway.current = true; setOnlyCopied(false); say('Saved.') } }}><Download size={17} aria-hidden /> Save file</Button>
         </div>
         {copied && onlyCopied && <p className="notice" role="alert"><ShieldAlert size={18} aria-hidden /> So far it’s only on the clipboard, and that will be emptied. Paste it into a password manager or a note first, or write it down. Then go on.</p>}
         <Button look="main" wide onClick={() => {
@@ -430,7 +430,7 @@ export function Approve() {
   return (
     <Frame
       title={state.replaced ? 'Your security keys were replaced.' : 'Approve this device.'}
-      lead={state.replaced ? <>Somebody started over in the name of {shortName(state.user_id ?? '')}. If that was you, on another device, approve this one with that device or with the new recovery key. If it wasn’t, somebody knows your password. They can’t read your messages, and those on this device are still here. Choose “It wasn’t me”. You get a new password and new keys there, and then remove the device that isn’t yours, in the settings under Devices.</> : <>You’re signed in as {shortName(state.user_id ?? '')}. Until this device is approved, it can’t read or send anything. Whoever only has your password can’t read your messages either, but could start over in your name. Your contacts would be told.</>}
+      lead={state.replaced ? <>Somebody started over in the name of {shortName(state.user_id ?? '')}. If that was you, on another device, approve this one with that device or with the new recovery key. If it wasn’t, your server may show something false for a moment. So close Nacre first, open it again later, and look on another device of yours. Only if that one says the same, choose “It wasn’t me”: then somebody knows your password. You get a new password and new keys there, and then remove the device that isn’t yours, in the settings under Devices. Nobody can read your messages by that, and those on this device are still here.</> : <>You’re signed in as {shortName(state.user_id ?? '')}. Until this device is approved, it can’t read or send anything. Whoever only has your password can’t read your messages either, but could start over in your name. Your contacts would be told.</>}
     >
       <form className="stack" onSubmit={async (event) => {
         event.preventDefault()
@@ -633,7 +633,7 @@ export function StartOver({ seen, lost, doubt, none, onClose }: { seen?: boolean
         ? <p>Your messages stay on this device, and a new backup is made with a new key. Your other devices have to be approved again with the new recovery key. They stay signed in, so remove any that isn’t yours, in the settings under Devices.</p>
         : <p>You keep your account and your chats, but nobody can bring back the messages from before. Your backup is deleted, and your other devices have to be approved again. Chats that were muted or archived aren’t any more.</p>}
       {calling && <p>Your call ends.</p>}
-      <p>Everyone you write with is told that your security identity changed. Tell them yourself too, so that they know it was you. Whoever you compared pictures with counts as not verified again.</p>
+      <p>Everyone you write with is told that your security identity changed. Tell them yourself too, so that they know it was you. A server in wrong hands can hide it from them. Whoever you compared pictures with counts as not verified again.</p>
       <ReadAlong />
       <Field label="Your password" error={ofNext ? null : problem}>
         {(id) => <input id={id} type="password" value={password} onChange={(event) => { setPassword(event.target.value); setProblem(null) }} onKeyDown={enters} autoComplete="current-password" autoFocus />}

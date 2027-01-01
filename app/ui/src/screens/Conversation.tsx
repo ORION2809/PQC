@@ -217,7 +217,7 @@ function OpenChat({ room }: { room: RoomSummary }) {
 
   const status = writing.length
     ? writing.length === 1 ? `${!room.direct ? `${called(writing[0])} is ` : room.contact && (room.twin || same.has(room.contact)) ? `${room.contact} · ` : ''}typing` : `${writing.length} people are typing`
-    : room.direct ? `${contact?.verified ? 'Verified · ' : contact?.invited ? 'Hasn’t accepted yet · ' : ''}${contact?.user_id ?? room.contact ?? ''}` : people(!info ? room.people : info.complete === false ? Math.max(room.people, info.people.length) : info.people.length, room.over)
+    : room.direct ? `${contact?.different ? 'Not verified · ' : contact?.verified ? 'Verified · ' : contact?.invited ? 'Hasn’t accepted yet · ' : ''}${contact?.user_id ?? room.contact ?? ''}` : people(!info ? room.people : info.complete === false ? Math.max(room.people, info.people.length) : info.people.length, room.over)
   const tone = wary ? 'wary' : writing.length ? 'writing' : contact?.verified ? 'safe' : ''
 
   return (
@@ -1157,6 +1157,14 @@ function Timeline({ room, details, items, sure, told, atStart, refused, writable
     setHeard({ old: arrived.at, id: arrived.id, several: shown.filter((item) => item.at > heard.old && countsAsUnread(item)).length })
   }
   const says = heard.id ? shown.find((item) => item.id === heard.id) : undefined
+  /** Said before a window opened. When that closes, it isn't news any more. */
+  const [spoken, setSpoken] = useState('')
+  const silent = covered || hasWindow
+  const isSaying = useRef('')
+  useEffect(() => {
+    if (silent) setSpoken(isSaying.current)
+    else isSaying.current = heard.id
+  }, [silent, heard.id])
 
   /** The server could say that somebody switched the timer off, while it goes on by what people signed. */
   const lastTimer = shown.findLast((item) => item.kind === 'state' && item.detail?.seconds !== undefined)
@@ -1181,7 +1189,7 @@ function Timeline({ room, details, items, sure, told, atStart, refused, writable
   const came = shown.filter((item) => item.kind === 'membership' && item.person === me && ['Invited', 'Joined', 'InvitationAccepted'].includes(item.change ?? '')).map((item) => item.at)
   return (
     <>
-      <span className="unseen" role="status">{says && !covered && !hasWindow && <span key={heard.id}>{`${heard.several > 1 ? `${heard.several} new messages. ` : ''}${called(says.sender, says.name)}: ${gist(says, me)}`}</span>}</span>
+      <span className="unseen" role="status">{says && !silent && spoken !== heard.id && <span key={heard.id}>{`${heard.several > 1 ? `${heard.several} new messages. ` : ''}${called(says.sender, says.name)}: ${gist(says, me)}`}</span>}</span>
       <span className="unseen" role="status">{found}</span>
       <Busy.Provider value={busy}><div className="timeline" ref={box} onScroll={onScroll} tabIndex={0} role="log" aria-live="off" aria-label="Messages">
         <div className="timeline-inner">
