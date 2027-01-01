@@ -2483,7 +2483,8 @@ mod tests {
             made.push(account.one_time_keys().len());
             account.mark_keys_as_published();
         }
-        assert_eq!(made, [50, 50, 50, 50, 0, 0, 0, 0]);
+        // The first ones are there from the beginning.
+        assert_eq!(made, [50, 50, 50, 50, 50, 0, 0, 0]);
         // And some later, without news from the server.
         account.allowance.since -= Duration::from_secs(30 * 60);
         account.update_key_counts(&BTreeMap::new(), None, false);

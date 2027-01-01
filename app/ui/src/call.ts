@@ -233,6 +233,9 @@ listen('calls.declined', ({ room, event, by, me }: { room: string; event: string
     })
   }
 })
+listen('calls.cut_off', ({ call: cut }: { call: string }) => {
+  if (call.get()?.call === cut) say('Nacre can’t reach the chat, so nobody can hear you until it can.', 'error')
+})
 listen('calls.removed', ({ room }: { room: string }) => {
   if (call.get()?.room !== room) return
   say('The call ended: you aren’t in this chat any more.')

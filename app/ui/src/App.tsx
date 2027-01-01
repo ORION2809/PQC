@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { call, leaveCall } from './call'
+import { run } from './engine'
 import { travelled } from './format'
 import { CallLayer } from './screens/Call'
 import { Home } from './screens/Home'
@@ -10,7 +11,7 @@ import { Confirm, Mark, Toasts } from './parts/basics'
 import { Boundary, Failed } from './parts/Boundary'
 import { useAutoLock } from './lock'
 import { useNotifications } from './notifications'
-import { app, connection, recoveryInSettings, recoveryKept, recoveryLater, refresh, say, textSize, theme, today, usePart, useStore, wouldLose } from './store'
+import { app, attempt, connection, readAlong, recoveryInSettings, recoveryKept, recoveryLater, refresh, say, textSize, theme, today, usePart, useStore, wouldLose } from './store'
 import { ENDS_WITH_WINDOW, inShell, whenClosed } from './system'
 
 /** In a new day and in another time zone, whatever shows a time is written anew. Nobody loses what they're filling in. */
@@ -60,8 +61,24 @@ export function App() {
       <Boundary instead={() => null}><VerificationDialog /></Boundary>
       <Boundary instead={() => null}><NewDevices /></Boundary>
       <Boundary instead={() => null}><BlockedBefore /></Boundary>
+      <Boundary instead={() => null}><ReadAlong /></Boundary>
       <Toasts />
     </>
+  )
+}
+
+/** A company's network, a virus scanner, or a server whose certificate comes from nobody that browsers know. */
+function ReadAlong() {
+  const server = useStore(readAlong)
+  if (!server) return null
+  return (
+    <Confirm title="Let somebody on the way read along?" action="Connect anyway" danger onDone={async (yes) => {
+      if (yes) await attempt(run('app.let_read_along', { on: true }))
+      readAlong.set(null)
+    }}>
+      <p>Something between this device and {server} opens the encrypted connection. That can be a company’s network, a virus scanner, or a server that made its certificate itself. Nacre doesn’t connect like this unless you say so.</p>
+      <p>Whoever it is would see what the server sees: your password when you type it, names, and who writes to whom and when. Your messages and calls stay closed to them. It holds until you sign out.</p>
+    </Confirm>
   )
 }
 

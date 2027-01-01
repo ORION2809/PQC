@@ -81,6 +81,18 @@ const NEW_VISIT_EVERY: Duration = Duration::from_secs(5);
 const LOOK_EVERY: Duration = Duration::from_secs(10);
 /// The server takes a device out of the call when it wasn't heard for this long.
 const GONE_AFTER: Duration = Duration::from_secs(30);
+/// How long a call goes on with the same key while the chat can't be reached and only the call can. Whoever runs the
+/// network could make it so, and somebody who was removed would go on listening.
+const CUT_OFF: Duration = Duration::from_secs(5 * 60);
+
+fn cut_off() -> Duration {
+    // So that a test doesn't take five minutes.
+    #[cfg(debug_assertions)]
+    if let Ok(short) = std::env::var("NACRE_CUT_OFF") {
+        return Duration::from_millis(short.parse().unwrap_or(1000));
+    }
+    CUT_OFF
+}
 /// A call that is over must not hold up the next one.
 const LEAVE_WITHIN: Duration = Duration::from_secs(5);
 /// Whoever answers finds the call within this time, or it's over.
@@ -774,6 +786,8 @@ impl Engine {
         let (room, me) = (open.room.clone(), open.me.clone());
         let (call, back) = (Arc::downgrade(open), open.back.clone());
         let mut said = Instant::now();
+        let engine = self.clone();
+        let (mut reached, mut is_cut_off) = (Instant::now(), false);
         let task = tokio::spawn(async move {
             loop {
                 let _ = tokio::time::timeout(GONE_AFTER / 3, back.notified()).await;
@@ -788,6 +802,10 @@ impl Engine {
                 let Some(open) = call.upgrade() else { return };
                 let key = state_key(&me);
                 if refreshed {
+                    reached = Instant::now();
+                    if std::mem::take(&mut is_cut_off) {
+                        open.look.notify_one();
+                    }
                     // An older goodbye, made on a bad connection, can have taken us out. Or someone
                     // wrote over our entry, which those who come later would go by. And in a long call
                     // it gets too old for the others, who then send this device no key any more.
@@ -810,6 +828,20 @@ impl Engine {
                     delay_id = Some(again.delay_id);
                     let content = membership(&open);
                     let _ = room.send_state_event_raw(CALL_MEMBER, &key, content).await;
+                    reached = Instant::now();
+                    if std::mem::take(&mut is_cut_off) {
+                        open.look.notify_one();
+                    }
+                } else if !is_cut_off && reached.elapsed() > cut_off() {
+                    // Somebody can have been taken out of the chat meanwhile. Those who stay get this key once
+                    // the chat can be reached.
+                    is_cut_off = true;
+                    let mut state = open.state.lock().await;
+                    state.renew();
+                    state.missed = true;
+                    engine.switch_later(&open, state.now.clone(), Duration::ZERO);
+                    drop(state);
+                    engine.emit("calls.cut_off", json!({ "call": open.call }));
                 }
             }
         });

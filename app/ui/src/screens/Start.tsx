@@ -4,7 +4,7 @@ import { Button, Cancel, Confirm, Dialog, Field, Mark, useHeld } from '../parts/
 import { call } from '../call'
 import { code, run, words } from '../engine'
 import { unlock } from '../lock'
-import { app, attempt, connection, kept, newRecovery, recoveryInSettings, recoveryKept, recoveryLater, refresh, rooms, say, signedOutByServer, signOut, usePart, useSecretOnScreen, useStore } from '../store'
+import { app, attempt, connection, kept, newRecovery, readAlong, recoveryInSettings, recoveryKept, recoveryLater, refresh, rooms, say, signedOutByServer, signOut, usePart, useSecretOnScreen, useStore } from '../store'
 import { shortName, counted } from '../format'
 import type { AppState } from '../types'
 import { clearCopy, clearOnReturn, copySecret, saveFile } from '../system'
@@ -115,12 +115,14 @@ export function Welcome() {
       setAgain('')
     } catch (error) {
       if (code(error) === 'needs_invite_code') setNeedsInvite(true)
+      // Once that is answered, they press the button again.
+      if (code(error) === 'read_along') readAlong.set(address.trim())
       setProblem({ code: code(error), text: words(error) })
       setBusy(false)
     }
   }
 
-  const known = ['different', 'bad_server', 'name_taken', 'bad_name', 'weak_password', 'wrong_password', 'needs_invite_code']
+  const known = ['different', 'bad_server', 'read_along', 'name_taken', 'bad_name', 'weak_password', 'wrong_password', 'needs_invite_code']
   return (
     <Frame
       title={creating ? <>Private today, and <em>built to stay private.</em></> : 'Welcome back.'}
@@ -132,7 +134,7 @@ export function Welcome() {
         </p>
       )}
       <form onSubmit={submit} className="stack">
-        <Field label="Server" hint="Where your account lives. Ask whoever runs it for the address." error={wrong(['bad_server'])}>
+        <Field label="Server" hint="Where your account lives. Ask whoever runs it for the address." error={wrong(['bad_server', 'read_along'])}>
           {(id) => <input id={id} value={address} onChange={(e) => { setAddress(e.target.value); setNeedsInvite(false) }} placeholder="chat.example.org" autoCapitalize="none" autoCorrect="off" spellCheck={false} required />}
         </Field>
         {creating && (
@@ -640,6 +642,7 @@ export function SignInAgain() {
         try {
           await run('account.sign_in_again', { password })
         } catch (error) {
+          if (code(error) === 'read_along') readAlong.set(account.slice(account.indexOf(':') + 1))
           setProblem(code(error) === 'wrong_password' ? 'That password isn’t right.' : words(error))
           setBusy(false)
         }

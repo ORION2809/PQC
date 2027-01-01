@@ -619,6 +619,9 @@ listen('app.state', (state: AppState) => {
   isSignedOut(state, before)
 })
 listen('app.connection', connection.set)
+/** Something on the way to this server opens the connection, and the user hasn't said yet what then. */
+export const readAlong = new Store<string | null>(null)
+listen('app.read_along', readAlong.set)
 listen('account.absences', absences.set)
 listen('account.receipts', ({ on }: { on: boolean }) => receiptsAre(on))
 /** This device came later, and has asked them for a while. It comes again until somebody was there to read it. */

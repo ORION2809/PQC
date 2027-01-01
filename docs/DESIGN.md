@@ -385,7 +385,8 @@ Calls, two people included, go through LiveKit with its frame encryption on.
   whether someone speaks or not, and the loudness that WebRTC writes beside each is left out. So nobody
   on the way sees who speaks when. Each device hears that for itself.
 - The media link itself (DTLS-SRTP) stays classical. It only wraps frames that are already
-  encrypted, so breaking it later reveals call metadata, not content.
+  encrypted, so breaking it later reveals call metadata, not content. The same holds for the connection on which the web
+  view speaks to LiveKit, on systems whose web view has no post-quantum TLS yet.
 - LiveKit needs a ticket per user. `app/call-token` is a small service of our own: it checks a proof
   from the chat server and never sees a key. A ticket opens the door for one minute, and LiveKit
   learns a hash instead of the room's name.

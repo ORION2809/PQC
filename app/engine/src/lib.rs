@@ -207,6 +207,11 @@ impl Engine {
         Self::with_storage(dir, vec![device_secret], None)
     }
 
+    /// For tests, whose servers have certificates from nobody that browsers know.
+    pub fn take_system_issuers_in_tests() {
+        http::take_system_issuers_in_tests();
+    }
+
     /// The same, with a key storage that takes a new secret when the passcode changes, see [`vault`].
     pub fn with_storage(
         dir: &Path,
@@ -214,6 +219,7 @@ impl Engine {
         storage: Option<Box<dyn vault::KeyStorage>>,
     ) -> Result<Self> {
         memory::give_back();
+        http::recall_choice(dir);
         let vault = Vault::with_storage(dir, secrets, storage)?;
         Ok(Self(Arc::new(Inner {
             dir: dir.to_owned(),

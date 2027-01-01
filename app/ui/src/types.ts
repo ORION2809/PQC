@@ -33,6 +33,8 @@ export type AppState = {
   /** With `damaged`: only the key is missing here. */
   key_gone?: boolean
   connection?: 'online' | 'connecting' | 'offline'
+  /** The user lets something on the way to the server open the connection. */
+  read_along?: boolean
   /** Approved an hour ago or earlier, and the user hasn't said yet that they know them. */
   /** After starting over: whom this person had blocked, as only the server says. */
   blocked_before?: string[]

@@ -96,7 +96,9 @@ It learns a hash in place of the chat's name.
 
 Whoever runs the Wi-Fi or the line sees the server's name, when the app is connected, how much goes back and forth, and
 when there is a call and for how long. Somebody who watches the lines of two people can see from that who calls
-whom. They see neither accounts nor chats. The name of the server is looked up as for every website. Under a free
+whom, and with messages guess it. They see neither accounts nor chats. That doesn't hold where something on the way opens
+the connection with a certificate that somebody put on the device, as some companies and virus scanners do. The app
+doesn't connect there before it has asked. Whoever says yes lets them see what the server sees, and the password. The name of the server is looked up as for every website. Under a free
 name of sslip.io, that service can learn that somebody looked for it. Whoever runs that service, or the line to the
 server, could also get a certificate in the server's name and stand in between. They'd see what the server sees and no
 message. A name of one's own with a CAA record makes that much harder, see [HOSTING.md](HOSTING.md).

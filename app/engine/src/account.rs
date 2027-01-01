@@ -311,6 +311,23 @@ impl Engine {
                 done()
             }
             "app.state" => Some(self.state().await?),
+            // The user lets somebody on the way to the server read along, or not any more.
+            "app.let_read_along" => {
+                #[derive(Deserialize)]
+                struct Allow {
+                    on: bool,
+                }
+                let Allow { on } = parse(args)?;
+                let _guard = self.0.switching.lock().await;
+                crate::http::choose(&self.0.dir, on)?;
+                if let Ok(active) = self.active().await {
+                    active.client.use_new_connections(crate::http::client());
+                    active.sync.stop().await;
+                    active.news.missed();
+                    active.sync.start().await;
+                }
+                Some(self.state().await?)
+            }
             "account.register" => {
                 Box::pin(self.register(parse(args)?)).await?;
                 Some(self.state().await?)
@@ -774,6 +791,7 @@ impl Engine {
             "blocked_before": crate::blocked::unclear(client).await?,
             "password_waits": active.password_waits.load(Ordering::Relaxed),
             "connection": connection_name(&active.sync.state().get()),
+            "read_along": crate::http::may_be_read_along(),
         }))
     }
 
@@ -840,7 +858,14 @@ impl Engine {
                 sender_device_trust_requirement: TrustRequirement::CrossSigned,
             })
             .build();
-        let client = Box::pin(client).await.map_err(|error| {
+        let client = Box::pin(client).await;
+        if client.is_err() && crate::http::is_read_along(&url).await {
+            return Err(Error::new(
+                "read_along",
+                "Something between this device and the server opens the encrypted connection, so Nacre doesn’t connect.",
+            ));
+        }
+        let client = client.map_err(|error| {
             tracing::warn!("Couldn't reach the server: {error}");
             // The databases are opened here as well.
             crate::error::of_a_full_disk(&error).unwrap_or_else(|| match error {
@@ -1243,7 +1268,10 @@ impl Engine {
         }
         // Left over from a sign-in that didn't finish. Its device doesn't stay in the list of that account.
         self.tell_that_its_left().await;
-        self.wipe().await
+        // The user may just have said that they sign in all the same.
+        let read_along = crate::http::may_be_read_along();
+        self.wipe().await?;
+        Ok(crate::http::choose(&self.0.dir, read_along)?)
     }
 
     /// It's there from the moment somebody signs out until nothing of the account is left.
@@ -1325,6 +1353,10 @@ impl Engine {
         let Ok(active) = self.active().await else {
             return;
         };
+        // Whoever reads along could send the app to a place of their own for good.
+        if crate::http::may_be_read_along() {
+            return;
+        }
         if server.contains("://")
             && url::Url::parse(server).is_ok_and(|url| crate::http::is_local(&url))
         {
@@ -1517,6 +1549,7 @@ impl Engine {
     async fn wipe(&self) -> Result<()> {
         self.close().await;
         let mut gone = self.0.vault.remove("session").map_err(Error::from);
+        gone = gone.and(crate::http::choose(&self.0.dir, false).map_err(Error::from));
         for dir in [self.store_dir(), self.0.dir.join("search")] {
             // On Windows, something that looks through new files can hold one for a moment.
             for wait in [0, 200, 500, 1000] {
@@ -1720,6 +1753,7 @@ impl Engine {
         });
         let client = active.client.clone();
         active.spawn(async move {
+            let mut looked: Option<Instant> = None;
             loop {
                 let mut now = state.get();
                 if matches!(now, SyncState::Idle) {
@@ -1768,6 +1802,16 @@ impl Engine {
                     }
                     tokio::time::sleep(Duration::from_secs(3)).await;
                     let Some(active) = weak.upgrade() else { return };
+                    if looked.is_none_or(|at| at.elapsed() > Duration::from_secs(10 * 60)) {
+                        looked = Some(Instant::now());
+                        let (engine, server) = (engine.clone(), active.client.homeserver());
+                        active.spawn(async move {
+                            if crate::http::is_read_along(&server).await {
+                                engine
+                                    .emit("app.read_along", server.host_str().unwrap_or_default());
+                            }
+                        });
+                    }
                     active.news.missed();
                     active.sync.start().await;
                 }
@@ -1962,6 +2006,10 @@ async fn device_is_gone(saved: &SavedSession) -> Option<bool> {
         errcode: String,
         #[serde(default)]
         soft_logout: bool,
+    }
+    // Whoever reads along could say so, and the chats would be gone.
+    if crate::http::may_be_read_along() {
+        return Some(false);
     }
     let server = saved.homeserver.as_ref()?;
     let answer = crate::http::client()

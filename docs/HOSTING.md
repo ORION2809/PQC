@@ -81,7 +81,11 @@ starts `nacre-update`, which does the first setup the same way as every later up
   pages through come in on 443 too: nginx looks at the name that a visitor asks for and passes them on to LiveKit's TURN.
 - **Name:** without a domain it takes one from [sslip.io](https://sslip.io), made of the public
   address. Everyone's address on the server ends with it, so it can't change later. For a real
-  launch, set `NACRE_NAME` and `NACRE_TURN_NAME` to names of your own first.
+  launch, set `NACRE_NAME` and `NACRE_TURN_NAME` to names of your own first. Whoever runs sslip.io could get
+  a certificate for such a name and stand between the app and the server.
+- **Certificates:** anybody who controls the line to the server could get one for its name as well. With a name of your
+  own, add two CAA records to each of the two names: `0 issue "letsencrypt.org; validationmethods=http-01; accounturi=…"`,
+  where `sudo certbot show_account` says the address of the account, and `0 issuewild ";"`. Sign the domain with DNSSEC, if whoever sells it to you offers that.
 - **Secrets:** made on the machine at the first run, in `/etc/nacre`. None is in this repository.
 - **Accounts:** only with an invite code. `sudo nacre-invite` makes one for one person and one day,
   `sudo nacre-invite 10 48` one for ten people and two days. `sudo nacre-invite none` ends all that are open.
@@ -178,7 +182,9 @@ For a server name `example.org`:
   with the header `Access-Control-Allow-Origin: *`.
 
 Offer TLS 1.3 with the group `X25519MLKEM768` first. Content is safe without it, but it also keeps
-names, times and passwords on the way to the server from being read later.
+names, times and passwords on the way to the server from being read later. Only the connection to LiveKit
+is made by the system's web view, which doesn't know that group before iOS and macOS 26, and on Linux depends on the
+system. So who was in which call could be read there later.
 
 ## Synapse
 

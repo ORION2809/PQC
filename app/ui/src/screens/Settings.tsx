@@ -193,7 +193,7 @@ function ProtectionPage() {
     [state.has_passcode, 'App lock is on', 'Nacre asks for your passcode, and makes whoever guesses wait. Against someone who copies the device, only a long one helps.'],
     // Only when it goes wrong. There's nothing to turn on.
     ...(protection.certificate_shown === false ? [[false, 'Others can see your security keys', 'Your server doesn’t show your security keys to others. New contacts can’t write to you until it does.'] as [boolean, string, string]] : []),
-    [https, 'The way to the server is encrypted', 'The network sees that you use this server and when, and not who you talk to. Messages are encrypted on top of it.'],
+    [https && !state.read_along, 'The way to the server is encrypted', state.read_along ? 'Something on the way opens the connection, and you let it. It sees what the server sees, also your password when you type it, but not what you write. Once you sign out, Nacre asks again.' : 'The network sees that you use this server and when. Who you talk to it can only guess if it watches the other person’s line too. Messages are encrypted on top of it.'],
   ]
   const on = checks.filter(([yes]) => yes).length
   return (
