@@ -10519,9 +10519,14 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   B799: {
     words: 'Someone stands far up in a chat, and presses the notification of its new messages: nothing moves',
     async run({ ann, ben }, c) {
-      const room = await longChat(c, ann, ben, 'Far up', 260), seen = {}; await settings(ann, 'Notifications'); await listens(ann); await ann.home(); await ann.enter(room); await wait(1000)
+      const room = await longChat(c, ann, ben, 'Far up', 230), seen = {}; await settings(ann, 'Notifications'); await listens(ann); await ann.home(); await ann.enter(room); await wait(1000)
       try {
-        for (let n = 0; n < 60 && !(await reading(ann)).text?.match(/^Idea \d\d?$/); n++) { await ann.page.locator('.timeline').hover(); await ann.page.mouse.wheel(0, -2500); await wait(150) }
+        // Through a quote: then only what is around the old message is drawn.
+        const old = await ask(ben, 'timeline.search', { query: 'Idea 12', room }), event = (old.results ?? []).find((one) => JSON.stringify(one).includes('"Idea 12"'))?.event
+        if (!event) return { there: null, seen: { old: JSON.stringify(old).slice(0, 300) } }
+        await ask(ben, 'timeline.open', { room }); await ask(ben, 'timeline.send', { room, text: 'about that one', reply_to: event, mentions: [] }); const quote = ann.page.locator('.message').last().locator('.quoted')
+        if (!await until(async () => quote.count(), 15_000)) return { there: null, seen: 'no quote' }
+        await wait(600); await quote.click(); await until(async () => /^Idea \d\d?$/.test((await reading(ann)).text ?? ''), 30_000); await wait(1500)
         seen.before = await reading(ann); await ann.page.evaluate(() => { document.hasFocus = () => false }); await sayMany(ben, room, 'Fresh', 4)
         if (!await until(() => ann.page.evaluate(() => window.notes.length), 15_000)) return { there: null, seen: { ...seen, no: 'notification' } }
         await wait(2500); seen.notes = await ann.page.evaluate(() => window.notes.map((one) => one.body)); await ann.page.evaluate(() => { delete document.hasFocus; window.notes.at(-1)?.onclick() }); await wait(3000); seen.after = await reading(ann)
