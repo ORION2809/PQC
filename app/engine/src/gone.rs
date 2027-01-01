@@ -1053,7 +1053,7 @@ impl Active {
         if one.had_nothing && !(one.emptied && one.unlocked) {
             // Another device can have the chat. So they go from here and from the backup only if this one hasn't
             // heard of it for weeks.
-            crate::spent::note_unknown(&self.client, [room.to_owned()].into()).await?;
+            self.note_unknown([room.to_owned()].into()).await?;
             rooms::forget_contact(&self.client, room).await?;
             return self
                 .change_gone(|gone| {

@@ -696,13 +696,21 @@ fn is_what_was_sent(
     content: &Raw<AnyMessageLikeEventContent>,
 ) -> Result<bool, crate::Error> {
     let there = event.raw().get_field::<serde_json::Value>("content").ok().flatten();
-    let same = match (&there, &content.deserialize_as_unchecked()?) {
-        (Some(serde_json::Value::Object(there)), serde_json::Value::Object(ours)) => {
-            ours.iter().all(|(key, value)| there.get(key) == Some(value))
-        }
-        _ => false,
-    };
+    let ours = content.deserialize_as_unchecked()?;
+    let same = there.is_some_and(|there| says_the_same(&there, &ours));
     Ok(same && event.sender().as_deref() == Some(room.own_user_id()))
+}
+
+fn says_the_same(there: &serde_json::Value, ours: &serde_json::Value) -> bool {
+    // What the app adds can be another thing in each try: that it goes out late, or a
+    // new name. The server can have taken the first one, and its answer got lost.
+    match (there, ours) {
+        (serde_json::Value::Object(there), serde_json::Value::Object(ours)) => ours
+            .iter()
+            .filter(|(key, _)| !key.starts_with("io.github.orion2809."))
+            .all(|(key, value)| there.get(key) == Some(value)),
+        _ => false,
+    }
 }
 
 /// The server names the event that it made of a message. Before an edit or a
@@ -3431,6 +3439,10 @@ impl QueueStorage {
                     let result = match parent_key {
                         #[cfg(feature = "post-quantum")]
                         SentRequestKey::Event { event_id, event, .. } => {
+                            if self.changes_wait.lock().is_some_and(|until| until > Instant::now())
+                            {
+                                return Ok(false);
+                            }
                             let redact = redact_own_event(
                                 &room,
                                 &event_id,
@@ -3462,6 +3474,10 @@ impl QueueStorage {
 
                     if let Err(err) = result {
                         warn!("error when sending a redact for a cancelled event: {err}");
+                        if !is_recoverable(&err) {
+                            // Not any more in this room, for example.
+                            return Ok(true);
+                        }
                         *self.changes_wait.lock() = Some(Instant::now() + CHANGES_WAIT);
                         return Ok(false);
                     }
@@ -4501,12 +4517,23 @@ mod tests {
 
     use super::{
         RoomSendQueueUpdate, TRY_AGAIN, build_redaction_event, build_timeline_event,
-        canonicalize_dependent_requests, is_recoverable, while_it_moves,
+        canonicalize_dependent_requests, is_recoverable, says_the_same, while_it_moves,
     };
     use crate::{
         SessionChange, TransmissionProgress,
         test_utils::{client::MockClientBuilder, mocks::MatrixMockServer},
     };
+
+    #[test]
+    fn test_a_second_try_that_says_more_is_the_same_message() {
+        let first = serde_json::json!({ "msgtype": "m.text", "body": "hi" });
+        let mut second = first.clone();
+        second["io.github.orion2809.late"] = true.into();
+        assert!(says_the_same(&first, &second));
+        assert!(says_the_same(&second, &first));
+        second["body"] = "no".into();
+        assert!(!says_the_same(&first, &second));
+    }
 
     #[tokio::test(start_paused = true)]
     async fn test_an_upload_may_be_slow_but_not_stand_still() {

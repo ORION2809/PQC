@@ -750,9 +750,12 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 746 | An encrypted file that was fetched and belongs to no message here doesn’t stay | Whoever sends one can describe it in another way each time, and that copy stayed when the message was deleted |
 | 747 | An edit or a reaction that waited for its message goes out only if the server’s event is that message | The server gives the message its name, and could have given the name of an older one |
 | 748 | No edit counts for a deleted message, also when it comes late | The search would have found its words |
-| 749 | Keys for chats that aren’t here go at once while there are 20,000 such chats already, and up to 2,000 a look otherwise | One account could send more than were cleared, and they stayed for good |
+| 749 | Of more than 20,000 chats that aren’t here but have keys, the keys of the oldest go at once, and up to 2,000 a look otherwise | One account could send more than were cleared, and they stayed for good. The newest can be of an invitation that is about to come |
 | 750 | What was read and not told yet is told to nobody else once read receipts are switched off, also in the middle of telling | A slow server could stretch it over minutes |
 | 751 | A server that never knows the session any more is asked less and less often | The app asked without a pause |
+| 752 | What the app adds to a message when it goes out isn’t compared, when a change or a deletion looks for its message | If the first answer was lost, the second try can carry something else, and the change was dropped without a word |
+| 753 | A deletion that the server refuses for good isn’t tried again | It went on for ever, and held up what was written in that chat |
+| 754 | An encrypted file that doesn’t stay isn’t fetched again until somebody opens it | It was fetched and thrown away each hour |
 | 800 | Which files are still to come is written at most every two seconds, and told to the page at most once a second | On the first day of a new phone it was half a megabyte, three times for each photo. Whoever closes the app hard in these two seconds has the file when they open it |
 | 801 | Photos in a chat are read from the disk two screens or so before they come into view, and let go when they're far away again | The oldest of a hundred came first, and the ones on the screen last |
 | 802 | A group's call that rang and that others are in is said to go on, and isn't called missed. “Answer” takes part in it, also after whoever rang has left | Nobody has missed what they can still join |

@@ -108,26 +108,33 @@ static UNKNOWN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 type Unknown = BTreeMap<OwnedRoomId, u64>;
 
-/// Returns those that there's no room left for.
-pub(crate) async fn note_unknown(
+/// Returns those that there's no room left for: whose first key came longest ago. A new one can be the key of an
+/// invitation that is about to come.
+async fn note_unknown(
     client: &Client,
     rooms: BTreeSet<OwnedRoomId>,
 ) -> Result<BTreeSet<OwnedRoomId>> {
     let _turn = UNKNOWN.lock().await;
     let mut all: Unknown = saved(client, UNKNOWN_KEY).await;
     let (before, now) = (all.len(), crate::clock::written_down());
-    let mut too_many = BTreeSet::new();
     for room in rooms {
-        if all.len() < MOST_UNKNOWN {
-            all.entry(room).or_insert(now);
-        } else if !all.contains_key(&room) {
-            too_many.insert(room);
-        }
+        all.entry(room).or_insert(now);
     }
-    if all.len() > before {
-        save(client, UNKNOWN_KEY, &all).await?;
+    if all.len() == before {
+        return Ok(BTreeSet::new());
     }
+    let too_many = take_oldest(&mut all, MOST_UNKNOWN);
+    save(client, UNKNOWN_KEY, &all).await?;
     Ok(too_many)
+}
+
+fn take_oldest(all: &mut Unknown, most: usize) -> BTreeSet<OwnedRoomId> {
+    let mut by_age: Vec<_> = all.iter().map(|(room, since)| (*since, room.clone())).collect();
+    by_age.sort_unstable();
+    by_age.truncate(all.len().saturating_sub(most));
+    let oldest: BTreeSet<_> = by_age.into_iter().map(|(_, room)| room).collect();
+    all.retain(|room, _| !oldest.contains(room));
+    oldest
 }
 
 /// How long a key stays, and how long to wait before the first look and between two of them.
@@ -291,6 +298,28 @@ async fn has_blocked(room: &Room) -> Result<bool> {
 }
 
 impl Active {
+    async fn drop_keys(&self, room: &RoomId, keys: &[String]) -> Result<()> {
+        let encryption = self.client.encryption();
+        for key in keys {
+            let _turn = self.backup.lock().await;
+            encryption.symmetric_backup().forget_session(room, key).await?;
+            encryption.forget_room_key(room, key).await?;
+        }
+        Ok(())
+    }
+
+    /// Notes that these chats aren't here, though there are keys of them. Nobody has that many chats to come, and what
+    /// isn't noted would never go again.
+    pub(crate) async fn note_unknown(&self, rooms: BTreeSet<OwnedRoomId>) -> Result<()> {
+        for room in note_unknown(&self.client, rooms).await? {
+            if self.client.get_room(&room).is_none() {
+                let keys = self.client.encryption().room_keys_sent_here(&room).await?;
+                self.drop_keys(&room, &keys).await?;
+            }
+        }
+        Ok(())
+    }
+
     async fn drop_unknown_keys(&self, now: u64) -> Result<()> {
         let all: Unknown = saved(&self.client, UNKNOWN_KEY).await;
         // Those go in another way.
@@ -308,12 +337,7 @@ impl Active {
             // What this device got from the backup may be of a chat that the server keeps to itself.
             let keys = encryption.room_keys_sent_here(&room).await?;
             let some = keys.len().min(left);
-            for key in &keys[..some] {
-                let _turn = self.backup.lock().await;
-                let backup = encryption.symmetric_backup();
-                backup.forget_session(&room, key).await?;
-                encryption.forget_room_key(&room, key).await?;
-            }
+            self.drop_keys(&room, &keys[..some]).await?;
             left -= some;
             if some == keys.len() {
                 done.insert(room);
@@ -433,7 +457,7 @@ impl Active {
 
 impl Engine {
     pub(crate) fn watch_unknown_keys(&self, active: &Arc<Active>) {
-        let client = active.client.clone();
+        let (client, weak) = (active.client.clone(), Arc::downgrade(active));
         active.spawn(async move {
             let Some(keys) = client.encryption().room_keys_received_stream().await else {
                 return;
@@ -442,27 +466,16 @@ impl Engine {
             while let Some(came) = keys.next().await {
                 // Too many at once: the next ones of these chats are noted.
                 let Ok(came) = came else { continue };
-                let came: Vec<_> = (came.into_iter())
-                    .filter(|key| client.get_room(&key.room_id).is_none())
+                let unknown: BTreeSet<_> = (came.into_iter())
+                    .map(|key| key.room_id)
+                    .filter(|room| client.get_room(room).is_none())
                     .collect();
-                if came.is_empty() {
+                if unknown.is_empty() {
                     continue;
                 }
-                let unknown = came.iter().map(|key| key.room_id.clone()).collect();
-                let too_many = match note_unknown(&client, unknown).await {
-                    Ok(too_many) => too_many,
-                    Err(error) => {
-                        tracing::info!("It isn't noted that a key has no chat: {error}");
-                        continue;
-                    }
-                };
-                // Nobody has that many chats to come. What isn't noted would never go again.
-                for key in came.iter().filter(|key| too_many.contains(&key.room_id)) {
-                    let encryption = client.encryption();
-                    let gone = encryption.forget_room_key(&key.room_id, &key.session_id);
-                    if let Err(error) = gone.await {
-                        tracing::info!("A key without a chat stays: {error}");
-                    }
+                let Some(active) = weak.upgrade() else { return };
+                if let Err(error) = active.note_unknown(unknown).await {
+                    tracing::info!("Keys without a chat stay, or aren't noted: {error}");
                 }
             }
         });
@@ -503,7 +516,18 @@ mod tests {
     use matrix_sdk::ruma::serde::Raw;
     use serde_json::{Value, json};
 
-    use super::{DAY, is_gone_there, needs_its_key};
+    use super::{DAY, Unknown, is_gone_there, needs_its_key, take_oldest};
+
+    #[test]
+    fn keys_of_chats_that_never_were_push_out_no_new_ones() {
+        let room = |at: u64| matrix_sdk::ruma::RoomId::parse(format!("!{at}:x")).unwrap();
+        let mut all: Unknown = (0..30).map(|at| (room(at), 100 - at)).collect();
+        let gone = take_oldest(&mut all, 28);
+        assert_eq!(gone, [room(28), room(29)].into());
+        assert_eq!(all.len(), 28);
+        assert!(take_oldest(&mut all, 28).is_empty());
+        assert!(all.contains_key(&room(0)));
+    }
 
     #[test]
     fn what_stands_beside_the_messages_keeps_no_key_for_ever() {

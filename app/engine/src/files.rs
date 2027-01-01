@@ -757,11 +757,12 @@ impl Engine {
         if !enough {
             let claimed = active.is_claimed(file).await;
             let (result, fetched) = active.fetch_once(one.source.clone(), most).await;
-            if claimed || is_new_from_a_message(file, fetched) {
-                active.forget_if_unclaimed(file).await;
-            }
+            let gone = (claimed || is_new_from_a_message(file, fetched))
+                && active.forget_if_unclaimed(file).await;
             active.add_to_today(one.from.clone(), fetched).await;
             match result {
+                // Nothing would take it away with its message. It's fetched when somebody opens it.
+                Ok(_) if gone => return self.is_here(active, file).await,
                 Ok(_) if is_cached(&active.client, &one.source).await => {
                     return self.is_here(active, file).await;
                 }
@@ -1181,13 +1182,19 @@ impl Active {
     }
 
     /// Its message was deleted, or ended, while the file was on its way.
-    async fn forget_if_unclaimed(&self, file: &MediaSource) {
+    /// Says whether it's gone.
+    async fn forget_if_unclaimed(&self, file: &MediaSource) -> bool {
         let _guard = self.files.owners.lock().await;
         let key = format!("{CAME_WITH}{}", name(file));
         // What can't be read right now says nothing.
-        if let Ok(None) = self.saved_for_sure::<CameWith>(key.as_bytes()).await {
+        let unclaimed = matches!(
+            self.saved_for_sure::<CameWith>(key.as_bytes()).await,
+            Ok(None)
+        );
+        if unclaimed {
             remove(&self.client, file).await;
         }
+        unclaimed
     }
 
     /// Says whether all of them are gone.
