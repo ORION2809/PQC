@@ -31,7 +31,7 @@ use crate::{
     Active, Engine, Error, Result,
     aside::{self, What},
     clock::{to_sign, words_until},
-    disappearing::{internal, is_deleted, now, sane},
+    disappearing::{internal, is_deleted, sane},
     rooms, trust,
 };
 

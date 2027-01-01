@@ -24,7 +24,7 @@ use tokio::sync::broadcast::error::RecvError;
 
 use crate::{
     Active, Engine,
-    disappearing::{edits_of, is_deleted, is_deleted_here, is_over, now, on_this_device},
+    disappearing::{edits_of, is_deleted, is_deleted_here, is_over, on_this_device},
 };
 
 /// The server has no files of older messages.

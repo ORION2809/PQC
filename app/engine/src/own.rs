@@ -573,7 +573,7 @@ async fn ask_if_new(client: &Client) -> Result<bool> {
     }
     let waits = surely_now().saturating_sub(new.since);
     let others = trust::devices_to_tell(client).await?.len();
-    let are_out = !new.others.is_empty() && devices::are_out(client, &new.others).await?;
+    let are_out = !new.others.is_empty() && devices::are_all_out(client, &new.others).await?;
     if new.is_over(waits, others, are_out) {
         store.remove_custom_value(NEW).await?;
         return Ok(false);

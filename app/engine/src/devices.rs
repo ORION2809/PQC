@@ -252,7 +252,7 @@ pub(crate) async fn is_any_out(client: &Client) -> Result<bool> {
 }
 
 /// Whether all of these, by their marks, were removed.
-pub(crate) async fn are_out(client: &Client, marks: &Marks) -> Result<bool> {
+pub(crate) async fn are_all_out(client: &Client, marks: &Marks) -> Result<bool> {
     let (out, removed) = (kept_out(client).await?, removed(client).await?);
     let is_out = |mark: &String| {
         let id = id_in(mark);
