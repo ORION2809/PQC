@@ -2185,7 +2185,7 @@ async fn whole_name(room: &Room) -> String {
         }
         if room.name().is_some_and(|name| !name.is_empty()) {
             let member = room.get_member_no_sync(&contact).await.ok().flatten();
-            let name = member.and_then(|member| member.display_name().map(ToOwned::to_owned));
+            let name = member.as_ref().and_then(own_name).map(ToOwned::to_owned);
             return name.unwrap_or_else(|| contact.to_string());
         }
     }

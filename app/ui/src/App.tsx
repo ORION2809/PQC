@@ -11,7 +11,7 @@ import { Confirm, Mark, Toasts } from './parts/basics'
 import { Boundary, Failed } from './parts/Boundary'
 import { useAutoLock } from './lock'
 import { useNotifications } from './notifications'
-import { app, attempt, connection, readAlong, recoveryInSettings, recoveryKept, recoveryLater, refresh, say, textSize, theme, today, usePart, useStore, wouldLose } from './store'
+import { app, attempt, connection, readAlong, refusedToday, recoveryInSettings, recoveryKept, recoveryLater, refresh, say, textSize, theme, today, usePart, useStore, wouldLose } from './store'
 import { ENDS_WITH_WINDOW, inShell, whenClosed } from './system'
 
 /** In a new day and in another time zone, whatever shows a time is written anew. Nobody loses what they're filling in. */
@@ -70,10 +70,14 @@ export function App() {
 /** A company's network, a virus scanner, or a server whose certificate comes from nobody that browsers know. */
 function ReadAlong() {
   const server = useStore(readAlong)
-  if (!server) return null
+  const phase = usePart(app, (now) => now.phase)
+  const calling = usePart(call, (now) => now?.small === false)
+  // Nobody decides that on the lock screen.
+  if (!server || calling || ['locked', 'closed', 'damaged', 'starting'].includes(phase)) return null
   return (
     <Confirm title="Let somebody on the way read along?" action="Connect anyway" danger onDone={async (yes) => {
-      if (yes) await attempt(run('app.let_read_along', { on: true }))
+      if (yes) await attempt(run('app.let_read_along', { on: true, server }))
+      else refusedToday.add(server)
       readAlong.set(null)
     }}>
       <p>Something between this device and {server} opens the encrypted connection. That can be a company’s network, a virus scanner, or a server that made its certificate itself. Nacre doesn’t connect like this unless you say so.</p>

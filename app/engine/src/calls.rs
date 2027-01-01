@@ -12,7 +12,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     sync::{
         Arc, LazyLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -221,6 +221,9 @@ pub(crate) struct OpenCall {
     look: Arc<Notify>,
     /// To see at once whether the server still has this device in it.
     back: Arc<Notify>,
+    /// The chat can't be reached for so long that nobody knows who is still in it. Until it says so, nobody is
+    /// given a key.
+    is_cut_off: AtomicBool,
 }
 
 /// Which visit each device in the call is there for, as the chat says. The server could write something
@@ -623,6 +626,7 @@ impl Engine {
             rings: Default::default(),
             look: Default::default(),
             back: Default::default(),
+            is_cut_off: Default::default(),
         });
         still()?;
         *active.call.lock().await = Some(open.clone());
@@ -782,12 +786,29 @@ impl Engine {
         let mut delay_id = goodbye;
         let client = active.client.clone();
         let kept = open.goodbye.clone();
-        let keep = move |id: &str| *kept.lock().expect("not poisoned") = Some(id.to_owned());
+        let note = move |id: &str| *kept.lock().expect("not poisoned") = Some(id.to_owned());
         let (room, me) = (open.room.clone(), open.me.clone());
         let (call, back) = (Arc::downgrade(open), open.back.clone());
         let mut said = Instant::now();
         let engine = self.clone();
-        let (mut reached, mut is_cut_off) = (Instant::now(), false);
+        // Once the chat has said what happened meanwhile. It comes over another connection, and can take longer.
+        let active_client = active.client.clone();
+        let is_back = move |open: &Arc<OpenCall>| {
+            if !open.is_cut_off.load(Ordering::SeqCst) {
+                return;
+            }
+            let (client, now) = (active_client.clone(), Instant::now());
+            let again = Arc::downgrade(open);
+            let task = tokio::spawn(async move {
+                client.heard_after(Some(now)).await;
+                if let Some(open) = again.upgrade() {
+                    open.is_cut_off.store(false, Ordering::SeqCst);
+                    open.look.notify_one();
+                }
+            });
+            keep(open, task.abort_handle());
+        };
+        let mut reached = Instant::now();
         let task = tokio::spawn(async move {
             loop {
                 let _ = tokio::time::timeout(GONE_AFTER / 3, back.notified()).await;
@@ -802,10 +823,9 @@ impl Engine {
                 let Some(open) = call.upgrade() else { return };
                 let key = state_key(&me);
                 if refreshed {
+                    // Without a goodbye nobody can tell here.
                     reached = Instant::now();
-                    if std::mem::take(&mut is_cut_off) {
-                        open.look.notify_one();
-                    }
+                    is_back(&open);
                     // An older goodbye, made on a bad connection, can have taken us out. Or someone
                     // wrote over our entry, which those who come later would go by. And in a long call
                     // it gets too old for the others, who then send this device no key any more.
@@ -824,18 +844,17 @@ impl Engine {
                     .send_state_event_raw(CALL_MEMBER, &key, json!({}))
                     .into_delayed(GONE_AFTER);
                 if let Ok(again) = again.await {
-                    keep(&again.delay_id);
+                    note(&again.delay_id);
                     delay_id = Some(again.delay_id);
                     let content = membership(&open);
                     let _ = room.send_state_event_raw(CALL_MEMBER, &key, content).await;
                     reached = Instant::now();
-                    if std::mem::take(&mut is_cut_off) {
-                        open.look.notify_one();
-                    }
-                } else if !is_cut_off && reached.elapsed() > cut_off() {
+                    is_back(&open);
+                } else if reached.elapsed() > cut_off()
+                    && !open.is_cut_off.swap(true, Ordering::SeqCst)
+                {
                     // Somebody can have been taken out of the chat meanwhile. Those who stay get this key once
                     // the chat can be reached.
-                    is_cut_off = true;
                     let mut state = open.state.lock().await;
                     state.renew();
                     state.missed = true;
@@ -1018,6 +1037,9 @@ impl Engine {
             if visits == state.shared_with && !state.missed {
                 return;
             }
+        }
+        if open.is_cut_off.load(Ordering::SeqCst) {
+            return;
         }
         // Someone came or went: a new key for all that are there now.
         let own = {

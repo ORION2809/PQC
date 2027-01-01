@@ -200,6 +200,8 @@ class Events:
                 size({"name": room.get("name")}) > USUAL,
                 size({"topic": room.get("topic")}) > LONGEST["m.room.topic"],
             ]
+            # Synapse itself would begin it with "shared", see `is_as_the_app_sets_it`.
+            wrong.append("m.room.history_visibility" not in [one["type"] for one in room.get("initial_state") or []])
             for one in room.get("initial_state") or []:
                 kind = one["type"]
                 wrong.append(kind not in KINDS or one.get("state_key", "") != "" or not is_as_the_app_sets_it(kind, one["content"]))

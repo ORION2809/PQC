@@ -103,7 +103,8 @@ profile = f"{CLIENT}/profile/{ben['user_id']}"
 fits(ask("GET", profile)[0] == 401, "a name and picture aren't for strangers")
 fits(ask("GET", profile, token=ann["access_token"])[0] == 403, "nor for people with an account who have nothing to do with that person")
 usual = {"events": {"org.matrix.msc3401.call.member": 0, "io.github.orion2809.people": 0, "m.room.encryption": 100}}
-_, room = ask("POST", f"{CLIENT}/createRoom", {"invite": [ben["user_id"]], "power_level_content_override": usual}, ann["access_token"])
+begins = {"initial_state": [{"type": "m.room.history_visibility", "content": {"history_visibility": "invited"}}]}
+_, room = ask("POST", f"{CLIENT}/createRoom", begins | {"invite": [ben["user_id"]], "power_level_content_override": usual}, ann["access_token"])
 here = f"{CLIENT}/rooms/{room['room_id'].replace('!', '%21')}"
 said = ask("GET", f"{here}/state/m.room.member/{ben['user_id']}", token=ann["access_token"])
 fits(said[0] == 200 and not {"displayname", "avatar_url"} & said[1].keys(), "an invitation doesn't say what they're called either", said)
@@ -121,7 +122,7 @@ for what, content in {
 fits(sets("m.room.join_rules", {"join_rule": "public"}) == 403, "no admin opens a group to everybody")
 fits(sets("m.room.history_visibility", {"history_visibility": "world_readable"}) == 403, "nor to be read by everybody")
 fits(sets("m.room.history_visibility", {"history_visibility": "shared"}) == 403, "nor by whoever was taken out")
-(_, cid), others = person("cid"), {"invite": [ben["user_id"]], "power_level_content_override": usual}
+(_, cid), others = person("cid"), begins | {"invite": [ben["user_id"]], "power_level_content_override": usual}
 _, group = ask("POST", f"{CLIENT}/createRoom", others, ann["access_token"])
 there = f"{CLIENT}/rooms/{group['room_id'].replace('!', '%21')}"
 ask("POST", f"{there}/join", {}, ben["access_token"])
@@ -142,7 +143,8 @@ fits(status == 200, "a chat is encrypted", sent)
 fits(ask("PUT", f"{here}/redact/{sent['event_id']}/1", {}, ann["access_token"])[0] == 403, "and nobody deletes that")
 fits(ask("POST", f"{here}/kick", {"user_id": ben["user_id"], "reason": "x" * 9000}, ann["access_token"])[0] == 413, "nobody is taken out with 9,000 words")
 fits(ask("POST", f"{here}/upgrade", {"new_version": "12"}, ann["access_token"])[0] == 404, "nobody ends a chat for all the others")
-odd = {"initial_state": [{"type": "m.room.join_rules", "content": {"join_rule": "public"}}]}
+fits(ask("POST", f"{CLIENT}/createRoom", {}, ann["access_token"])[0] == 403, "no group begins open to those who were taken out")
+odd = {"initial_state": [*begins["initial_state"], {"type": "m.room.join_rules", "content": {"join_rule": "public"}}]}
 fits(ask("POST", f"{CLIENT}/createRoom", odd, ann["access_token"])[0] == 403, "nor does a group begin open to everybody")
 fits(ask("GET", f"{CLIENT}/register/available?username=ann")[0] == 404, "nobody is told which names are taken")
 fits(ask("POST", f"{CLIENT}/knock/{room['room_id'].replace('!', '%21')}", {}, ben["access_token"])[0] == 404, "nobody knocks at a chat")
@@ -241,7 +243,7 @@ guard(NACRE_STORED_MB="8", NACRE_NEWS_MB="0")
 fits(rows(asks + " and conn_id = 'c24'") == 0 and news(ann), "and one that asked for a lot")
 guard(NACRE_STORED_MB="900")
 sql = lambda words: subprocess.run(["runuser", "-u", "synapse", "--", "psql", "-qAtX", "-d", "synapse", "-c", words], check=True, cwd="/")
-_, own = ask("POST", f"{CLIENT}/createRoom", {}, ben["access_token"])
+_, own = ask("POST", f"{CLIENT}/createRoom", begins, ben["access_token"])
 for table, columns, row in (
     ("state_groups_state", "state_group, room_id, type, state_key, event_id", f"-1, '{own['room_id']}', 'x', n, 'made up'"),
     ("device_lists_changes_in_room", "user_id, device_id, room_id, stream_id, converted_to_destinations, instance_name", f"'{ben['user_id']}', 'D', n, -n, true, 'x'"),

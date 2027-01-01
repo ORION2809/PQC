@@ -1190,24 +1190,3 @@ async fn whoever_takes_somebody_out_signs_it() {
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
 }
-
-/// With this, whoever is taken out goes on seeing who writes there and when. An admin can set it with another app.
-#[tokio::test(flavor = "multi_thread")]
-async fn nobody_makes_a_group_show_its_future_to_those_who_left() {
-    let Some(server) = server() else { return };
-    let ((alice, alice_id, _), (bob, bob_id, _)) =
-        tokio::join!(register(&server, "alice"), register(&server, "bob"));
-    let room = group(&alice, &[(&bob, &bob_id)]).await;
-    let hand = crate::ByHand::new(&server, &alice_id).await;
-    let path = format!("rooms/{room}/state/m.room.history_visibility/");
-    hand.ask("PUT", &path, json!({ "history_visibility": "shared" }))
-        .await;
-    for _ in 0..60 {
-        let now = hand.ask("GET", &path, Value::Null).await;
-        if now["history_visibility"] == "invited" {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
-    panic!("it stays");
-}

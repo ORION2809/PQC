@@ -621,7 +621,9 @@ listen('app.state', (state: AppState) => {
 listen('app.connection', connection.set)
 /** Something on the way to this server opens the connection, and the user hasn't said yet what then. */
 export const readAlong = new Store<string | null>(null)
-listen('app.read_along', readAlong.set)
+/** Who said no isn't asked again until the next start, or until they sign in there. */
+export const refusedToday = new Set<string>()
+listen('app.read_along', (server: string) => { if (!refusedToday.has(server)) readAlong.set(server) })
 listen('account.absences', absences.set)
 listen('account.receipts', ({ on }: { on: boolean }) => receiptsAre(on))
 /** This device came later, and has asked them for a while. It comes again until somebody was there to read it. */
