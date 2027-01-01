@@ -29,13 +29,15 @@ export function Home() {
         event.preventDefault()
         urgent.focus()
       }
+      // What somebody wrote or picked in a window would go with it.
+      const free = !document.querySelector(OPEN_WINDOWS)
       if (command && key === 'n') {
         event.preventDefault()
-        setSheet('new')
+        if (free) setSheet('new')
       }
       if (command && key === ',') {
         event.preventDefault()
-        setSheet('settings')
+        if (free) setSheet('settings')
       }
       if (command && key === 'k') {
         event.preventDefault()

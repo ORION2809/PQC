@@ -517,6 +517,8 @@ async function getOlder(room: string) {
       if (at_start) for (let waits = 0; waits < 20 && !drawn() && sessions.get(room) === opened; waits++) await new Promise((next) => setTimeout(next, 100))
       if (sessions.get(room) !== opened) continue
       if (at_start && !drawn() && page < 9) continue
+      // Or the next page is asked for although this one is enough. Most of the time they're here within a moment.
+      for (let waits = 0; waits < 5 && !at_start && messages() < before + 15; waits++) await new Promise((next) => setTimeout(next, 20))
       patch(room, { atStart: at_start })
       if (at_start || messages() >= before + 15) break
     }

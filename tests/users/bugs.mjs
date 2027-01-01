@@ -8763,10 +8763,11 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       // A new start: what is still loaded in the engine isn't asked for.
       await ann.crash(); await until(async () => (await ann.look()).heading === 'home', 30_000)
       await ann.page.evaluate(() => { const { send } = WebSocket.prototype; window.asked = 0; WebSocket.prototype.send = function (text) { if (String(text).includes('"timeline.older"')) window.asked++; return send.call(this, text) } })
-      await ann.enter(room); await wait(9000); seen.asked = await ann.page.evaluate(() => window.asked); seen.stays = (await ann.messages()).length; seen.some = (await ask(ann, 'timeline.open', { room })).items.slice(-3).map(({ text, at, expires_at, kind }) => [kind, text, expires_at - at, Date.now() - at]); seen.heading = (await ann.look()).title
+      await ann.enter(room); await wait(9000); seen.asked = await ann.page.evaluate(() => window.asked); seen.stays = (await ann.messages()).length; seen.some = (await ask(ann, 'timeline.open', { room })).items.slice(-3).map(({ text, at, expires_at, kind }) => [kind, text, expires_at - at, Date.now() - at]); seen.heading = (await ann.look()).title; seen.begins = await ann.page.locator('.timeline').getByText('started the chat').count()
       const view = await ann.page.locator('.timeline').boundingBox(); await ann.page.mouse.move(view.x + 200, view.y + 200); for (let turn = 0; turn < 12; turn++) { await ann.page.mouse.wheel(0, -300); await wait(500) } seen.pulled = await ann.page.evaluate(() => window.asked)
       if (!seen.asked) return { there: null, seen }
-      return { there: seen.asked > 12 || seen.pulled <= seen.asked, seen }
+      // The server answers with more or less at once. With much, the beginning is there before anything pauses.
+      return { there: seen.asked > 12 || (!seen.begins && seen.pulled <= seen.asked), seen }
     },
   },
   B644: {
@@ -9727,6 +9728,95 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         for (const [name, wide, high] of [['usual', 760, 560], ['low', 760, 480], ['wide', 1200, 700], ['narrow', 420, 640]]) { await size(wide, high); await wait(500); await ann.page.locator('.start-panel').evaluate((one) => one.scrollTo(0, one.scrollHeight)); await wait(200); seen[name] = await make.evaluate((one) => { const box = one.getBoundingClientRect(); return [0.1, 0.5, 0.9].every((part) => one.contains(document.elementFromPoint(box.left + part * box.width, box.top + box.height / 2))) }) }
       } finally { await size(...was); await ann.page.evaluate(() => window.ear.run('calls.leave')).catch(() => {}); await ann.reload(); if ((await ben.look()).call) await ben.button('Leave the call').first().click().catch(() => {}) }
       return { there: Object.values(seen).some((one) => !one), seen }
+    },
+  },
+  B730: {
+    words: 'Somebody blocks a person whom they’re in a call with: the call goes on, with the microphone on, and the chat offers “Join” for a call that the app refuses',
+    async run({ ann, ben, pair }) {
+      const seen = {}; await ann.enter(pair); await ann.button('Voice call').first().click(); await ben.button('Answer').first().click({ timeout: 30_000 })
+      if (!await until(async () => (await ann.look()).call === 'on', 30_000)) return { there: null, seen: await ann.look() }
+      try {
+        await ask(ann, 'people.block', { user: ben.owner.user, on: true }); seen.over = Boolean(await until(async () => !(await ann.look()).call, 8000)); await ann.enter(pair); await wait(800); seen.join = await ann.page.locator('.conversation').getByRole('button', { name: /^Join/ }).count()
+      } finally { await ask(ann, 'calls.leave'); await ask(ann, 'people.block', { user: ben.owner.user, on: false }); if ((await ben.look()).call) await ben.button('Leave the call').first().click().catch(() => {}); await wait(1500) }
+      return { there: !seen.over || seen.join > 0, seen }
+    },
+  },
+  B731: {
+    words: 'Somebody leaves the group that they’re in a call with, and the server takes its time: the others hear them until it has answered',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ben.owner, [ann.owner], `Overheard ${Date.now() % 1000}`), seen = {}; await ann.enter(room); await ann.button('Voice call').first().click()
+      if (!await until(async () => (await ann.look()).call, 20_000)) return { there: null, seen: 'no call' }
+      await wait(3000); await ann.button('Make the call small').click(); await wait(400); const page = await tamper(ann, { 'rooms.leave': { hold: true, ok: {} } })
+      try {
+        await ann.button('Chat details').click(); await ann.page.locator('.details .row', { hasText: 'Leave group' }).click(); seen.before = (await ann.look()).call; await ann.page.locator('.dialog').getByRole('button', { name: 'Leave', exact: true }).click()
+        seen.over = Boolean(await until(async () => !(await ann.look()).call, 4000))
+      } finally { await page.honest() }
+      return { there: seen.before ? !seen.over : null, seen }
+    },
+  },
+  B732: {
+    words: 'Somebody gets new keys during a call: nobody hears anybody any more, and the call goes on with the microphone on',
+    async run({ ben }, c) {
+      const uma = (await c.add('uma', ['desktop'])).gadgets[0], room = await c.together(ben.owner, [uma.owner], `New keys ${Date.now() % 1000}`), seen = {}; await uma.enter(room); await uma.button('Voice call').first().click()
+      if (!await until(async () => (await uma.look()).call === 'on' || (await uma.look()).call === 'alone', 20_000)) seen.call = (await uma.look()).call
+      await wait(2000); if (!(await uma.look()).call) return { there: null, seen }
+      const said = await ask(uma, 'trust.start_over', { password: PASSWORD }); if (said?.error) return { there: null, seen: said }
+      seen.over = Boolean(await until(async () => !(await uma.look()).call, 8000)); await ask(uma, 'calls.leave')
+      return { there: !seen.over, seen }
+    },
+  },
+  B733: {
+    words: 'On a line where the server takes more than two seconds, the settings show the old name for good after it was changed on another device',
+    async run(_, c) {
+      const { gadgets: [desk, phone] } = await c.add('rhea', ['desktop', 'phone']), seen = {}, name = `Rhea ${Date.now() % 1000}`, { page } = desk
+      await page.getByRole('button', { name: 'Chats, open settings' }).click(); await wait(1500); await desk.tidy(); await ask(phone, 'account.set_profile', { name }); await wait(500); desk.engine.line.far = 3500
+      try {
+        await page.getByRole('button', { name: 'Chats, open settings' }).click(); await wait(2600); seen.first = await page.locator('.profile-row b').innerText(); seen.then = Boolean(await until(async () => (await page.locator('.profile-row b').innerText()) === name, 12_000))
+      } finally { desk.engine.line.far = 0; await desk.tidy() }
+      return { there: !seen.then, seen }
+    },
+  },
+  B734: {
+    words: 'Another microphone is chosen while the call is still being made: the list jumps back to the first one, and the call begins with that',
+    async run({ ann, pair }) {
+      const { page } = ann, seen = {}; await ann.enter(pair); const engine = await tamper(ann, { 'calls.join': { hold: true } })
+      try {
+        await ann.button('Voice call').first().click(); if (!await until(async () => (await engine.held()) > 0, 10_000)) return { there: null, seen: 'nothing asked' }
+        await ann.button('Microphone, camera and speaker').click(); const list = page.locator('.dialog select').first(); await list.waitFor({ timeout: 8000 }); await wait(500); const last = await list.locator('option').last().getAttribute('value')
+        await list.selectOption(last); await wait(500); seen.shows = (await list.inputValue()) === last; await ann.button('Done').click(); await engine.honest(); await until(async () => ['alone', 'on', 'ringing', 'calling'].includes((await ann.look()).call), 20_000); await wait(2500)
+        await ann.button('Microphone, camera and speaker').click(); await list.waitFor({ timeout: 8000 }); await wait(500); seen.has = (await list.inputValue()) === last; await list.selectOption({ index: 0 }); await ann.button('Done').click()
+      } finally { await engine.honest(); await ann.button('Leave the call').first().click().catch(() => {}) }
+      return { there: !seen.shows || !seen.has, seen }
+    },
+  },
+  B735: {
+    words: 'Somebody opens “Account” from the question about a new device, and their session ends: the window opens by itself for whoever signs in next',
+    async run({ ann }) {
+      const { page } = ann, seen = {}, tell = (more) => page.evaluate((more) => window.ear.say('app.state', { ...window.ear.state, ...more }), more), devices = [{ id: 'Phone C', mark: 'Phone C', name: 'Phone C', at: Date.now() - 4_000_000 }], asks = page.locator('dialog[open]', { hasText: 'Did you add th' })
+      try {
+        await ann.home(); if (!(await until(async () => { if (await asks.isVisible()) return true; await tell({ new_devices: devices }); return false }, 15_000, 500))) return { there: null, seen: 'the question didn’t come' }
+        await asks.getByRole('button', { name: /^No/ }).first().click(); await wait(500); seen.opened = await page.locator('dialog[open]').count(); await tell({ new_devices: [], phase: 'needs_recovery' }); await wait(700); await tell({ new_devices: [], phase: 'ready' }); await wait(900); seen.after = await page.locator('dialog[open]').count()
+      } finally { await tell({ new_devices: [], phase: 'ready' }); await ann.reload() }
+      return { there: seen.opened ? seen.after > 0 : null, seen }
+    },
+  },
+  B736: {
+    words: '“Sign out” shows nothing for seconds while the app looks whether something would be lost',
+    async run({ ann }) {
+      const { page } = ann, seen = {}; await ann.home(); const engine = await tamper(ann, { 'account.unsent': { hold: true, ok: { unsent: 2, keys_behind: false } } }), window_ = page.getByRole('dialog', { name: 'Sign out?' })
+      try {
+        await page.getByRole('button', { name: 'Chats, open settings' }).click(); await page.locator('.dialog .row', { hasText: 'Sign out' }).click(); await wait(700); seen.opens = await window_.count()
+        if (seen.opens) { await window_.getByRole('button', { name: 'Sign out' }).click(); await wait(400); await engine.honest(); await wait(700); seen.warns = await window_.getByText('Something you wrote hasn’t been sent yet').count(); await window_.getByRole('button', { name: 'Cancel' }).click() }
+      } finally { await engine.honest(); await wait(500); await ann.tidy() }
+      return { there: !seen.opens || !seen.warns, seen }
+    },
+  },
+  B737: {
+    words: 'Ctrl and a comma in the middle of making a group opens the settings, and the people who were picked are gone',
+    async run({ ann }) {
+      const { page } = ann, seen = {}; await ann.home(); await ann.button('New chat').first().click(); await page.getByRole('dialog').getByText('New group').click(); await page.getByRole('dialog', { name: 'New group' }).waitFor({ timeout: 5000 })
+      await page.keyboard.press('Control+,'); await wait(500); seen.stays = await page.getByRole('dialog', { name: 'New group' }).count(); await ann.tidy(); await ann.home(); await page.keyboard.press('Control+,'); await wait(500); seen.opens = await page.getByRole('dialog', { name: 'Settings' }).count(); await ann.tidy()
+      return { there: !seen.stays || !seen.opens, seen }
     },
   },
 }

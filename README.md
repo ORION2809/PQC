@@ -268,8 +268,22 @@ sudo bash oracle-setup.sh
 ```
 
 `terms=yes` says that you accept [the terms of Let's Encrypt](https://letsencrypt.org/repository/), who sign the
-certificate. Choose the name with care: everyone's address ends with it, so it can't change later. The script
-writes what it does to `/var/log/nacre-setup.log`.
+certificate. Choose the name with care: everyone's address ends with it, so it can't change later.
+
+The script shows nothing where you started it. To see what it does, log in a second time:
+
+```sh
+sudo tail -f /var/log/nacre-setup.log
+```
+
+It's done when it says *Ready*. If it says *Stopped*, it tries again every ten minutes until it works, so correct the
+cause and wait: most often a port is still closed, or a name doesn't lead to the machine yet. If the connection broke
+or the machine started again meanwhile, run the same command once more. And if you mistyped the name at the top, stop
+the script with Ctrl+C, correct it, and run `sudo rm /etc/nacre/name` before you start it again.
+
+Then open `https://chat.example.com`, with your name, on another device. It has to say that this is a Nacre server. If
+nothing comes, port 443 is closed at your provider. Once two people are in, try a call between a phone on mobile data
+and a computer: that needs the other ports.
 
 ### 3. Invite people
 
@@ -286,12 +300,13 @@ account of someone who has left.
 
 ### 4. Connect phones and computers
 
-There are no ready-made downloads yet. Fork this repository, open **Actions → Release build → Run workflow**, and
-GitHub builds the files for you:
+There are no ready-made downloads yet. Fork this repository, turn on its Actions, open **Actions → Release build → Run
+workflow**, and tick *desktop* if you want the files for Windows and Linux. GitHub builds them, and keeps them for a
+day on the page of that run:
 
 | For | What you get | What's still to do |
 |---|---|---|
-| Android | `.apk` and `.aab`, unsigned | [Sign it](https://developer.android.com/tools/apksigner) with a key of your own, or Android won't install it |
+| Android | `arm64.apk` in `built-new`, unsigned. The one in `throwaway` is only for trying it out: it can never be updated | [Sign it](https://developer.android.com/tools/apksigner) with a key of your own, or Android won't install it |
 | Windows | Installers, unsigned | Windows warns before it installs them |
 | Linux | `.deb` and `.AppImage` | Nothing, but there are no calls and voice messages on Linux |
 | iPhone, Mac | No files yet | Both need a Mac and an Apple developer account |
@@ -301,7 +316,7 @@ their invite code. The recovery key that it shows then opens the account on a ne
 
 ### Good to know
 
-- **Updates come from this repository.** Your server looks every two minutes for a new version on the branch `deployment`, and installs it once its tests have passed. So whoever maintains this project decides what runs on your server. To decide yourself, make a fork with its own `deployment` branch, turn its Actions on, and put its name in place of `ORION2809/PQC` in [`oracle-setup.sh`](hosting/oracle-setup.sh), [`nacre-update`](hosting/server/nacre-update) and [`server.yml`](.github/workflows/server.yml). The last two also hold this repository's number, `1508565800`: put your fork's there, which is the first `id` at `https://api.github.com/repos/YOU/YOUR-FORK`. Without it your server takes nothing. **Nobody has tried that yet**, so try it before anyone uses the server.
+- **Updates come from this repository.** Your server looks every two minutes for a new version on the branch `deployment`, and installs it once its tests have passed. So whoever maintains this project decides what runs on your server. To decide yourself, make a fork with its own `deployment` branch, turn its Actions on, and put its name in place of `ORION2809/PQC` in [`oracle-setup.sh`](hosting/oracle-setup.sh), [`nacre-update`](hosting/server/nacre-update) and [`server.yml`](.github/workflows/server.yml). The last two also hold this repository's number, `1508565800`: put your fork's there, which is the first `id` at `https://api.github.com/repos/YOU/YOUR-FORK`. Without it your server takes nothing. In `nacre-update`, leave the name inside `newest_app` as it is: from there your people hear of new versions of the app. **Nobody has tried that yet**, so try it before anyone uses the server.
 - **What was tried.** GitHub runs this setup on a clean machine for every change, with a name made of its address. A name of your own hasn't been through that test.
 - **Oracle's free server.** A workflow can make the whole machine for you: [docs/HOSTING.md](docs/HOSTING.md), which also has backups, settings and what a break-in would mean.
 

@@ -837,6 +837,10 @@ impl Engine {
                         return Err(error);
                     }
                 }
+                // Nobody there takes keys from a new identity before they were asked, and nobody
+                // gives it any: the call would go on without a sound, with the microphone on.
+                let (engine, account) = (self.clone(), active.clone());
+                tokio::spawn(async move { engine.leave_call(&account).await });
                 self.emit("app.state", self.state().await?);
                 done()
             }

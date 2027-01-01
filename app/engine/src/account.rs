@@ -516,7 +516,7 @@ impl Engine {
                 self.wipe().await?;
                 done()
             }
-            "account.profile" => Some(own_profile(&self.active().await?.client).await?),
+            "account.profile" => Some(self.own_profile(&self.active().await?.client).await?),
             "account.set_profile" => {
                 use base64::{Engine as _, engine::general_purpose::STANDARD};
                 let Profile {
@@ -1331,7 +1331,7 @@ impl Engine {
             && crate::names::heard_by(own, own).is_none()
         {
             let client = client.clone();
-            tokio::spawn(async move { drop(own_profile(&client).await) });
+            tokio::spawn(async move { drop(ask_profile(&client).await) });
         }
         if let Err(error) = crate::let_in::start(&client).await {
             tracing::warn!("Couldn't note which groups were here before: {error}");
@@ -1709,7 +1709,7 @@ impl Engine {
                                 engine.tell_what_was_read(&active).await;
                                 let wish = Wish::load(&active.client).await;
                                 if wish.is_ok_and(|wish| !wish.is_none()) {
-                                    let _ = own_profile(&active.client).await;
+                                    let _ = ask_profile(&active.client).await;
                                 }
                             }
                         });
@@ -1823,7 +1823,7 @@ impl Wish {
                 if Self::load(&client).await.is_ok_and(|wish| wish.is_none()) {
                     return;
                 }
-                let _ = own_profile(&client).await;
+                let _ = ask_profile(&client).await;
             }
         });
     }
@@ -1853,23 +1853,35 @@ impl Wish {
     }
 }
 
-/// This person's own name and picture. Without a connection, as they were the last time.
-async fn own_profile(client: &Client) -> Result<Value> {
+impl Engine {
+    /// This person's own name and picture. Without a connection, as they were the last time. On a slow
+    /// one as well, and the page hears of it if the answer says something else.
+    async fn own_profile(&self, client: &Client) -> Result<Value> {
+        let known = client.state_store().get_custom_value(OWN_PROFILE);
+        let known = known.await.ok().flatten();
+        let known = known.and_then(|known| serde_json::from_slice::<Value>(&known).ok());
+        let Some(known) = known else {
+            return ask_profile(client).await;
+        };
+        let (engine, client, before) = (self.clone(), client.clone(), known.clone());
+        let (late, in_time) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            if let Ok(profile) = ask_profile(&client).await
+                && let Err(profile) = late.send(profile)
+                && profile != before
+            {
+                engine.emit("account.profile", profile);
+            }
+        });
+        let answer = tokio::time::timeout(PROFILE_WAIT, in_time).await;
+        Ok(answer.ok().and_then(Result::ok).unwrap_or(known))
+    }
+}
+
+/// What the server says of this person's own name and picture.
+async fn ask_profile(client: &Client) -> Result<Value> {
     let store = client.state_store();
-    let known = store.get_custom_value(OWN_PROFILE).await.ok().flatten();
-    let known = known.and_then(|known| serde_json::from_slice::<Value>(&known).ok());
-    let account = client.account();
-    let mut ask = std::pin::pin!(account.fetch_user_profile());
-    let answer = match tokio::time::timeout(PROFILE_WAIT, &mut ask).await {
-        Ok(answer) => answer,
-        Err(_) if known.is_some() => return Ok(known.unwrap_or_default()),
-        Err(_) => ask.await,
-    };
-    let profile = match (answer, known) {
-        (Ok(profile), _) => profile,
-        (Err(_), Some(known)) => return Ok(known),
-        (Err(error), None) => return Err(error.into()),
-    };
+    let profile = client.account().fetch_user_profile().await?;
     let profile = json!({
         "user_id": client.user_id(),
         "name": profile.get("displayname"),

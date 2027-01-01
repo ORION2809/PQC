@@ -652,6 +652,24 @@ impl Engine {
         self.leave_open_call(active).await
     }
 
+    /// The user blocked somebody, here or on another device. A call with them, for two, ends.
+    pub(crate) async fn look_whether_blocked(active: &Active) {
+        if let Some(open) = active.call.lock().await.as_ref() {
+            open.look.notify_one();
+        }
+    }
+
+    async fn is_with_somebody_blocked(&self, active: &Active, open: &OpenCall) -> bool {
+        let Ok(blocked) = crate::blocked::people(&active.client).await else {
+            return false;
+        };
+        if blocked.is_empty() {
+            return false;
+        }
+        let other = crate::rooms::other_person(&open.room).await;
+        other.is_some_and(|other| blocked.contains(&other))
+    }
+
     async fn leave_open_call(&self, active: &Active) -> Result<()> {
         let Some(open) = active.call.lock().await.take() else {
             return Ok(());
@@ -896,6 +914,11 @@ impl Engine {
             // Not from this task, which ends with the call.
             let (engine, active) = (self.clone(), active.clone());
             self.emit("calls.removed", json!({ "room": open.room.room_id() }));
+            tokio::spawn(async move { engine.leave_call(&active).await });
+            return;
+        }
+        if self.is_with_somebody_blocked(active, open).await {
+            let (engine, active) = (self.clone(), active.clone());
             tokio::spawn(async move { engine.leave_call(&active).await });
             return;
         }

@@ -209,7 +209,7 @@ function OpenChat({ room }: { room: RoomSummary }) {
           <IconButton icon={Info} label="Chat details" aria-pressed={details} onClick={() => setDetails(!details)} />
         </header>
         {online === 'offline' && <p className="offline in-chat"><WifiOff size={15} aria-hidden /> Offline. Messages are sent when you’re back.</p>}
-        {room.in_call && !inThisCall && <OngoingCall room={room} me={me} many={(info?.people.length ?? 0) > 100} nameOf={called} />}
+        {room.in_call && !inThisCall && !room.blocked && <OngoingCall room={room} me={me} many={(info?.people.length ?? 0) > 100} nameOf={called} />}
         {!chat || chat.loading ? (
           <div className="timeline loading"><span className="spinner" aria-label="Loading messages" /></div>
         ) : chat.problem ? (

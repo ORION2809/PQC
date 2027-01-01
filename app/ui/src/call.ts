@@ -1199,13 +1199,14 @@ async function letGo(room: Room, kind: MediaDeviceKind) {
   await (mic ? mute(Track.Source.Microphone, room.localParticipant.setMicrophoneEnabled(false)) : turnCamera(room, false)).then(undefined, () => {})
   look()
 }
-export const chosen = (kind: MediaDeviceKind) => live?.room.getActiveDevice(kind)
+export const chosen = (kind: MediaDeviceKind) => (live ? live.room.getActiveDevice(kind) : picked.get()[kind])
 export async function choose(kind: MediaDeviceKind, id: string) {
   const refused = (error: unknown) => {
     say(kind === 'audiooutput' ? 'This speaker can’t be used right now.' : whyNot(kind === 'audioinput' ? 'microphone' : 'camera', error), 'error')
     return false
   }
-  if (!live) return
+  // The call is still being made. It takes them once it's there.
+  if (!live) return void picked.set({ ...picked.get(), [kind]: id })
   const { room } = live
   const source = kind === 'audioinput' ? Track.Source.Microphone : Track.Source.Camera
   const before = kind === 'audiooutput' ? undefined : room.localParticipant.getTrackPublication(source)?.track?.mediaStreamTrack.getSettings().deviceId

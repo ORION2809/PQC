@@ -419,6 +419,7 @@ impl Engine {
             let mut sent = 0;
             loop {
                 let Some(active) = weak.upgrade() else { return };
+                Engine::look_whether_blocked(&active).await;
                 let settled = settle(&active.client).await;
                 drop(active);
                 let asks = matches!(settled, Ok(Done::Asks));
