@@ -921,3 +921,4 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 962 | "Hasn't accepted yet" stands before "Verified" | Nothing else says that the other one isn't in the chat yet |
 | 963 | The name that somebody typed for a new account is kept on the device until the server has it | The app could be closed in that moment, and everybody saw the username |
 | 964 | A chat or a group can be there although the server answered with an error of its own, not only when no answer came | The next try made a second one |
+| 965 | The threads the engine works on have 8 MB each, and the largest pieces of work are kept on the heap | When both admins left a group at the same moment, the work went past the 2 MB a thread has otherwise, and the whole app was gone |

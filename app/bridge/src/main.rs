@@ -157,8 +157,16 @@ async fn serve(socket: WebSocket, engine: Engine) {
     writer.abort();
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
+    // As much room as in the app itself.
+    let work = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(nacre_engine::STACK)
+        .build()?;
+    work.block_on(listen())
+}
+
+async fn listen() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {

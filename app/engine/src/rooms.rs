@@ -370,7 +370,7 @@ impl Engine {
                         active.will_go(&room).await?;
                     }
                     // Nobody waits long for that.
-                    let told = let_in::tell_that_we_go(&room, &heard);
+                    let told = Box::pin(let_in::tell_that_we_go(&room, &heard));
                     let _ = tokio::time::timeout(Duration::from_secs(3), told).await;
                     // The answer can have got lost, and then they wait for it all the same.
                     if other_person(&room).await.is_none()
@@ -379,23 +379,24 @@ impl Engine {
                         heard.store(true, Ordering::Relaxed);
                     }
                     // While this person may still do that.
-                    let back = take_back_invitations(&room);
+                    let back = Box::pin(take_back_invitations(&room));
                     let _ = tokio::time::timeout(Duration::from_secs(8), back).await;
                     // The other admin can have gone in the meantime, or goes at the same moment.
                     let again = async {
-                        match which_admins_go(&room).await {
+                        match Box::pin(which_admins_go(&room)).await {
                             Ok(gone) => {
-                                hand_over(&room, &gone).await;
-                                step_back(&room, &gone).await;
+                                Box::pin(hand_over(&room, &gone)).await;
+                                Box::pin(step_back(&room, &gone)).await;
                             }
                             // If the last two admins go at once, each would leave it to the other one.
                             Err(error) => {
                                 tracing::warn!("Nobody knows if another admin goes: {error}");
-                                hand_over(&room, &[]).await;
+                                Box::pin(hand_over(&room, &[])).await;
                             }
                         }
                     };
-                    let _ = tokio::time::timeout(Duration::from_secs(8), again).await;
+                    // On the heap: a phone gives each of its threads little room, and all of this at once was too much.
+                    let _ = tokio::time::timeout(Duration::from_secs(8), Box::pin(again)).await;
                 }
                 // The others have heard it, and write no more until somebody who has said this is
                 // out. So a break in the middle must not leave this person in.
@@ -2057,7 +2058,7 @@ async fn look_or(room: &Room, (then, before): &([u64; 2], Value)) -> (Value, Opt
         return as_it_was();
     }
     let looked = room.clone();
-    let mut look = tokio::spawn(async move { look_at(&looked).await });
+    let mut look = tokio::spawn(async move { Box::pin(look_at(&looked)).await });
     match tokio::time::timeout(LOOKS_FOR, &mut look).await {
         Ok(Ok(chat)) => return (chat, None),
         Ok(Err(_)) => return as_it_was(),
@@ -2115,7 +2116,7 @@ pub(crate) async fn list(
         }
         match before.get(id) {
             Some(before) => look_or(room, before).await,
-            None => (look_at(room).await, None),
+            None => (Box::pin(look_at(room)).await, None),
         }
     });
     let (mut chats, late): (Vec<_>, Vec<_>) = join_all(looks).await.into_iter().unzip();
@@ -2305,7 +2306,7 @@ async fn must_not_be_blocked(client: &Client, user: &UserId) -> Result<()> {
 async fn summary(room: &Room) -> Value {
     let invited = room.state() == RoomState::Invited;
     let over = !invited && room.state() != RoomState::Joined;
-    let (preview, at) = long("the last words of a chat", preview(room)).await;
+    let (preview, at) = long("the last words of a chat", Box::pin(preview(room))).await;
     let quiet = preview.is_null() && room.latest_event_timestamp().is_none();
     let tags = long("the tags of a chat", room.tags())
         .await
@@ -2393,7 +2394,7 @@ async fn summary(room: &Room) -> Value {
         "pinned": tags.contains_key(&TagName::Favorite),
         "archived": aside::is(room, What::Archived),
         "muted": muted,
-        "in_call": !silent && long("who is in a call", crate::calls::goes_on(room)).await,
+        "in_call": !silent && long("who is in a call", Box::pin(crate::calls::goes_on(room))).await,
         "people": room.active_members_count(),
         "preview": preview,
         "at": at.map(crate::disappearing::sane),
@@ -4023,7 +4024,7 @@ async fn hand_over(room: &Room, gone: &[OwnedUserId]) {
 /// The same for a group that is left later, because there was no connection the first time. Nobody else
 /// could give anyone the rights of an admin after that.
 pub(crate) async fn hand_over_later(room: &Room) {
-    let _ = tokio::time::timeout(Duration::from_secs(8), hand_over(room, &[])).await;
+    let _ = tokio::time::timeout(Duration::from_secs(8), Box::pin(hand_over(room, &[]))).await;
 }
 
 /// Whoever leaves gives their role back, once somebody else has it. Otherwise they have it again as soon as anybody
@@ -4049,9 +4050,9 @@ async fn step_back(room: &Room, gone: &[OwnedUserId]) {
 
 pub(crate) async fn step_back_later(room: &Room) {
     let back = async {
-        if let Ok(gone) = which_admins_go(room).await {
-            hand_over(room, &gone).await;
-            step_back(room, &gone).await;
+        if let Ok(gone) = Box::pin(which_admins_go(room)).await {
+            Box::pin(hand_over(room, &gone)).await;
+            Box::pin(step_back(room, &gone)).await;
         }
     };
     let _ = tokio::time::timeout(Duration::from_secs(8), back).await;
