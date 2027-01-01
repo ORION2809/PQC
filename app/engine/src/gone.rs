@@ -1388,7 +1388,7 @@ struct Lost {
 
 /// What waits in a chat to be sent, and is from before this person was last away from it.
 pub(crate) enum Waits {
-    /// It belongs to the chat that they deleted then.
+    /// It belongs to the chat that they deleted then, as another device of theirs says.
     Until(u64),
     /// Nobody knows yet whether they deleted it.
     WhoKnows,
@@ -1400,12 +1400,14 @@ static CAME_BACK: std::sync::Mutex<BTreeMap<OwnedRoomId, (u64, std::time::Instan
 
 /// If something still waits in this chat from before another device deleted it: when that was.
 ///
-/// The word of that device can come after the chat itself, over another connection. So it also counts when this person
-/// left and came back. If only that they came is known, it waits for the news, of which `has_news` says whether all is
-/// here.
+/// The word of that device can come after the chat itself, over another connection. So if this person came into the chat
+/// after that was written, it waits for the news, of which `has_news` says whether all is here, and a little longer.
+/// That they left is only the server's word, so nothing goes for that alone.
 pub(crate) async fn waits_from_before(room: &Room, has_news: bool) -> Option<Waits> {
     /// What came with the news is looked at within this time.
     const TAKES: Duration = Duration::from_secs(3);
+    /// The device on which they left the chat says so within this time, if it's on.
+    const SAYS_SO: Duration = Duration::from_secs(60);
     let (waiting, _) = room.send_queue().subscribe().await.ok()?;
     let written = |one: &LocalEcho| match &one.content {
         LocalEchoContent::Event { send_handle, .. } => Some(crate::clock::at_the_server(
@@ -1416,10 +1418,24 @@ pub(crate) async fn waits_from_before(room: &Room, has_news: bool) -> Option<Wai
     let oldest = waiting.iter().filter_map(written).min()?;
     let all = all(&room.client()).await;
     let gone = all.get(room.room_id());
-    let gone = gone.filter(|gone| gone.is_news() && !gone.had_nothing && oldest <= gone.at);
+    // By a clock that is wrong by days everything here would be from before.
+    let is_from_then = |gone: &&Gone| oldest <= gone.at && !crate::clock::is_far_off();
+    let gone = gone.filter(|gone| gone.is_news() && !gone.had_nothing && is_from_then(gone));
     if let Some(gone) = gone {
         return Some(Waits::Until(gone.at));
     }
+    // What failed for good waits only until the user tries again.
+    let goes = |one: &&LocalEcho| {
+        let content = &one.content;
+        matches!(
+            content,
+            LocalEchoContent::Event {
+                send_error: None,
+                ..
+            }
+        )
+    };
+    let oldest = waiting.iter().filter(goes).filter_map(written).min()?;
     let own = room.own_user_id();
     let here = room.get_member_no_sync(own).await.ok().flatten()?;
     // A new name makes this later as well.
@@ -1431,27 +1447,34 @@ pub(crate) async fn waits_from_before(room: &Room, has_news: bool) -> Option<Wai
             .remove(room.room_id());
         return None;
     };
-    let client = room.client();
-    if let Some(cache) = client.event_cache()
-        && let Ok(events) = cache.stored_events(room.room_id()).await
-        && let Some(left) = events.iter().filter_map(|one| left_at(one, own)).max()
-        && oldest <= left
-    {
-        return Some(Waits::Until(left));
+    if !has_news {
+        return Some(Waits::WhoKnows);
     }
-    let mut back = CAME_BACK.lock().expect("not poisoned");
-    let since = match back.get(room.room_id()) {
-        Some((at, since)) if *at == came => *since,
-        _ => {
-            let now = std::time::Instant::now();
-            back.insert(room.room_id().to_owned(), (came, now));
-            now
+    let since = {
+        let mut back = CAME_BACK.lock().expect("not poisoned");
+        match back.get(room.room_id()) {
+            Some((at, since)) if *at == came => *since,
+            _ => {
+                let now = std::time::Instant::now();
+                back.insert(room.room_id().to_owned(), (came, now));
+                now
+            }
         }
     };
-    (!has_news || since.elapsed() < TAKES).then_some(Waits::WhoKnows)
+    if since.elapsed() > SAYS_SO {
+        return None;
+    }
+    let client = room.client();
+    let events = match client.event_cache() {
+        Some(cache) => cache.stored_events(room.room_id()).await.ok(),
+        None => None,
+    };
+    let left = events.iter().flatten().filter_map(|one| left_at(one, own));
+    let has_left = left.max().is_some_and(|left| oldest <= left);
+    (has_left || since.elapsed() < TAKES).then_some(Waits::WhoKnows)
 }
 
-/// When this person left the chat themselves, if that is what the event says. Nobody else can say so.
+/// When this person left the chat themselves, if that is what the event says.
 fn left_at(event: &TimelineEvent, own: &matrix_sdk::ruma::UserId) -> Option<u64> {
     let raw = event.raw();
     let is = |field: &str, value: &str| {

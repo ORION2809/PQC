@@ -31,6 +31,8 @@ pub(crate) const TIMER: &str = "io.github.orion2809.timer";
 const NEW_TIMER: &str = "io.github.orion2809.new_timer";
 /// Followed by the chat.
 const SAID: &str = "nacre.timer.";
+/// Followed by the chat. What was said there until then counts no more.
+const OVER: &str = "nacre.timer.over.";
 /// Followed by the chat. What was said there one after the other.
 const ALL_SAID: &str = "nacre.timers.";
 /// Nobody needs more to know why an old message is gone.
@@ -142,22 +144,43 @@ async fn note(room: &Room, said_now: Said) -> Result<bool> {
 /// Whoever changes what was said last takes turns.
 static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// That doesn't count here any more, unless something newer was said.
+/// That doesn't count here any more, unless something newer was said. Older messages and this user's other devices
+/// still say it.
 async fn unlearn(room: &Room, known: &Said) -> Result<()> {
     let _turn = TURN.lock().await;
     if said(room).await?.as_ref() == Some(known) {
         let store = room.client();
         let store = store.state_store();
+        let over = serde_json::to_vec(&known.at)?;
+        store
+            .set_custom_value(&over_key(room.room_id()), over)
+            .await?;
         store.remove_custom_value(&key(room.room_id())).await?;
     }
     Ok(())
+}
+
+fn over_key(room: &RoomId) -> Vec<u8> {
+    format!("{OVER}{room}").into_bytes()
+}
+
+/// Up to when nothing counts that was said in this chat, see [`unlearn`].
+async fn over_until(client: &Client, room: &RoomId) -> Result<u64> {
+    let saved = client
+        .state_store()
+        .get_custom_value(&over_key(room))
+        .await?;
+    let until = saved.and_then(|saved| serde_json::from_slice(&saved).ok());
+    Ok(until.unwrap_or(0))
 }
 
 /// The same if another device of this user knows it. The chat may not be here yet.
 pub(crate) async fn hear(client: &Client, room: &RoomId, said_now: Said) -> Result<bool> {
     let _turn = TURN.lock().await;
     let before = said_in(client, room).await?;
-    if !said_now.is_news(before.as_ref(), words_until()) {
+    if !said_now.is_news(before.as_ref(), words_until())
+        || said_now.at <= over_until(client, room).await?
+    {
         return Ok(false);
     }
     keep(client, room, before.into_iter().chain([said_now.clone()])).await;
@@ -193,7 +216,8 @@ pub(crate) async fn start(room: &Room) -> Result<()> {
 /// This user sets it. The others hear it before the server writes down its setting. If they can't, it
 /// doesn't hold here either: they would go by the older time, and nothing would say so.
 pub(crate) async fn set(room: &Room, seconds: u64) -> Result<()> {
-    let last = said(room).await?.map_or(0, |last| last.at);
+    let over = over_until(&room.client(), room.room_id()).await?;
+    let last = said(room).await?.map_or(over, |last| last.at);
     let said = Said {
         seconds,
         at: to_sign().max(last.saturating_add(1)),
@@ -289,13 +313,14 @@ pub(crate) async fn read<'a>(
         return Ok(false);
     }
     let mut newest = said(room).await?;
+    let over = over_until(&room.client(), room.room_id()).await?;
     let mut is_news = false;
     // Messages from before the last change say what held then. A new device has it only from them.
     let known = all_said(&room.client(), room.room_id()).await;
     let mut looked_at: Vec<u64> = known.iter().map(|said| said.at).collect();
     let mut earlier = Vec::new();
     for (info, said) in all {
-        if newest.as_ref().is_some_and(|newest| said.at < newest.at) {
+        if said.at <= over || newest.as_ref().is_some_and(|newest| said.at < newest.at) {
             if !looked_at.contains(&said.at) {
                 looked_at.push(said.at);
                 if crate::names::is_from_them(&room.client(), info).await
@@ -436,6 +461,8 @@ pub(crate) async fn forget(room: &Room) {
         .await;
     let all = format!("{ALL_SAID}{}", room.room_id()).into_bytes();
     let _ = client.state_store().remove_custom_value(&all).await;
+    let over = over_key(room.room_id());
+    let _ = client.state_store().remove_custom_value(&over).await;
 }
 
 #[cfg(test)]

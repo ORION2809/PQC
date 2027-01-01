@@ -231,3 +231,46 @@ async fn a_removed_device_doesnt_set_it() {
     let info = alice.run("rooms.info", json!({ "room": room })).await;
     assert_eq!(info["disappearing"], 86400, "{info:#}");
 }
+
+/// Bob is taken out, messages stay from then on, and Carol asks him back. His own older messages still say the time
+/// from before, and the chat is looked through for that each time it's opened.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_comes_back_doesnt_learn_the_old_time_again() {
+    let Some(server) = server() else { return };
+    let ((alice, _, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol")
+    );
+    let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
+    set(&alice, &room, 3600).await;
+    is_set(&bob, &room, json!(3600)).await;
+    for text in ["One", "Two"] {
+        says(&bob, &room, text).await;
+        alice.sees(&room, text).await;
+    }
+    let person = json!({ "room": room, "user": bob_id });
+    alice.run("rooms.remove", person.clone()).await;
+    bob.until("that he's out", "rooms.list", json!({}), |list| {
+        let mut rooms = list["rooms"].as_array().unwrap().iter();
+        rooms.any(|one| one["id"] == *room && one["over"] == true)
+    })
+    .await;
+    set(&alice, &room, 0).await;
+    is_set(&carol, &room, Value::Null).await;
+    carol.run("rooms.invite", person).await;
+    bob.until("the invite", "rooms.list", json!({}), |list| {
+        let mut rooms = list["rooms"].as_array().unwrap().iter();
+        rooms.any(|one| one["id"] == *room && one["invited"] == true)
+    })
+    .await;
+    bob.run("rooms.accept", json!({ "room": room })).await;
+    is_set(&bob, &room, Value::Null).await;
+    bob.run("timeline.open", json!({ "room": room })).await;
+    bob.run("timeline.missing", json!({ "room": room })).await;
+    is_set(&bob, &room, Value::Null).await;
+    says(&bob, &room, "This one stays").await;
+    bob.run("timeline.missing", json!({ "room": room })).await;
+    let seen = alice.sees(&room, "This one stays").await;
+    assert!(seen["expires_at"].is_null(), "{seen:#}");
+}
