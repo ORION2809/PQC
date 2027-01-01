@@ -3,7 +3,8 @@ import { type ButtonHTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, ty
 import { createPortal } from 'react-dom'
 import { initials } from '../format'
 import { useFace } from '../media'
-import { Store, toasts, useStore } from '../store'
+import { CLOSED } from '../phase'
+import { app, leftChoosing, Store, toasts, useStore } from '../store'
 import { guardPresses } from '../system'
 
 /** The mark: a nacre spiral on deep teal. Drawn here so that it can sit on any ground. */
@@ -178,6 +179,7 @@ export function Dialog({ title, onClose, onAside, children, wide, footer }: { ti
   const box = useRef<HTMLDialogElement>(null)
   const close = useRef(onClose)
   close.current = onAside ?? onClose
+  const opened = useRef(performance.now())
   // When the page moves what it stands in, it stays open but doesn't lie over the rest any more.
   useLayoutEffect(() => {
     if (!box.current?.open || box.current.matches(':modal')) return
@@ -237,7 +239,8 @@ export function Dialog({ title, onClose, onAside, children, wide, footer }: { ti
         close.current?.()
       }}
       onKeyDown={(event) => event.key === 'Escape' && !close.current && event.preventDefault()}
-      onMouseDown={(event) => event.target === box.current && close.current?.()}
+      // Two quick clicks on what opened it are no press beside it.
+      onMouseDown={(event) => event.target === box.current && performance.now() - opened.current > 400 && close.current?.()}
     >
       <div className="dialog-body" tabIndex={-1}>
         <header>
@@ -258,6 +261,24 @@ addEventListener('input', () => (wrote = Date.now()), true)
 export const endOfWriting = () => void (wrote = 0)
 const PAUSE = 1500
 const WAITS_AT_MOST = 10_000
+
+/** Around a button that opens the system's window for choosing a file: what the app says if it locks meanwhile. */
+export function useChooser() {
+  const open = useRef(false)
+  useEffect(() => {
+    const over = () => { open.current = false }
+    addEventListener('pointerdown', over, true)
+    return () => {
+      removeEventListener('pointerdown', over, true)
+      if (open.current && CLOSED.includes(app.get().phase)) leftChoosing()
+    }
+  }, [])
+  return [(field: HTMLInputElement | null) => {
+    open.current = true
+    field?.addEventListener('cancel', () => { open.current = false }, { once: true })
+    field?.click()
+  }, () => { open.current = false }] as const
+}
 
 /** For a window that opens by itself: it waits until the writer pauses, or it would take the keyboard
  *  away in the middle of a word. Says whether it may show, and what was shown last. */

@@ -242,8 +242,7 @@ struct FlowArg {
     flow: String,
 }
 
-const ALONE: &str =
-    "The server shows no other approved device of yours. Use your recovery key.";
+const ALONE: &str = "The server shows no other approved device of yours. Use your recovery key.";
 
 /// Is there a recovery key? What this device already knows comes first, so that the app also opens
 /// without a connection and doesn't wait for a slow one. `None` when only the server could say.

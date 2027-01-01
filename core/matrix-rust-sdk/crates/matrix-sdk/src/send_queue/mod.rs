@@ -2734,6 +2734,33 @@ impl QueueStorage {
 
     /// Returns a list of the local echoes, that is, all the requests that we're
     /// about to send but that haven't been sent yet (or are being sent).
+    /// The words that a message had before it was edited, if they may be on
+    /// their way to the server already. Not part of the upstream SDK.
+    #[cfg(feature = "post-quantum")]
+    async fn words_on_their_way(
+        &self,
+        transaction_id: &TransactionId,
+    ) -> Result<Option<SerializableEventContent>, RoomSendQueueStorageError> {
+        let guard = self.store.lock().await;
+        let client = guard.client()?;
+        let store = client.state_store();
+        let edited =
+            store.load_dependent_queued_requests(&self.room_id).await?.into_iter().any(|dep| {
+                &*dep.parent_transaction_id == transaction_id
+                    && matches!(dep.kind, DependentQueuedRequestKind::EditEvent { .. })
+            });
+        if !edited {
+            return Ok(None);
+        }
+        let all = store.load_send_queue_requests(&self.room_id).await?;
+        Ok(all.into_iter().find(|one| &*one.transaction_id == transaction_id).and_then(|one| {
+            match one.kind {
+                QueuedRequestKind::Event { content, .. } => Some(content),
+                _ => None,
+            }
+        }))
+    }
+
     async fn local_echoes(
         &self,
         room: &RoomSendQueue,
@@ -3785,6 +3812,18 @@ impl SendHandle {
         created_at: MilliSecondsSinceUnixEpoch,
     ) -> Self {
         Self { room, transaction_id, media_handles: vec![], created_at }
+    }
+
+    /// The words that this message had before it was edited, if they may be on
+    /// their way to the server already: it comes back with those, and the edit
+    /// follows a moment later. Not part of the upstream SDK.
+    #[cfg(feature = "post-quantum")]
+    pub async fn words_on_their_way(&self) -> Option<SerializableEventContent> {
+        let words = self.room.inner.queue.words_on_their_way(&self.transaction_id).await;
+        words
+            .inspect_err(|error| warn!("couldn't look for an edit that waits: {error}"))
+            .ok()
+            .flatten()
     }
 
     /// Returns the [`TransactionId`] used for sending the associated event.

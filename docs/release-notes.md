@@ -19,7 +19,8 @@ Nacre Chat is an app for chats and calls on a server that you or someone you kno
 ## Is it the right file?
 
 - SHA-256 of the file: `@SUM@`
-- SHA-256 of the key that signed it: `@KEY@`
+- SHA-256 of the key that signed it: `@KEY@`. It's the same for every version.
+- With [GitHub's own tool](https://cli.github.com) anybody can see which commit the file was built from: `gh attestation verify Nacre-android.apk --repo ORION2809/PQC`
 
 ## What to expect
 

@@ -16,6 +16,8 @@ test('Words that stand alone say whose they are', () => {
   assert.deepEqual([...sameNames([ann, eve, team])].sort(), ['@ann:x', '@eve:x'])
   assert.equal(whose(eve), '@eve:x')
   assert.equal(whose(team), 'Group, 3 people')
+  assert.equal(whose({ ...team, people: 6, with: ['Ben', 'Cleo', 'Eli'] }), 'Group with Ben, Cleo, Eli and 2 more')
+  assert.equal(whose({ ...team, with: ['Ben', 'Cleo'] }), 'Group with Ben, Cleo')
   // Eve writes "Ann: call me at this number".
   assert.equal(wrote(team, { sender: '@eve:x', name: 'Eve' }), 'Eve: ')
   assert.equal(wrote(team, { sender: '@eve:x', name: 'Ann', twin: true }), 'Ann (@eve:x): ')

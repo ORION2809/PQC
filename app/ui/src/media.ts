@@ -149,7 +149,7 @@ function useKept(key: string | null, get: () => Kept, picture: boolean, drawn = 
     }
     // The key names the source.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, picture])
+  }, [key, picture, drawn])
   return state
 }
 
@@ -402,7 +402,7 @@ export function plays(sound: HTMLAudioElement) {
 }
 /** Someone listens, watches or speaks, and touches nothing meanwhile. */
 export const inUse = () =>
-  VoiceRecorder.running > 0 || Boolean(sounding && !sounding.paused) || [...document.querySelectorAll('video')].some((video) => !video.paused && !video.muted)
+  VoiceRecorder.running > 0 || Boolean(sounding && !sounding.paused) || [...document.querySelectorAll('video')].some((video) => !video.paused && (!video.muted || !!video.closest('.viewer')))
 
 /** What helps when the system doesn't give a microphone or a camera. Allowing it only does if it was that. */
 export function whyNot(what: 'microphone' | 'camera', error: unknown, allow = `Allow the ${what} for Nacre in your system’s settings.`): string {

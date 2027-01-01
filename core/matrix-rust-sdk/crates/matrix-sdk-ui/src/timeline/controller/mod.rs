@@ -1362,6 +1362,29 @@ impl<P: RoomDataProvider> TimelineController<P> {
         self.state.read().await.meta.read_receipts.subscribe_own_user_read_receipts_changed()
     }
 
+    /// This timeline begins while a message that was edited is on its way with
+    /// the words from before. Not part of the upstream SDK.
+    #[cfg(feature = "post-quantum")]
+    pub(super) async fn learn_first_words(&self, echo: &LocalEcho) {
+        let LocalEchoContent::Event { serialized_event, send_handle, .. } = &echo.content else {
+            return;
+        };
+        let Some(before) = send_handle.words_on_their_way().await else { return };
+        let (
+            Ok(AnyMessageLikeEventContent::RoomMessage(before)),
+            Ok(AnyMessageLikeEventContent::RoomMessage(now)),
+        ) = (before.deserialize(), serialized_event.deserialize())
+        else {
+            return;
+        };
+        let rewritten = Rewritten {
+            before: vec![before.body().to_owned()],
+            msgtype: now.msgtype,
+            mentions: now.mentions,
+        };
+        self.state.write().await.meta.rewritten.insert(echo.transaction_id.clone(), rewritten);
+    }
+
     /// Handle a room send update that's a new local echo.
     pub(crate) async fn handle_local_echo(&self, echo: LocalEcho) {
         match echo.content {

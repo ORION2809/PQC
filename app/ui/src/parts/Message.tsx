@@ -339,14 +339,15 @@ function UnclearLink({ link, host, href }: { link: string; host: string; href: s
   return (
     <>
       <button type="button" className="unclear-link" data-href={href} onClick={() => setAsking(true)}><bdi>{plainName(link)}</bdi></button>
-      {asking && (
+      {/* What is pressed in there means nothing for the message below it. */}
+      {asking && <span onClick={stay} onContextMenu={stay} onDoubleClick={stay} onPointerDown={stay} onPointerMove={stay} onPointerUp={stay} onTouchStart={stay} onTouchMove={stay} onTouchEnd={stay}>
         <Confirm title="Open this link?" action="Open" onDone={async (yes) => {
           setAsking(false)
           if (yes) await attempt(openLink(href))
         }}>
-          <p>It goes to <b className="mono">{host}</b>. That may not be the place that it looks like.</p>
+          <p>It goes to <b className="mono selectable">{host}</b>. That may not be the place that it looks like.</p>
         </Confirm>
-      )}
+      </span>}
     </>
   )
 }
@@ -421,13 +422,16 @@ function Picture({ kind, file, away }: { kind: string; file: FileInfo; away: boo
   const heavy = kind === 'video' || away || !((file.info?.size ?? Infinity) <= 2e6)
   /** It has been looked at, so it's here. */
   const [seen, setSeen] = useState(false)
-  const whole = kind === 'image' && seen && (small ? smallAway : heavy)
+  /** Too large to be drawn without being asked. */
+  const [large, setLarge] = useState(false)
+  const whole = kind === 'image' && seen && (small ? smallAway : heavy || large)
   const waits = !whole && (small ? smallAway : heavy)
   const shown = whole ? file.source : small ?? (kind === 'image' ? file.source : null)
   const isSmall = Boolean(small) && !whole
   const place = useRef<HTMLButtonElement>(null)
   const near = useNear(place)
   const { url, failed, why } = useSame(waits || !near ? null : shown, isSmall ? 'image/jpeg' : file.info?.mimetype, true, isSmall ? file.info?.thumbnail_info?.size : file.info?.size, true, whole ? undefined : DRAWN_SMALL)
+  useEffect(() => { if (why === 'large') setLarge(true) }, [why])
   const [w, h] = [file.info?.w || 4, file.info?.h || 3]
   /** Damaged, or of a kind that this system doesn't know. */
   const [broken, setBroken] = useState<string | null>(null)
@@ -521,6 +525,8 @@ function Sound({ file, voice, sent }: { file: FileInfo; voice: boolean; sent: bo
   const bars = file.waveform?.length ? file.waveform.slice(0, 120).map((level) => level / 1024) : Array.from({ length: 40 }, (_, index) => 0.25 + 0.2 * Math.sin(index))
   const loudest = Math.max(0.15, ...bars)
   const release = useRef(() => {})
+  /** It has played to its end, and begins anew the next time. */
+  const finished = useRef(false)
   const here = useRef(false)
   const loading = useRef(false)
   const [waits, setWaits] = useState(false)
@@ -544,12 +550,16 @@ function Sound({ file, voice, sent }: { file: FileInfo; voice: boolean; sent: bo
       const player = (audio.current = new Audio(url))
       player.ontimeupdate = () => setAt(player.currentTime * 1000)
       player.onplay = () => {
+        finished.current = false
         plays(player)
         setPlaying(true)
       }
       player.onpause = () => setPlaying(false)
       player.onloadedmetadata = () => setFound(Number.isFinite(player.duration) ? player.duration * 1000 : 0)
-      player.onended = () => setAt(0)
+      player.onended = () => {
+        finished.current = true
+        setAt(0)
+      }
     }
     if (playing) return audio.current.pause()
     // Another one can still be on its way. This is the last wish.
@@ -581,7 +591,7 @@ function Sound({ file, voice, sent }: { file: FileInfo; voice: boolean; sent: bo
         const long = total / 1000 || audio.current?.duration
         if (!by || !long || !Number.isFinite(long)) return
         event.preventDefault()
-        void seek(Math.min(0.99, Math.max(0, ((audio.current?.currentTime ?? 0) + by) / long)))
+        void seek(Math.min(0.99, Math.max(0, ((finished.current ? 0 : audio.current?.currentTime ?? 0) + by) / long)))
       }} aria-keyshortcuts="ArrowLeft ArrowRight" aria-busy={waits} aria-label={playing ? 'Pause' : `Play ${voice ? 'voice message' : file.name}`}>
         {waits ? <span className="spinner" aria-hidden /> : playing ? <Pause size={18} fill="currentColor" aria-hidden /> : <Play size={18} fill="currentColor" aria-hidden />}
       </button>

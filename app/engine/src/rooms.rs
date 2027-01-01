@@ -190,8 +190,12 @@ impl Engine {
                 {
                     existing = None;
                 }
+                // Two people can have two: both had begun one. The one where both are is the one where
+                // they talk, and of two of these the one that was used last.
+                let mut best = (false, 0_u64);
+                let known = existing.is_some();
                 for room in client.joined_rooms() {
-                    if existing.is_some() {
+                    if known {
                         break;
                     }
                     // The server keeps the list of who a chat is with. So what this device wrote down
@@ -201,8 +205,16 @@ impl Engine {
                         && is_for_two(&room).await
                         && !has_left(&room, &user).await
                     {
-                        existing = Some(room);
-                        break;
+                        let member = room.get_member_no_sync(&user).await.ok().flatten();
+                        let joined =
+                            member.is_some_and(|it| *it.membership() == MembershipState::Join);
+                        let at = room
+                            .latest_event_timestamp()
+                            .map_or(0, |at| at.get().into());
+                        if existing.is_none() || (joined, at) > best {
+                            best = (joined, at);
+                            existing = Some(room);
+                        }
                     }
                 }
                 // Nobody has said anything there, and this person has asked back meanwhile.
@@ -653,11 +665,12 @@ impl Engine {
                 // First what this app goes by, on all devices. The server's rule follows it, and if its
                 // answer gets lost, `watch_muted` tries again.
                 aside::set(&active, &room, What::Muted, on).await?;
+                // On a line where nothing comes back the server's answer takes a minute and a half.
+                self.emit("rooms.list", room_list(&active).await?);
                 if let Err(error) = mute_at_the_server(&settings, &known, on).await {
                     tracing::warn!("The server doesn't know yet whether a chat is muted: {error}");
                     active.rules.notify_one();
                 }
-                self.emit("rooms.list", room_list(&active).await?);
                 done()
             }
             "rooms.mark_unread" => {
@@ -1740,6 +1753,34 @@ pub(crate) async fn is_with_blocked(room: &Room) -> bool {
     }
 }
 
+/// Of groups with one name, the list says who is in them.
+async fn tell_apart(client: &Client, rooms: &mut [Value]) {
+    let mut called: BTreeMap<_, Vec<usize>> = BTreeMap::new();
+    for (at, room) in rooms.iter().enumerate() {
+        if room["invited"] != true && room["contact"].is_null() {
+            let name = looks::fold(room["name"].as_str().unwrap_or_default());
+            called.entry(name).or_default().push(at);
+        }
+    }
+    for at in called.into_values().filter(|all| all.len() > 1).flatten() {
+        let id = rooms[at]["id"]
+            .as_str()
+            .and_then(|id| RoomId::parse(id).ok());
+        let Some(room) = id.and_then(|id| client.get_room(&id)) else {
+            continue;
+        };
+        let people = room.members_no_sync(RoomMemberships::ACTIVE).await;
+        let mut people = people.unwrap_or_default();
+        people.retain(|member| member.user_id() != room.own_user_id());
+        people.sort_by(|one, other| one.user_id().cmp(other.user_id()));
+        let names = people.iter().take(3).map(|member| {
+            names::of(&room, member.user_id(), member.display_name())
+                .unwrap_or_else(|| member.user_id().localpart().to_owned())
+        });
+        rooms[at]["with"] = names.collect::<Vec<_>>().into();
+    }
+}
+
 /// An invitation into a chat for two that nobody is in any more, from someone whom this user has another
 /// one with: both had started one, and they went over to this user's.
 pub(crate) async fn is_left_over(room: &Room) -> bool {
@@ -1866,6 +1907,7 @@ pub(crate) async fn list(
     rooms.retain(|room| !room.is_null());
     rooms.sort_by_key(|room| std::cmp::Reverse(room["at"].as_u64().unwrap_or(0)));
     only_some_invitations(&mut rooms);
+    tell_apart(&active.client, &mut rooms).await;
     let comes = rooms.is_empty() && !has_list_come(active).await;
     Ok(json!({ "rooms": rooms, "order": order, "comes": comes }))
 }
@@ -2046,10 +2088,11 @@ async fn summary(room: &Room) -> Value {
         _ => false,
     };
 
+    let missed = !over && is_missed_call(room, &preview, at).await;
     let mentions = if over {
         0
     } else {
-        room.num_unread_mentions() + u64::from(is_missed_call(room, &preview, at).await)
+        room.num_unread_mentions() + u64::from(missed)
     };
 
     json!({
@@ -2067,6 +2110,8 @@ async fn summary(room: &Room) -> Value {
         // The server takes no word any more on what was read in a chat that is over.
         "unread": if over { 0 } else { room.num_unread_messages() },
         "mentions": mentions,
+        // That one counts as a mention, and isn't one.
+        "missed": missed,
         "marked_unread": !over && room.is_marked_unread(),
         "pinned": tags.contains_key(&TagName::Favorite),
         "archived": aside::is(room, What::Archived),

@@ -186,7 +186,16 @@ export type Called = { user: string; names: string[] }
 const EAST = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u
 const ENDINGS = /^(님|씨|군|양|선배|쌤|은|는|이|가|을|를|과|와|도|의|께|에게|한테|さん|さま|様|くん|君|ちゃん|先生|氏)/u
 /** The word after an “@” right before the cursor. In many scripts a vowel is a sign of its own (\p{M}). */
-export const askedFor = (before: string) => /(?:^|[^\p{L}\p{M}\p{N}/._-]|[\ufe0f\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])@([\p{L}\p{M}\p{N}_.-]*)$/u.exec(before)?.[1]
+export const askedFor = (before: string) => /(?:^|[^\p{L}\p{M}\p{N}/._-]|[\ufe0f\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])@([\p{L}\p{M}\p{N}_.'\u2019\u02bc\u200c\u200d-]*)$/u.exec(before)?.[1]
+
+/** Whether one of its words begins that way, or a part of it in the scripts that have no blanks between them. */
+export function hasWord(name: string, word: string) {
+  const [all, wanted] = [name, word].map((one) => folded(one).replace(/[\u2019\u02bc]/g, "'"))
+  for (let at = all.indexOf(wanted); at >= 0; at = wanted ? all.indexOf(wanted, at + 1) : -1) {
+    if (!/[\p{L}\p{M}\p{N}]$/u.test(all.slice(0, at)) || EAST.test(wanted)) return true
+  }
+  return false
+}
 
 /** By name, as people read them, and the same on every device. */
 export const byName = (one: string, other: string) => folded(one).localeCompare(folded(other), 'en') || (one < other ? -1 : Number(one > other))

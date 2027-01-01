@@ -42,7 +42,7 @@ jobs:
           key: ${{ inputs.mac }}-${{ hashFiles('app/Cargo.lock') }}-${{ github.sha }}
           restore-keys: ${{ inputs.mac }}-${{ hashFiles('app/Cargo.lock') }}-
       - name: Synapse for the test
-        run: python3 -m venv ~/synapse && ~/synapse/bin/pip install -q matrix-synapse==1.167.1
+        run: python3 -m venv ~/synapse && ~/synapse/bin/pip install -q --require-hashes -r hosting/server/requirements.txt
       - name: Interface
         working-directory: app/ui
         # Electron comes here already, not in the middle of the test.

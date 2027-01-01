@@ -1,6 +1,6 @@
 import { ArrowLeft, Bell, Camera, ChevronRight, Download, FileText, KeyRound, Laptop, LockKeyhole, LogOut, Palette, Shield, ShieldAlert, ShieldCheck, ShieldX, Trash2, UserRound, UserX } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Avatar, Button, Cancel, Confirm, Dialog, Field, onEnter, IconButton, Row, Switch, useHeld, useQuiet } from '../parts/basics'
+import { Avatar, Button, Cancel, Confirm, Dialog, Field, onEnter, IconButton, Row, Switch, useChooser, useHeld, useQuiet } from '../parts/basics'
 import { code, listen, run, words } from '../engine'
 import { exactly, shortName } from '../format'
 import { lockNow } from '../lock'
@@ -127,6 +127,7 @@ function ProfilePage() {
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
+  const [looksFor, found] = useChooser()
   /** How often someone wrote in the box. What they write while the server still answers stays there. */
   const typed = useRef(0)
   const load = useCallback((named: boolean) => {
@@ -155,10 +156,11 @@ function ProfilePage() {
       <div className="details-head">
         <span className="with-camera">
           <Avatar name={name || user} seed={user} url={profile?.avatar} size={96} />
-          <IconButton icon={Camera} label="Change your picture" look="camera" size={16} busy={busy} onClick={() => picker.current?.click()} />
+          <IconButton icon={Camera} label="Change your picture" look="camera" size={16} busy={busy} onClick={() => looksFor(picker.current)} />
           <input ref={picker} type="file" accept="image/*" hidden onChange={async (event) => {
             const file = event.target.files?.[0]
             event.target.value = ''
+            found()
             if (!file) return
             // A large photo takes seconds, and a second one mustn't be picked meanwhile.
             setBusy(true)
@@ -171,7 +173,7 @@ function ProfilePage() {
         {profile?.avatar && <button type="button" className="link" disabled={busy} onClick={() => save({ picture: '' })}>Remove the picture</button>}
       </div>
       <Field label="Name" hint="Your name and picture aren’t encrypted. The server and the people you share a chat with can see them.">
-        {(id) => <input id={id} value={name} onChange={(event) => { typed.current++; setName(event.target.value) }} maxLength={60} />}
+        {(id) => <input id={id} value={name} onChange={(event) => { typed.current++; setName(event.target.value) }} onKeyDown={onEnter(() => { if (!busy && name.trim() && name !== profile?.name) void save({ name }) })} maxLength={60} />}
       </Field>
       <Button look="main" busy={busy} disabled={!name.trim() || name === profile?.name} onClick={() => save({ name })}>Save</Button>
     </div>

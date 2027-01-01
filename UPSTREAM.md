@@ -145,6 +145,7 @@ Changed:
 - `crates/matrix-sdk-ui/Cargo.toml`
 - `crates/matrix-sdk-ui/src/room_list_service/mod.rs`
 - `crates/matrix-sdk-ui/src/sync_service.rs`
+- `crates/matrix-sdk-ui/src/timeline/builder.rs`
 - `crates/matrix-sdk-ui/src/timeline/controller/aggregations.rs`
 - `crates/matrix-sdk-ui/src/timeline/controller/metadata.rs`
 - `crates/matrix-sdk-ui/src/timeline/controller/mod.rs`
