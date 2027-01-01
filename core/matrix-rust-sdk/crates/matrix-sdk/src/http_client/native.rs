@@ -166,14 +166,24 @@ impl HttpClient {
         let send_request = || {
             let observer = observer.clone();
             async {
-                let response = send_request_inner(
-                    &self.sender(),
-                    &request,
-                    config.timeout,
-                    &retry_count,
-                    observer,
-                )
-                .await?;
+                // First this: what is sent over the newer ones doesn't end with the older.
+                let renewed = self.renewed.read().unwrap().clone();
+                let sender = self.sender();
+                let sending =
+                    send_request_inner(&sender, &request, config.timeout, &retry_count, observer);
+                let is_left_behind = async {
+                    // A server does these only once, and they don't take long by themselves.
+                    if request.method() != http::Method::PUT || request.body().len() > SMALL {
+                        return std::future::pending().await;
+                    }
+                    renewed.cancelled().await;
+                    matrix_sdk_common::sleep::sleep(LAST_MOMENT).await;
+                };
+                let response = tokio::select! {
+                    biased;
+                    response = sending => response?,
+                    () = is_left_behind => return Err(HttpError::Ended),
+                };
                 let (mut parts, body) = response.into_parts();
                 if parts.status.is_success() && !is_from_the_server(&request, &parts, &body) {
                     // The same as from a gate behind which the server isn't there.
@@ -214,6 +224,14 @@ impl HttpClient {
         Ok(Self::new(settings.make_client()?, request_config))
     }
 }
+
+/// How long a small request on an old connection still has for its answer, once
+/// there are new ones, see `Client::use_new_connections()`. The old one can be
+/// dead, and nobody knows that before the request times out.
+#[cfg(not(target_family = "wasm"))]
+const LAST_MOMENT: Duration = Duration::from_secs(4);
+#[cfg(not(target_family = "wasm"))]
+const SMALL: usize = 100_000;
 
 /// How often a request is sent in all when only the gate before the server
 /// answers.

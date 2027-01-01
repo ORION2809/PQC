@@ -330,7 +330,8 @@ function cleanWebm(bytes: Uint8Array): boolean {
  * app. A name that a person gave stays.
  */
 export function plainName(name: string, kind: 'Photo' | 'Video'): string {
-  const given = !/^(img|vid|pxl|mvimg|dsc|dcim|burst|screen|signal-|whatsapp|photo[-_ ]\d)|(19|20)\d\d\D?\d\d\D?\d\d|\d{9}/i.test(name)
+  // “Vidya wedding” and “Screenplay” are words of a person.
+  const given = !/^((img|vid(eo)?[-_ ]?(?=\d)|vid|pxl|mvimg|dsc[nf]?|dcim|screen[-_ ]?(shots?|rec(ord(er|ing)?)?|cast|cap(ture)?))(?!\p{L})|imgp\d|burst[-_ ]?\d|signal-|whatsapp|photo[-_ ]\d)|(19|20)\d\d\D?\d\d\D?\d\d|\d{9}/iu.test(name)
   return given ? name : kind + (/\.\w{1,5}$/.exec(name)?.[0].toLowerCase() ?? '')
 }
 

@@ -533,12 +533,15 @@ const itemNow = (item: Item | undefined, items: Item[] | undefined) =>
 function useWhenGone(item: Item | undefined, its: Item | undefined, then: () => void) {
   const deleted = its?.kind === 'deleted'
   const end = its?.expires_at ?? item?.expires_at
+  // The same message can be answered first and changed then.
+  const now = useRef(then)
+  now.current = then
   useEffect(() => {
     if (!item || (!deleted && !end)) return
     let wait = 0
     const look = () => {
       const left = deleted ? 0 : end! - Date.now()
-      if (left <= 0) then()
+      if (left <= 0) now.current()
       else wait = window.setTimeout(look, Math.min(left, 60_000))
     }
     look()
@@ -1284,7 +1287,7 @@ function AllOfIt({ room, details, items, sure, told, atStart, refused, writable,
       const day = new Date(item.at).toDateString()
       const next = drawn.findIndex((one) => one.at > item.at && (one.kind !== 'day' || new Date(one.at).toDateString() !== day))
       list.splice(next < 0 ? drawn.length : next, 0, (
-        <Boundary key={rowOf(item)} instead={() => null}>{false}{false}{false}{false}<MessageRow item={item} aside room={room.id} direct={room.direct} over={Boolean(room.over)} writable={writable} me={me} nameOf={nameOf} called={called} firstOfGroup={false} lastOfGroup={false} twin={false} early={false} readBy={NOBODY} read quoteOver={false} onReply={reply} onEdit={edit} onJump={jump} /></Boundary>
+        <Boundary key={rowOf(item)} instead={() => null}>{false}{false}{false}{false}<MessageRow item={item} aside room={room.id} direct={room.direct} over={Boolean(room.over)} writable={writable} me={me} nameOf={nameOf} called={called} firstOfGroup={false} lastOfGroup={false} twin={false} early={false} readBy={NOBODY} read quoteOver={Boolean(item.reply?.expires_at && item.reply.expires_at <= now)} onReply={reply} onEdit={edit} onJump={jump} /></Boundary>
       ))
     }
     return list

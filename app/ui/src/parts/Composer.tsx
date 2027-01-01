@@ -6,7 +6,7 @@ import { code, run, words as problem } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
 import { hush, prepare, type Ready, VoiceRecorder } from '../media'
 import { asWritten, askedFor, byName, calledThen, direction, fileName, folded, hasWord, mentionedIn } from '../names'
-import { answerOf, app, attempt, captionsOnTheirWay, changing, chats, draftOf, dropVoice, elsewhere, isGoingOut, halfChanged, handOver, inHand, keepAnswer, keepChange, keepDraft, keepVoice, namedIn, leftBehind, leftChoosing, deviceNow, putBack, rooms, say, sendVoice, unsentFiles, unsentVoices, useOne, usePart, useStore, openRoom } from '../store'
+import { answerOf, app, attempt, captionsOnTheirWay, changing, chats, draftOf, dropVoice, elsewhere, isGoingOut, halfChanged, handOver, inHand, keepAnswer, keepChange, keepDraft, keepVoice, namedIn, leftBehind, leftChoosing, deviceNow, putBack, rooms, say, sendVoice, unsentFiles, unsentVoices, useOne, usePart, useStore, openRoom, stillAnswers } from '../store'
 import { CLOSED } from '../phase'
 import { closedByApp, PHONE, pastedPicture, watchDrops, whenHidden } from '../system'
 import type { Item, Person, RoomInfo, RoomSummary } from '../types'
@@ -589,8 +589,9 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
     if (!list?.length) return
     // Whoever drags a second photo into the window wants to send both.
     const all = [...waiting.current, ...list]
-    const over = all.length + more - MOST_FILES
-    if (more || over > 0) say(tooMany(over), 'error')
+    // Those that can't be read aren't among them, and don't make room for others.
+    const over = Math.max(0, all.length - MOST_FILES) + more
+    if (over) say(tooMany(over), 'error')
     setFiles((waiting.current = all.slice(0, MOST_FILES)))
   }
   const taker = useRef((_: File[]) => {})
@@ -623,7 +624,9 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
     view.addEventListener('dragover', over)
     view.addEventListener('drop', drop)
     const stop = watchDrops((files, unread, more, links) => {
-      if (files.length) add(files, more)
+      // Reading them takes a while, and another chat can be open by then.
+      if (files.length && gone.current) lateFiles(room, files)
+      else if (files.length) add(files, more)
       if (links.length) inserts.current(links.join(' '))
       if (unread) say(`${unread === 1 ? 'One file' : `${unread} files`} can’t be read, or ${unread === 1 ? 'is' : 'are'} too large to send.`, 'error')
     })
@@ -941,7 +944,8 @@ function SendFiles({ files, came, onCame, onPaste, mentionsOf, onLeft, onBack, s
         await run('timeline.need', { room: room.id })
         const before = new Set(chats.get()[room.id]?.items.map((item) => item.transaction))
         captionsOnTheirWay.delete(room.id)
-        await run('timeline.send_file', { room: room.id, ...ready, disappearing, caption: words || undefined, mentions: named, reply_to: answers.current ?? undefined })
+        const reply_to = await stillAnswers(room.id, answers.current)
+        await run('timeline.send_file', { room: room.id, ...ready, disappearing, caption: words || undefined, mentions: named, reply_to })
         // “Cancel” was pressed while the engine was given this one.
         if (closed.current && !isShut()) {
           const mine = () => chats.get()[room.id]?.items.findLast((item) => item.own && item.file && item.transaction && !before.has(item.transaction))

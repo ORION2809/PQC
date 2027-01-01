@@ -309,7 +309,7 @@ function statusWords(now: Call) {
 }
 
 /** Why nothing is heard from the one person in the call. */
-const quietBecause = (now: Call, main?: Seat) => main?.other ? `The security identity of ${nameIn(now, main)} changed` : main?.away ? `${nameIn(now, main)} is in the call, but not connected` : main?.muted ? <><MicOff size={15} aria-hidden /> {nameIn(now, main)} is muted</> : main && !main.open && now.status === 'on' ? 'Waiting for the key…' : main?.weak ? <><WifiOff size={15} aria-hidden /> {nameIn(now, main)} has a weak connection</> : main && !now.direct ? `With ${nameIn(now, main)}` : null
+const quietBecause = (now: Call, main?: Seat) => main?.other ? `The security identity of ${nameIn(now, main)} changed` : main?.away ? `${nameIn(now, main)} is in the call, but not connected` : main?.muted ? <><MicOff size={15} aria-hidden /> {nameIn(now, main)} is muted</> : main && !main.open && now.status === 'on' ? 'Waiting for the key…' : main?.weak ? <><WifiOff size={15} aria-hidden /> {nameIn(now, main)} has a weak connection</> : main && now.seats.some((seat) => seat.me && seat.weak) ? <><WifiOff size={15} aria-hidden /> Your connection is weak</> : main && !now.direct ? `With ${nameIn(now, main)}` : null
 
 /** The keyboard goes back to where it was, or else to the text box. */
 function giveBack(before: HTMLElement | null) {

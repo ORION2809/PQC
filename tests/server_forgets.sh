@@ -15,6 +15,9 @@ echo "Before: $(sql -c "select count(*) $readable") encrypted messages, $(find $
 samples=$(mktemp)
 sql -c "select substr(json::json->'content'->>'ciphertext', 40, 60) $readable limit 200" | grep . > "$samples"
 sql -c "select substr(message_json, 200, 60) from device_inbox where length(message_json) >= 260 limit 100" >> "$samples"
+# server_limits.py fills its requests up with one letter, and that stands in other tables too, where it may stay.
+sed -i -E '/(.)\1{19}/d' "$samples"
+is "$([ "$(wc -l < "$samples")" -ge 50 ] && echo yes)" yes "there are words to look for"
 is "$(find $files -type f | grep -q . && echo yes)" yes "there are files to forget"
 is "$(sql -c "select count(*) > 0 $former and type like '%call.member'")" t "there are calls to forget"
 
@@ -77,6 +80,7 @@ is "$(find $files -type f | wc -l)" "$(sql -c "select count(*) from local_media_
 runuser -u postgres -- psql -qX -c checkpoint
 for one in $(grep -raFlf "$samples" /var/lib/postgresql/*/main/base); do
   echo "     $one: $(sql -c "select coalesce(pg_filenode_relation(0, $(basename "$one" | cut -d. -f1))::regclass::text, 'of no table')")"
+  echo "       it holds: $(grep -ahoFf "$samples" "$one" | sort -u | head -2 | tr '\n' ' ')"
 done
 is "$(grep -raFlf "$samples" /var/lib/postgresql/*/main/base | wc -l)" 0 "PostgreSQL's files on the disk don't hold them either"
 echo "     in its log of changes, which it writes over by and by: $(grep -raFlf "$samples" /var/lib/postgresql/*/main/pg_wal | wc -l) files"

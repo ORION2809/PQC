@@ -331,8 +331,12 @@ function linked(text: string, mentions: string[] | undefined, nameOf: (user: str
   const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   // “@Jonas” isn't Jo, also when Jonas isn't in the chat. In the east, words stand right behind a name, and in India endings do.
   const named = names.length ? new RegExp(`(${names.map((name) => escape(name).replace(/^@/, '[@＠]')).join('|')})(?!(?![\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}${INDIC}])[\\p{L}\\p{M}\\p{N}])`, 'giu') : null
+  // Between Arabic or Hebrew words, the groups of a phone number would stand from right to left, and whoever dials it reads another one.
+  const turns = Boolean(direction(text))
+  const plain = (part: string, key: string): ReactNode[] =>
+    turns ? part.split(/(\+?\p{Nd}[\p{Nd} ()./\u00a0\u202f-]{5,}\p{Nd})/u).map((one, index) => (index % 2 ? <bdi key={`${key} n${index}`} dir="ltr">{one}</bdi> : pieces(one))).flat() : pieces(part)
   const marked = (part: string, key: number): ReactNode[] =>
-    named && parts.length <= MOST_PARTS && part.split(named).length <= MOST_PARTS ? part.split(named).map((one, index) => (index % 2 ? <span key={`${key} ${index}`} className="mention">{one}</span> : pieces(one))).flat() : pieces(part)
+    named && parts.length <= MOST_PARTS && part.split(named).length <= MOST_PARTS ? part.split(named).map((one, index) => (index % 2 ? <span key={`${key} ${index}`} className="mention">{one}</span> : plain(one, `${key} ${index}`))).flat() : plain(part, String(key))
   const whole = unpiled(steady(text))
   const parts: ReactNode[] = []
   let done = 0
@@ -673,7 +677,7 @@ function Sound({ file, voice, sent }: { file: FileInfo; voice: boolean; sent: bo
         const long = total / 1000 || audio.current?.duration
         if (!by || !long || !Number.isFinite(long)) return
         event.preventDefault()
-        void seek(Math.min(0.99, Math.max(0, ((finished.current ? 0 : audio.current?.currentTime ?? 0) + by) / long)))
+        void seek(Math.min(0.99, Math.max(0, ((finished.current ? 0 : audio.current?.currentTime ?? at / 1000) + by) / long)))
       }} aria-keyshortcuts="ArrowLeft ArrowRight" aria-busy={waits} aria-label={playing ? 'Pause' : `Play ${voice ? 'voice message' : file.name}`}>
         {waits ? <span className="spinner" aria-hidden /> : playing ? <Pause size={18} fill="currentColor" aria-hidden /> : <Play size={18} fill="currentColor" aria-hidden />}
       </button>

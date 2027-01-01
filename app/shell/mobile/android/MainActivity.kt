@@ -201,6 +201,10 @@ class MainActivity : TauriActivity() {
     /** Whoever speaks a voice message doesn't want the music of another app in it. */
     private val speaks = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
         .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+        // A call on the phone takes it, and the microphone with it. The app goes on with silence, and nobody tells it.
+        .setOnAudioFocusChangeListener({ now ->
+            if (now == AudioManager.AUDIOFOCUS_LOSS || now == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) web?.evaluateJavascript("window.nacreSilenced && window.nacreSilenced()", null)
+        }, Handler(Looper.getMainLooper()))
         .build()
 
     /** The same for a call. Whoever takes it away is mostly another call. */
@@ -247,6 +251,10 @@ class MainActivity : TauriActivity() {
         val devices = object : AudioDeviceCallback() {
             // Android also tells of those that are there already.
             override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) {
+                web?.evaluateJavascript("window.nacreDevices && window.nacreDevices()", null)
+            }
+            // The sound would go on from the loud speaker, and the button says that it's at the ear.
+            override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) {
                 web?.evaluateJavascript("window.nacreDevices && window.nacreDevices()", null)
             }
         }

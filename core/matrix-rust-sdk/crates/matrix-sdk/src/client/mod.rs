@@ -4874,10 +4874,13 @@ impl Client {
     ///
     /// After a change of the network or a long sleep, the old connections can
     /// be dead without anyone knowing yet. A request that is sent over one of
-    /// them waits until it times out.
+    /// them waits until it times out. A small `PUT`, like a message, only has a
+    /// few seconds more, and is tried again then.
     #[cfg(not(target_family = "wasm"))]
     pub fn use_new_connections(&self, client: reqwest::Client) {
         *self.inner.http_client.newer.write().unwrap() = Some(client);
+        let before = std::mem::take(&mut *self.inner.http_client.renewed.write().unwrap());
+        before.cancel();
     }
 
     /// Wait until the server has told this client about its rooms, and whose
@@ -4899,6 +4902,17 @@ impl Client {
                 return;
             }
             beat.await;
+        }
+    }
+
+    /// Not part of the upstream SDK: wait until the server has answered anything
+    /// since the connections began or last broke. With many rooms the first
+    /// answers aren't all that [`Self::heard_after()`] waits for.
+    pub async fn is_answered(&self) {
+        let beat = self.inner.sync_beat.listen();
+        tokio::select! {
+            () = self.heard_after(None) => (),
+            () = beat => (),
         }
     }
 

@@ -109,7 +109,8 @@ export function letGo(source: MediaSource) {
   const key = keyOf(source)
   const kept = open.get(key)
   if (!kept || kept.file || kept.uses || kept.wanted) return
-  open.delete(key)
+  // It can be too late to stop it. What arrives then would stay in the memory until the app is closed, and not go with the lock.
+  drop(key, kept)
   void run('media.stop', { source }).catch(() => {})
 }
 
@@ -473,6 +474,11 @@ export function whyNot(what: 'microphone' | 'camera', error: unknown): string {
 /** Records a voice message and measures how loud it is over time. */
 export class VoiceRecorder {
   static running = 0
+  /** Another app has the microphone now, and the rest would be empty. What was said stays. */
+  static silenced() {
+    VoiceRecorder.now.forEach(({ recorder }) => { if (recorder.state !== 'inactive') recorder.stop() })
+  }
+  private static now = new Set<VoiceRecorder>()
   private chunks: Blob[] = []
   private levels: number[] = []
   private timer = 0
@@ -514,6 +520,7 @@ export class VoiceRecorder {
     if (APPLE_TOUCH) stream.getAudioTracks()[0]?.addEventListener('mute', () => { if (voice.recorder.state !== 'inactive') voice.recorder.stop() })
     voice.recorder.start(250)
     VoiceRecorder.running++
+    VoiceRecorder.now.add(voice)
     stayAwake('voice', true)
     voice.timer = window.setInterval(() => {
       meter.getFloatTimeDomainData(samples)
@@ -534,6 +541,7 @@ export class VoiceRecorder {
     this.over = performance.now()
     clearInterval(this.timer)
     VoiceRecorder.running--
+    VoiceRecorder.now.delete(this)
     if (!VoiceRecorder.running) window.NacreScreen?.records?.(false)
     stayAwake('voice', VoiceRecorder.running > 0)
     // Otherwise the phone goes on saying that this app listens.

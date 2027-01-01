@@ -1,6 +1,8 @@
 /** What a phone does around the page: its bars, its keyboard and its back button. */
 import { stayAwake } from './awake'
 import { call, onlyVoices } from './call'
+import { VoiceRecorder } from './media'
+import { askSystem, callsShown, permitted } from './notifications'
 import { app, connection, notify, openRoom, say, searched, secretsShown, shieldScreen, stayConnected } from './store'
 import { APPLE_TOUCH, shieldScreenHere, OPEN_WINDOWS } from './system'
 
@@ -10,6 +12,7 @@ declare global {
     NacreScreen?: { ready(): void; pressed(): string; shows?(kind: string): boolean; records?(on: boolean): void; dark(on: boolean): void; keep(call: boolean, connected: boolean, offline: boolean): void; expects(on: boolean): void; ring(on: boolean): void; awake?(on: boolean): void; ear?(on: boolean): void; fills?(on: boolean): void; headset?(): boolean; shield(on: boolean): void; guard?(on: boolean): void; copySecret(text: string): void }
     nacreBars?: (top: number, bottom: number) => void
     nacreBack?: () => boolean
+    nacreSilenced?: () => void
     /** A press that didn't count, because another app shows something over this one. */
     nacreCovered?: () => void
     nacreHeadset?: () => void
@@ -117,14 +120,15 @@ if (window.NacreScreen) {
   const keep = () => {
     const now = call.get()
     // A locked app has forgotten its keys and hears nothing. Android's notice mustn't promise more.
-    const connected = stayConnected.get() && notify.get().on && app.get().phase === 'ready'
+    // Where Android shows nothing from this app, nobody would hear of what comes.
+    const connected = stayConnected.get() && notify.get().on && (permitted.get() || callsShown.get()) && app.get().phase === 'ready'
     // Android asks for each permission when it's needed, so tell it again when something new is used.
     const news = `${connected} ${offline} ${now ? `${now.status === 'connecting'} ${now.mic} ${now.camera}` : ''}`
     if (news === told) return
     told = news
     screen.keep(now !== null, connected, offline)
   }
-  for (const store of [call, app, notify, stayConnected]) store.subscribe(keep)
+  for (const store of [call, app, notify, stayConnected, permitted, callsShown]) store.subscribe(keep)
   let near = false
   call.subscribe(() => { if (isAtEar() !== near) screen.ear?.((near = !near)) })
   // Its notice says that messages can come. Not when there has been no connection for a while.
@@ -153,6 +157,9 @@ if (window.NacreScreen) {
   for (const store of [app, notify, stayConnected]) store.subscribe(expect)
   expect()
   keep()
+  void askSystem()
+  // The phone's own calls take the microphone from a voice message too.
+  window.nacreSilenced = () => VoiceRecorder.silenced()
   // Android refuses it while another app is in front, for example when the person left before the account was open.
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible') return

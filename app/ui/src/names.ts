@@ -126,8 +126,8 @@ export function* links(text: string): Generator<{ at: number; link: string; href
       if (PAIRS[last] ? left[last] <= (left[PAIRS[last]] ?? 0) : !(slanted && last === '_') && !/[.,;:!?'’…*`~—–।॥،؛؟۔]/.test(last)) break
       if (PAIRS[last]) left[last]--
     }
-    const host = /^.*?\.[a-z]{2,}(?::\d+)?(?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])/iu.exec(found.slice(0, end))?.[0]
-    // What stands right behind a bare address in Chinese, Japanese and Korean isn't part of it. In a path it can be.
+    const host = UNTIL_ITS_END.exec(found.slice(0, end))?.[0]
+    // What stands right behind a bare address in Chinese, Japanese and Korean isn't part of it, nor do the endings of India or words in Thai. In a path it can be.
     if (host && /^(https?:\/\/)?[^/?#]+$/i.test(host) && !/^[^/?#]*\.\p{L}{2,}/u.test(found.slice(host.length, end))) end = host.length
     const link = found.slice(0, end)
     // The end of another word, or of a mail address.
@@ -198,10 +198,17 @@ const FROM_RIGHT = /[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Scrip
 export const direction = (text: string | null | undefined) => (FROM_RIGHT.test(LETTER.exec(text ?? '')?.[0] ?? '') ? ('rtl' as const) : undefined)
 
 /** Letters with a stroke are letters of their own, and a phone writes another apostrophe than a computer. */
-const ALIKE: Record<string, string> = { ı: 'i', ø: 'o', ł: 'l', đ: 'd', ß: 'ss', æ: 'ae', œ: 'oe', ð: 'd', þ: 'th', '\u2018': "'", '\u2019': "'", '\u02bc': "'" }
+const ALIKE: Record<string, string> = { ı: 'i', ø: 'o', ł: 'l', đ: 'd', ß: 'ss', æ: 'ae', œ: 'oe', ð: 'd', þ: 'th', '\u2018': "'", '\u2019': "'", '\u02bc': "'", ة: 'ه', ى: 'ي', ی: 'ي', ک: 'ك' }
+/** The digits of other scripts stand in a row, from nought to nine. */
+const digit = (one: string) => {
+  const at = one.codePointAt(0)!
+  let nth = 0
+  while (nth < 9 && /\p{Nd}/u.test(String.fromCodePoint(at - nth - 1))) nth++
+  return String(nth)
+}
 /** For a search by name: “Jose” finds José, and “istanbul” finds İstanbul. Signs that make another word, as in Hindi, stay. */
 export const folded = (text: string) =>
-  text.normalize('NFKD').replace(/[\u0300-\u036f\u064b-\u065f\u0670]/g, '').toLowerCase().replace(/[\u0300-\u036f]/g, '').replace(/[ıøłđßæœðþ\u2018\u2019\u02bc]/g, (letter) => ALIKE[letter]).normalize('NFC')
+  text.normalize('NFKD').replace(/[\u0300-\u036f\u0640\u064b-\u065f\u0670]/g, '').toLowerCase().replace(/[\u0300-\u036f]/g, '').replace(/[ıøłđßæœðþ\u2018\u2019\u02bcةىیک]/g, (letter) => ALIKE[letter]).replace(/[^\P{Nd}0-9]/gu, digit).normalize('NFC')
 
 /** Whether a name has all the words that somebody typed, in any order. */
 export const isCalled = (wanted: string, ...names: (string | null | undefined)[]) => {
@@ -267,6 +274,7 @@ export type Called = { user: string; names: string[] }
 /** The scripts of India, for a pattern: there, what a name is in the sentence stands right behind it. */
 export const INDIC = ['Devanagari', 'Bengali', 'Gurmukhi', 'Gujarati', 'Oriya', 'Tamil', 'Telugu', 'Kannada', 'Malayalam', 'Sinhala'].map((one) => `\\p{Script=${one}}`).join('')
 const INDIAN = new RegExp(`^[${INDIC}]`, 'u')
+const UNTIL_ITS_END = new RegExp(`^.*?\\.[a-z]{2,}(?::\\d+)?(?=[\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}\\p{Script=Thai}\\p{Script=Lao}\\p{Script=Khmer}\\p{Script=Myanmar}${INDIC}])`, 'iu')
 const EAST = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u
 const ENDINGS = /^(님|씨|군|양|선배|쌤|은|는|이|가|을|를|과|와|도|의|께|에게|한테|さん|さま|様|くん|君|ちゃん|先生|氏)/u
 /** A keyboard for Chinese or Japanese writes a wide one. */

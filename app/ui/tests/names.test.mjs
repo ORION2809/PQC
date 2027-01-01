@@ -348,3 +348,17 @@ test('The wide “＠” of a keyboard for Japanese names people too', () => {
   assert.deepEqual(mentionedIn('＠田中 見て', [], people), ['@tanaka:x'])
   assert.deepEqual(mentionedIn('@田中 見て', [], people), ['@tanaka:x'])
 })
+
+test('Names and numbers are found from keyboards of other countries', () => {
+  for (const [typed, name] of [['فاطمه', 'فاطمة علي'], ['على', 'علي حسن'], ['علی', 'علي حسن'], ['کریم', 'كريم'], ['012', 'شقة ٠١٢'], ['15', 'घर १५'], ['१५', 'Flat 15']]) assert.ok(isCalled(typed, name), `${typed} ${name}`)
+  assert.equal(around(`${'كلمة '.repeat(60)}المكتبة مفتوحة`, 'المكتبه').includes('المكتبة'), true)
+})
+
+test('What stands right behind an address in Telugu, Hindi or Thai isn’t part of it', () => {
+  const only = (text) => [...links(text)].map(({ link }) => link)
+  assert.deepEqual(only('www.amazon.inలో చూడు'), ['www.amazon.in'])
+  assert.deepEqual(only('https://nacre.chatకి రా'), ['https://nacre.chat'])
+  assert.deepEqual(only('ดู https://example.comครับ'), ['https://example.com'])
+  assert.deepEqual(only('https://example.भारत है'), ['https://example.भारत'])
+  assert.deepEqual(only('https://example.com/पृष्ठ है'), ['https://example.com/पृष्ठ'])
+})

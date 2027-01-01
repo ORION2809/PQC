@@ -1240,7 +1240,9 @@ impl Engine {
                 let fine: Result<_> = fine.await;
                 fine.map_err(|error| {
                     // Nobody has to press “Try again” for that. Who let somebody in is in the news.
-                    if error.is_for_now() || !has_news && error.code == "not_let_in" {
+                    // And once the user has signed in again, it goes by itself.
+                    let is_later = error.is_for_now() || error.code == "signed_out";
+                    if is_later || !has_news && error.code == "not_let_in" {
                         matrix_sdk::send_queue::TRY_AGAIN.to_owned()
                     } else {
                         error.code.to_owned()
@@ -1293,6 +1295,20 @@ impl Engine {
             return fine;
         };
         let written = crate::clock::at_the_server(send_handle.created_at.get().into());
+        // By then the server has forgotten what it was asked, and would take the same once more.
+        if let Some(tried) = active.client.send_queue().tried_at(message).await
+            && u64::from(matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now().get())
+                .saturating_sub(tried)
+                > sent::FORGOTTEN
+        {
+            if !active.news.wait(&active.client).await {
+                return Err(matrix_sdk::send_queue::TRY_AGAIN.to_owned());
+            }
+            if let Some(there) = sent::is_there_since(room, serialized_event, written).await {
+                let is_there = matrix_sdk::send_queue::IS_THERE;
+                return Err(format!("{is_there}{there}"));
+            }
+        }
         let is_for_two = rooms::other_person(room).await.is_some();
         if is_for_two && active.news.is_just_over_for(written) {
             let others = crate::trust::devices_to_tell(&active.client).await;

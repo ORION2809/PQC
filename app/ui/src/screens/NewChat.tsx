@@ -29,7 +29,8 @@ export function usePeople(query: string, without: Person[] = []) {
     return [...people.values()]
   }
   useEffect(() => {
-    if (!wanted) setPeople(friends().slice(0, 12))
+    // Nobody writes to those whom they've blocked. Who looks for one by name finds them.
+    if (!wanted) setPeople(friends().filter(({ user_id }) => !known?.some((room) => room.contact === user_id && room.blocked)))
   }, [wanted, known, without.length])
   // The chats change with every message that arrives, and nobody is looked for again because of that.
   const wasOnline = useRef(online)

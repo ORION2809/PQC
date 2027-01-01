@@ -1112,6 +1112,53 @@ mod tests {
         Ok(())
     }
 
+    /// Not part of the upstream SDK, see words.rs.
+    #[test]
+    fn test_search_finds_numbers_however_they_are_written() -> Result<(), Box<dyn Error>> {
+        let room_id = room_id!("!room_id:localhost");
+        let mut index = RoomIndexBuilder::new_in_memory(room_id).build();
+        let f = EventFactory::new().room(room_id).sender(user_id!("@user_id:localhost"));
+        let texts = [
+            "Call +919876543210 today",
+            "or 98765 43210, or (0170) 123-4567",
+            "किराया १५०० रुपये",
+            "٠٥٠١٢٣٤٥٦٧",
+            "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16",
+            "کیک",
+            "from 2026-01-15 on",
+        ];
+        let ids: Vec<_> = (0..texts.len())
+            .map(|n| ruma::OwnedEventId::try_from(format!("$event_{n}:localhost")).unwrap())
+            .collect();
+        for (text, id) in texts.iter().zip(&ids) {
+            let message = f.text_msg(*text).event_id(id).into_any_sync_message_like_event();
+            index_message(&mut index, message)?;
+        }
+        let found = |typed: &str| -> Vec<usize> {
+            let result = index.search(typed, 10, None).expect("a search never fails");
+            let place = |id: &ruma::OwnedEventId| ids.iter().position(|one| one == id).unwrap();
+            let mut found: Vec<_> = result.events.iter().map(|(_, id)| place(id)).collect();
+            found.sort_unstable();
+            found
+        };
+        for typed in ["9876543210", "98765 43210", "+91 98765-43210", "098765 43210", "९८७६५४३२१०"] {
+            assert_eq!(found(typed), [0, 1], "{typed}");
+        }
+        assert_eq!(found("call 98765 43210"), [0]);
+        assert_eq!(found("+49 170 1234567"), [1]);
+        assert_eq!(found("98765"), [1]);
+        assert_eq!(found("1500"), [2]);
+        assert_eq!(found("0501234567"), [3]);
+        assert_eq!(found("12 13"), [4]);
+        assert_eq!(found("كيك"), [5]);
+        assert_eq!(found("2026-01"), [6]);
+        // As long as it gets, in scripts with long letters.
+        for letter in ["తె", "明", "ก"] {
+            found(&letter.repeat(70));
+        }
+        Ok(())
+    }
+
     #[test]
     fn test_search_empty_index() -> Result<(), Box<dyn Error>> {
         let room_id = room_id!("!room_id:localhost");

@@ -804,12 +804,22 @@ impl Engine {
                 // First what this app goes by, on all devices. The server's rule follows it, and if its
                 // answer gets lost, `watch_muted` tries again.
                 aside::set(&active, &room, What::Muted, on).await?;
-                // On a line where nothing comes back the server's answer takes a minute and a half.
                 self.show_chat(&active, &room).await?;
-                if let Err(error) = mute_at_the_server(&settings, &known, on).await {
-                    tracing::warn!("The server doesn't know yet whether a chat is muted: {error}");
-                    active.rules.notify_one();
-                }
+                // On a line where nothing comes back the server's answer takes a minute and a half, and whoever
+                // muted the wrong chat would wait that long to take it back.
+                let rules = active.rules.clone();
+                active.spawn(async move {
+                    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+                    let _turn = TURN.lock().await;
+                    // Something newer can have been said meanwhile.
+                    let on = aside::is(&known, What::Muted);
+                    if let Err(error) = mute_at_the_server(&settings, &known, on).await {
+                        tracing::warn!(
+                            "The server doesn't know yet whether a chat is muted: {error}"
+                        );
+                        rules.notify_one();
+                    }
+                });
                 done()
             }
             "rooms.mark_unread" => {

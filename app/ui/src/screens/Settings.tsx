@@ -625,7 +625,7 @@ function NotificationsPage() {
         }} />
         <Switch label="Show names and messages in them" hint={SYSTEM_KEEPS_THEM ? 'Otherwise they only say that there’s something new. Your system keeps them until you clear them there, also when a message is deleted, when Nacre is locked, or after you sign out.' : 'Otherwise they only say that there’s something new.'} on={now.show_content} disabled={!on} onChange={(show_content) => (show_content ? askFirst('Show names and messages?', () => notify.set({ ...notify.get(), show_content })) : notify.set({ ...now, show_content }))} />
         {field}
-        {window.NacreScreen && <Switch label="Stay connected" hint={`Messages and calls reach you while another app is open${locks ? ', until Nacre locks' : ''}. Android shows a small notice for it.`} on={now.on && connected} disabled={!now.on} onChange={stayConnected.set} />}
+        {window.NacreScreen && <Switch label="Stay connected" hint={`Messages and calls reach you while another app is open${locks ? ', until Nacre locks' : ''}. Android shows a small notice for it.`} on={(on || (now.on && rings)) && connected} disabled={!on && !(now.on && rings)} onChange={stayConnected.set} />}
       </section>
       <section className="card">
         <Switch label="Read receipts" hint="Others see when you’ve read their messages. An answer shows it too, and that you’re writing shows either way. This holds on all your devices." on={receipts} onChange={chooseReceipts} />

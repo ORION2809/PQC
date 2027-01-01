@@ -145,7 +145,8 @@ test('The name that a phone gave to a picture doesn’t say when it was made', (
   }
   assert.equal(plainName('VID_20261229_165400.mp4', 'Video'), 'Video.mp4')
   assert.equal(plainName('20261229', 'Photo'), 'Photo')
-  for (const name of ['Cat.jpg', 'Plan for the garden 2.png', 'Mont Blanc 4807.jpg', 'Imagine.png']) assert.equal(plainName(name, 'Photo'), name)
+  for (const name of ['DSCF1234.jpg', 'DSCN0012.JPG', 'IMGP0042.JPG', 'IMG-2026-WA0001.jpg', 'Screen Shot 3.png', 'Screenrecorder-7.png', 'burst3.jpg']) assert.match(plainName(name, 'Photo'), /^Photo\.(jpg|png)$/, name)
+  for (const name of ['Cat.jpg', 'Plan for the garden 2.png', 'Mont Blanc 4807.jpg', 'Imagine.png', 'Vidya wedding.jpg', 'Video tour.mp4', 'Vidéo de Léa.mp4', 'Screenplay draft.png', 'Burst pipe in kitchen.jpg', 'Screen for the door.jpg']) assert.equal(plainName(name, 'Photo'), name)
 })
 
 test('a long screenshot stays readable, and a photo gets as small as before', () => {

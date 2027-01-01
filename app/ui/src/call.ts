@@ -935,10 +935,13 @@ async function connect(ticket: Ticket) {
   room.on(RoomEvent.LocalTrackPublished, ({ source }) => { if (source === Track.Source.Microphone) void route() })
   // A headset that was put away and taken out again. LiveKit has gone to the system's own by then.
   room.on(RoomEvent.MediaDevicesChanged, async () => {
-    for (const kind of ['audioinput', 'audiooutput'] as const) {
+    for (const kind of ['audioinput', 'audiooutput', 'videoinput'] as const) {
       const id = picked.get()[kind]
-      if (!id || room.getActiveDevice(kind) === id) continue
-      if ((await devices(kind)).some((one) => one.deviceId === id) && live?.room === room) await room.switchActiveDevice(kind, id).catch(() => {})
+      if (!id || room.getActiveDevice(kind) === id || (kind === 'videoinput' && facing)) continue
+      if (!(await devices(kind)).some((one) => one.deviceId === id) || live?.room !== room) continue
+      await goesTo(room, kind, id)
+      const camera = kind === 'videoinput' && room.localParticipant.getTrackPublication(Track.Source.Camera)?.track
+      if (camera) darkIfOff(camera)
     }
     await route()
   })
@@ -1501,6 +1504,12 @@ async function letGo(room: Room, kind: MediaDeviceKind) {
   await (mic ? mute(Track.Source.Microphone, room.localParticipant.setMicrophoneEnabled(false)) : turnCamera(room, false)).then(undefined, () => {})
   look()
 }
+/** Nobody pressed anything, so nobody is told if that one can't be opened. But LiveKit has stopped the one before by then, and the button would go on saying that it's on. */
+async function goesTo(room: Room, kind: MediaDeviceKind, id: string) {
+  const source = kind === 'audioinput' ? Track.Source.Microphone : Track.Source.Camera
+  const before = kind === 'audiooutput' ? undefined : room.localParticipant.getTrackPublication(source)?.track?.mediaStreamTrack.getSettings().deviceId
+  await room.switchActiveDevice(kind, id).catch(() => kind === 'audiooutput' ? undefined : room.switchActiveDevice(kind, before ?? 'default').catch(() => letGo(room, kind)))
+}
 /** Whether another device of this person is in the call there. This one can still be listed for a moment after hanging up. */
 export const isThereToo = (members: { user: string; device: string }[]) => members.some(({ user, device }) => user === app.get().user_id && device !== app.get().device_id)
 export const chosen = (kind: MediaDeviceKind) => (live ? live.room.getActiveDevice(kind) : picked.get()[kind])
@@ -1534,7 +1543,7 @@ async function route() {
   const byHand = speaker.loud === undefined && mine && mine !== 'default' && all.some((one) => one.deviceId === mine)
   const next = byHand ? mine : speaker.loud ? loud : headsets || !ear ? 'default' : speaker.loud === false || onlyVoices(now) ? ear : loud
   if (room.getActiveDevice('audioinput') !== next) {
-    await whileSwitching(room.switchActiveDevice('audioinput', next).then(async () => {
+    await whileSwitching(goesTo(room, 'audioinput', next).then(async () => {
       // While it's muted, LiveKit only remembers the new one, and the sound stays where it was.
       const track = room.localParticipant.getTrackPublication(Track.Source.Microphone)?.track
       if (track?.isMuted) await (track as LocalAudioTrack).restartTrack()
@@ -1553,6 +1562,8 @@ if (window.NacreScreen) {
     const now = call.get()
     if (!now || voices === onlyVoices(now)) return
     voices = !voices
+    // Whoever holds the phone in front of them can't have it at the ear, and the button for the speaker goes with the first picture.
+    if (!voices && speaker.loud === false) speaker.loud = undefined
     void route()
   })
   // Earbuds that are put in during the call. Until the person allows it, the page doesn't see them.

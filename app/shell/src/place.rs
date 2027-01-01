@@ -40,6 +40,8 @@ pub fn back(app: &AppHandle) {
     let Some(place) = read.and_then(|read| serde_json::from_slice::<Place>(&read).ok()) else {
         return;
     };
+    // A window that fills the screen from the start never says how large it would be otherwise.
+    *app.state::<Now>().0.lock().unwrap() = Some(place);
     let Some(window) = app.get_webview_window("main") else {
         return;
     };

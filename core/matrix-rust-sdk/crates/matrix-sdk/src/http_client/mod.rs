@@ -90,6 +90,8 @@ pub struct HttpClient {
     /// Takes the place of `inner`, see
     /// [`Client::use_new_connections()`][crate::Client::use_new_connections].
     pub(crate) newer: Arc<StdRwLock<Option<reqwest::Client>>>,
+    /// Set when that happens, and a new one stands here then.
+    pub(crate) renewed: Arc<StdRwLock<CancellationToken>>,
     pub(crate) request_config: RequestConfig,
     concurrent_request_semaphore: MaybeSemaphore,
     next_request_id: Arc<AtomicU64>,
@@ -102,6 +104,7 @@ impl HttpClient {
         HttpClient {
             inner,
             newer: Default::default(),
+            renewed: Default::default(),
             request_config,
             concurrent_request_semaphore: MaybeSemaphore::new(
                 request_config.max_concurrent_requests,
