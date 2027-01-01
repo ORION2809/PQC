@@ -10280,7 +10280,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         await page.locator('.viewer video').evaluate((film) => { film.muted = true; film.loop = true; return film.play() }); for (let n = 0; n < 5; n++) { await skip(25_000); await wait(1500) } seen.during = (await ann.look()).heading
         if (seen.during !== 'Locked.') { await page.locator('.viewer video').evaluate((film) => film.pause()); await skip(125_000); seen.then = Boolean(await until(async () => (await ann.look()).heading === 'Locked.', 8000)) }
         return { there: seen.during === 'Locked.' ? true : seen.then ? false : null, seen }
-      } finally { await ann.reload(); await wait(500); if ((await ann.look()).heading === 'Locked.') await unlock(ann, code); await ask(ann, 'app.set_passcode', { passcode: null, current: code }) }
+      } finally { await ann.reload(); await until(async () => ['home', 'Locked.'].includes((await ann.look().catch(() => ({}))).heading), 20_000); if ((await ann.look()).heading === 'Locked.') await unlock(ann, code); await ask(ann, 'app.set_passcode', { passcode: null, current: code }) }
     },
   },
   B773: {
@@ -12677,7 +12677,7 @@ const afresh = () => Promise.all(Object.values(c.people).flatMap((one) => one.ga
   await until(async () => ['home', 'Locked.'].includes((await g.look()).heading), 20_000).catch(() => {})
   // The page shows itself before the list of chats is there, on a slow machine by seconds.
   if ((await g.look().catch(() => ({}))).heading !== 'Locked.') await until(() => g.rooms(), 20_000).catch(() => {})
-  for (const code of ['271828', 'long enough 8']) {
+  for (const code of ['271828', '161803', '314159', 'long enough 8', 'a passcode', 'first one', 'forgotten']) {
     if ((await g.look().catch(() => ({}))).heading !== 'Locked.') break
     console.log(`     ${last} left ${g.name} locked`)
     if ((await ask(g, 'app.unlock', { passcode: code })).error) continue
