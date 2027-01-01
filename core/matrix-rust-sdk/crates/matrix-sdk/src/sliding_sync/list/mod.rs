@@ -84,6 +84,18 @@ impl SlidingSyncList {
         self.inner.state.get()
     }
 
+    /// Not part of the upstream SDK: whether the server has more rooms in this list
+    /// than it was asked for yet, so that news of the others can be missing.
+    pub(super) fn is_partial(&self) -> bool {
+        if self.state() == SlidingSyncListLoadingState::PartiallyLoaded {
+            return true;
+        }
+        let generator = self.inner.request_generator.read().unwrap();
+        let there = self.maximum_number_of_rooms().unwrap_or(0);
+        matches!(generator.kind(), SlidingSyncListRequestGeneratorKind::Selective)
+            && there > generator.requested_range().map_or(0, |range| range.end().saturating_add(1))
+    }
+
     /// Check whether this list requires a [`http::Request::timeout`] value.
     ///
     /// A list requires a `timeout` query if and only if we want the server to

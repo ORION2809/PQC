@@ -763,6 +763,8 @@ async fn gets_books(alice: Device, meanwhile: impl Future<Output = ()>) -> Devic
             .await
             .unwrap();
         let had = store.remove_custom_value(b"nacre.let_in").await.unwrap();
+        let starts_with = b"nacre.let_in.starts_with";
+        store.remove_custom_value(starts_with).await.unwrap();
         assert!(had.is_some());
         // An app of that time didn't note that it has to stay.
         let (here, there) = (

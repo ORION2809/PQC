@@ -788,6 +788,18 @@ async fn change_removing(client: &Client, change: impl FnOnce(&mut Begun)) -> Re
     put(client, REMOVING, &all).await
 }
 
+/// Before anything is sent or received. The rest of it takes longer, and is tried again if it fails: see
+/// [`finish_what_was_begun`].
+pub(crate) async fn keep_out_what_was_begun(client: &Client) -> Result<()> {
+    let half: Removed = load(client, HALF).await?.unwrap_or_default();
+    let begun = begun(client).await?;
+    let ids: Vec<_> = begun.keys().chain(half.keys()).cloned().collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    client.encryption().keep_out(&ids).await.map_err(internal)
+}
+
 /// What was begun and not finished, because the app was closed or the disk was full.
 async fn finish_what_was_begun(active: &Active) -> Result<()> {
     let client = &active.client;
@@ -1444,7 +1456,7 @@ impl Engine {
                     };
                     look(&active).await.unwrap_or_else(|error| {
                         tracing::warn!("Couldn't look at the own devices: {error}");
-                        Next::In(None)
+                        Next::Again(None)
                     })
                 };
                 let state = engine.state().await;

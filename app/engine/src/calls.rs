@@ -107,6 +107,27 @@ const HOLDS_FOR: Duration = Duration::from_secs(2 * 60);
 const MESSAGE_TAKES: Duration = Duration::from_secs(45);
 /// So many calls of one person ring within a minute.
 const RINGS_A_MINUTE: usize = 5;
+const NO_CHAT: &str = "the chat isn’t known";
+const NOT_HERE: &str = "this person isn’t in the chat";
+const NOT_THEY: &str = "its sender isn’t in the chat";
+/// This can be otherwise a moment later.
+const TOO_EARLY: [&str; 3] = [NO_CHAT, NOT_HERE, NOT_THEY];
+
+/// Whether both the user and whoever sent this are in the chat that it names.
+async fn is_in_the_chat_of(
+    client: &matrix_sdk::Client,
+    raw: &Raw<AnyToDeviceEvent>,
+    sender: &UserId,
+) -> bool {
+    let content = raw.get_field::<Value>("content").ok().flatten();
+    let room = content.and_then(|content| RoomId::parse(content["room"].as_str()?).ok());
+    let Some(room) = room.and_then(|room| client.get_room(&room)) else {
+        return false;
+    };
+    let member = room.get_member_no_sync(sender).await.ok().flatten();
+    room.state() == RoomState::Joined
+        && member.is_some_and(|member| *member.membership() == MembershipState::Join)
+}
 /// Keys too. In a large group where people come and go all the time it's one every few seconds.
 const WORDS_A_MINUTE: usize = 200;
 const MINUTE: Duration = Duration::from_secs(60);
@@ -1732,9 +1753,31 @@ impl Engine {
                 let work = Box::pin(engine.receive(&active, kind.as_deref(), &message.raw, &info));
                 let done =
                     tokio::time::timeout(MESSAGE_TAKES, crate::long("a word on a call", work));
-                if let Err(reason) = done.await.unwrap_or(Err("it took too long")) {
+                let Err(reason) = done.await.unwrap_or(Err("it took too long")) else {
+                    continue;
+                };
+                // The news of the chat come over another connection, and can be behind the ring.
+                let is_early = kind.as_deref() == Some(RING_EVENT) && TOO_EARLY.contains(&reason);
+                let rings = &active.rings;
+                if !is_early || !rings.may(&info.sender, Instant::now(), RINGS_A_MINUTE, MINUTE) {
                     tracing::warn!("Ignored a call message: {reason}");
+                    continue;
                 }
+                let (engine, active, raw) = (engine.clone(), active.clone(), message.raw);
+                active.clone().spawn(async move {
+                    let is_there = async {
+                        while !is_in_the_chat_of(&active.client, &raw, &info.sender).await {
+                            tokio::time::sleep(Duration::from_millis(500)).await;
+                        }
+                    };
+                    let is_there = tokio::time::timeout(RING_WAITS, is_there).await.is_ok();
+                    let ring = Box::pin(engine.receive(&active, Some(RING_EVENT), &raw, &info));
+                    if !is_there {
+                        tracing::warn!("Someone rang who isn't in that chat");
+                    } else if let Err(reason) = ring.await {
+                        tracing::warn!("Ignored a call message: {reason}");
+                    }
+                });
             }
         });
     }
@@ -1783,16 +1826,13 @@ impl Engine {
             .flatten()
             .and_then(|content| serde_json::from_value::<OwnedRoomId>(content["room"].clone()).ok())
             .ok_or(malformed)?;
-        let room = active
-            .client
-            .get_room(&room)
-            .ok_or("the chat isn’t known")?;
+        let room = active.client.get_room(&room).ok_or(NO_CHAT)?;
         if room.state() != RoomState::Joined {
-            return Err("this person isn’t in the chat");
+            return Err(NOT_HERE);
         }
         let joined = room.get_member_no_sync(&sender.user).await.ok().flatten();
         if joined.is_none_or(|member| *member.membership() != MembershipState::Join) {
-            return Err("its sender isn’t in the chat");
+            return Err(NOT_THEY);
         }
         // Somebody new may not be known here yet, and this can wait a moment for the word on them.
         let _ = tokio::time::timeout(MESSAGE_TAKES / 2, crate::let_in::strangers(&room)).await;

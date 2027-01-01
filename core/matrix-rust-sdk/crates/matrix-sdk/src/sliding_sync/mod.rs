@@ -850,9 +850,13 @@ impl SlidingSync {
     /// a connection that broke, or begins.
     async fn note_heard(&self, at: Option<ruma::time::Instant>) {
         // The connection for encryption alone has no lists, and says nothing about rooms.
-        let about_rooms = !self.inner.lists.read().await.is_empty();
+        // The first answers after a break are about the first rooms only.
+        let (about_rooms, is_partial) = {
+            let lists = self.inner.lists.read().await;
+            (!lists.is_empty(), at.is_some() && lists.values().any(|list| list.is_partial()))
+        };
         let mut heard = self.inner.client.inner.heard.lock().unwrap();
-        if about_rooms {
+        if about_rooms && !is_partial {
             heard.0 = at;
             #[cfg(feature = "post-quantum")]
             if let Some(now) = at {
@@ -3208,6 +3212,50 @@ mod tests {
         // It slept, and only one of the clocks knows. Or somebody has set that one back.
         assert_eq!(until(&[(0, 0), (60, 60), (70, 4000)]), Some(60));
         assert_eq!(until(&[(0, 0), (60, 60), (70, -4000)]), Some(60));
+    }
+
+    /// The first answer after a break is about the first rooms. What waits in
+    /// another one goes by who was there before the break.
+    #[async_test]
+    async fn test_the_first_rooms_are_not_all_the_news() -> Result<()> {
+        let server = MockServer::start().await;
+        let client = logged_in_client(Some(server.uri())).await;
+        let wait = Duration::from_millis(100);
+        let answer = |rooms: u32| {
+            Mock::given(SlidingSyncMatcher).respond_with(ResponseTemplate::new(200).set_body_json(
+                json!({ "pos": "0", "lists": { "all": { "count": rooms, "ops": [] } }, "rooms": {} }),
+            ))
+        };
+        let e2ee = assign!(http::request::E2EE::default(), { enabled: true });
+        let keys = client.sliding_sync("keys")?.with_e2ee_extension(e2ee).build().await?;
+        let first = SlidingSyncMode::new_selective().range(0..=19);
+        let all = SlidingSyncList::builder("all").sync_mode(first.clone());
+        let rooms = client.sliding_sync("rooms")?.add_list(all).build().await?;
+        {
+            let _guard = answer(25).mount_as_scoped(&server).await;
+            keys.sync_once().await?;
+            rooms.sync_once().await?;
+            assert!(tokio::time::timeout(wait, client.heard_after(None)).await.is_err());
+            // Now the others too.
+            rooms.on_list("all", |list| {
+                list.set_sync_mode(SlidingSyncMode::new_growing(20));
+                std::future::ready(())
+            })
+            .await;
+            rooms.sync_once().await?;
+            assert!(tokio::time::timeout(wait, client.heard_after(None)).await.is_err());
+            rooms.sync_once().await?;
+            client.heard_after(None).await;
+        }
+        // Whoever has fewer than that doesn't wait.
+        let all = SlidingSyncList::builder("all").sync_mode(first);
+        let rooms = client.sliding_sync("few")?.add_list(all).build().await?;
+        let before = ruma::time::Instant::now();
+        let _guard = answer(20).mount_as_scoped(&server).await;
+        keys.sync_once().await?;
+        rooms.sync_once().await?;
+        client.heard_after(Some(before)).await;
+        Ok(())
     }
 
     #[async_test]

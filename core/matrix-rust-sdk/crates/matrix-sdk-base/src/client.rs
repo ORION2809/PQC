@@ -1434,15 +1434,21 @@ impl BaseClient {
                 }
                 Err(error) => {
                     warn!(?error, "Failed to deserialize the ignored user list event");
-                    false
+                    self.was_user_ignored(user_id)
                 }
             },
             Ok(None) => false,
             Err(error) => {
                 warn!(?error, "Could not get the ignored user list from the state store");
-                false
+                self.was_user_ignored(user_id)
             }
         }
+    }
+
+    /// Not part of the upstream SDK: by what was read last, if it can't be read
+    /// right now. "No" would let somebody ring whom the user has blocked.
+    fn was_user_ignored(&self, user_id: &UserId) -> bool {
+        self.ignore_user_list_changes.get().iter().any(|user| user == user_id)
     }
 
     /// Check the record of whether we are waiting for an [MSC4268] key bundle

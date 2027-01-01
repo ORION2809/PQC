@@ -2001,6 +2001,36 @@ impl Engine {
                 }
             }
         });
+        // The server gives each of them once. What waits behind others is lost if the app is closed meanwhile, and that
+        // somebody may be in between isn't said again.
+        let (first, at_once) = (engine.clone(), account.clone());
+        let warnings = active
+            .client
+            .subscribe_to_custom_to_device_messages(vec![KIND.into()]);
+        active.spawn(async move {
+            let mut warnings = pin!(warnings);
+            while let Some(message) = warnings.next().await {
+                let Some(active) = at_once.upgrade() else {
+                    return;
+                };
+                let content = message.raw.get_field::<Known>("content").ok().flatten();
+                let different = content.map(|known| known.different).unwrap_or_default();
+                if different.is_empty()
+                    || trust::own_device_of(&active.client, &message)
+                        .await
+                        .is_none()
+                {
+                    continue;
+                }
+                match trust::hear_who_is_different(&active.client, different).await {
+                    Ok(people) if !people.is_empty() => {
+                        first.emit("trust.identities", json!({ "people": people }));
+                    }
+                    Ok(_) => (),
+                    Err(error) => tracing::error!("It isn't noted who was different: {error}"),
+                }
+            }
+        });
         active.spawn(async move {
             let mut messages = pin!(messages);
             while let Some(message) = messages.next().await {

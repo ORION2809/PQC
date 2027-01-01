@@ -910,8 +910,9 @@ impl Engine {
         if self.0.active.read().await.is_none()
             && let Err(error) = self.open_saved().await
         {
-            // Not half open: the next try asks for the passcode again.
+            // Not half open: the next try asks for the passcode again. Nor does the account run on behind it.
             if self.0.vault.has_passcode()? {
+                self.close().await;
                 *self.0.key.write().await = None;
             }
             return Err(error);
@@ -1881,6 +1882,10 @@ impl Engine {
             let client = client.clone();
             tokio::spawn(async move { drop(ask_profile(&client).await) });
         }
+        // Later it couldn't be told from what the server adds by then.
+        crate::let_in::note_what_it_starts_with(&client).await?;
+        // One whose removal was cut short gets nothing from now on, also if something else fails first.
+        crate::devices::keep_out_what_was_begun(&client).await?;
         if let Err(error) = crate::let_in::start(&client).await {
             tracing::warn!("Couldn't note which groups were here before: {error}");
         }
@@ -1967,13 +1972,14 @@ impl Engine {
         self.watch_own_devices(&active);
         self.watch_calls(&active);
         self.watch_disappearing(&active);
-        self.watch_files(&active).await;
         self.watch_what_is_stored(&active);
         self.fill_what_is_missing(&active);
         self.tell_the_new_name(&active);
         self.watch_senders(&active);
         self.watch_sent(&active);
         self.empty_logs_now_and_then(&active);
+        // That waits for the disk, so the others are there before it.
+        self.watch_files(&active).await;
         active.sync.start().await;
 
         *self.0.active.write().await = Some(active);

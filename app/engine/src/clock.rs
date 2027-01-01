@@ -48,6 +48,8 @@ pub(crate) fn usually_ahead() -> i64 {
 static USUAL: Mutex<Option<(i64, Option<Instant>)>> = Mutex::new(None);
 const A_LOT: u64 = 60 * 60 * 1000;
 const A_WHILE: Duration = Duration::from_secs(60 * 60);
+/// That difference, and for how many milliseconds another one has been told.
+const USUAL_KEY: &[u8] = b"nacre.clock.usual";
 
 /// Called every few seconds with what the server says, and by how much the clock here was set back.
 fn usual(
@@ -309,6 +311,18 @@ pub(crate) async fn start(client: &Client) {
         server_clock::start_with(saved);
         *USUAL.lock().expect("not poisoned") = Some((saved, None));
     }
+    // What the server told last counts only once it has said so for an hour, also if the app was closed meanwhile.
+    let usual = client.state_store().get_custom_value(USUAL_KEY).await;
+    if let Ok(Some(usual)) = usual
+        && let Ok((usual, another_for)) = serde_json::from_slice::<(i64, Option<u64>)>(&usual)
+    {
+        let since = another_for.map(|so_long| {
+            let now = Instant::now();
+            now.checked_sub(Duration::from_millis(so_long))
+                .unwrap_or(now)
+        });
+        *USUAL.lock().expect("not poisoned") = Some((usual, since));
+    }
     let latest = client.state_store().get_custom_value(LATEST_KEY).await;
     if let Ok(Some(latest)) = latest
         && let Ok(latest) = serde_json::from_slice(&latest)
@@ -329,6 +343,7 @@ pub(crate) fn watch(active: &Arc<Active>) {
     let weak = Arc::downgrade(active);
     active.spawn(async move {
         let mut saved = None;
+        let mut usual_saved = None;
         let mut used = ahead();
         let mut told = server_clock::ahead();
         let mut latest_saved = 0;
@@ -353,6 +368,23 @@ pub(crate) fn watch(active: &Arc<Active>) {
             if server_clock::ahead().is_some() {
                 let mut all = USUAL.lock().expect("not poisoned");
                 *all = Some(usual(*all, now, set_back));
+            }
+            let usual = *USUAL.lock().expect("not poisoned");
+            // In steps, so that it isn't written each time.
+            let usual = usual.map(|(usual, since)| {
+                let steps = since.map(|since| since.elapsed().as_secs() / 300 * 300_000);
+                (usual / A_LITTLE * A_LITTLE, steps)
+            });
+            if let Some(usual) = usual.filter(|usual| usual_saved != Some(*usual)) {
+                let bytes = serde_json::to_vec(&usual).unwrap_or_default();
+                let store = client.state_store();
+                if store
+                    .set_custom_value_no_read(USUAL_KEY, bytes)
+                    .await
+                    .is_ok()
+                {
+                    usual_saved = Some(usual);
+                }
             }
             // One that is off by days isn't used, but the times on the screen are other ones once it's right.
             let was = std::mem::replace(&mut told, server_clock::ahead());

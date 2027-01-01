@@ -1522,6 +1522,19 @@ pub(crate) async fn forget(room: &Room) {
         .await;
 }
 
+/// Before the first answer of the server. [`start`] can end in the middle, and go on at the next start. Chats that came
+/// since aren't from before.
+pub(crate) async fn note_what_it_starts_with(client: &Client) -> Result<()> {
+    let store = client.state_store();
+    let is_noted = store.get_custom_value(STARTS_WITH).await?.is_some();
+    if is_noted || store.get_custom_value(STARTED).await?.is_some() {
+        return Ok(());
+    }
+    let all = client.joined_rooms().into_iter();
+    let all: BTreeSet<_> = all.map(|room| room.room_id().to_owned()).collect();
+    save(client, STARTS_WITH, &Some(all)).await
+}
+
 /// The chats that this device had before anyone signed whom they let in. Only once: the server could
 /// say of any new chat that it's an old one.
 pub(crate) async fn start(client: &Client) -> Result<()> {
@@ -1533,13 +1546,7 @@ pub(crate) async fn start(client: &Client) -> Result<()> {
     {
         return Ok(());
     }
-    // It can end in the middle, and go on at the next start. Chats that came since aren't from before.
-    let mut begins_with: Option<BTreeSet<OwnedRoomId>> = load(client, STARTS_WITH).await?;
-    if begins_with.is_none() {
-        let all = client.joined_rooms().into_iter();
-        begins_with = Some(all.map(|room| room.room_id().to_owned()).collect());
-        save(client, STARTS_WITH, &begins_with).await?;
-    }
+    let begins_with: Option<BTreeSet<OwnedRoomId>> = load(client, STARTS_WITH).await?;
     let begins_with = begins_with.unwrap_or_default();
     let rooms = client.joined_rooms().into_iter();
     for room in rooms.filter(|room| begins_with.contains(room.room_id())) {
