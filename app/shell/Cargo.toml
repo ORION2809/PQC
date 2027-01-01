@@ -46,6 +46,7 @@ keyring = { version = "3", default-features = false, features = ["apple-native"]
 
 [target.'cfg(target_os = "ios")'.dependencies]
 block2 = "0.6"
+dispatch2 = "0.3"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSDate", "NSDictionary", "NSError", "NSNotification", "NSObject", "NSOperation", "NSString", "NSURL", "NSValue"] }
 objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "UIApplication", "UIColor", "UIDevice", "UIInterface", "UIPasteboard", "UIResponder", "UIView", "UIWindow"] }
@@ -59,6 +60,8 @@ keyring = { version = "3", default-features = false, features = ["windows-native
 gtk = "0.19"
 libc = "0.2"
 secret-service = { version = "6", default-features = false, features = ["rt-default", "crypto-rust"] }
+# The one that Tauri's own web view has here, to hear when its page is gone.
+webkit2gtk = "3"
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }

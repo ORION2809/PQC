@@ -76,6 +76,11 @@ await page('window.stays = 1')
 execFileSync('xdotool', ['search', '--onlyvisible', '--name', '^Nacre$', 'windowfocus', 'key', 'F5'])
 await wait(1500)
 await until(async () => (await page('window.stays')) === 1, 'F5 doesn’t start the page again')
+// The system ends the page when the memory runs out.
+await wait(1000)
+execFileSync('pkill', ['-KILL', '-P', String(app.pid), '-f', 'WebKitWebProcess'])
+await until(async () => (await page('String(window.stays) + document.body.innerText'))?.startsWith?.('undefined'), 'a page that is gone comes back by itself')
+await says('I already have an account')
 await stop()
 
 renameSync(secret, `${secret}.elsewhere`)

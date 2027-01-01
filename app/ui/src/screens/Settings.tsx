@@ -356,6 +356,12 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
   // Whoever opened this without a connection sees the list once there is one.
   const online = useStore(connection) !== 'offline'
   useEffect(() => void ((online || !list) && load()), [load, seen, online])
+  // Nobody says it when one signs itself out.
+  useEffect(() => {
+    if (!online) return
+    const timer = setInterval(() => { if (!document.hidden && !open.current) void load() }, 60_000)
+    return () => clearInterval(timer)
+  }, [load, online])
   if (!list) return problem ? <NotLoaded problem={problem} again={load} /> : <span className="spinner" />
   return (
     <div className="stack">

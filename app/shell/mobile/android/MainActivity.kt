@@ -200,6 +200,22 @@ class MainActivity : TauriActivity() {
         if (power.isWakeLockLevelSupported(level)) power.newWakeLock(level, "nacre:ear").apply { setReferenceCounted(false) } else null
     }
 
+    /** The page wants it dark at the ear. In front of another app, a hand over the phone would darken that one. */
+    @Volatile private var wantsDark = false
+
+    override fun onStart() {
+        super.onStart()
+        atEar(wantsDark)
+    }
+
+    override fun onStop() {
+        // With the screen off it's the ear itself that did this.
+        val isOn = getSystemService(android.hardware.display.DisplayManager::class.java)
+            .getDisplay(android.view.Display.DEFAULT_DISPLAY)?.state == android.view.Display.STATE_ON
+        if (isOn) atEar(false)
+        super.onStop()
+    }
+
     @SuppressLint("WakelockTimeout")
     @Synchronized
     private fun atEar(on: Boolean) {
@@ -264,7 +280,10 @@ class MainActivity : TauriActivity() {
 
         /** In a call without pictures the screen goes dark at the ear, so that a cheek presses nothing. */
         @JavascriptInterface
-        fun ear(on: Boolean) = atEar(on)
+        fun ear(on: Boolean) {
+            wantsDark = on
+            if (!on || lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) atEar(on)
+        }
 
         /** While someone speaks a voice message or looks at somebody in a call. */
         @JavascriptInterface

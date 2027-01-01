@@ -11222,10 +11222,10 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   },
   B860: {
     words: 'With the keyboard, while a chat loads slowly: whoever opens its details meanwhile is taken out of them, into the text box',
-    async run({ ann, pair }) {
-      const seen = {}, inside = () => ann.page.evaluate(() => Boolean(document.activeElement?.closest('.details'))); await ann.home(); const other = await tamper(ann, { 'timeline.open': { wait: 2500 } })
+    async run({ ann, group }) {
+      const seen = {}, inside = () => ann.page.evaluate(() => Boolean(document.activeElement?.closest('.details'))); await ann.home(); await ann.reload(); await until(async () => (await ann.rooms())?.length, 20_000); await ann.home(); const other = await tamper(ann, { 'timeline.open': { wait: 2500 } })
       try { await ann.page.locator('.chat-list .chat-row').filter({ hasText: 'Ben' }).first().click(); await ann.button('Chat details').first().press('Enter'); seen.before = Boolean(await until(inside, 2000)); await ann.field.waitFor({ timeout: 10_000 }); await wait(500); seen.after = await inside() } finally { await other.honest() }
-      await ann.tidy(); await ann.home(); await ann.enter(pair); await wait(500); seen.writes = await ann.page.evaluate(() => document.activeElement?.getAttribute('aria-label')); return { there: seen.before ? !seen.after || seen.writes !== 'Message' : null, seen }
+      await ann.tidy(); await ann.home(); await ann.enter(group); await ann.field.waitFor({ timeout: 10_000 }); await wait(500); seen.writes = await ann.page.evaluate(() => document.activeElement?.getAttribute('aria-label')); return { there: seen.before ? !seen.after || seen.writes !== 'Message' : null, seen }
     },
   },
 }

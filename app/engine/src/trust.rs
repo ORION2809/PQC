@@ -1130,6 +1130,14 @@ impl Engine {
                     let Some(account) = crate::devices::tell_known(&account).await else {
                         return;
                     };
+                    // Now, and not with the next look at the server, which can be an hour away.
+                    match crate::own::ask_what_happened(&account.client).await {
+                        Ok(true) => engine.emit("trust.nobody_tells", json!({})),
+                        Ok(false) => (),
+                        Err(error) => {
+                            tracing::info!("It's asked later what it has to say: {error}");
+                        }
+                    }
                     // They may have missed the key of a new backup until now.
                     engine.share_backup_key(&account.client).await;
                     // Or this device has one from them that waited for this.
