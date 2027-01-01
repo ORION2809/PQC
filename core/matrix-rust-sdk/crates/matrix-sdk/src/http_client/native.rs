@@ -416,7 +416,9 @@ fn is_from_the_server(
     if request.uri().path().contains("/media/") {
         // A file is whatever it is, but nobody uploads pages here.
         let kind = parts.headers.get(http::header::CONTENT_TYPE);
-        let is_page = kind.is_some_and(|kind| kind.as_bytes().starts_with(b"text/html"));
+        // Somebody can have sent one all the same. The server says of each file how to keep it.
+        let is_page = kind.is_some_and(|kind| kind.as_bytes().starts_with(b"text/html"))
+            && !parts.headers.contains_key(http::header::CONTENT_DISPOSITION);
         return !is_page || body.trim_ascii_start().starts_with(b"{");
     }
     matches!(body.trim_ascii_start().first(), None | Some(b'{' | b'['))

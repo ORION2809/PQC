@@ -243,14 +243,12 @@ impl SymmetricBackup {
             // Only the answer got lost the last time.
             Some(backup) if is_new && backup.fits(&key) => {
                 self.start_version(&key, backup.version, Vec::new(), true).await?;
-                self.client.state_store().remove_custom_value(BEGUN_KEY).await?;
             }
             Some(backup) if backup.fits(&key) => self.use_version(&key, backup.version).await?,
             _ => {
                 let version = self.new_version(&key).await?;
                 if is_new {
                     self.start_version(&key, version, Vec::new(), true).await?;
-                    self.client.state_store().remove_custom_value(BEGUN_KEY).await?;
                 } else {
                     self.use_version(&key, version).await?;
                 }
@@ -262,7 +260,9 @@ impl SymmetricBackup {
     /// The key of a backup that is being made. It's noted before the server
     /// hears of it: if only the answer got lost, nobody could open that backup.
     async fn begun_key(&self) -> Result<SymmetricBackupKey> {
-        if let Some(key) = self.noted_key().await? {
+        if let Some(key) = self.noted_key().await?
+            && !self.is_over(&key).await?
+        {
             return Ok(key);
         }
         let key = SymmetricBackupKey::new();
@@ -523,6 +523,25 @@ impl SymmetricBackup {
         name: &str,
         devices: impl IntoIterator<Item = String>,
     ) -> Result<()> {
+        self.note_who_has_it(name, devices, usize::MAX).await
+    }
+
+    /// The same, if only another device says so. It can name as many as it likes,
+    /// and they don't keep out those that this one knows of by itself.
+    pub async fn hear_who_has(
+        &self,
+        name: &str,
+        devices: impl IntoIterator<Item = String>,
+    ) -> Result<()> {
+        self.note_who_has_it(name, devices, MOST_DEVICES).await
+    }
+
+    async fn note_who_has_it(
+        &self,
+        name: &str,
+        devices: impl IntoIterator<Item = String>,
+        most: usize,
+    ) -> Result<()> {
         if !is_name(name) {
             return Ok(());
         }
@@ -534,7 +553,7 @@ impl SymmetricBackup {
             None => BTreeSet::new(),
         };
         for device in devices.into_iter().filter(|device| device.len() <= 255) {
-            if these.len() < MOST_DEVICES {
+            if these.len() < most {
                 these.insert(device);
             }
         }
@@ -851,6 +870,11 @@ impl SymmetricBackup {
     /// it, and nothing more may be closed with it then. If this stops half way,
     /// calling it again, or making a new backup, goes on from there.
     pub async fn delete(&self) -> Result<()> {
+        // Also one that the server never heard of, or didn't confirm.
+        if let Some(noted) = self.noted_key().await? {
+            self.give_up(&noted.to_base64()).await?;
+        }
+        self.client.state_store().remove_custom_value(BEGUN_KEY).await?;
         if let Some(state) = self.state().await? {
             let mut left = self.left_versions().await?;
             left.push(state.version.clone());
@@ -1086,6 +1110,8 @@ impl SymmetricBackup {
             self.save(&state).await?;
             before.map(|before| before.key.clone())
         };
+        // Whichever key it is now, none is being made any more.
+        self.client.state_store().remove_custom_value(BEGUN_KEY).await?;
         // Now that the new one is saved, or a device that is closed in between would have none.
         if let Some(before) = before.map(Zeroizing::new)
             && before != given
@@ -1454,6 +1480,15 @@ mod tests {
             backup.note_who_has(&other, out("LOST")).await.unwrap();
         }
         assert_eq!(backup.who_has(&SymmetricBackup::name(&two)).await.unwrap(), out("PHONE"));
+
+        // Nor does another device fill that with names, so that a removed one doesn't fit any more.
+        let name = SymmetricBackup::name(&two);
+        let many = (0..2 * MOST_DEVICES).map(|one| format!("D{one}"));
+        backup.hear_who_has(&name, many).await.unwrap();
+        assert_eq!(backup.who_has(&name).await.unwrap().len(), MOST_DEVICES);
+        backup.note_who_has(&name, out("GONE")).await.unwrap();
+        backup.distrust_what_they_have(&out("GONE")).await.unwrap();
+        assert_eq!(backup.distrusted_key().await.unwrap(), Some(name));
     }
 
     /// A new device takes what is in the backup, and hears only then that

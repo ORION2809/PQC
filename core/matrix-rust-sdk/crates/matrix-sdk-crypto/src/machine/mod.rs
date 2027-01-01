@@ -3027,6 +3027,7 @@ impl OlmMachine {
                 content.message_index(),
                 self.user_id(),
                 event_id,
+                content.encrypted(),
             )
             .await?;
         let message = (content.session_id(), content.message_index(), self.user_id());
@@ -3135,19 +3136,25 @@ impl OlmMachine {
                 }
 
                 #[cfg(feature = "post-quantum")]
-                if !self
-                    .store()
-                    .is_first_event_of_message(
-                        room_id,
-                        content.session_id(),
-                        content.message_index(),
-                        &event.sender,
-                        &event.event_id,
-                    )
-                    .await?
-                {
-                    return Err(MegolmError::RepeatedMessage);
-                }
+                let decrypted_event = {
+                    use crate::store::Came;
+
+                    let mut decrypted_event = decrypted_event;
+                    let (id, index) = (content.session_id(), content.message_index());
+                    let (sender, event_id) = (&event.sender, &event.event_id);
+                    let came = self.store().is_first_event_of_message(
+                        room_id, id, index, sender, event_id, content.encrypted(),
+                    );
+                    match came.await? {
+                        Came::AsThis => (),
+                        Came::AsAnother => return Err(MegolmError::RepeatedMessage),
+                        Came::NotTheOnlyOne => {
+                            let name = crate::olm::NOT_THE_ONLY_ONE.to_owned();
+                            decrypted_event.insert(name, true.into());
+                        }
+                    }
+                    decrypted_event
+                };
 
                 Ok((decrypted_event, encryption_info))
             }

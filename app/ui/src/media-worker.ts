@@ -7,7 +7,7 @@
  * the server could play again what someone said earlier in the call.
  */
 import 'livekit-client/e2ee-worker'
-import { Once, onceMore, type Stamp, stampOf } from './frames'
+import { canBeNumbered, Once, onceMore, type Stamp, stampOf } from './frames'
 
 type Frame = { data: ArrayBuffer }
 type Pipe = { person: string; track: string }
@@ -52,6 +52,18 @@ function guarded(pipe: Pipe, readable: ReadableStream<Frame>, writable: Writable
   return { readable: before.readable, writable: after.writable }
 }
 
+/**
+ * LiveKit makes the number that each frame is sealed with from its stream and its time. Without the time that would be
+ * one number for all frames under one key, and the media server could read along. So such a frame stays here.
+ */
+function numbered(readable: ReadableStream<Frame>) {
+  return readable.pipeThrough(new TransformStream<Frame, Frame>({
+    transform(frame, to) {
+      if (canBeNumbered(frame)) to.enqueue(frame)
+    },
+  }))
+}
+
 const SEALED = { encrypted: true, hasPacketTrailer: false }
 const page = self as unknown as { onmessage: (event: { data: { kind: string; data: Data } }) => void; onrtctransform?: (event: { transformer: Transformer }) => void }
 
@@ -79,6 +91,7 @@ page.onmessage = ({ data: { kind, data } }) => {
   if (kind === 'heard before') return void (people = onceMore(data as unknown as Map<string, Once>))
   const { participantIdentity: person, trackId: track } = data ?? {}
   const own = { trackId: named(person, track) }
+  if (kind === 'encode' && data.readableStream) data = { ...data, readableStream: numbered(data.readableStream) }
   if (kind === 'decode' && data.readableStream && data.writableStream) {
     const { readable, writable } = guarded({ person, track }, data.readableStream, data.writableStream)
     data = { ...data, ...SEALED, ...own, readableStream: readable, writableStream: writable }
@@ -94,7 +107,7 @@ const onrtctransform = page.onrtctransform
 if (onrtctransform) {
   page.onrtctransform = ({ transformer }) => {
     const { options, readable, writable } = transformer
-    if (options.kind !== 'decode') return onrtctransform({ transformer })
+    if (options.kind !== 'decode') return onrtctransform({ transformer: { options, readable: numbered(readable), writable } })
     const { participantIdentity: person, trackId: track } = options
     onrtctransform({ transformer: { options: { ...options, ...SEALED, trackId: named(person, track) }, ...guarded({ person, track }, readable, writable) } })
   }

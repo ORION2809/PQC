@@ -68,7 +68,7 @@ mod keys {
 /// The database name.
 pub const DATABASE_NAME: &str = "matrix-sdk-media.sqlite3";
 /// The last one that `run_migrations` makes.
-const DATABASE_VERSION: u8 = 2;
+pub(crate) const DATABASE_VERSION: u8 = 3;
 
 /// An SQLite-based media store.
 #[derive(Clone)]
@@ -164,6 +164,19 @@ impl SqliteMediaStore {
             let (path, secret) = (db_path.clone(), config.secret.clone());
             Self::open_with_pool(pool, path, pool_config, runtime_config, secret).await
         };
+        let is_older = match config.at_least.get(2) {
+            Some(&media) => {
+                let pool = config.build_pool_of_connections(DATABASE_NAME)?;
+                let version = pool.get().await?.db_version().await;
+                // There can be none yet.
+                version.is_ok_and(|version| (1..media).contains(&version))
+            }
+            None => false,
+        };
+        if is_older {
+            warn!("The media database says that it's an older one again, beginning with a new one");
+            remove_database(&db_path).await;
+        }
         let this = match open().await {
             // Media can be fetched again. This one database, the largest and the one that is written
             // most, isn't a reason to give up everything in the others.
@@ -215,14 +228,47 @@ impl SqliteMediaStore {
             write_connection: Arc::new(Mutex::new(conn)),
         };
 
-        Ok(Self {
+        let this = Self {
             store_cipher,
             connections: Arc::new(SqliteConnections::new(connections).await),
             db_path,
             pool_config,
             runtime_config,
             media_service,
-        })
+        };
+        if version < 3 {
+            this.bind_what_waits().await?;
+        }
+        Ok(this)
+    }
+
+    /// From version 3 on, a file that waits to be sent opens in its place only.
+    /// The others are written for theirs as they come.
+    async fn bind_what_waits(&self) -> Result<()> {
+        debug!("Upgrading database to version 3");
+        let this = self.clone();
+        self.write()
+            .await?
+            .with_immediate_transaction(move |txn| {
+                let rows: Vec<i64> = txn
+                    .prepare("SELECT rowid FROM media WHERE ignore_policy")?
+                    .query_map((), |row| row.get(0))?
+                    .collect::<Result<_, _>>()?;
+                for row in rows {
+                    let (uri, format, data): (Vec<u8>, Vec<u8>, Vec<u8>) = txn.query_row(
+                        "SELECT uri, format, data FROM media WHERE rowid = ?",
+                        (row,),
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    )?;
+                    let place = [keys::MEDIA.as_bytes(), &uri, &format];
+                    if let Some(data) = this.bind_value(&place, &data) {
+                        txn.execute("UPDATE media SET data = ? WHERE rowid = ?", (data, row))?;
+                    }
+                }
+                txn.set_db_version(3)?;
+                Result::<_, Error>::Ok(())
+            })
+            .await
     }
 
     // Acquire a connection for executing read operations.
@@ -315,6 +361,10 @@ impl SqliteMediaStore {
         guard.as_ref().map(|conns| conns.pool.status().max_size)
     }
 }
+
+/// Files that wait to be sent have an address on this server, see
+/// `Media::make_local_uri`.
+const WAITS: &str = "send-queue.localhost";
 
 /// Run migrations for the given version of the database.
 async fn run_migrations(conn: &SqliteAsyncConn, version: u8) -> Result<()> {
@@ -423,14 +473,35 @@ impl MediaStore for SqliteMediaStore {
         let new_uri = self.encode_key(keys::MEDIA, to.uri());
         let new_format = self.encode_key(keys::MEDIA, to.format_key());
 
-        let conn = self.write().await?;
-        conn.execute(
-            r#"UPDATE media SET uri = ?, format = ? WHERE uri = ? AND format = ?"#,
-            (new_uri, new_format, prev_uri, prev_format),
-        )
-        .await?;
-
-        Ok(())
+        // Not part of the upstream SDK: it opens in its place only, so it's written anew.
+        let this = self.clone();
+        self.write()
+            .await?
+            .with_immediate_transaction(move |txn| {
+                let data: Option<Vec<u8>> = txn
+                    .query_row(
+                        "SELECT data FROM media WHERE uri = ? AND format = ?",
+                        (&prev_uri, &prev_format),
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let Some(data) = data else { return Ok(()) };
+                let before = [keys::MEDIA.as_bytes(), &prev_uri, &prev_format];
+                let data = this.decode_value_at_or_before(&before, &data)?.into_owned();
+                let after = [keys::MEDIA.as_bytes(), &new_uri, &new_format];
+                txn.execute(
+                    "UPDATE media SET uri = ?, format = ?, data = ? WHERE uri = ? AND format = ?",
+                    (
+                        &new_uri,
+                        &new_format,
+                        this.encode_value_at(&after, data)?,
+                        &prev_uri,
+                        &prev_format,
+                    ),
+                )?;
+                Result::<_, Error>::Ok(())
+            })
+            .await
     }
 
     #[instrument(skip_all)]
@@ -619,14 +690,14 @@ impl MediaStoreInner for SqliteMediaStore {
         ignore_policy: IgnoreMediaRetentionPolicy,
     ) -> Result<(), Self::Error> {
         let ignore_policy = ignore_policy.is_yes();
-        let data = self.encode_value(data)?;
+        let uri = self.encode_key(keys::MEDIA, request.uri());
+        let format = self.encode_key(keys::MEDIA, request.format_key());
+        let data = self.encode_value_at(&[keys::MEDIA.as_bytes(), &uri, &format], data)?;
 
         if !ignore_policy && policy.exceeds_max_file_size(data.len() as u64) {
             return Ok(());
         }
 
-        let uri = self.encode_key(keys::MEDIA, request.uri());
-        let format = self.encode_key(keys::MEDIA, request.format_key());
         let timestamp = time_to_timestamp(last_access);
 
         let conn = self.write().await?;
@@ -665,6 +736,7 @@ impl MediaStoreInner for SqliteMediaStore {
     ) -> Result<Option<Vec<u8>>, Self::Error> {
         let uri = self.encode_key(keys::MEDIA, request.uri());
         let format = self.encode_key(keys::MEDIA, request.format_key());
+        let place = [keys::MEDIA.as_bytes().to_vec(), uri.to_vec(), format.to_vec()];
         let timestamp = time_to_timestamp(current_time);
 
         // Not part of the upstream SDK: these are two steps there, in one
@@ -692,7 +764,18 @@ impl MediaStoreInner for SqliteMediaStore {
             .map_err(map_interact_err)
             .flatten()?;
 
-        data.map(|v| self.decode_value(&v).map(Into::into)).transpose()
+        let place = place.each_ref().map(Vec::as_slice);
+        // Another file in its place would go out instead.
+        let waits = request.uri().server_name().is_ok_and(|server| server == WAITS);
+        data.map(|v| {
+            let data = if waits {
+                self.decode_value_at(&place, &v)
+            } else {
+                self.decode_value_at_or_before(&place, &v)
+            };
+            data.map(Into::into)
+        })
+        .transpose()
     }
 
     async fn clean_inner(

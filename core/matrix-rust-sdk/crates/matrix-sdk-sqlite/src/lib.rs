@@ -134,6 +134,8 @@ pub struct SqliteStoreConfig {
     pool_config: PoolConfig,
     /// The runtime configuration to apply when opening an SQLite connection.
     runtime_config: RuntimeConfig,
+    /// See [`SqliteStoreConfig::at_least()`].
+    at_least: Vec<u8>,
 }
 
 impl fmt::Debug for SqliteStoreConfig {
@@ -165,6 +167,7 @@ impl SqliteStoreConfig {
             pool_config: PoolConfig::new(max(POOL_MINIMUM_SIZE, num_cpus::get_physical() * 4)),
             runtime_config: RuntimeConfig::default(),
             secret: None,
+            at_least: Vec::new(),
         }
     }
 
@@ -188,6 +191,32 @@ impl SqliteStoreConfig {
             .cache_size(500_000)
             // Journal size limit is 2Mib.
             .journal_size_limit(2_000_000)
+    }
+
+    /// Not part of the upstream SDK: the versions that the state store, the
+    /// crypto store, the media store and the event cache store have once this has
+    /// opened them.
+    #[cfg(all(
+        feature = "state-store",
+        feature = "crypto-store",
+        feature = "media-store",
+        feature = "event-cache-store"
+    ))]
+    pub const VERSIONS: [u8; 4] = [
+        state_store::DATABASE_VERSION,
+        crypto_store::DATABASE_VERSION,
+        media_store::DATABASE_VERSION,
+        event_cache_store::DATABASE_VERSION,
+    ];
+
+    /// Not part of the upstream SDK: they had these versions the last time, so
+    /// older ones aren't opened, nor new ones made. The version stands there for
+    /// anybody to change, and what is from an older one is taken over as it is.
+    /// Files can be fetched again, so that store begins anew then. In the order of
+    /// [`Self::VERSIONS`]; a store that came later may be missing at the end.
+    pub fn at_least(mut self, versions: &[u8]) -> Self {
+        self.at_least = versions.to_vec();
+        self
     }
 
     /// Override the path.

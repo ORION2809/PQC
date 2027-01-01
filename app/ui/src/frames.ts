@@ -35,6 +35,11 @@ export function stampOf(data: ArrayBuffer): Stamp | null {
   return { stream: `${end.getUint32(0)} ${end.getUint8(13)}`, time, count: (time - end.getUint32(8)) & 0xffff }
 }
 
+/** Whether LiveKit finds in a frame what its number is made from. */
+export function canBeNumbered(frame: unknown): boolean {
+  return Number.isFinite((frame as { timestamp?: unknown }).timestamp)
+}
+
 /** One for each person in the call. */
 export class Once {
   private streams = new Map<string, Heard>()

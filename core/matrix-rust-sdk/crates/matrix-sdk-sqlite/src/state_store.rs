@@ -38,12 +38,12 @@ use ruma::{
     serde::Raw,
 };
 use rusqlite::{OptionalExtension, Transaction};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::{
     fs,
     sync::{Mutex, OwnedMutexGuard},
 };
-use tracing::{debug, instrument, warn};
+use tracing::{debug, error, instrument, warn};
 
 use crate::{
     OpenStoreError, RuntimeConfig, Secret, SqliteStoreConfig,
@@ -78,7 +78,10 @@ mod keys {
 /// The filename used for the SQLITE database file used by the state store.
 pub const DATABASE_NAME: &str = "matrix-sdk-state.sqlite3";
 /// The last one that `run_migrations` makes.
-const DATABASE_VERSION: u8 = 18;
+pub(crate) const DATABASE_VERSION: u8 = 19;
+
+/// What a dependent request waits for stands in its place under this name.
+const PARENT_KEY: &str = "parent_key";
 
 /// An SQLite-based state store.
 #[derive(Clone)]
@@ -103,6 +106,14 @@ impl fmt::Debug for SqliteStateStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SqliteStateStore").finish_non_exhaustive()
     }
+}
+
+/// Who it is, what they are in the room, whether that was told with an invitation, and the value.
+type MemberRow = (Vec<u8>, Vec<u8>, bool, Vec<u8>);
+
+/// As a part of a place, see `encode_value_at`.
+fn yes_or_no(yes: bool) -> &'static [u8] {
+    if yes { b"1" } else { b"0" }
 }
 
 impl SqliteStateStore {
@@ -149,6 +160,9 @@ impl SqliteStateStore {
         let pool = config.build_pool_of_connections(DATABASE_NAME)?;
         let pool_config = config.pool_config;
         let runtime_config = config.runtime_config;
+        if let Some(&state) = config.at_least.first() {
+            pool.get().await?.refuse_older_version(state).await?;
+        }
 
         let this =
             Self::open_with_pool(pool, config.secret.clone(), pool_config, runtime_config).await?;
@@ -552,7 +566,8 @@ impl SqliteStateStore {
 
         if from < 18 {
             debug!("Upgrading database to version 18");
-            // Custom values were saved without encryption, whatever they held.
+            // Custom values were saved without encryption, whatever they held. They go:
+            // anybody can have written what stands there in the clear.
             let this = self.clone();
             conn.with_immediate_transaction(move |txn| -> Result<()> {
                 let mut open = Vec::new();
@@ -563,20 +578,20 @@ impl SqliteStateStore {
                         let (key, value) = (row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?);
                         // The others in this table are encrypted already.
                         if this.decode_value(&value).is_err() {
-                            open.push((key, value));
+                            open.push(key);
                         }
                     }
                 }
-                for (key, value) in open {
-                    txn.set_kv_blob(&key, &this.encode_value(value)?)?;
+                for key in open {
+                    txn.execute("DELETE FROM kv_blob WHERE key = ?", (key,))?;
                 }
+                txn.set_db_version(18)?;
                 Ok(())
             })
             .await?;
-            // Free pages and the log can still hold them, and older ones. If the
-            // disk is full, the next start tries again.
-            if self.store_cipher.is_none() || conn.try_vacuum().await {
-                conn.set_kv("version", vec![18]).await?;
+            // Free pages and the log can still hold them.
+            if self.store_cipher.is_some() && !conn.try_vacuum().await {
+                warn!("What was deleted may still be in the file");
             }
         }
 
@@ -584,6 +599,106 @@ impl SqliteStateStore {
             return Ok(());
         }
 
+        if from < 19 {
+            debug!("Upgrading database to version 19");
+            let this = self.clone();
+            conn.with_immediate_transaction(move |txn| -> Result<()> {
+                // Somebody else can have opened it at the same moment, and was first.
+                let version: Vec<u8> =
+                    txn.query_row("SELECT value FROM kv WHERE key = 'version'", (), |row| {
+                        row.get(0)
+                    })?;
+                if version.first().is_some_and(|version| *version >= 19) {
+                    return Ok(());
+                }
+                this.bind_all(txn)?;
+                txn.set_db_version(19)?;
+                Ok(())
+            })
+            .await?;
+        }
+
+        if to == Some(19) {
+            return Ok(());
+        }
+
+        Ok(())
+    }
+
+    /// From version 19 on, these values open in their place only. What can't be
+    /// opened goes: nobody else than this store could have written it.
+    fn bind_all(&self, txn: &Transaction<'_>) -> Result<()> {
+        let id = |place: rusqlite::types::Value| match place {
+            rusqlite::types::Value::Blob(bytes) => bytes,
+            rusqlite::types::Value::Text(text) => text.into_bytes(),
+            rusqlite::types::Value::Integer(stripped) => yes_or_no(stripped != 0).to_vec(),
+            _ => vec![],
+        };
+        // The table, the column, what it's named in its place, and by what the row is found.
+        for (table, column, name, by) in [
+            (
+                keys::STATE_EVENT,
+                "data",
+                keys::STATE_EVENT,
+                "room_id, event_type, state_key, stripped",
+            ),
+            (keys::PROFILE, "data", keys::PROFILE, "room_id, user_id"),
+            (keys::MEMBER, "data", keys::MEMBER, "room_id, user_id, membership, stripped"),
+            (keys::KV_BLOB, "value", keys::KV_BLOB, "key"),
+            (keys::SEND_QUEUE, "content", keys::SEND_QUEUE, "room_id, transaction_id"),
+            (
+                keys::DEPENDENTS_SEND_QUEUE,
+                "content",
+                keys::DEPENDENTS_SEND_QUEUE,
+                "room_id, own_transaction_id",
+            ),
+            (
+                keys::DEPENDENTS_SEND_QUEUE,
+                "parent_key",
+                PARENT_KEY,
+                "room_id, parent_transaction_id",
+            ),
+        ] {
+            // Who it is was written in another form, also without a key.
+            let in_new_form = table == keys::MEMBER;
+            if self.store_cipher.is_none() && !in_new_form {
+                continue;
+            }
+            let columns = by.split(',').count();
+            let rows: Vec<i64> = txn
+                .prepare(&format!("SELECT rowid FROM {table} WHERE {column} IS NOT NULL"))?
+                .query_map((), |row| row.get(0))?
+                .collect::<Result<_, _>>()?;
+            let mut read =
+                txn.prepare(&format!("SELECT {column}, {by} FROM {table} WHERE rowid = ?"))?;
+            let mut write =
+                txn.prepare(&format!("UPDATE {table} SET {column} = ? WHERE rowid = ?"))?;
+            let mut forget = txn.prepare(&format!("DELETE FROM {table} WHERE rowid = ?"))?;
+            for row in rows {
+                let (value, found_by): (Vec<u8>, Vec<Vec<u8>>) = read.query_row((row,), |row| {
+                    let found_by = (1..=columns).map(|column| Ok(id(row.get(column)?)));
+                    Ok((row.get(0)?, found_by.collect::<rusqlite::Result<_>>()?))
+                })?;
+                let place: Vec<&[u8]> = iter::once(name.as_bytes())
+                    .chain(found_by.iter().map(|one| one.as_slice()))
+                    .collect();
+                let bound = if in_new_form {
+                    let user_id = self.deserialize_value::<OwnedUserId>(&value).ok();
+                    user_id.and_then(|user_id| {
+                        self.encode_value_at(&place, serde_json::to_vec(&user_id).ok()?).ok()
+                    })
+                } else {
+                    self.bind_value(&place, &value)
+                };
+                match bound {
+                    Some(value) => write.execute((value, row))?,
+                    None => {
+                        warn!("A row of {table} can't be opened, so it goes");
+                        forget.execute((row,))?
+                    }
+                };
+            }
+        }
         Ok(())
     }
 
@@ -638,6 +753,65 @@ impl SqliteStateStore {
 
     fn encode_presence_key(&self, user_id: &UserId) -> Key {
         self.encode_key(keys::KV_BLOB, format!("presence:{user_id}"))
+    }
+
+    fn encode_kv_blob(&self, key: &Key, value: Vec<u8>) -> Result<Vec<u8>> {
+        self.encode_value_at(&[keys::KV_BLOB.as_bytes(), key], value)
+    }
+
+    fn decode_kv_blob(&self, key: &Key, value: &[u8]) -> Result<Vec<u8>> {
+        Ok(self.decode_value_at(&[keys::KV_BLOB.as_bytes(), key], value)?.into_owned())
+    }
+
+    /// What is known of a room opens in its row only: `place` is everything that
+    /// the row is found by, and for a member also what they are in the room.
+    fn encode_state(
+        &self,
+        table: &str,
+        place: &[&[u8]],
+        value: &impl Serialize,
+    ) -> Result<Vec<u8>> {
+        let place = [&[table.as_bytes()], place].concat();
+        self.encode_value_at(&place, serde_json::to_vec(value)?)
+    }
+
+    fn decode_state<T: DeserializeOwned>(
+        &self,
+        table: &str,
+        place: &[&[u8]],
+        value: &[u8],
+    ) -> Result<T> {
+        let place = [&[table.as_bytes()], place].concat();
+        Ok(serde_json::from_slice(&self.decode_value_at(&place, value)?)?)
+    }
+
+    async fn get_kv_blob_at(&self, key: Key) -> Result<Option<Vec<u8>>> {
+        let value = self.read().await?.get_kv_blob(key.clone()).await?;
+        value.map(|value| self.decode_kv_blob(&key, &value)).transpose()
+    }
+
+    /// Everything of an event that waits to be sent is for this room and under
+    /// this ID. `what` is the column.
+    fn encode_waiting(
+        &self,
+        what: &str,
+        room_id: &Key,
+        transaction_id: &str,
+        value: &impl Serialize,
+    ) -> Result<Vec<u8>> {
+        let place = [what.as_bytes(), room_id, transaction_id.as_bytes()];
+        self.encode_value_at(&place, serde_json::to_vec(value)?)
+    }
+
+    fn decode_waiting<T: DeserializeOwned>(
+        &self,
+        what: &str,
+        room_id: &Key,
+        transaction_id: &str,
+        value: &[u8],
+    ) -> Result<T> {
+        let place = [what.as_bytes(), room_id, transaction_id.as_bytes()];
+        Ok(serde_json::from_slice(&self.decode_value_at(&place, value)?)?)
     }
 
     fn encode_custom_key(&self, key: &[u8]) -> Key {
@@ -755,7 +929,7 @@ trait SqliteConnectionStateStoreExt {
         &self,
         room_id: &[u8],
         event_id: &[u8],
-    ) -> rusqlite::Result<Option<Vec<u8>>>;
+    ) -> rusqlite::Result<Option<(Vec<u8>, Vec<u8>, bool, Vec<u8>)>>;
     fn remove_room_state_events(
         &self,
         room_id: &[u8],
@@ -874,11 +1048,12 @@ impl SqliteConnectionStateStoreExt for rusqlite::Connection {
         &self,
         room_id: &[u8],
         event_id: &[u8],
-    ) -> rusqlite::Result<Option<Vec<u8>>> {
+    ) -> rusqlite::Result<Option<(Vec<u8>, Vec<u8>, bool, Vec<u8>)>> {
         self.query_one(
-            "SELECT data FROM state_event WHERE room_id = ? AND event_id = ?",
+            "SELECT event_type, state_key, stripped, data FROM state_event
+             WHERE room_id = ? AND event_id = ?",
             (room_id, event_id),
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .optional()
     }
@@ -1020,19 +1195,19 @@ trait SqliteObjectStateStoreExt: SqliteAsyncConnExt {
             .optional()?)
     }
 
-    async fn get_kv_blobs(&self, keys: Vec<Key>) -> Result<Vec<Vec<u8>>> {
+    async fn get_kv_blobs(&self, keys: Vec<Key>) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
         let keys_length = keys.len();
 
         self.chunk_large_query_over(keys, Some(keys_length), |txn, keys| {
             let sql =
-                format!("SELECT value FROM kv_blob WHERE key IN ({})", keys.host_parameters());
+                format!("SELECT key, value FROM kv_blob WHERE key IN ({})", keys.host_parameters());
 
             let params = rusqlite::params_from_iter(keys);
 
             Ok(txn
                 .prepare(&sql)?
                 .query(params)?
-                .mapped(|row| row.get(0))
+                .mapped(|row| Ok((row.get(0)?, row.get(1)?)))
                 .collect::<Result<_, _>>()?)
         })
         .await
@@ -1068,10 +1243,10 @@ trait SqliteObjectStateStoreExt: SqliteAsyncConnExt {
         room_id: Key,
         event_type: Key,
         state_keys: Vec<Key>,
-    ) -> Result<Vec<(bool, Vec<u8>)>> {
+    ) -> Result<Vec<(bool, Vec<u8>, Vec<u8>)>> {
         self.chunk_large_query_over(state_keys, None, move |txn, state_keys| {
             let sql = format!(
-                "SELECT stripped, data FROM state_event
+                "SELECT stripped, state_key, data FROM state_event
                  WHERE room_id = ? AND event_type = ? AND state_key IN ({})",
                 state_keys.host_parameters()
             );
@@ -1083,7 +1258,7 @@ trait SqliteObjectStateStoreExt: SqliteAsyncConnExt {
             Ok(txn
                 .prepare(&sql)?
                 .query(params)?
-                .mapped(|row| Ok((row.get(0)?, row.get(1)?)))
+                .mapped(|row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
                 .collect::<Result<_, _>>()?)
         })
         .await
@@ -1093,14 +1268,14 @@ trait SqliteObjectStateStoreExt: SqliteAsyncConnExt {
         &self,
         room_id: Key,
         event_type: Key,
-    ) -> Result<Vec<(bool, Vec<u8>)>> {
+    ) -> Result<Vec<(bool, Vec<u8>, Vec<u8>)>> {
         Ok(self
             .prepare(
-                "SELECT stripped, data FROM state_event
+                "SELECT stripped, state_key, data FROM state_event
                  WHERE room_id = ? AND event_type = ?",
                 |mut stmt| {
                     stmt.query((room_id, event_type))?
-                        .mapped(|row| Ok((row.get(0)?, row.get(1)?)))
+                        .mapped(|row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
                         .collect()
                 },
             )
@@ -1151,16 +1326,19 @@ trait SqliteObjectStateStoreExt: SqliteAsyncConnExt {
         .await
     }
 
-    async fn get_user_ids(&self, room_id: Key, memberships: Vec<Key>) -> Result<Vec<Vec<u8>>> {
+    async fn get_user_ids(&self, room_id: Key, memberships: Vec<Key>) -> Result<Vec<MemberRow>> {
+        const COLUMNS: &str = "user_id, membership, stripped, data";
+        let in_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<MemberRow> {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        };
         let res = if memberships.is_empty() {
-            self.prepare("SELECT data FROM member WHERE room_id = ?", |mut stmt| {
-                stmt.query((room_id,))?.mapped(|row| row.get(0)).collect()
-            })
-            .await?
+            let sql = format!("SELECT {COLUMNS} FROM member WHERE room_id = ?");
+            self.prepare(sql, move |mut stmt| stmt.query((room_id,))?.mapped(in_row).collect())
+                .await?
         } else {
             self.chunk_large_query_over(memberships, None, move |txn, memberships| {
                 let sql = format!(
-                    "SELECT data FROM member WHERE room_id = ? AND membership IN ({})",
+                    "SELECT {COLUMNS} FROM member WHERE room_id = ? AND membership IN ({})",
                     memberships.host_parameters(),
                 );
 
@@ -1170,7 +1348,7 @@ trait SqliteObjectStateStoreExt: SqliteAsyncConnExt {
                 Ok(txn
                     .prepare(&sql)?
                     .query(params)?
-                    .mapped(|row| row.get(0))
+                    .mapped(in_row)
                     .collect::<Result<_, _>>()?)
             })
             .await?
@@ -1280,52 +1458,50 @@ impl StateStore for SqliteStateStore {
     type Error = Error;
 
     async fn get_kv_data(&self, key: StateStoreDataKey<'_>) -> Result<Option<StateStoreDataValue>> {
-        self.read()
-            .await?
-            .get_kv_blob(self.encode_state_store_data_key(key))
+        self.get_kv_blob_at(self.encode_state_store_data_key(key))
             .await?
             .map(|data| {
                 Ok(match key {
                     StateStoreDataKey::SyncToken => {
-                        StateStoreDataValue::SyncToken(self.deserialize_value(&data)?)
+                        StateStoreDataValue::SyncToken(rmp_serde::from_slice(&data)?)
                     }
                     StateStoreDataKey::SupportedVersions => {
-                        StateStoreDataValue::SupportedVersions(self.deserialize_value(&data)?)
+                        StateStoreDataValue::SupportedVersions(rmp_serde::from_slice(&data)?)
                     }
                     StateStoreDataKey::WellKnown => {
-                        StateStoreDataValue::WellKnown(self.deserialize_value(&data)?)
+                        StateStoreDataValue::WellKnown(rmp_serde::from_slice(&data)?)
                     }
                     StateStoreDataKey::Filter(_) => {
-                        StateStoreDataValue::Filter(self.deserialize_value(&data)?)
+                        StateStoreDataValue::Filter(rmp_serde::from_slice(&data)?)
                     }
                     StateStoreDataKey::UserAvatarUrl(_) => {
-                        StateStoreDataValue::UserAvatarUrl(self.deserialize_value(&data)?)
+                        StateStoreDataValue::UserAvatarUrl(rmp_serde::from_slice(&data)?)
                     }
                     StateStoreDataKey::RecentlyVisitedRooms(_) => {
-                        StateStoreDataValue::RecentlyVisitedRooms(self.deserialize_value(&data)?)
+                        StateStoreDataValue::RecentlyVisitedRooms(rmp_serde::from_slice(&data)?)
                     }
                     StateStoreDataKey::UtdHookManagerData => {
-                        StateStoreDataValue::UtdHookManagerData(self.deserialize_value(&data)?)
+                        StateStoreDataValue::UtdHookManagerData(rmp_serde::from_slice(&data)?)
                     }
                     StateStoreDataKey::OneTimeKeyAlreadyUploaded => {
                         StateStoreDataValue::OneTimeKeyAlreadyUploaded
                     }
                     StateStoreDataKey::ComposerDraft(_, _) => {
-                        StateStoreDataValue::ComposerDraft(self.deserialize_value(&data)?)
+                        StateStoreDataValue::ComposerDraft(rmp_serde::from_slice(&data)?)
                     }
                     StateStoreDataKey::SeenKnockRequests(_) => {
-                        StateStoreDataValue::SeenKnockRequests(self.deserialize_value(&data)?)
+                        StateStoreDataValue::SeenKnockRequests(rmp_serde::from_slice(&data)?)
                     }
                     StateStoreDataKey::ThreadSubscriptionsCatchupTokens => {
                         StateStoreDataValue::ThreadSubscriptionsCatchupTokens(
-                            self.deserialize_value(&data)?,
+                            rmp_serde::from_slice(&data)?,
                         )
                     }
                     StateStoreDataKey::HomeserverCapabilities => {
-                        StateStoreDataValue::HomeserverCapabilities(self.deserialize_value(&data)?)
+                        StateStoreDataValue::HomeserverCapabilities(rmp_serde::from_slice(&data)?)
                     }
                     StateStoreDataKey::RetentionConfiguration => {
-                        StateStoreDataValue::RetentionConfiguration(self.deserialize_value(&data)?)
+                        StateStoreDataValue::RetentionConfiguration(rmp_serde::from_slice(&data)?)
                     }
                 })
             })
@@ -1338,61 +1514,60 @@ impl StateStore for SqliteStateStore {
         value: StateStoreDataValue,
     ) -> Result<()> {
         let serialized_value = match key {
-            StateStoreDataKey::SyncToken => self.serialize_value(
+            StateStoreDataKey::SyncToken => rmp_serde::to_vec_named(
                 &value.into_sync_token().expect("Session data not a sync token"),
             )?,
-            StateStoreDataKey::SupportedVersions => self.serialize_value(
+            StateStoreDataKey::SupportedVersions => rmp_serde::to_vec_named(
                 &value
                     .into_supported_versions()
                     .expect("Session data not containing supported versions"),
             )?,
-            StateStoreDataKey::WellKnown => self.serialize_value(
+            StateStoreDataKey::WellKnown => rmp_serde::to_vec_named(
                 &value.into_well_known().expect("Session data not containing well-known"),
             )?,
             StateStoreDataKey::Filter(_) => {
-                self.serialize_value(&value.into_filter().expect("Session data not a filter"))?
+                rmp_serde::to_vec_named(&value.into_filter().expect("Session data not a filter"))?
             }
-            StateStoreDataKey::UserAvatarUrl(_) => self.serialize_value(
+            StateStoreDataKey::UserAvatarUrl(_) => rmp_serde::to_vec_named(
                 &value.into_user_avatar_url().expect("Session data not an user avatar url"),
             )?,
-            StateStoreDataKey::RecentlyVisitedRooms(_) => self.serialize_value(
+            StateStoreDataKey::RecentlyVisitedRooms(_) => rmp_serde::to_vec_named(
                 &value.into_recently_visited_rooms().expect("Session data not breadcrumbs"),
             )?,
-            StateStoreDataKey::UtdHookManagerData => self.serialize_value(
+            StateStoreDataKey::UtdHookManagerData => rmp_serde::to_vec_named(
                 &value.into_utd_hook_manager_data().expect("Session data not UtdHookManagerData"),
             )?,
             StateStoreDataKey::OneTimeKeyAlreadyUploaded => {
-                self.serialize_value(&true).expect("We should be able to serialize a boolean")
+                rmp_serde::to_vec_named(&true).expect("We should be able to serialize a boolean")
             }
-            StateStoreDataKey::ComposerDraft(_, _) => self.serialize_value(
+            StateStoreDataKey::ComposerDraft(_, _) => rmp_serde::to_vec_named(
                 &value.into_composer_draft().expect("Session data not a composer draft"),
             )?,
-            StateStoreDataKey::SeenKnockRequests(_) => self.serialize_value(
+            StateStoreDataKey::SeenKnockRequests(_) => rmp_serde::to_vec_named(
                 &value
                     .into_seen_knock_requests()
                     .expect("Session data is not a set of seen knock request ids"),
             )?,
-            StateStoreDataKey::ThreadSubscriptionsCatchupTokens => self.serialize_value(
+            StateStoreDataKey::ThreadSubscriptionsCatchupTokens => rmp_serde::to_vec_named(
                 &value
                     .into_thread_subscriptions_catchup_tokens()
                     .expect("Session data is not a list of thread subscription catchup tokens"),
             )?,
-            StateStoreDataKey::HomeserverCapabilities => self.serialize_value(
+            StateStoreDataKey::HomeserverCapabilities => rmp_serde::to_vec_named(
                 &value
                     .into_homeserver_capabilities()
                     .expect("Session data is not the homeserver capabilities"),
             )?,
-            StateStoreDataKey::RetentionConfiguration => self.serialize_value(
+            StateStoreDataKey::RetentionConfiguration => rmp_serde::to_vec_named(
                 &value
                     .into_retention_configuration()
                     .expect("Session data is not the retention configuration"),
             )?,
         };
 
-        self.write()
-            .await?
-            .set_kv_blob(self.encode_state_store_data_key(key), serialized_value)
-            .await
+        let key = self.encode_state_store_data_key(key);
+        let value = self.encode_kv_blob(&key, serialized_value)?;
+        self.write().await?.set_kv_blob(key, value).await
     }
 
     async fn remove_kv_data(&self, key: StateStoreDataKey<'_>) -> Result<()> {
@@ -1424,8 +1599,8 @@ impl StateStore for SqliteStateStore {
 
                 if let Some(sync_token) = sync_token {
                     let key = this.encode_state_store_data_key(StateStoreDataKey::SyncToken);
-                    let value = this.serialize_value(&sync_token)?;
-                    txn.set_kv_blob(&key, &value)?;
+                    let value = rmp_serde::to_vec_named(&sync_token)?;
+                    txn.set_kv_blob(&key, &this.encode_kv_blob(&key, value)?)?;
                 }
 
                 for (event_type, event) in account_data {
@@ -1447,8 +1622,8 @@ impl StateStore for SqliteStateStore {
 
                 for (user_id, event) in presence {
                     let key = this.encode_presence_key(&user_id);
-                    let value = this.serialize_json(&event)?;
-                    txn.set_kv_blob(&key, &value)?;
+                    let value = serde_json::to_vec(&event)?;
+                    txn.set_kv_blob(&key, &this.encode_kv_blob(&key, value)?)?;
                 }
 
                 for (room_id, room_info) in room_infos {
@@ -1491,7 +1666,16 @@ impl StateStore for SqliteStateStore {
 
                         for (state_key, raw_state_event) in state_events {
                             let encoded_state_key = this.encode_key(keys::STATE_EVENT, &state_key);
-                            let data = this.serialize_json(&raw_state_event)?;
+                            let data = this.encode_state(
+                                keys::STATE_EVENT,
+                                &[
+                                    &encoded_room_id,
+                                    &encoded_event_type,
+                                    &encoded_state_key,
+                                    yes_or_no(false),
+                                ],
+                                &raw_state_event,
+                            )?;
 
                             let event_id: Option<String> =
                                 raw_state_event.get_field("event_id").ok().flatten();
@@ -1522,7 +1706,9 @@ impl StateStore for SqliteStateStore {
                                 let user_id = this.encode_key(keys::MEMBER, &state_key);
                                 let membership = this
                                     .encode_key(keys::MEMBER, member_event.membership().as_str());
-                                let data = this.serialize_value(&state_key)?;
+                                let place =
+                                    [&*encoded_room_id, &*user_id, &*membership, yes_or_no(false)];
+                                let data = this.encode_state(keys::MEMBER, &place, &state_key)?;
 
                                 txn.set_member(
                                     &encoded_room_id,
@@ -1537,7 +1723,11 @@ impl StateStore for SqliteStateStore {
                                 {
                                     let room_id = this.encode_key(keys::PROFILE, &room_id);
                                     let user_id = this.encode_key(keys::PROFILE, &state_key);
-                                    let data = this.serialize_json(&profile)?;
+                                    let data = this.encode_state(
+                                        keys::PROFILE,
+                                        &[&room_id, &user_id],
+                                        &profile,
+                                    )?;
                                     txn.set_profile(&room_id, &user_id, &data)?;
                                 }
                             }
@@ -1554,7 +1744,16 @@ impl StateStore for SqliteStateStore {
 
                         for (state_key, raw_stripped_state_event) in stripped_state_events {
                             let encoded_state_key = this.encode_key(keys::STATE_EVENT, &state_key);
-                            let data = this.serialize_json(&raw_stripped_state_event)?;
+                            let data = this.encode_state(
+                                keys::STATE_EVENT,
+                                &[
+                                    &encoded_room_id,
+                                    &encoded_event_type,
+                                    &encoded_state_key,
+                                    yes_or_no(true),
+                                ],
+                                &raw_stripped_state_event,
+                            )?;
                             txn.set_state_event(
                                 &encoded_room_id,
                                 &encoded_event_type,
@@ -1581,7 +1780,8 @@ impl StateStore for SqliteStateStore {
                                     keys::MEMBER,
                                     member_event.content.membership.as_str(),
                                 );
-                                let data = this.serialize_value(&state_key)?;
+                                let place = [&*room_id, &*user_id, &*membership, yes_or_no(true)];
+                                let data = this.encode_state(keys::MEMBER, &place, &state_key)?;
 
                                 txn.set_member(&room_id, &user_id, &membership, true, &data)?;
                             }
@@ -1652,7 +1852,10 @@ impl StateStore for SqliteStateStore {
 
                         if let Some(Ok(raw_event)) = txn
                             .get_state_event_by_id(&encoded_room_id, &event_id)?
-                            .map(|value| this.deserialize_json::<Raw<AnySyncStateEvent>>(&value))
+                            .map(|(event_type, state_key, stripped, value)| {
+                                let place = [&*encoded_room_id, &event_type, &state_key, yes_or_no(stripped)];
+                                this.decode_state::<Raw<AnySyncStateEvent>>(keys::STATE_EVENT, &place, &value)
+                            })
                         {
                             let Some(event_type) = raw_event.get_field::<String>("type").ok().flatten()
                             else {
@@ -1679,10 +1882,10 @@ impl StateStore for SqliteStateStore {
                                 Some(because),
                             )
                             .map_err(Error::Redaction)?;
-                            let data = this.serialize_json(&redacted)?;
-
                             let event_type = this.encode_key(keys::STATE_EVENT, event_type);
                             let state_key = this.encode_key(keys::STATE_EVENT, state_key);
+                            let place = [&*encoded_room_id, &*event_type, &*state_key, yes_or_no(false)];
+                            let data = this.encode_state(keys::STATE_EVENT, &place, &redacted)?;
 
                             txn.set_state_event(
                                 &encoded_room_id,
@@ -1796,11 +1999,9 @@ impl StateStore for SqliteStateStore {
     }
 
     async fn get_presence_event(&self, user_id: &UserId) -> Result<Option<Raw<PresenceEvent>>> {
-        self.read()
+        self.get_kv_blob_at(self.encode_presence_key(user_id))
             .await?
-            .get_kv_blob(self.encode_presence_key(user_id))
-            .await?
-            .map(|data| self.deserialize_json(&data))
+            .map(|data| Ok(serde_json::from_slice(&data)?))
             .transpose()
     }
 
@@ -1818,7 +2019,10 @@ impl StateStore for SqliteStateStore {
             .get_kv_blobs(user_ids)
             .await?
             .into_iter()
-            .map(|data| self.deserialize_json(&data))
+            .map(|(key, data)| {
+                let data = self.decode_value_at(&[keys::KV_BLOB.as_bytes(), &key], &data)?;
+                Ok(serde_json::from_slice(&data)?)
+            })
             .collect()
     }
 
@@ -1844,14 +2048,23 @@ impl StateStore for SqliteStateStore {
         let event_type = self.encode_key(keys::STATE_EVENT, event_type.to_string());
         self.read()
             .await?
-            .get_maybe_stripped_state_events(room_id, event_type)
+            .get_maybe_stripped_state_events(room_id.clone(), event_type.clone())
             .await?
             .into_iter()
-            .map(|(stripped, data)| {
+            .map(|(stripped, state_key, data)| {
+                let place = [&*room_id, &*event_type, &state_key, yes_or_no(stripped)];
                 let ev = if stripped {
-                    RawAnySyncOrStrippedState::Stripped(self.deserialize_json(&data)?)
+                    RawAnySyncOrStrippedState::Stripped(self.decode_state(
+                        keys::STATE_EVENT,
+                        &place,
+                        &data,
+                    )?)
                 } else {
-                    RawAnySyncOrStrippedState::Sync(self.deserialize_json(&data)?)
+                    RawAnySyncOrStrippedState::Sync(self.decode_state(
+                        keys::STATE_EVENT,
+                        &place,
+                        &data,
+                    )?)
                 };
 
                 Ok(ev)
@@ -1874,14 +2087,27 @@ impl StateStore for SqliteStateStore {
         let state_keys = state_keys.iter().map(|k| self.encode_key(keys::STATE_EVENT, k)).collect();
         self.read()
             .await?
-            .get_maybe_stripped_state_events_for_keys(room_id, event_type, state_keys)
+            .get_maybe_stripped_state_events_for_keys(
+                room_id.clone(),
+                event_type.clone(),
+                state_keys,
+            )
             .await?
             .into_iter()
-            .map(|(stripped, data)| {
+            .map(|(stripped, state_key, data)| {
+                let place = [&*room_id, &*event_type, &state_key, yes_or_no(stripped)];
                 let ev = if stripped {
-                    RawAnySyncOrStrippedState::Stripped(self.deserialize_json(&data)?)
+                    RawAnySyncOrStrippedState::Stripped(self.decode_state(
+                        keys::STATE_EVENT,
+                        &place,
+                        &data,
+                    )?)
                 } else {
-                    RawAnySyncOrStrippedState::Sync(self.deserialize_json(&data)?)
+                    RawAnySyncOrStrippedState::Sync(self.decode_state(
+                        keys::STATE_EVENT,
+                        &place,
+                        &data,
+                    )?)
                 };
 
                 Ok(ev)
@@ -1899,11 +2125,13 @@ impl StateStore for SqliteStateStore {
 
         self.read()
             .await?
-            .get_profiles(room_id, user_ids)
+            .get_profiles(room_id.clone(), user_ids)
             .await?
             .into_iter()
             .next()
-            .map(|(_, data)| self.deserialize_json(&data))
+            .map(|(user_id, data)| {
+                self.decode_state(keys::PROFILE, &[&room_id, &user_id], &data)
+            })
             .transpose()
     }
 
@@ -1925,7 +2153,7 @@ impl StateStore for SqliteStateStore {
 
         self.read()
             .await?
-            .get_profiles(room_id, user_ids)
+            .get_profiles(room_id.clone(), user_ids)
             .await?
             .into_iter()
             .map(|(user_id, data)| {
@@ -1933,7 +2161,7 @@ impl StateStore for SqliteStateStore {
                     user_ids_map
                         .remove(user_id.as_slice())
                         .expect("returned user IDs were requested"),
-                    self.deserialize_json(&data)?,
+                    self.decode_state(keys::PROFILE, &[&room_id, &user_id], &data)?,
                 ))
             })
             .collect()
@@ -2007,10 +2235,13 @@ impl StateStore for SqliteStateStore {
             .collect();
         self.read()
             .await?
-            .get_user_ids(room_id, memberships)
+            .get_user_ids(room_id.clone(), memberships)
             .await?
             .iter()
-            .map(|data| self.deserialize_value(data))
+            .map(|(user_id, membership, stripped, data)| {
+                let place = [&*room_id, user_id, membership, yes_or_no(*stripped)];
+                self.decode_state(keys::MEMBER, &place, data)
+            })
             .collect()
     }
 
@@ -2180,14 +2411,14 @@ impl StateStore for SqliteStateStore {
     }
 
     async fn get_custom_value(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
-        let value = self.read().await?.get_kv_blob(self.encode_custom_key(key)).await?;
-        value.map(|value| Ok(self.decode_value(&value)?.into_owned())).transpose()
+        self.get_kv_blob_at(self.encode_custom_key(key)).await
     }
 
     async fn set_custom_value_no_read(&self, key: &[u8], value: Vec<u8>) -> Result<()> {
         let conn = self.write().await?;
         let key = self.encode_custom_key(key);
-        conn.set_kv_blob(key, self.encode_value(value)?).await?;
+        let value = self.encode_kv_blob(&key, value)?;
+        conn.set_kv_blob(key, value).await?;
         Ok(())
     }
 
@@ -2195,8 +2426,8 @@ impl StateStore for SqliteStateStore {
         let conn = self.write().await?;
         let key = self.encode_custom_key(key);
         let previous = conn.get_kv_blob(key.clone()).await?;
-        conn.set_kv_blob(key, self.encode_value(value)?).await?;
-        previous.map(|value| Ok(self.decode_value(&value)?.into_owned())).transpose()
+        conn.set_kv_blob(key.clone(), self.encode_kv_blob(&key, value)?).await?;
+        previous.map(|value| self.decode_kv_blob(&key, &value)).transpose()
     }
 
     async fn remove_custom_value(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
@@ -2204,9 +2435,9 @@ impl StateStore for SqliteStateStore {
         let key = self.encode_custom_key(key);
         let previous = conn.get_kv_blob(key.clone()).await?;
         if previous.is_some() {
-            conn.delete_kv_blob(key).await?;
+            conn.delete_kv_blob(key.clone()).await?;
         }
-        previous.map(|value| Ok(self.decode_value(&value)?.into_owned())).transpose()
+        previous.map(|value| self.decode_kv_blob(&key, &value)).transpose()
     }
 
     async fn remove_room(&self, room_id: &RoomId) -> Result<()> {
@@ -2271,7 +2502,12 @@ impl StateStore for SqliteStateStore {
         let room_id_key = self.encode_key(keys::SEND_QUEUE, room_id);
         let room_id_value = self.serialize_value(&room_id.to_owned())?;
 
-        let content = self.serialize_json(&content)?;
+        let content = self.encode_waiting(
+            keys::SEND_QUEUE,
+            &room_id_key,
+            transaction_id.as_str(),
+            &content,
+        )?;
         // The transaction id is used both as a key (in remove/update) and a
         // value (as it's useful for the callers), so we keep it as is, and
         // neither hash it (with encode_key) or encrypt it (through
@@ -2296,7 +2532,8 @@ impl StateStore for SqliteStateStore {
     ) -> Result<bool, Self::Error> {
         let room_id = self.encode_key(keys::SEND_QUEUE, room_id);
 
-        let content = self.serialize_json(&content)?;
+        let content =
+            self.encode_waiting(keys::SEND_QUEUE, &room_id, transaction_id.as_str(), &content)?;
         // See comment in [`Self::save_send_queue_request`] to understand why
         // the transaction id is neither encrypted or hashed.
         let transaction_id = transaction_id.to_string();
@@ -2340,6 +2577,7 @@ impl StateStore for SqliteStateStore {
         room_id: &RoomId,
     ) -> Result<Vec<QueuedRequest>, Self::Error> {
         let room_id = self.encode_key(keys::SEND_QUEUE, room_id);
+        let room = room_id.clone();
 
         // Note: ROWID is always present and is an auto-incremented integer
         // counter. We want to maintain the insertion order, so we can sort
@@ -2366,9 +2604,18 @@ impl StateStore for SqliteStateStore {
                 .and_then(UInt::new)
                 .map_or_else(MilliSecondsSinceUnixEpoch::now, MilliSecondsSinceUnixEpoch);
 
+            let kind = self.decode_waiting(keys::SEND_QUEUE, &room, &entry.0, &entry.1);
+            let kind = match kind {
+                Ok(kind) => kind,
+                Err(error) => {
+                    // It was written for another room. The others go on.
+                    error!("Something that waits to be sent isn't for this room: {error}");
+                    continue;
+                }
+            };
             requests.push(QueuedRequest {
                 transaction_id: entry.0.into(),
-                kind: self.deserialize_json(&entry.1)?,
+                kind,
                 error: entry.2.map(|v| self.deserialize_value(&v)).transpose()?,
                 priority: entry.3,
                 created_at,
@@ -2435,11 +2682,12 @@ impl StateStore for SqliteStateStore {
         content: DependentQueuedRequestKind,
     ) -> Result<()> {
         let room_id = self.encode_key(keys::DEPENDENTS_SEND_QUEUE, room_id);
-        let content = self.serialize_json(&content)?;
 
         // See comment in `save_send_queue_request`.
         let parent_txn_id = parent_txn_id.to_string();
         let own_txn_id = own_txn_id.to_string();
+        let content =
+            self.encode_waiting(keys::DEPENDENTS_SEND_QUEUE, &room_id, &own_txn_id, &content)?;
 
         let created_at_ts: u64 = created_at.0.into();
         self.write()
@@ -2469,10 +2717,11 @@ impl StateStore for SqliteStateStore {
         new_content: DependentQueuedRequestKind,
     ) -> Result<bool> {
         let room_id = self.encode_key(keys::DEPENDENTS_SEND_QUEUE, room_id);
-        let content = self.serialize_json(&new_content)?;
 
         // See comment in `save_send_queue_request`.
         let own_txn_id = own_transaction_id.to_string();
+        let content =
+            self.encode_waiting(keys::DEPENDENTS_SEND_QUEUE, &room_id, &own_txn_id, &new_content)?;
 
         let num_updated = self
             .write()
@@ -2502,10 +2751,12 @@ impl StateStore for SqliteStateStore {
         parent_key: SentRequestKey,
     ) -> Result<usize> {
         let room_id = self.encode_key(keys::DEPENDENTS_SEND_QUEUE, room_id);
-        let parent_key = self.serialize_json(&parent_key)?;
 
         // See comment in `save_send_queue_request`.
         let parent_txn_id = parent_txn_id.to_string();
+        // For whatever waits for this one.
+        let parent_key =
+            self.encode_waiting(PARENT_KEY, &room_id, &parent_txn_id, &parent_key)?;
 
         self.write()
             .await?
@@ -2547,6 +2798,7 @@ impl StateStore for SqliteStateStore {
         room_id: &RoomId,
     ) -> Result<Vec<DependentQueuedRequest>> {
         let room_id = self.encode_key(keys::DEPENDENTS_SEND_QUEUE, room_id);
+        let room = room_id.clone();
 
         // Note: transaction_id is not encoded, see why in
         // `save_send_queue_request`.
@@ -2571,11 +2823,22 @@ impl StateStore for SqliteStateStore {
                 .and_then(UInt::new)
                 .map_or_else(MilliSecondsSinceUnixEpoch::now, MilliSecondsSinceUnixEpoch);
 
+            let parent_key =
+                entry.2.map(|json| self.decode_waiting(PARENT_KEY, &room, &entry.1, &json));
+            let kind =
+                self.decode_waiting(keys::DEPENDENTS_SEND_QUEUE, &room, &entry.0, &entry.3);
+            let (kind, parent_key) = match (kind, parent_key.transpose()) {
+                (Ok(kind), Ok(parent_key)) => (kind, parent_key),
+                (Err(error), _) | (_, Err(error)) => {
+                    error!("A change that waits isn't for this message: {error}");
+                    continue;
+                }
+            };
             dependent_events.push(DependentQueuedRequest {
                 own_transaction_id: entry.0.into(),
                 parent_transaction_id: entry.1.into(),
-                parent_key: entry.2.map(|json| self.deserialize_json(&json)).transpose()?,
-                kind: self.deserialize_json(&entry.3)?,
+                parent_key,
+                kind,
                 created_at,
             });
         }
@@ -3759,7 +4022,7 @@ mod migration_tests {
     }
 
     #[async_test]
-    pub async fn test_custom_values_are_encrypted_also_those_from_before_v18() {
+    pub async fn test_custom_values_are_encrypted_and_open_ones_go() {
         use matrix_sdk_base::store::StateStoreDataKey;
 
         use super::SqliteObjectStateStoreExt as _;
@@ -3786,12 +4049,19 @@ mod migration_tests {
             let value = db.serialize_value(&"token".to_owned()).unwrap();
             conn.set_kv_blob(token, value).await.unwrap();
         }
-        assert!(is_on_disk());
+        // SQLite moves it from its log to the file just now.
+        let mut tries = 0;
+        while !is_on_disk() {
+            tries += 1;
+            assert!(tries < 50);
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
 
         // This also upgrades the database.
         let store = SqliteStateStore::open(&path, Some(SECRET)).await.unwrap();
         assert!(!is_on_disk());
-        assert_eq!(store.get_custom_value(b"old").await.unwrap().unwrap(), secret);
+        // Anybody can have written what stood there in the clear.
+        assert_eq!(store.get_custom_value(b"old").await.unwrap(), None);
         let token = store.get_kv_data(StateStoreDataKey::SyncToken).await.unwrap();
         assert_eq!(token.unwrap().into_sync_token().unwrap(), "token");
 
@@ -3803,6 +4073,175 @@ mod migration_tests {
         assert_eq!(store.get_custom_value(b"new").await.unwrap().unwrap(), b"");
         assert_eq!(store.remove_custom_value(b"newer").await.unwrap().unwrap(), secret);
         assert_eq!(store.get_custom_value(b"newer").await.unwrap(), None);
+    }
+
+    #[async_test]
+    async fn test_what_waits_goes_to_no_other_room_and_no_value_to_another_name() {
+        use matrix_sdk_base::store::QueuedRequestKind;
+        use ruma::{MilliSecondsSinceUnixEpoch, events::room::message::RoomMessageEventContent};
+
+        use super::SqliteObjectStateStoreExt as _;
+        use crate::SqliteStoreConfig;
+
+        let path = new_path();
+        let (ann, ben) = (room_id!("!ann:x"), room_id!("!ben:x"));
+        let words = || QueuedRequestKind::Event {
+            content: matrix_sdk_base::store::SerializableEventContent::new(
+                &RoomMessageEventContent::text_plain("only for Ann").into(),
+            )
+            .unwrap(),
+            extra_content: None,
+        };
+        // As an earlier version left it.
+        {
+            let db = create_fake_db(&path, 18).await.unwrap();
+            let conn = db.write().await.unwrap();
+            let row = (
+                db.encode_key(keys::SEND_QUEUE, ann),
+                db.serialize_value(&ann.to_owned()).unwrap(),
+                "waits".to_owned(),
+                db.serialize_json(&words()).unwrap(),
+            );
+            conn.execute(
+                "INSERT INTO send_queue_events (room_id, room_id_val, transaction_id, content, priority, created_at) VALUES (?, ?, ?, ?, 0, 1)",
+                row,
+            )
+            .await
+            .unwrap();
+            let value = db.encode_value(b"out of this one".to_vec()).unwrap();
+            conn.set_kv_blob(db.encode_custom_key(b"before"), value).await.unwrap();
+        }
+
+        let config = SqliteStoreConfig::new(&path).passphrase(Some(SECRET));
+        let store = SqliteStateStore::open_with_config(&config).await.unwrap();
+        assert_eq!(store.load_send_queue_requests(ann).await.unwrap().len(), 1);
+        assert_eq!(store.get_custom_value(b"before").await.unwrap().unwrap(), b"out of this one");
+        let now = MilliSecondsSinceUnixEpoch::now();
+        store.save_send_queue_request(ann, "new".into(), now, words(), 0).await.unwrap();
+        assert_eq!(store.load_send_queue_requests(ann).await.unwrap().len(), 2);
+
+        // Whoever can write into the folder gives all of them to Ben.
+        let (from, to) = (store.encode_key(keys::SEND_QUEUE, ann), store.encode_key(keys::SEND_QUEUE, ben));
+        let conn = store.write().await.unwrap();
+        conn.execute("UPDATE send_queue_events SET room_id = ? WHERE room_id = ?", (to, from)).await.unwrap();
+        // And one value another name.
+        conn.execute(
+            "UPDATE kv_blob SET key = ? WHERE key = ?",
+            (store.encode_custom_key(b"after"), store.encode_custom_key(b"before")),
+        )
+        .await
+        .unwrap();
+        // And says that the database is an older one again.
+        conn.set_kv("version", vec![17]).await.unwrap();
+        drop(conn);
+        assert!(store.load_send_queue_requests(ben).await.unwrap().is_empty());
+        assert!(store.get_custom_value(b"after").await.is_err());
+
+        drop(store);
+        let config = config.at_least(&SqliteStoreConfig::VERSIONS);
+        let error = SqliteStateStore::open_with_config(&config).await.unwrap_err();
+        assert!(error.to_string().contains(", and the last time it had "), "{error}");
+    }
+
+    #[async_test]
+    async fn test_who_is_in_a_room_opens_in_its_row_only_also_from_before() {
+        use matrix_sdk_base::{
+            MinimalRoomMemberEvent, RoomMemberships, StateChanges,
+            deserialized_responses::RawAnySyncOrStrippedState,
+        };
+        use ruma::{
+            events::{AnySyncStateEvent, room::member::SyncRoomMemberEvent},
+            serde::Raw,
+        };
+
+        let path = new_path();
+        let room = room_id!("!group:x");
+        let (ann, ben) = (user_id!("@ann:x"), user_id!("@ben:x"));
+        let open = || SqliteStateStore::open(&path, Some(SECRET));
+        let store = open().await.unwrap();
+        let mut changes = StateChanges::default();
+        for (user, membership) in [(ann, "join"), (ben, "leave")] {
+            let event = Raw::new(&json!({
+                "type": "m.room.member", "state_key": user, "sender": user, "origin_server_ts": 1,
+                "event_id": format!("$of-{}", user.localpart()),
+                "content": { "membership": membership, "displayname": user.localpart() },
+            }));
+            let event = event.unwrap().cast_unchecked::<SyncRoomMemberEvent>();
+            changes.add_state_event(
+                room,
+                event.deserialize_as_unchecked().unwrap(),
+                event.clone().cast_unchecked(),
+            );
+            let profile = MinimalRoomMemberEvent::from(event.deserialize().unwrap());
+            changes.profiles.entry(room.to_owned()).or_default().insert(user.to_owned(), profile);
+        }
+        store.save_changes(&changes).await.unwrap();
+
+        // As version 18 left it.
+        let conn = store.write().await.unwrap();
+        for user in [ann, ben] {
+            let member = store.serialize_value(&user.to_owned()).unwrap();
+            let id = store.encode_key(keys::MEMBER, user);
+            conn.execute("UPDATE member SET data = ? WHERE user_id = ?", (member, id)).await.unwrap();
+            let event: Raw<AnySyncStateEvent> = match store
+                .get_state_event(room, StateEventType::RoomMember, user.as_str())
+                .await
+                .unwrap()
+                .unwrap()
+            {
+                RawAnySyncOrStrippedState::Sync(event) => event.cast_unchecked(),
+                RawAnySyncOrStrippedState::Stripped(_) => panic!("it's a whole one"),
+            };
+            let (data, id) =
+                (store.serialize_json(&event).unwrap(), store.encode_key(keys::STATE_EVENT, user));
+            conn.execute("UPDATE state_event SET data = ? WHERE state_key = ?", (data, id))
+                .await
+                .unwrap();
+            let profile = store.get_profile(room, user).await.unwrap().unwrap();
+            let (data, id) =
+                (store.serialize_json(&profile).unwrap(), store.encode_key(keys::PROFILE, user));
+            conn.execute("UPDATE profile SET data = ? WHERE user_id = ?", (data, id)).await.unwrap();
+        }
+        conn.set_kv("version", vec![18]).await.unwrap();
+        drop(conn);
+        store.close().await.unwrap();
+
+        let store = open().await.unwrap();
+        assert_eq!(store.get_user_ids(room, RoomMemberships::JOIN).await.unwrap(), [ann]);
+        assert_eq!(store.get_user_ids(room, RoomMemberships::empty()).await.unwrap().len(), 2);
+        for user in [ann, ben] {
+            let there =
+                store.get_state_event(room, StateEventType::RoomMember, user.as_str()).await.unwrap();
+            assert!(there.is_some());
+            let profile = store.get_profile(room, user).await.unwrap().unwrap();
+            assert_eq!(
+                profile.content.displayname.as_deref(),
+                Some(user.localpart())
+            );
+        }
+
+        // Whoever can write into the folder puts Ben back into the group, by Ann's rows.
+        let conn = store.write().await.unwrap();
+        for (table, columns) in
+            [("member", "membership"), ("state_event", "data"), ("profile", "data")]
+        {
+            let who = if table == "state_event" { "state_key" } else { "user_id" };
+            conn.execute(
+                format!(
+                    "UPDATE {table} SET {columns} = (SELECT {columns} FROM {table} WHERE {who} = ?) \
+                     WHERE {who} = ?"
+                ),
+                (store.encode_key(table, ann), store.encode_key(table, ben)),
+            )
+            .await
+            .unwrap();
+        }
+        drop(conn);
+        assert!(store.get_user_ids(room, RoomMemberships::JOIN).await.is_err());
+        let there = store.get_state_event(room, StateEventType::RoomMember, ben.as_str()).await;
+        assert!(there.is_err());
+        assert!(store.get_profile(room, ben).await.is_err());
+        assert!(store.get_profile(room, ann).await.unwrap().is_some());
     }
 
     #[async_test]

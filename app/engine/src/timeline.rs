@@ -362,7 +362,14 @@ impl Engine {
             }
             "timeline.close" => {
                 let RoomArg { room } = parse(args)?;
-                let open = active.timelines.lock().await.remove(room.as_str());
+                let mut timelines = active.timelines.lock().await;
+                active
+                    .on_screen
+                    .lock()
+                    .expect("not poisoned")
+                    .take_if(|on_screen| *on_screen == room);
+                let open = timelines.remove(room.as_str());
+                drop(timelines);
                 drop(open);
                 done()
             }
@@ -432,7 +439,7 @@ impl Engine {
                     disappearing,
                 } = parse(args)?;
                 let is_forwarded = forwarded;
-                let timeline = self.timeline(&active, &room).await?;
+                let timeline = self.timeline_to_write(&active, &room).await?;
                 self.may_queue(timeline.room()).await?;
                 let text = text.trim_end();
                 if says_nothing(text) {
@@ -472,25 +479,14 @@ impl Engine {
             "timeline.send_file" => {
                 let args: SendFile = parse(args)?;
                 // Nobody has to look at the chat while several of them go out.
-                let timeline = match self.timeline(&active, &args.room).await {
-                    Err(_) => {
-                        let mut timelines = active.timelines.lock().await;
-                        if !timelines.contains_key(args.room.as_str()) {
-                            let known = self.room(&active, &args.room)?;
-                            Box::pin(self.listen(&active, &known, &mut timelines)).await?;
-                        }
-                        drop(timelines);
-                        self.timeline(&active, &args.room).await?
-                    }
-                    timeline => timeline?,
-                };
+                let timeline = self.timeline_to_write(&active, &args.room).await?;
                 self.may_queue(timeline.room()).await?;
                 Box::pin(self.send_file(&timeline, args)).await?;
                 done()
             }
             "timeline.edit" => {
                 let args: MessageArg = parse(args)?;
-                let timeline = self.timeline(&active, &args.room).await?;
+                let timeline = self.timeline_to_write(&active, &args.room).await?;
                 self.may_queue(timeline.room()).await?;
                 // The first line keeps the spaces it begins with, as when it was sent.
                 let text = args.text.as_deref().unwrap_or_default().trim_end();
@@ -550,7 +546,7 @@ impl Engine {
             }
             "timeline.react" => {
                 let args: MessageArg = parse(args)?;
-                let timeline = self.timeline(&active, &args.room).await?;
+                let timeline = self.timeline_to_write(&active, &args.room).await?;
                 self.may_queue(timeline.room()).await?;
                 let key = args.key.as_deref().unwrap_or_default();
                 if key.is_empty() || key.chars().count() > LONGEST_REACTION {
@@ -562,7 +558,7 @@ impl Engine {
             }
             "timeline.delete" => {
                 let args: MessageArg = parse(args)?;
-                let timeline = self.timeline(&active, &args.room).await?;
+                let timeline = self.timeline_to_write(&active, &args.room).await?;
                 match sent::name_now(&active, &timeline, args.id()?).await {
                     TimelineEventItemId::EventId(event) => {
                         active.take_back(timeline.room(), &event).await?;
@@ -579,7 +575,7 @@ impl Engine {
             }
             "timeline.retry" => {
                 let args: MessageArg = parse(args)?;
-                let timeline = self.timeline(&active, &args.room).await?;
+                let timeline = self.timeline_to_write(&active, &args.room).await?;
                 self.may_queue(timeline.room()).await?;
                 timeline.room().send_queue().set_enabled(true);
                 self.send_handle(&timeline, &args)
@@ -591,7 +587,7 @@ impl Engine {
             }
             "timeline.cancel" => {
                 let args: MessageArg = parse(args)?;
-                let timeline = self.timeline(&active, &args.room).await?;
+                let timeline = self.timeline_to_write(&active, &args.room).await?;
                 // It went just then, and “Don’t send” still means that nobody should read it.
                 if let TimelineEventItemId::EventId(event) = active.names.newest(args.id()?) {
                     active.take_back(timeline.room(), &event).await?;
@@ -790,11 +786,47 @@ impl Engine {
         })
     }
 
-    async fn timeline(&self, active: &Active, room: &OwnedRoomId) -> Result<Arc<Timeline>> {
-        let timelines = active.timelines.lock().await;
-        let open = timelines.get(room.as_str());
+    /// The same for what is written. The interface closes a long chat that isn't on the screen any more, and an
+    /// answer can come just then. Nothing that somebody wrote may fail for that.
+    async fn timeline_to_write(
+        &self,
+        active: &Arc<Active>,
+        room: &OwnedRoomId,
+    ) -> Result<Arc<Timeline>> {
+        if let Ok(timeline) = self.timeline(active, room).await {
+            return Ok(timeline);
+        }
+        let known = self.room(active, room)?;
+        let mut timelines = active.timelines.lock().await;
+        // It can be open again by now, and the interface goes on with that one.
+        if !timelines.contains_key(room.as_str()) {
+            Box::pin(self.listen(active, &known, &mut timelines)).await?;
+        }
+        let open = timelines.get(room.as_str()).cloned();
+        self.close_old(active, &mut timelines);
+        drop(timelines);
         open.map(|open| open.timeline.clone())
             .ok_or_else(|| Error::not_found("chat"))
+    }
+
+    async fn timeline(&self, active: &Active, room: &OwnedRoomId) -> Result<Arc<Timeline>> {
+        let mut tries = 0;
+        loop {
+            let open = active.timelines.lock().await.get(room.as_str()).cloned();
+            if let Some(open) = open {
+                return Ok(open.timeline.clone());
+            }
+            // The one on the screen is read anew now and then, and isn't there for a moment.
+            let is_on_screen = || {
+                let on_screen = active.on_screen.lock().expect("not poisoned");
+                on_screen.as_ref() == Some(room)
+            };
+            if tries == 60 || !is_on_screen() {
+                return Err(Error::not_found("chat"));
+            }
+            tries += 1;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 
     async fn open_timeline(
@@ -828,6 +860,8 @@ impl Engine {
         }
         let mut timelines = active.timelines.lock().await;
         let (items, session) = Box::pin(self.listen(active, &room, &mut timelines)).await?;
+        // Once more: one that was being closed can have taken it away.
+        *active.on_screen.lock().expect("not poisoned") = Some(room_id.clone());
         self.close_old(active, &mut timelines);
         drop(timelines);
         self.hear_the_timer(active, &room);

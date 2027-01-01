@@ -19,7 +19,9 @@ sql() { runuser -u postgres -- psql -qX -v ON_ERROR_STOP=1 "$@"; }
 
 exec 8< "$copy"
 if [ ! "$sure" ]; then
-  echo "This goes back to $copy, written on $(date -r "$copy" '+%d %B %Y at %H:%M %Z')."
+  # The file itself can be younger, for example after it was fetched from another computer.
+  made=$(runuser -u synapse -- pg_restore -l < "$copy" 2> /dev/null | sed -n 's/^;[[:space:]]*Archive created at \([0-9: A-Za-z+-]*\)$/\1/p' | head -1) || made=''
+  echo "This goes back to $copy, written on ${made:-$(date -r "$copy" '+%d %B %Y at %H:%M %Z')}."
   echo "Everything since then is gone from the server, and everyone has to enter their password again."
   read -rp "Type yes to go on: " sure || sure=''
   [ "$sure" = yes ] || { echo "Nothing was changed."; exit 1; }
@@ -93,3 +95,16 @@ echo "Synapse starts with $copy. Everyone has to enter their password again, and
 systemctl start synapse
 trap - EXIT
 nacre-person again 9>&-
+# Only to say it: whoever came after the copy has no account any more, and whoever changed their password needs the old one.
+people() { PGOPTIONS='-c search_path=pg_catalog -c statement_timeout=1min' runuser -u synapse -- psql -qAtX -F ' ' -d "$1" -c 'select name, md5(password_hash) from public.users where deactivated = 0 order by 1' 9>&- | grep -E '^@[a-z0-9._=/+-]+:[A-Za-z0-9.:-]+ [0-9a-f]{32}$' | LC_ALL=C sort; }
+if [ "$there" ]; then
+  others=$(LC_ALL=C comm -23 <(people synapse_failed) <(people synapse)) || others=''
+  if [ "$others" ]; then
+    now=$(people synapse | cut -d' ' -f1) || now=''
+    echo "By what stood in the database from before:"
+    while read -r who _; do
+      if grep -qxF -- "$who" <<< "$now"; then echo "  $who has to enter the password from before they changed it, or needs: sudo nacre-person"
+      else echo "  $who came after this copy and needs a new invitation: sudo nacre-invite"; fi
+    done <<< "$others"
+  fi
+fi

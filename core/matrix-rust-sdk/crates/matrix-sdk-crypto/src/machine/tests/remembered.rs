@@ -30,8 +30,10 @@ use vodozemac::Ed25519Keypair;
 use crate::{
     DecryptionSettings, MegolmError, OlmMachine, OlmMachineBuilder, RoomEventDecryptionResult,
     TrustRequirement,
-    olm::{InboundGroupSession, OutboundGroupSession, SenderData, SenderDataType},
-    store::{MemoryStore, SenderOf, types::Changes},
+    olm::{
+        InboundGroupSession, NOT_THE_ONLY_ONE, OutboundGroupSession, SenderData, SenderDataType,
+    },
+    store::{Came, MemoryStore, SenderOf, types::Changes},
     types::{EventEncryptionAlgorithm, events::room::encrypted::RoomEncryptedEventContent},
     utilities::json_convert,
 };
@@ -160,9 +162,10 @@ async fn test_every_message_of_a_long_session_is_remembered() {
         let event_id = <&EventId>::try_from(event_id).unwrap();
         machine
             .store()
-            .is_first_event_of_message(room(), "session", index, alice(), event_id)
+            .is_first_event_of_message(room(), "session", index, alice(), event_id, b"words")
             .await
             .unwrap()
+            == Came::AsThis
     };
 
     for index in (0..300).chain([u32::MAX]) {
@@ -171,6 +174,49 @@ async fn test_every_message_of_a_long_session_is_remembered() {
     for index in (0..300).chain([u32::MAX]) {
         assert!(!is_first(index, &format!("$copy{index}")).await);
         assert!(is_first(index, &format!("$original{index}")).await);
+    }
+}
+
+/// Somebody with an app of their own encrypts two messages at one index. People
+/// get them in different order, and nobody may have only one without a word.
+#[async_test]
+async fn test_two_messages_with_one_name_are_both_there_and_say_so() {
+    let bob = person(user_id!("@bob:localhost")).await;
+    let machines =
+        [OlmMachine::new(alice(), device_id!("DEVICE")).await, person(alice()).await];
+    for machine in &machines {
+        receive(machine, session_sent_by(&bob, &bob, false).await).await;
+    }
+    let session = bob.inner.group_session_manager.get_outbound_group_session(room()).unwrap();
+    let before = session.pickle().await;
+    let keys = bob.store().static_account().clone();
+    let pay = encrypt(&bob, "I'll pay").await;
+    let again = OutboundGroupSession::from_pickle(
+        bob.device_id().to_owned(),
+        keys.identity_keys,
+        before,
+    )
+    .unwrap();
+    let content = RoomMessageEventContent::text_plain("I won't pay");
+    let content = Raw::new(&content).unwrap().cast_unchecked();
+    let not = again.encrypt("m.room.message", &content).await.content;
+    let (pay, not) = (event(&pay, bob.user_id(), "$pay"), event(&not, bob.user_id(), "$not"));
+
+    for (machine, all) in machines.iter().zip([[&pay, &not], [&not, &pay]]) {
+        for turn in 0..2 {
+            for (at, event) in all.into_iter().enumerate() {
+                let opened = json_convert(event).unwrap();
+                let opened = machine.decrypt_room_event(&opened, room(), &SETTINGS).await.unwrap();
+                let is_marked = opened.event.get_field::<bool>(NOT_THE_ONLY_ONE).unwrap();
+                assert_eq!(is_marked, (at == 1).then_some(true), "{turn}");
+            }
+        }
+        // The server can't make more of them.
+        for one in all {
+            let mut copy = one.clone();
+            copy["event_id"] = "$copy".into();
+            assert_matches!(read(machine, &copy).await, Err(MegolmError::RepeatedMessage));
+        }
     }
 }
 
@@ -234,8 +280,8 @@ async fn test_a_message_names_the_one_before_it_with_all_its_names() {
         (names(&[]), Value::Null),
         (names(&["a:1"]), json!("a:1")),
         (names(&["a:2", "a:3"]), json!(["a:2", "a:3"])),
-        // Nobody knows all of them any more, so the one before it stays.
-        (many, json!(["a:2", "a:3"])),
+        // A server that refuses it so often doesn't keep it from being named.
+        (many.clone(), json!([&many[..1], &many[2..]].concat())),
     ]
     .into_iter()
     .enumerate()

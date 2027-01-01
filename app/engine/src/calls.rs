@@ -269,7 +269,9 @@ impl Keys {
     fn new(index: u8) -> Self {
         /// Over all calls.
         static LAST: AtomicU64 = AtomicU64::new(0);
-        let now = crate::disappearing::now();
+        // By the clock here alone, one that was ahead and is right again after a restart would make a key that
+        // everybody takes for an older one.
+        let now = crate::clock::there_for_sure().unwrap_or_else(crate::disappearing::now);
         let last = LAST.try_update(Ordering::SeqCst, Ordering::SeqCst, |last| {
             Some(now.max(last + 1))
         });
@@ -1611,7 +1613,7 @@ impl Engine {
         let mut devices: Vec<Device> = Vec::new();
         // Somebody may have been removed a moment ago.
         let _ = room.sync_members().await;
-        let everybody = room.joined_user_ids().await.unwrap_or_default();
+        let everybody = crate::rooms::who_is_here(room).await.unwrap_or_default();
         // Once for all of them: in a large group each of these reads the whole list.
         let wrong = self.wrong_ones(room, Some(&everybody)).await;
         for user in everybody {
@@ -2217,7 +2219,7 @@ async fn everyone_in_calls(room: &Room) -> Result<Vec<InCall>> {
     if all.is_empty() {
         return Ok(all);
     }
-    let joined: HashSet<_> = room.joined_user_ids().await?.into_iter().collect();
+    let joined: HashSet<_> = crate::rooms::who_is_here(room).await?.into_iter().collect();
     let intruders = crate::rooms::intruders(room).await?;
     let strangers = crate::let_in::strangers_in_time(room).await?;
     // Neither is a device of one's own that was removed, or is being removed.

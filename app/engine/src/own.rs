@@ -27,7 +27,7 @@ use matrix_sdk::{
 };
 use matrix_sdk_base::crypto::{CollectStrategy, KnownAs};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 use crate::{
@@ -59,7 +59,7 @@ const MOST_EARLY: usize = 4000;
 const DAY: u64 = 24 * 60 * 60 * 1000;
 /// A new device hears what was deleted since then.
 const LONG_AGO: u64 = 400 * DAY;
-const KEY: &[u8] = b"nacre.own.known";
+pub(crate) const KEY: &[u8] = b"nacre.own.known";
 /// The devices that were told.
 const TOLD: &[u8] = b"nacre.own.told";
 /// The server takes 64 KB for one message, and encrypted it's a third longer.
@@ -1108,6 +1108,9 @@ async fn answer(client: &Client, message: &ToDeviceMessage) -> Result<()> {
             return Ok(());
         }
     }
+    if let Err(error) = trust::give_backup_key_again(client, &by).await {
+        tracing::info!("A device that was away doesn't get the backup's key now: {error}");
+    }
     let mut answered = answered().lock().expect("not poisoned");
     let last = answered.remove(&whom);
     answered.insert(whom, Answered::once_more(last, since));
@@ -1259,7 +1262,35 @@ async fn tell(client: &Client, devices: &[&Device]) -> Result<BTreeSet<OwnedDevi
 
 /// Those that it didn't reach.
 async fn send(client: &Client, devices: Vec<&Device>, known: &Known) -> Result<Vec<OwnedDeviceId>> {
+    if known.out.is_empty() {
+        let with = with_who_is_out(client, known).await?;
+        return send_as(client, devices, KIND, &with).await;
+    }
     send_as(client, devices, KIND, known).await
+}
+
+/// The newest removals go along with everything else. By itself that is said a few times only, and the server sees when:
+/// it could drop just these, and the others would go on giving a removed device everything.
+async fn with_who_is_out(client: &Client, known: &Known) -> Result<Value> {
+    const MOST: usize = 10;
+    let (out, since) = devices::who_is_out(client).await?;
+    let here = devices::removed_here(client).await?;
+    let mut newest: Vec<_> = out.into_iter().collect();
+    // First those that the user removed here. The removed one could have told another device of many that never were.
+    newest.sort_by_key(|(id, at)| (!here.contains(id), std::cmp::Reverse(*at)));
+    newest.truncate(MOST);
+    let out = newest.into_iter().collect();
+    let who = Known {
+        out_since: of_these(&since, &out),
+        out_here: removed_here(&here, &out),
+        out,
+        ..Known::default()
+    };
+    let (mut all, who) = (serde_json::to_value(known)?, serde_json::to_value(&who)?);
+    if let (Value::Object(all), Value::Object(who)) = (&mut all, who) {
+        all.extend(who);
+    }
+    Ok(all)
 }
 
 pub(crate) async fn send_as(
@@ -1330,9 +1361,54 @@ pub(crate) async fn tell_about_group(client: &Client, room: &RoomId) -> Result<(
 /// believe what is signed about that in the account.
 pub(crate) async fn tell_about_lists(client: &Client) -> Result<()> {
     note_lists(client).await?;
-    tell_soon(client);
+    // Not in two seconds: the signed list goes out at the same time, and the others would put their own in its place.
+    // Only whoever goes through many of them one after the other waits, since each time all of it goes out.
+    let last = LISTS_TOLD
+        .lock()
+        .expect("not poisoned")
+        .insert(aside::account(client), Instant::now());
+    if last.is_some_and(|last| last.elapsed() < Duration::from_secs(2)) {
+        tell_soon(client);
+        return Ok(());
+    }
+    let client = client.clone();
+    tokio::spawn(async move {
+        if let Err(error) = tell_what_is_unheard(&client).await {
+            tracing::info!("The other devices hear later who is blocked: {error}");
+        }
+    });
     Ok(())
 }
+
+/// When the lists were told last, by the account and device.
+static LISTS_TOLD: std::sync::Mutex<BTreeMap<Option<aside::Account>, Instant>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// The account has another list than this device, so another one may have missed what was said here. Not if it was just
+/// said.
+pub(crate) async fn tell_about_lists_again(client: &Client) -> Result<()> {
+    let last = LISTS_TOLD
+        .lock()
+        .expect("not poisoned")
+        .get(&aside::account(client))
+        .copied();
+    if last.is_some_and(|last| last.elapsed() < Duration::from_secs(10)) {
+        return Ok(());
+    }
+    tell_about_lists(client).await
+}
+
+/// Another device has signed something newer than what is known here. It says so encrypted as well, and that can come a
+/// moment later. Whoever writes the own list back at once undoes at the server what the user has just said there.
+pub(crate) fn says_newer(signed: &List, here: &List) -> bool {
+    let is_newer = |(what, there): (&String, &crate::lists::Since)| {
+        here.get(what).is_none_or(|known| known.at < there.at)
+    };
+    signed.iter().any(is_newer)
+}
+
+/// How often, and how long it waits for that.
+pub(crate) const HEAR_IT_FIRST: (u8, Duration) = (8, Duration::from_secs(2));
 
 /// The others hear it when the app starts, if not before.
 pub(crate) async fn note_lists(client: &Client) -> Result<()> {
@@ -1543,7 +1619,7 @@ async fn change_told(client: &Client, change: impl FnOnce(&mut Told)) -> Result<
     Ok(())
 }
 
-/// More people than anybody knows. The device that says it can be the one that is about to be removed,
+/// More people than anybody knows, for each device. The one that says it can be the one that is about to be removed,
 /// and this is read whenever something is sent.
 const MOST_PEOPLE: usize = 10_000;
 /// Of so many devices it's known what they say about somebody.
@@ -1560,6 +1636,9 @@ fn take_in_people(all: &mut Told, by: &str, said: u64, more: People, now: u64) {
         });
         !words.0.is_empty()
     });
+    // One that names thousands who aren't there doesn't keep out what the others say.
+    let of_this = all.values().filter(|words| words.0.contains_key(by));
+    let mut of_this = of_this.count();
     for (user, known) in more {
         if known.is_never(now) {
             continue;
@@ -1570,9 +1649,11 @@ fn take_in_people(all: &mut Told, by: &str, said: u64, more: People, now: u64) {
                 .chain(&known.earlier)
                 .chain(known.through.iter().map(|(by, _)| by))
                 .all(|name| name.len() <= 100);
-        if !is_short || !all.contains_key(&user) && all.len() >= MOST_PEOPLE {
+        let is_new = !all.get(&user).is_some_and(|words| words.0.contains_key(by));
+        if !is_short || is_new && of_this >= MOST_PEOPLE {
             continue;
         }
+        of_this += usize::from(is_new);
         let words = &mut all.entry(user).or_default().0;
         if !words.contains_key(by) && words.len() >= MOST_WORDS {
             let oldest = words
@@ -1984,6 +2065,10 @@ mod tests {
             take_in_people(&mut all, &format!("D{device}"), 1, one.into(), 10);
         }
         assert_eq!(all[&user(1)].0.len(), MOST_WORDS);
+        // Nor does that keep out whom another one names.
+        let one = [(user(MOST_PEOPLE + 9), as_whom("Carol", 0))];
+        take_in_people(&mut all, "LAPTOP", 1, one.into(), 10);
+        assert!(all.contains_key(&user(MOST_PEOPLE + 9)));
     }
 
     #[test]

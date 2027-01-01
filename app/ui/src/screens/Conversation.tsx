@@ -343,12 +343,20 @@ function Day({ at, away }: { at: number; away?: Absence }) {
 }
 
 type Missing = { from: string; at: number }
-/** What the server left out, what was written at another time than it says or long before what stands above, and what stands behind something that was sent later. */
-type Withheld = { missing: Missing[]; late: { event: string; written: number; disagrees: boolean }[]; moved: string[] }
+/** What isn't here, what was written at another time than the server says or long before what stands above, and what stands behind something that was sent later.
+ *  Then what others may see in other words: two messages with one name, and one that somebody reacted to who had another one. And new names that only the message says. */
+type Withheld = {
+  missing: Missing[]
+  late: { event: string; written: number; disagrees: boolean; changes?: string | null }[]
+  moved: string[]
+  not_the_only_one: { event: string; changes?: string | null }[]
+  other_words: { event: string; by: string }[]
+  renamed: { user: string; before: string; now: string; at: number }[]
+}
 
 /** Where the server kept something to itself, or for a while. Asked a little after the last news, when what belongs together is here. */
 function useWithheld(room: string, items: Item[]) {
-  const [withheld, setWithheld] = useState<Withheld>({ missing: [], late: [], moved: [] })
+  const [withheld, setWithheld] = useState<Withheld>({ missing: [], late: [], moved: [], not_the_only_one: [], other_words: [], renamed: [] })
   const inOrder = useInOrder()
   const newest = items.at(-1)?.id
   const many = items.length
@@ -373,10 +381,32 @@ function leftOutBefore(shown: Item[], atStart: boolean, { at }: Missing) {
   return isAbove && shown[index].at > at ? undefined : index
 }
 
+/** New names that the server has no line for. */
+function Renamed({ all }: { all: Withheld['renamed'] }) {
+  return all.map(({ user, before, now }) => <div key={user} className="note" data-testid="renamed"><bdi>{before}</bdi> is now called <bdi>{now}</bdi> ({user})</div>)
+}
+
 function LeftOut({ all, me, called }: { all: Missing[]; me: string; called: Called }) {
   return [...new Set(all.map(({ from }) => from))].map((from) => (
-    <div key={from} className="note" data-testid="missing">Something {from === me ? 'you sent from here or another device' : `from ${called(from)}`} is missing here. The server didn’t pass it on.</div>
+    <div key={from} className="note" data-testid="missing">Something {from === me ? 'you sent from here or another device' : `from ${called(from)}`} is missing here. {from === me ? 'The server didn’t pass it on' : 'Either the server kept it back, or it was never sent'}.</div>
   ))
+}
+
+/** What doesn't fit about a message, said above it. Who is right isn't known: the server or an app of somebody's own can be wrong. */
+function Doubts({ about, late, moved, not_the_only_one, other_words, me, called }: Withheld & { about: Item; me: string; called: Called }) {
+  const event = about.event!
+  const who = about.sender === me ? 'Your app' : `The app of ${called(about.sender, about.name)}`
+  const time = late.find((one) => one.event === event)
+  const change = late.find((one) => one.changes === event && one.disagrees)
+  const others = [...new Set(other_words.filter((one) => one.event === event).map(({ by }) => by))]
+  const twice = not_the_only_one.filter((one) => one.event === event || one.changes === event)
+  return <>
+    {twice.length > 0 && <div className="note" data-testid="not-the-only-one">{who} sent two different {twice.some((one) => one.event === event) ? 'messages in place of this one' : 'changes of the next message in place of one'}. Others may have got only the other one.</div>}
+    {others.map((by) => <div key={by} className="note" data-testid="other-words">{by === me ? 'Your app' : `The app of ${called(by)}`} says that {by === me ? 'you' : 'they'} reacted to other words than those in the next message. You may not have got the same one.</div>)}
+    {time && <div className="note" data-testid="late">{who} says that the next message was written on {exactly(time.written)}. The server {time.disagrees ? 'gives another time' : 'passed it on late'}.</div>}
+    {!time && moved.includes(event) && <div className="note" data-testid="moved">{who} says that the next message was sent before one that stands above it.</div>}
+    {change && <div className="note" data-testid="late">{who} says that the next message was changed on {exactly(change.written)}. The server gives another time.</div>}
+  </>
 }
 
 /** The time that this device was away and the server didn't keep messages for it, if it lies between these two. */
@@ -1176,12 +1206,18 @@ function AllOfIt({ room, details, items, sure, told, atStart, refused, writable,
   const absent = useStore(absences)
   // Nothing came there any more after they left.
   const quietSince = room.over ? undefined : sinceThen(absent, shown.at(-1))
-  const { missing, late, moved } = useWithheld(room.id, items)
+  const withheld = useWithheld(room.id, items)
+  const { missing } = withheld
   // Once for all rows: each look goes through the messages from the beginning.
   const gaps = new Map<number | undefined, Missing[]>()
   for (const one of missing) {
     const at = leftOutBefore(shown, atStart, one)
     gaps.set(at, [...(gaps.get(at) ?? []), one])
+  }
+  const names = new Map<number | undefined, Withheld['renamed']>()
+  for (const one of withheld.renamed) {
+    const at = leftOutBefore(shown, atStart, { from: one.user, at: one.at })
+    names.set(at, [...(names.get(at) ?? []), one])
   }
   const outOfSight = (atEnd && shown.length > 0) || start > 0
 
@@ -1240,11 +1276,9 @@ function AllOfIt({ room, details, items, sure, told, atStart, refused, writable,
             const after = shown[index + 1]
             const together = (other?: Item) => Boolean(other && other.sender === item.sender && isBubble(other) && Math.abs(other.at - item.at) < 300_000)
             const begins = keyOf(item) === newLine
-            const itsTime = late.find(({ event }) => event === item.event)
-            const itsPlace = !itsTime && item.event && moved.includes(item.event)
             const leftOut = gaps.get(index) ?? []
             return (
-              <Boundary key={rowOf(item)} instead={() => <div className="note">A message that can’t be shown</div>}>{leftOut.length > 0 && <LeftOut all={leftOut} me={me} called={called} />}{itsTime && isBubble(item) && <div className="note" data-testid="late">The next message was written on {exactly(itsTime.written)}. The server {itsTime.disagrees ? 'gives another time' : 'passed it on late'}.</div>}{itsPlace && isBubble(item) && <div className="note" data-testid="moved">The next message was sent before another one that stands above it. The server changed the order.</div>}{begins && <div className="new-line"><span>New</span></div>}<MessageRow
+              <Boundary key={rowOf(item)} instead={() => <div className="note">A message that can’t be shown</div>}>{names.has(index) && <Renamed all={names.get(index)!} />}{leftOut.length > 0 && <LeftOut all={leftOut} me={me} called={called} />}{item.event && isBubble(item) && <Doubts about={item} {...withheld} me={me} called={called} />}{begins && <div className="new-line"><span>New</span></div>}<MessageRow
                 item={item}
                 room={room.id}
                 direct={room.direct}
@@ -1269,6 +1303,7 @@ function AllOfIt({ room, details, items, sure, told, atStart, refused, writable,
           }))}
           {until === shown.length && <>
             {quietSince && <Away {...quietSince} />}
+            <Renamed all={names.get(shown.length) ?? []} />
             <LeftOut all={gaps.get(shown.length) ?? []} me={me} called={called} />
           </>}
         </div>

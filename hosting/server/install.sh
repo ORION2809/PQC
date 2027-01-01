@@ -95,6 +95,10 @@ if [ -n "${NACRE_IP:-}" ] && [ "$only" != get ]; then
   [[ $NACRE_IP =~ ^[0-9]+(\.[0-9]+){3}$ ]]
   echo "$NACRE_IP" > /etc/nacre/ip
 fi
+# Until there's a certificate nobody has used the name for the calls. So a mistyped one can be corrected.
+if [ -n "${NACRE_TURN_NAME:-}" ] && [ "$only" != get ] && [ ! -s /etc/letsencrypt/live/nacre/fullchain.pem ]; then
+  echo "$NACRE_TURN_NAME" > /etc/nacre/turn-name
+fi
 name=$(< /etc/nacre/name) turn=$(< /etc/nacre/turn-name) ip=$(< /etc/nacre/ip)
 [ "$name" != "$turn" ] || { say "Calls need a name of their own: NACRE_TURN_NAME is the same as NACRE_NAME"; exit 1; }
 say "$name"
@@ -106,8 +110,12 @@ done
 chmod 750 /var/lib/{synapse,livekit,caddy,nacre-ticket}
 secret() { [ -s "/etc/nacre/$1" ] || (umask 077; openssl rand -hex 32 > "/etc/nacre/$1"); }
 for one in macaroon-secret form-secret livekit-secret; do secret "$one"; done
-[ -s /etc/nacre/signing-key ] ||
-  (umask 077; echo "ed25519 a_$(openssl rand -hex 2) $(openssl rand -base64 32 | tr -d =)" > /etc/nacre/signing-key)
+if [ ! -s /etc/nacre/signing-key ]; then
+  # One after the other, so that this ends here if one of them fails.
+  number=$(openssl rand -hex 2)
+  key=$(openssl rand -base64 32)
+  (umask 077; echo "ed25519 a_$number ${key%=}" > /etc/nacre/signing-key)
+fi
 
 # What this version needs waits here until "Programs" below, and stays for the way back to it.
 programs=$repo/programs

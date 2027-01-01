@@ -8,7 +8,7 @@ use std::{
 
 use futures_util::StreamExt;
 use matrix_sdk::{
-    Client, Room, ToDeviceMessage,
+    Client, Room, RoomMemberships, ToDeviceMessage,
     encryption::identities::Device,
     encryption::{
         VerificationState,
@@ -132,7 +132,7 @@ const HOUR: Duration = Duration::from_secs(60 * 60);
 /// Followed by a person: the changed identity that this device told its user about first. What they
 /// ask that person counts for this one, and not for another that the server shows afterwards.
 const TOLD: &str = "nacre.told.";
-const DIFFERENT: &[u8] = b"nacre.different";
+pub(crate) const DIFFERENT: &[u8] = b"nacre.different";
 
 /// A device that has just signed in can ask before the server has its keys. So the server is asked for them
 /// after these pauses.
@@ -524,6 +524,34 @@ pub(crate) async fn give_backup_key(client: &Client, devices: &[&Device]) -> Res
         .set_custom_value(GIVEN, serde_json::to_vec(&given)?)
         .await?;
     Ok(missed.is_empty())
+}
+
+/// It was away for so long that the server doesn't have what it was sent any more, and it asks what it missed. The key
+/// can be another one by now.
+pub(crate) async fn give_backup_key_again(client: &Client, device: &Device) -> Result<()> {
+    let mark = devices::mark(device);
+    if devices::unclear(client).await?(&mark) || devices::unheard(client).await?(&mark) {
+        return Ok(());
+    }
+    let backup = client.encryption().symmetric_backup();
+    if backup.version().await?.is_none() {
+        return Ok(());
+    }
+    let Some(key) = backup.key().await? else {
+        return Ok(());
+    };
+    // Should this one get lost, it's sent again with the next look at the devices, see `give_backup_key`.
+    let store = client.state_store();
+    let saved = store.get_custom_value(GIVEN).await?;
+    if let Some(mut given) = saved.and_then(|saved| serde_json::from_slice::<Given>(&saved).ok())
+        && given.devices.remove(&mark).is_some()
+    {
+        store
+            .set_custom_value(GIVEN, serde_json::to_vec(&given)?)
+            .await?;
+    }
+    send_backup_key(client, vec![device], &key).await?;
+    Ok(())
 }
 
 /// One question for the pictures after the other. The last one, and which of the user's own devices it was
@@ -1756,10 +1784,10 @@ impl Engine {
         let backup = client.encryption().symmetric_backup();
         let known = backup.key().await?;
         let own = client.device_id().map(ToString::to_string);
-        let who = one.with.iter().cloned().chain([id.to_owned()]).chain(own);
-        backup
-            .note_who_has(&SymmetricBackup::name(&key), who)
-            .await?;
+        let name = SymmetricBackup::name(&key);
+        let who = [id.to_owned()].into_iter().chain(own);
+        backup.note_who_has(&name, who).await?;
+        backup.hear_who_has(&name, one.with.iter().cloned()).await?;
         crate::devices::distrust_what_they_have(client).await?;
         // A removed device could get its own key here through one that only passes it on: it made that
         // before it was removed, and gave it to another one. So it takes no other's place.
@@ -2837,7 +2865,7 @@ pub(crate) async fn all_different(client: &Client) -> Result<Different> {
     let waiting = NOT_WRITTEN.lock().expect("not poisoned");
     for (user, word) in waiting.get(&device_of(client)).into_iter().flatten() {
         let word_here = all.entry(user.clone()).or_insert(*word);
-        if word.1 > word_here.1 {
+        if (word.1, word.0) > (word_here.1, word_here.0) {
             *word_here = *word;
         }
     }
@@ -2880,15 +2908,14 @@ fn keep_writing_different(active: &Arc<Active>) {
 }
 
 async fn note_different(client: &Client, user: &UserId, different: bool) -> Result<bool> {
-    if differs(client, user)
-        .await
-        .is_ok_and(|before| before == different)
-    {
+    // That it's different is said again with its new time: a word from before can still be on its way that it was the
+    // same once more.
+    if !different && differs(client, user).await.is_ok_and(|before| !before) {
         return Ok(false);
     }
     let word = (different, crate::clock::heard_at());
     let changed = take_in_different(client, [(user.to_owned(), word)].into()).await?;
-    if !changed.is_empty()
+    if (different || !changed.is_empty())
         && let Err(error) = crate::own::note_about(client, user).await
     {
         tracing::warn!("The other devices may not hear of this: {error}");
@@ -2909,9 +2936,21 @@ pub(crate) async fn hear_who_is_different(
     // One that was stolen can name as many as it likes.
     let known = all_different(client).await.unwrap_or_default();
     if known.len() + all.len() > MOST {
-        all.retain(|user, _| known.contains_key(user));
+        // Whoever somebody compares pictures with is in a chat with them.
+        let there = people_in_chats(client).await;
+        all.retain(|user, _| known.contains_key(user) || there.contains(user));
     }
     take_in_different(client, all).await
+}
+
+async fn people_in_chats(client: &Client) -> BTreeSet<OwnedUserId> {
+    let mut all = BTreeSet::new();
+    for room in client.joined_rooms() {
+        let there = room.members_no_sync(RoomMemberships::ACTIVE).await;
+        let there = there.unwrap_or_default();
+        all.extend(there.iter().map(|one| one.user_id().to_owned()));
+    }
+    all
 }
 
 /// The later word counts. Returns with whom that changes something.
@@ -2932,9 +2971,11 @@ async fn take_in_different(client: &Client, more: Different) -> Result<Vec<Owned
     let mut changed = Vec::new();
     for (user, (different, at)) in more {
         let word = known.get(&user).copied();
-        // The same once more, for what isn't written down yet.
-        let is_known = |before| at < before || at == before && !waits.contains_key(&user);
-        if word.is_some_and(|(_, before)| is_known(before)) {
+        // Of two from the same moment the warning counts, whichever comes first. The same once more, for what isn't
+        // written down yet.
+        let now = (at, different);
+        let is_known = |before| now < before || now == before && !waits.contains_key(&user);
+        if word.is_some_and(|(before, at)| is_known((at, before))) {
             continue;
         }
         if word.is_some_and(|(before, _)| before) != different {
@@ -2951,7 +2992,7 @@ async fn take_in_different(client: &Client, more: Different) -> Result<Vec<Owned
     let mut all = known;
     for (user, word) in waits {
         let here = all.entry(user).or_insert(word);
-        if word.1 >= here.1 {
+        if (word.1, word.0) >= (here.1, here.0) {
             *here = word;
         }
     }

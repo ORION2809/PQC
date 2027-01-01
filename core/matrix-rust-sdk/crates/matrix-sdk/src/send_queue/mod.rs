@@ -751,6 +751,26 @@ async fn is_the_one_sent(room: &Room, parent: &SentRequestKey, waits: bool) -> O
     }
 }
 
+/// See `QueueStorage::mark_as_tried`.
+async fn note_try(store: &DynStateStore, transaction_id: &TransactionId, tried: bool) -> bool {
+    if !cfg!(feature = "post-quantum") {
+        return false;
+    }
+    let key = tried_key(transaction_id);
+    let before = if tried {
+        store.set_custom_value(&key, vec![1]).await
+    } else {
+        store.remove_custom_value(&key).await
+    };
+    match before {
+        Ok(before) => before.is_some() != tried,
+        Err(err) => {
+            warn!("couldn't note that a request is tried: {err}");
+            false
+        }
+    }
+}
+
 fn tried_key(transaction_id: &TransactionId) -> Vec<u8> {
     format!("nacre.tried.{transaction_id}").into_bytes()
 }
@@ -1110,8 +1130,11 @@ impl RoomSendQueue {
                 continue;
             }
 
-            let (queued_request, cancel_upload_rx) = match queue.peek_next_to_send(lane).await {
-                Ok(Next::Send(request, cancel_upload_rx)) => (request, cancel_upload_rx),
+            let next = queue.peek_next_to_send(lane).await;
+            let (queued_request, cancel_upload_rx, first_try) = match next {
+                Ok(Next::Send(request, cancel_upload_rx, first_try)) => {
+                    (request, cancel_upload_rx, first_try)
+                }
 
                 Ok(Next::WaitFor(time)) => {
                     let _ = timeout(notifier.notified(), time).await;
@@ -1184,10 +1207,6 @@ impl RoomSendQueue {
                 }
                 continue;
             }
-
-            // Whatever ends the next lines, a crash too, the server may have it then.
-            let first_try = matches!(queued_request.kind, QueuedRequestKind::Event { .. })
-                && queue.mark_as_tried(&txn_id, true).await;
 
             // If this is a media/gallery upload, prepare the following:
             //
@@ -2037,7 +2056,8 @@ const REFUSED: Duration = Duration::from_secs(3);
 
 /// What a task of a room does next.
 enum Next {
-    Send(QueuedRequest, Option<oneshot::Receiver<()>>),
+    /// And whether it's tried for the first time.
+    Send(QueuedRequest, Option<oneshot::Receiver<()>>, bool),
     /// A file is on its way, and goes first for so much longer.
     WaitFor(Duration),
     Nothing,
@@ -2244,31 +2264,36 @@ impl QueueStorage {
         // the chat as "not sent", and the ones after it go on. Upstream it holds
         // them all up, to keep the order. Then one file that's too big stopped
         // everything that was written after it, without a word about why.
-        let is_file =
-            |request: &QueuedRequest| matches!(request.kind, QueuedRequestKind::MediaUpload { .. });
-        let mut waiting = queued_requests.iter().filter(|queued| !queued.is_wedged()).peekable();
-        let request = match (lane, waiting.peek().copied()) {
-            // What stands before a file goes first.
-            (Lane::Files, first) => first.filter(|first| is_file(first)),
-            (Lane::Rest, Some(first)) if is_file(first) => {
-                let next = waiting.find(|request| !is_file(request));
-                if next.is_none() {
-                    return Ok(Next::Nothing);
+        let request: Option<QueuedRequest> = {
+            let is_file = |request: &QueuedRequest| {
+                matches!(request.kind, QueuedRequestKind::MediaUpload { .. })
+            };
+            let mut waiting =
+                queued_requests.iter().filter(|queued| !queued.is_wedged()).peekable();
+            let next = match (lane, waiting.peek().copied()) {
+                // What stands before a file goes first.
+                (Lane::Files, first) => first.filter(|first| is_file(first)),
+                (Lane::Rest, Some(first)) if is_file(first) => {
+                    let next = waiting.find(|request| !is_file(request));
+                    if next.is_none() {
+                        return Ok(Next::Nothing);
+                    }
+                    // Not always the first one: an older file can be tried again meanwhile.
+                    let files = || queued_requests.iter().filter(|request| is_file(request));
+                    let took = files().map(|file| guard.being_sent.took(&file.transaction_id)).max();
+                    let left = FILE_GOES_FIRST.saturating_sub(took.unwrap_or_default());
+                    if left.is_zero() {
+                        next
+                    } else if files().any(|file| guard.being_sent.has(&file.transaction_id)) {
+                        return Ok(Next::WaitFor(left));
+                    } else {
+                        // It's about to go. Whoever sends it says so.
+                        return Ok(Next::Nothing);
+                    }
                 }
-                // Not always the first one: an older file can be tried again meanwhile.
-                let files = || queued_requests.iter().filter(|request| is_file(request));
-                let took = files().map(|file| guard.being_sent.took(&file.transaction_id)).max();
-                let left = FILE_GOES_FIRST.saturating_sub(took.unwrap_or_default());
-                if left.is_zero() {
-                    next
-                } else if files().any(|file| guard.being_sent.has(&file.transaction_id)) {
-                    return Ok(Next::WaitFor(left));
-                } else {
-                    // It's about to go. Whoever sends it says so.
-                    return Ok(Next::Nothing);
-                }
-            }
-            (Lane::Rest, first) => first,
+                (Lane::Rest, first) => first,
+            };
+            next.cloned()
         };
         if let Some(request) = request {
             let (cancel_upload_tx, cancel_upload_rx) =
@@ -2295,7 +2320,12 @@ impl QueueStorage {
                 cancel_upload: cancel_upload_tx,
             });
 
-            Ok(Next::Send(request.clone(), cancel_upload_rx))
+            // Whatever ends the next lines, a crash too, the server may have it then. Until this is
+            // noted an edit changes what is saved here, and these are the words from before.
+            let first_try = matches!(request.kind, QueuedRequestKind::Event { .. })
+                && note_try(guard.client()?.state_store(), &request.transaction_id, true).await;
+
+            Ok(Next::Send(request, cancel_upload_rx, first_try))
         } else {
             Ok(Next::Nothing)
         }
@@ -2479,25 +2509,9 @@ impl QueueStorage {
     ///
     /// Not part of the upstream SDK, which has no word for "nobody knows".
     async fn mark_as_tried(&self, transaction_id: &TransactionId, tried: bool) -> bool {
-        if !cfg!(feature = "post-quantum") {
-            return false;
-        }
         let guard = self.store.lock().await;
         let Ok(client) = guard.client() else { return false };
-        let store = client.state_store();
-        let key = tried_key(transaction_id);
-        let before = if tried {
-            store.set_custom_value(&key, vec![1]).await
-        } else {
-            store.remove_custom_value(&key).await
-        };
-        match before {
-            Ok(before) => before.is_some() != tried,
-            Err(err) => {
-                warn!("couldn't note that a request is tried: {err}");
-                false
-            }
-        }
+        note_try(client.state_store(), transaction_id, tried).await
     }
 
     async fn forget_tries(&self, store: &DynStateStore, transaction_id: &TransactionId) {

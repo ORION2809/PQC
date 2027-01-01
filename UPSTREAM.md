@@ -147,6 +147,7 @@ Changed:
 - `crates/matrix-sdk-sqlite/src/media_store.rs`
 - `crates/matrix-sdk-sqlite/src/state_store.rs`
 - `crates/matrix-sdk-sqlite/src/utils.rs`
+- `crates/matrix-sdk-store-encryption/src/lib.rs`
 - `crates/matrix-sdk-ui/Cargo.toml`
 - `crates/matrix-sdk-ui/src/room_list_service/mod.rs`
 - `crates/matrix-sdk-ui/src/sync_service.rs`

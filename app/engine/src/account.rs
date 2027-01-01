@@ -49,6 +49,7 @@ use crate::{
 
 /// How long the lock waits until the other side knows that a check with pictures is over.
 const CHECKS_END: Duration = Duration::from_secs(2);
+pub(crate) const WAS_APPROVED: &[u8] = b"nacre.was_approved";
 /// The user changes the password and signs the others out, which are two steps.
 const PASSWORD_BEGUN: &[u8] = b"nacre.password_begun";
 /// And so long the goodbye of a call may take then.
@@ -109,12 +110,12 @@ macro_rules! patiently {
 }
 
 #[derive(Serialize, Deserialize)]
-struct SavedSession {
+pub(crate) struct SavedSession {
     /// The address as it was typed. The server's own page can say where its chats are.
     server: String,
     /// Where that led. With it the app opens without a connection.
     homeserver: Option<url::Url>,
-    session: MatrixSession,
+    pub(crate) session: MatrixSession,
     /// The server ended the session. What's on the device stays closed until
     /// the user gives the password again.
     #[serde(default)]
@@ -134,6 +135,16 @@ struct SavedSession {
     /// The same by the server's clock, if that was known. This device's clock can be set in between.
     #[serde(default)]
     seen_there: Option<u64>,
+    /// The versions that the databases had the last time.
+    #[serde(default)]
+    pub(crate) stores: Option<Vec<u8>>,
+    /// For which server the user lets somebody on the way read along, if for any. The file about that lies there for
+    /// anybody to write, and is only for the time before the sign-in. Nothing from a version that didn't note it here.
+    #[serde(default)]
+    read_along: Option<Option<String>>,
+    /// See `must_stay.rs`.
+    #[serde(default)]
+    pub(crate) must_stay: BTreeSet<String>,
 }
 
 #[derive(Deserialize)]
@@ -395,6 +406,8 @@ impl Engine {
                 let saved = self.saved_session().await.map(|saved| saved.server);
                 let server = saved.or(server).unwrap_or_default();
                 crate::http::choose(&self.0.dir, Some(&*server).filter(|_| on))?;
+                let key = self.key().await?;
+                self.change_saved(&key, |saved| saved.read_along = Some(crate::http::chosen()))?;
                 if let Ok(active) = self.active().await {
                     active.client.use_new_connections(crate::http::client());
                     active.sync.stop().await;
@@ -783,7 +796,7 @@ impl Engine {
         })
     }
 
-    async fn key(&self) -> Result<Secret> {
+    pub(crate) async fn key(&self) -> Result<Secret> {
         self.0
             .key
             .read()
@@ -926,10 +939,15 @@ impl Engine {
             return Ok(());
         }
         let _opening = Opening::new(&self.0.opening);
+        if saved.read_along.is_none() {
+            let allowed = crate::http::chosen();
+            self.change_saved(&key, |saved| saved.read_along = Some(allowed))?;
+        }
         let known = saved.homeserver.is_some();
         let client = self
             .client(&saved.server, saved.homeserver.as_ref())
             .await?;
+        self.look_what_is_gone(&client, &saved).await?;
         Box::pin(client.restore_session(saved.session)).await?;
         Box::pin(self.open(client.clone())).await?;
         if known {
@@ -966,6 +984,7 @@ impl Engine {
                     "has_passcode": has_passcode,
                     "account": saved.session.meta.user_id,
                     "copied": saved.copied,
+                    "read_along": saved.read_along.unwrap_or_else(crate::http::chosen).is_some(),
                 }),
                 // An account that is saved but couldn't be opened isn't gone. The page tries again.
                 Some(_) => json!({ "phase": "starting", "has_passcode": has_passcode }),
@@ -1007,7 +1026,6 @@ impl Engine {
         // Before it was looked whether this device is approved.
         looked_at: Option<String>,
     ) -> Result<bool> {
-        const WAS_APPROVED: &[u8] = b"nacre.was_approved";
         let store = client.state_store();
         let before = store.get_custom_value(WAS_APPROVED).await?;
         let now = crate::trust::own_fingerprint(client).await?;
@@ -1054,6 +1072,13 @@ impl Engine {
         if url.scheme() != "https" && !local {
             return Err(Error::new("bad_server", "The server has to use https."));
         }
+        let saved = self.saved_session().await;
+        // What the user said while signed in counts, and not the open file.
+        if let Some(allowed) = saved.as_ref().and_then(|saved| saved.read_along.as_ref())
+            && *allowed != crate::http::chosen()
+        {
+            crate::http::choose(&self.0.dir, allowed.as_deref())?;
+        }
         // The user said yes to something else.
         if crate::http::may_be_read_along() && !crate::http::is_chosen(server) {
             crate::http::choose(&self.0.dir, None)?;
@@ -1064,6 +1089,7 @@ impl Engine {
         // processor, and an iPhone allows an app only 256 open files.
         let store = SqliteStoreConfig::new(self.store_dir())
             .key(Some(&*key))
+            .at_least(&saved.and_then(|saved| saved.stores).unwrap_or_default())
             .pool_max_size(4);
         let index_key = STANDARD_NO_PAD.encode(*key);
         let builder = Client::builder();
@@ -1483,6 +1509,7 @@ impl Engine {
             "bad_server" => Error::new("offline", "The server can’t be reached."),
             _ => error,
         })?;
+        self.look_what_is_gone(&client, &saved).await?;
         // The server takes the password alone only for a device that it doesn't know.
         let proof = self.proof_of_this_device(&saved, None).await?;
         let meta = saved.session.meta.clone();
@@ -1497,8 +1524,7 @@ impl Engine {
         };
         let knew = saved.again;
         if !knew {
-            saved.again = true;
-            self.0.vault.save(&self.key().await?, "session", &saved)?;
+            self.change_saved(&self.key().await?, |saved| saved.again = true)?;
         }
         let mut answer = client.send(request(proof)).await;
         // The clock here is off. What it signs is worth something only on that server, whatever time that says.
@@ -1523,8 +1549,7 @@ impl Engine {
             Err(error) => {
                 // An earlier one may have worked all the same.
                 if !error.may_have_worked() && !knew {
-                    saved.again = false;
-                    self.0.vault.save(&self.key().await?, "session", &saved)?;
+                    self.change_saved(&self.key().await?, |saved| saved.again = false)?;
                 }
                 return Err(error);
             }
@@ -1747,6 +1772,11 @@ impl Engine {
             again: false,
             seen: now(),
             seen_there: crate::clock::there_for_sure(),
+            stores: Some(SqliteStoreConfig::VERSIONS.to_vec()),
+            read_along: Some(crate::http::chosen()),
+            // The same device can sign in anew.
+            must_stay: (self.saved_session().await)
+                .map_or_else(BTreeSet::new, |saved| saved.must_stay),
         };
         self.0.vault.save(&self.key().await?, "session", &saved)?;
         self.note_signed_in();
@@ -1781,7 +1811,11 @@ impl Engine {
 
     /// Only one at a time, or an older one would come back. Nothing is saved yet while someone
     /// signs in, and that saves everything.
-    fn change_saved(&self, key: &Secret, change: impl FnOnce(&mut SavedSession)) -> Result<()> {
+    pub(crate) fn change_saved(
+        &self,
+        key: &Secret,
+        change: impl FnOnce(&mut SavedSession),
+    ) -> Result<()> {
         static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _one = ONE.lock().unwrap_or_else(|broken| broken.into_inner());
         if let Some(mut saved) = self.0.vault.load::<SavedSession>(key, "session")? {
@@ -1966,6 +2000,7 @@ impl Engine {
             active.sync.stop().await;
             active.stop();
             active.write_what_waits().await;
+            self.note_what_must_stay(&active.client).await;
             // What still waits for an answer would hold on to the old client, beside the next one.
             let client = active.client.clone();
             drop(active);
@@ -1995,6 +2030,7 @@ impl Engine {
                 empty_logs(engine.store_dir()).await;
                 let Some(active) = weak.upgrade() else { return };
                 engine.look_if_from_a_copy(&active).await;
+                engine.note_what_must_stay(&active.client).await;
                 if minute % 15 == 0 {
                     engine.look_who_signed_in(&active).await;
                 }
@@ -2112,8 +2148,12 @@ impl Engine {
             self.close().await;
             // The disk can be full. The app has to say all the same that the account is closed, and the
             // server says it again at the next start.
-            let kept =
-                async { Ok::<_, Error>(self.0.vault.save(&self.key().await?, "session", &saved)?) };
+            let kept = async {
+                self.change_saved(&self.key().await?, |now| {
+                    (now.ended, now.copied) = (true, saved.copied);
+                    now.homeserver.clone_from(&saved.homeserver);
+                })
+            };
             if let Err(error) = kept.await {
                 tracing::error!("It isn't noted that the session ended: {error}");
                 let user = saved.session.meta.user_id.to_string();
@@ -2161,14 +2201,14 @@ impl Engine {
     async fn note_copy(&self, ended: &SavedSession) -> bool {
         let _guard = self.0.switching.lock().await;
         let saved = self.saved_session().await;
-        let Some(mut saved) =
-            saved.filter(|now| now.session.tokens == ended.session.tokens && !now.again)
-        else {
+        if saved.is_none_or(|now| now.session.tokens != ended.session.tokens || now.again) {
             return false;
+        }
+        let kept = async {
+            self.change_saved(&self.key().await?, |now| {
+                (now.ended, now.copied) = (true, true);
+            })
         };
-        (saved.ended, saved.copied) = (true, true);
-        let kept =
-            async { Ok::<_, Error>(self.0.vault.save(&self.key().await?, "session", &saved)?) };
         if let Err(error) = kept.await {
             tracing::warn!("It isn't noted that there's a second copy: {error}");
         }
@@ -2208,7 +2248,7 @@ impl Engine {
         Ok(session.is_some())
     }
 
-    async fn saved_session(&self) -> Option<SavedSession> {
+    pub(crate) async fn saved_session(&self) -> Option<SavedSession> {
         let key = self.key().await.ok()?;
         self.0.vault.load(&key, "session").ok().flatten()
     }

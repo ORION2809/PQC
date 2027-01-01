@@ -28,7 +28,7 @@
 #![forbid(missing_docs)]
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::HashMap,
     fmt,
     num::NonZeroUsize,
     ops::Deref,
@@ -695,6 +695,7 @@ impl EventCache {
         room: &Room,
         ignored: &[OwnedUserId],
     ) -> std::result::Result<(), crate::Error> {
+        #[cfg(feature = "post-quantum")]
         let client = room.client();
         let mut options = MessagesOptions::backward();
         options.limit = uint!(30);
@@ -704,7 +705,7 @@ impl EventCache {
         events.reverse();
         // Some are never saved, and would count as left out each time.
         #[cfg(feature = "post-quantum")]
-        let fit: BTreeSet<OwnedEventId> = {
+        let fit: std::collections::BTreeSet<OwnedEventId> = {
             let store = match client.event_cache_store().lock().await? {
                 MappedCrossProcessLockState::Clean(store)
                 | MappedCrossProcessLockState::Dirty(store) => store,

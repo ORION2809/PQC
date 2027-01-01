@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use futures_util::future::join_all;
+use futures_util::{StreamExt as _, future::join_all};
 use matrix_sdk::send_queue::RoomSendQueueUpdate;
 use matrix_sdk::{
     Client, Room, RoomDisplayName, RoomMemberships, RoomState,
@@ -3523,12 +3523,29 @@ async fn take_back_invitations(room: &Room) {
     {
         return;
     }
+    // Several at once: whoever leaves waits for it, and not for long.
     let asked = members.iter().filter(is(MembershipState::Invite));
-    for member in asked {
-        if let Err(error) = room.kick_user(member.user_id(), None).await {
-            tracing::warn!("An invitation into a group with nobody in it stays: {error}");
-        }
-    }
+    futures_util::stream::iter(asked)
+        .for_each_concurrent(8, |member| async move {
+            // They can have come meanwhile, and then it's their group.
+            if !let_in::is_asked(room, member.user_id()).await {
+                return;
+            }
+            if let Err(error) = room.kick_user(member.user_id(), None).await {
+                tracing::warn!("An invitation into a group with nobody in it stays: {error}");
+            }
+        })
+        .await;
+}
+
+/// The people in a chat, as its list of members shows them. The SDK's list of bare names is one of its own, and
+/// whoever can write into the app's folder could put somebody on it whom nobody is shown.
+pub(crate) async fn who_is_here(room: &Room) -> Result<Vec<OwnedUserId>> {
+    let members = room.members_no_sync(RoomMemberships::JOIN).await?;
+    let here = members
+        .iter()
+        .filter(|member| *member.membership() == MembershipState::Join);
+    Ok(here.map(|member| member.user_id().to_owned()).collect())
 }
 
 /// Who looks after a group once this user has left it.

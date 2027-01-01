@@ -36,9 +36,9 @@ use crate::{
 };
 
 const EVENT: &str = "io.github.orion2809.chat_deleted";
-const STORE_KEY: &[u8] = b"nacre.gone";
+pub(crate) const STORE_KEY: &[u8] = b"nacre.gone";
 const MOST_GONE: usize = 5000;
-const BEFORE_KEY: &[u8] = b"nacre.gone_before";
+pub(crate) const BEFORE_KEY: &[u8] = b"nacre.gone_before";
 const KEYS_LEFT: &[u8] = b"nacre.gone_keys_left";
 /// The server's clock is known to about a second.
 const CLOCKS_DIFFER: u64 = 10_000;
@@ -857,7 +857,18 @@ impl Active {
             for (room, at) in all {
                 // An invitation that is over says nothing about a chat that was deleted after that.
                 let is_known = |one: &Gone| had_nothing || !one.had_nothing;
-                if gone.get(&room).is_some_and(is_known) {
+                let at = at.min(words_until());
+                if let Some(known) = gone.get_mut(&room).filter(|one| is_known(one)) {
+                    // Deleted, begun again, and deleted once more: the last time counts, whichever comes first.
+                    if !had_nothing && !known.had_nothing && at > known.at {
+                        known.at = at;
+                        (known.done, known.emptied) = (None, false);
+                        // Whoever deleted it now tells the others, and leaves it at the server.
+                        (known.unlocked, known.tell) = (false, None);
+                        (known.told, known.next) = (0, 0);
+                        known.heard = Some(crate::clock::written_down());
+                        known.by = Some(by.to_owned());
+                    }
                     continue;
                 }
                 // More than anybody deletes. But one that makes them up doesn't keep out what the others say, and
@@ -868,7 +879,7 @@ impl Active {
                 left = left.saturating_sub(1);
                 let word = Gone {
                     // A clock that is ahead doesn't reach into the future.
-                    at: at.min(words_until()),
+                    at,
                     since: 0,
                     heard: Some(crate::clock::written_down()),
                     tell: None,

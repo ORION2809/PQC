@@ -30,7 +30,7 @@ use crate::{
     trust::own_other_devices,
 };
 
-const KNOWN: &[u8] = b"nacre.own_devices";
+pub(crate) const KNOWN: &[u8] = b"nacre.own_devices";
 /// Whoever holds this device right now may be the one who approved the other. So the question comes
 /// when they are likely to have given it back.
 const LATER: u64 = 60 * 60 * 1000;
@@ -67,18 +67,18 @@ fn is_over(since: u64, later: u64, there: u64, ran: Duration) -> bool {
 /// When a new device couldn't be reached.
 const TELL_AGAIN: Duration = Duration::from_secs(20);
 /// Those that were removed, here or on another device of this user, and when.
-const REMOVED: &[u8] = b"nacre.own_devices.removed";
+pub(crate) const REMOVED: &[u8] = b"nacre.own_devices.removed";
 /// Those of them that were removed here, and when that began by the clock of this device alone.
-const REMOVED_HERE: &[u8] = b"nacre.own_devices.removed_here";
+pub(crate) const REMOVED_HERE: &[u8] = b"nacre.own_devices.removed_here";
 /// Since when, by the first word about it after the user last said that it's theirs.
 const SINCE: &[u8] = b"nacre.own_devices.out_since";
 /// Those that the user removed here, until this device has told the others what counts.
 const TO_CONFIRM: &[u8] = b"nacre.own_devices.to_confirm";
 /// By the name of a device: the marks of the others that said it was removed, since the user last said that it's theirs,
 /// and whether the user is said to have done it on that one. Otherwise it only passed it on.
-const OUT_BY: &[u8] = b"nacre.own_devices.out_by";
+pub(crate) const OUT_BY: &[u8] = b"nacre.own_devices.out_by";
 /// Those of them that had said so when the user said that it's theirs, how often that was, and when it was last.
-const DENIED: &[u8] = b"nacre.own_devices.denied";
+pub(crate) const DENIED: &[u8] = b"nacre.own_devices.denied";
 /// All that the user ever knew, also those that signed out since.
 const EVER_CLEAR: &[u8] = b"nacre.own_devices.ever_clear";
 /// Nobody has had that many either.
@@ -88,7 +88,7 @@ const CLOCKS_DIFFER: u64 = 10 * 60 * 1000;
 /// Those that were there when this device began to look. Only the server said so.
 const FIRST: &[u8] = b"nacre.own_devices.first";
 /// Those of them that another device of the user doesn't know.
-const DOUBTED: &[u8] = b"nacre.own_devices.doubted";
+pub(crate) const DOUBTED: &[u8] = b"nacre.own_devices.doubted";
 /// Nobody has had that many. Another device can say anything.
 const MOST_OUT: usize = 1000;
 /// Those that the user wants to remove, until it's known whether the server did it.
@@ -1168,6 +1168,26 @@ pub(crate) async fn are_out(
     all = said;
     since.retain(|id, _| !denied.contains_key(id));
     ask_once_more(client, by, believed(denied, &known, None, to_sign())).await?;
+    // That one is out isn't news each time again because its time is still to come.
+    let (out, latest) = (kept_out(client).await?, to_sign());
+    all.retain(|id, at| *at <= latest || !out.contains(id));
+    // It comes with everything that the others say, and is mostly nothing new.
+    let was_due = load::<bool>(client, DOUBTS_DUE).await?.is_some();
+    let noted: Removed = load(client, SINCE).await?.unwrap_or_default();
+    let said_by: SaidBy = load(client, OUT_BY).await?.unwrap_or_default();
+    let is_noted = |(id, at): (&OwnedDeviceId, &u64)| {
+        *at <= 1 || noted.get(id).is_some_and(|first| first <= at)
+    };
+    let is_known = |(id, at): (&OwnedDeviceId, &u64)| {
+        known.get(id).is_some_and(|last| last >= at)
+            && said_by.get(id).is_some_and(|all| all.contains_key(by))
+    };
+    if !was_due
+        && all.iter().all(|one| is_noted(one) && is_known(one))
+        && since.iter().all(is_noted)
+    {
+        return Ok(());
+    }
     let is_full = known.len() + all.len() > MOST_OUT;
     let mut seen = seen(client).await?;
     if is_full {
@@ -1176,9 +1196,19 @@ pub(crate) async fn are_out(
     }
     let seen = is_full.then_some(&*seen);
     // Once the time is noted, the same word again is no news.
-    let was_due = load::<bool>(client, DOUBTS_DUE).await?.is_some();
     put(client, DOUBTS_DUE, &true).await?;
     let is_first = note_since(client, &all).await? | note_since(client, &since).await?;
+    // Also whoever says it with an earlier time than somebody else did. If the user says then that it's theirs, that
+    // one can't shut it out any more either.
+    let agree: Vec<_> = (all.keys().filter(|id| known.contains_key(*id)).cloned()).collect();
+    if !agree.is_empty() {
+        let mut out_by: SaidBy = load(client, OUT_BY).await?.unwrap_or_default();
+        for id in agree {
+            let out_by = out_by.entry(id.clone()).or_default();
+            out_by.entry(by.to_owned()).or_insert(here.contains(&id));
+        }
+        put(client, OUT_BY, &out_by).await?;
+    }
     let mut all = believed(all, &known, seen, to_sign());
     all.retain(|id, _| Some(&**id) != client.device_id());
     if all.is_empty() {

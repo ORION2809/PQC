@@ -114,3 +114,12 @@ test('What was heard doesn’t play again after a new connection', async () => {
   assert.equal(await after.play(one), '')
   assert.equal(await after.play(two), 'two')
 })
+
+test('a frame without its time stays here, or all of them had one number', async () => {
+  const whole = frame('hi', 7)
+  assert.ok(await sends.ben.play(whole))
+  for (const without of [{ timestamp: undefined }, { timestamp: NaN }]) {
+    assert.equal(await sends.ben.play({ ...frame('hi', 7), ...without }), undefined)
+  }
+  assert.ok(await sends.ben.play(frame('hi', 7)))
+})

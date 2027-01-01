@@ -17,6 +17,8 @@ pub(crate) const LONG_AGO: u64 = 1;
 const MOST_HOPS: usize = 8;
 /// More devices than anybody has. Whoever has a removed one could approve more and more of them.
 const MOST_SOURCES: usize = 20;
+/// On so many ways at most the same word of one device is kept.
+const MOST_WAYS: usize = 4;
 /// A chat or a person with what it's about, or a device with its key.
 const LONGEST: usize = 512;
 /// The devices that one word came through, all together.
@@ -36,12 +38,24 @@ pub(crate) struct Since {
 /// What the user said last about each. What was on once stays in it.
 pub(crate) type List = BTreeMap<String, Since>;
 
+/// The devices that a word came through, with when each one heard it.
+type Way = Vec<(String, u64)>;
+
+/// The shortest counts first, and on each device the same one.
+fn length(way: &Way) -> (usize, Vec<String>) {
+    (way.len(), way.iter().map(|(who, _)| who.clone()).collect())
+}
+
 /// What the user said, and from which device to which it came here, with when each one heard it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Heard {
     #[serde(flatten)]
     since: Since,
     by: Vec<(String, u64)>,
+    /// The same word from the same device, on other ways. When one of those on a way was removed, the others still
+    /// count. This device doesn't pass them on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ways: Vec<Way>,
     /// It's off now, and the same device said before that it was on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     was_on: bool,
@@ -50,9 +64,33 @@ pub(crate) struct Heard {
 impl Heard {
     /// Whether somebody who has a removed device could have said it.
     fn is_doubtful(&self, doubts: &Doubts) -> bool {
-        self.by
-            .iter()
-            .any(|(who, heard)| doubts.is_about(who, *heard))
+        is_doubtful(&self.by, doubts)
+    }
+
+    /// The ways through somebody who has a removed device go. Says whether one is left.
+    fn without_doubtful(&mut self, doubts: &Doubts) -> bool {
+        self.ways.retain(|way| !is_doubtful(way, doubts));
+        if is_doubtful(&self.by, doubts) {
+            if self.ways.is_empty() {
+                return false;
+            }
+            self.by = self.ways.remove(0);
+        }
+        true
+    }
+
+    /// The same word came on this way too.
+    fn came_by(&mut self, way: Way) {
+        let mut all = std::mem::take(&mut self.ways);
+        all.push(std::mem::take(&mut self.by));
+        // When it came first counts.
+        if !all.iter().any(|one| length(one) == length(&way)) {
+            all.push(way);
+        }
+        all.sort_by_key(length);
+        all.truncate(MOST_WAYS);
+        self.by = all.remove(0);
+        self.ways = all;
     }
 
     /// Nobody has names that are so long. Many of them wouldn't fit into a message to the other devices.
@@ -63,6 +101,10 @@ impl Heard {
             && long <= LONGEST_WAY
             && self.by.iter().all(|(who, _)| is_plain(who))
     }
+}
+
+fn is_doubtful(way: &Way, doubts: &Doubts) -> bool {
+    way.iter().any(|(who, heard)| doubts.is_about(who, *heard))
 }
 
 /// Whose words count no more.
@@ -153,7 +195,13 @@ impl Book {
         for what in self.all.keys() {
             match self.newest(what, now) {
                 Some((HERE, one)) => drop(list.insert(what.clone(), one.since)),
-                Some((_, one)) => drop(hearsay.insert(what.clone(), one.clone())),
+                Some((_, one)) => {
+                    let one = Heard {
+                        ways: Vec::new(),
+                        ..one.clone()
+                    };
+                    hearsay.insert(what.clone(), one);
+                }
                 None => (),
             }
         }
@@ -180,6 +228,7 @@ impl Book {
             since,
             by: Vec::new(),
             was_on: false,
+            ways: Vec::new(),
         };
         let all = self.all.entry(what.to_owned()).or_default();
         // What was said before counts no more, whoever said it.
@@ -208,13 +257,24 @@ impl Book {
         }
         let rather = self.rather;
         let all = self.all.entry(what.to_owned()).or_default();
-        let known = all.get(source);
-        let is_new =
-            known.is_none_or(|known| order(rather, source, known) < order(rather, source, &one));
+        let known = all.get_mut(source);
+        let is_new = known
+            .as_deref()
+            .is_none_or(|known| order(rather, source, known) < order(rather, source, &one));
+        let was_on = known
+            .as_deref()
+            .is_some_and(|known| known.since.on || known.was_on);
         if !is_new {
+            if let Some(known) = known {
+                known.was_on |= one.since.on && !known.since.on;
+                // If one of those on the way is removed, it would be gone otherwise, though the one who says it has
+                // heard it from somebody else since, or from the user.
+                if known.since == one.since {
+                    known.came_by(one.by);
+                }
+            }
             return;
         }
-        let was_on = known.is_some_and(|known| known.since.on || known.was_on);
         all.insert(source.to_owned(), Heard { was_on, ..one });
         while all.len() > MOST_SOURCES {
             let others = all.iter().filter(|(by, _)| *by != HERE);
@@ -245,6 +305,7 @@ impl Book {
                 since: *since,
                 by,
                 was_on: false,
+                ways: Vec::new(),
             };
             self.take(what, ACCOUNT, one, now, &mut left);
         }
@@ -264,6 +325,7 @@ impl Book {
                 since: *since,
                 by: Vec::new(),
                 was_on: false,
+                ways: Vec::new(),
             };
             (what, one)
         });
@@ -289,7 +351,7 @@ impl Book {
     pub(crate) fn doubt(&mut self, doubts: &Doubts, now: u64) -> Vec<String> {
         let before = self.list(now);
         for all in self.all.values_mut() {
-            all.retain(|_, one| !one.is_doubtful(doubts));
+            all.retain(|_, one| one.without_doubtful(doubts));
         }
         self.all.retain(|_, all| !all.is_empty());
         let was_on = before.into_iter().filter(|(_, since)| since.on);
@@ -359,6 +421,70 @@ mod tests {
         assert_eq!(none, new());
     }
 
+    /// The phone heard it from a device that was removed then, and says it itself since. The server swaps the two.
+    #[test]
+    fn what_the_user_confirmed_stays_whichever_word_comes_first() {
+        let on = Since { on: true, at: NOW };
+        let through = |who: &[&str]| {
+            let by = who.iter().map(|who| ((*who).to_owned(), NOW + 5));
+            let heard = Heard {
+                since: on,
+                by: by.collect(),
+                was_on: false,
+                ways: Vec::new(),
+            };
+            Hearsay::from([("eve".to_owned(), heard)])
+        };
+        let passed_on = through(&["lost itskey"]);
+        let itself = List::from([("eve".to_owned(), on)]);
+        let doubts = out("lost", NOW);
+        for is_first in [true, false] {
+            let mut laptop = Book::new(true, 10);
+            laptop.hear(
+                "phone",
+                &List::new(),
+                &passed_on,
+                &Doubts::default(),
+                NOW + 5,
+            );
+            if is_first {
+                laptop.hear(
+                    "phone",
+                    &itself,
+                    &Hearsay::new(),
+                    &Doubts::default(),
+                    NOW + 6,
+                );
+            }
+            laptop.doubt(&doubts, NOW + 7);
+            if !is_first {
+                laptop.hear("phone", &itself, &Hearsay::new(), &doubts, NOW + 8);
+            }
+            assert!(laptop.is("eve", NOW + 9), "{is_first}");
+
+            // The same if it came to the phone from the others, on a longer way.
+            let other = through(&["tablet itskey", "pc itskey"]);
+            let clear = ["tablet itskey", "pc itskey", "phone"].map(ToOwned::to_owned);
+            let doubts = Doubts {
+                clear: clear.into(),
+                ..doubts.clone()
+            };
+            let both = match is_first {
+                true => [&passed_on, &other],
+                false => [&other, &passed_on],
+            };
+            let mut laptop = Book::new(true, 10);
+            for one in both {
+                laptop.hear("phone", &List::new(), one, &Doubts::default(), NOW + 5);
+            }
+            laptop.hear("phone", &List::new(), both[0], &Doubts::default(), NOW + 6);
+            assert_eq!(laptop.all["eve"]["phone"].ways.len(), 1);
+            assert!(laptop.to_tell(NOW + 6).1["eve"].ways.is_empty());
+            laptop.doubt(&doubts, NOW + 7);
+            assert!(laptop.is("eve", NOW + 9), "{is_first}");
+        }
+    }
+
     /// Whoever makes a device picks its name, and this one sounds like one that was removed and is known.
     #[test]
     fn a_device_isnt_another_one_because_its_name_begins_the_same() {
@@ -378,6 +504,7 @@ mod tests {
             since,
             by: by.iter().map(|by| ((*by).to_owned(), NOW)).collect(),
             was_on: false,
+            ways: Vec::new(),
         };
         let hearsay: Hearsay = (0..20)
             .map(|one| (format!("heard{one:02}"), heard(off, &["laptop"])))
@@ -476,7 +603,12 @@ mod tests {
                 let since = said["ben"];
                 let by = vec![("phone".to_owned(), NOW)];
                 let was_on = false;
-                let carol = Heard { since, by, was_on };
+                let carol = Heard {
+                    since,
+                    by,
+                    was_on,
+                    ways: Vec::new(),
+                };
                 let hearsay = Hearsay::from([("carol".to_owned(), carol)]);
                 laptop.hear(
                     "tablet itskey",
