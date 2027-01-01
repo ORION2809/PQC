@@ -830,7 +830,11 @@ async function connect(ticket: Ticket) {
   const speaker = audiooutput && (await devices('audiooutput')).some((one) => one.deviceId === audiooutput)
   if (turn !== mine) throw { code: 'left', message: 'You hung up.' }
   const keys = new Keys()
-  const worker = new MediaWorker()
+  const worker = await opener()
+  if (turn !== mine) {
+    worker.terminate()
+    throw { code: 'left', message: 'You hung up.' }
+  }
   if (heardBefore?.call === ticket.call && heardBefore.all) worker.postMessage({ kind: 'heard before', data: heardBefore.all })
   const room = new Room({
     encryption: { keyProvider: keys, worker },
@@ -962,6 +966,12 @@ async function connect(ticket: Ticket) {
   })
   room.on(RoomEvent.TrackUnsubscribed, (track) => takeOff(track))
   room.on(RoomEvent.EncryptionError, (error, participant) => {
+    if (!error) {
+      // Not one frame, but the whole part that opens them has broken. Without it nobody hears anything.
+      if (broke.call !== ticket.call) broke = { call: ticket.call, times: 0 }
+      if (live?.room === room && broke.times++ < 3) void recover()
+      return
+    }
     console.warn('A frame couldn’t be opened', participant?.identity, error.message)
     if (participant && !participant.isLocal) {
       live?.undecodable.add(participant.identity)
@@ -1009,6 +1019,27 @@ let repairs = 0
 /** The line was gone, and the engine's own connection can hang for a minute more. A call or a message that came meanwhile
  *  would wait for that. */
 const lineIsBack = () => void run('app.wake').catch(() => {})
+
+/** How often what opens the frames has broken in one call. */
+let broke = { call: '', times: 0 }
+/** What locks and opens the frames, in a thread of its own. If that doesn't start, the call would go on without a sound. */
+async function opener() {
+  for (let times = 0; times < 3; times++) {
+    const worker = new MediaWorker()
+    const runs = await new Promise<boolean>((done) => {
+      worker.addEventListener('message', () => done(true), { once: true })
+      worker.addEventListener('error', ({ message, lineno }) => {
+        console.warn('What opens the call has broken', message, lineno)
+        done(false)
+      })
+      setTimeout(() => done(false), 10_000)
+      worker.postMessage({ kind: 'heard' })
+    })
+    if (runs) return worker
+    worker.terminate()
+  }
+  throw new Error('The call couldn’t be protected. Try again.')
+}
 
 async function recover() {
   const now = call.get()

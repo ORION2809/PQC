@@ -213,6 +213,13 @@ test('Names in scripts with vowel signs can be asked for and mentioned', () => {
   assert.equal(askedFor('@'), '')
   const rama = [{ user: '@r:x', names: ['రామ'] }], jose = [{ user: '@j:x', names: ['Jose\u0301'] }]
   assert.deepEqual(mentionedIn('@రామ వచ్చాడు', [], rama), ['@r:x'])
+  // Somebody picked the name, and wrote on with its ending, as one does in the languages of India.
+  const [ravi, kiran] = [{ user: '@v:x', names: ['రవి'] }, { user: '@k:x', names: ['రవికిరణ్'] }]
+  assert.deepEqual(mentionedIn('@రవికి చెప్పు', [ravi], [ravi]), ['@v:x'])
+  assert.deepEqual(mentionedIn('@రవికి చెప్పు', [], [ravi]), [])
+  assert.deepEqual(mentionedIn('@రవికిరణ్ వచ్చాడు', [ravi], [ravi, kiran]), ['@k:x'])
+  assert.deepEqual(mentionedIn('@Raviకి చెప్పు', [], [{ user: '@v:x', names: ['Ravi'] }]), ['@v:x'])
+  assert.deepEqual(mentionedIn('@राजेशको बताओ', [{ user: '@j:x', names: ['राजेश'] }], []), ['@j:x'])
   assert.deepEqual(mentionedIn('สวัสดี@สมชาย มาไหม', [], [{ user: '@s:x', names: ['สมชาย'] }]), ['@s:x'])
   assert.deepEqual(mentionedIn('@రాము వచ్చాడు', [], rama), [])
   assert.deepEqual(mentionedIn('@José, hi', [], jose), ['@j:x'])

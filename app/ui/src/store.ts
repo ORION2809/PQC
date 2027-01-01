@@ -930,6 +930,8 @@ listen('trust.verification', (next: Verification) => {
     else if (asksNext?.flow === next.flow) asksNext = null
     return
   }
+  // What came of the last comparison stays until it was read. The next request comes after it.
+  if (now && now.flow !== next.flow && next.step === 'asked') return void (asksNext = next)
   if (over(next) && asksNext?.flow === next.flow) asksNext = null
   // The one that waits comes as soon as nothing stands there any more.
   if (next.step === 'cancelled' && putAway.delete(next.flow)) return now && now.flow !== next.flow ? undefined : verification.set(null)

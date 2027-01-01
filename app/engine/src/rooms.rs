@@ -719,7 +719,7 @@ impl Engine {
                 let Role { room, user, admin } = parse(args)?;
                 let room = self.room(&active, &room)?;
                 // The others can have given it up meanwhile.
-                if !admin && user == room.own_user_id() && heir_now(&room, &[]).await.is_some() {
+                if !admin && user == room.own_user_id() && leaves_nobody(&room).await {
                     return Err(Error::new(
                         "only_admin",
                         "You’re the only admin now. Make somebody else one first.",
@@ -3550,6 +3550,22 @@ async fn heir_now(room: &Room, gone: &[OwnedUserId]) -> Option<OwnedUserId> {
     match after_this_one(room, gone).await {
         After::Nobody | After::AnotherAdmin => None,
         After::Heir(user) => Some(user),
+    }
+}
+
+/// Whether a group would be without an admin if this one gives the role up. Another one can leave at the same
+/// moment: they say so first, and whoever gives the role up says it too. So one of the two sees the other.
+async fn leaves_nobody(room: &Room) -> bool {
+    let gone = tokio::time::timeout(Duration::from_secs(8), Box::pin(which_admins_go(room)));
+    let gone = match gone.await {
+        Ok(Ok(gone)) => gone,
+        _ => Vec::new(),
+    };
+    match Box::pin(after_this_one(room, &gone)).await {
+        After::AnotherAdmin => false,
+        After::Heir(_) => true,
+        // Only the two of them, and the other one goes.
+        After::Nobody => !gone.is_empty(),
     }
 }
 

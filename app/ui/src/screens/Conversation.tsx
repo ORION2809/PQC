@@ -894,6 +894,7 @@ function AllOfIt({ room, details, items, sure, told, atStart, refused, writable,
   useEffect(() => () => clearTimeout(rests.current), [])
   const newestBefore = useRef(markOf(arrived))
   const lastBefore = useRef(last && keyOf(last))
+  const saidLast = useRef<string | null | undefined>('')
   const away = useRef(false)
   /** What came meanwhile wasn't on the screen either. */
   const unseen = useRef(false)
@@ -908,7 +909,10 @@ function AllOfIt({ room, details, items, sure, told, atStart, refused, writable,
     // When the last one has disappeared, an older one of theirs can be the last now. One that isn't sent yet has the time of this device.
     const wrote = last?.own && keyOf(last) !== lastBefore.current && (last.state !== 'sent' || last.at >= (newestBefore.current?.at ?? 0))
     if (wrote) {
-      setNewFrom(undefined)
+      // Whoever answers the first of many still finds the line above the ones they haven't got to.
+      // It gets another name once the server has it, and is the same message all the same.
+      if (last.transaction !== saidLast.current && !waiting(placeOf(shown, gotTo.current))) setNewFrom(undefined)
+      saidLast.current = last.transaction
       setUnsure(false)
     }
     else if (newestBefore.current && news.length && !away.current && (!inView() || !isHere() || covered || (cameAsleep(news[0].at) && slept.current !== lastSleep()))) {
@@ -919,6 +923,8 @@ function AllOfIt({ room, details, items, sure, told, atStart, refused, writable,
       slept.current = lastSleep()
       setNewFrom(keyOf(news[0]))
     }
+    // They came while someone reads further up, and the arrow goes to the first of them.
+    else if (!atEnd && newestBefore.current && news.length && !missed) setNewFrom(keyOf(news[0]))
     newestBefore.current = markOf(arrived)
     lastBefore.current = last && keyOf(last)
     if (atEnd) return

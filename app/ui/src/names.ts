@@ -254,6 +254,9 @@ export const saysNothing = (text: string) => !text.replace(UNSEEN, '').replace(/
 export const asWritten = (text: string) => saysNothing(text) ? '' : (/\n/.test(text.trim()) ? text.replace(/^(?:[^\S\n]*\n)+/, '').trimEnd() : text.trim())
 
 export type Called = { user: string; names: string[] }
+/** The scripts of India, for a pattern: there, what a name is in the sentence stands right behind it. */
+export const INDIC = ['Devanagari', 'Bengali', 'Gurmukhi', 'Gujarati', 'Oriya', 'Tamil', 'Telugu', 'Kannada', 'Malayalam', 'Sinhala'].map((one) => `\\p{Script=${one}}`).join('')
+const INDIAN = new RegExp(`^[${INDIC}]`, 'u')
 const EAST = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u
 const ENDINGS = /^(님|씨|군|양|선배|쌤|은|는|이|가|을|를|과|와|도|의|께|에게|한테|さん|さま|様|くん|君|ちゃん|先生|氏)/u
 /** A keyboard for Chinese or Japanese writes a wide one. */
@@ -317,8 +320,9 @@ export function mentionedIn(text: string, picked: Called[], people: Called[]): s
   // “@Jonas” isn't Jo.
   const names = [...whose.keys()].sort((a, b) => b.length - a.length)
   // In Korean and Japanese the polite ending, and what a name is in the sentence, stand right behind it.
+  // In India too, and there nothing but the list says where the name ends.
   const ends = (name: string, rest: string) =>
-    !/^[\p{L}\p{M}\p{N}]/u.test(rest) || (EAST.test(rest) && (!EAST.test(name.at(-1)!) || chosen.has(name) || ENDINGS.test(rest)))
+    !/^[\p{L}\p{M}\p{N}]/u.test(rest) || (INDIAN.test(rest) && (!INDIAN.test(name.at(-1)!) || chosen.has(name))) || (EAST.test(rest) && (!EAST.test(name.at(-1)!) || chosen.has(name) || ENDINGS.test(rest)))
   const found = new Set<string>()
   const lower = plainAt(text).normalize('NFC').toLowerCase()
   for (let at = lower.indexOf('@'); at >= 0; at = lower.indexOf('@', at + 1)) {

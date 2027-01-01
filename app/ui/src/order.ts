@@ -31,6 +31,8 @@ export function queueOf(command: string, args: { room?: string; user?: string; d
   if (SAID.has(command)) return args.room
   // Taking a reaction back waits for the server. Nothing else waits for that, no other reaction either.
   if (command === 'timeline.react') return `react ${args.room} ${args.event ?? args.transaction ?? ''} ${args.key ?? ''}`
+  // “Writes …” that comes after the message would stand there for half a minute.
+  if (command === 'timeline.typing') return `typing ${args.room}`
   // Drafts have a queue of their own: they're saved while a message is still on its way.
   return command === 'timeline.save_draft' ? `draft ${args.room}` : null
 }

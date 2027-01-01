@@ -532,7 +532,14 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
     }
     // It closes one thing at a time.
     if (event.key === 'Escape' && emoji) return setEmoji(false)
-    if (event.key === 'Escape' && editing) onEditing(null)
+    if (event.key === 'Escape' && editing) {
+      // The same key closes the emojis and the names, and one press too many would throw the new words away. “Stop” does.
+      if (editing.kind === 'edit' && text.trim() && text !== editing.item.text) {
+        keepChange(nameOfItem(asItIs ?? editing.item), room.id, text, editing.item.text ?? '', mentions.current)
+        say(CHANGE_WAITS)
+      }
+      onEditing(null)
+    }
     // On a phone, Enter makes a new line and the button sends.
     if (event.key === 'Enter' && !event.shiftKey && !matchMedia('(pointer: coarse)').matches) {
       event.preventDefault()
@@ -708,6 +715,9 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
             aria-controls={suggestions.length ? 'suggestions' : undefined}
             aria-activedescendant={suggestions.length ? `suggestion-${choice}` : undefined}
             onFocus={() => { spot.current = { text: '', at: 0 } }}
+            // The names go with the cursor. Another window in front takes nothing away.
+            onBlur={() => document.hasFocus() && setAsking(null)}
+            onSelect={({ currentTarget: { value, selectionStart: at } }) => asking && value === text && (at <= asking.start || at > asking.start + 1 + asking.word.length) && setAsking(null)}
           />
           <IconButton icon={Smile} label="Emoji" onClick={() => setEmoji(!emoji)} aria-expanded={emoji} />
         </div>
