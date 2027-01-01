@@ -701,7 +701,7 @@ await step(['V3', 'P5'], 'In a call, only the person can switch on their microph
   }
   // Someone in the chat says that there's an older call. The app goes there by itself.
   const ask = (path, body, token, method = 'PUT') => fetch(`${FRONT}/_matrix/client/v3/${path}`, { method, headers: token ? { authorization: `Bearer ${token}` } : {}, body: JSON.stringify(body) }).then((answer) => answer.json())
-  const { access_token, user_id, device_id } = await ask('login', { type: 'm.login.password', identifier: { type: 'm.id.user', user: `tomas${id}` }, password: PASS }, null, 'POST')
+  const { access_token, user_id, device_id } = await ask('login', { type: 'm.login.password', identifier: { type: 'm.id.user', user: `tomas${id}` }, password: PASS, device_id: 'BYHAND1' }, null, 'POST')
   const place = `rooms/${encodeURIComponent(await M.evaluate(() => history.state.chat))}/state/org.matrix.msc3401.call.member/${encodeURIComponent(`_${user_id}_${device_id}_m.call`)}`
   await ask(place, { application: 'm.call', call_id: '', scope: 'm.room', device_id, expires: 14_400_000, created_ts: Date.now() - 60_000, 'io.github.orion2809.call': 'another' }, access_token)
   await wait(3000)
@@ -1124,7 +1124,7 @@ await step(['C7', 'P5'], 'Someone removed from the group gets nothing that is wr
 await step(['C7', 'P5'], 'Someone whom the server puts into a group gets nothing until a person decides', async () => {
   // What a server would do by itself. Here someone's password does it, past the app.
   const api = async (path, body, token) => (await fetch(`${FRONT}/_matrix/client/v3/${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...(token && { authorization: `Bearer ${token}` }) }, body: JSON.stringify(body) })).json()
-  const { access_token: token } = await api('login', { type: 'm.login.password', identifier: { type: 'm.id.user', user: `mira${id}` }, password: PASS })
+  const { access_token: token } = await api('login', { type: 'm.login.password', identifier: { type: 'm.id.user', user: `mira${id}` }, password: PASS, device_id: 'BYHAND1' })
   // The row of the open chat, because what the browser's history says is the one that was opened first.
   const room = await M.locator('.chat-row[aria-current=true]').getAttribute('data-room')
   const put = await api(`rooms/${encodeURIComponent(room)}/invite`, { user_id: address('tomas') }, token)
@@ -1520,7 +1520,7 @@ await step(['P5', 'C2'], 'Someone whom the server slips into a chat for two is s
   await M.locator('.chat-row', { has: M.locator('b', { hasText: 'Tomás Reyes' }) }).click()
   // What a server would do by itself. Here someone's password does it, past the app.
   const api = async (path, body, token) => (await fetch(`${FRONT}/_matrix/client/v3/${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...(token && { authorization: `Bearer ${token}` }) }, body: JSON.stringify(body) })).json()
-  const { access_token: token } = await api('login', { type: 'm.login.password', identifier: { type: 'm.id.user', user: `mira${id}` }, password: PASS })
+  const { access_token: token } = await api('login', { type: 'm.login.password', identifier: { type: 'm.id.user', user: `mira${id}` }, password: PASS, device_id: 'BYHAND1' })
   const direct = await (await fetch(`${FRONT}/_matrix/client/v3/user/${encodeURIComponent(address('mira'))}/account_data/m.direct`, { headers: { authorization: `Bearer ${token}` } })).json()
   const [room] = direct[address('tomas')]
   await api(`rooms/${encodeURIComponent(room)}/invite`, { user_id: address('ines') }, token)
