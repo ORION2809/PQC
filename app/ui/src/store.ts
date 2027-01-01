@@ -171,7 +171,8 @@ const noteLeftOver = (room: string, text: string) =>
 let saving: { room: string; timer: number } | null = null
 /** What was sent, but the engine doesn't have yet. It's saved in front of the draft, for whoever closes the app at that moment. */
 const onItsWay = new Map<string, string[]>()
-const toKeep = (room: string) => [...(onItsWay.get(room) ?? []), drafts.get(room) ?? ''].filter(Boolean).join('\n')
+/** After the lock or a start only the chat itself knows what was written. */
+const toKeep = (room: string) => [...(onItsWay.get(room) ?? []), draftOf(room)].filter(Boolean).join('\n')
 /** Chats whose draft is being saved. The value says that it changed since. */
 const beingSaved = new Map<string, boolean>()
 /** One at a time, and the next one with the newest words: whoever writes quickly doesn't wait for all that is out of date. */
@@ -209,7 +210,9 @@ export async function handOver(room: string, words: string, send: () => Promise<
     saving = null
   }
   saveDraft(room)
+  const now = life
   const sent = await send()
+  if (life !== now) return sent
   const left = onItsWay.get(room) ?? []
   const at = left.indexOf(words)
   if (at >= 0) onItsWay.set(room, left.filter((_, index) => index !== at))

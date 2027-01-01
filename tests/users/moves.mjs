@@ -825,7 +825,7 @@ export const MOVES = {
       ? { size: c.dice.pick(['phone', 'desktop', 'tablet'].filter((one) => one !== g.size)), way: c.dice.pick(['key', 'device']) } : null),
     async go(g, { size, way }, c) {
       hooks.bought = (hooks.bought ?? 0) + 1
-      const before = new Set(((await g.rooms()) ?? []).filter((one) => !one.invited).map((one) => one.id))
+      const before = new Set(((await g.rooms()) ?? []).filter((one) => !one.invited && !one.over).map((one) => one.id))
       await g.home()
       const one = await c.another(g.owner, size, `${g.owner.id}-${size}`, way === 'key')
       if (way === 'device') {

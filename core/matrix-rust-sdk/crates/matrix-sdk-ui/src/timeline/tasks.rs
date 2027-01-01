@@ -258,14 +258,18 @@ pub(in crate::timeline) async fn room_event_cache_updates_task(
                 // subscriber in one step. The old subscriber would still
                 // deliver the buffered updates that caused the lag, which are
                 // already part of the reloaded events.
-                let (initial_events, new_subscriber) = match room_event_cache.subscribe().await {
-                    Ok(pair) => pair,
-                    Err(err) => {
-                        error!(
-                            ?err,
-                            "Failed to replace the initial remote events in the event cache"
-                        );
-                        break;
+                // Not part of the upstream SDK, where the task ends if that fails once,
+                // and the open chat stands still: it's tried again until it works.
+                let (initial_events, new_subscriber) = loop {
+                    match room_event_cache.subscribe().await {
+                        Ok(pair) => break pair,
+                        Err(err) => {
+                            error!(
+                                ?err,
+                                "Failed to replace the initial remote events in the event cache"
+                            );
+                            matrix_sdk::sleep::sleep(std::time::Duration::from_secs(2)).await;
+                        }
                     }
                 };
 

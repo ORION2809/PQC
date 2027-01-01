@@ -670,3 +670,6 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 836 | While somebody records a voice message, an incoming call only knocks softly | The melody was heard over their words |
 | 837 | “Archive” counts at once on all devices, as “Mute” does (812). The server’s tag for other apps follows when it can | On a bad line nothing happened for a minute, and without a connection it said only that the server can’t be reached |
 | 838 | With large text the list of chats and the details get no more than a part of the window, and an iPhone on its side scrolls what doesn’t fit above its keyboard. Nothing changes at the usual size | The box for writing had no room left on a laptop or an iPad, and “Send” lay under the keyboard |
+| 839 | There’s one question at a time about people who joined since. If another change needs it too, the app says that the first one wasn’t sent, and keeps its words | The first change was gone without a word |
+| 840 | “Decline” counts as long as the app still looks for the caller, also after “Answer” | They were in the call a moment later, with the microphone on |
+| 841 | What was sent, and can’t be noted because the disk is full, isn’t sent again: only the note is tried again | A photo went out over and over, and used up what somebody pays for their connection |

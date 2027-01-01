@@ -345,6 +345,8 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
           decided.current = false
           setNewcomers(null)
         } })
+        // Another change still waits for its answer. There's room for one question.
+        unasked.current?.()
         return ask(newcomers)
       }
       if (answer) return

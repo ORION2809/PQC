@@ -310,10 +310,15 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
   const [renaming, setRenaming] = useState<Device | null>(null)
   const [approving, setApproving] = useState<string | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
+  const newest = useRef(0)
   const load = useCallback(() => {
+    const mine = ++newest.current
     setProblem(null)
-    return run<{ devices: Device[] }>('trust.devices').then(({ devices }) => setList(devices), (error) => setProblem(words(error)))
+    return run<{ devices: Device[] }>('trust.devices').then(({ devices }) => { if (mine === newest.current) setList(devices) }, (error) => { if (mine === newest.current) setProblem(words(error)) })
   }, [])
+  const here = useHere()
+  const open = useRef(removing)
+  open.current = removing
   const seen = useStore(identities)
   // Whoever opened this without a connection sees the list once there is one.
   const online = useStore(connection) !== 'offline'
@@ -347,7 +352,8 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
       </OneField>}
       {removing && <OneField title={`Remove ${removing.name || 'this device'}?`} label="Your password" action="Remove" secret danger onDone={async (password) => {
         if (password !== null) {
-          if (!(await attempt(run('trust.remove_device', { device: removing.id, password }).then(() => true, notTheirs)))) return
+          const name = removing.name ? `“${removing.name}”` : 'The device'
+          if (!(await attempt(run('trust.remove_device', { device: removing.id, password }).then(() => true, late(() => !here.current || open.current !== removing, `${name} isn’t removed.`))))) return
           say('Removed')
         }
         setRemoving((now) => (now === removing ? null : now))
@@ -361,6 +367,20 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
   )
 }
 
+/** Whether the page still stands there, for what fails after somebody has gone on. */
+function useHere() {
+  const here = useRef(true)
+  useEffect(() => { here.current = true; return () => void (here.current = false) }, [])
+  return here
+}
+/** What went wrong, and with what: by then somebody can be busy with something else. */
+const late = (isGone: () => boolean, what: string) => (error: unknown) => {
+  try {
+    return notTheirs(error)
+  } catch (one) {
+    throw isGone() ? { code: code(one), message: `${what} ${words(one)}` } : one
+  }
+}
 /** Nobody was asked for a username here. */
 const notTheirs = (error: unknown) => {
   throw code(error) === 'wrong_password' ? { code: 'wrong_password', message: 'That isn’t your password.' } : error
@@ -549,9 +569,11 @@ function BlockedPage() {
   const [busy, setBusy] = useState<string[]>([])
   const online = useStore(connection) !== 'offline'
   const [problem, setProblem] = useState<string | null>(null)
+  const newest = useRef(0)
   const load = useCallback(() => {
+    const mine = ++newest.current
     setProblem(null)
-    return run<{ people: string[] }>('people.blocked').then(({ people }) => setPeople(people), (error) => setProblem(words(error)))
+    return run<{ people: string[] }>('people.blocked').then(({ people }) => { if (mine === newest.current) setPeople(people) }, (error) => { if (mine === newest.current) setProblem(words(error)) })
   }, [])
   useEffect(() => void load(), [load, online])
   if (!people) return problem ? <NotLoaded problem={problem} again={load} /> : <span className="spinner" />
@@ -562,7 +584,7 @@ function BlockedPage() {
         <PersonRow key={user} person={{ user_id: user, name: null, avatar: null }} end={busy.includes(user) ? <span className="spinner" /> : <span className="link">Unblock</span>} onClick={async () => {
           if (busy.includes(user)) return
           setBusy((all) => [...all, user])
-          if (await attempt(run('people.block', { user, on: false }).then(() => true))) setPeople((all) => all!.filter((one) => one !== user))
+          if (await attempt(run('people.block', { user, on: false }).then(() => true))) ++newest.current && setPeople((all) => all!.filter((one) => one !== user))
           setBusy((all) => all.filter((one) => one !== user))
         }} />
       ))}
@@ -572,6 +594,8 @@ function BlockedPage() {
 
 function AccountPage() {
   const [asking, setAsking] = useState<null | 'proof' | 'recovery' | 'seen' | 'delete'>(null)
+  const deletes = useRef(asking)
+  deletes.current = asking
   const [old, setOld] = useState('')
   const [next, setNext] = useState('')
   const [again, setAgain] = useState('')
@@ -624,7 +648,7 @@ function AccountPage() {
       {asking === 'delete' && (
         <OneField title="Delete your account?" label="Your password" action="Delete for good" secret danger onDone={async (password) => {
           if (password === null) return setAsking(null)
-          if (!(await attempt(run('account.delete', { password }).then(() => true, notTheirs)))) return
+          if (!(await attempt(run('account.delete', { password }).then(() => true, late(() => !here.current || deletes.current !== 'delete', 'Your account isn’t deleted.'))))) return
           say('Your account is deleted.')
           setAsking(null)
         }}>

@@ -127,16 +127,24 @@ impl Engine {
             {
                 let Some(active) = weak.upgrade() else { return };
                 // The app ended before it was done with these.
-                let unseen = cache.rooms_with_unseen_events().await;
+                let mut unseen = cache.rooms_with_unseen_events().await;
                 let store = active.client.state_store();
                 if matches!(store.get_custom_value(LOOKED).await, Ok(None)) {
                     if engine.look_at_everything(&active).await {
                         let _ = store.set_custom_value(LOOKED, vec![1]).await;
                     }
                 } else {
-                    for room in unseen.iter().filter_map(|id| active.client.get_room(id)) {
-                        engine.look_at_all_of(&active, &room).await;
+                    let mut read = Vec::new();
+                    for id in unseen {
+                        let room = active.client.get_room(&id);
+                        if let Some(room) = room
+                            && !engine.look_at_all_of(&active, &room).await
+                        {
+                            continue;
+                        }
+                        read.push(id);
                     }
+                    unseen = read;
                 }
                 // Otherwise the next start looks at them again.
                 if active.save_endings().await {
@@ -181,14 +189,18 @@ impl Engine {
                     // the chats that it belongs to are known.
                     Err(RecvError::Lagged(_)) => {
                         stored = cache.subscribe_to_stored_events();
-                        let rooms = cache.rooms_not_seen_yet().await;
-                        for (id, _) in &rooms {
-                            if let Some(room) = active.client.get_room(id) {
-                                engine.look_at_all_of(&active, &room).await;
+                        let mut read = Vec::new();
+                        for (id, batches) in cache.rooms_not_seen_yet().await {
+                            // What couldn't be read is looked at again after the next start.
+                            if let Some(room) = active.client.get_room(&id)
+                                && !engine.look_at_all_of(&active, &room).await
+                            {
+                                continue;
                             }
+                            read.push((id, batches));
                         }
                         if active.save_endings().await {
-                            for (id, batches) in rooms {
+                            for (id, batches) in read {
                                 cache.has_seen_batches(&id, batches).await;
                             }
                         }

@@ -1144,7 +1144,7 @@ impl RoomSendQueue {
             match Self::handle_request(&room, queued_request, cancel_upload_rx, http_progress).await
             {
                 Ok((Some(parent_key), encryption_info, _place)) => match queue
-                    .mark_as_sent(&txn_id, parent_key.clone())
+                    .mark_as_sent_however_long(&txn_id, &parent_key, &is_dropping)
                     .await
                 {
                     Ok(()) => match parent_key {
@@ -2160,6 +2160,31 @@ impl QueueStorage {
             .collect())
     }
 
+    /// Not part of the upstream SDK: what is sent stays the first one in the
+    /// queue as long as that can't be stored, and would be sent again right
+    /// away. A file would be uploaded over and over while the disk is full.
+    async fn mark_as_sent_however_long(
+        &self,
+        transaction_id: &TransactionId,
+        parent_key: &SentRequestKey,
+        is_dropping: &AtomicBool,
+    ) -> Result<(), RoomSendQueueStorageError> {
+        let mut wait = STORE_ERROR_BACKOFF;
+        loop {
+            match self.mark_as_sent(transaction_id, parent_key.clone()).await {
+                Err(RoomSendQueueStorageError::ClientShuttingDown) => {
+                    return Err(RoomSendQueueStorageError::ClientShuttingDown);
+                }
+                Err(error) if !is_dropping.load(Ordering::SeqCst) => {
+                    warn!(txn_id = %transaction_id, "couldn't store that a request was sent, trying again: {error}");
+                    matrix_sdk_common::sleep::sleep(wait).await;
+                    wait = (wait * 2).min(Duration::from_secs(30));
+                }
+                done => return done,
+            }
+        }
+    }
+
     /// Marks a request pushed with [`Self::push`] and identified with the given
     /// transaction id as sent, by removing it from the local queue.
     async fn mark_as_sent(
@@ -2169,9 +2194,10 @@ impl QueueStorage {
     ) -> Result<(), RoomSendQueueStorageError> {
         // Keep the lock until we're done touching the storage.
         let mut guard = self.store.lock().await;
-        let was_being_sent = guard.being_sent.take();
 
-        let prev_txn = was_being_sent.as_ref().map(|info| info.transaction_id.as_ref());
+        // It counts as being sent until that's stored: see
+        // `mark_as_sent_however_long`.
+        let prev_txn = guard.being_sent.as_ref().map(|info| info.transaction_id.as_ref());
         if prev_txn != Some(transaction_id) {
             error!(
                 ?prev_txn,
@@ -2192,6 +2218,8 @@ impl QueueStorage {
         if !removed {
             warn!(txn_id = %transaction_id, "request marked as sent was missing from storage");
         }
+
+        guard.being_sent.take();
 
         self.thumbnail_file_sizes.lock().remove(transaction_id);
         self.forget_tries(store, transaction_id).await;

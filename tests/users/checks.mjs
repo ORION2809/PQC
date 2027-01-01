@@ -299,6 +299,8 @@ export async function check({ world, book, people, note, shots }) {
     for (const g of one.gadgets) lists.push([g.name, new Map(((await g.rooms().catch(() => null)) ?? []).map((line) => [line.id, line]))])
     for (const room of new Set(lists.flatMap(([, list]) => [...list.keys()]))) {
       const where = lists.filter(([, list]) => list.has(room)).map(([name]) => name)
+      // A group that somebody is out of stays readable where it was, and a device that came later never gets it.
+      if (where.length < lists.length && lists.every(([, list]) => list.get(room)?.over ?? true)) continue
       if (where.length < lists.length) { add('chat-not-everywhere', 'A chat is in the list of only some of a person’s devices', { room, device: where[0], seen: { in: where, notIn: lists.filter(([, list]) => !list.has(room)).map(([name]) => name), line: lists.find(([, list]) => list.has(room))[1].get(room) } }); continue }
       for (const what of ['invited', 'pinned', 'muted', 'archived', 'marked_unread', 'unread']) {
         const all = lists.map(([name, list]) => [name, list.get(room)[what] || false])

@@ -205,7 +205,10 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
     return () => clearTimeout(timer)
   }, [below])
 
+  const answers = useRef(false)
   const answer = async (video: boolean) => {
+    if (answers.current) return
+    answers.current = true
     // Just after the start the list of chats can still be on its way.
     for (let tries = 0; !rooms.get() && tries < 50; tries++) await new Promise((then) => setTimeout(then, 100))
     const room = rooms.get()?.find((one) => one.id === ring.room)
@@ -216,6 +219,8 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
       const { members } = await run<{ members: { user: string }[] }>('calls.members', { room: ring.room }).catch(() => ({ members: null }))
       there = !members || members.some(({ user }) => user === ring.from || (room?.direct === false && user !== ring.me))
     }
+    // Declined meanwhile, here or elsewhere, or it has stopped.
+    if (!ringing.get().includes(ring)) return
     stopRinging(ring)
     if (!there) return say('The call is over.')
     if (!room) return say('This call can’t be answered here.', 'error')

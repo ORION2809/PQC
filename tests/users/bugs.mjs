@@ -10669,6 +10669,48 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !seen.archived, seen }
     },
   },
+  B814: {
+    words: 'The app was closed with a half-written message, and after the next start somebody only presses “Reply”: the words are deleted on the disk, and gone after the next close',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ben.owner, [ann.owner], `Half written ${Date.now() % 1000}`), seen = {}, text = `to answer ${Date.now()}`; await ann.enter(room); await ask(ben, 'timeline.send', { room, text, mentions: [] }); const event = await until(async () => (await ann.messages()).find((one) => one.text === text)?.event, 15_000); if (!event) return { there: null, seen: 'it didn’t come' }
+      const again = async () => { await ann.crash(); await until(async () => (await ann.look()).heading === 'home'); await ann.enter(room); await until(async () => (await ann.messages()).some((one) => one.event === event), 15_000); await wait(800); return ann.field.inputValue() }
+      await ann.field.fill('half of it'); await wait(1500); seen.first = await again(); await ann.menu(event, 'Reply'); await wait(1500); seen.then = await again(); await ann.field.fill(''); await wait(800); await ann.home()
+      return { there: seen.first === 'half of it' ? seen.then !== 'half of it' : null, seen }
+    },
+  },
+  B815: {
+    words: 'Two messages are changed in a group that somebody joined since: the question about the second one takes the place of the first one, and that change is gone without a word',
+    async run({ ann, ben, cleo }, c) {
+      const room = await c.together(ann.owner, [ben.owner], `Twice asked ${Date.now() % 1000}`), seen = {}; await ann.enter(room); for (const text of ['first as it was', 'second as it was']) await ask(ann, 'timeline.send', { room, text, mentions: [] })
+      const find = (text) => until(async () => (await ann.messages()).find((one) => one.text === text && one.event)?.event, 15_000), one = await find('first as it was'), two = await find('second as it was'); if (!one || !two) return { there: null, seen: 'not sent' }
+      await ask(ann, 'rooms.invite', { room, user: cleo.owner.user }); await until(async () => (await cleo.rooms())?.find((one) => one.id === room), 20_000); await ask(cleo, 'rooms.accept', { room }); await until(async () => (await ask(ann, 'rooms.info', { room })).people?.some((one) => one.user_id === cleo.owner.user && !one.invited), 20_000); await wait(2500)
+      const change = async (event, text) => { await ann.menu(event, 'Edit'); await ann.field.fill(text); await ann.page.keyboard.press('Enter') }
+      // The question waits as long as somebody writes.
+      const engine = await tamper(ann, { 'timeline.edit': { hold: true } }); await change(one, 'first, better'); await ann.menu(two, 'Edit'); await wait(300); await ann.field.fill('second, bette'); await ann.field.press('r'); await engine.honest(); await ann.field.press('!'); await wait(300); seen.early = await ann.page.getByRole('dialog').count(); await ann.field.press('Enter'); let said = ''; await until(async () => (said ||= (await ann.look()).toasts.map((one) => one.text).find((one) => /change wasn’t sent/.test(one)) ?? ''), 4000, 150); seen.said = said
+      seen.asks = Boolean(await until(async () => await ann.page.getByRole('dialog', { name: /^Send it to / }).or(ann.page.getByRole('alertdialog', { name: /^Send it to / })).count(), 12_000)); await ann.page.keyboard.press('Escape'); await wait(500); await ann.field.fill(''); await ann.home()
+      return { there: !seen.early && seen.asks ? !said : null, seen }
+    },
+  },
+  B816: {
+    words: 'The disk gets full while a photo goes out: it’s uploaded over and over, without a pause',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ann.owner, [ben.owner], `No space ${Date.now() % 1000}`), seen = {}, { line } = ann.engine, before = line.counts.uploads ?? 0; await ann.enter(room)
+      await ann.page.getByTestId('files').setInputFiles(file(c, 'photo', 'space1')); await ann.page.getByRole('dialog').getByLabel('Caption').fill('no space')
+      try { line.late = { path: /\/media\/.*\/upload(\?|$)/, ms: 3000 }; await ann.page.getByRole('dialog').getByRole('button', { name: 'Send', exact: true }).click(); await until(async () => (line.counts.uploads ?? 0) > before, 10_000, 50); await wait(500); ann.engine.fullDisk(true); await wait(12_000); line.late = null; await wait(3000); seen.uploads = (line.counts.uploads ?? 0) - before } finally { line.late = null; ann.engine.fullDisk(false) }
+      seen.came = Boolean(await until(async () => (await ask(ben, 'timeline.open', { room })).items?.some((one) => one.file), 60_000)); await ann.home()
+      return { there: seen.uploads ? seen.uploads > 4 || !seen.came : null, seen }
+    },
+  },
+  B817: {
+    words: 'Somebody presses “Answer” and then “Decline”, while the app still looks for the caller: they’re in the call a moment later, and the one before is over',
+    async run({ ann, ben, cleo, pair }, c) {
+      const seen = {}, other = await c.together(cleo.owner, [ann.owner], `Calls too ${Date.now() % 1000}`); await ann.enter(pair); await ann.button('Voice call').first().click(); await ben.button('Answer').first().click({ timeout: 30_000 }); await wait(2500)
+      await cleo.enter(other); const engine = await tamper(ann, { 'calls.members': { hold: true } }); await cleo.button('Voice call').first().click()
+      await ann.button('Answer').first().click({ timeout: 30_000 }); await until(() => engine.held(), 5000, 100); await wait(300); seen.held = await engine.held(); await ann.button('Decline').first().click({ timeout: 5000 }); await wait(300); await engine.honest(); await wait(3000); seen.call = await ann.page.locator('section.call').getAttribute('aria-label', { timeout: 2000 }).catch(() => null)
+      for (const g of [ann, ben, cleo]) await g.button('Leave the call').first().click({ timeout: 4000 }).catch(() => {}); await wait(1000); await ann.home()
+      return { there: seen.held ? !/Ben/.test(seen.call ?? '') : null, seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })
