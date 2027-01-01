@@ -31,7 +31,8 @@ use tokio::sync::broadcast;
 
 use crate::{
     Active, Engine, Result,
-    clock::{heard_at, to_sign},
+    clock::{is_to_come, to_sign, words_until},
+    looks,
 };
 
 const NAME: &str = "io.github.orion2809.name";
@@ -129,10 +130,59 @@ pub(crate) fn news() -> broadcast::Receiver<(OwnedUserId, OwnedUserId)> {
 /// The names that each account on this device has heard.
 static HEARD: LazyLock<RwLock<HashMap<OwnedUserId, Names>>> = LazyLock::new(Default::default);
 
+/// The same by what they look like, until somebody has a new one.
+type ByLooks = HashMap<Arc<str>, BTreeSet<OwnedUserId>>;
+static BY_LOOKS: LazyLock<RwLock<HashMap<OwnedUserId, Arc<ByLooks>>>> =
+    LazyLock::new(Default::default);
+/// Whom the chats for two are with, and what their names look like.
+static CONTACTS: LazyLock<RwLock<HashMap<OwnedUserId, HashMap<OwnedUserId, Arc<str>>>>> =
+    LazyLock::new(Default::default);
+
+/// The user has a chat for two with somebody of that name.
+pub(crate) fn note_contact(own: &UserId, contact: &UserId, name: &str) {
+    let name = looks::fold(name);
+    let is_known = |all: &HashMap<_, HashMap<OwnedUserId, Arc<str>>>| {
+        all.get(own).and_then(|all| all.get(contact)) == Some(&name)
+    };
+    if !is_known(&CONTACTS.read().expect("not poisoned")) {
+        let mut all = CONTACTS.write().expect("not poisoned");
+        let all = all.entry(own.to_owned()).or_default();
+        all.insert(contact.to_owned(), name);
+    }
+}
+
+/// Whether a name looks like the one of somebody else with whom the user has a chat for two.
+pub(crate) fn is_of_a_contact(own: &UserId, user: &UserId, name: &str) -> bool {
+    let name = looks::fold(name);
+    let all = CONTACTS.read().expect("not poisoned");
+    let mut all = all.get(own).into_iter().flatten();
+    all.any(|(contact, theirs)| contact != user && *theirs == name)
+}
+
+/// Whether anybody else whom this user has ever heard from, in whatever group, is called like that.
+pub(crate) fn is_of_somebody_else(own: &UserId, user: &UserId, name: &str) -> bool {
+    let known = BY_LOOKS.read().expect("not poisoned").get(own).cloned();
+    let by_looks = known.unwrap_or_else(|| {
+        let mut by_looks = ByLooks::new();
+        // Held until it's there, so that no newer name is missing in it.
+        let mut all = BY_LOOKS.write().expect("not poisoned");
+        let heard = HEARD.read().expect("not poisoned");
+        for (user, said) in heard.get(own).into_iter().flatten() {
+            let users = by_looks.entry(looks::fold(&said.name)).or_default();
+            users.insert(user.clone());
+        }
+        let by_looks = Arc::new(by_looks);
+        all.insert(own.to_owned(), by_looks.clone());
+        by_looks
+    });
+    let all = by_looks.get(&looks::fold(name));
+    all.is_some_and(|all| all.iter().any(|one| one != user))
+}
+
 /// Whether that is news.
 fn hear(names: &mut Names, user: &UserId, said: Said, now: u64) -> bool {
     let name: String = said.name.trim().chars().take(LONGEST).collect();
-    if name.is_empty() || said.at > now.saturating_add(CLOCKS_DIFFER) {
+    if crate::timeline::says_nothing(&name) || said.at > now.saturating_add(CLOCKS_DIFFER) {
         return false;
     }
     let (name_at, picture_at) = (said.name_since(), said.picture_since());
@@ -144,7 +194,9 @@ fn hear(names: &mut Names, user: &UserId, said: Said, now: u64) -> bool {
         name,
         picture,
     };
-    let Some(before) = names.get(user) else {
+    // One from days to come was believed by mistake, and nothing would ever come after it.
+    let is_right = |before: &&Said| before.at <= now.saturating_add(CLOCKS_DIFFER);
+    let Some(before) = names.get(user).filter(is_right) else {
         names.insert(user.to_owned(), said);
         return true;
     };
@@ -193,6 +245,8 @@ pub(crate) async fn start(client: &Client) -> Result<()> {
     let mut heard = HEARD.write().expect("not poisoned");
     // What came while this was read stays.
     heard.entry(own.to_owned()).or_insert(names);
+    drop(heard);
+    BY_LOOKS.write().expect("not poisoned").remove(own);
     Ok(())
 }
 
@@ -200,6 +254,8 @@ pub(crate) async fn start(client: &Client) -> Result<()> {
 pub(crate) fn forget(own: &UserId) {
     HEARD.write().expect("not poisoned").remove(own);
     OF_GROUPS.write().expect("not poisoned").remove(own);
+    BY_LOOKS.write().expect("not poisoned").remove(own);
+    CONTACTS.write().expect("not poisoned").remove(own);
 }
 
 async fn note(client: &Client, user: &UserId, said: Said) -> Result<bool> {
@@ -216,11 +272,12 @@ async fn note(client: &Client, user: &UserId, said: Said) -> Result<bool> {
         let Some(names) = heard.get_mut(own) else {
             return Ok(false);
         };
-        let is_news = hear(names, user, said, heard_at());
+        let is_news = hear(names, user, said, words_until());
         // Nearly always it's what everyone knows, and the list holds all people ever heard of.
         (is_news, is_news.then(|| names.clone()))
     };
     if let Some(names) = &news {
+        BY_LOOKS.write().expect("not poisoned").remove(own);
         if user == own
             && let Some(said) = names.get(own)
         {
@@ -356,7 +413,7 @@ fn says_nothing_new(own: &UserId, user: &UserId, said: &Said) -> bool {
         return false;
     };
     let mut names = Names::from([(user.to_owned(), before.clone())]);
-    hear(&mut names, user, said.clone(), heard_at());
+    hear(&mut names, user, said.clone(), words_until());
     names.get(user).is_some_and(|now| {
         now.name == before.name
             && now.picture == before.picture
@@ -376,7 +433,8 @@ pub(crate) fn heard_by(own: &UserId, user: &UserId) -> Option<String> {
 
 fn said_by(own: &UserId, user: &UserId) -> Option<Said> {
     let heard = HEARD.read().expect("not poisoned");
-    heard.get(own)?.get(user).cloned()
+    let said = heard.get(own)?.get(user).cloned();
+    said.filter(|said| !is_to_come(said.at))
 }
 
 /// What a person looks like: as they said themselves, or else as the server says.

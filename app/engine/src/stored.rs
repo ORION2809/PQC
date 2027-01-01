@@ -24,7 +24,7 @@ use tokio::sync::broadcast::error::RecvError;
 
 use crate::{
     Active, Engine,
-    disappearing::{edits_of, is_deleted, is_deleted_here, is_over, now, on_this_device},
+    disappearing::{edits_of, is_deleted, is_deleted_here, is_over, on_this_device},
 };
 
 /// The server has no files of older messages.
@@ -253,7 +253,8 @@ impl Engine {
         if event.encryption_info().is_some()
             && !is_over(raw)
             && let Ok(message) = raw.deserialize_as_unchecked::<OriginalSyncRoomMessageEvent>()
-            && now().saturating_sub(message.origin_server_ts.get().into()) < FILES_LAST
+            && crate::clock::surely_now().saturating_sub(message.origin_server_ts.get().into())
+                < FILES_LAST
         {
             self.keep_files_of(active, &message, room).await;
         }

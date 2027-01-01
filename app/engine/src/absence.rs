@@ -15,6 +15,8 @@ use crate::{
 };
 
 const LAST_ONLINE: &[u8] = b"nacre.last_online";
+/// The same by the clock of this device and by the server's, each for itself.
+const LAST_BY_BOTH: &[u8] = b"nacre.absence.both";
 /// From when until when this device was away, while it isn't known yet how long the server keeps messages.
 const AWAY: &[u8] = b"nacre.away";
 const ABSENCES: &[u8] = b"nacre.absences";
@@ -42,6 +44,16 @@ fn absence(last: u64, now: u64, days: u32) -> Option<Absence> {
         to,
         days,
     })
+}
+
+/// Since when this device was away, if one of the clocks says that it was for long.
+fn long_ago(before: Option<(u64, u64)>, now: (u64, u64)) -> Option<u64> {
+    let (here, there) = before?;
+    // Nothing if the server hadn't told the time by then.
+    let is_known = there > 0;
+    let is_long =
+        now.0.saturating_sub(here) > LONG || is_known && now.1.saturating_sub(there) > LONG;
+    is_long.then_some(if is_known { here.min(there) } else { here })
 }
 
 impl Engine {
@@ -98,7 +110,11 @@ impl Engine {
         let last = last.and_then(|last| serde_json::from_slice::<u64>(&last).ok());
         // Both clocks have to say so. The one here can be set to any day for a moment, and the server
         // could explain with it why messages are missing.
-        let Some(there) = crate::clock::there_for_sure() else {
+        let there = crate::clock::there_for_sure();
+        let latest = there.unwrap_or(0).max(crate::clock::latest());
+        self.ask_if_either_says_so(active, last, (now(), latest))
+            .await;
+        let Some(there) = there else {
             return;
         };
         let now = now().min(there);
@@ -127,6 +143,34 @@ impl Engine {
             tracing::warn!(
                 "It isn't known yet what the server has kept, it's asked again: {error}"
             );
+        }
+    }
+
+    /// The server could tell a time that goes on by less than a day with each connection, until it's today again. So
+    /// for asking the other devices it's enough if one of the clocks says that it was long. That shows nothing and
+    /// costs them an answer.
+    async fn ask_if_either_says_so(&self, active: &Active, last: Option<u64>, now: (u64, u64)) {
+        let store = active.client.state_store();
+        let before = store.get_custom_value(LAST_BY_BOTH).await.ok().flatten();
+        let before = before.and_then(|one| serde_json::from_slice::<(u64, u64)>(&one).ok());
+        if let Some(since) = long_ago(before, now) {
+            let since = last.map_or(since, |last| last.min(since));
+            if let Err(error) = crate::own::note_absence(&active.client, since).await {
+                return tracing::warn!("The other devices are asked later: {error}");
+            }
+        }
+        // It hasn't told the time since the start.
+        let now = match before {
+            Some((_, there)) => (now.0, now.1.max(there)),
+            None => now,
+        };
+        let is_old = |(here, there): (u64, u64)| {
+            now.0.abs_diff(here) > DAY / 24 || now.1.abs_diff(there) > DAY / 24
+        };
+        if before.is_none_or(is_old)
+            && let Err(error) = save_one(active, LAST_BY_BOTH, &now).await
+        {
+            tracing::warn!("Couldn't keep that this device is online: {error}");
         }
     }
 

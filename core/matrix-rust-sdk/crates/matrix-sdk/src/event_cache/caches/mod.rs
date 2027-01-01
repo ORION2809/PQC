@@ -45,26 +45,12 @@ use crate::{client::WeakClient, room::WeakRoom};
 /// ones that were opened.
 const MOST_AT_ONCE: usize = 50_000;
 
-/// Who came and went. So many of these come along from further back: who wasn't
-/// there yet when a message was written is for the application to say.
-const MOST_ABOUT_PEOPLE: usize = 2000;
-
-/// Whether an event comes along that stands behind the newest ones. `people`
-/// counts those who came and went.
-fn comes_along(event: &Event, people: &mut usize) -> bool {
-    if !is_filler(event) {
-        return true;
-    }
-    let kind = event.raw().get_field::<String>("type").ok().flatten();
-    let is_about_people = kind.as_deref() == Some("m.room.member");
-    *people += usize::from(is_about_people);
-    is_about_people && *people <= MOST_ABOUT_PEOPLE
-}
-
-/// Neither opened nor something encrypted that can't be opened, or was deleted.
+/// Neither opened nor something encrypted that can't be opened, or was deleted, nor
+/// about who came and went.
 fn is_filler(event: &Event) -> bool {
     let kind = || event.raw().get_field::<String>("type").ok().flatten();
-    event.encryption_info().is_none() && kind().as_deref() != Some("m.room.encrypted")
+    event.encryption_info().is_none()
+        && !matches!(kind().as_deref(), Some("m.room.encrypted" | "m.room.member"))
 }
 
 mod aggregator;
@@ -641,15 +627,14 @@ impl Caches {
         let id = LinkedChunkId::Room(self.room.room_id());
         let mut chunk = state.store.load_last_chunk(id).await?.0;
         let mut newest = Vec::new();
-        let (mut opened, mut seen, mut people) = (0, 0, 0);
+        let (mut opened, mut seen) = (0, 0);
 
         while let Some(now) = chunk {
             let ChunkContent::Items(events) = now.content else { break };
             seen += events.len();
             opened += events.iter().filter(|event| event.encryption_info().is_some()).count();
             let is_far = newest.len() >= about;
-            let events = events.into_iter().rev();
-            newest.extend(events.filter(|event| !is_far || comes_along(event, &mut people)));
+            newest.extend(events.into_iter().rev().filter(|event| !is_far || !is_filler(event)));
             let is_enough = opened >= about || seen >= MOST_AT_ONCE;
             if is_enough || now.previous.is_none() {
                 break;
@@ -776,35 +761,23 @@ mod tests {
     use ruma::serde::Raw;
     use serde_json::json;
 
-    use super::{MOST_ABOUT_PEOPLE, comes_along, is_filler};
+    use super::is_filler;
 
     /// Not part of the upstream SDK: what was encrypted comes along, also if it
     /// can't be opened or was deleted, because the chat shows that something was
-    /// there.
+    /// there. And so does who came, or nobody would be asked before the words of an
+    /// old message go to them.
     #[test]
-    fn test_only_what_was_encrypted_is_no_filler() {
-        for (kind, filler) in
-            [("m.room.encrypted", false), ("m.room.message", true), ("org.example", true)]
-        {
+    fn test_what_was_encrypted_and_who_came_is_no_filler() {
+        for (kind, filler) in [
+            ("m.room.encrypted", false),
+            ("m.room.member", false),
+            ("m.room.message", true),
+            ("org.example", true),
+        ] {
             let event = json!({ "type": kind, "event_id": "$one", "content": {} });
             let event = Raw::new(&event).unwrap().cast_unchecked();
             assert_eq!(is_filler(&TimelineEvent::from_plaintext(event)), filler, "{kind}");
         }
-    }
-
-    #[test]
-    fn test_who_came_and_went_comes_along_from_further_back() {
-        let event = |kind: &str| {
-            let event = json!({ "type": kind, "content": {}, "event_id": "$1" });
-            TimelineEvent::from_plaintext(Raw::new(&event).unwrap().cast_unchecked())
-        };
-        let mut people = 0;
-        assert!(comes_along(&event("m.room.encrypted"), &mut people));
-        assert!(!comes_along(&event("m.room.topic"), &mut people));
-        assert!(comes_along(&event("m.room.member"), &mut people));
-        // A server can't fill the memory with them.
-        people = MOST_ABOUT_PEOPLE;
-        assert!(!comes_along(&event("m.room.member"), &mut people));
-        assert!(comes_along(&event("m.room.encrypted"), &mut people));
     }
 }

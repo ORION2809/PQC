@@ -201,6 +201,11 @@ impl SqliteCryptoStore {
 
         run_migrations(&store, version, None).await?;
         store.hide_custom_names().await?;
+        // Not part of the upstream SDK, so it doesn't take a number of its versions.
+        // After each new room key somebody asks which ones aren't in the backup yet,
+        // and without this all keys of years are read for it.
+        let index = store.write().await?.execute(INDEX_OF_WHAT_ISNT_BACKED_UP, ()).await;
+        index.map_err(Error::from)?;
 
         Ok(store)
     }
@@ -326,6 +331,10 @@ const DATABASE_VERSION: u8 = 19;
 /// Key for the dehydrated device pickle key, also known as the dehydration key,
 /// in the key/value table. The value is persisted, so it keeps the old name.
 const DEHYDRATED_DEVICE_PICKLE_KEY: &str = "dehydrated_device_pickle_key";
+
+/// Small: nearly all are in the backup, and those aren't in here.
+const INDEX_OF_WHAT_ISNT_BACKED_UP: &str = "CREATE INDEX IF NOT EXISTS nacre_not_backed_up \
+    ON inbound_group_session (session_id) WHERE backed_up = FALSE";
 
 /// Not part of the upstream SDK: how the name of a custom value begins, see
 /// `SqliteCryptoStore::custom_name`.
@@ -2097,6 +2106,31 @@ mod tests {
             .expect("Can't open the test store");
 
         TestDb { _dir: tmpdir, database }
+    }
+
+    /// Not part of the upstream SDK: what isn't in the backup yet is found without
+    /// reading every room key there is.
+    #[async_test]
+    async fn test_what_isnt_backed_up_has_an_index() {
+        use crate::utils::SqliteAsyncConnExt;
+
+        let dir = tempdir().unwrap();
+        for _ in 0..2 {
+            let store = SqliteCryptoStore::open(dir.path(), Some("secret")).await.unwrap();
+            let conn = store.read().await.unwrap();
+            let plan: String = conn
+                .query_row(
+                    "EXPLAIN QUERY PLAN \
+                     SELECT data FROM inbound_group_session WHERE backed_up = FALSE LIMIT 9",
+                    (),
+                    |row| row.get(3),
+                )
+                .await
+                .unwrap();
+            assert!(plan.contains("nacre_not_backed_up"), "{plan}");
+            drop(conn);
+            store.close().await.unwrap();
+        }
     }
 
     /// Not part of the upstream SDK: nobody reads in the names of the values whose

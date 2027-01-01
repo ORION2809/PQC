@@ -268,7 +268,9 @@ enum Done {
 }
 
 /// Take what the user's other devices said, and see that the server has the same.
-async fn settle(client: &Client) -> Result<Done> {
+///
+/// `is_removing` if the user is just removing a device here. Until that's done, what the account has counts.
+async fn settle(client: &Client, is_removing: bool) -> Result<Done> {
     let Some(own) = client.user_id() else {
         return Ok(Done::Later);
     };
@@ -286,7 +288,7 @@ async fn settle(client: &Client) -> Result<Done> {
     }
     // Whoever has a device that was removed can go on signing such lists. The others say it encrypted then.
     let is_any_out = crate::devices::is_any_out(client).await?
-        || !crate::devices::on_their_way_out(client).await?.is_empty();
+        || !is_removing && !crate::devices::on_their_way_out(client).await?.is_empty();
     // The others say by themselves what they know, if there are any.
     let is_new = crate::own::is_being_told(client).await?
         && !crate::trust::devices_to_tell(client).await?.is_empty();
@@ -325,6 +327,13 @@ async fn settle(client: &Client) -> Result<Done> {
     })
 }
 
+/// Before a device is removed: what it signed doesn't count any more then, nor what any other one did.
+pub(crate) async fn take_in_note(client: &Client) {
+    if let Err(error) = settle(client, true).await {
+        tracing::warn!("The list in the account wasn't read before a device was removed: {error}");
+    }
+}
+
 /// This user blocks somebody, or lets them write again. The server hears of it as soon as it can.
 pub(crate) async fn block(active: &Active, user: &UserId, on: bool) -> Result<()> {
     // Before it as well, should the app be closed in between.
@@ -350,11 +359,23 @@ pub(crate) async fn all(client: &Client) -> Result<(List, Hearsay)> {
 pub(crate) async fn hear(active: &Active, by: &str, said: &List, hearsay: &Hearsay) -> Result<()> {
     let client = &active.client;
     let doubts = crate::devices::doubts(client).await?;
+    // Whatever isn't somebody's address stands nowhere, and nobody could take it out.
+    let is_somebody = |(user, _): &(&String, &_)| UserId::parse(user.as_str()).is_ok();
+    let said: List = said
+        .iter()
+        .filter(is_somebody)
+        .map(|(user, one)| (user.clone(), *one))
+        .collect();
+    let hearsay: Hearsay = hearsay
+        .iter()
+        .filter(|(user, _)| UserId::parse(user.as_str()).is_ok())
+        .map(|(user, one)| (user.clone(), one.clone()))
+        .collect();
     let before = load(client).await?.unwrap_or_default();
     let before = (before.list(), before.said_by_server);
     let now = clock::heard_at();
     let book = change(client, |book| {
-        book.heard.hear(by, said, hearsay, &doubts, now);
+        book.heard.hear(by, &said, &hearsay, &doubts, now);
         let known = book.heard.knows();
         book.said_by_server
             .retain(|user| !known.contains(user.as_str()));
@@ -420,7 +441,7 @@ impl Engine {
             loop {
                 let Some(active) = weak.upgrade() else { return };
                 Engine::look_whether_blocked(&active).await;
-                let settled = settle(&active.client).await;
+                let settled = settle(&active.client, false).await;
                 drop(active);
                 let asks = matches!(settled, Ok(Done::Asks));
                 // Also once another device has said it.

@@ -3825,7 +3825,7 @@ impl SendHandle {
         transaction_id: OwnedTransactionId,
         created_at: MilliSecondsSinceUnixEpoch,
     ) -> Self {
-        Self { room, transaction_id, media_handles: vec![], created_at }
+        Self { room, transaction_id, media_handles: vec![], created_at, queued: None }
     }
 
     /// The words that this message had before it was edited, if they may be on

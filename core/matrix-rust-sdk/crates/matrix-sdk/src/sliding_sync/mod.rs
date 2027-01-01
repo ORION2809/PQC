@@ -834,6 +834,13 @@ impl SlidingSync {
         let mut heard = self.inner.client.inner.heard.lock().unwrap();
         if about_rooms {
             heard.0 = at;
+            #[cfg(feature = "post-quantum")]
+            if let Some(now) = at {
+                let there = crate::server_clock::there_for_sure().map(|there| there.get().into());
+                let mut steady = self.inner.client.inner.steady.lock().unwrap();
+                let shown = ruma::time::SystemTime::now();
+                *steady = Some(crate::client::Steady::after(*steady, now, shown, there));
+            }
         }
         if self.is_e2ee_enabled() {
             heard.1 = at;
@@ -3151,6 +3158,36 @@ mod tests {
         // The sync beat listener should be notified shortly after
         assert!(sync_beat_listener.wait_timeout(Duration::from_secs(1)).is_some());
         Ok(())
+    }
+
+    #[cfg(feature = "post-quantum")]
+    #[test]
+    fn test_a_device_that_comes_back_hasnt_heard_everything_yet() {
+        use ruma::time::{Instant, SystemTime};
+
+        use crate::client::Steady;
+
+        /// What it has heard until when, if the answers come after so many seconds.
+        /// In the second row is what the clock that a person sees showed then.
+        fn until(answers: &[(u64, i64)]) -> Option<u64> {
+            let (start, shown) = (Instant::now(), SystemTime::now() - Duration::from_secs(9999));
+            let mut steady = None;
+            for (at, seen) in answers {
+                let now = start + Duration::from_secs(*at);
+                let shown = shown + Duration::from_secs(u64::try_from(seen + 5000).unwrap());
+                steady = Some(Steady::after(steady, now, shown, Some(*at)));
+            }
+            steady.unwrap().until()
+        }
+
+        assert_eq!(until(&[(0, 0), (30, 30)]), None);
+        assert_eq!(until(&[(0, 0), (30, 30), (60, 60)]), Some(60));
+        // It has been offline for hours, and what it says ends before that.
+        assert_eq!(until(&[(0, 0), (60, 60), (7000, 7000)]), Some(60));
+        assert_eq!(until(&[(0, 0), (60, 60), (7000, 7000), (7061, 7061)]), Some(7061));
+        // It slept, and only one of the clocks knows. Or somebody has set that one back.
+        assert_eq!(until(&[(0, 0), (60, 60), (70, 4000)]), Some(60));
+        assert_eq!(until(&[(0, 0), (60, 60), (70, -4000)]), Some(60));
     }
 
     #[async_test]

@@ -30,8 +30,8 @@ use serde_json::Value;
 use crate::{
     Active, Engine, Error, Result,
     aside::{self, What},
-    clock::{there, to_sign},
-    disappearing::{internal, is_deleted, now, sane},
+    clock::{to_sign, words_until},
+    disappearing::{internal, is_deleted, sane},
     rooms, trust,
 };
 
@@ -85,6 +85,12 @@ struct Gone {
     /// The others in the group have heard that this person goes, and write to them no more.
     #[serde(default)]
     announced: bool,
+    /// The mark of the device that said it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    by: Option<String>,
+    /// This device never had that chat. Maybe there is none of that name.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    never_here: bool,
 }
 
 impl Gone {
@@ -122,7 +128,7 @@ async fn for_sure(client: &Client) -> Result<All> {
         Some(saved) => serde_json::from_slice(&saved)?,
         None => All::default(),
     };
-    let now = now();
+    let now = crate::clock::surely_now();
     gone.retain(|_, one| one.counts(now));
     Ok(gone)
 }
@@ -143,7 +149,7 @@ async fn all_before(client: &Client) -> Result<BTreeMap<OwnedRoomId, u64>> {
     let mut before: BTreeMap<_, _> = saved
         .and_then(|saved| serde_json::from_slice(&saved).ok())
         .unwrap_or_default();
-    let now = now();
+    let now = crate::clock::surely_now();
     before.retain(|_, at: &mut u64| now < at.saturating_add(REMEMBERED));
     Ok(before)
 }
@@ -186,7 +192,7 @@ fn written_at(event: &TimelineEvent) -> Option<u64> {
 /// The same for one that is known to be opened. Nobody can have written it tomorrow.
 fn written_in<T>(event: &Raw<T>) -> Option<u64> {
     let written = event.get_field::<u64>(WRITTEN).ok().flatten();
-    written.filter(|written| *written <= there() + CLOCKS_DIFFER)
+    written.filter(|written| *written <= words_until() + CLOCKS_DIFFER)
 }
 
 /// Whether a message that is opened is from before the chat was deleted, see [`deleted_until`]. A key of it can
@@ -208,6 +214,8 @@ pub(crate) async fn since(client: &Client, since: u64) -> Result<BTreeMap<OwnedR
         for_sure(client)
             .await?
             .into_iter()
+            // Whoever knows of those says it itself.
+            .filter(|(_, one)| !one.never_here)
             .map(|(id, one)| (id, one.at)),
     );
     gone.retain(|_, at| *at >= since);
@@ -269,7 +277,7 @@ impl Active {
             at: to_sign().max(
                 self.newest(room, written_at)
                     .await
-                    .min(there() + CLOCKS_DIFFER),
+                    .min(words_until() + CLOCKS_DIFFER),
             ),
             heard: None,
             tell: Some(TRIES),
@@ -280,6 +288,8 @@ impl Active {
             unlocked: false,
             emptied: false,
             announced,
+            by: None,
+            never_here: false,
         }
     }
 
@@ -363,7 +373,7 @@ impl Active {
         let mut until = None;
         self.change_gone(|gone| {
             if let Some(one) = gone.get_mut(id) {
-                one.done = Some(now());
+                one.done = Some(crate::clock::written_down());
                 if one.next == NOT_YET {
                     one.next = 0;
                 }
@@ -454,6 +464,7 @@ impl Active {
         self.timelines.lock().await.remove(room.room_id().as_str());
         crate::let_in::forget(room).await;
         crate::timer::forget(room).await;
+        crate::spent::forget(&self.client, room.room_id()).await;
         if let Some(cache) = self.client.event_cache() {
             match cache.stored_events(room.room_id()).await {
                 Ok(events) => {
@@ -507,7 +518,7 @@ impl Active {
     pub(crate) async fn tell_what_is_gone(&self) -> Result<()> {
         let gone = all(&self.client).await;
         for (room, one) in gone {
-            let Some(tries) = one.tell.filter(|_| now() >= one.next) else {
+            let Some(tries) = one.tell.filter(|_| crate::clock::surely_now() >= one.next) else {
                 continue;
             };
             let word = Word {
@@ -542,7 +553,7 @@ impl Active {
                     one.tell = left;
                     if let Some(pause) = pause {
                         one.told += 1;
-                        one.next = now() + pause;
+                        one.next = crate::clock::surely_now() + pause;
                     }
                 }
             })
@@ -553,31 +564,42 @@ impl Active {
 
     /// Another device of this person says that a chat was deleted there.
     async fn hear_what_is_gone(&self, message: ToDeviceMessage) -> Result<()> {
-        if !trust::is_from_own_device(&self.client, &message).await {
+        let Some(by) = trust::own_device_of(&self.client, &message).await else {
             return Err(Error::bad_request("It isn’t from an approved device."));
-        }
+        };
         let Word { room, at } = message
             .raw
             .get_field("content")?
             .ok_or_else(|| Error::bad_request("It’s empty."))?;
-        self.note_what_is_gone([(room, at)]).await
+        let by = crate::devices::mark(&by);
+        self.note_what_is_gone(&by, [(room, at)]).await
     }
 
     /// To be called with what another device of this person said, and `look_for_deleted` after it.
     pub(crate) async fn note_what_is_gone(
         &self,
+        by: &str,
         all: impl IntoIterator<Item = (OwnedRoomId, u64)>,
     ) -> Result<()> {
+        let here = self.client.rooms().into_iter();
+        let here: BTreeSet<_> = here.map(|room| room.room_id().to_owned()).collect();
         self.change_gone(|gone| {
+            let of_this = gone.values().filter(|one| one.by.as_deref() == Some(by));
+            let mut left = MOST_GONE.saturating_sub(of_this.count());
             for (room, at) in all {
-                // More than anybody deletes.
-                if gone.len() >= MOST_GONE {
-                    break;
+                if gone.contains_key(&room) {
+                    continue;
                 }
+                // More than anybody deletes. But one that makes them up doesn't keep out what the others say, and
+                // what is here to be deleted goes in any case.
+                if left == 0 && !here.contains(&room) {
+                    continue;
+                }
+                left = left.saturating_sub(1);
                 gone.entry(room).or_insert(Gone {
                     // A clock that is ahead doesn't reach into the future.
-                    at: at.min(there()),
-                    heard: Some(now()),
+                    at: at.min(words_until()),
+                    heard: Some(crate::clock::written_down()),
                     tell: None,
                     told: 0,
                     next: 0,
@@ -585,6 +607,8 @@ impl Active {
                     unlocked: false,
                     emptied: false,
                     announced: false,
+                    by: Some(by.to_owned()),
+                    never_here: false,
                 });
             }
         })
@@ -712,11 +736,38 @@ impl Active {
                 _ => (),
             }
         }
+        let (mut never_here, mut few) = (BTreeSet::new(), 5);
         for (id, one) in all(client).await {
             let back = client.get_room(&id).is_some() || there.joined_rooms.contains(&id);
+            // This device has put no keys of it into the backup. It can be one of thousands that another device has
+            // made up, and each one costs the server a question. So only a few are looked up at a time.
+            if !back
+                && one.is_news()
+                && !one.emptied
+                && client.encryption().room_keys_here(&id).await?.is_empty()
+            {
+                rooms::forget_contact(client, &id).await?;
+                never_here.insert(id);
+                continue;
+            }
+            // The device that deleted it may have been lost before it did that.
+            if one.never_here && !one.unlocked {
+                if few == 0 {
+                    continue;
+                }
+                few -= 1;
+            }
             if !back && let Err(error) = self.forget_keys(&id, &one).await {
                 tracing::warn!("Keys of a deleted chat stay for now: {error}");
             }
+        }
+        if !never_here.is_empty() {
+            self.change_gone(|gone| {
+                for (_, one) in gone.iter_mut().filter(|(id, _)| never_here.contains(*id)) {
+                    (one.emptied, one.never_here) = (true, true);
+                }
+            })
+            .await?;
         }
         // The server can hold a key back for as long as it likes.
         let gone = all(client).await;
@@ -900,6 +951,8 @@ mod tests {
             unlocked: false,
             emptied: false,
             announced: false,
+            by: None,
+            never_here: false,
         };
         assert!(word(now - 200 * day, Some(now)).counts(now));
         assert!(!word(now - 200 * day, None).counts(now));

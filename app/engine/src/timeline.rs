@@ -13,7 +13,7 @@ use std::{
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use eyeball_im::VectorDiff;
-use futures_util::{FutureExt, Stream, StreamExt};
+use futures_util::{Stream, StreamExt};
 use matrix_sdk::{
     Room, RoomMemberships, RoomState,
     attachment::{
@@ -130,12 +130,6 @@ impl News {
         heard.is_ok()
     }
 
-    /// The same, without waiting for it.
-    fn is_complete(&self, client: &matrix_sdk::Client) -> bool {
-        let break_at = *self.since.lock().expect("not poisoned");
-        client.heard_after(break_at).now_or_never().is_some()
-    }
-
     /// Each message comes here a few times on its way.
     fn just_asked(&self, room: &RoomId) -> bool {
         let mut asked = self.asked.lock().expect("not poisoned");
@@ -150,6 +144,8 @@ impl News {
 
 /// How many different reactions of one person to one message are shown.
 const MOST_REACTIONS: usize = 20;
+/// The signs of one reaction. A family with its joiners has seven.
+const LONGEST_REACTION: usize = 12;
 
 /// Who looks at a chat, and whose messages they don't want to see.
 ///
@@ -442,7 +438,6 @@ impl Engine {
                 let content = RoomMessageEventContentWithoutRelation::text_plain(text)
                     .add_mentions(Mentions::with_user_ids(mentions));
                 let extra = extra_content(
-                    &active,
                     timeline.room(),
                     disappearing,
                     forwarded,
@@ -471,7 +466,7 @@ impl Engine {
                 let args: SendFile = parse(args)?;
                 let timeline = self.timeline(&active, &args.room).await?;
                 self.may_queue(timeline.room()).await?;
-                Box::pin(self.send_file(&active, &timeline, args)).await?;
+                Box::pin(self.send_file(&timeline, args)).await?;
                 done()
             }
             "timeline.edit" => {
@@ -537,7 +532,7 @@ impl Engine {
                 let timeline = self.timeline(&active, &args.room).await?;
                 self.may_queue(timeline.room()).await?;
                 let key = args.key.as_deref().unwrap_or_default();
-                if key.is_empty() || key.chars().count() > 12 {
+                if key.is_empty() || key.chars().count() > LONGEST_REACTION {
                     return Err(Error::bad_request("Pick an emoji."));
                 }
                 let id = sent::name_now(&active, &timeline, args.id()?).await;
@@ -1236,12 +1231,7 @@ impl Engine {
             .ok_or_else(|| Error::not_found("message"))
     }
 
-    async fn send_file(
-        &self,
-        active: &Active,
-        timeline: &Timeline,
-        mut args: SendFile,
-    ) -> Result<()> {
+    async fn send_file(&self, timeline: &Timeline, mut args: SendFile) -> Result<()> {
         must_fit(args.caption.as_deref().unwrap_or_default(), LONGEST / 2)?;
         let mime: mime::Mime = args.mime.parse().unwrap_or(mime::APPLICATION_OCTET_STREAM);
         let decode = |data: &str| {
@@ -1313,7 +1303,6 @@ impl Engine {
             thumbnail,
             caption: caption.map(|caption| TextMessageEventContent::plain(caption.trim())),
             extra_content: extra_content(
-                active,
                 timeline.room(),
                 args.disappearing,
                 args.forwarded,
@@ -1367,6 +1356,7 @@ impl Engine {
             behind = cache.is_search_behind().await;
             let all = rooms.iter().map(|room| room.room_id().to_owned());
             cache.open_search_of(all.collect()).await;
+            close_search_later(active);
         }
         // Whether a chat has older ones that aren't shown.
         let mut more = false;
@@ -1568,7 +1558,6 @@ async fn longest_file(client: &matrix_sdk::Client) -> Option<u64> {
 /// How long a message is kept is a setting of the chat that others can change.
 /// What counts is what its sender saw when they sent it.
 async fn extra_content(
-    active: &Active,
     room: &Room,
     shown: Option<u64>,
     forwarded: bool,
@@ -1587,8 +1576,7 @@ async fn extra_content(
     if let Some(said) = said {
         extra.insert(timer::TIMER.to_owned(), json!(said));
     }
-    let up_to_date = active.news.is_complete(&room.client());
-    let out = crate::let_in::who_is_out(room, up_to_date).await;
+    let out = crate::let_in::who_is_out(room).await;
     if !out.is_empty() {
         extra.insert(crate::let_in::OUT.to_owned(), json!(out));
     }
@@ -1716,6 +1704,21 @@ fn without(draft: &str, words: &str) -> Option<String> {
         "" => after.strip_prefix('\n').unwrap_or(after).to_owned(),
         _ => format!("{}{after}", before.strip_suffix('\n').unwrap_or(before)),
     })
+}
+
+/// A minute after the last search what it opened goes out of memory again.
+fn close_search_later(active: &Active) {
+    static SEARCHES: AtomicU64 = AtomicU64::new(0);
+    let this = SEARCHES.fetch_add(1, Ordering::Relaxed) + 1;
+    let client = active.client.clone();
+    active.spawn(async move {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        if SEARCHES.load(Ordering::Relaxed) == this
+            && let Some(cache) = client.event_cache()
+        {
+            cache.close_search().await;
+        }
+    });
 }
 
 /// The server takes 65,536 bytes for an event. Encryption makes four out of three, and there's more
@@ -1900,7 +1903,8 @@ fn event_json(event: &EventTimelineItem, reader: &Reader) -> Value {
             });
             (key, people)
         })
-        .filter(|(_, people)| !people.is_empty())
+        // Whoever presses one says the same, and only its beginning is shown.
+        .filter(|(key, people)| !people.is_empty() && key.chars().count() <= LONGEST_REACTION)
         .map(|(key, people)| json!({ "key": key, "mine": people.contains(&reader.own), "people": people }))
         .collect();
     let read_by: Vec<_> = event

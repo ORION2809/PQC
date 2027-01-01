@@ -48,6 +48,8 @@ const SEND_AGAIN: Duration = Duration::from_secs(20);
 const LONGEST: Duration = Duration::from_secs(60 * 60);
 /// When there was no connection, or this device can't sign yet.
 const TRY_AGAIN: Duration = Duration::from_secs(60);
+/// Before it looks again whether the list of chats is here.
+const SOON: Duration = Duration::from_secs(5);
 /// More than anybody has.
 const MOST: usize = 10_000;
 /// So often before the pauses get longer.
@@ -61,6 +63,14 @@ pub(crate) enum What {
 
 /// On, once the user doesn't want others to see what they have read.
 const RECEIPTS_OFF: &str = "receipts off";
+
+/// Whatever is no such name stands nowhere, and nobody could take it out.
+fn is_name(what: &str) -> bool {
+    let room = ["muted ", "archived "]
+        .iter()
+        .find_map(|kind| what.strip_prefix(kind));
+    what == RECEIPTS_OFF || room.is_some_and(|room| RoomId::parse(room).is_ok())
+}
 
 fn name(room: &RoomId, what: What) -> String {
     match what {
@@ -80,6 +90,7 @@ pub(crate) type Account = (OwnedUserId, OwnedDeviceId);
 
 /// To be called when an account is closed.
 pub(crate) fn forget(account: &Account) {
+    OURS.write().expect("not poisoned").remove(account);
     HELD.write().expect("not poisoned").remove(account);
 }
 
@@ -95,6 +106,78 @@ pub(crate) fn is(room: &Room, what: What) -> bool {
     let marks = held.get(&account);
     let mark = marks.and_then(|marks| marks.get(&name(room.room_id(), what)));
     mark.is_some_and(|mark| mark.on)
+}
+
+/// Of each account that is open, whether every rule of the server's that mutes a chat is one that these lists know.
+/// Devices with an app from before them have only the rules, and one that has just signed in would take all of theirs
+/// away.
+static OURS: LazyLock<RwLock<HashMap<Account, bool>>> = LazyLock::new(Default::default);
+const RULES_ARE_OURS: &[u8] = b"nacre.aside.rules";
+
+/// Whether a rule that mutes this chat counts for nothing, because this user's devices say that it isn't muted.
+pub(crate) fn rule_is_wrong(room: &Room) -> bool {
+    let Some(account) = account(&room.client()) else {
+        return false;
+    };
+    if OURS.read().expect("not poisoned").get(&account) == Some(&true) {
+        return true;
+    }
+    let held = HELD.read().expect("not poisoned");
+    let marks = held.get(&account);
+    marks.is_some_and(|marks| marks.contains_key(&name(room.room_id(), What::Muted)))
+}
+
+/// Whether the user hears nothing of this chat. Nobody may be told that it isn't muted while a rule still mutes it.
+pub(crate) fn is_muted(room: &Room) -> bool {
+    let by_rule = room.cached_user_defined_notification_mode() == Some(RoomNotificationMode::Mute);
+    is(room, What::Muted) || by_rule && !rule_is_wrong(room)
+}
+
+fn note_ours(client: &Client, ours: bool) {
+    if let Some(account) = account(client) {
+        OURS.write().expect("not poisoned").insert(account, ours);
+    }
+}
+
+async fn are_ours(client: &Client) -> Result<Option<bool>> {
+    let ours = client
+        .state_store()
+        .get_custom_value(RULES_ARE_OURS)
+        .await?;
+    Ok(ours.and_then(|ours| serde_json::from_slice(&ours).ok()))
+}
+
+async fn set_ours(client: &Client, ours: bool) -> Result<()> {
+    let store = client.state_store();
+    store
+        .set_custom_value(RULES_ARE_OURS, serde_json::to_vec(&ours)?)
+        .await?;
+    note_ours(client, ours);
+    Ok(())
+}
+
+/// Once, as soon as this device is approved and knows its chats and what the others signed. Returns whether it's known.
+async fn look_at_rules(client: &Client, marks: &List) -> Result<bool> {
+    if are_ours(client).await?.is_some() {
+        return Ok(true);
+    }
+    if !rooms::has_list_come(client).await {
+        return Ok(false);
+    }
+    let rules = client.notification_settings().await;
+    let mut ours = true;
+    // The rules are all here with the first list, and the chats come one after the other.
+    for id in rules.get_rooms_with_user_defined_rules(None).await {
+        let Ok(id) = RoomId::parse(&id) else {
+            continue;
+        };
+        let id = &*id;
+        ours &= marks.contains_key(&name(id, What::Muted))
+            || rules.get_user_defined_room_notification_mode(id).await
+                != Some(RoomNotificationMode::Mute);
+    }
+    set_ours(client, ours).await?;
+    Ok(true)
 }
 
 async fn load(client: &Client) -> Result<Option<Book>> {
@@ -137,12 +220,19 @@ async fn change(client: &Client, change: impl FnOnce(&mut Book)) -> Result<List>
 /// To be called when an account is opened, before any news come.
 pub(crate) async fn start(client: &Client) -> Result<()> {
     let is_new = load(client).await?.is_none();
+    if let Some(ours) = are_ours(client).await? {
+        note_ours(client, ours);
+    }
     let mut before = Vec::new();
     if is_new {
         // From before this was signed. A device that has just signed in has no chats yet.
         // The rules themselves: what is noted with each chat can be from before the last change.
         let rules = client.notification_settings().await;
-        for room in client.joined_rooms() {
+        let rooms = client.joined_rooms();
+        if !rooms.is_empty() {
+            set_ours(client, true).await?;
+        }
+        for room in rooms {
             let tags = room.tags().await?.unwrap_or_default();
             let mode = rules.get_user_defined_room_notification_mode(room.room_id());
             let mode = mode.await;
@@ -267,7 +357,17 @@ pub(crate) async fn all(client: &Client) -> Result<(List, Hearsay)> {
 pub(crate) async fn hear(active: &Active, by: &str, said: &List, hearsay: &Hearsay) -> Result<()> {
     let doubts = crate::devices::doubts(&active.client).await?;
     let now = clock::heard_at();
-    change_and_say(active, |book| book.hear(by, said, hearsay, &doubts, now)).await
+    let said: List = said
+        .iter()
+        .filter(|(what, _)| is_name(what))
+        .map(|(what, one)| (what.clone(), *one))
+        .collect();
+    let hearsay: Hearsay = hearsay
+        .iter()
+        .filter(|(what, _)| is_name(what))
+        .map(|(what, one)| (what.clone(), one.clone()))
+        .collect();
+    change_and_say(active, |book| book.hear(by, &said, &hearsay, &doubts, now)).await
 }
 
 /// A device was removed, by the user on this one (`is_here`) or on another one.
@@ -314,13 +414,15 @@ enum Done {
 }
 
 /// Take what the user's other devices said, and see that the server has the same.
-async fn settle(client: &Client) -> Result<(Done, News)> {
+///
+/// `is_removing` if the user is just removing a device here. Until that's done, what the account has counts.
+async fn settle(client: &Client, is_removing: bool) -> Result<(Done, News)> {
     let There { signed, unsigned } = there(client).await?;
     let before = load(client).await?.unwrap_or_else(nothing);
     let before = before.list(clock::heard_at());
     // Whoever has a device that was removed can go on signing this. The others say it encrypted then.
     let is_any_out = crate::devices::is_any_out(client).await?
-        || !crate::devices::on_their_way_out(client).await?.is_empty();
+        || !is_removing && !crate::devices::on_their_way_out(client).await?.is_empty();
     let device = client.encryption().get_own_device().await?;
     let is_approved = device.is_some_and(|device| device.is_cross_signed_by_owner());
     let heard_at = clock::heard_at();
@@ -367,6 +469,23 @@ async fn settle(client: &Client) -> Result<(Done, News)> {
     Ok((Done::Sent, is_news))
 }
 
+/// Before a device is removed: what it signed doesn't count any more then, nor what any other one did.
+pub(crate) async fn take_in_note(active: &Active) {
+    match settle(&active.client, true).await {
+        // The page hears it from the watcher.
+        Ok((_, news)) if news.chats || news.receipts.is_some() => {
+            active.aside_is_new.store(true, Ordering::Relaxed);
+            active.aside.notify_one();
+        }
+        Ok(_) => (),
+        Err(error) => {
+            tracing::warn!(
+                "The list in the account wasn't read before a device was removed: {error}"
+            );
+        }
+    }
+}
+
 impl Engine {
     pub(crate) fn watch_aside(&self, active: &Arc<Active>) {
         let news = Arc::new(Notify::new());
@@ -386,7 +505,7 @@ impl Engine {
             let mut sent = 0;
             loop {
                 let Some(active) = weak.upgrade() else { return };
-                let settled = settle(&active.client).await;
+                let settled = settle(&active.client, false).await;
                 if let Ok((_, news)) = &settled
                     && let Some(on) = news.receipts
                 {
@@ -401,8 +520,20 @@ impl Engine {
                 {
                     engine.emit("rooms.list", list);
                 }
+                let marks = load(&active.client).await.ok().flatten();
+                let marks = marks.map(|book| book.list(clock::heard_at()));
+                let knows_rules = match &settled {
+                    Ok((Done::Same | Done::Sent, _)) => {
+                        look_at_rules(&active.client, &marks.unwrap_or_default())
+                            .await
+                            .unwrap_or(false)
+                    }
+                    _ => true,
+                };
                 drop(active);
                 let wait = match settled {
+                    // Its chats may not be here yet.
+                    Ok((Done::Same, _)) if !knows_rules => SOON,
                     Ok((Done::Same, _)) => {
                         sent = 0;
                         Duration::MAX

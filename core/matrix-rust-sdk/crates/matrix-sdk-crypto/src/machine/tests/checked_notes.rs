@@ -455,6 +455,34 @@ async fn test_what_an_own_device_says_counts_more_than_the_first_look() {
     assert!(!is_changed().await);
 }
 
+/// A new phone whose clock is behind was shown somebody else, and says that it
+/// knows him for longer. Then the server shows that one to the laptop, too.
+#[async_test]
+async fn test_no_clock_says_who_somebody_is() {
+    require_certificates();
+    let (alice, bob) = (alice_herself().await, Person::new(bob()).await);
+    let false_bob = Person::new(bob.user()).await;
+    let (laptop, phone) = (her_laptop(&alice).await, her_laptop(&alice).await);
+    for (who, to) in [(&bob, &laptop), (&false_bob, &phone)] {
+        show(who, &master_key(who).await, true, to).await;
+    }
+    let false_name = identity(&phone, bob.user()).await.name().unwrap();
+    let hears = async |by_user: bool, since: u64| {
+        let machine = &laptop.machine;
+        machine.know_as(bob.user(), &false_name, by_user, since, false, &[]).await.unwrap()
+    };
+    assert_eq!(hears(false, 1_000_000).await, KnownAs::SomebodyElseIsShown);
+    show(&false_bob, &master_key(&false_bob).await, true, &laptop).await;
+    for _ in 0..2 {
+        assert!(identity(&laptop, bob.user()).await.identity_needs_user_approval());
+        hears(false, 1_000_000).await;
+    }
+
+    // Only the user says so, here or there.
+    hears(true, 2_000_000).await;
+    assert!(!identity(&laptop, bob.user()).await.identity_needs_user_approval());
+}
+
 /// A removed device keeps the keys that seal the notes. With the server's help
 /// it can say that somebody else is Bob, and that Alice compared with them.
 #[async_test]

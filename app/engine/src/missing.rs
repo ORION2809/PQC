@@ -24,7 +24,7 @@ use matrix_sdk::{
 };
 use matrix_sdk_base::crypto::olm::{AFTER, PLACE, PLACES, WRITTEN};
 use serde::{Serialize, de::DeserializeOwned};
-use serde_json::value::RawValue;
+use serde_json::{Value, json, value::RawValue};
 
 use crate::{
     Result,
@@ -277,49 +277,53 @@ pub(crate) async fn newest(room: &Room, on_the_screen: usize) -> Result<Vec<Time
 /// Those that say who is out of the group, each word once.
 ///
 /// All messages of whoever took somebody out say it, for a month, and to look into it takes a while.
-/// The newest one counts, because nobody can say it of a time after their message.
+/// Only until when they had heard nothing else differs, so the one that says the latest time counts. Of the same
+/// it's the newest one, because nobody can say it of a time after their message.
 pub(crate) fn who_is_out_once(events: &[TimelineEvent]) -> Vec<&TimelineEvent> {
     let words = events.iter().map(|event| {
         let kind = event.raw().get_field::<String>("type").ok().flatten();
         if kind.as_deref() == Some(OUT) {
-            return Some(format!("{:?}", event.event_id()));
+            return Some((format!("{:?}", event.event_id()), 0));
         }
         let content = event
             .raw()
             .get_field::<BTreeMap<String, Box<RawValue>>>("content");
         let content = content.ok().flatten()?;
         let (word, info) = (content.get(OUT)?, event.encryption_info()?);
-        let word = without_until(word.get());
         let sure = &info.verification_state;
-        Some(format!(
-            "{} {:?} {sure:?} {}",
-            info.sender, info.sender_device, word
-        ))
+        let (word, still) = without_when(word.get());
+        let word = format!("{} {:?} {sure:?} {word}", info.sender, info.sender_device);
+        Some((word, still))
     });
     let last = last_of_each(words.collect());
     last.into_iter().map(|at| &events[at]).collect()
 }
 
-/// The word without until when its sender goes by it. That's another time in each message, and the
-/// newest one is the one that counts.
-fn without_until(word: &str) -> String {
-    let Ok(mut all) = serde_json::from_str::<serde_json::Value>(word) else {
-        return word.to_owned();
+/// The same word, and the latest time until when somebody is out by it.
+fn without_when(word: &str) -> (String, u64) {
+    let Ok(mut all) = serde_json::from_str::<Vec<Value>>(word) else {
+        return (word.to_owned(), 0);
     };
-    for one in all.as_array_mut().into_iter().flatten() {
-        one.as_object_mut().map(|one| one.remove("still"));
-    }
-    all.to_string()
+    let still = all.iter_mut().filter_map(|one| {
+        // Of whom it says so stays a part of it.
+        one.get_mut("still")
+            .and_then(|still| std::mem::replace(still, json!(true)).as_u64())
+    });
+    let still = still.max().unwrap_or(0);
+    (json!(all).to_string(), still)
 }
 
-/// Where each word stands for the last time.
-fn last_of_each(words: Vec<Option<String>>) -> Vec<usize> {
-    let mut said = BTreeSet::new();
-    let mut last: Vec<_> = (0..words.len())
-        .rev()
-        .filter(|at| words[*at].as_ref().is_some_and(|word| said.insert(word)))
-        .collect();
-    last.reverse();
+/// Where each word stands with the latest time, and for the last time with that.
+fn last_of_each(words: Vec<Option<(String, u64)>>) -> Vec<usize> {
+    let mut best: BTreeMap<String, (u64, usize)> = BTreeMap::new();
+    for (at, word) in words.into_iter().enumerate() {
+        if let Some((word, still)) = word {
+            let best = best.entry(word).or_default();
+            *best = (*best).max((still, at));
+        }
+    }
+    let mut last: Vec<_> = best.into_values().map(|(_, at)| at).collect();
+    last.sort_unstable();
     last
 }
 
@@ -367,7 +371,7 @@ mod tests {
         ruma::{OwnedEventId, device_id, event_id, serde::Raw, user_id},
     };
 
-    use super::{Absence, Blocked, LONGEST, One, without_until};
+    use super::{Absence, Blocked, LONGEST, One};
 
     fn one(place: &str, after: &str) -> One {
         let some = |text: &str| text.split_whitespace().map(ToOwned::to_owned).collect();
@@ -382,17 +386,6 @@ mod tests {
             event: Some(event_id!("$one").to_owned()),
             written: None,
         }
-    }
-
-    /// Otherwise each message of an admin who took somebody out would be looked at, for a month.
-    #[test]
-    fn a_word_is_the_same_at_another_time() {
-        let word = |still: u64, user: &str| {
-            without_until(&format!(r#"[{{"user":"{user}","at":5,"still":{still}}}]"#))
-        };
-        assert_eq!(word(600, "@eve:x"), word(1200, "@eve:x"));
-        assert_ne!(word(600, "@eve:x"), word(600, "@mia:x"));
-        assert!(word(600, "@eve:x").contains("\"at\":5"));
     }
 
     fn ruma_id(id: &str) -> OwnedEventId {
@@ -413,12 +406,19 @@ mod tests {
 
     #[test]
     fn a_word_that_every_message_says_is_looked_into_once() {
-        let mut words = vec![Some("ben is out".to_owned()); 500];
+        let mut words = vec![Some(("ben is out".to_owned(), 0)); 500];
         words[3] = None;
         assert_eq!(super::last_of_each(words.clone()), [499]);
-        words[498] = Some("cleo is out, too".to_owned());
+        words[498] = Some(("cleo is out, too".to_owned(), 0));
         words[499] = None;
         assert_eq!(super::last_of_each(words), [497, 498]);
+        // Each ten minutes it says so of a later time.
+        let word = |still: u64| format!(r#"[{{"user":"@ben:x","at":7,"still":{still}}}]"#);
+        let hours = [10, 20, 30, 20].map(|still| Some(super::without_when(&word(still))));
+        assert_eq!(super::last_of_each(hours.to_vec()), [2]);
+        let nobody_knows = super::without_when(r#"[{"user":"@ben:x","at":7}]"#);
+        let both = vec![Some(super::without_when(&word(10))), Some(nobody_knows)];
+        assert_eq!(super::last_of_each(both), [0, 1]);
         assert!(super::last_of_each(Vec::new()).is_empty());
     }
 

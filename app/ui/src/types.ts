@@ -38,7 +38,7 @@ export type AppState = {
   blocked_before?: string[]
   /** The app was closed while the password was being changed. */
   password_waits?: boolean
-  new_devices?: { id: string; mark: string; code: string; name: string | null; at: number; gone?: boolean; cut?: boolean }[]
+  new_devices?: { id: string; mark: string; code: string; name: string | null; at: number; gone?: boolean; cut?: boolean; out_by?: { name: string | null; code: string; /** It only passed that on. */ heard?: boolean } | null }[]
 }
 
 export type Content = {
@@ -139,6 +139,8 @@ export type RoomSummary = {
   muted: boolean
   in_call: boolean
   people: number
+  /** Somebody in a group has the name of whom this chat is with. */
+  twin?: boolean
   preview: { own: boolean; state?: string; sender?: string; name?: string; /** Somebody else there has that name too. */ twin?: boolean; content: Content } | null
   at: number | null
   /** Nothing that was written there is known here: not yet, or not any more. */

@@ -73,14 +73,28 @@ impl Ending {
         there.is_some_and(|there| end <= there + A_LITTLE)
     }
 
+    /// Whether it's over whatever this device's clock shows. Whoever holds the device could set that back, and
+    /// what was to go in an hour would stay for weeks. `latest` can be too late by as much as a server may be wrong.
+    fn is_surely_over(&self, latest: u64) -> bool {
+        !self.unclear
+            && self
+                .there
+                .is_some_and(|end| end.saturating_add(DAY + 2 * GRACE) <= latest)
+    }
+
     /// Whether to leave the message alone for now, though this device's clock says that it's over.
     /// The server can't put the end off for more than a day.
-    fn is_doubtful(&mut self, now: u64, there: Option<u64>) -> bool {
-        if self.emptied || self.agrees(there) {
+    ///
+    /// A clock that jumps twice would end that day at once. So the app has to have run for an hour as well since it
+    /// began to doubt, which is `ran`.
+    fn is_doubtful(&mut self, now: u64, there: Option<u64>, latest: u64, ran: Duration) -> bool {
+        if self.emptied || self.agrees(there) || self.is_surely_over(latest) {
             return false;
         }
-        let since = *self.doubt.get_or_insert(now);
-        (since..since + DAY).contains(&now)
+        // If it's set back a little, that's another day.
+        let since = self.doubt.filter(|since| *since <= now);
+        let since = *self.doubt.insert(since.unwrap_or(now));
+        now < since.saturating_add(DAY) || ran < Duration::from_millis(GRACE)
     }
 }
 
@@ -97,6 +111,8 @@ pub(crate) struct Endings {
     server: Arc<tokio::sync::Mutex<()>>,
     /// When to ask it again.
     again: std::sync::Mutex<HashMap<OwnedEventId, Instant>>,
+    /// Since when this run of the app doubts that they're over.
+    doubted: std::sync::Mutex<HashMap<OwnedEventId, Instant>>,
 }
 
 impl Endings {
@@ -109,6 +125,17 @@ impl Endings {
         let again = self.again.lock().expect("not poisoned");
         let left = again.get(id)?.saturating_duration_since(Instant::now());
         (!left.is_zero()).then_some(left)
+    }
+
+    /// How long this run of the app has doubted that it's over.
+    fn doubted(&self, id: &EventId) -> Duration {
+        let mut doubted = self.doubted.lock().expect("not poisoned");
+        let since = doubted.entry(id.to_owned()).or_insert_with(Instant::now);
+        since.elapsed()
+    }
+
+    fn is_sure_of(&self, id: &EventId) {
+        self.doubted.lock().expect("not poisoned").remove(id);
     }
 
     fn note_when(&self, id: &EventId, again: Option<Duration>) {
@@ -149,7 +176,8 @@ pub(crate) fn millis(time: SystemTime) -> u64 {
 /// The time of an event, for the interface. The server writes it, and one that
 /// no calendar knows would stop the interface from drawing anything.
 pub(crate) fn sane(at: u64) -> u64 {
-    let now = crate::clock::there();
+    // If the clock here was set back, a new message isn't from days to come.
+    let now = crate::clock::words_until();
     // Clocks differ a little.
     if at > now + 24 * 60 * 60 * 1000 {
         now
@@ -379,11 +407,12 @@ impl Engine {
         let mut at_the_server = Vec::new();
         // The list of chats goes by this device's clock alone, and has to hear when that is right.
         let mut tell = false;
+        let latest = crate::clock::latest();
         active
             .change_endings(|all| {
                 let mut later = Vec::new();
                 for (id, ending) in all.iter() {
-                    if ending.at <= now() {
+                    if ending.at <= now() || ending.is_surely_over(latest) {
                         due.push((id.clone(), ending.clone()));
                         continue;
                     }
@@ -395,6 +424,8 @@ impl Engine {
                 tell = !later.is_empty();
                 for (id, mut ending) in later {
                     ending.doubt = None;
+                    // The hour begins anew with the next doubt.
+                    active.endings.is_sure_of(&id);
                     all.insert(id, ending);
                 }
             })
@@ -413,7 +444,8 @@ impl Engine {
             // What is emptied here can't be brought back. A clock that is wrong for a moment, with
             // a battery that was empty or a date set by hand, is no reason for that.
             let before = ending.doubt;
-            if ending.is_doubtful(now(), crate::clock::there_for_sure()) {
+            let ran = active.endings.doubted(&id);
+            if ending.is_doubtful(now(), crate::clock::there_for_sure(), latest, ran) {
                 if ending.doubt != before {
                     active.put_ending(&id, Some(ending)).await;
                     tell = true;
@@ -421,6 +453,7 @@ impl Engine {
                 wait = wait.min(TRY_AGAIN);
                 continue;
             }
+            active.endings.is_sure_of(&id);
             let Some(room) = active.client.get_room(&ending.room) else {
                 active.forget_files_of(&id).await;
                 gone.push(id);
@@ -844,15 +877,42 @@ mod tests {
             unclear: false,
         };
         // Both clocks agree.
-        assert!(!ending.clone().is_doubtful(end, Some(end)));
+        assert!(
+            !ending
+                .clone()
+                .is_doubtful(end, Some(end), end, Duration::ZERO)
+        );
         // This one is nine days ahead, or the server hasn't said anything yet.
-        assert!(ending.is_doubtful(end + 2 * DAY, Some(end - 7 * DAY)));
-        assert!(ending.clone().is_doubtful(end + 2 * DAY, None));
+        let real = end - 7 * DAY;
+        let (long, moment) = (Duration::from_secs(3600), Duration::from_secs(30));
+        assert!(ending.is_doubtful(end + 2 * DAY, Some(real), real, long));
+        assert!(ending.clone().is_doubtful(end + 2 * DAY, None, 0, long));
+        // It's set back a little, or jumps once more.
+        assert!(
+            ending
+                .clone()
+                .is_doubtful(end + DAY, Some(real), real, long)
+        );
+        assert!(
+            ending
+                .clone()
+                .is_doubtful(end + 9 * DAY, Some(real), real, moment)
+        );
         // Whatever the server says a day later, it's over.
-        assert!(!ending.clone().is_doubtful(end + 3 * DAY, Some(0)));
+        assert!(!ending.clone().is_doubtful(end + 3 * DAY, Some(0), 0, long));
+        // And if the clock here was set back, the server's time says so.
+        assert!(!ending.is_surely_over(end + DAY) && ending.is_surely_over(end + 2 * DAY));
+        assert!(
+            !ending
+                .clone()
+                .is_doubtful(real, None, end + 2 * DAY, moment)
+        );
+        // Not if it was reckoned with a clock that was wrong by days.
+        ending.unclear = true;
+        assert!(!ending.is_surely_over(end + 2 * DAY));
         // What someone took back doesn't wait for a time.
         ending.there = None;
-        assert!(!ending.is_doubtful(end, None));
+        assert!(!ending.is_doubtful(end, None, end, Duration::ZERO));
     }
 
     #[test]

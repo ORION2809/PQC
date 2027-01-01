@@ -29,6 +29,14 @@ const start = Date.now()
 const clock = () => +((Date.now() - start) / 1000).toFixed(2)
 const write = (one) => appendFileSync(join(out, 'log.jsonl'), `${JSON.stringify({ t: clock(), ...one })}\n`)
 const say = (text) => console.log(`${String(Math.round(clock())).padStart(5)} s  ${text}`)
+// Once in a while this program itself grew until it ended. Then the log says when it began, and with what.
+let largest = 1000
+setInterval(() => {
+  const now = Math.round(process.memoryUsage().heapUsed / 1e6)
+  if (now < largest) return
+  largest = now * 1.3
+  say(`this program holds ${now} MB; ${globalThis.checking ?? 'between two comparisons'}; ${findings.length} findings of ${Math.round(JSON.stringify(findings).length / 1e6)} MB`)
+}, 5000).unref()
 
 const chosen = options.people?.split(',') ?? Object.keys(PEOPLE)
 const findings = []
@@ -252,7 +260,7 @@ async function rest(label) {
     await Promise.race([save(), wait(20_000)]); process.exit(1)
   }, 25 * 60_000)
   const list = await check({ world, book, people, shots: join(out, 'shots'), note: (one) => write({ kind: 'checked', ...one }) })
-  clearTimeout(still)
+  clearTimeout(still); globalThis.checking = undefined
   // The same thing on ten messages is one finding with ten examples.
   const grouped = new Map()
   for (const one of list) { const key = `${one.check} ${one.device ?? ''} ${one.room ?? ''} ${one.check.startsWith('error') ? one.words : ''}`; grouped.set(key, grouped.has(key) ? { ...grouped.get(key), times: grouped.get(key).times + 1 } : { ...one, times: 1 }) }

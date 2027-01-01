@@ -88,6 +88,14 @@ test('Markup in a message stays text', () => {
   assert.equal(unmarked('<a href="https://x.example">Tom & Ann</a>'), '&lt;a href="https://x.example"&gt;Tom &amp; Ann&lt;/a&gt;')
 })
 
+test('joiners that nobody sees hold nothing up', () => {
+  const start = performance.now()
+  for (let times = 0; times < 20; times++) assert.equal(unpiled(`a${'\u200d'.repeat(15_000)}b`), 'a\u200db')
+  for (let times = 0; times < 20; times++) unpiled(`a${'\u200c\u200d\u0301'.repeat(5_000)}b`)
+  assert.ok(performance.now() - start < 1000)
+  for (const same of ['👨‍👩‍👧', 'می‌خواهم', 'క్‌ష']) assert.equal(unpiled(same), same)
+})
+
 test('an endless name takes no time', () => {
   const long = 60_000
   const start = performance.now()

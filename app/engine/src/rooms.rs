@@ -888,6 +888,7 @@ impl Engine {
                     // Another device can have said both just now, and one of them comes first.
                     let since = *wrong.entry(id.to_owned()).or_insert_with(Instant::now);
                     if since.elapsed() >= RULE_FOLLOWS
+                        && (muted || aside::rule_is_wrong(&room))
                         && let Err(error) = mute_at_the_server(&settings, &room, muted).await
                     {
                         tracing::warn!("A chat's rule still says something else: {error}");
@@ -970,7 +971,7 @@ impl Engine {
         active.spawn(async move {
             use matrix_sdk_ui::room_list_service::State;
             let Some(true) = (match account.upgrade() {
-                Some(active) => Some(!has_list_come(&active).await),
+                Some(active) => Some(!has_list_come(&active.client).await),
                 None => None,
             }) else {
                 return;
@@ -1687,8 +1688,8 @@ pub(crate) async fn room_list(active: &Active) -> Result<Value> {
 /// means nothing.
 const LIST_CAME: &[u8] = b"nacre.list.came";
 
-async fn has_list_come(active: &Active) -> bool {
-    let store = active.client.state_store();
+pub(crate) async fn has_list_come(client: &Client) -> bool {
+    let store = client.state_store();
     // If the disk can't say, it's as it was.
     !matches!(store.get_custom_value(LIST_CAME).await, Ok(None))
 }
@@ -1917,7 +1918,7 @@ pub(crate) async fn list(
     rooms.sort_by_key(|room| std::cmp::Reverse(room["at"].as_u64().unwrap_or(0)));
     only_some_invitations(&mut rooms);
     tell_apart(&active.client, &mut rooms).await;
-    let comes = rooms.is_empty() && !has_list_come(active).await;
+    let comes = rooms.is_empty() && !has_list_come(&active.client).await;
     Ok(json!({ "rooms": rooms, "order": order, "comes": comes }))
 }
 
@@ -2078,8 +2079,7 @@ async fn summary(room: &Room) -> Value {
     } else {
         None
     };
-    // Not what the server says of it.
-    let muted = aside::is(room, What::Muted);
+    let muted = aside::is_muted(room);
 
     let blocked = match &contact {
         Some(contact) => {
@@ -2104,9 +2104,20 @@ async fn summary(room: &Room) -> Value {
         room.num_unread_mentions() + u64::from(missed)
     };
 
+    let name = long("the name of a chat", name(room)).await;
+    let own = room.own_user_id();
+    let twin = looks::passes_for_more(&name)
+        || contact.as_ref().is_some_and(|contact| {
+            if !invited {
+                names::note_contact(own, contact, &name);
+            }
+            names::is_of_somebody_else(own, contact, &name)
+        });
+
     json!({
         "id": room.room_id(),
-        "name": long("the name of a chat", name(room)).await,
+        "name": name,
+        "twin": twin,
         "avatar": long("the picture of a chat", avatar(room, contact.as_deref())).await,
         "left": left,
         "blocked": blocked,
@@ -2686,7 +2697,7 @@ async fn has_a_twin(room: &Room, user: &UserId, name: Option<&str>) -> bool {
     let Some(name) = name else {
         return false;
     };
-    if looks::passes_for_more(name) {
+    if looks::passes_for_more(name) || names::is_of_a_contact(room.own_user_id(), user, name) {
         return true;
     }
     if room.active_members_count() <= 2 {
@@ -2721,7 +2732,7 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
         _ => (false, false, false, false),
     };
     let reader = Reader::of(room);
-    let (value, at) = match RoomExt::latest_event(room).await {
+    let (mut value, at) = match RoomExt::latest_event(room).await {
         LatestEventValue::Remote {
             timestamp,
             sender,
@@ -2797,7 +2808,25 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
         let gone = json!({ "own": false, "content": { "kind": "disappeared" } });
         return (gone, Some(sent));
     }
+    value.get_mut("content").map(only_a_line);
     (value, at)
+}
+
+/// The list shows one line of it, and goes to the page as a whole with every message that comes: of a long
+/// text only the beginning, and nothing with which a file is opened.
+fn only_a_line(content: &mut Value) {
+    let Some(content) = content.as_object_mut() else {
+        return;
+    };
+    content.remove("reply");
+    if let Some(Value::String(text)) = content.get_mut("text")
+        && let Some((end, _)) = text.char_indices().nth(1000)
+    {
+        text.truncate(end);
+    }
+    if let Some(file) = content.get_mut("file") {
+        *file = json!({ "name": file["name"] });
+    }
 }
 
 /// When this person came into a chat.
@@ -3454,6 +3483,21 @@ fn setting(event: &Value) -> timer::AtTheServer {
 mod tests {
     use matrix_sdk::ruma::user_id;
     use serde_json::json;
+
+    #[test]
+    fn the_list_of_chats_holds_only_what_its_line_shows() {
+        let mut long = json!({
+            "kind": "message", "type": "file", "text": "అ".repeat(20_000), "reply": { "event": "$1" },
+            "file": { "name": "plan.pdf", "source": { "url": "mxc://x/1" }, "waveform": [1, 2] },
+        });
+        super::only_a_line(&mut long);
+        let text = "అ".repeat(1000);
+        let short = json!({ "kind": "message", "type": "file", "text": text, "file": { "name": "plan.pdf" } });
+        assert_eq!(long, short);
+        let mut nothing = json!(null);
+        super::only_a_line(&mut nothing);
+        assert!(nothing.is_null());
+    }
 
     /// An admin who goes can leave a group in which nobody writes, or in which somebody is an admin without a word.
     #[test]

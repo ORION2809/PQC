@@ -24,15 +24,20 @@ fn items<'a>(
 ) -> Result<Vec<Item<'a>>, Box<dyn std::error::Error + Send + Sync>> {
     let mut named = names(service, user);
     named.insert("target", "default");
+    let found = store.search_items(named)?;
+    let items: Vec<Item<'_>> = found.unlocked.into_iter().chain(found.locked).collect();
+    if !items.is_empty() {
+        return Ok(items);
+    }
     // The very first versions wrote no target.
-    for names in [named, names(service, user)] {
-        let found = store.search_items(names)?;
-        let items: Vec<Item<'_>> = found.unlocked.into_iter().chain(found.locked).collect();
-        if !items.is_empty() {
-            return Ok(items);
+    let found = store.search_items(names(service, user))?;
+    let mut items = Vec::new();
+    for item in found.unlocked.into_iter().chain(found.locked) {
+        if !item.get_attributes()?.contains_key("target") {
+            items.push(item);
         }
     }
-    Ok(Vec::new())
+    Ok(items)
 }
 
 /// Nothing when there is none. Everything else that goes wrong is an error, because whoever hears
@@ -45,15 +50,26 @@ pub fn get(
 ) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error + Send + Sync>> {
     // The secret goes over the bus encrypted.
     let store = SecretService::connect(EncryptionType::Dh)?;
-    let mut all = Vec::new();
+    let (mut all, mut problem) = (Vec::new(), None);
     for item in items(&store, service, user)? {
         // The system asks the person for their password if it has to.
-        if item.is_locked()? {
-            item.unlock()?;
+        // One that can't be had doesn't matter if there is another one.
+        match read(&item) {
+            Ok(secret) => all.push(secret),
+            Err(error) => problem = Some(error),
         }
-        all.push(item.get_secret()?);
+    }
+    if let Some(problem) = problem.filter(|_| all.is_empty()) {
+        return Err(problem.into());
     }
     Ok((!all.is_empty()).then(|| each_once(&all)))
+}
+
+fn read(item: &Item<'_>) -> Result<Vec<u8>, Error> {
+    if item.is_locked()? {
+        item.unlock()?;
+    }
+    item.get_secret()
 }
 
 /// Each secret once. One of 32 bytes has its place in it, whatever stands before it.

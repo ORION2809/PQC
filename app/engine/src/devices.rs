@@ -24,7 +24,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     Active, Engine, Result,
-    clock::{self, to_sign},
+    clock::{self, Moment, to_sign},
     disappearing::{internal, now},
     lists::Doubts,
     trust::own_other_devices,
@@ -74,6 +74,11 @@ const REMOVED_HERE: &[u8] = b"nacre.own_devices.removed_here";
 const SINCE: &[u8] = b"nacre.own_devices.out_since";
 /// Those that the user removed here, until this device has told the others what counts.
 const TO_CONFIRM: &[u8] = b"nacre.own_devices.to_confirm";
+/// By the name of a device: the marks of the others that said it was removed, since the user last said that it's theirs,
+/// and whether the user is said to have done it on that one. Otherwise it only passed it on.
+const OUT_BY: &[u8] = b"nacre.own_devices.out_by";
+/// Those of them that had said so when the user said that it's theirs, how often that was, and when it was last.
+const DENIED: &[u8] = b"nacre.own_devices.denied";
 /// All that the user ever knew, also those that signed out since.
 const EVER_CLEAR: &[u8] = b"nacre.own_devices.ever_clear";
 /// Nobody has had that many either.
@@ -148,7 +153,8 @@ impl Known {
     fn ask_about(&mut self, ids: &[OwnedDeviceId], now: u64) {
         for (one, since) in &mut self.0 {
             if ids.iter().any(|gone| gone == id_in(one)) {
-                *since = Some(now);
+                // Whoever says so again and again would put the question off.
+                since.get_or_insert(now);
             }
         }
     }
@@ -251,6 +257,16 @@ pub(crate) async fn is_any_out(client: &Client) -> Result<bool> {
     Ok(!kept_out(client).await?.is_empty() || !removed(client).await?.is_empty())
 }
 
+/// Whether all of these, by their marks, were removed.
+pub(crate) async fn are_all_out(client: &Client, marks: &Marks) -> Result<bool> {
+    let (out, removed) = (kept_out(client).await?, removed(client).await?);
+    let is_out = |mark: &String| {
+        let id = id_in(mark);
+        removed.keys().any(|one| one.as_str() == id) || out.iter().any(|one| one.as_str() == id)
+    };
+    Ok(marks.iter().all(is_out))
+}
+
 /// Those whose removal waits for the server.
 pub(crate) async fn on_their_way_out(client: &Client) -> Result<Vec<OwnedDeviceId>> {
     Ok(begun(client).await?.into_keys().collect())
@@ -312,6 +328,18 @@ pub(crate) async fn to_ask_about(client: &Client) -> Result<Vec<Value>> {
     let cut = cut(client).await?;
     let mut all = Vec::new();
     let there = own_other_devices(client).await?;
+    // Who says that the user removed it. That one can be the false one.
+    let out_by: SaidBy = load(client, OUT_BY).await?.unwrap_or_default();
+    let says_so = |id: &DeviceId| {
+        let by = out_by.get(id)?;
+        let all = there.iter();
+        let mut all = all.filter_map(|one| Some((one, *by.get(&mark(one))?)));
+        // Rather the one that says it itself.
+        let first = all.clone().find(|(_, is_first_hand)| *is_first_hand);
+        let (one, is_first_hand) = first.or_else(|| all.next())?;
+        let name = one.display_name().map(crate::trust::tidy);
+        Some(json!({ "name": name, "code": code(&mark(one)), "heard": !is_first_hand }))
+    };
     for device in &there {
         // The user wanted it gone, and only this device knows. Everybody else still writes to it.
         if cut.get(device.device_id()) == Some(&true) {
@@ -324,7 +352,8 @@ pub(crate) async fn to_ask_about(client: &Client) -> Result<Vec<Value>> {
         let is_due = |at: &u64| has_waited(&mark, *at, later(device.device_id()));
         if let Some(at) = added(device).filter(is_due) {
             let name = device.display_name().map(crate::trust::tidy);
-            all.push(json!({ "id": device.device_id(), "code": code(&mark), "mark": mark, "name": name, "at": at }));
+            let out_by = says_so(device.device_id());
+            all.push(json!({ "id": device.device_id(), "code": code(&mark), "mark": mark, "name": name, "at": at, "out_by": out_by }));
         }
     }
     // One that isn't there any more could read everything while it was.
@@ -367,6 +396,16 @@ pub(crate) async fn are_known(active: &Active, marks: &Marks) -> Result<()> {
     let mut half: Removed = load(client, HALF).await?.unwrap_or_default();
     half.retain(|id, _| !ids.contains(id));
     put(client, HALF, &half).await?;
+    let mut out_by: SaidBy = load(client, OUT_BY).await?.unwrap_or_default();
+    let mut denied: Denied = load(client, DENIED).await?.unwrap_or_default();
+    for id in &ids {
+        for (by, _) in out_by.remove(id).unwrap_or_default() {
+            let (times, at) = denied.entry(id.clone()).or_default().entry(by).or_default();
+            (*times, *at) = (times.saturating_add(1), Moment::now());
+        }
+    }
+    put(client, DENIED, &denied).await?;
+    put(client, OUT_BY, &out_by).await?;
     // What another device said before that counts no more, also if it gets here only now.
     let mut out = removed(client).await?;
     let at = to_sign();
@@ -473,6 +512,9 @@ pub(crate) async fn are_gone(active: &Active, devices: &[Device]) -> Result<()> 
     save(&active.client, &known).await
 }
 
+/// So long a removal waits for what the others noted.
+const NOTES: std::time::Duration = std::time::Duration::from_secs(6);
+
 /// Removes devices from the account with `remove`. From then on they get nothing from here, whatever
 /// the server says about them: the news of it takes a moment, and the server could keep it back. It
 /// could also hide one just while it's removed, so they count by name.
@@ -486,10 +528,34 @@ pub(crate) async fn remove(
 ) -> Result<()> {
     let now = Now::begin(active, ids);
     // The app can be closed before the answer comes, and the server decides when it does.
-    let began = crate::disappearing::now();
-    let begun = ids.iter().map(|id| (id.clone(), Some(began)));
-    change_removing(&active.client, |all| all.extend(begun)).await?;
+    let begin = async || {
+        let began = crate::disappearing::now();
+        let begun = ids.iter().map(|id| (id.clone(), Some(began)));
+        change_removing(&active.client, |all| all.extend(begun)).await?;
+        Ok::<_, crate::Error>(began)
+    };
+    let mut began = begin().await?;
     crate::calls::look_again(active).await;
+    // What stands in the account counts for nothing once a device was removed. Somebody can have signed in just now
+    // to do that.
+    if !is_any_out(&active.client).await? {
+        // Of the groups it's here already, if their list is.
+        let notes = async {
+            while !crate::rooms::has_list_come(&active.client).await {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+            crate::let_in::take_in_notes(&active.client).await;
+            tokio::join!(
+                crate::blocked::take_in_note(&active.client),
+                crate::aside::take_in_note(active)
+            );
+        };
+        if tokio::time::timeout(NOTES, notes).await.is_err() {
+            tracing::warn!("A device is removed before everything was read that the account says");
+        }
+        // Or all of that would be from after it.
+        began = begin().await?;
+    }
     let done = remove.await;
     if let Err(error) = &done
         && !error.may_have_worked()
@@ -702,6 +768,10 @@ async fn finish_what_was_begun(active: &Active) -> Result<()> {
 }
 
 type Removed = BTreeMap<OwnedDeviceId, u64>;
+type SaidBy = BTreeMap<OwnedDeviceId, BTreeMap<String, bool>>;
+type Denied = BTreeMap<OwnedDeviceId, BTreeMap<String, (u32, Moment)>>;
+/// Whoever is denied twice can make the app ask only so often.
+const ASK_ONCE_MORE: u64 = 7 * 24 * 60 * 60 * 1000;
 
 /// Those that were removed, without any that the user took back since. Another one can come under that name.
 async fn kept_out(client: &Client) -> Result<BTreeSet<OwnedDeviceId>> {
@@ -939,6 +1009,12 @@ pub(crate) async fn who_is_out(client: &Client) -> Result<(Removed, Removed)> {
     Ok((out, since))
 }
 
+/// Those that the user removed on this device.
+pub(crate) async fn removed_here(client: &Client) -> Result<BTreeSet<OwnedDeviceId>> {
+    let here: Removed = load(client, REMOVED_HERE).await?.unwrap_or_default();
+    Ok(here.into_keys().collect())
+}
+
 /// What counts of it: only news, and nothing from days to come. Of too many names, only those of devices
 /// that were `seen`.
 fn believed(all: Removed, known: &Removed, seen: Option<&[OwnedDeviceId]>, latest: u64) -> Removed {
@@ -957,10 +1033,28 @@ fn believed(all: Removed, known: &Removed, seen: Option<&[OwnedDeviceId]>, lates
 ///
 /// The one that says so can be the one that is to be removed. So it doesn't fill this one with names, and no
 /// time that is still to come makes its word the last one.
-pub(crate) async fn are_out(active: &Active, all: Removed, since: Removed) -> Result<()> {
+///
+/// Once the user has said that one of these is theirs, whoever had said that it was removed can't shut it out any
+/// more. Two devices of theirs would stay apart for good otherwise, and neither would hear from the other that the
+/// third one, which says so, is gone. The user is asked once more then, in case they did remove it since.
+pub(crate) async fn are_out(
+    active: &Active,
+    by: &str,
+    mut all: Removed,
+    mut since: Removed,
+    here: &BTreeSet<OwnedDeviceId>,
+) -> Result<()> {
     let _turn = active.own_devices.lock().await;
     let client = &active.client;
     let known = removed(client).await?;
+    let denied: Denied = load(client, DENIED).await?.unwrap_or_default();
+    let (denied, said): (Removed, _) = all.into_iter().partition(|(id, _)| {
+        let by = denied.get(id).and_then(|denied| denied.get(by));
+        by.is_some()
+    });
+    all = said;
+    since.retain(|id, _| !denied.contains_key(id));
+    ask_once_more(client, by, believed(denied, &known, None, to_sign())).await?;
     let is_full = known.len() + all.len() > MOST_OUT;
     let mut seen = seen(client).await?;
     if is_full {
@@ -977,7 +1071,38 @@ pub(crate) async fn are_out(active: &Active, all: Removed, since: Removed) -> Re
             false => Ok(()),
         };
     }
+    let mut out_by: SaidBy = load(client, OUT_BY).await?.unwrap_or_default();
+    for id in all.keys() {
+        let out_by = out_by.entry(id.clone()).or_default();
+        out_by.insert(by.to_owned(), here.contains(id));
+    }
+    put(client, OUT_BY, &out_by).await?;
     shut_out(active, &all, &since).await
+}
+
+/// See [`are_out`].
+async fn ask_once_more(client: &Client, by: &str, all: Removed) -> Result<()> {
+    if all.is_empty() {
+        return Ok(());
+    }
+    let denied: Denied = load(client, DENIED).await?.unwrap_or_default();
+    let Some(mut known) = saved(client).await? else {
+        return Ok(());
+    };
+    let now = Moment::now();
+    let asks = |id: &OwnedDeviceId| {
+        let last = denied.get(id).and_then(|denied| denied.get(by));
+        last.is_none_or(|(times, at)| *times < 2 || at.at_most(now) > ASK_ONCE_MORE)
+    };
+    let ids: Vec<_> = all.into_keys().filter(asks).collect();
+    known.ask_about(&ids, moment());
+    save(client, &known).await?;
+    let mut out_by: SaidBy = load(client, OUT_BY).await?.unwrap_or_default();
+    for id in ids {
+        let out_by = out_by.entry(id).or_default();
+        out_by.entry(by.to_owned()).or_insert(true);
+    }
+    put(client, OUT_BY, &out_by).await
 }
 
 /// The names of the approved devices that were ever seen here and not signed out since.
@@ -1034,7 +1159,7 @@ async fn look(active: &Active) -> Result<Option<Duration>> {
     let had = before.as_ref().map(|known| known.0.clone());
     let mut known = Known::look(before, devices.iter().map(mark).collect(), moment());
     if first {
-        crate::own::has_just_come(client, !devices.is_empty()).await?;
+        crate::own::has_just_come(client, devices.iter().map(mark).collect()).await?;
         put(client, FIRST, &known.0.keys().collect::<Vec<_>>()).await?;
     }
     if let Some(heard) = load::<BTreeMap<String, Marks>>(client, HEARD).await? {

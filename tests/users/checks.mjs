@@ -30,6 +30,7 @@ export async function check({ world, book, people, note, shots }) {
   const gadgets = Object.values(people).flatMap((one) => one.gadgets)
 
   // ---------------------------------------------------- coming to rest
+  globalThis.checking = 'coming to rest'
   world.wakeMedia()
   for (const g of gadgets) { g.engine.line.set('good'); g.engine.fullDisk(false) }
   await Promise.all(gadgets.map(async (g) => {
@@ -81,6 +82,7 @@ export async function check({ world, book, people, note, shots }) {
     return out >= 0 && ways.slice(out).some((event) => event.content.membership === 'join')
   }
   // ------------------------------------------------- what every device shows
+  globalThis.checking = 'what every device shows'
   await Promise.all(gadgets.map(async (g) => {
     const mine = shown.get(g) ?? new Map()
     shown.set(g, mine)
@@ -108,6 +110,7 @@ export async function check({ world, book, people, note, shots }) {
   await wait(2500)
 
   // ------------------------------------------------------------- compare
+  globalThis.checking = 'compare'
   truth = book.server()
   rooms = truth.size
   const byUser = new Map(Object.values(people).map((one) => [one.user, one]))
@@ -200,6 +203,7 @@ export async function check({ world, book, people, note, shots }) {
   }
 
   // ------------------------------------------------------- each message by itself
+  globalThis.checking = 'each message by itself'
   for (const one of book.notes.values()) {
     const mine = [...book.events].filter(([, key]) => key === one.key).map(([event]) => event)
     const alive = mine.filter((event) => !one.gone?.has(event))
@@ -245,6 +249,7 @@ export async function check({ world, book, people, note, shots }) {
     }
   }
   // ------------------------------------------------ the same for everyone
+  globalThis.checking = 'the same for everyone'
   for (const room of truth.keys()) {
     const devices = gadgets.filter((g) => shown.get(g).has(room))
     const reactions = new Map()

@@ -719,7 +719,11 @@ pub(super) mod waiting {
                     warn!("Couldn't look at a redaction again: {error}");
                     true
                 });
-                if !waits || now() >= one.since.saturating_add(LONGEST) {
+                // A date that is set for a moment ends nothing: only if the server says so as well.
+                let end = one.since.saturating_add(LONGEST);
+                let is_late = crate::server_clock::there_for_sure()
+                    .is_some_and(|there| now().min(there.get().into()) >= end);
+                if !waits || is_late {
                     done.push(one);
                 }
             }

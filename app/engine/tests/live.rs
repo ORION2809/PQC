@@ -507,6 +507,47 @@ impl Anyone {
         Self { client, user }
     }
 
+    /// One more approved device of somebody, with an app that says whatever it likes.
+    async fn as_another_of(server: &str, user: &str, recovery: &str) -> Self {
+        let client = matrix_sdk::Client::builder()
+            .homeserver_url(server)
+            .build()
+            .await
+            .unwrap();
+        let sign_in = client.matrix_auth().login_username(user, PASSWORD);
+        sign_in.send().await.unwrap();
+        let encryption = client.encryption();
+        encryption.wait_for_e2ee_initialization_tasks().await;
+        let syncing = client.clone();
+        tokio::spawn(async move { syncing.sync(Default::default()).await });
+        let secrets = encryption.secret_storage();
+        let store = secrets.open_secret_store(recovery);
+        store.await.unwrap().import_secrets().await.unwrap();
+        let user = user.to_owned();
+        Self { client, user }
+    }
+
+    /// Say something to the others of this user, as their devices tell each other.
+    async fn tell_own(&self, kind: &str, content: Value) {
+        let encryption = self.client.encryption();
+        let own = self.client.user_id().unwrap();
+        encryption.request_user_identity(own).await.unwrap();
+        let devices = encryption.get_user_devices(own).await.unwrap();
+        let others = devices
+            .devices()
+            .filter(|one| Some(one.device_id()) != self.client.device_id());
+        let others: Vec<_> = others.collect();
+        let sent = encryption.encrypt_and_send_raw_to_device(
+            others.iter().collect(),
+            kind,
+            matrix_sdk::ruma::serde::Raw::new(&content)
+                .unwrap()
+                .cast_unchecked(),
+            matrix_sdk_base::crypto::CollectStrategy::AllDevices,
+        );
+        assert!(sent.await.unwrap().is_empty());
+    }
+
     /// Go into the group that they were invited to.
     async fn join(&self, room: &str) {
         let room = matrix_sdk::ruma::RoomId::parse(room).unwrap();

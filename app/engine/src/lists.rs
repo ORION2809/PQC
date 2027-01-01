@@ -19,6 +19,8 @@ const MOST_HOPS: usize = 8;
 const MOST_SOURCES: usize = 20;
 /// A chat or a person with what it's about, or a device with its key.
 const LONGEST: usize = 512;
+/// The devices that one word came through, all together.
+const LONGEST_WAY: usize = 1500;
 /// The user said it on this device. No device is called that.
 const HERE: &str = "";
 /// It was in the account, with the user's signature.
@@ -40,6 +42,9 @@ pub(crate) struct Heard {
     #[serde(flatten)]
     since: Since,
     by: Vec<(String, u64)>,
+    /// It's off now, and the same device said before that it was on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    was_on: bool,
 }
 
 impl Heard {
@@ -52,7 +57,11 @@ impl Heard {
 
     /// Nobody has names that are so long. Many of them wouldn't fit into a message to the other devices.
     fn fits(&self) -> bool {
-        self.by.len() < MOST_HOPS && self.by.iter().all(|(who, _)| who.len() <= LONGEST)
+        let long: usize = self.by.iter().map(|(who, _)| who.len()).sum();
+        let is_plain = |who: &str| who.len() <= LONGEST && !who.contains(char::is_control);
+        self.by.len() < MOST_HOPS
+            && long <= LONGEST_WAY
+            && self.by.iter().all(|(who, _)| is_plain(who))
     }
 }
 
@@ -95,7 +104,8 @@ pub(crate) struct Book {
     all: BTreeMap<String, BTreeMap<String, Heard>>,
     /// If two said the opposite at the same moment, this counts.
     rather: bool,
-    /// More than anybody sets.
+    /// More than anybody sets. From each of the others this one takes so many, and as many that it only heard: one
+    /// that names thousands doesn't keep out what the rest say.
     most: usize,
 }
 
@@ -169,6 +179,7 @@ impl Book {
         let one = Heard {
             since,
             by: Vec::new(),
+            was_on: false,
         };
         let all = self.all.entry(what.to_owned()).or_default();
         // What was said before counts no more, whoever said it.
@@ -176,13 +187,24 @@ impl Book {
         all.insert(HERE.to_owned(), one);
     }
 
-    fn take(&mut self, what: &str, source: &str, one: Heard, now: u64) {
-        if one.since.at > now.saturating_add(AHEAD) {
+    /// How many more this device takes from there.
+    fn left(&self, source: &str, is_hearsay: bool) -> usize {
+        let all = self.all.values().filter_map(|all| all.get(source));
+        let all = all.filter(|one| (one.by.len() > 1) == is_hearsay);
+        self.most.saturating_sub(all.count())
+    }
+
+    fn take(&mut self, what: &str, source: &str, one: Heard, now: u64, left: &mut usize) {
+        if one.since.at > now.saturating_add(AHEAD) || what.len() > LONGEST {
             return;
         }
-        // The device that says it can be the one that is about to be removed.
-        if what.len() > LONGEST || self.all.len() >= self.most && !self.all.contains_key(what) {
-            return;
+        let known = self.all.get(what);
+        if !known.is_some_and(|all| all.contains_key(source)) {
+            // The device that says it can be the one that is about to be removed.
+            let Some(one_less) = left.checked_sub(1) else {
+                return;
+            };
+            *left = one_less;
         }
         let rather = self.rather;
         let all = self.all.entry(what.to_owned()).or_default();
@@ -192,7 +214,8 @@ impl Book {
         if !is_new {
             return;
         }
-        all.insert(source.to_owned(), one);
+        let was_on = known.is_some_and(|known| known.since.on || known.was_on);
+        all.insert(source.to_owned(), Heard { was_on, ..one });
         while all.len() > MOST_SOURCES {
             let others = all.iter().filter(|(by, _)| *by != HERE);
             let oldest = others.min_by_key(|(by, one)| order(rather, by, one));
@@ -214,10 +237,16 @@ impl Book {
 
     /// The account has this, signed.
     pub(crate) fn see(&mut self, signed: &List, now: u64) {
+        let mut left = self.left(ACCOUNT, false);
         for (what, since) in signed {
             // Also if another device has said the same, which counts more.
             let by = vec![(ACCOUNT.to_owned(), now)];
-            self.take(what, ACCOUNT, Heard { since: *since, by }, now);
+            let one = Heard {
+                since: *since,
+                by,
+                was_on: false,
+            };
+            self.take(what, ACCOUNT, one, now, &mut left);
         }
     }
 
@@ -234,14 +263,23 @@ impl Book {
             let one = Heard {
                 since: *since,
                 by: Vec::new(),
+                was_on: false,
             };
             (what, one)
         });
-        let hearsay = hearsay.iter().map(|(what, one)| (what, one.clone()));
+        // If there are too many, rather what is on.
+        let (on, off): (Vec<_>, Vec<_>) = hearsay.iter().partition(|(_, one)| one.since.on);
+        let hearsay = on.into_iter().chain(off);
+        let hearsay = hearsay.map(|(what, one)| (what, one.clone()));
+        let (mut itself, mut from_others) = (self.left(by, false), self.left(by, true));
         for (what, mut one) in first_hand.chain(hearsay.filter(|(_, one)| one.fits())) {
             one.by.push((by.to_owned(), now));
             if !one.is_doubtful(doubts) {
-                self.take(what, by, one, now);
+                let left = match one.by.len() {
+                    1 => &mut itself,
+                    _ => &mut from_others,
+                };
+                self.take(what, by, one, now, left);
             }
         }
     }
@@ -265,7 +303,13 @@ impl Book {
     /// whoever said it first.
     pub(crate) fn confirm(&mut self, now: u64) {
         for (what, since) in self.list(now) {
-            self.set(&what, since);
+            // That something is off which was never on is nobody's word. The removed one can have made up thousands.
+            let was_on = self.all[&what]
+                .values()
+                .any(|one| one.since.on || one.was_on);
+            if since.on || was_on {
+                self.set(&what, since);
+            }
         }
     }
 
@@ -322,6 +366,53 @@ mod tests {
         assert!(doubts.is_about("lost itskey", NOW) && doubts.is_about("lost x itskey", NOW));
         assert_eq!(crate::devices::id_in("lost x itskey"), "lost x");
         assert!(!doubts.is_about("new itskey", NOW));
+    }
+
+    /// An old tablet of the user's, in somebody else's hands.
+    #[test]
+    fn a_device_that_names_thousands_doesnt_keep_the_others_out() {
+        let off = Since { on: false, at: NOW };
+        let on = Since { on: true, at: NOW };
+        let junk: List = (0..20).map(|one| (format!("junk{one:02}"), off)).collect();
+        let heard = |since, by: &[&str]| Heard {
+            since,
+            by: by.iter().map(|by| ((*by).to_owned(), NOW)).collect(),
+            was_on: false,
+        };
+        let hearsay: Hearsay = (0..20)
+            .map(|one| (format!("heard{one:02}"), heard(off, &["laptop"])))
+            .collect();
+        let doubts = Doubts::default();
+        let mut phone = Book::new(true, 10);
+        phone.hear("tablet", &junk, &hearsay, &doubts, NOW);
+        assert_eq!(phone.list(NOW).len(), 20);
+        phone.say("ann", true, NOW, NOW);
+        // The phone passes that on, and the laptop takes what the user said there all the same.
+        phone.confirm(NOW);
+        let mut laptop = Book::new(true, 10);
+        laptop.hear("tablet", &junk, &hearsay, &doubts, NOW);
+        tells(&phone, "phone", &mut laptop, NOW);
+        assert!(laptop.is("ann", NOW));
+        laptop.hear(
+            "phone",
+            &List::from([("ben".to_owned(), on)]),
+            &Hearsay::new(),
+            &doubts,
+            NOW,
+        );
+        assert!(laptop.is("ben", NOW));
+        // What somebody took back stays so, also if only the removed one had said both.
+        let mut new = Book::new(true, 10);
+        for (since, at) in [(on, NOW), (Since { at: NOW + 1, ..off }, NOW + 1)] {
+            let said = List::from([("carol".to_owned(), since)]);
+            new.hear("old", &said, &Hearsay::new(), &doubts, at);
+        }
+        new.confirm(NOW + 2);
+        assert_eq!(new.to_tell(NOW + 2).0["carol"].at, NOW + 1);
+        // Names that no message could carry on.
+        let long = "x".repeat(400);
+        assert!(!heard(on, &[&long, &long, &long, &long]).fits());
+        assert!(!heard(on, &["a\u{1}b"]).fits() && heard(on, &["phone", "laptop"]).fits());
     }
 
     #[test]
@@ -384,7 +475,9 @@ mod tests {
                 // It can also say that it heard it from the phone long ago.
                 let since = said["ben"];
                 let by = vec![("phone".to_owned(), NOW)];
-                let hearsay = Hearsay::from([("carol".to_owned(), Heard { since, by })]);
+                let was_on = false;
+                let carol = Heard { since, by, was_on };
+                let hearsay = Hearsay::from([("carol".to_owned(), carol)]);
                 laptop.hear(
                     "tablet itskey",
                     &List::new(),

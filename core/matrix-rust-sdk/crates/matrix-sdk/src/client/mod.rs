@@ -98,7 +98,7 @@ use ruma::{
     presence::PresenceState,
     push::Ruleset,
     serde::Raw,
-    time::Instant,
+    time::{Instant, SystemTime},
 };
 use serde::de::{DeserializeOwned, Error as _};
 use tokio::sync::{Mutex, OnceCell, RwLock, RwLockReadGuard, broadcast, mpsc::unbounded_channel};
@@ -176,6 +176,56 @@ type NotificationHandlerFn =
     Box<dyn Fn(Notification, Room, Client) -> NotificationHandlerFut + Send + Sync>;
 #[cfg(target_family = "wasm")]
 type NotificationHandlerFn = Box<dyn Fn(Notification, Room, Client) -> NotificationHandlerFut>;
+
+/// How long this device has heard everything about its rooms, and until when.
+#[cfg(feature = "post-quantum")]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Steady {
+    since: Instant,
+    /// The last answer, by both clocks of this device.
+    last: (Instant, SystemTime),
+    /// The last time at which it had caught up, by the server's clock.
+    until: Option<u64>,
+}
+
+#[cfg(feature = "post-quantum")]
+impl Steady {
+    /// After so long a device that comes back has looked at what it missed.
+    const CAUGHT_UP: Duration = Duration::from_secs(60);
+    /// A connection that breaks and is there again at once has missed next to
+    /// nothing. An answer can take half a minute if there's no news.
+    const SHORT: Duration = Duration::from_secs(90);
+
+    #[cfg(test)]
+    pub(crate) fn until(self) -> Option<u64> {
+        self.until
+    }
+
+    /// The server has answered once more, and it's `there` by its clock if that
+    /// is sure.
+    pub(crate) fn after(
+        before: Option<Self>,
+        now: Instant,
+        shown: SystemTime,
+        there: Option<u64>,
+    ) -> Self {
+        let since = before.filter(|before| before.goes_on(now, shown));
+        let since = since.map_or(now, |before| before.since);
+        let has_caught_up = now.saturating_duration_since(since) >= Self::CAUGHT_UP;
+        let until = before.and_then(|before| before.until);
+        let until = if has_caught_up { there.or(until) } else { until };
+        Self { since, last: (now, shown), until }
+    }
+
+    /// While a device sleeps only one of its clocks goes on.
+    fn goes_on(&self, now: Instant, shown: SystemTime) -> bool {
+        const A_LITTLE: Duration = Duration::from_secs(30);
+        let passed = now.saturating_duration_since(self.last.0);
+        let expected = self.last.1 + passed;
+        let off = shown.duration_since(expected).unwrap_or_else(|earlier| earlier.duration());
+        passed < Self::SHORT && off < A_LITTLE
+    }
+}
 
 /// Says whether a message may go to this room as the room is now, or why not.
 ///
@@ -461,6 +511,11 @@ pub(crate) struct ClientInner {
     /// have changed, see [`Client::heard_after()`].
     pub(crate) heard: std::sync::Mutex<(Option<Instant>, Option<Instant>)>,
 
+    /// Until when it has heard everything about its rooms, see
+    /// [`Client::heard_everything_until()`].
+    #[cfg(feature = "post-quantum")]
+    pub(crate) steady: std::sync::Mutex<Option<Steady>>,
+
     /// A central cache for events.
     pub(crate) event_cache: OnceCell<EventCache>,
 
@@ -603,6 +658,8 @@ impl ClientInner {
             well_known_lookup_disabled: StdRwLock::new(well_known_lookup_disabled),
             sync_beat: event_listener::Event::new(),
             heard: Default::default(),
+            #[cfg(feature = "post-quantum")]
+            steady: Default::default(),
             event_cache: OnceCell::new(),
             send_queue_data: send_queue,
             latest_events: OnceCell::new(),
@@ -4803,6 +4860,17 @@ impl Client {
             }
             beat.await;
         }
+    }
+
+    /// Until when this client has heard everything about its rooms, by the
+    /// server's clock in milliseconds since 1970. Nothing before it has been
+    /// online for a minute.
+    ///
+    /// What a client says about a room that it hasn't heard of for hours may
+    /// have changed long ago.
+    #[cfg(feature = "post-quantum")]
+    pub fn heard_everything_until(&self) -> Option<u64> {
+        (*self.inner.steady.lock().unwrap())?.until
     }
 
     /// Ask this before every message, right where the room key is shared.

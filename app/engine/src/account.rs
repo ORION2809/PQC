@@ -909,6 +909,10 @@ impl Engine {
         let _guard = self.0.switching.lock().await;
         let left = self.half_done(&args.server, &args.username).await;
         self.must_be_signed_out().await?;
+        // The server says the same, but only after it has taken the invite code.
+        if crate::looks::sounds_official(&args.username) {
+            return Err(Error::new("name_taken", "That username is taken."));
+        }
         let this = Unfinished::of(&args);
         // Without a connection this ends here, and what is known about the last try stays.
         let client = self.client(&args.server, None).await?;

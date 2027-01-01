@@ -200,6 +200,21 @@ impl Waiting {
     }
 }
 
+/// How long it has been waiting for room on the disk.
+struct NoSpace {
+    pause: Duration,
+    files: usize,
+}
+
+impl Default for NoSpace {
+    fn default() -> Self {
+        Self {
+            pause: Duration::from_secs(15),
+            files: 0,
+        }
+    }
+}
+
 /// Whether so much fits on the disk. No system says it in the same way, so it's tried.
 async fn has_space(dir: &std::path::Path, size: u64) -> bool {
     let test = dir.join("space.tmp");
@@ -509,6 +524,7 @@ impl Engine {
         // What didn't get here, because there was no connection or too much on one day.
         let (engine, weak) = (self.clone(), Arc::downgrade(active));
         active.spawn(async move {
+            let mut no_space = NoSpace::default();
             loop {
                 // As soon as there's a connection. Somebody can have the app open for a minute only.
                 let Some(mut state) = weak.upgrade().map(|active| active.sync.state()) else {
@@ -526,7 +542,7 @@ impl Engine {
                 let Some(active) = weak.upgrade() else { return };
                 // The server doesn't have them any more.
                 // By the server's clock. One here that was wrong by a month would give up all of them.
-                let today = crate::clock::there_for_sure();
+                let today = crate::clock::there_for_sure().map(|there| there.min(now()));
                 let too_old = |one: &Waiting| {
                     !one.gone && today.is_some_and(|now| now.saturating_sub(one.since) > FILES_LAST)
                 };
@@ -557,9 +573,53 @@ impl Engine {
                         online = running(&now);
                     }
                 };
-                let _ = tokio::time::timeout(Duration::from_secs(60 * 60), broke).await;
+                let space = engine.space_again(&weak, &mut no_space);
+                tokio::select! {
+                    () = tokio::time::sleep(Duration::from_secs(60 * 60)) => (),
+                    () = broke => (),
+                    () = space => (),
+                }
             }
         });
+    }
+
+    /// Waits until something fits on the disk that didn't before. Somebody who made room wouldn't see their own photo
+    /// for an hour otherwise.
+    async fn space_again(&self, active: &Weak<Active>, no_space: &mut NoSpace) {
+        loop {
+            tokio::time::sleep(no_space.pause).await;
+            let Some(active) = active.upgrade() else {
+                return;
+            };
+            let today = active.fetched_today().await;
+            let sizes = active
+                .look_at_waiting(|all| {
+                    let all = all
+                        .iter()
+                        .filter(|one| one.no_space && !one.gone && !one.is_too_much(&today));
+                    all.map(|one| one.size.unwrap_or(LIMITS.file))
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            drop(active);
+            let Some(size) = sizes.iter().min().copied() else {
+                *no_space = NoSpace::default();
+                continue;
+            };
+            // One of them came since.
+            if sizes.len() < no_space.files {
+                *no_space = NoSpace::default();
+            }
+            no_space.files = sizes.len();
+            // To find out writes as much as the file has, and to fetch it in vain costs the user's data.
+            no_space.pause = (no_space.pause * 2).min(Duration::from_secs(60 * 60));
+            // Goes on by itself, or what it writes would stay.
+            let dir = self.store_dir();
+            let fits = tokio::spawn(async move { has_space(&dir, size.min(LIMITS.file)).await });
+            if fits.await.unwrap_or(false) {
+                return;
+            }
+        }
     }
 
     /// What a message brings along gets here by itself, a moment later.
@@ -919,7 +979,7 @@ impl Active {
                         no_space: false,
                         small: *small,
                         from: from.clone(),
-                        since: crate::clock::there(),
+                        since: crate::clock::written_down(),
                         gone: false,
                     });
                 }

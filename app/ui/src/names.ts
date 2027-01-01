@@ -5,8 +5,9 @@ export const UNSEEN = /[\u00ad\u061c\u115f\u1160\u180e\u200b\u200e\u200f\u202a-\
 /** More signs on one letter than any script needs. They'd cover what stands above and below. */
 const PILED = /((?:[\u200c\u200d]*\p{M}){4})(?:[\u200c\u200d]*\p{M})+/gu
 
-/** The same for longer texts. Some scripts put a few more on one letter there. */
-export const unpiled = (text: string) => text.replace(/((?:[\u200c\u200d]*\p{M}){8})(?:[\u200c\u200d]*\p{M})+/gu, '$1')
+/** The same for longer texts. Some scripts put a few more on one letter there. Several joiners in a row mean no more
+ *  than one, and thousands of them would be looked through again from each of them on. */
+export const unpiled = (text: string) => text.replace(/([\u200c\u200d])[\u200c\u200d]+/gu, '$1').replace(/((?:[\u200c\u200d]?\p{M}){8})(?:[\u200c\u200d]?\p{M})+/gu, '$1')
 
 /** Nobody reads that far, and going through an endless name again and again would hold up the whole app. */
 const LONG = 1000
@@ -25,17 +26,42 @@ const LIKE = new Map(Object.entries(LOOKS).flatMap(([letter, all]) => [...all.to
  *  Before iOS 16.4 a pattern can't look at what stands before it: the whole page wouldn't start there. */
 const SIGNS = /([\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}])\p{M}+|\p{Script=Inherited}/gu
 
+/** Dashes, dots, marks and quotes come in many kinds that look the same, and nobody misses one that isn't there. */
+const MARKED = '!-/:-@[-`{}~¡§«¶·»¿\u02b9-\u02df\u055a-\u055f\u05be\u05f3\u05f4\u060c\u061b\u061f\u066a-\u066d\u06d4\u0964\u0965\u2010-\u2027\u2030-\u205e\u2212\u3001-\u3003\u3008-\u3011\u3014-\u301f\u30fb\ua4f8-\ua4ff\ufffc\u{1d159}'
+const MARKS = new RegExp(`[${MARKED}]`, 'gu')
+const WORDS = new RegExp(`[\\s${MARKED}]+`, 'u')
+/** Letters that look like one when they stand side by side. */
+const pairs = (name: string) => name.replaceAll('rn', 'm').replaceAll('vv', 'w').replaceAll('ci', 'd')
+
 /** The same for names that look the same. */
 export const fold = (name: string) =>
-  [...name.normalize('NFKD').toLowerCase().replace(SIGNS, '$1').replace(/[\p{C}\p{Z}\s\u115f\u1160\u2800\u3164]/gu, '')].map((one) => LIKE.get(one) ?? one).join('')
+  pairs([...name.normalize('NFKD').toLowerCase().replace(SIGNS, '$1').replace(/[\p{C}\p{Z}\s\u2800\p{Default_Ignorable_Code_Point}]/gu, '').replace(MARKS, '')].map((one) => LIKE.get(one) ?? one).join(''))
+
+/** What the app and whoever runs the server are called. */
+const OFFICIAL = new Set(['You', 'Support', 'Admin', 'Administrator', 'Moderator', 'System', 'Server', 'Security', 'Help'].map(fold))
+const NACRE = fold('Nacre')
+/** A name that looks like nothing, like an address, like the app or its operator, or like a whole sentence: the lines
+ *  about who came and went would say something else. */
+export function passesForMore(name: string): boolean {
+  const plain = plainName(name)
+  const all = fold(name)
+  if (!all || OFFICIAL.has(all) || /^@|@.*:/.test(plain) || [...plain].length > 40 || (plain.match(/["“”„]/g)?.length ?? 0) > 1 || plain.includes('。')) return true
+  // “Ana Crespo” isn't one.
+  if ([name, ...name.split(WORDS)].some((word) => fold(word).startsWith(NACRE))) return true
+  // “Mrs. Smith” is no sentence, and neither is “J. R. Smith”.
+  const words = plain.split(/\s+/)
+  return words.slice(0, -1).some((word) => {
+    const bare = word.replace(/[.!?:。！？：]+$/u, '')
+    return [...bare].length > 2 && (/[:：]$/.test(word) || (words.length > 2 && bare !== word))
+  })
+}
 
 type Named = { user: string; name: string }
-/** People whose name someone else has too, or whose name looks like an address or like what the app calls the person
- *  who reads it. Theirs is shown with their address. */
+/** People whose name someone else has too, or whose name passes for more than that. Theirs is shown with their address. */
 export function twins(people: Named[]): Set<string> {
   const by = new Map<string, Set<string>>()
   for (const { user, name } of people) by.set(fold(name), (by.get(fold(name)) ?? new Set()).add(user))
-  return new Set(people.filter(({ name }) => by.get(fold(name))!.size > 1 || fold(name) === fold('You') || /^@|@.*:/.test(name)).map(({ user }) => user))
+  return new Set(people.filter(({ name }) => by.get(fold(name))!.size > 1 || passesForMore(name)).map(({ user }) => user))
 }
 
 /** Where a link really goes, when its text could make someone think of another place. */

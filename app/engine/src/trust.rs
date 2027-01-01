@@ -296,7 +296,10 @@ async fn own_sender(client: &Client, message: &ToDeviceMessage) -> Option<Device
         .encryption()
         .get_device(&info.sender, info.sender_device.as_ref()?)
         .await;
-    device.ok()?.filter(|device| !device.is_blacklisted())
+    let device = device.ok()?.filter(|device| !device.is_blacklisted())?;
+    // Somebody can have compared it once more since, and that says nothing about why it was removed.
+    let is_out = crate::devices::is_out(client, device.user_id(), device.device_id()).await;
+    (!is_out).then_some(device)
 }
 
 /// All the devices of this user go on with somebody whom they accepted or compared on this one.
@@ -320,10 +323,6 @@ pub(crate) async fn own_device_of(client: &Client, message: &ToDeviceMessage) ->
     let device = own_sender(client, message).await?;
     let unclear = crate::devices::unclear(client).await.ok()?;
     (!unclear(&crate::devices::mark(&device))).then_some(device)
-}
-
-pub(crate) async fn is_from_own_device(client: &Client, message: &ToDeviceMessage) -> bool {
-    own_device_of(client, message).await.is_some()
 }
 
 /// A backup key that another device of this user sent. It waits here until the server says that its backup

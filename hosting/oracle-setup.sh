@@ -1,8 +1,8 @@
 #!/bin/bash
 # For the box "cloud-init script" when a server is created on Oracle's site (Ubuntu 24.04, Arm), and
 # what hosting/oracle-machine.py puts there, with the blanks below filled in.
-# It holds no secrets. It fetches the branch `deployment` and lets nacre-update do the rest, the same
-# way as every later update: only what passed the tests on GitHub gets installed.
+# It holds no secrets. It fetches the branch `deployment` and runs its nacre-update, which does the rest, the
+# same way as every later update: what gets installed has passed the tests on GitHub.
 #
 # With yes after the = you accept the terms of Let's Encrypt: https://letsencrypt.org/repository/
 terms=

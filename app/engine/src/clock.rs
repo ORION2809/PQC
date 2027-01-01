@@ -9,6 +9,7 @@ use std::{
 };
 
 use matrix_sdk::{Client, server_clock};
+use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
 use crate::{Active, disappearing::now};
@@ -93,6 +94,97 @@ pub(crate) fn heard_at() -> u64 {
     at_least(*LATEST.lock().expect("not poisoned")).max(to_sign())
 }
 
+/// For what is written down now and holds for days: by whichever clock is later. See [`surely_now`].
+pub(crate) fn written_down() -> u64 {
+    now().max(latest())
+}
+
+/// The time for whether something is over that was [`written_down`]: only if both clocks say so. A date that is set
+/// here for a moment would end everything at once otherwise, and so would a server that begins with one from long ago.
+pub(crate) fn surely_now() -> u64 {
+    earlier(latest(), there_for_sure(), now())
+}
+
+fn earlier(latest: u64, sure: Option<u64>, now: u64) -> u64 {
+    match latest.max(sure.unwrap_or(0)) {
+        // It has never told the time.
+        0 => now,
+        there => now.min(there),
+    }
+}
+
+/// A moment by both clocks, for how long ago it was. Each is only compared with itself, so one that is always wrong
+/// by the same does no harm.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Moment {
+    here: u64,
+    /// Nothing if the server hasn't told the time yet.
+    there: u64,
+}
+
+impl Moment {
+    pub(crate) fn now() -> Self {
+        Self {
+            here: now(),
+            there: there_for_sure().unwrap_or(0).max(latest()),
+        }
+    }
+
+    /// For what was noted with one time only.
+    pub(crate) fn of(time: u64) -> Self {
+        Self {
+            here: time,
+            there: time,
+        }
+    }
+
+    /// How long ago that is by the clock that says more. For what it's better to do too early than never.
+    pub(crate) fn at_most(self, now: Self) -> u64 {
+        now.here
+            .saturating_sub(self.here)
+            .max(self.there(now).unwrap_or(0))
+    }
+
+    /// The same by the one that says less, for what can't be taken back.
+    pub(crate) fn at_least(self, now: Self) -> u64 {
+        let here = now.here.saturating_sub(self.here);
+        self.there(now).map_or(here, |there| there.min(here))
+    }
+
+    fn there(self, now: Self) -> Option<u64> {
+        let both_known = self.there > 0 && now.there > 0;
+        both_known.then(|| now.there.saturating_sub(self.there))
+    }
+
+    /// One that was ahead then, by years maybe, begins anew. Not if the server's time is known as well: this device's
+    /// clock can be the wrong one right now.
+    pub(crate) fn not_to_come(self, now: Self) -> Self {
+        Self {
+            here: match self.there(now) {
+                Some(_) => self.here,
+                None => self.here.min(now.here),
+            },
+            there: match (self.there, now.there) {
+                (0, there) => there,
+                (before, 0) => before,
+                (before, there) => before.min(there),
+            },
+        }
+    }
+}
+
+/// Up to when what others say isn't from days to come. If this device's clock is ahead, more is believed for now.
+/// Once it's right, what was believed then counts as not said, see [`is_to_come`].
+pub(crate) fn words_until() -> u64 {
+    there().max(latest())
+}
+
+/// Whether somebody said that with a clock that was ahead by days, and this device believed it with one of the
+/// same kind. Nothing that comes later would count otherwise.
+pub(crate) fn is_to_come(at: u64) -> bool {
+    at > words_until().saturating_add(10 * 60 * 1000)
+}
+
 fn at_least(latest: Option<(u64, Instant)>) -> u64 {
     // A device that sleeps may not count that time. Then this is a little too early.
     latest.map_or(0, |(latest, at)| {
@@ -103,8 +195,30 @@ fn at_least(latest: Option<(u64, Instant)>) -> u64 {
 /// Only what the server said itself, and how long that has been. What the clock here shows can be too
 /// late by minutes, from one moment to the next, and then no call would ring any more.
 fn told_for_sure() -> Option<u64> {
+    let told = at_least(server_clock::last_told());
+    let latest = latest();
+    if was_set_back(now(), latest) {
+        // Whoever holds the device could stop the time with that. The server could make it run then, but by no
+        // more than this with each start.
+        let mut first = AT_START.lock().expect("not poisoned");
+        if *first == 0 {
+            *first = latest;
+        }
+        return Some(told).filter(|told| *told <= first.saturating_add(A_MONTH));
+    }
     surely(server_clock::ahead())?;
-    Some(at_least(server_clock::last_told()))
+    // The two are written one after the other, and an answer from years ahead can come in between.
+    Some(told).filter(|told| *told <= now() + TOO_FAR as u64 + 60_000)
+}
+
+const A_MONTH: u64 = 31 * 24 * 60 * 60 * 1000;
+/// The latest time that was known when the app started.
+static AT_START: Mutex<u64> = Mutex::new(0);
+
+/// Whether this device's clock shows a time that was over long ago. The server alone can't bring that about: no
+/// time is believed that is later by so much, see [`told_for_sure`].
+fn was_set_back(now: u64, latest: u64) -> bool {
+    now.saturating_add(TOO_FAR as u64 + 60 * 60_000) < latest
 }
 
 fn note_latest(there: u64) -> u64 {
@@ -147,6 +261,7 @@ pub(crate) fn at_the_server(here: u64) -> u64 {
 pub(crate) async fn start(client: &Client) {
     // That was another server's.
     *LATEST.lock().expect("not poisoned") = None;
+    *AT_START.lock().expect("not poisoned") = 0;
     let saved = client.state_store().get_custom_value(STORE_KEY).await;
     if let Ok(Some(saved)) = saved
         && let Ok(saved) = serde_json::from_slice(&saved)
@@ -157,7 +272,7 @@ pub(crate) async fn start(client: &Client) {
     if let Ok(Some(latest)) = latest
         && let Ok(latest) = serde_json::from_slice(&latest)
     {
-        note_latest(latest);
+        *AT_START.lock().expect("not poisoned") = note_latest(latest);
     }
 }
 
@@ -237,6 +352,20 @@ mod tests {
         assert_eq!(surely(Some(1_200)), Some(1_200));
         assert_eq!(surely(Some(-TOO_FAR * 30)), Some(-TOO_FAR * 30));
         assert_eq!(surely(Some(TOO_FAR + 1)), None);
+    }
+
+    #[test]
+    fn a_date_that_is_set_for_a_moment_ends_nothing() {
+        let (day, real) = (24 * 3_600_000, 20_000 * 24 * 3_600_000);
+        let wrong = real + 400 * day;
+        // Before the server ever said anything, there's only the clock here.
+        assert_eq!(earlier(0, None, real), real);
+        assert_eq!(earlier(real, None, wrong), real);
+        assert_eq!(earlier(real, Some(real + 5), wrong), real + 5);
+        assert_eq!(earlier(real, Some(real + 5), 7), 7);
+        // A server that begins with a time from long ago.
+        assert_eq!(earlier(5 * day, Some(5 * day), real), 5 * day);
+        assert_eq!(earlier(real, Some(real - 30 * day), real), real);
     }
 
     #[test]
