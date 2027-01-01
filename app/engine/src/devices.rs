@@ -74,8 +74,8 @@ const REMOVED_HERE: &[u8] = b"nacre.own_devices.removed_here";
 const SINCE: &[u8] = b"nacre.own_devices.out_since";
 /// Those that the user removed here, until this device has told the others what counts.
 const TO_CONFIRM: &[u8] = b"nacre.own_devices.to_confirm";
-/// By the name of a device: the marks of the others on which the user is said to have removed it, since they last said
-/// that it's theirs.
+/// By the name of a device: the marks of the others that said it was removed, since the user last said that it's theirs,
+/// and whether the user is said to have done it on that one. Otherwise it only passed it on.
 const OUT_BY: &[u8] = b"nacre.own_devices.out_by";
 /// Those of them that had said so when the user said that it's theirs, how often that was, and when it was last.
 const DENIED: &[u8] = b"nacre.own_devices.denied";
@@ -329,12 +329,16 @@ pub(crate) async fn to_ask_about(client: &Client) -> Result<Vec<Value>> {
     let mut all = Vec::new();
     let there = own_other_devices(client).await?;
     // Who says that the user removed it. That one can be the false one.
-    let out_by: BTreeMap<OwnedDeviceId, Marks> = load(client, OUT_BY).await?.unwrap_or_default();
+    let out_by: SaidBy = load(client, OUT_BY).await?.unwrap_or_default();
     let says_so = |id: &DeviceId| {
         let by = out_by.get(id)?;
-        let by = there.iter().find(|one| by.contains(&mark(one)))?;
-        let name = by.display_name().map(crate::trust::tidy);
-        Some(json!({ "name": name, "code": code(&mark(by)) }))
+        let all = there.iter();
+        let mut all = all.filter_map(|one| Some((one, *by.get(&mark(one))?)));
+        // Rather the one that says it itself.
+        let first = all.clone().find(|(_, is_first_hand)| *is_first_hand);
+        let (one, is_first_hand) = first.or_else(|| all.next())?;
+        let name = one.display_name().map(crate::trust::tidy);
+        Some(json!({ "name": name, "code": code(&mark(one)), "heard": !is_first_hand }))
     };
     for device in &there {
         // The user wanted it gone, and only this device knows. Everybody else still writes to it.
@@ -392,11 +396,10 @@ pub(crate) async fn are_known(active: &Active, marks: &Marks) -> Result<()> {
     let mut half: Removed = load(client, HALF).await?.unwrap_or_default();
     half.retain(|id, _| !ids.contains(id));
     put(client, HALF, &half).await?;
-    let mut out_by: BTreeMap<OwnedDeviceId, Marks> =
-        load(client, OUT_BY).await?.unwrap_or_default();
+    let mut out_by: SaidBy = load(client, OUT_BY).await?.unwrap_or_default();
     let mut denied: Denied = load(client, DENIED).await?.unwrap_or_default();
     for id in &ids {
-        for by in out_by.remove(id).unwrap_or_default() {
+        for (by, _) in out_by.remove(id).unwrap_or_default() {
             let (times, at) = denied.entry(id.clone()).or_default().entry(by).or_default();
             (*times, *at) = (times.saturating_add(1), Moment::now());
         }
@@ -738,6 +741,7 @@ async fn finish_what_was_begun(active: &Active) -> Result<()> {
 }
 
 type Removed = BTreeMap<OwnedDeviceId, u64>;
+type SaidBy = BTreeMap<OwnedDeviceId, BTreeMap<String, bool>>;
 type Denied = BTreeMap<OwnedDeviceId, BTreeMap<String, (u32, Moment)>>;
 /// Whoever is denied twice can make the app ask only so often.
 const ASK_ONCE_MORE: u64 = 7 * 24 * 60 * 60 * 1000;
@@ -1040,11 +1044,10 @@ pub(crate) async fn are_out(
             false => Ok(()),
         };
     }
-    let mut out_by: BTreeMap<OwnedDeviceId, Marks> =
-        load(client, OUT_BY).await?.unwrap_or_default();
-    // One that only passes it on isn't the one to look at.
-    for id in all.keys().filter(|id| here.contains(*id)) {
-        out_by.entry(id.clone()).or_default().insert(by.to_owned());
+    let mut out_by: SaidBy = load(client, OUT_BY).await?.unwrap_or_default();
+    for id in all.keys() {
+        let out_by = out_by.entry(id.clone()).or_default();
+        out_by.insert(by.to_owned(), here.contains(id));
     }
     put(client, OUT_BY, &out_by).await?;
     shut_out(active, &all, &since).await
@@ -1067,10 +1070,10 @@ async fn ask_once_more(client: &Client, by: &str, all: Removed) -> Result<()> {
     let ids: Vec<_> = all.into_keys().filter(asks).collect();
     known.ask_about(&ids, moment());
     save(client, &known).await?;
-    let mut out_by: BTreeMap<OwnedDeviceId, Marks> =
-        load(client, OUT_BY).await?.unwrap_or_default();
+    let mut out_by: SaidBy = load(client, OUT_BY).await?.unwrap_or_default();
     for id in ids {
-        out_by.entry(id).or_default().insert(by.to_owned());
+        let out_by = out_by.entry(id).or_default();
+        out_by.entry(by.to_owned()).or_insert(true);
     }
     put(client, OUT_BY, &out_by).await
 }

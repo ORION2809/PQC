@@ -119,26 +119,58 @@ const OFFICIAL: [&str; 9] = [
 
 /// Whether a name looks like a whole sentence. The lines about who came and went would say something else with it.
 fn is_sentence(name: &str) -> bool {
-    let letters: Vec<_> = name.chars().collect();
-    let is_end = |some: &[char]| {
-        some[..3].iter().all(|one| one.is_alphabetic())
-            && matches!(some[3..], ['.' | '!' | '?' | ':', ' '])
+    let words: Vec<_> = name.split_whitespace().collect();
+    // “Mrs. Smith” isn't one, and neither is “J. R. Smith”.
+    let ends = |word: &str| {
+        let plain = word.trim_end_matches(['.', '!', '?', ':', '。', '！', '？', '：']);
+        let is_long = plain.chars().count() > 2;
+        is_long && (word.ends_with([':', '：']) || words.len() > 2 && plain.len() < word.len())
     };
-    letters.len() > 40 || name.contains(['"', '“', '”', '„']) || letters.windows(5).any(is_end)
+    let quotes = name
+        .chars()
+        .filter(|one| matches!(one, '"' | '“' | '”' | '„'));
+    name.chars().count() > 40
+        || quotes.count() > 1
+        || name.contains('。')
+        || words.iter().rev().skip(1).any(|word| ends(word))
+}
+
+/// The same as on the page, where every name comes without what nobody sees.
+fn tidied(name: &str) -> String {
+    let letters = name.chars().take(1000);
+    let letters = letters.filter(|one| one.is_whitespace() || !is_unseen(*one));
+    letters
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A name or an address that begins with the name of the app, or has a word that does. “Ana Crespo” has none.
+fn is_like_nacre(name: &str) -> bool {
+    let nacre = fold("Nacre");
+    let words = name.split(|one: char| one.is_whitespace() || is_mark(one));
+    std::iter::once(name)
+        .chain(words)
+        .any(|word| fold(word).starts_with(&*nacre))
+}
+
+/// Whether a username sounds like the app or like whoever runs the server. The server refuses these as well, but only
+/// once it has taken the invite code.
+pub(crate) fn sounds_official(username: &str) -> bool {
+    let all = fold(username);
+    is_like_nacre(username) || OFFICIAL.iter().any(|one| fold(one) == all)
 }
 
 /// Whether a name looks like nothing, like an address, like the app or its operator, or like a whole sentence.
 pub(crate) fn passes_for_more(name: &str) -> bool {
+    let name = &*tidied(name);
     let is_address = name.starts_with('@')
         || name
             .split_once('@')
             .is_some_and(|(_, rest)| rest.contains(':'));
     let all = fold(name);
-    is_address
-        || all.is_empty()
-        || all.contains(&*fold("Nacre"))
-        || OFFICIAL.iter().any(|one| fold(one) == all)
-        || is_sentence(name)
+    is_address || all.is_empty() || sounds_official(name) || is_sentence(name)
 }
 
 #[cfg(test)]

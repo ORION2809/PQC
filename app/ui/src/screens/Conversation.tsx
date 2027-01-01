@@ -162,7 +162,7 @@ function OpenChat({ room }: { room: RoomSummary }) {
   const known = useMemo(() => new Map<string, string>([...(JSON.parse(wrote) as [string, string][]), ...names]), [names, wrote])
   const nameOf = useCallback((user: string) => known.get(user) ?? shortName(user), [known])
   /** Somebody in a group can take the name of a person whom they know from elsewhere. */
-  const contacts = usePart(rooms, (list) => JSON.stringify((list ?? []).filter((one) => one.contact && !one.invited).map((one) => [one.contact, one.name])))
+  const contacts = usePart(rooms, (list) => JSON.stringify((list ?? []).filter((one) => one.contact && !one.invited).map((one) => [one.contact, one.name]).sort(([one], [other]) => (one! < other! ? -1 : 1))))
   const same = useMemo(() => twins([...names, ...(JSON.parse(wrote) as [string, string][]), ...(JSON.parse(contacts) as [string, string][])].map(([user, name]) => ({ user, name }))), [names, wrote, contacts])
   /** With the address, if someone could take them for another person. */
   const called = useCallback((user: string, name?: string | null) => `${names.get(user) ?? name ?? nameOf(user)}${same.has(user) ? ` (${user})` : ''}`, [names, nameOf, same])

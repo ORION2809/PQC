@@ -27,21 +27,33 @@ const LIKE = new Map(Object.entries(LOOKS).flatMap(([letter, all]) => [...all.to
 const SIGNS = /([\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}])\p{M}+|\p{Script=Inherited}/gu
 
 /** Dashes, dots, marks and quotes come in many kinds that look the same, and nobody misses one that isn't there. */
-const MARKS = /[!-/:-@[-`{}~¡§«¶·»¿\u02b9-\u02df\u055a-\u055f\u05be\u05f3\u05f4\u060c\u061b\u061f\u066a-\u066d\u06d4\u0964\u0965\u2010-\u2027\u2030-\u205e\u2212\u3001-\u3003\u3008-\u3011\u3014-\u301f\u30fb\ua4f8-\ua4ff\ufffc\u{1d159}]/gu
+const MARKED = '!-/:-@[-`{}~¡§«¶·»¿\u02b9-\u02df\u055a-\u055f\u05be\u05f3\u05f4\u060c\u061b\u061f\u066a-\u066d\u06d4\u0964\u0965\u2010-\u2027\u2030-\u205e\u2212\u3001-\u3003\u3008-\u3011\u3014-\u301f\u30fb\ua4f8-\ua4ff\ufffc\u{1d159}'
+const MARKS = new RegExp(`[${MARKED}]`, 'gu')
+const WORDS = new RegExp(`[\\s${MARKED}]+`, 'u')
 /** Letters that look like one when they stand side by side. */
 const pairs = (name: string) => name.replaceAll('rn', 'm').replaceAll('vv', 'w').replaceAll('ci', 'd')
 
 /** The same for names that look the same. */
 export const fold = (name: string) =>
-  pairs([...name.normalize('NFKD').toLowerCase().replace(SIGNS, '$1').replace(/[\p{C}\p{Z}\s\u115f\u1160\u2800\u3164]/gu, '').replace(MARKS, '')].map((one) => LIKE.get(one) ?? one).join(''))
+  pairs([...name.normalize('NFKD').toLowerCase().replace(SIGNS, '$1').replace(/[\p{C}\p{Z}\s\u2800\p{Default_Ignorable_Code_Point}]/gu, '').replace(MARKS, '')].map((one) => LIKE.get(one) ?? one).join(''))
 
 /** What the app and whoever runs the server are called. */
 const OFFICIAL = new Set(['You', 'Support', 'Admin', 'Administrator', 'Moderator', 'System', 'Server', 'Security', 'Help'].map(fold))
+const NACRE = fold('Nacre')
 /** A name that looks like nothing, like an address, like the app or its operator, or like a whole sentence: the lines
  *  about who came and went would say something else. */
 export function passesForMore(name: string): boolean {
+  const plain = plainName(name)
   const all = fold(name)
-  return !all || OFFICIAL.has(all) || all.includes(fold('Nacre')) || /^@|@.*:/.test(name) || [...name].length > 40 || /\p{L}{3}[.!?:] |["“”„]/u.test(name)
+  if (!all || OFFICIAL.has(all) || /^@|@.*:/.test(plain) || [...plain].length > 40 || (plain.match(/["“”„]/g)?.length ?? 0) > 1 || plain.includes('。')) return true
+  // “Ana Crespo” isn't one.
+  if ([name, ...name.split(WORDS)].some((word) => fold(word).startsWith(NACRE))) return true
+  // “Mrs. Smith” is no sentence, and neither is “J. R. Smith”.
+  const words = plain.split(/\s+/)
+  return words.slice(0, -1).some((word) => {
+    const bare = word.replace(/[.!?:。！？：]+$/u, '')
+    return [...bare].length > 2 && (/[:：]$/.test(word) || (words.length > 2 && bare !== word))
+  })
 }
 
 type Named = { user: string; name: string }

@@ -22,7 +22,7 @@ import MediaWorker from './media-worker?worker'
 import { code, listen, run, words } from './engine'
 import { hush, whyNot } from './media'
 import { whoStays } from './stays'
-import { attempt, kept, ringing, say, Store } from './store'
+import { attempt, kept, ringing, say, Store, rooms } from './store'
 import { shortName } from './format'
 import { beside, type Key, older, userOf, withKey } from './keys'
 import { twins } from './names'
@@ -348,7 +348,9 @@ async function nameThem(room: string) {
   const { people } = await run<RoomInfo>('rooms.info', { room }).catch(() => ({ people: [] }))
   if (!people.length) return
   const all = people.map((person) => ({ user: person.user_id, name: person.name ?? shortName(person.user_id) }))
-  const same = twins(all)
+  // Somebody in a group can take the name of a person whom they know from elsewhere.
+  const contacts = (rooms.get() ?? []).filter((one) => one.contact && !one.invited).map((one) => ({ user: one.contact!, name: one.name }))
+  const same = twins([...all, ...contacts])
   const names = Object.fromEntries(all.map(({ user, name }) => [user, same.has(user) ? `${name} (${user})` : name]))
   call.set((now) => (now?.room === room ? { ...now, names } : now))
   return people

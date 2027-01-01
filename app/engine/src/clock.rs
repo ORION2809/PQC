@@ -186,7 +186,7 @@ fn told_for_sure() -> Option<u64> {
     }
     surely(server_clock::ahead())?;
     // The two are written one after the other, and an answer from years ahead can come in between.
-    Some(told).filter(|told| *told <= now() + 2 * TOO_FAR as u64)
+    Some(told).filter(|told| *told <= now() + TOO_FAR as u64 + 60_000)
 }
 
 const A_MONTH: u64 = 31 * 24 * 60 * 60 * 1000;
@@ -196,7 +196,7 @@ static AT_START: Mutex<u64> = Mutex::new(0);
 /// Whether this device's clock shows a time that was over long ago. The server alone can't bring that about: no
 /// time is believed that is later by so much, see [`told_for_sure`].
 fn was_set_back(now: u64, latest: u64) -> bool {
-    now.saturating_add(2 * TOO_FAR as u64 + 10 * 60_000) < latest
+    now.saturating_add(TOO_FAR as u64 + 60 * 60_000) < latest
 }
 
 fn note_latest(there: u64) -> u64 {

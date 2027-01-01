@@ -245,6 +245,8 @@ pub(crate) async fn start(client: &Client) -> Result<()> {
     let mut heard = HEARD.write().expect("not poisoned");
     // What came while this was read stays.
     heard.entry(own.to_owned()).or_insert(names);
+    drop(heard);
+    BY_LOOKS.write().expect("not poisoned").remove(own);
     Ok(())
 }
 

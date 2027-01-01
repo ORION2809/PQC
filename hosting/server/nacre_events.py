@@ -137,8 +137,10 @@ class Events:
 
     async def may_be_called(self, email, username, where_from, provider=None):
         """An address that sounds like the app or like whoever runs the server. The command line, which comes from nowhere, may still make one."""
-        name = re.sub("[^a-z0-9]", "", (username or "").lower()).translate(str.maketrans("015", "ois"))
-        if where_from and ("nacre" in name or name in OFFICIAL):
+        words = re.split("[^a-z0-9]+", (username or "").lower().translate(str.maketrans("015", "ois")))
+        name = "".join(words)
+        is_ours = any(one.startswith("nacre") for one in (name, *words))
+        if where_from and (is_ours or name in OFFICIAL):
             raise SynapseError(400, "Somebody has that username already", Codes.USER_IN_USE)
         return RegistrationBehaviour.ALLOW
 

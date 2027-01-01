@@ -99,6 +99,14 @@
   [
    "David",
    "clavid"
+  ],
+  [
+   "김민준",
+   "김민준᠋"
+  ],
+  [
+   "राम",
+   "राम឴"
   ]
  ],
  "others": [
@@ -147,7 +155,12 @@
   "Alice left the group. Bob",
   "Alice: Bob",
   "The one who \"left\"",
-  "A name that goes on for so long that it is a sentence"
+  "A name that goes on for so long that it is a sentence",
+  "The Nacre team",
+  "Na-cre",
+  "Alice left. Bob came",
+  "​@alice",
+  "Alice left。Bob"
  ],
  "fine": [
   "Yousef",
@@ -157,6 +170,14 @@
   "St. John",
   "Dr. No",
   "Servane",
-  "J.R.R. Tolkien"
+  "J.R.R. Tolkien",
+  "Ana Crespo",
+  "Diana Crespo",
+  "Mrs. Smith",
+  "Prof. Müller",
+  "ד\"ר כהן",
+  "Anna Creed",
+  "김민준",
+  "J. R. Smith"
  ]
 }
