@@ -90,6 +90,8 @@ impl SessionManager {
     /// one person gets so many in an hour, whatever number of devices they have.
     #[cfg(feature = "post-quantum")]
     const ANSWERS_AN_HOUR: usize = 3;
+    #[cfg(feature = "post-quantum")]
+    const ONE_ANSWER: Duration = Duration::from_secs(60);
     const KEY_CLAIM_TIMEOUT: Duration = Duration::from_secs(10);
     const UNWEDGING_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
@@ -136,8 +138,12 @@ impl SessionManager {
                 .unwrap_or(true);
 
             if should_unwedge {
+                // Each of its messages comes here until it has a new one.
                 #[cfg(feature = "post-quantum")]
-                let is_answered = self.may_answer(device.user_id());
+                let is_answered = {
+                    let claims = self.users_for_key_claim.read();
+                    claims.get(device.user_id()).is_some_and(|all| all.contains(device.device_id()))
+                } || self.may_answer(device.user_id());
                 #[cfg(not(feature = "post-quantum"))]
                 let is_answered = true;
                 if is_answered {
@@ -172,6 +178,11 @@ impl SessionManager {
             !all.is_empty()
         });
         let lately = answered.entry(user.to_owned()).or_default();
+        // Somebody's devices can all have lost their sessions at once.
+        let goes_on = |at: &Instant| now.duration_since(*at) < Self::ONE_ANSWER;
+        if lately.last().is_some_and(goes_on) {
+            return true;
+        }
         let may = lately.len() < Self::ANSWERS_AN_HOUR;
         if may {
             lately.push(now);
@@ -1071,12 +1082,21 @@ mod tests {
             claims.get(bob.user_id()).is_some_and(|devices| !devices.is_empty())
         };
         for _ in 0..3 {
-            manager.mark_device_as_wedged(bob.user_id(), key).await.unwrap();
-            assert!(waits());
+            // As if the one before had been a while ago.
+            for all in manager.answered.write().values_mut() {
+                all.iter_mut().for_each(|at| *at -= Duration::from_secs(61));
+            }
+            for _ in 0..5 {
+                manager.mark_device_as_wedged(bob.user_id(), key).await.unwrap();
+                assert!(waits());
+            }
             let (id, _) = manager.get_missing_sessions(iter::empty()).await.unwrap().unwrap();
             let nothing = KeyClaimResponse::new(BTreeMap::new());
             manager.receive_keys_claim_response(&id, &nothing).await.unwrap();
             assert!(!waits());
+        }
+        for all in manager.answered.write().values_mut() {
+            all.iter_mut().for_each(|at| *at -= Duration::from_secs(61));
         }
         manager.mark_device_as_wedged(bob.user_id(), key).await.unwrap();
         assert!(!waits());

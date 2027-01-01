@@ -155,7 +155,7 @@ IDENTITY = re.compile(r"/_matrix/client/[^/]+/keys/device_signing/upload/?")
 # them all sees that, of anybody whose address they know, and new chats begin with the one key that is used again.
 CLAIM = re.compile(r"/_matrix/client/[^/]+/keys/claim/?")
 # The app takes one for each device, and a second one only when something went wrong. In an hour.
-MOST_CLAIMS, MOST_CLAIMED = 20, 20_000
+MOST_CLAIMS, MOST_CLAIMED = 20, 10_000
 # The password is asked for once more there.
 WITH_PASSWORD = re.compile(r"/_matrix/client/[^/]+/(account/password|delete_devices)/?")
 # Nothing else the app says "forbidden" to means that it can be tried again later.
@@ -359,9 +359,8 @@ class Events:
         if who.app_service_id or self.free and device.startswith(self.free):
             return
         user = who.user.to_string()
-        if CLAIM.fullmatch(path):
-            self.leave_some(request, user)
-        elif path.endswith("/keys/claim"):
+        takes_keys = CLAIM.fullmatch(path)
+        if not takes_keys and path.endswith("/keys/claim"):
             # There one question takes as many as it likes. The app doesn't use it.
             raise SynapseError(404, "Not here", Codes.UNRECOGNIZED)
         if IDENTITY.fullmatch(path):
@@ -369,7 +368,10 @@ class Events:
         # Whoever has the password can start over, and then the owner's own devices are those that nobody approved.
         if WITH_PASSWORD.fullmatch(path) and device and await self.was_ever_approved(user, device):
             return
-        if await self.is_approved(user, device) or await self.is_about_itself(path, request, user, device):
+        if await self.is_approved(user, device):
+            # Not before that: whoever has only the password would use up what the owner may take.
+            return self.leave_some(request, user) if takes_keys else None
+        if await self.is_about_itself(path, request, user, device):
             return
         raise SynapseError(403, "Approve this device first", NOT_APPROVED)
 
@@ -385,7 +387,9 @@ class Events:
             for whose, devices in asked["one_time_keys"].items():
                 for device in list(devices) if whose != user else []:
                     times = [at for at in mine.get((whose, device), []) if at > began]
-                    if len(times) >= MOST_CLAIMS or not times and len(mine) >= MOST_CLAIMED:
+                    # A name of any length would stay in the memory for an hour.
+                    is_one = len(whose) <= 255 and DEVICE.fullmatch(device)
+                    if not is_one or len(times) >= MOST_CLAIMS or not times and len(mine) >= MOST_CLAIMED:
                         del devices[device]
                     else:
                         mine[whose, device] = [*times, time.monotonic()]

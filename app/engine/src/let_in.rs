@@ -37,7 +37,7 @@ use std::{
 
 use futures_util::{StreamExt, future::join_all};
 use matrix_sdk::{
-    Client, Room, RoomMemberships, RoomState,
+    Client, Room, RoomMemberships, RoomState, WeakClient,
     encryption::identities::Device,
     room::RoomMember,
     ruma::{
@@ -1490,6 +1490,7 @@ async fn note_let_in(
         }
     })
     .await?;
+    user_acts(room);
     Ok(())
 }
 
@@ -1506,6 +1507,7 @@ pub(crate) async fn call_it(room: &Room, name: &str) -> Result<()> {
         book.named_unsure = false;
     })
     .await?;
+    user_acts(room);
     Ok(())
 }
 
@@ -1526,6 +1528,7 @@ pub(crate) async fn picture_it(room: &Room, picture: Picture) -> Result<()> {
         book.pictured_unsure = false;
     })
     .await?;
+    user_acts(room);
     Ok(())
 }
 
@@ -1611,6 +1614,7 @@ pub(crate) async fn put_out(room: &Room, user: &UserId) -> Result<Before> {
         book.only_newest_out();
     })
     .await?;
+    user_acts(room);
     Ok(before)
 }
 
@@ -3520,29 +3524,60 @@ fn is_my_turn(room: &Room, book: &Book) -> bool {
     false
 }
 
-/// Whether this device says once more that somebody is in, for the sake of the number alone. Whoever raises
-/// that again and again would see each time whether this app is there. Later it says so by itself.
-fn may_say_it_again(room: &Room) -> bool {
-    type Said = HashMap<(OwnedUserId, OwnedRoomId), (Again, bool)>;
-    static SAID: LazyLock<std::sync::Mutex<Said>> = LazyLock::new(Default::default);
+/// What this device says once more although it isn't new to the others, for the sake of the number alone for
+/// example. Whoever causes that again and again would see each time whether this app is there.
+#[derive(Default)]
+struct Repeats {
+    said: Again,
+    /// The user has just done something there. That goes out at once.
+    acts: bool,
+    /// Whoever waits until it may be said, and says it then. Nobody if the app was locked since.
+    waits: Option<WeakClient>,
+}
+
+static REPEATS: LazyLock<std::sync::Mutex<HashMap<(OwnedUserId, OwnedRoomId), Repeats>>> =
+    LazyLock::new(Default::default);
+
+fn with_repeats<T>(room: &Room, change: impl FnOnce(&mut Repeats) -> T) -> T {
     let place = (room.own_user_id().to_owned(), room.room_id().to_owned());
-    let mut all = SAID.lock().expect("not poisoned");
-    let (said, is_waiting) = all.entry(place.clone()).or_default();
-    let Some(wait) = said.wait(Instant::now()) else {
+    let mut all = REPEATS.lock().expect("not poisoned");
+    change(all.entry(place).or_default())
+}
+
+/// The user let somebody in or took them out, or gave the group a name or a picture.
+fn user_acts(room: &Room) {
+    with_repeats(room, |one| one.acts = true);
+}
+
+/// Whether something that isn't new may be said now. If not, it's said later without anything else that happens.
+fn may_say_it_again(room: &Room) -> bool {
+    let client = room.client();
+    let wait = with_repeats(room, |one| {
+        let wait = one.said.wait(Instant::now()).filter(|_| !one.acts)?;
+        let is_waiting = one.waits.as_ref().is_some_and(|weak| weak.get().is_some());
+        if !is_waiting {
+            one.waits = Some(client.downgrade());
+        }
+        Some((!is_waiting).then_some(wait))
+    });
+    let Some(begins) = wait else {
         return true;
     };
-    if !std::mem::replace(is_waiting, true) {
-        let client = room.client().downgrade();
+    if let Some(mut wait) = begins {
+        let (client, id) = (client.downgrade(), room.room_id().to_owned());
         tokio::spawn(async move {
-            tokio::time::sleep(wait).await;
-            if let Some((_, is_waiting)) = SAID.lock().expect("not poisoned").get_mut(&place) {
-                *is_waiting = false;
-            }
-            let Some(room) = client.get().and_then(|client| client.get_room(&place.1)) else {
-                return;
-            };
-            if let Err(error) = Box::pin(tell(&room)).await {
-                tracing::info!("The others don't know yet how often somebody was let in: {error}");
+            loop {
+                tokio::time::sleep(wait).await;
+                let Some(room) = client.get().and_then(|client| client.get_room(&id)) else {
+                    return;
+                };
+                // Before it's tried: if there's more to wait for, somebody waits anew.
+                with_repeats(&room, |one| one.waits = None);
+                match Box::pin(tell(&room)).await {
+                    Ok(()) => return,
+                    Err(error) => tracing::info!("It's said later who is in a group: {error}"),
+                }
+                wait = Duration::from_secs(15 * 60);
             }
         });
     }
@@ -3554,15 +3589,17 @@ fn may_say_it_again(room: &Room) -> bool {
 struct Again(Vec<Instant>);
 
 impl Again {
-    /// How long it has to wait. Nothing if it may be said now, and then it counts as said.
+    const WITHIN: Duration = Duration::from_secs(60 * 60);
+
+    /// How long it has to wait. Nothing if it may be said now.
     fn wait(&mut self, now: Instant) -> Option<Duration> {
-        const WITHIN: Duration = Duration::from_secs(60 * 60);
-        self.0.retain(|at| now - *at < WITHIN);
-        if self.0.len() >= AGAIN_AN_HOUR {
-            return Some(WITHIN - (now - self.0[0]));
-        }
+        self.0.retain(|at| now - *at < Self::WITHIN);
+        let is_enough = self.0.len() >= AGAIN_AN_HOUR;
+        is_enough.then(|| Self::WITHIN - (now - self.0[0]))
+    }
+
+    fn is_said(&mut self, now: Instant) {
         self.0.push(now);
-        None
     }
 }
 
@@ -3658,6 +3695,7 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
     let heard = book.without_doubt(&known_as_then(room, &book).await?);
     let left_alone = left_without_a_word(room, &book, &words).await?;
     let says_it_for_them = !left_alone.is_empty() && is_my_turn(room, &book);
+    let (names_it, pictures_it) = (book.named_here, book.pictured_here);
     book.named_here |= name_is_lost;
     book.pictured_here |= picture_is_lost;
     let said = match words.remove(own) {
@@ -3720,9 +3758,10 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
             .not_come
             .iter()
             .any(|user| said.words.has(user) && !book.words.has(user))
-        || book.named_here && calls(&said.named) != calls(&book.named)
-        || book.pictured_here && shows(&said.pictured) != shows(&book.pictured);
-    to_say = to_say || is_often && may_say_it_again(room);
+        || names_it && calls(&said.named) != calls(&book.named)
+        || pictures_it && shows(&said.pictured) != shows(&book.pictured);
+    let is_repeat = !to_say && is_often;
+    to_say = to_say || is_repeat && may_say_it_again(room);
     // A device that hasn't heard yet what the group is called doesn't take that away from the others. It
     // doesn't say it to the group either.
     let (named, pictured) = (book.named.clone(), book.pictured.clone());
@@ -3797,6 +3836,12 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
         let content = json!({ "words": words, "signature": signature });
         if to_all {
             crate::error::soon(room.send_state_event_raw(PEOPLE, own.as_str(), content)).await?;
+            with_repeats(room, |one| {
+                if is_repeat && !one.acts {
+                    one.said.is_said(Instant::now());
+                }
+                one.acts = false;
+            });
         } else {
             let content = Raw::new(&content)?.cast_unchecked();
             let kind = RoomAccountDataEventType::from(PEOPLE);
@@ -4075,11 +4120,17 @@ mod tests {
     #[test]
     fn a_number_alone_is_said_three_times_an_hour() {
         let (mut said, start) = (Again::default(), Instant::now());
-        let mut after = |minutes: u64| said.wait(start + Duration::from_secs(60 * minutes));
-        assert_eq!([0, 1, 10].map(&mut after), [None; 3]);
-        assert_eq!(after(20), Some(Duration::from_secs(40 * 60)));
-        assert_eq!(after(60), None);
-        assert_eq!(after(60), Some(Duration::from_secs(60)));
+        let after = |minutes: u64| start + Duration::from_secs(60 * minutes);
+        for minutes in [0, 1, 10] {
+            assert_eq!(said.wait(after(minutes)), None);
+            // What couldn't be sent doesn't count.
+            assert_eq!(said.wait(after(minutes)), None);
+            said.is_said(after(minutes));
+        }
+        assert_eq!(said.wait(after(20)), Some(Duration::from_secs(40 * 60)));
+        assert_eq!(said.wait(after(60)), None);
+        said.is_said(after(60));
+        assert_eq!(said.wait(after(60)), Some(Duration::from_secs(60)));
     }
 
     #[test]
