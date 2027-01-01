@@ -148,7 +148,8 @@ const invite = async (one, who, name) => {
   await one.page.getByLabel('Find people').fill(address(who))
   await one.page.locator('.person', { hasText: address(who) }).click()
   // Until they accept, their address stands there.
-  await one.page.locator('.conversation-title', { hasText: new RegExp(`${name}|${who}${id}`) }).waitFor()
+  const title = (words) => one.page.locator('.conversation-title', { hasText: words })
+  await title(name).or(title(`${who}${id}`)).first().waitFor()
 }
 let key
 
