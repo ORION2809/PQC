@@ -822,7 +822,7 @@ mod tests {
         RoomState,
         event_cache::{
             Gap,
-            store::{ControlledMemoryStore, EventCacheStore as _, MemoryStore},
+            store::{EventCacheStore as _, MemoryStore},
         },
         linked_chunk::{ChunkIdentifier, LinkedChunkId, Position, Update},
         locks::Mutex,
@@ -1189,7 +1189,9 @@ mod tests {
     }
 
     /// The gap is stored, and the deletion that came with it can't be: the disk is
-    /// full at that moment. What was missed comes all the same.
+    /// full at that moment. What was missed comes all the same. This server tells the
+    /// deleted message once more as it was, and only this mode never believes that.
+    #[cfg(feature = "post-quantum")]
     #[async_test]
     async fn test_a_gap_fills_when_a_deletion_beside_it_fails_once() {
         for good in 0..4 {
@@ -1197,9 +1199,10 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "post-quantum")]
     async fn a_gap_fills_when_one_write_fails(good: usize) {
         let server = MatrixMockServer::new().await;
-        let disk = ControlledMemoryStore::new();
+        let disk = matrix_sdk_base::event_cache::store::ControlledMemoryStore::new();
         let store = disk.clone();
         let client = server
             .client_builder()

@@ -589,6 +589,7 @@ impl Engine {
                 // First: the server decides when its answer comes, and the app can end before that. The
                 // others have to hear of it all the same.
                 let going = let_in::Going::begin(&active, &room, &user);
+                let asking = let_in::Asking::begin(&room, &user);
                 let before = let_in::put_out(&room, &user).await?;
                 self.look_at_call(&active, &room).await;
                 let mut removed = room.kick_user(&user, None).await.map_err(Error::from);
@@ -606,6 +607,7 @@ impl Engine {
                     self.look_at_call(&active, &room).await;
                     return Err(error.clone());
                 }
+                drop(asking);
                 // The news of it takes a moment. A message that is sent meanwhile would still have a
                 // key that this person has, so the server is asked who is left before the next one.
                 room.mark_members_missing();

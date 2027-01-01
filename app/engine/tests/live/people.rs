@@ -904,6 +904,36 @@ async fn whoever_joins_hears_from_the_others_who_somebody_is() {
     carol.sees(&room, "I asked you").await;
 }
 
+/// Alice let everybody in, and then she goes. Bob knows from her who Carol is, and that still counts when he lets
+/// somebody in after that.
+#[tokio::test(flavor = "multi_thread")]
+async fn those_who_stay_still_vouch_for_each_other() {
+    let Some(server) = server() else { return };
+    let ((alice, _, _), (bob, bob_id, _), (carol, carol_id, _), (dave, dave_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol"),
+        register(&server, "dave")
+    );
+    let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
+    are_there(&[&alice, &bob, &carol], &room, 3).await;
+    all_belong(&bob, &room).await;
+    let admin = json!({ "room": room, "user": bob_id, "admin": true });
+    alice.run("rooms.set_role", admin).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    alice.run("rooms.leave", json!({ "room": room })).await;
+    are_there(&[&bob, &carol], &room, 2).await;
+
+    let invite = json!({ "room": room, "user": dave_id });
+    bob.run("rooms.invite", invite).await;
+    comes(&dave, &room).await;
+    are_there(&[&bob, &carol, &dave], &room, 3).await;
+    all_belong(&dave, &room).await;
+    all_belong(&carol, &room).await;
+    assert_eq!(says(&dave, &room, "Here I am").await, "fine");
+    carol.sees(&room, "Here I am").await;
+}
+
 /// Carol has other keys, and Bob hasn't looked at that yet. So he doesn't tell the others that it's her.
 #[tokio::test(flavor = "multi_thread")]
 async fn nobody_vouches_for_a_change_they_havent_looked_at() {
@@ -1234,10 +1264,13 @@ async fn nobody_finds_out_whether_an_app_is_there_by_counting() {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
         now.as_millis() as u64
     };
-    let mut last = says().await["people"][&bob_id][0].as_u64().unwrap();
+    let bob_there = says().await["people"][&bob_id].clone();
+    let mut last = bob_there[0].as_u64().unwrap();
+    // Without a name for his keys it wouldn't count.
+    let bobs = bob_there[3].as_str().unwrap();
     let mut answers = 0;
     for _ in 0..6 {
-        tell(json!({ "people": { &bob_id: [last + 1, 0, now(), ""] } })).await;
+        tell(json!({ "people": { &bob_id: [last + 1, 0, now(), bobs] } })).await;
         for _ in 0..8 {
             tokio::time::sleep(Duration::from_millis(500)).await;
             let now = says().await["people"][&bob_id][0].as_u64().unwrap();
