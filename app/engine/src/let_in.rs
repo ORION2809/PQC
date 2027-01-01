@@ -61,7 +61,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     Active, Engine, Error, Result,
-    clock::{there, there_for_sure, to_sign},
+    clock::{is_to_come, there, there_for_sure, to_sign, words_until},
     names::Picture,
     rooms,
 };
@@ -1297,6 +1297,7 @@ async fn note_let_in(
 pub(crate) async fn call_it(room: &Room, name: &str) -> Result<()> {
     change(room, |book| {
         let last = book.named.as_ref().map_or(0, |named| named.at);
+        let last = if is_to_come(last) { 0 } else { last };
         book.named = Some(Named {
             name: name.trim().chars().take(LONGEST_NAME).collect(),
             at: to_sign().max(last.saturating_add(1)),
@@ -1318,6 +1319,7 @@ pub(crate) async fn name(room: &Room) -> Option<String> {
 pub(crate) async fn picture_it(room: &Room, picture: Picture) -> Result<()> {
     change(room, |book| {
         let last = book.pictured.as_ref().map_or(0, |known| known.at);
+        let last = if is_to_come(last) { 0 } else { last };
         let at = to_sign().max(last.saturating_add(1));
         book.pictured = Some(Pictured { picture, at });
         book.pictured_here = true;
@@ -1765,9 +1767,9 @@ pub(crate) async fn read_who_is_out(
     // Nobody can say of a later time that somebody won't belong there then. The same message is read more
     // than once, and says it for one time only: without that it would count again each time.
     let written = event.get_field::<u64>(WRITTEN).ok().flatten();
-    let written = written.filter(|written| *written <= there() + CLOCKS_DIFFER);
+    let written = written.filter(|written| *written <= words_until() + CLOCKS_DIFFER);
     let came = || event.get_field::<u64>("origin_server_ts").ok().flatten();
-    let until = written.or_else(came).unwrap_or(0).min(there());
+    let until = written.or_else(came).unwrap_or(0).min(words_until());
     note_who_is_out(room, all, info, until).await
 }
 
@@ -2336,16 +2338,17 @@ async fn learn_from(
             said.named.as_ref().map(|one| one.at),
             said.pictured.as_ref().map(|one| one.at),
         ];
-        let again = again || latest.into_iter().flatten().max() > Some(there() + CLOCKS_DIFFER);
+        let now = words_until() + CLOCKS_DIFFER;
+        let again = again || latest.into_iter().flatten().max() > Some(now);
         let named = match said.named {
-            Some(named) if named.at <= there() + CLOCKS_DIFFER && named.is_fine() => {
+            Some(named) if named.at <= now && named.is_fine() => {
                 let may = may_set(room, &user, StateEventType::RoomName).await;
                 (may || book.hosts.contains(&user)).then_some((named, may))
             }
             _ => None,
         };
         let pictured = match said.pictured {
-            Some(one) if one.at <= there() + CLOCKS_DIFFER && one.picture.is_fine() => {
+            Some(one) if one.at <= now && one.picture.is_fine() => {
                 let may = may_set(room, &user, StateEventType::RoomAvatar).await;
                 (may || book.hosts.contains(&user)).then_some((one, may))
             }
@@ -2354,7 +2357,9 @@ async fn learn_from(
         let are_there = everyone_there(room).await?;
         book = change(room, |book| {
             if let Some((named, may)) = named {
-                let known = book.named.as_ref().map(Named::order);
+                // One from days to come was believed by mistake.
+                let known = book.named.as_ref().filter(|one| one.at <= now);
+                let known = known.map(Named::order);
                 if counts_more(known, book.named_unsure, named.order(), may) {
                     book.named = Some(named);
                     book.named_here = false;
@@ -2362,7 +2367,8 @@ async fn learn_from(
                 }
             }
             if let Some((pictured, may)) = pictured {
-                let known = book.pictured.as_ref().map(Pictured::order);
+                let known = book.pictured.as_ref().filter(|one| one.at <= now);
+                let known = known.map(Pictured::order);
                 if counts_more(known, book.pictured_unsure, pictured.order(), may) {
                     book.pictured = Some(pictured);
                     book.pictured_here = false;
@@ -3014,7 +3020,7 @@ pub(crate) async fn hear(client: &Client, room: &RoomId, mut known: Known) -> Re
         known.without_what_was_heard();
     }
     change_at(client, room, |book| {
-        book.hear(known, is_new, right_now(), there());
+        book.hear(known, is_new, right_now(), words_until());
     })
     .await?;
     Ok(())

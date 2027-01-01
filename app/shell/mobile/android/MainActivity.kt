@@ -17,6 +17,7 @@ import android.os.PersistableBundle
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.contentcapture.ContentCaptureManager
@@ -64,12 +65,31 @@ class MainActivity : TauriActivity() {
     private var pageAsked = false
 
     /** Android ended the app in the background, and a notification brings its old screen back: the press comes after it. */
-    override fun onNewIntent(intent: Intent) {
+    @Suppress("PARAMETER_NAME_CHANGED_ON_OVERRIDE")
+    override fun onNewIntent(given: Intent) {
+        val intent = readable(given)
         super.onNewIntent(intent)
         if (!pageAsked) chatOf(intent).let { if (it.isNotEmpty()) pressed = it }
     }
 
+    /** Any app can start this one. Until Android 12, something in there that nobody here knows would end the app, and a call with it. */
+    private fun readable(given: Intent?): Intent {
+        val isReadable = runCatching { given?.extras?.size() }.isSuccess
+        return given.takeIf { isReadable } ?: Intent(Intent.ACTION_MAIN).setClass(this, MainActivity::class.java)
+    }
+
+    /** Words around a button can come from another app, which leaves only the button itself open. From Android 12 on
+     *  none can lie over this one, and before Android 10 nobody says so. */
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        val isHalfCovered = Build.VERSION.SDK_INT in Build.VERSION_CODES.Q..Build.VERSION_CODES.R &&
+            event.flags and MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED != 0
+        if (!isHalfCovered || !guarded) return super.dispatchTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) web?.evaluateJavascript("window.nacreCovered?.()", null)
+        return true
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        intent = readable(intent)
         // Not once more when Android brings an old screen back, or starts the app from the list of recent ones.
         val recent = (intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
         if (savedInstanceState == null && !recent) pressed = chatOf(intent)

@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use crate::{
     Result,
-    clock::{there, to_sign},
+    clock::{is_to_come, to_sign, words_until},
     disappearing::LONGEST,
     rooms::DISAPPEARING,
 };
@@ -64,7 +64,10 @@ impl Said {
 
     fn is_news(&self, before: Option<&Self>, now: u64) -> bool {
         self.at <= now.saturating_add(CLOCKS_DIFFER)
-            && before.is_none_or(|before| before.order() < self.order())
+            && before.is_none_or(|before| {
+                // One from days to come was believed by mistake.
+                before.order() < self.order() || before.at > now.saturating_add(CLOCKS_DIFFER)
+            })
     }
 }
 
@@ -79,10 +82,11 @@ pub(crate) async fn said(room: &Room) -> Result<Option<Said>> {
 
 async fn said_in(client: &Client, room: &RoomId) -> Result<Option<Said>> {
     let saved = client.state_store().get_custom_value(&key(room)).await?;
-    Ok(match saved {
+    let saved: Option<Said> = match saved {
         Some(saved) => Some(serde_json::from_slice(&saved)?),
         None => None,
-    })
+    };
+    Ok(saved.filter(|said| !is_to_come(said.at)))
 }
 
 async fn all_said(client: &Client, room: &RoomId) -> Vec<Said> {
@@ -140,7 +144,7 @@ pub(crate) async fn hear(client: &Client, room: &RoomId, said_now: Said) -> Resu
     static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _turn = TURN.lock().await;
     let before = said_in(client, room).await?;
-    if !said_now.is_news(before.as_ref(), there()) {
+    if !said_now.is_news(before.as_ref(), words_until()) {
         return Ok(false);
     }
     keep(client, room, before.into_iter().chain([said_now.clone()])).await;
@@ -238,7 +242,7 @@ pub(crate) async fn read<'a>(
             }
             continue;
         }
-        if said.is_news(newest.as_ref(), there())
+        if said.is_news(newest.as_ref(), words_until())
             && crate::names::is_from_them(&room.client(), info).await
             && may_set(room, &info.sender).await
         {

@@ -31,7 +31,9 @@ use serde_json::json;
 use tokio::sync::Mutex;
 
 use crate::{
-    Active, Engine, Result, aside, blocked, devices,
+    Active, Engine, Result, aside, blocked,
+    clock::{surely_now, written_down},
+    devices,
     disappearing::{internal, now},
     let_in,
     lists::{self, Hearsay, List},
@@ -48,6 +50,8 @@ const NEW: &[u8] = b"nacre.own.new";
 const UNHEARD: &[u8] = b"nacre.own.unheard";
 /// What was deleted in chats that this device doesn't have.
 const EARLY: &[u8] = b"nacre.own.early_deletions";
+/// Who reads what is known of this device being new writes it back before the next one reads it.
+static NEW_TURN: Mutex<()> = Mutex::const_new(());
 static EARLY_TURN: Mutex<()> = Mutex::const_new(());
 const MOST_EARLY: usize = 4000;
 const DAY: u64 = 24 * 60 * 60 * 1000;
@@ -343,7 +347,7 @@ async fn all(client: &Client) -> Result<Vec<Known>> {
                     tracing::warn!("What this device knows about a group can't be read: {error}");
                 }
                 change_unheard(client, |all| {
-                    all.groups.insert(id, now());
+                    all.groups.insert(id, written_down());
                     all.only = None;
                 })
                 .await?;
@@ -424,7 +428,7 @@ pub(crate) async fn note_absence(client: &Client, since: u64) -> Result<()> {
     let before = before.and_then(|before| serde_json::from_slice::<ToAsk>(&before).ok());
     // If it isn't through with an earlier one yet, that is asked with this. Those that it asked already
     // are asked again: their answers may be among what is gone from the server by now.
-    let to_ask = ToAsk::anew(before, since, now());
+    let to_ask = ToAsk::anew(before, since, written_down());
     store
         .set_custom_value(ASK_SINCE, serde_json::to_vec(&to_ask)?)
         .await?;
@@ -441,6 +445,9 @@ struct New {
     /// Others were there before it.
     #[serde(default)]
     has_others: bool,
+    /// The marks of these.
+    #[serde(default)]
+    others: BTreeSet<String>,
     /// The user knows that they say nothing.
     #[serde(default)]
     told: bool,
@@ -466,6 +473,7 @@ pub(crate) async fn is_being_told(client: &Client) -> Result<bool> {
 /// One more part was read. Once a device has said everything, and all of it has come, this one isn't new
 /// any more.
 async fn note_part(client: &Client, by: &str, round: u64, parts: Option<usize>) -> Result<()> {
+    let _turn = NEW_TURN.lock().await;
     let store = client.state_store();
     let new = store.get_custom_value(NEW).await?;
     let Some(mut new) = new.and_then(|new| serde_json::from_slice::<New>(&new).ok()) else {
@@ -485,12 +493,14 @@ async fn note_part(client: &Client, by: &str, round: u64, parts: Option<usize>) 
 
 /// This device was approved just now. The others tell it by themselves what they know, once each. If the
 /// app is closed before it has read that, nobody says it again.
-pub(crate) async fn has_just_come(client: &Client, has_others: bool) -> Result<()> {
+pub(crate) async fn has_just_come(client: &Client, others: BTreeSet<String>) -> Result<()> {
+    let _turn = NEW_TURN.lock().await;
     let new = serde_json::to_vec(&New {
-        since: now(),
+        since: written_down(),
         asked: 0,
         read: BTreeMap::new(),
-        has_others,
+        has_others: !others.is_empty(),
+        others,
         told: false,
     })?;
     client.state_store().set_custom_value(NEW, new).await?;
@@ -523,13 +533,14 @@ impl New {
         }
     }
 
-    /// Whether nothing more is to come. `others` is how many there are to ask, and `is_any_out` whether the user
-    /// removed one of them.
-    fn is_over(&self, waits: u64, others: usize, is_any_out: bool) -> bool {
+    /// Whether nothing more is to come. `others` is how many there are to ask, and `are_out` whether the user
+    /// removed all that were there.
+    fn is_over(&self, waits: u64, others: usize, are_out: bool) -> bool {
         match (self.has_others, others) {
-            (true, 1..) => waits > NOBODY_SAYS_ANYTHING,
-            // Without a removal, the server may be hiding them.
-            (true, 0) => is_any_out || waits > NOBODY_THERE,
+            // Never without a word, however long it seems to be.
+            (true, 1..) => self.told && waits > NOBODY_SAYS_ANYTHING,
+            // Without that, the server may be hiding them.
+            (true, 0) => are_out || self.told && waits > NOBODY_THERE,
             (false, _) => self.asked >= ASKS_WHEN_NEW || waits > NOBODY_THERE,
         }
     }
@@ -547,14 +558,23 @@ impl New {
 
 /// Whether the user is to hear that the other devices say nothing.
 async fn ask_if_new(client: &Client) -> Result<bool> {
+    let _turn = NEW_TURN.lock().await;
     let store = client.state_store();
     let new = store.get_custom_value(NEW).await?;
     let Some(mut new) = new.and_then(|new| serde_json::from_slice::<New>(&new).ok()) else {
         return Ok(false);
     };
-    let waits = now().abs_diff(new.since);
+    // The clock here was ahead then, by years maybe.
+    if new.since > written_down() {
+        new.since = surely_now();
+        store
+            .set_custom_value(NEW, serde_json::to_vec(&new)?)
+            .await?;
+    }
+    let waits = surely_now().saturating_sub(new.since);
     let others = trust::devices_to_tell(client).await?.len();
-    if new.is_over(waits, others, devices::is_any_out(client).await?) {
+    let are_out = !new.others.is_empty() && devices::are_out(client, &new.others).await?;
+    if new.is_over(waits, others, are_out) {
         store.remove_custom_value(NEW).await?;
         return Ok(false);
     }
@@ -571,6 +591,7 @@ async fn ask_if_new(client: &Client) -> Result<bool> {
 
 /// The user has read that nobody says anything.
 pub(crate) async fn note_told(client: &Client) -> Result<()> {
+    let _turn = NEW_TURN.lock().await;
     let store = client.state_store();
     let new = store.get_custom_value(NEW).await?;
     if let Some(mut new) = new.and_then(|new| serde_json::from_slice::<New>(&new).ok()) {
@@ -605,7 +626,7 @@ async fn ask_since(client: &Client) -> Result<()> {
         .iter()
         .filter(|device| !to_ask.asked.contains(&devices::mark(device)));
     let left: Vec<_> = left.collect();
-    if devices.is_empty() && to_ask.waits_for_somebody(now()) {
+    if devices.is_empty() && to_ask.waits_for_somebody(surely_now()) {
         return Ok(());
     }
     if !left.is_empty() && to_ask.tries < ASKS {
@@ -835,7 +856,7 @@ pub(crate) async fn tell_about(client: &Client, user: &UserId) -> Result<()> {
 /// The other devices have to hear about this person, also if the app is closed before they do.
 pub(crate) async fn note_about(client: &Client, user: &UserId) -> Result<()> {
     change_unheard(client, |all| {
-        all.people.insert(user.to_owned(), now());
+        all.people.insert(user.to_owned(), written_down());
         all.only = None;
     })
     .await
@@ -846,7 +867,7 @@ pub(crate) async fn note_about(client: &Client, user: &UserId) -> Result<()> {
 /// user was removed, because they don't believe their own signed words any more then.
 pub(crate) async fn tell_about_group(client: &Client, room: &RoomId) -> Result<()> {
     change_unheard(client, |all| {
-        all.groups.insert(room.to_owned(), now());
+        all.groups.insert(room.to_owned(), written_down());
         all.only = None;
     })
     .await?;
@@ -865,7 +886,7 @@ pub(crate) async fn tell_about_lists(client: &Client) -> Result<()> {
 /// The others hear it when the app starts, if not before.
 pub(crate) async fn note_lists(client: &Client) -> Result<()> {
     let note = |all: &mut Unheard| {
-        all.lists = Some(now());
+        all.lists = Some(written_down());
         all.only = None;
     };
     change_unheard(client, note).await.map(drop)
@@ -880,8 +901,8 @@ pub(crate) async fn tell_about_all_groups(client: &Client) -> Result<()> {
     }
     change_unheard(client, |all| {
         all.groups
-            .extend(groups.into_iter().map(|room| (room, now())));
-        all.lists = Some(now());
+            .extend(groups.into_iter().map(|room| (room, written_down())));
+        all.lists = Some(written_down());
         all.only = None;
     })
     .await?;
@@ -947,7 +968,8 @@ pub(crate) async fn tell_what_is_unheard(client: &Client) -> Result<()> {
     static TURN: Mutex<()> = Mutex::const_new(());
     let _turn = TURN.lock().await;
     // One that never comes back isn't told for ever.
-    let lately = |at: u64| now().abs_diff(at) < 30 * DAY;
+    let today = surely_now();
+    let lately = |at: u64| today.saturating_sub(at) < 30 * DAY;
     let all = change_unheard(client, |all| {
         all.people.retain(|_, at| lately(*at));
         all.groups.retain(|_, at| lately(*at));
@@ -1309,10 +1331,12 @@ mod tests {
             asked: 0,
             read: BTreeMap::new(),
             has_others: true,
+            others: BTreeSet::new(),
             told: false,
         };
         let mut asked = Vec::new();
         for minute in 0..31 * 24 * 60 {
+            new.told |= new.is_strange(minute * 60_000, 1);
             let waits = minute * 60_000;
             if new.is_over(waits, 1, false) {
                 break;
@@ -1329,6 +1353,8 @@ mod tests {
         assert!(new.is_over(0, 0, true));
         assert!(!new.is_over(6 * DAY, 0, false));
         assert!(new.is_over(8 * DAY, 0, false));
+        new.told = false;
+        assert!(!new.is_over(800 * DAY, 0, false) && !new.is_over(800 * DAY, 1, false));
         // The first one of an account, or one that the server showed as such.
         new.has_others = false;
         assert!(new.is_over(0, 1, false));
@@ -1343,6 +1369,7 @@ mod tests {
             asked,
             read: BTreeMap::new(),
             has_others,
+            others: BTreeSet::new(),
             told,
         };
         let (soon, late) = (9 * 60_000, 11 * 60_000);

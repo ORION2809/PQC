@@ -210,6 +210,11 @@ pub(crate) struct HybridIdentity {
     /// the same person. The newest one is the last.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     earlier: Vec<Fingerprint>,
+    /// Two devices of ours saw different ones first, and the user hasn't said yet
+    /// who it is. Which device was first is what their clocks say, and a clock can
+    /// be set.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    disputed: bool,
     /// Something of this comes from a note, and nobody else has said it yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     noted: Option<Noted>,
@@ -299,6 +304,7 @@ impl HybridIdentity {
             by_user: false,
             since: epoch(),
             earlier: Vec::new(),
+            disputed: false,
             noted: None,
         }
     }
@@ -342,7 +348,7 @@ impl HybridIdentity {
 
     /// Have the identity's keys changed since we accepted them?
     pub(crate) fn has_pin_violation(&self) -> bool {
-        self.pinned.is_some() && self.pinned != self.fingerprint
+        self.pinned.is_some() && (self.disputed || self.pinned != self.fingerprint)
     }
 
     /// The Ed25519 master key is another one, so what we saw of the last one's
@@ -411,6 +417,7 @@ impl HybridIdentity {
         }
         self.pinned = self.fingerprint;
         self.noted = None;
+        self.disputed = false;
         self.by_user = by_user;
         // Later than anything that was decided before, even if a clock is wrong.
         self.since = MilliSecondsSinceUnixEpoch::now()
@@ -479,6 +486,7 @@ impl HybridIdentity {
             {
                 // What a note said besides goes with it.
                 self.earlier = known.earlier.clone();
+                self.disputed = known.disputed;
                 self.noted = None;
             }
         }
@@ -563,17 +571,21 @@ impl HybridIdentity {
     /// two decisions the later one counts, and of two first looks the earlier
     /// one. A device that has seen no certificate yet waits for its own first
     /// look, as it may have to carry over a comparison.
+    ///
+    /// Which of two first looks was earlier is what the clocks of the devices say. A
+    /// new one whose clock is behind would make whomever the server shows it the
+    /// true one everywhere. So whoever gives way to an earlier look asks the user,
+    /// whoever is shown.
     fn weigh(&mut self, note: &Note) -> bool {
         let before = self.clone();
-        // Nothing was decided in days to come. Of two first looks the earlier one counts anyway.
-        let since = match note.by_user {
-            true => note.since.min(MilliSecondsSinceUnixEpoch::now()),
-            false => note.since,
-        };
+        // Also if it's from days to come: two devices whose clocks differ would never agree otherwise, and
+        // whoever decides after that is later still, see `pin_as`.
+        let since = note.since;
 
         if self.pinned == Some(note.fingerprint) {
             self.checked = self.checked.max(note.checked);
             self.by_user |= note.by_user;
+            self.disputed &= !note.by_user;
         } else if match (note.by_user, self.by_user && self.pinned.is_some()) {
             // The fingerprints are there so that two devices always agree.
             (true, true) => (since, Some(note.fingerprint)) > (self.since, self.pinned),
@@ -583,6 +595,7 @@ impl HybridIdentity {
             },
             (note, _) => note,
         } {
+            self.disputed = !note.by_user && self.pinned.is_some();
             self.pinned = Some(note.fingerprint);
             self.classical = false;
             self.checked = note.checked;

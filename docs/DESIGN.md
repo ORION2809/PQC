@@ -202,8 +202,8 @@ and its files off itself, by the time that it wrote down when the message came. 
 later one of what the server says and what stands inside the encryption. With an older time from the server
 it would go before anybody has read it, and its sender's own devices would sign its deletion. A server that keeps
 deletions back can't bring anything back. If the server's clock says that it isn't over yet, or the
-device hasn't heard from the server since its own clock was set, the message is only hidden, for a day
-at most. A clock that is wrong for a moment would empty it for good otherwise. The
+device hasn't heard from the server since its own clock was set, the message is only hidden, for a day at most, and the app has to have run for an hour of that. A clock that is wrong for a moment would empty it for good otherwise. And if that clock is set
+back, the message goes all the same, two days after its end at the latest, by the time that the server told last. The
 sender's device also deletes the message for everyone, and in a two-person chat the other device
 does so an hour later if the sender's hasn't. The setting itself is a room
 setting that the server can read and write, so a message gets the time that its sender saw above the

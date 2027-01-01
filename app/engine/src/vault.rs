@@ -54,15 +54,18 @@ struct Sealed {
     data: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct KeyFile {
     version: u8,
     /// Salt for the passcode. Only there when app lock is on.
     passcode_salt: Option<String>,
     key: Sealed,
-    /// The same, closed with the secret from before, until the app has started once with the new one.
+    /// The same, closed with the secret from before, until the app has started with the new one an hour later.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     before: Option<Sealed>,
+    /// Since when that's so, by the clock of this device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    renewed: Option<u64>,
     /// The key storage took no new secret when the passcode changed. It's asked again.
     #[serde(default)]
     waits_for_secret: bool,
@@ -84,8 +87,12 @@ pub struct Tried {
 /// Whoever mistypes their own passcode has it right soon after, and knows it.
 const OWN_SLIP: u64 = 2 * 60 * 1000;
 
-fn tried(times: u32, since: Option<u64>, now: u64) -> Option<Tried> {
-    let since = since.filter(|since| times > 0 && now.abs_diff(*since) > OWN_SLIP)?;
+/// `began` is when this run of the app saw the first of them. By the clock of the device alone, whoever tries can
+/// set it to the time at which the owner will come back.
+fn tried(times: u32, since: Option<u64>, now: u64, began: Option<Duration>) -> Option<Tried> {
+    let just_now = began.is_some_and(|ago| ago.as_millis() as u64 <= OWN_SLIP);
+    let since =
+        since.filter(|since| times > 0 && !(just_now && now.abs_diff(*since) <= OWN_SLIP))?;
     Some(Tried { times, since })
 }
 
@@ -94,6 +101,10 @@ pub trait KeyStorage: Send + Sync {
     /// Hold these from now on, one after the other, and nothing else. It may only say yes if it gives them back.
     fn keep(&self, secrets: &[Secret]) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
 }
+
+/// A desktop's key storage can write what it was given to the disk some time after it said yes, and the app can have
+/// started anew meanwhile.
+const WRITTEN_DOWN: u64 = 60 * 60 * 1000;
 
 /// Two while they change, and twice that if a desktop's key storage has them in two places.
 const MOST_SECRETS: usize = 4;
@@ -126,7 +137,7 @@ struct Secrets {
 
 impl Secrets {
     /// Make a new one. Whoever has an older copy of the folder, from before there was a passcode, could open
-    /// everything with the old one. That one goes at the next start.
+    /// everything with the old one. That one goes when the app has started again, see [`WRITTEN_DOWN`].
     fn renew(&mut self) -> Option<Secret> {
         let storage = self.storage.as_ref()?;
         let next = random_secret();
@@ -169,6 +180,8 @@ pub struct Vault {
     waiting_since: Mutex<Instant>,
     /// What the user hasn't heard yet.
     tried: Mutex<Option<Tried>>,
+    /// When the first wrong passcode since the last right one came in this run of the app.
+    first_wrong: Mutex<Option<Instant>>,
 }
 
 /// How long to wait after this many wrong passcodes in a row.
@@ -225,6 +238,7 @@ impl Vault {
             }),
             waiting_since: Mutex::new(Instant::now()),
             tried: Mutex::default(),
+            first_wrong: Mutex::default(),
         })
     }
 
@@ -263,7 +277,9 @@ impl Vault {
             return Ok(key);
         };
         let Some(salt) = &file.passcode_salt else {
-            return self.unwrap(None, &mut file)?.ok_or(VaultError::Damaged);
+            let key = self.unwrap(None, &mut file)?.ok_or(VaultError::Damaged)?;
+            self.ask_again(&file, &key, None);
+            return Ok(key);
         };
         let salt = B64.decode(salt).map_err(|_| VaultError::Damaged)?;
         let passcode = passcode.ok_or(VaultError::WrongPasscode)?;
@@ -280,21 +296,32 @@ impl Vault {
         let stretched = stretch(passcode, &salt)?;
         let Some(key) = self.unwrap(Some(&stretched), &mut file)? else {
             *waiting_since = Instant::now();
+            let mut first = self.first_wrong.lock().expect("not poisoned");
+            // Not if some came before this run: then nobody knows when.
+            if before == 0 {
+                *first = Some(Instant::now());
+            }
             return Err(VaultError::WrongPasscode);
         };
         // Whoever tries a few each day never has to wait, because the right one ends the count. So the
         // user hears of it.
-        if let Some(tried) = tried(before, since, now()) {
+        let began = self.first_wrong.lock().expect("not poisoned").take();
+        if let Some(tried) = tried(before, since, now(), began.map(|at| at.elapsed())) {
             *self.tried.lock().expect("not poisoned") = Some(tried);
         }
         (file.wrong_tries, file.wrong_since) = (0, None);
         self.store(&file)?;
+        self.ask_again(&file, &key, Some(passcode));
+        Ok(key)
+    }
+
+    /// The key storage took no new secret when the passcode changed.
+    fn ask_again(&self, file: &KeyFile, key: &Secret, passcode: Option<&str>) {
         if file.waits_for_secret
-            && let Err(error) = self.write(&key, Some(passcode), true)
+            && let Err(error) = self.write(key, passcode, true)
         {
             tracing::warn!("The device's secret is still the old one: {error}");
         }
-        Ok(key)
     }
 
     /// The wrong passcodes that came before the right one, once.
@@ -337,12 +364,23 @@ impl Vault {
                 let Some(key) = unwrap_key(&wrapping_key(&secret, passcode), &sealed)? else {
                     continue;
                 };
-                if secrets.was_there(&secret) {
-                    // If the disk is full, the other one stays, and then its secret has to stay as well.
-                    if file.before.take().is_some() {
-                        file.key = sealed;
-                        self.store(file)?;
+                let is_written = file
+                    .renewed
+                    .is_none_or(|since| now().abs_diff(since) > WRITTEN_DOWN);
+                let is_settled = file.before.is_none() && secrets.all.len() == 1;
+                if secrets.was_there(&secret) && is_written && !is_settled {
+                    let settled = KeyFile {
+                        key: sealed,
+                        before: None,
+                        renewed: None,
+                        ..file.clone()
+                    };
+                    // If the disk is full, both stay, and then their secrets have to stay as well.
+                    if let Err(error) = self.store(&settled) {
+                        tracing::warn!("The old secret of this device stays: {error}");
+                        return Ok(Some(key));
                     }
+                    *file = settled;
                     secrets.settle(&secret);
                 }
                 return Ok(Some(key));
@@ -379,6 +417,7 @@ impl Vault {
             passcode_salt: salt.map(|salt| B64.encode(salt)),
             key: sealed(next.as_ref().unwrap_or(&secrets.sure)),
             before: next.as_ref().map(|_| sealed(&secrets.sure)),
+            renewed: next.as_ref().map(|_| now()),
             waits_for_secret: renews && next.is_none() && secrets.storage.is_some(),
             wrong_tries: 0,
             wrong_since: None,
@@ -638,6 +677,12 @@ mod tests {
         let copy = fs::read(&file).unwrap();
         let many = || storage.0.lock().unwrap().0.len();
         let open_file = || serde_json::from_slice::<KeyFile>(&fs::read(&file).unwrap()).unwrap();
+        // An hour goes by.
+        let later = || {
+            let mut now = open_file();
+            now.renewed = now.renewed.map(|at| at - WRITTEN_DOWN - 1);
+            fs::write(&file, serde_json::to_vec(&now).unwrap()).unwrap();
+        };
         let old = storage.0.lock().unwrap().0.clone();
         {
             let vault = vault();
@@ -652,15 +697,23 @@ mod tests {
             storage.0.lock().unwrap().0.clone(),
             fs::read(&file).unwrap(),
         );
+        assert_eq!(*vault().open(Some("4821")).unwrap(), *key);
+        assert_eq!(
+            many(),
+            2,
+            "it can still be only in the memory of the storage"
+        );
         storage.0.lock().unwrap().0 = old;
         assert!(vault().open(Some("1111")).is_err());
         assert_eq!(*vault().open(Some("4821")).unwrap(), *key);
+        later();
         assert_eq!(*vault().open(Some("4821")).unwrap(), *key);
         assert!(open_file().before.is_none());
 
         // It had. From the next start on only the new one is there.
         fs::write(&file, with_both).unwrap();
         storage.0.lock().unwrap().0 = new;
+        later();
         assert_eq!(*vault().open(Some("4821")).unwrap(), *key);
         assert_eq!(many(), 1);
         assert!(open_file().before.is_none());
@@ -678,12 +731,14 @@ mod tests {
         assert!(open_file().waits_for_secret);
         assert_eq!(*vault().open(Some("2718")).unwrap(), *key);
         assert!(!open_file().waits_for_secret);
+        later();
         assert_eq!(*vault().open(Some("2718")).unwrap(), *key);
         assert_eq!(many(), 1);
         assert!(*storage.0.lock().unwrap().0[0] != *before);
 
         // It doesn't let the old one go.
         vault().set_passcode(&key, Some("3141")).unwrap();
+        later();
         storage.0.lock().unwrap().1 = vec![false];
         assert_eq!(*vault().open(Some("3141")).unwrap(), *key);
         assert_eq!(many(), 2);
@@ -699,8 +754,14 @@ mod tests {
 
         // Whoever signs out starts anew, and nothing of that depends on the storage either.
         let new = vault().start_over().unwrap();
+        later();
         assert_eq!(*vault().open(None).unwrap(), *new);
         assert_eq!(many(), 1);
+        storage.0.lock().unwrap().1 = vec![false];
+        vault().set_passcode(&new, None).unwrap();
+        assert!(open_file().waits_for_secret);
+        assert_eq!(*vault().open(None).unwrap(), *new);
+        assert!(!open_file().waits_for_secret);
     }
 
     #[test]
@@ -825,6 +886,12 @@ mod tests {
         assert_eq!(vault.take_tried(), None);
         vault.open(Some("271828")).unwrap();
         assert_eq!(vault.take_tried(), None);
+
+        // Somebody set the clock, so that it looks like the owner's own slip, and the app was closed since.
+        let just_now = Some(Duration::from_secs(5));
+        assert!(super::tried(3, Some(5_000), 6_000, None).is_some());
+        assert!(super::tried(3, Some(5_000), 6_000, Some(Duration::from_secs(600))).is_some());
+        assert!(super::tried(3, Some(5_000), 6_000, just_now).is_none());
     }
 
     #[test]

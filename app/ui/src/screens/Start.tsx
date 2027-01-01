@@ -414,7 +414,8 @@ export function Approve() {
           else if (came === false) say('Approved, but the server didn’t hand over the backup of your messages. Nacre asks again when you open a chat.', 'error')
           else say(restored ? 'Approved. The messages that the server still has are back.' : 'Approved.')
         } catch (error) {
-          setDoubt(['no_recovery_key', 'other_recovery_key', 'keys_kept_back'].includes(code(error)))
+          // A slip in typing afterwards says nothing else about it.
+          if (['no_recovery_key', 'other_recovery_key', 'keys_kept_back'].includes(code(error))) setDoubt(true)
           setProblem(words(error))
         }
         setBusy(false)
@@ -602,7 +603,7 @@ export function Damaged() {
   const { key_gone: elsewhere, has_passcode: locks } = useStore(app)
   return (
     <Frame title="This device lost its key." lead={elsewhere ? 'Your chats are still here, but the key storage of this computer doesn’t have the key that opens them.' : 'Nacre can’t open what it keeps here. That happens when files of the app were damaged or moved to another device.'}>
-      <p>{elsewhere ? 'That happens when you sign in to another desktop than before, because it has a key storage of its own. Go back to the one that you used, and everything is there again. Otherwise clear this device and sign in with your recovery key.' : 'If you have a copy of the app’s folder, put it back and start Nacre again. Otherwise clear this device and sign in with your recovery key.'}</p>
+      <p>{elsewhere ? 'That happens when you sign in to another desktop than before, because it has a key storage of its own. Go back to the one that you used, and everything is there again. Otherwise clear this device and sign in with your recovery key.' : 'If you have a copy of the app’s folder from after the last change of your passcode, put it back and start Nacre again. Otherwise clear this device and sign in with your recovery key.'}</p>
       <Button look="main" wide onClick={() => void refresh()}>Try again</Button>
       <Button look="danger" wide onClick={() => setSure(true)}>Clear this device</Button>
       {sure && (

@@ -253,7 +253,8 @@ impl Engine {
         if event.encryption_info().is_some()
             && !is_over(raw)
             && let Ok(message) = raw.deserialize_as_unchecked::<OriginalSyncRoomMessageEvent>()
-            && now().saturating_sub(message.origin_server_ts.get().into()) < FILES_LAST
+            && crate::clock::surely_now().saturating_sub(message.origin_server_ts.get().into())
+                < FILES_LAST
         {
             self.keep_files_of(active, &message, room).await;
         }

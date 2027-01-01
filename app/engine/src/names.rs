@@ -31,7 +31,7 @@ use tokio::sync::broadcast;
 
 use crate::{
     Active, Engine, Result,
-    clock::{there, to_sign},
+    clock::{is_to_come, to_sign, words_until},
 };
 
 const NAME: &str = "io.github.orion2809.name";
@@ -144,7 +144,9 @@ fn hear(names: &mut Names, user: &UserId, said: Said, now: u64) -> bool {
         name,
         picture,
     };
-    let Some(before) = names.get(user) else {
+    // One from days to come was believed by mistake, and nothing would ever come after it.
+    let is_right = |before: &&Said| before.at <= now.saturating_add(CLOCKS_DIFFER);
+    let Some(before) = names.get(user).filter(is_right) else {
         names.insert(user.to_owned(), said);
         return true;
     };
@@ -216,7 +218,7 @@ async fn note(client: &Client, user: &UserId, said: Said) -> Result<bool> {
         let Some(names) = heard.get_mut(own) else {
             return Ok(false);
         };
-        let is_news = hear(names, user, said, there());
+        let is_news = hear(names, user, said, words_until());
         // Nearly always it's what everyone knows, and the list holds all people ever heard of.
         (is_news, is_news.then(|| names.clone()))
     };
@@ -356,7 +358,7 @@ fn says_nothing_new(own: &UserId, user: &UserId, said: &Said) -> bool {
         return false;
     };
     let mut names = Names::from([(user.to_owned(), before.clone())]);
-    hear(&mut names, user, said.clone(), there());
+    hear(&mut names, user, said.clone(), words_until());
     names.get(user).is_some_and(|now| {
         now.name == before.name
             && now.picture == before.picture
@@ -376,7 +378,8 @@ pub(crate) fn heard_by(own: &UserId, user: &UserId) -> Option<String> {
 
 fn said_by(own: &UserId, user: &UserId) -> Option<Said> {
     let heard = HEARD.read().expect("not poisoned");
-    heard.get(own)?.get(user).cloned()
+    let said = heard.get(own)?.get(user).cloned();
+    said.filter(|said| !is_to_come(said.at))
 }
 
 /// What a person looks like: as they said themselves, or else as the server says.

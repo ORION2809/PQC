@@ -160,6 +160,9 @@ class TauriNotificationManager(
       .setOngoing(notification.isOngoing)
       .setPriority(NotificationCompat.PRIORITY_DEFAULT)
       .setGroupSummary(notification.isGroupSummary)
+    // Nacre: only a call that rings can't be wiped away, and it rings for 45 seconds. If the page locks or hangs
+    // meanwhile, nobody would take the notice back.
+    if (notification.isOngoing) mBuilder.setTimeoutAfter(50_000)
     if (notification.largeBody != null) {
       // support multiline text
       mBuilder.setStyle(

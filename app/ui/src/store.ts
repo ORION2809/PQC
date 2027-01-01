@@ -595,13 +595,13 @@ listen('account.receipts', ({ on }: { on: boolean }) => receiptsAre(on))
 /** This device came later, and has asked them for a while. It comes again until somebody was there to read it. */
 listen('trust.nobody_tells', () => {
   if (document.hidden || !document.hasFocus() || app.get().phase !== 'ready') return
-  say('Your other devices haven’t told this one everything yet, like whom you removed or blocked. Open Nacre on one of them. If you have none any more, remove them in the settings, under Devices.', 'error')
+  say('Your other devices haven’t told this one everything yet, like whom you removed or blocked. Open Nacre on one of them, in its newest version. If you have none any more, remove them in the settings, under Devices.', 'error')
   run('trust.heard_nobody_tells').catch(() => {})
 })
 /** One was made here that nobody has kept yet, and another device has made a newer one since. */
 listen('trust.recovery_elsewhere', () => {
-  if (newRecovery.get().key) say('The server shows a newer recovery key. If another of your devices just made one, keep that one. If not, keep this one, and make a new one in the settings.', 'error')
-  newRecovery.set({ busy: false, key: null })
+  // It stays on the screen: whether there's a newer one is the server's word.
+  if (newRecovery.get().busy || newRecovery.get().key) return say('The server shows a newer recovery key. If another of your devices just made one, keep that one. If not, keep this one, and make a new one in the settings.', 'error')
   recoveryKept.set(true)
 })
 

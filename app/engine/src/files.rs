@@ -526,7 +526,7 @@ impl Engine {
                 let Some(active) = weak.upgrade() else { return };
                 // The server doesn't have them any more.
                 // By the server's clock. One here that was wrong by a month would give up all of them.
-                let today = crate::clock::there_for_sure();
+                let today = crate::clock::there_for_sure().map(|there| there.min(now()));
                 let too_old = |one: &Waiting| {
                     !one.gone && today.is_some_and(|now| now.saturating_sub(one.since) > FILES_LAST)
                 };
@@ -919,7 +919,7 @@ impl Active {
                         no_space: false,
                         small: *small,
                         from: from.clone(),
-                        since: crate::clock::there(),
+                        since: crate::clock::written_down(),
                         gone: false,
                     });
                 }

@@ -45,6 +45,8 @@ pub const AFTER: &str = "io.github.orion2809.after";
 /// milliseconds since 1970 by the server's clock. The server could pass it on
 /// hours later, as the answer to something else.
 pub const WRITTEN: &str = "io.github.orion2809.written";
+/// Clocks can be wrong, but not by more in honest hands for long.
+const TWO_DAYS: u64 = 2 * 24 * 60 * 60 * 1000;
 
 /// Inside an encrypted reply or reaction: a fingerprint of the message that it's
 /// about, with the salt of that message. The answer can be there for longer than
@@ -168,10 +170,15 @@ pub fn newest_of<'a, T: 'a>(changes: impl IntoIterator<Item = &'a Raw<T>>) -> Op
             let (session, index) = place.rsplit_once(':')?;
             Some((session.to_owned(), index.parse().ok()?))
         });
-        let written = change.get_field(WRITTEN).ok().flatten();
+        // Whoever has a stolen device could write from the year 3000, and nothing that
+        // its owner corrects would ever show.
+        let now = u64::from(MilliSecondsSinceUnixEpoch::now().get());
+        let there = change.get_field::<u64>("origin_server_ts").ok().flatten();
+        let latest = now.max(there.unwrap_or(0)).saturating_add(TWO_DAYS);
+        let written = change.get_field::<u64>(WRITTEN).ok().flatten();
+        let written = written.filter(|written| *written <= latest);
         let written = written.unwrap_or_else(|| {
-            let there = change.get_field::<u64>("origin_server_ts").ok().flatten();
-            there.unwrap_or(0).min(MilliSecondsSinceUnixEpoch::now().get().into())
+            there.unwrap_or(0).min(now)
         });
         let change = Change { at, place, written };
         let same = change.place.as_ref().and_then(|(session, _)| {

@@ -251,6 +251,16 @@ pub(crate) async fn is_any_out(client: &Client) -> Result<bool> {
     Ok(!kept_out(client).await?.is_empty() || !removed(client).await?.is_empty())
 }
 
+/// Whether all of these, by their marks, were removed.
+pub(crate) async fn are_out(client: &Client, marks: &Marks) -> Result<bool> {
+    let (out, removed) = (kept_out(client).await?, removed(client).await?);
+    let is_out = |mark: &String| {
+        let id = id_in(mark);
+        removed.keys().any(|one| one.as_str() == id) || out.iter().any(|one| one.as_str() == id)
+    };
+    Ok(marks.iter().all(is_out))
+}
+
 /// Those whose removal waits for the server.
 pub(crate) async fn on_their_way_out(client: &Client) -> Result<Vec<OwnedDeviceId>> {
     Ok(begun(client).await?.into_keys().collect())
@@ -1034,7 +1044,7 @@ async fn look(active: &Active) -> Result<Option<Duration>> {
     let had = before.as_ref().map(|known| known.0.clone());
     let mut known = Known::look(before, devices.iter().map(mark).collect(), moment());
     if first {
-        crate::own::has_just_come(client, !devices.is_empty()).await?;
+        crate::own::has_just_come(client, devices.iter().map(mark).collect()).await?;
         put(client, FIRST, &known.0.keys().collect::<Vec<_>>()).await?;
     }
     if let Some(heard) = load::<BTreeMap<String, Marks>>(client, HEARD).await? {

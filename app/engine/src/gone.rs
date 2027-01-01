@@ -30,7 +30,7 @@ use serde_json::Value;
 use crate::{
     Active, Engine, Error, Result,
     aside::{self, What},
-    clock::{there, to_sign},
+    clock::{to_sign, words_until},
     disappearing::{internal, is_deleted, now, sane},
     rooms, trust,
 };
@@ -122,7 +122,7 @@ async fn for_sure(client: &Client) -> Result<All> {
         Some(saved) => serde_json::from_slice(&saved)?,
         None => All::default(),
     };
-    let now = now();
+    let now = crate::clock::surely_now();
     gone.retain(|_, one| one.counts(now));
     Ok(gone)
 }
@@ -143,7 +143,7 @@ async fn all_before(client: &Client) -> Result<BTreeMap<OwnedRoomId, u64>> {
     let mut before: BTreeMap<_, _> = saved
         .and_then(|saved| serde_json::from_slice(&saved).ok())
         .unwrap_or_default();
-    let now = now();
+    let now = crate::clock::surely_now();
     before.retain(|_, at: &mut u64| now < at.saturating_add(REMEMBERED));
     Ok(before)
 }
@@ -186,7 +186,7 @@ fn written_at(event: &TimelineEvent) -> Option<u64> {
 /// The same for one that is known to be opened. Nobody can have written it tomorrow.
 fn written_in<T>(event: &Raw<T>) -> Option<u64> {
     let written = event.get_field::<u64>(WRITTEN).ok().flatten();
-    written.filter(|written| *written <= there() + CLOCKS_DIFFER)
+    written.filter(|written| *written <= words_until() + CLOCKS_DIFFER)
 }
 
 /// Whether a message that is opened is from before the chat was deleted, see [`deleted_until`]. A key of it can
@@ -269,7 +269,7 @@ impl Active {
             at: to_sign().max(
                 self.newest(room, written_at)
                     .await
-                    .min(there() + CLOCKS_DIFFER),
+                    .min(words_until() + CLOCKS_DIFFER),
             ),
             heard: None,
             tell: Some(TRIES),
@@ -363,7 +363,7 @@ impl Active {
         let mut until = None;
         self.change_gone(|gone| {
             if let Some(one) = gone.get_mut(id) {
-                one.done = Some(now());
+                one.done = Some(crate::clock::written_down());
                 if one.next == NOT_YET {
                     one.next = 0;
                 }
@@ -507,7 +507,7 @@ impl Active {
     pub(crate) async fn tell_what_is_gone(&self) -> Result<()> {
         let gone = all(&self.client).await;
         for (room, one) in gone {
-            let Some(tries) = one.tell.filter(|_| now() >= one.next) else {
+            let Some(tries) = one.tell.filter(|_| crate::clock::surely_now() >= one.next) else {
                 continue;
             };
             let word = Word {
@@ -542,7 +542,7 @@ impl Active {
                     one.tell = left;
                     if let Some(pause) = pause {
                         one.told += 1;
-                        one.next = now() + pause;
+                        one.next = crate::clock::surely_now() + pause;
                     }
                 }
             })
@@ -576,8 +576,8 @@ impl Active {
                 }
                 gone.entry(room).or_insert(Gone {
                     // A clock that is ahead doesn't reach into the future.
-                    at: at.min(there()),
-                    heard: Some(now()),
+                    at: at.min(words_until()),
+                    heard: Some(crate::clock::written_down()),
                     tell: None,
                     told: 0,
                     next: 0,

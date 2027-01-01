@@ -45,10 +45,12 @@ use crate::{client::WeakClient, room::WeakRoom};
 /// ones that were opened.
 const MOST_AT_ONCE: usize = 50_000;
 
-/// Neither opened nor something encrypted that can't be opened, or was deleted.
+/// Neither opened nor something encrypted that can't be opened, or was deleted, nor
+/// about who came and went.
 fn is_filler(event: &Event) -> bool {
     let kind = || event.raw().get_field::<String>("type").ok().flatten();
-    event.encryption_info().is_none() && kind().as_deref() != Some("m.room.encrypted")
+    event.encryption_info().is_none()
+        && !matches!(kind().as_deref(), Some("m.room.encrypted" | "m.room.member"))
 }
 
 mod aggregator;
@@ -763,12 +765,16 @@ mod tests {
 
     /// Not part of the upstream SDK: what was encrypted comes along, also if it
     /// can't be opened or was deleted, because the chat shows that something was
-    /// there.
+    /// there. And so does who came, or nobody would be asked before the words of an
+    /// old message go to them.
     #[test]
-    fn test_only_what_was_encrypted_is_no_filler() {
-        for (kind, filler) in
-            [("m.room.encrypted", false), ("m.room.message", true), ("org.example", true)]
-        {
+    fn test_what_was_encrypted_and_who_came_is_no_filler() {
+        for (kind, filler) in [
+            ("m.room.encrypted", false),
+            ("m.room.member", false),
+            ("m.room.message", true),
+            ("org.example", true),
+        ] {
             let event = json!({ "type": kind, "event_id": "$one", "content": {} });
             let event = Raw::new(&event).unwrap().cast_unchecked();
             assert_eq!(is_filler(&TimelineEvent::from_plaintext(event)), filler, "{kind}");

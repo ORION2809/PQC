@@ -177,6 +177,7 @@ Changed:
 - `crates/matrix-sdk/src/encryption/identities/devices.rs`
 - `crates/matrix-sdk/src/encryption/identities/users.rs`
 - `crates/matrix-sdk/src/encryption/mod.rs`
+- `crates/matrix-sdk/src/encryption/secret_storage/mod.rs`
 - `crates/matrix-sdk/src/encryption/secret_storage/secret_store.rs`
 - `crates/matrix-sdk/src/encryption/verification/sas.rs`
 - `crates/matrix-sdk/src/error.rs`

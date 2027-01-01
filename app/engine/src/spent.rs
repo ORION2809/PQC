@@ -145,6 +145,10 @@ impl Active {
         let Some(now) = crate::clock::there_for_sure() else {
             return Ok(());
         };
+        // And not alone: one that goes back for a moment could make two days of a minute, and the keys would be gone
+        // before the messages come that it holds back.
+        let today = crate::clock::written_down().max(now);
+        let now = now.min(crate::clock::surely_now());
         let encryption = self.client.encryption();
         let before = saved(&self.client).await;
         // A phone breaks its connection many times a day, and there can be thousands of keys.
@@ -173,8 +177,8 @@ impl Active {
             let mut up_to_date = is_over.then_some(true);
             for key in unneeded {
                 let since = before.keys.get(id).and_then(|keys| keys.get(&key));
-                let since = since.copied().unwrap_or(now).min(now);
-                if now - since >= spare {
+                let since = since.copied().unwrap_or(today).min(today);
+                if now.saturating_sub(since) >= spare {
                     if up_to_date.is_none() {
                         up_to_date = Some(is_up_to_date(&room).await.unwrap_or(false));
                     }

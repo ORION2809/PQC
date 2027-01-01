@@ -1,7 +1,7 @@
 /** What a phone does around the page: its bars, its keyboard and its back button. */
 import { stayAwake } from './awake'
 import { call } from './call'
-import { app, connection, notify, openRoom, searched, secretsShown, shieldScreen, stayConnected } from './store'
+import { app, connection, notify, openRoom, say, searched, secretsShown, shieldScreen, stayConnected } from './store'
 import { APPLE_TOUCH, shieldScreenHere, OPEN_WINDOWS } from './system'
 
 declare global {
@@ -10,6 +10,8 @@ declare global {
     NacreScreen?: { ready(): void; pressed(): string; shows?(kind: string): boolean; records?(on: boolean): void; dark(on: boolean): void; keep(call: boolean, connected: boolean, offline: boolean): void; expects(on: boolean): void; ring(on: boolean): void; awake?(on: boolean): void; fills?(on: boolean): void; headset?(): boolean; shield(on: boolean): void; guard?(on: boolean): void; copySecret(text: string): void }
     nacreBars?: (top: number, bottom: number) => void
     nacreBack?: () => boolean
+    /** A press that didn't count, because another app shows something over this one. */
+    nacreCovered?: () => void
     nacreHeadset?: () => void
   }
 }
@@ -56,6 +58,12 @@ if (APPLE_TOUCH) {
 
 const escape = (from: Element) => from.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
 /** Closes what lies on top. False when there's nothing left but the list of chats. */
+let covered = 0
+window.nacreCovered = () => {
+  if (performance.now() - covered < 8000) return
+  covered = performance.now()
+  say('Another app shows something on top of Nacre, so that press didn’t count. Close it, then press again.', 'error')
+}
 window.nacreBack = () => {
   const menu = document.querySelector('.menu')
   if (menu) return escape(menu), true

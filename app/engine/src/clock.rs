@@ -71,6 +71,37 @@ pub(crate) fn heard_at() -> u64 {
     at_least(*LATEST.lock().expect("not poisoned")).max(to_sign())
 }
 
+/// For what is written down now and holds for days: by whichever clock is later. See [`surely_now`].
+pub(crate) fn written_down() -> u64 {
+    now().max(latest())
+}
+
+/// The time for whether something is over that was [`written_down`]: only if both clocks say so. A date that is set
+/// here for a moment would end everything at once otherwise, and so would a server that begins with one from long ago.
+pub(crate) fn surely_now() -> u64 {
+    earlier(latest(), there_for_sure(), now())
+}
+
+fn earlier(latest: u64, sure: Option<u64>, now: u64) -> u64 {
+    match latest.max(sure.unwrap_or(0)) {
+        // It has never told the time.
+        0 => now,
+        there => now.min(there),
+    }
+}
+
+/// Up to when what others say isn't from days to come. If this device's clock is ahead, more is believed for now.
+/// Once it's right, what was believed then counts as not said, see [`is_to_come`].
+pub(crate) fn words_until() -> u64 {
+    there().max(latest())
+}
+
+/// Whether somebody said that with a clock that was ahead by days, and this device believed it with one of the
+/// same kind. Nothing that comes later would count otherwise.
+pub(crate) fn is_to_come(at: u64) -> bool {
+    at > words_until().saturating_add(10 * 60 * 1000)
+}
+
 fn at_least(latest: Option<(u64, Instant)>) -> u64 {
     // A device that sleeps may not count that time. Then this is a little too early.
     latest.map_or(0, |(latest, at)| {
@@ -82,7 +113,8 @@ fn at_least(latest: Option<(u64, Instant)>) -> u64 {
 /// late by minutes, from one moment to the next, and then no call would ring any more.
 fn told_for_sure() -> Option<u64> {
     surely(server_clock::ahead())?;
-    Some(at_least(server_clock::last_told()))
+    // The two are written one after the other, and an answer from years ahead can come in between.
+    Some(at_least(server_clock::last_told())).filter(|told| *told <= now() + 2 * TOO_FAR as u64)
 }
 
 fn note_latest(there: u64) -> u64 {
@@ -215,6 +247,20 @@ mod tests {
         assert_eq!(surely(Some(1_200)), Some(1_200));
         assert_eq!(surely(Some(-TOO_FAR * 30)), Some(-TOO_FAR * 30));
         assert_eq!(surely(Some(TOO_FAR + 1)), None);
+    }
+
+    #[test]
+    fn a_date_that_is_set_for_a_moment_ends_nothing() {
+        let (day, real) = (24 * 3_600_000, 20_000 * 24 * 3_600_000);
+        let wrong = real + 400 * day;
+        // Before the server ever said anything, there's only the clock here.
+        assert_eq!(earlier(0, None, real), real);
+        assert_eq!(earlier(real, None, wrong), real);
+        assert_eq!(earlier(real, Some(real + 5), wrong), real + 5);
+        assert_eq!(earlier(real, Some(real + 5), 7), 7);
+        // A server that begins with a time from long ago.
+        assert_eq!(earlier(5 * day, Some(5 * day), real), 5 * day);
+        assert_eq!(earlier(real, Some(real - 30 * day), real), real);
     }
 
     #[test]
