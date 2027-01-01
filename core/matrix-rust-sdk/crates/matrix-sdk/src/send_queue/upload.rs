@@ -992,14 +992,10 @@ impl QueueStorage {
 
             // 1. Try to abort sending using the being_sent info, in case it was
             //    active.
-            if let Some(info) = guard.being_sent.as_ref()
-                && info.transaction_id == *thumbnail_txn
+            if let Some(info) = guard.being_sent.take(thumbnail_txn)
+                && info.cancel_upload()
             {
-                // SAFETY: we knew it was Some(), two lines above.
-                let info = guard.being_sent.take().unwrap();
-                if info.cancel_upload() {
-                    trace!("aborted ongoing thumbnail upload");
-                }
+                trace!("aborted ongoing thumbnail upload");
             }
 
             // 2. Remove the dependent requests.
@@ -1035,14 +1031,10 @@ impl QueueStorage {
 
                 // 1. Try to abort sending using the being_sent info, in case it
                 //    was active.
-                if let Some(info) = guard.being_sent.as_ref()
-                    && info.transaction_id == handles.upload_file_txn
+                if let Some(info) = guard.being_sent.take(&handles.upload_file_txn)
+                    && info.cancel_upload()
                 {
-                    // SAFETY: we knew it was Some(), two lines above.
-                    let info = guard.being_sent.take().unwrap();
-                    if info.cancel_upload() {
-                        trace!("aborted ongoing file upload");
-                    }
+                    trace!("aborted ongoing file upload");
                 }
 
                 // 2. Remove the dependent request.
@@ -1190,9 +1182,7 @@ impl QueueStorage {
         let local_echo = merge_extra_content(new_serialized.clone(), extra_content.clone())?;
 
         // If the request is active (being sent), send a dependent request.
-        if let Some(being_sent) = guard.being_sent.as_ref()
-            && being_sent.transaction_id == *txn
-        {
+        if guard.being_sent.has(txn) {
             // Record a dependent request to edit, and exit.
             store
                 .save_dependent_queued_request(

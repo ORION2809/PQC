@@ -363,6 +363,8 @@ export async function check({ world, book, people, note, shots }) {
     const told = g.engine?.line?.told ?? [], short = ({ at, pos, next, limited, initial, arrived, events }) => `${new Date(at).toISOString().slice(11, 23)} ${pos?.slice(0, 40) ?? 'none'} > ${next?.slice(0, 40)}${limited ? ' limited' : ''}${initial ? ' initial' : ''}${arrived ? '' : ' LOST'} ${events.slice(-12).map((id) => id.slice(0, 7)).join(' ')}`
     if (one.seen.event) one.seen.told = told.filter((those) => those.events.includes(one.seen.event)).slice(0, 4).map(short)
     one.seen.line = told.filter((those) => those.room === one.room && Math.abs(those.at - at) < 90_000).slice(0, 24).map(short)
+    // And every answer around that time, also those that said nothing of this chat.
+    if (one.check === 'missing') one.seen.syncs = (g.engine?.line?.syncs ?? []).filter((those) => those.conn !== 'encryption' && those.at > at - 12_000 && those.at < at + 45_000).slice(0, 60).map((those) => `${new Date(those.at).toISOString().slice(14, 23)} ${those.pos?.slice(0, 26) ?? 'none'} > ${those.next?.slice(0, 26) ?? those.code ?? those.status} [${those.asked}] ${those.rooms}${those.empty ? ` EMPTY ${those.empty}` : ''}${those.arrived ? '' : ' LOST'}`)
     one.seen.stored = !events ? null : one.check !== 'order' ? events.includes(one.seen.event) : known.every((depth, index) => !index || depth >= known[index - 1])
   }
   return found

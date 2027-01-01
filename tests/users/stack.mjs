@@ -182,7 +182,7 @@ keys: {${livekit.key}: ${livekit.secret}}
 async function line(ports, seed, port = 0) {
   const dice = new Dice(`line ${seed}`)
   const sockets = new Set()
-  const me = { told: [], mode: 'good', listening: new Set(), counts: { asked: 0, lost: 0, unanswered: 0, refused: 0 } }
+  const me = { told: [], syncs: [], mode: 'good', listening: new Set(), counts: { asked: 0, lost: 0, unanswered: 0, refused: 0 } }
   const server = http.createServer((request, answer) => {
     me.counts.asked++
     if (/\/sync(\?|$)/.test(request.url)) { me.listening.add(request.socket); answer.on('close', () => me.listening.delete(request.socket)) }
@@ -272,7 +272,7 @@ async function line(ports, seed, port = 0) {
     setTimeout(() => {
       const forward = http.request({ host: '127.0.0.1', port, path: request.url, method: request.method, headers: request.headers }, (from) => {
         // Only once it flows, or the device gets only the rest.
-        const news = () => { if (/\/sync(\?|$)/.test(request.url) && from.statusCode === 200) takeDown(request, from, answer) }
+        const news = () => { if (/\/sync(\?|$)/.test(request.url)) takeDown(request, from, answer, asked) }
         if (mute) { news(); me.counts.unanswered++; from.resume(); return answer.destroy() }
         if (from.statusCode === 200 && /\/device_signing\/upload/.test(request.url)) me.counts.newKeys = (me.counts.newKeys ?? 0) + 1
         if (what && from.statusCode === 200 && (['deaf', 'halfway'].includes(me.mode) || !(me.unheard ??= new Set()).has(what))) { me.unheard?.add(what); me.counts.unheard = (me.counts.unheard ?? 0) + 1; from.resume(); return answer.destroy() }
@@ -292,7 +292,7 @@ async function line(ports, seed, port = 0) {
       forward.on('error', () => answer.destroy())
       answer.on('close', () => { if (!mute) forward.destroy() })
       request.on('error', () => forward.destroy())
-      if (me.late?.body) request.on('data', (part) => { asked += part })
+      if (me.late?.body || /\/sync(\?|$)/.test(request.url)) request.on('data', (part) => { asked += part })
       if (/\/media\/.*\/upload(\?|$)/.test(request.url)) me.counts.uploads = (me.counts.uploads ?? 0) + 1
       // `uploads`: so many bytes of a file go out in a second.
       if (!me.uploads || !/\/media\/.*\/upload(\?|$)/.test(request.url)) return void request.pipe(forward)
@@ -301,12 +301,16 @@ async function line(ports, seed, port = 0) {
     }, slow)
   })
   // Which messages the server told of in which answer, and whether that got there. Without it nobody can say who lost one.
-  const takeDown = (request, from, answer) => {
+  const takeDown = (request, from, answer, asked) => {
     const parts = [], began = Date.now(); from.on('data', (part) => parts.push(part))
     from.on('end', () => {
       const end = (arrived) => {
         try {
           const all = Buffer.concat(parts), news = JSON.parse(from.headers['content-encoding'] === 'gzip' ? gunzipSync(all) : all), pos = (url) => new URL(url, 'http://line').searchParams.get('pos')
+          const wanted = JSON.parse(asked || '{}'), lists = Object.values(wanted.lists ?? {}).map((one) => `${JSON.stringify(one.ranges)}x${one.timeline_limit}`).join(), own = Object.entries(wanted.room_subscriptions ?? {}).map(([room, one]) => `${room.slice(0, 6)}x${one.timeline_limit}`).join()
+          const empty = Object.entries(news.rooms ?? {}).filter(([, one]) => !one.timeline?.length).map(([room, one]) => `${room.slice(0, 6)}${one.limited ? ' limited' : ''}${one.num_live ?? ''}`).join()
+          me.syncs.push({ at: began, status: from.statusCode, pos: pos(request.url), next: news.pos, conn: wanted.conn_id, asked: `${lists} ${own}`.trim(), rooms: Object.keys(news.rooms ?? {}).map((room) => room.slice(0, 6)).join(), empty, arrived, code: news.errcode })
+          me.syncs.splice(0, me.syncs.length - 6000)
           for (const [room, { timeline = [], limited, initial }] of Object.entries(news.rooms ?? {})) if (timeline.length) me.told.push({ at: began, pos: pos(request.url), next: news.pos, room, limited, initial, arrived, events: timeline.map((one) => one.event_id) })
           me.told.splice(0, me.told.length - 4000)
         } catch {}
