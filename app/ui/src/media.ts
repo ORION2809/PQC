@@ -425,7 +425,10 @@ export class VoiceRecorder {
   private started = performance.now()
   /** The microphone can go while someone speaks, for example because it was pulled out. */
   private over = 0
-  private constructor(private stream: MediaStream, private recorder: MediaRecorder, private context: AudioContext) {}
+  private isStopped: Promise<unknown>
+  private constructor(private stream: MediaStream, private recorder: MediaRecorder, private context: AudioContext) {
+    this.isStopped = new Promise((done) => recorder.addEventListener('stop', done))
+  }
 
   static async start(onLevel: (level: number) => void): Promise<VoiceRecorder> {
     if (!window.MediaRecorder || !navigator.mediaDevices) throw { code: 'no_recorder', message: 'This system can’t record sound.' }
@@ -475,14 +478,13 @@ export class VoiceRecorder {
   private end = () => (this.ended ??= this.stop())
   private async stop() {
     clearInterval(this.timer)
-    if (this.recorder.state !== 'inactive') {
-      await new Promise((resolve) => {
-        this.recorder.onstop = resolve
-        this.recorder.stop()
-      })
-    }
+    if (this.recorder.state !== 'inactive') this.recorder.stop()
+    // The last piece comes just before that, also when it stopped by itself. A phone whose sound is in use elsewhere
+    // may never say so, and what was spoken until then is here already.
+    await Promise.race([this.isStopped, new Promise((done) => setTimeout(done, 3000))])
     this.stream.getTracks().forEach((track) => track.stop())
-    await this.context.close()
+    // Nothing waits for that: an iPhone can leave it open for good.
+    void this.context.close().catch(() => {})
   }
 
   cancel = () => this.end()

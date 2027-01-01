@@ -11255,6 +11255,19 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       await wait(8000); seen.said = (await ask(g, 'rooms.invite', { room, user: lea.user })).error ?? 'invited'; return { there: !/new security identity/.test(JSON.stringify(seen.said)), seen }
     },
   },
+  B864: {
+    words: 'The phone never says that its sound is closed, as an iPhone can: a voice message is gone without a word when it’s sent',
+    async run({ ann, ben, pair }) {
+      await ann.enter(pair); await ben.enter(pair); const before = await ben.page.locator('.bubble .sound').count()
+      await ann.page.evaluate(() => { const close = AudioContext.prototype.close; window.soundAsItWas = () => (AudioContext.prototype.close = close); AudioContext.prototype.close = function () { void close.call(this); return new Promise(() => {}) } })
+      try {
+        await ann.button('Record a voice message').click(); await until(() => ann.button('Send voice message').count(), 8000); await wait(1500)
+        await ann.button('Send voice message').click()
+        const came = await until(async () => (await ben.page.locator('.bubble .sound').count()) > before, 12_000).then(() => true, () => false)
+        return { there: !came, seen: { came } }
+      } finally { await ann.page.evaluate(() => window.soundAsItWas()); await ann.reload() }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })
