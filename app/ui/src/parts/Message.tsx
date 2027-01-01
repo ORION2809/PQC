@@ -1,7 +1,7 @@
 import { Ban, Check, CheckCheck, Clock3, Copy, CornerUpLeft, Ellipsis, FileText, Forward, Hourglass, LockKeyholeOpen, Pause, Pencil, Phone, PhoneMissed, Play, RotateCcw, ShieldAlert, SmilePlus, Trash2, TriangleAlert, UserRound, Video } from 'lucide-react'
 import { type MouseEvent, type ReactNode, type SyntheticEvent, createContext, memo, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { run } from '../engine'
+import { code, run } from '../engine'
 import { clock, exactly, FILE_WORDS, gist, isOnlyEmoji, length, machine, membership, membershipOfMany, profileChange, size, thumbnail, shortName, counted } from '../format'
 import { callWords, setting } from '../notes'
 import { DRAWN_SMALL, hold as keep, mediaUrl, playUrl, plays, askedLast, quietSince, useSame, silence, useNotHere, VoiceRecorder } from '../media'
@@ -399,9 +399,13 @@ export async function save(file: FileInfo, shown = false) {
   saves.set(key, mine)
   // Not any more when the app locked meanwhile. Whoever unlocks it hears of that.
   const isOn = () => saves.get(key) === mine
+  let stopped = false
   const slow = setTimeout(() => say(words), 1500)
   const url = await attempt(mediaUrl(file.source, file.info?.mimetype, file.info?.size).catch((error) => {
-    if (isOn()) throw error
+    if (!isOn()) return
+    // The engine stops it a moment before the lock screen comes up.
+    if (code(error) === 'locked') return void (stopped = true)
+    throw error
   }))
   clearTimeout(slow)
   if (url && isOn()) await attempt((async () => {
@@ -413,7 +417,7 @@ export async function save(file: FileInfo, shown = false) {
     const begins = () => { writes = setTimeout(() => say(`Saving “${fileName(file.name)}”. That can take a moment.`), 1500) }
     if (await saveFile(name, bytes, false, begins).finally(() => clearTimeout(writes))) say(APPLE_TOUCH ? 'Saved in Files.' : 'Saved.')
   })())
-  if (isOn()) saves.delete(key)
+  setTimeout(() => isOn() && saves.delete(key), stopped ? 5000 : 0)
 }
 
 /** What plays aloud would be in the recording. */

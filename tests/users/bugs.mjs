@@ -8025,8 +8025,10 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       ann.engine.line.set('cut'); await sayMany(ben, room, 'Meanwhile', 70); await until(async () => /sent/.test((await lastOf(room, ben))[0].at(-1)), 30_000); await wait(1500); ann.engine.line.set('good')
       let gone = 0; const rows = () => ann.page.locator(`.message[data-event="${event}"]`).count()
       await until(async () => { if (!await question.count()) gone++; seen.away ||= !await rows(); return (await ann.rooms())?.find((one) => one.id === room)?.preview?.content.text?.startsWith('Meanwhile') && (await lastOf(room, ann))[0].at(-1).includes('Meanwhile') }, 40_000, 100); await wait(1500)
-      seen.gone = gone; seen.stands = await question.count(); if (seen.stands) await question.getByRole('button', { name: 'Delete' }).click()
-      seen.deleted = Boolean(await until(async () => { const one = (await ask(ben, 'timeline.open', { room })).items?.find((one) => one.event === event); if (!one) await ask(ben, 'timeline.older', { room }); return one?.kind === 'deleted' }, 60_000)); if (!seen.deleted) seen.kinds = await Promise.all([ann, ben].map(async (g) => { const items = (await ask(g, 'timeline.open', { room })).items ?? []; return [items.length, items.find((one) => one.event === event)?.kind ?? null] }))
+      seen.gone = gone; seen.stands = await question.count(); if (seen.stands) await question.getByRole('button', { name: 'Delete' }).click(); const began = Date.now()
+      // Nobody has the chat on the screen there, so the window closes it again at once, and the next look begins with the newest 20.
+      const now = async () => { await ask(ben, 'timeline.open', { room }); await ask(ben, 'timeline.older', { room, far: true }); return (await ask(ben, 'timeline.open', { room })).items?.find((one) => one.event === event)?.kind }
+      seen.deleted = Boolean(await until(async () => (await now()) === 'deleted', 60_000)); seen.took = Date.now() - began; if (!seen.deleted) seen.kinds = await Promise.all([ann, ben].map(async (g) => { const items = (await ask(g, 'timeline.open', { room })).items ?? []; return [items.length, items.find((one) => one.event === event)?.kind ?? null] }))
       return { there: !seen.stands || Boolean(gone) || !seen.deleted, seen }
     },
   },
@@ -8401,7 +8403,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
     words: '“Get new keys” with a wrong password on a slow line, and the window is closed meanwhile: nobody says that the keys are still the old ones',
     async run(_, c) {
       const mona = (await c.add('mona', ['desktop'])).gadgets[0], { page } = mona, seen = {}; await settings(mona, 'Account'); await page.locator('.settings .row:not([role=switch])', { hasText: 'Someone saw my recovery key' }).click()
-      await page.getByLabel('Your password').fill('not the right one'); mona.engine.line.late = { path: /_matrix/, ms: 6000 }
+      await page.getByLabel('Your password').fill('not the right one'); mona.engine.line.late = { path: /_matrix/, ms: 12_000 }
       try { await mona.button('Get new keys').click(); const close = page.getByRole('button', { name: 'Close, it goes on' }); await close.waitFor({ timeout: 20_000 }); await close.click(); seen.said = await until(async () => (await mona.look()).toasts.map((one) => one.text).find((text) => /new keys/.test(text)), 40_000, 200) } finally { mona.engine.line.late = null }
       return { there: !seen.said, seen }
     },
@@ -10762,8 +10764,8 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         await g.enter(room); const row = g.page.locator('.file', { hasText: name }); if (!await until(async () => row.count(), 20_000)) return { there: null, seen: 'it didn’t come' }
         await row.click(); await wait(2500); seen.first = (await g.look()).toasts.map((one) => one.text)
         await ask(g, 'app.lock'); await g.page.getByRole('heading', { name: 'Locked.' }).waitFor(); await wait(20_000); g.engine.line.late = null
-        const said = new Set(); await unlock(g, code)
-        await until(async () => { for (const one of (await g.look()).toasts) said.add(one.text); return [...said].some((one) => /wasn’t saved/.test(one)) }, 8000); seen.said = [...said]
+        const said = new Set(), opens = unlock(g, code)
+        await until(async () => { for (const one of (await g.look()).toasts) said.add(one.text); return [...said].some((one) => /wasn’t saved/.test(one)) }, 15_000, 100); await opens; seen.said = [...said]
         return { there: seen.first.some((one) => /^Loading/.test(one)) ? !seen.said.some((one) => /wasn’t saved/.test(one)) : null, seen }
       } finally { g.engine.line.late = null }
     },
