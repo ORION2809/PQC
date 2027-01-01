@@ -789,3 +789,8 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 896 | The microphone that is ready only after somebody has left the app is closed again, and nothing is recorded | It listened while nobody knew |
 | 897 | “Not sent” says to whom, if another chat is open by then | It was taken for the person whom they looked at |
 | 898 | Who is blocked, and the own name, show on a page that is open when another device changes them: the first at once, the second within half a minute | The page stood there as it was, and “Save” didn't bring the old name back |
+| 899 | What the server doesn't take because its disk is nearly full waits and goes by itself, and the message says so. One person's own share of the disk stays a refusal with its reason | Each message failed for good with “Not sent.”, and reactions and pins were gone without a word |
+| 900 | Without the server but with a network the app says that the server can't be reached, not that the person is offline. And if the server of the calls answers that it's in trouble, the network isn't blamed | People looked for the fault in their own line |
+| 901 | The note about a newer version comes when somebody looks at the app | It was said to an empty room, once and never again |
+| 902 | “A call goes on” is taken back when it's over. Windows and a Mac show each message and each ring once, since nothing takes a notification back there. A message whose chat got a call after it is “New message”, and not “Voice call” | Notifications said what wasn't true any more, or the same twice |
+| 903 | New messages make a sound on Linux | Only Windows and a Mac had one |

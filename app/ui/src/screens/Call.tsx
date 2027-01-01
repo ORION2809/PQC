@@ -6,7 +6,7 @@ import { call, type Call, canShareScreen, choose, chosen, devices, flipCamera, j
 import { listen, run } from '../engine'
 import { length } from '../format'
 import { app, attempt, connection, markRead, openChat, ringing, rooms, say, stopRinging, usePart, useStore } from '../store'
-import { endCall, showCall } from '../notifications'
+import { endCall, GOES_ON, showCall, SYSTEM_KEEPS_THEM } from '../notifications'
 import { VoiceRecorder } from '../media'
 import { closeWindows, guardPresses, headsetAllowed, inView, OPEN_WINDOWS } from '../system'
 import type { Ringing, RoomInfo } from '../types'
@@ -101,7 +101,9 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
   useRing(below || !seen ? null : busy || speaking ? 'knock' : 'in')
   useEffect(() => {
     const chat = () => rooms.get()?.find((one) => one.id === ring.room)
-    const tell = () => { const about = chat(); return Boolean(about && showCall(about, ring.video ? 'Video call' : 'Voice call', true)) }
+    let told = false
+    // Windows and a Mac keep each of them, so there it's said once.
+    const tell = () => { const about = chat(); return Boolean(about && ((SYSTEM_KEEPS_THEM && told) || (showCall(about, ring.video ? 'Video call' : 'Voice call', true) && ((told = !inView()), true)))) }
     if (tell()) setSeen(true)
     // It began on the screen, and goes on ringing behind another app or in the dark.
     const away = () => void (inView() || wasMissed || tell())
@@ -116,7 +118,7 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
       const goesOn = about?.direct === false && talking
       say(goesOn ? `The call in ${ring.room_name} goes on. You can still join it.` : `Missed call from ${ring.room_name}`)
       if (inView()) endCall(ring.room)
-      else if (about) showCall(about, goesOn ? 'A call goes on. You can still join it.' : 'Missed call')
+      else if (about) showCall(about, goesOn ? GOES_ON : 'Missed call')
     }
     /** Whether anybody was in it when somebody last looked. */
     let talking = false
@@ -149,7 +151,8 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
       clearInterval(check)
       stop.forEach((one) => one())
       // The app can lock in the middle of it. Then the notification is all that still says so.
-      if (!wasMissed && app.get().phase === 'ready') endCall(ring.room)
+      // They call once more: what says so has the place of this one already.
+      if (!wasMissed && app.get().phase === 'ready' && !ringing.get().some((one) => one.room === ring.room)) endCall(ring.room)
     }
   }, [ring])
 

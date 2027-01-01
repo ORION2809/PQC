@@ -2068,7 +2068,13 @@ impl Engine {
                     Ok(Err(RecvError::Closed)) => return,
                     // With messages waiting in many chats more fail than are read here.
                     Ok(failure) => {
-                        let broke = failure.map(|failure| is_a_break(&failure.error)).ok();
+                        let failure = failure.ok();
+                        // The server's disk is nearly full, and that takes longer than a break.
+                        let is_full = failure.as_ref().is_some_and(|failure| {
+                            let words = failure.error.to_string();
+                            words.contains("M_RESOURCE_LIMIT_EXCEEDED")
+                        });
+                        let broke = failure.map(|failure| is_a_break(&failure.error));
                         let Some(active) = held.upgrade() else { return };
                         // The app itself wasn't ready to send, or the server answered: then the
                         // connection is fine, and nothing was missed.
@@ -2082,6 +2088,9 @@ impl Engine {
                         let runs = matches!(line.next_now(), SyncState::Running);
                         if runs {
                             pause = pause.min(longest);
+                        }
+                        if is_full {
+                            pause = without_line;
                         }
                         let back = async {
                             if runs {

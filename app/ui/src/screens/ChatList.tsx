@@ -137,7 +137,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
         </div>
       )}
       {online === 'offline' && (
-        <p className="offline"><WifiOff size={15} aria-hidden /> Offline. Messages are sent when you’re back.</p>
+        <p className="offline"><WifiOff size={15} aria-hidden /> {navigator.onLine ? 'The server can’t be reached. Messages are sent once it can.' : 'Offline. Messages are sent when you’re back.'}</p>
       )}
       <span className="unseen" role="status">{wanted && upToDate && found ? (shown.length + found.length ? `${shown.length} ${shown.length === 1 ? 'chat' : 'chats'}, ${found.length} ${found.length === 1 ? 'message' : 'messages'}` : 'No hits') : ''}</span>
       <div className="list-scroll" onFocus={(event) => { had.current = { one: event.target, at: rowsOf(pane.current).indexOf(event.target) } }}>

@@ -1045,7 +1045,7 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
         else {
           wantedEvent.set(null)
           if (!quietly && connection.get() !== 'online') onceBack.current = wanted
-          if (!quietly) say(connection.get() === 'online' ? 'Older messages can’t be loaded right now.' : 'You’re offline. That message shows once you’re back.', 'error')
+          if (!quietly) say(connection.get() === 'online' ? 'Older messages can’t be loaded right now.' : navigator.onLine ? 'The server can’t be reached. That message shows once it can.' : 'You’re offline. That message shows once you’re back.', 'error')
         }
       })
       return () => void (current = false)

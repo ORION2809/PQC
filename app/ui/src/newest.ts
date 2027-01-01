@@ -5,6 +5,7 @@
  */
 import { inApp, run } from './engine'
 import { app, kept, say, Store } from './store'
+import { inView } from './system'
 import { isNewer } from './versions'
 
 /** Always the newest release. */
@@ -28,7 +29,11 @@ async function look() {
   // Without a connection it's asked again soon, but not at every change of the app's state.
   if (!answer) return void (asked = Date.now() - HALF_A_DAY + 60_000)
   newer.set(answer.version && isNewer(answer.version, mine) ? answer.version : null)
-  if (!newer.get() || told.get() === newer.get()) return
+  tell()
+}
+/** Once, and when somebody looks. */
+function tell() {
+  if (!newer.get() || told.get() === newer.get() || app.get().phase !== 'ready' || !inView()) return
   told.set(newer.get()!)
   say('A newer version of Nacre is out. You find it in the settings.')
 }
@@ -36,5 +41,6 @@ async function look() {
 if (inApp) {
   void import('@tauri-apps/api/app').then(({ getVersion }) => getVersion()).then((mine) => { version.set(mine); void look() }, () => {})
   app.subscribe(() => void look())
+  document.addEventListener('visibilitychange', () => setTimeout(tell, 1500))
   setInterval(() => void look(), 10 * 60 * 1000)
 }

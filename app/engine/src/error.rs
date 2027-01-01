@@ -29,7 +29,7 @@ impl Error {
     }
     /// The server didn't answer or was in trouble. A little later it may be different.
     pub(crate) fn is_for_now(&self) -> bool {
-        ["offline", "server", "slow_down"].contains(&self.code)
+        ["offline", "server", "slow_down", "no_room"].contains(&self.code)
     }
     /// Nobody knows whether the server did it. It can have, and only its answer got lost, or was held back.
     pub(crate) fn may_have_worked(&self) -> bool {

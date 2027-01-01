@@ -39,6 +39,7 @@ const PROBLEMS: Record<string, string> = {
   keys_incomplete: 'Not sent yet: their security keys are incomplete.',
   no_keys: 'Not sent yet: they have no device right now that could open it. It goes by itself once they do.',
   no_room: 'Not sent: you’ve sent as many files as the server takes from one person for now. Try again tomorrow, or when the server has deleted older ones.',
+  server_full: 'Not sent yet: the server has no room right now. It goes by itself once there is.',
   too_large: 'Not sent: the server doesn’t take a file this large.',
   other: 'Not sent.',
 }
@@ -191,7 +192,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, w
         )}
         {item.warning && isMessage && <p className="warning"><ShieldAlert size={13} aria-hidden /> {WARNINGS[item.warning] ?? 'Something about this message couldn’t be checked.'}</p>}
         {item.state === 'waiting' && item.problem && (
-          <p className="warning"><Clock3 size={13} aria-hidden /> {(PROBLEMS[item.problem] ?? PROBLEMS.other).replace(/^Not sent( yet)?/, 'The others don’t have your change yet')}</p>
+          <p className="warning"><Clock3 size={13} aria-hidden /> {(PROBLEMS[item.problem] ?? PROBLEMS.other).replace(/^Not sent( yet)?/, item.event ? 'The others don’t have your change yet' : '$&')}</p>
         )}
         {item.state === 'failed' && (
           <p className="warning failed" role="alert">

@@ -11378,6 +11378,19 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       seen.says = (await ann.look()).toasts; await ann.enter(pair); await wait(500); seen.back = await ann.field.inputValue(); await ann.field.fill(''); return { there: !JSON.stringify(seen.says).includes(name), seen }
     },
   },
+  B872: {
+    words: 'The server’s disk is nearly full for a while: each message says “Not sent.” and no more, a reaction is gone without a word, a pin jumps back, and none of it goes by itself later',
+    async run({ ann, ben, pair }) {
+      const now = Date.now() % 10000, seen = {}, pinned = async () => (await ann.rooms())?.find((one) => one.id === pair)?.pinned; await ben.enter(pair); await ben.field.fill(`before ${now}`); await ben.button('Send').click()
+      await ann.enter(pair); const theirs = ann.page.locator('.bubble', { hasText: `before ${now}` }); await theirs.waitFor(); await wait(1500); const { items } = await ask(ann, 'timeline.open', { room: pair }), event = items.findLast((one) => one.text === `before ${now}`)?.event; ann.engine.line.set('full')
+      try {
+        await ann.field.fill(`waits ${now}`); await ann.button('Send').click(); await ask(ann, 'timeline.react', { room: pair, event, key: '👍' }); await ask(ann, 'rooms.pin', { room: pair, on: true }); await wait(6000)
+        seen.says = await ann.page.locator('.message', { hasText: `waits ${now}` }).locator('.warning').innerText({ timeout: 2000 }).catch(() => ''); seen.pin = await pinned()
+      } finally { ann.engine.line.set('good') }
+      seen.came = Boolean(await until(() => ben.page.locator('.bubble', { hasText: `waits ${now}` }).count(), 110_000)); seen.reaction = Boolean(await until(() => ben.page.locator('.message', { hasText: `before ${now}` }).locator('.reactions, .reaction').count(), 30_000)); seen.pinned = await pinned(); await ask(ann, 'rooms.pin', { room: pair, on: false })
+      return { there: !(/no room right now/.test(seen.says) && seen.came && seen.reaction && seen.pinned), seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })
