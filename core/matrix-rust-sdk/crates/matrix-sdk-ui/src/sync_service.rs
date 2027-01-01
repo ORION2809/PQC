@@ -28,7 +28,7 @@ use std::{pin::pin, sync::Arc, time::Duration};
 
 use eyeball::{SharedObservable, Subscriber};
 use futures_util::{
-    FutureExt as _, StreamExt as _,
+    StreamExt as _,
     future::{Either, select},
 };
 use matrix_sdk::{
@@ -320,23 +320,27 @@ impl SyncTaskSupervisor {
 
                 sync_permit_guard = MaybeAcquiredPermit::Unacquired(encryption_sync_permit.clone());
 
-                let report = if in_vain < 2 {
-                    receiver.recv().await
-                } else {
-                    // That the server is there doesn't say that it has news for us. It would
-                    // look like a line that comes and goes every few seconds.
+                // Whether the server answered both of them this time. Whichever fails takes its
+                // answer back, so that can't be asked at the end.
+                let mut heard = false;
+                let report = {
                     let client = room_list_service.client();
-                    let heard = pin!(client.heard_after(Some(started)));
-                    let report = match select(pin!(receiver.recv()), heard).await {
+                    let answers = pin!(client.heard_after(Some(started)));
+                    match select(pin!(receiver.recv()), answers).await {
                         Either::Left((report, _)) => Some(report),
                         Either::Right(_) => None,
-                    };
-                    match report {
-                        Some(report) => report,
-                        None => {
+                    }
+                };
+                let report = match report {
+                    Some(report) => report,
+                    None => {
+                        heard = true;
+                        // That the server is there doesn't say that it has news for us. It would
+                        // look like a line that comes and goes every few seconds.
+                        if in_vain >= 2 {
                             state.set(State::Running);
-                            receiver.recv().await
                         }
+                        receiver.recv().await
                     }
                 };
                 let report = if let Some(report) = report {
@@ -420,8 +424,6 @@ impl SyncTaskSupervisor {
                 if let Some(error) = report.error {
                     if offline_mode & !has_unknown_token {
                         let client = room_list_service.client();
-                        // A server that fails can take its time for it.
-                        let heard = client.heard_after(Some(started)).now_or_never().is_some();
                         in_vain = if heard { 0 } else { in_vain + 1 };
                         let longest = match in_vain < MANY_FAILURES {
                             true => LONGEST_PAUSE,

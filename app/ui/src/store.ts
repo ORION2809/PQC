@@ -800,10 +800,10 @@ listen('calls.ringing', (ring: Ringing) => ringing.set((all) => {
   return others.some((one) => one.room === ring.room) ? [ring, ...others] : [...others, ring]
 }))
 /** Stays until somebody signs in: the chats that were here are gone, and nobody asked for it on this device. */
-export const signedOutByServer = kept<{ had_lock: boolean } | null>('signed-out-by-server', null)
+export const signedOutByServer = kept<{ had_lock: boolean; server?: string } | null>('signed-out-by-server', null)
 listen('account.is_deleted', () => say('Your account is deleted.'))
 listen('account.still_listed', () => say(STILL_LISTED, 'error'))
-listen('account.signed_out_by_server', ({ had_lock }: { had_lock?: boolean }) => signedOutByServer.set({ had_lock: Boolean(had_lock) }))
+listen('account.signed_out_by_server', ({ had_lock }: { had_lock?: boolean }) => signedOutByServer.set({ had_lock: Boolean(had_lock), server: app.get().server }))
 
 /** Goes up then, so that an answer to an earlier question isn't kept. */
 let life = 0

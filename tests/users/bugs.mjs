@@ -10535,6 +10535,50 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { await ann.page.evaluate(() => { delete document.hasFocus }); await ann.home() }
     },
   },
+  B800: {
+    words: 'Somebody mistypes the password under “Someone saw my recovery key” on a slow line: they hear of it only when the whole backup has come',
+    async run(_, c) {
+      const g = (c.people.vera ?? await c.add('vera', ['phone'])).gadgets[0], began = Date.now(); g.engine.line.late = { path: /\/room_keys\/keys/, ms: 25_000 }
+      try { const answer = await ask(g, 'trust.start_over', { password: 'not that one 12' }), took = Date.now() - began; return { there: !answer?.error ? null : took > 12_000, seen: { code: answer?.code, took } } } finally { g.engine.line.late = null }
+    },
+  },
+  B801: {
+    words: 'Somebody signs in on a new device and out again without approving it: it warns of messages that nobody could open again, and there are none',
+    async run(_, c) {
+      const vera = c.people.vera ?? await c.add('vera', ['phone']), one = await c.another(vera, 'small', `vera-new-${Date.now() % 1000}`, false)
+      const now = await ask(one, 'account.unsent'); await one.close(); return { there: now.keys_behind === undefined ? null : now.keys_behind, seen: now }
+    },
+  },
+  B802: {
+    words: 'The app was started anew since the sign-in, and then the device is removed on another one: the page that asks for the sign-in has forgotten the server',
+    async run(_, c) {
+      const wim = c.people.wim ?? await c.add('wim', ['phone', 'desktop']), [first, second] = wim.gadgets, seen = {}; await second.crash(300); await until(async () => (await second.look()).heading === 'home', 40_000)
+      const device = (await ask(second, 'trust.devices')).devices.find((one) => one.this).id; seen.gone = (await ask(first, 'trust.remove_device', { device, password: PASSWORD })).error ?? true
+      const field = second.page.getByLabel('Server'); if (!await until(async () => field.count(), 40_000)) return { there: null, seen: { ...seen, ...await second.look() } }
+      await wait(800); seen.server = await field.inputValue(); await c.signIn(second); return { there: !seen.server, seen }
+    },
+  },
+  B803: {
+    words: 'A reaction waits for the connection, and its reader signs out of their only device meanwhile: the app tries to send it without a pause',
+    async run({ ann }, c) {
+      const xavi = c.people.xavi ?? await c.add('xavi', ['phone']), [his] = xavi.gadgets, room = await c.together(ann.owner, [xavi]), seen = {}, { line } = ann.engine
+      await ask(his, 'timeline.open', { room }); await ask(his, 'timeline.send', { room, text: 'see you', mentions: [] }); await ask(ann, 'timeline.open', { room })
+      const event = await until(async () => (await ask(ann, 'timeline.open', { room })).items?.find((one) => one.text === 'see you')?.event, 20_000); if (!event) return { there: null, seen: 'nothing came' }
+      line.set('cut'); await wait(1500); seen.reacted = (await ask(ann, 'timeline.react', { room, event, key: '👍' })).error ?? true; seen.out = (await ask(his, 'account.logout', {})).error ?? true; await wait(1500)
+      line.set('good'); await wait(8000); const before = line.counts.asked; await wait(10_000); seen.asked = line.counts.asked - before; return { there: seen.asked > 60, seen }
+    },
+  },
+  B804: {
+    words: 'Somebody changes their password without a connection: the app says that the server didn’t say whether it’s changed, and nothing ever went there',
+    async run({ ann }) {
+      const { page } = ann, seen = {}; ann.engine.line.set('cut')
+      try {
+        if (!await until(() => page.evaluate(() => window.ear.online === 'offline'), 40_000)) return { there: null, seen: 'not offline' }
+        await settings(ann, 'Account'); await page.getByLabel('Password now').fill(PASSWORD); await page.getByLabel('New password').fill('the words of day 1'); await page.getByLabel('Again').fill('the words of day 1'); await ann.button('Change password').click()
+        seen.said = await until(async () => (await page.locator('.settings .field-error, .settings [role=alert]').allTextContents()).join(' ') || null, 30_000); return { there: !seen.said ? null : /didn’t say/.test(seen.said), seen }
+      } finally { ann.engine.line.set('good'); await ann.home() }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

@@ -403,6 +403,13 @@ impl Engine {
                 let keys = async {
                     let _turn = active.backup.lock().await;
                     let backup = active.client.encryption().symmetric_backup();
+                    // A device that was never approved has nothing that only it can open.
+                    let own = active.client.encryption().get_own_device().await;
+                    let is_approved =
+                        matches!(own, Ok(Some(own)) if own.is_cross_signed_by_owner());
+                    if !is_approved && backup.version().await?.is_none() {
+                        return Ok(false);
+                    }
                     // The server can also say that there's no backup any more.
                     Ok::<_, Error>(!backup.is_enabled().await? || backup.upload().await.is_err())
                 };
@@ -2166,8 +2173,8 @@ async fn last_keys(active: &Active) {
     let Ok(service) = EncryptionSyncService::new(active.client.clone(), timeouts).await else {
         return;
     };
-    // Each brings up to a hundred.
-    let mut answers = std::pin::pin!(service.run_iterations(permit).take(5));
+    // Each brings up to fifty.
+    let mut answers = std::pin::pin!(service.run_iterations(permit).take(10));
     while let Some(Ok(())) = answers.next().await {}
 }
 

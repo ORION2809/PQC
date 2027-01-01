@@ -283,6 +283,40 @@ async fn test_sync_service_offline_mode() {
     assert_next_matches_with_timeout!(states, 2000, State::Running);
 }
 
+/// Not part of the upstream SDK. Each break after a good while is the first one, however many there were before.
+#[async_test]
+async fn test_sync_service_offline_mode_after_many_breaks() {
+    let mock_server = MatrixMockServer::new().await;
+    let client = mock_server.client_builder().build().await;
+
+    let sync_service = SyncService::builder(client).with_offline_mode().build().await.unwrap();
+    let mut states = sync_service.state();
+    mock_server.mock_versions().ok().mount().await;
+
+    let (encryption_pos, room_pos) = (Arc::new(Mutex::new(0)), Arc::new(Mutex::new(0)));
+    let _good = setup_mocking_sliding_sync_server(&mock_server, encryption_pos, room_pos).await;
+    sync_service.start().await;
+    assert_next_matches!(states, State::Running);
+
+    for _ in 0..6 {
+        // Long enough to count as a good while.
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+
+        // One request fails.
+        Mock::given(SlidingSyncMatcher)
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+                "errcode": "M_UNRECOGNIZED",
+                "error": "Unrecognized request",
+            })))
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&mock_server)
+            .await;
+        assert_next_matches_with_timeout!(states, 1000, State::Offline);
+        assert_next_matches_with_timeout!(states, 700, State::Running);
+    }
+}
+
 #[async_test]
 async fn test_sync_service_offline_mode_stopping() {
     let mock_server = MatrixMockServer::new().await;

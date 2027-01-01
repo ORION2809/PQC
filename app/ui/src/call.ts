@@ -463,11 +463,16 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
   try {
     await before
     if (over()) return
-    const [ticket] = await Promise.all([run<Ticket>('calls.join', { room: chat.id, video, call: answers?.call ?? into, from: answers?.from, rings }), headsetAllowed()])
+    // It rings there already while this person is still asked about the headset, and can be declined by then.
+    const joined = run<Ticket>('calls.join', { room: chat.id, video, call: answers?.call ?? into, from: answers?.from, rings }).then((ticket) => {
+      if (over()) return ticket
+      started = ticket.started ?? false
+      call.set((now) => now && { ...now, calls: started })
+      ring = ticket.ring ?? ring
+      return ticket
+    })
+    const [ticket] = await Promise.all([joined, headsetAllowed()])
     if (over()) return
-    started = ticket.started ?? false
-    call.set((now) => now && { ...now, calls: started })
-    ring = ticket.ring ?? ring
     void nameThem(chat.id).then((people) => {
       if (over() || !people) return
       const other = chat.direct && people.find((person) => !person.me)
