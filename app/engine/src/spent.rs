@@ -72,6 +72,8 @@ struct Spent {
 const DAY: u64 = 24 * 60 * 60 * 1000;
 /// So many go from the backup each time that it's looked at, twice a day. It takes a few questions to the server for each.
 const LEFT_OUT_AT_ONCE: usize = 500;
+/// The same for chats that aren't here. One person can send 1440 of them a day.
+const UNKNOWN_AT_ONCE: usize = 2000;
 
 /// Whether the server has deleted all that a key opens, if that was last needed for a message from then.
 ///
@@ -106,19 +108,26 @@ static UNKNOWN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 type Unknown = BTreeMap<OwnedRoomId, u64>;
 
-pub(crate) async fn note_unknown(client: &Client, rooms: BTreeSet<OwnedRoomId>) -> Result<()> {
+/// Returns those that there's no room left for.
+pub(crate) async fn note_unknown(
+    client: &Client,
+    rooms: BTreeSet<OwnedRoomId>,
+) -> Result<BTreeSet<OwnedRoomId>> {
     let _turn = UNKNOWN.lock().await;
     let mut all: Unknown = saved(client, UNKNOWN_KEY).await;
     let (before, now) = (all.len(), crate::clock::written_down());
+    let mut too_many = BTreeSet::new();
     for room in rooms {
         if all.len() < MOST_UNKNOWN {
             all.entry(room).or_insert(now);
+        } else if !all.contains_key(&room) {
+            too_many.insert(room);
         }
     }
     if all.len() > before {
         save(client, UNKNOWN_KEY, &all).await?;
     }
-    Ok(())
+    Ok(too_many)
 }
 
 /// How long a key stays, and how long to wait before the first look and between two of them.
@@ -287,7 +296,7 @@ impl Active {
         // Those go in another way.
         let deleted = self.chats_whose_keys_go().await;
         let encryption = self.client.encryption();
-        let (mut done, mut left) = (BTreeSet::new(), LEFT_OUT_AT_ONCE);
+        let (mut done, mut left) = (BTreeSet::new(), UNKNOWN_AT_ONCE);
         for (room, since) in all {
             if self.client.get_room(&room).is_some() || deleted.contains(&room) {
                 done.insert(room);
@@ -433,14 +442,27 @@ impl Engine {
             while let Some(came) = keys.next().await {
                 // Too many at once: the next ones of these chats are noted.
                 let Ok(came) = came else { continue };
-                let unknown: BTreeSet<_> = (came.into_iter())
+                let came: Vec<_> = (came.into_iter())
                     .filter(|key| client.get_room(&key.room_id).is_none())
-                    .map(|key| key.room_id)
                     .collect();
-                if !unknown.is_empty()
-                    && let Err(error) = note_unknown(&client, unknown).await
-                {
-                    tracing::info!("It isn't noted that a key has no chat: {error}");
+                if came.is_empty() {
+                    continue;
+                }
+                let unknown = came.iter().map(|key| key.room_id.clone()).collect();
+                let too_many = match note_unknown(&client, unknown).await {
+                    Ok(too_many) => too_many,
+                    Err(error) => {
+                        tracing::info!("It isn't noted that a key has no chat: {error}");
+                        continue;
+                    }
+                };
+                // Nobody has that many chats to come. What isn't noted would never go again.
+                for key in came.iter().filter(|key| too_many.contains(&key.room_id)) {
+                    let encryption = client.encryption();
+                    let gone = encryption.forget_room_key(&key.room_id, &key.session_id);
+                    if let Err(error) = gone.await {
+                        tracing::info!("A key without a chat stays: {error}");
+                    }
                 }
             }
         });

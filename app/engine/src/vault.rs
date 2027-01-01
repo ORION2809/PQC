@@ -395,6 +395,10 @@ impl Vault {
                     // If the disk is full, both stay, and then their secrets have to stay as well.
                     if let Err(error) = self.store(&settled) {
                         tracing::warn!("The old secret of this device stays: {error}");
+                        // The next new one goes beside this one then: the file may know no other any more.
+                        if file.before.is_none() {
+                            secrets.sure = secret.clone();
+                        }
                         return Ok(Some(key));
                     }
                     *file = settled;

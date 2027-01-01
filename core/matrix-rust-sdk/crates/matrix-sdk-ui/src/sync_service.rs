@@ -306,6 +306,8 @@ impl SyncTaskSupervisor {
             let mut pause = Duration::ZERO;
             // How often in a row it broke before the server had answered both.
             let mut in_vain = 0;
+            // And how often the server didn't know the session any more right away.
+            let mut expired_in_vain = 0;
 
             loop {
                 let started = Instant::now();
@@ -409,6 +411,20 @@ impl SyncTaskSupervisor {
 
                     while let Ok(pending) = receiver.try_recv() {
                         stop_requested |= matches!(pending.origin, TerminationOrigin::Supervisor);
+                    }
+
+                    // Not part of the upstream SDK: a server can say so each time.
+                    expired_in_vain = if heard { 0 } else { expired_in_vain + 1 };
+                    if expired_in_vain > 1 && !stop_requested {
+                        let pause = Duration::from_millis(100 << expired_in_vain.min(9));
+                        let stops = async {
+                            while let Some(report) = receiver.recv().await {
+                                if matches!(report.origin, TerminationOrigin::Supervisor) {
+                                    break;
+                                }
+                            }
+                        };
+                        stop_requested = timeout(stops, pause).await.is_ok();
                     }
 
                     if stop_requested {

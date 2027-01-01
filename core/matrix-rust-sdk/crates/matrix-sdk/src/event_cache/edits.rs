@@ -23,6 +23,10 @@ pub(crate) fn latest_valid_edit(
     original: &Event,
     edits: impl IntoIterator<Item = Event>,
 ) -> Option<Event> {
+    // One that comes late would bring the words of a deleted message back.
+    if super::known_events::redacted_by(original).is_some() {
+        return None;
+    }
     let mut valid: Vec<Event> =
         edits.into_iter().filter(|edit| is_valid_edit(original, edit)).collect();
 

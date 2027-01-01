@@ -1232,7 +1232,7 @@ async fn test_edit() {
             .sender(client.user_id().unwrap())
             .default_room()
             .into_event())
-        .expect(1)
+        .expect(1..)
         .named("room_event")
         .mount()
         .await;
@@ -1283,6 +1283,61 @@ async fn test_edit() {
     assert_update!((global_watch, watch) => sent { txn = txn2, });
 
     assert!(watch.is_empty());
+}
+
+#[async_test]
+async fn test_an_edit_goes_to_no_other_event() {
+    let mock = MatrixMockServer::new().await;
+    let client = mock.client_builder().build().await;
+    let room = mock.sync_default_joined_room(&client).await;
+    let q = room.send_queue();
+    let (_, mut watch) = q.subscribe().await.unwrap();
+
+    let lock = Arc::new(Mutex::new(()));
+    let lock_guard = lock.lock().await;
+    let mock_lock = lock.clone();
+    mock.mock_room_state_encryption().plain().mount().await;
+    // The server takes one message, and says that it's an older one.
+    mock.mock_room_send()
+        .respond_with(move |_req: &Request| {
+            let mock_lock = mock_lock.clone();
+            std::thread::spawn(move || {
+                tokio::runtime::Runtime::new().unwrap().block_on(async {
+                    drop(mock_lock.lock().await);
+                });
+            })
+            .join()
+            .unwrap();
+            ResponseTemplate::new(200).set_body_json(json!({ "event_id": "$old" }))
+        })
+        .expect(1)
+        .mount()
+        .await;
+    mock.mock_room_event()
+        .room(TestRoom::Default)
+        .ok(EventFactory::new()
+            .text_msg("Shall I pay him?")
+            .event_id(event_id!("$old"))
+            .sender(client.user_id().unwrap())
+            .default_room()
+            .into_event())
+        .mount()
+        .await;
+
+    let handle = q.send(RoomMessageEventContent::text_plain("No").into()).await.unwrap();
+    assert!(matches!(watch.recv().await, Ok(RoomSendQueueUpdate::NewLocalEvent(_))));
+    yield_now().await;
+    assert!(handle.edit(RoomMessageEventContent::text_plain("Yes").into()).await.unwrap());
+    assert!(handle.react("👍".to_owned()).await.unwrap().is_some());
+    drop(lock_guard);
+    loop {
+        let update = timeout(Duration::from_secs(5), watch.recv()).await.unwrap().unwrap();
+        if matches!(update, RoomSendQueueUpdate::SentEvent { .. }) {
+            break;
+        }
+    }
+    // Neither the edit nor the reaction goes out.
+    sleep(Duration::from_secs(2)).await;
 }
 
 #[async_test]

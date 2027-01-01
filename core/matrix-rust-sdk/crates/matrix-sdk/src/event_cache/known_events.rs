@@ -905,7 +905,7 @@ fn redaction_of(event: &Event) -> Option<Value> {
 }
 
 /// If the event was redacted, the sender of the redaction.
-fn redacted_by(event: &Event) -> Option<Option<OwnedUserId>> {
+pub(super) fn redacted_by(event: &Event) -> Option<Option<OwnedUserId>> {
     let redaction = redaction_of(event)?;
     let sender = redaction.get("sender").and_then(Value::as_str);
 

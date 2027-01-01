@@ -747,6 +747,12 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 743 | On a full disk the answers of a server can still be changed, and a version that didn't work is taken back | Both need little room, and can be what makes some |
 | 744 | `nacre-check` says when nobody counts who keeps how much any more | That's what keeps the disk from running full |
 | 745 | Sending a file opens the chat in the engine if it's closed | It can be closed between the look and the file |
+| 746 | An encrypted file that was fetched and belongs to no message here doesn’t stay | Whoever sends one can describe it in another way each time, and that copy stayed when the message was deleted |
+| 747 | An edit or a reaction that waited for its message goes out only if the server’s event is that message | The server gives the message its name, and could have given the name of an older one |
+| 748 | No edit counts for a deleted message, also when it comes late | The search would have found its words |
+| 749 | Keys for chats that aren’t here go at once while there are 20,000 such chats already, and up to 2,000 a look otherwise | One account could send more than were cleared, and they stayed for good |
+| 750 | What was read and not told yet is told to nobody else once read receipts are switched off, also in the middle of telling | A slow server could stretch it over minutes |
+| 751 | A server that never knows the session any more is asked less and less often | The app asked without a pause |
 | 800 | Which files are still to come is written at most every two seconds, and told to the page at most once a second | On the first day of a new phone it was half a megabyte, three times for each photo. Whoever closes the app hard in these two seconds has the file when they open it |
 | 801 | Photos in a chat are read from the disk two screens or so before they come into view, and let go when they're far away again | The oldest of a hundred came first, and the ones on the screen last |
 | 802 | A group's call that rang and that others are in is said to go on, and isn't called missed. “Answer” takes part in it, also after whoever rang has left | Nobody has missed what they can still join |

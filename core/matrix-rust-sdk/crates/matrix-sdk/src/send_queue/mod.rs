@@ -674,15 +674,8 @@ async fn redact_own_event(
 ) -> Result<(), crate::Error> {
     let config = RequestConfig::new().disable_retry();
     let event = room.event(event_id, Some(config)).await?;
-    let there = event.raw().get_field::<serde_json::Value>("content").ok().flatten();
-    let same = match (&there, &content.deserialize_as_unchecked()?) {
-        (Some(serde_json::Value::Object(there)), serde_json::Value::Object(ours)) => {
-            ours.iter().all(|(key, value)| there.get(key) == Some(value))
-        }
-        _ => false,
-    };
 
-    if same && event.sender().as_deref() == Some(room.own_user_id()) {
+    if is_what_was_sent(room, &event, content)? {
         // This device may not have it under that ID yet.
         #[cfg(feature = "post-quantum")]
         let signed = room.sign_deletion_of(event_id, &event).await;
@@ -694,6 +687,60 @@ async fn redact_own_event(
     }
 
     Ok(())
+}
+
+/// Whether this event of the server is the one that this device sent.
+fn is_what_was_sent(
+    room: &Room,
+    event: &TimelineEvent,
+    content: &Raw<AnyMessageLikeEventContent>,
+) -> Result<bool, crate::Error> {
+    let there = event.raw().get_field::<serde_json::Value>("content").ok().flatten();
+    let same = match (&there, &content.deserialize_as_unchecked()?) {
+        (Some(serde_json::Value::Object(there)), serde_json::Value::Object(ours)) => {
+            ours.iter().all(|(key, value)| there.get(key) == Some(value))
+        }
+        _ => false,
+    };
+    Ok(same && event.sender().as_deref() == Some(room.own_user_id()))
+}
+
+/// The server names the event that it made of a message. Before an edit or a
+/// reaction that waited for that goes out under the name: it can be the name of
+/// another one, and everybody would see that one changed. `None` if it can't be
+/// said right now.
+async fn is_the_one_sent(room: &Room, parent: &SentRequestKey, waits: bool) -> Option<bool> {
+    let SentRequestKey::Event { event_id, event: content, .. } = parent else {
+        return Some(true);
+    };
+    let here = match room.client().event_cache() {
+        Some(event_cache) => match event_cache.room(room.room_id()).await {
+            Ok((cache, _handles)) => cache.find_event(event_id).await.ok().flatten(),
+            Err(_) => None,
+        },
+        None => None,
+    };
+    let event = match here {
+        Some(event) => event,
+        None if waits => return None,
+        None => match timeout(room.event(event_id, None), MESSAGE_WITHIN).await {
+            Ok(Ok(event)) => event,
+            Ok(Err(error)) if !is_recoverable(&error) => {
+                // Nothing is there that could be changed.
+                debug!("the server doesn't have what it says it took: {error}");
+                return Some(true);
+            }
+            _ => return None,
+        },
+    };
+    // What was changed since, or deleted, isn't the same any more.
+    match is_what_was_sent(room, &event, content) {
+        Ok(is_it) => Some(is_it),
+        Err(error) => {
+            warn!("couldn't compare what was sent: {error}");
+            Some(false)
+        }
+    }
 }
 
 fn tried_key(transaction_id: &TransactionId) -> Vec<u8> {
@@ -3070,6 +3117,20 @@ impl QueueStorage {
         })
     }
 
+    /// Whether an edit or a reaction that waited for this event may go out now.
+    /// `None` if that can't be said yet. Then it's tried again a little later.
+    async fn may_go_to(&self, room: &Room, parent: &SentRequestKey) -> Option<bool> {
+        let waits = self.changes_wait.lock().is_some_and(|until| until > Instant::now());
+        let is_it = is_the_one_sent(room, parent, waits).await;
+        match is_it {
+            None if waits => (),
+            None => *self.changes_wait.lock() = Some(Instant::now() + CHANGES_WAIT),
+            Some(false) => warn!("the server names another event, so what waited for it stays"),
+            Some(true) => (),
+        }
+        is_it
+    }
+
     /// Try to apply a single dependent request, whether it's local or remote.
     ///
     /// This swallows errors that would retrigger every time if we retried
@@ -3091,16 +3152,21 @@ impl QueueStorage {
         match dependent_request.kind {
             DependentQueuedRequestKind::EditEvent { new_content, extra_content } => {
                 if let Some(parent_key) = parent_key {
+                    // The parent event has been sent, so send an edit event.
+                    let room = client
+                        .get_room(&self.room_id)
+                        .ok_or(RoomSendQueueError::RoomDisappeared)?;
+                    match self.may_go_to(&room, &parent_key).await {
+                        Some(true) => (),
+                        Some(false) => return Ok(true),
+                        None => return Ok(false),
+                    }
+
                     let Some(event_id) = parent_key.into_event_id() else {
                         return Err(RoomSendQueueError::StorageError(
                             RoomSendQueueStorageError::InvalidParentKey,
                         ));
                     };
-
-                    // The parent event has been sent, so send an edit event.
-                    let room = client
-                        .get_room(&self.room_id)
-                        .ok_or(RoomSendQueueError::RoomDisappeared)?;
 
                     // Check the event is one we know how to edit with an edit
                     // event.
@@ -3279,6 +3345,7 @@ impl QueueStorage {
                                 Ok(result) => result,
                                 Err(_) => {
                                     warn!("redacting a cancelled event takes too long");
+                                    *self.changes_wait.lock() = Some(Instant::now() + CHANGES_WAIT);
                                     return Ok(false);
                                 }
                             }
@@ -3298,6 +3365,7 @@ impl QueueStorage {
 
                     if let Err(err) = result {
                         warn!("error when sending a redact for a cancelled event: {err}");
+                        *self.changes_wait.lock() = Some(Instant::now() + CHANGES_WAIT);
                         return Ok(false);
                     }
                 } else {
@@ -3315,6 +3383,15 @@ impl QueueStorage {
 
             DependentQueuedRequestKind::ReactEvent { key } => {
                 if let Some(parent_key) = parent_key {
+                    let room = client
+                        .get_room(&self.room_id)
+                        .ok_or(RoomSendQueueError::RoomDisappeared)?;
+                    match self.may_go_to(&room, &parent_key).await {
+                        Some(true) => (),
+                        Some(false) => return Ok(true),
+                        None => return Ok(false),
+                    }
+
                     let Some(parent_event_id) = parent_key.into_event_id() else {
                         return Err(RoomSendQueueError::StorageError(
                             RoomSendQueueStorageError::InvalidParentKey,
