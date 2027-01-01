@@ -425,7 +425,11 @@ export class VoiceRecorder {
 
   static async start(onLevel: (level: number) => void): Promise<VoiceRecorder> {
     if (!window.MediaRecorder || !navigator.mediaDevices) throw { code: 'no_recorder', message: 'This system can’t record sound.' }
+    // First of all: as soon as the microphone is open the phone takes it for a call, and then no music would stop for it.
+    const alone = () => { if (!VoiceRecorder.running) window.NacreScreen?.records?.(false) }
+    window.NacreScreen?.records?.(true)
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }).catch((error) => {
+      alone()
       throw { code: 'microphone', message: whyNot('microphone', error) }
     })
     // AAC first: iPhones play WebM only since iOS 17.4.
@@ -435,6 +439,7 @@ export class VoiceRecorder {
       context = new AudioContext()
       voice = new VoiceRecorder(stream, new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 32_000 }), context)
     } catch (error) {
+      alone()
       stream.getTracks().forEach((track) => track.stop())
       throw error
     }
@@ -448,7 +453,6 @@ export class VoiceRecorder {
     if (APPLE_TOUCH) stream.getAudioTracks()[0]?.addEventListener('mute', () => { if (voice.recorder.state !== 'inactive') voice.recorder.stop() })
     voice.recorder.start(250)
     VoiceRecorder.running++
-    window.NacreScreen?.records?.(true)
     stayAwake('voice', true)
     voice.timer = window.setInterval(() => {
       meter.getFloatTimeDomainData(samples)

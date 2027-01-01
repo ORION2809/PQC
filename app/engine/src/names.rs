@@ -37,7 +37,7 @@ use crate::{
 
 const NAME: &str = "io.github.orion2809.name";
 /// An event with nothing else in it, for when somebody gave themselves a new name.
-const NEW_NAME: &str = "io.github.orion2809.new_name";
+pub(crate) const NEW_NAME: &str = "io.github.orion2809.new_name";
 const KEY: &[u8] = b"nacre.names";
 /// More than this isn't believed, in milliseconds. A name from the future could never be changed.
 const CLOCKS_DIFFER: u64 = 10 * 60 * 1000;
@@ -336,16 +336,7 @@ pub(crate) async fn show_oneself(client: &Client, picture: Picture) -> Result<()
 /// Tell everyone about the own new name. The next message in each chat would say it, too.
 pub(crate) fn tell(client: &Client) {
     let client = client.clone();
-    tokio::spawn(async move {
-        for room in client.joined_rooms() {
-            if room.joined_members_count() < 2 {
-                continue;
-            }
-            if let Err(error) = room.send_raw(NEW_NAME, json!({})).await {
-                tracing::warn!("Somebody hears of the new name only later: {error}");
-            }
-        }
-    });
+    tokio::spawn(async move { crate::new_name::note(&client).await });
 }
 
 /// Whether what a message says about people and chats comes from its sender.

@@ -25,6 +25,7 @@ use tokio::sync::broadcast::error::RecvError;
 use crate::{
     Active, Engine,
     disappearing::{edits_of, is_deleted, is_deleted_here, is_over, on_this_device, reactions_to},
+    rooms,
 };
 
 /// Whether everything that was stored before this existed was looked at.
@@ -254,6 +255,7 @@ impl Engine {
                     tracing::warn!("Couldn't look for what is missing: {error}");
                 }
             }
+            rooms::name_as_signed_everywhere(weak.clone()).await;
             fetch_history(weak).await;
         });
     }

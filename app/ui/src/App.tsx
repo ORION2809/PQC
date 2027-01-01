@@ -11,7 +11,7 @@ import { Confirm, Mark, Toasts } from './parts/basics'
 import { Boundary, Failed } from './parts/Boundary'
 import { useAutoLock } from './lock'
 import { useNotifications } from './notifications'
-import { app, attempt, connection, readAlong, refusedToday, recoveryInSettings, recoveryKept, recoveryLater, refresh, say, textSize, theme, today, usePart, useStore, wouldLose } from './store'
+import { app, attempt, beingWritten, connection, readAlong, refusedToday, recoveryInSettings, recoveryKept, recoveryLater, refresh, say, textSize, theme, today, usePart, useStore, wouldLose } from './store'
 import { ENDS_WITH_WINDOW, inShell, whenClosed } from './system'
 
 /** In a new day and in another time zone, whatever shows a time is written anew. Nobody loses what they're filling in. */
@@ -89,20 +89,28 @@ function ReadAlong() {
 /** On a computer the app ends when its window is closed. One wrong click must not end a call. */
 function Closing() {
   const calls = usePart(call, Boolean)
-  // Not on a Mac, where the app goes on without its window.
+  // On a Mac the app goes on without its window, and only “Quit” asks about these.
   const [holds, setHolds] = useState(false)
+  const [writes, setWrites] = useState(false)
   useEffect(() => {
-    if (!ENDS_WITH_WINDOW) return
-    const looks = setInterval(() => setHolds(wouldLose()), 300)
+    const looks = setInterval(() => { setHolds(wouldLose()); setWrites(beingWritten.size > 0) }, 300)
     return () => clearInterval(looks)
   }, [])
-  const on = calls || holds
+  const on = calls || holds || writes
   const [asked, setAsked] = useState(false)
-  useEffect(() => void inShell('in_call', { on, asked }), [on, asked])
+  useEffect(() => void inShell('in_call', { on: ENDS_WITH_WINDOW ? on : calls, holds: on, asked }), [on, calls, asked])
   useEffect(() => whenClosed(() => setAsked(true)), [])
   // The question was about a call that is over, or files that have gone out.
   useEffect(() => { if (!on) setAsked(false) }, [on])
   if (!asked || !on) return null
+  if (!calls && !holds) return (
+    <Confirm title="Close Nacre while it saves a file?" action="Close" danger onDone={async (yes) => {
+      if (yes) await inShell('close_app')
+      setAsked(false)
+    }}>
+      <p>The file is only complete once Nacre says “Saved.” Otherwise you can save it again from the chat later.</p>
+    </Confirm>
+  )
   if (!calls) return (
     <Confirm title="Close Nacre without sending?" action="Close" danger onDone={async (yes) => {
       if (yes) await inShell('close_app')

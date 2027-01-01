@@ -32,6 +32,7 @@ mod looks;
 mod memory;
 mod missing;
 mod names;
+mod new_name;
 mod newest;
 mod own;
 mod reactions;

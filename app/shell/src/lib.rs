@@ -392,6 +392,12 @@ pub fn run() {
                 let app = _app.clone();
                 let _ = _app.notification().on_action(move |_| to_front(&app));
             }
+            #[cfg(target_os = "macos")]
+            if matches!(_event, tauri::RunEvent::Ready)
+                && let Err(error) = closing::quit_asks_first(_app)
+            {
+                eprintln!("“Quit” in the menu doesn't ask first: {error}");
+            }
             // Nobody comes back here to have it taken away.
             #[cfg(any(windows, target_os = "macos"))]
             if matches!(_event, tauri::RunEvent::Exit) {

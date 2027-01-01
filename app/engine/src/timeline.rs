@@ -631,12 +631,17 @@ impl Engine {
                 // The receipt can take until the connection is back. A mark that another device set
                 // meanwhile stays.
                 let marked = active.reads.is_marked(room);
+                let marks = active.reads.marks(room.room_id());
                 self.read(&active, room, event.clone(), left, quietly).await;
                 let told = match up_to {
                     Some(event) => timeline.send_single_receipt(kind, event).await,
                     None => timeline.mark_as_read(kind).await,
                 };
                 let answer = match told {
+                    Ok(_) if active.reads.marks(room.room_id()) != marks => {
+                        active.reads.mark_anew(room).await;
+                        Ok(())
+                    }
                     Ok(_) if !marked => Ok(()),
                     Ok(_) => active.reads.flag(room, false).await.map_err(Error::from),
                     Err(error) => Err(error.into()),
@@ -1899,7 +1904,11 @@ fn event_json(event: &EventTimelineItem, reader: &Reader) -> Value {
         // The others still have the old words.
         Some(EventSendState::Sent { .. }) | None => match event.edit_send_state() {
             Some(EventSendState::NotSentYet { .. }) => ("sending", None),
-            Some(EventSendState::SendingFailed { .. }) => ("waiting", None),
+            // What the app holds back goes by itself later, see `send_refused`. It has nothing to do with the connection.
+            Some(EventSendState::SendingFailed {
+                error,
+                is_recoverable,
+            }) => ("waiting", (!is_recoverable).then(|| problem(error))),
             Some(EventSendState::Sent { .. }) | None => ("sent", None),
         },
     };

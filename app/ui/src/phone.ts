@@ -7,7 +7,7 @@ import { APPLE_TOUCH, shieldScreenHere, OPEN_WINDOWS } from './system'
 declare global {
   interface Window {
     /** Made by MainActivity.kt. */
-    NacreScreen?: { ready(): void; pressed(): string; shows?(kind: string): boolean; records?(on: boolean): void; dark(on: boolean): void; keep(call: boolean, connected: boolean, offline: boolean): void; expects(on: boolean): void; ring(on: boolean): void; awake?(on: boolean): void; fills?(on: boolean): void; headset?(): boolean; shield(on: boolean): void; guard?(on: boolean): void; copySecret(text: string): void }
+    NacreScreen?: { ready(): void; pressed(): string; shows?(kind: string): boolean; records?(on: boolean): void; dark(on: boolean): void; keep(call: boolean, connected: boolean, offline: boolean): void; expects(on: boolean): void; ring(on: boolean): void; awake?(on: boolean): void; ear?(on: boolean): void; fills?(on: boolean): void; headset?(): boolean; shield(on: boolean): void; guard?(on: boolean): void; copySecret(text: string): void }
     nacreBars?: (top: number, bottom: number) => void
     nacreBack?: () => boolean
     /** A press that didn't count, because another app shows something over this one. */
@@ -80,6 +80,12 @@ window.nacreBack = () => {
   return true
 }
 
+/** Nobody looks at anything in such a call, and a cheek presses what it touches. */
+const isAtEar = () => {
+  const now = call.get()
+  return !!now && now.status !== 'connecting' && !now.camera && !now.seats.some((seat) => seat.camera || seat.screen)
+}
+
 if (window.NacreScreen) {
   const screen = window.NacreScreen
   let was: boolean | undefined
@@ -106,6 +112,8 @@ if (window.NacreScreen) {
     screen.keep(now !== null, connected, offline)
   }
   for (const store of [call, app, notify, stayConnected]) store.subscribe(keep)
+  let near = false
+  call.subscribe(() => { if (isAtEar() !== near) screen.ear?.((near = !near)) })
   // Its notice says that messages can come. Not when there has been no connection for a while.
   let gone = 0
   connection.subscribe(() => {
@@ -148,8 +156,7 @@ if (APPLE_TOUCH && '__TAURI_INTERNALS__' in window) {
   const look = () => {
     planned = 0
     const dark = root.dataset.theme === 'dark' || !!document.querySelector('.call, .viewer, .start')
-    const now = call.get()
-    const at_ear = !!now && now.status !== 'connecting' && !now.camera && !now.seats.some((seat) => seat.camera || seat.screen)
+    const at_ear = isAtEar()
     if (`${dark} ${at_ear}` === told) return
     told = `${dark} ${at_ear}`
     void import('@tauri-apps/api/core').then(({ invoke }) => invoke('phone_looks', { dark, atEar: at_ear })).catch(() => {})

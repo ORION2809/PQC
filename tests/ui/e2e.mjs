@@ -1582,7 +1582,8 @@ await step(['A5', 'A2'], 'Someone starts over without a recovery key: nothing go
   await again.chat('Mira').click()
   await again.sees('After the change')
   check((await again.page.getByText('Before the change').count()) === 0, 'the new identity can read what came before')
-  await noor.page.getByRole('heading', { name: 'Approve this device.' }).waitFor()
+  // The device that somebody starts over without hears that it could have been somebody else.
+  await noor.page.getByRole('heading', { name: 'Your security keys were replaced.' }).waitFor()
   for (const who of ['noor', 'again']) {
     await people[who].app.close()
     delete people[who]

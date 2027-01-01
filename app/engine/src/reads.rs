@@ -17,7 +17,7 @@ use std::{
 use matrix_sdk::{
     Client, Room,
     ruma::{
-        OwnedEventId, OwnedRoomId,
+        OwnedEventId, OwnedRoomId, RoomId,
         api::client::{config::set_room_account_data, receipt::create_receipt::v3::ReceiptType},
         events::marked_unread::MarkedUnreadEventContent,
     },
@@ -63,6 +63,8 @@ pub(crate) struct Reads {
     flags: Mutex<BTreeMap<OwnedRoomId, bool>>,
     /// Whose mark is on its way. One chat doesn't wait for another.
     turns: Mutex<BTreeMap<OwnedRoomId, Arc<tokio::sync::Mutex<()>>>>,
+    /// How often the person marked a chat as unread since the start.
+    marks: Mutex<BTreeMap<OwnedRoomId, u64>>,
     /// Whether there's something in the store.
     kept: AtomicBool,
 }
@@ -111,6 +113,7 @@ impl Reads {
             kept: saved.is_some().into(),
             flags: Default::default(),
             turns: Default::default(),
+            marks: Default::default(),
             all: Mutex::new(
                 saved
                     .and_then(|saved| serde_json::from_slice(&saved).ok())
@@ -149,9 +152,36 @@ impl Reads {
     }
 
     /// The person has marked it as unread since, and that counts.
-    pub(crate) fn marked(&self, room: &Room) {
+    pub(crate) async fn marked(&self, room: &Room) {
+        *self
+            .marks
+            .lock()
+            .expect("not poisoned")
+            .entry(room.room_id().to_owned())
+            .or_default() += 1;
         if let Some(read) = self.all().get_mut(room.room_id()) {
             read.marked = false;
+        }
+        self.save(&room.client()).await;
+    }
+
+    pub(crate) fn marks(&self, room: &RoomId) -> u64 {
+        let marks = self.marks.lock().expect("not poisoned");
+        marks.get(room).copied().unwrap_or_default()
+    }
+
+    /// The person marked it as unread while it was on its way that they've read it, and the server took the
+    /// mark off with that.
+    pub(crate) async fn mark_anew(&self, room: &Room) {
+        let id = room.room_id().to_owned();
+        let own = room.own_user_id().to_owned();
+        let mark = MarkedUnreadEventContent::new(true);
+        let Ok(request) = set_room_account_data::v3::Request::new(own, id.clone(), &mark) else {
+            return;
+        };
+        self.flags.lock().expect("not poisoned").insert(id, true);
+        if let Err(error) = room.client().send(request).await {
+            tracing::warn!("A chat isn't marked as unread any more: {error}");
         }
     }
 
@@ -312,6 +342,10 @@ impl Engine {
     pub(crate) async fn tell_what_was_read(&self, active: &Active) {
         let mut waiting = active.reads.all().clone();
         waiting.retain(|_, read| !read.told);
+        let marks: BTreeMap<_, _> = waiting
+            .keys()
+            .map(|id| (id.clone(), active.reads.marks(id)))
+            .collect();
         if waiting.is_empty() {
             return;
         }
@@ -342,7 +376,7 @@ impl Engine {
             let answer = async {
                 room.send_late_receipt(kind, event.clone()).await?;
                 // A mark that was set since then, on another device as well, counts.
-                if marked {
+                if marked && marks.get(&id) == Some(&active.reads.marks(&id)) {
                     active.reads.flag(&room, false).await?;
                 }
                 Ok::<_, matrix_sdk::Error>(())

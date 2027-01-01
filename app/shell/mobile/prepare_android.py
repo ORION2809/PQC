@@ -13,6 +13,8 @@ text = manifest.read_text()
 
 wanted = ["CAMERA", "RECORD_AUDIO", "MODIFY_AUDIO_SETTINGS", "POST_NOTIFICATIONS", "VIBRATE",
           "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_MICROPHONE", "FOREGROUND_SERVICE_CAMERA", "FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+          # So that the screen goes dark at the ear.
+          "WAKE_LOCK",
           "FOREGROUND_SERVICE_SPECIAL_USE", "HIDE_OVERLAY_WINDOWS", "RECEIVE_BOOT_COMPLETED", "BLUETOOTH_CONNECT",
           # Without it, the page doesn't hear that the phone is back in a network, and neither does a call.
           "ACCESS_NETWORK_STATE"]

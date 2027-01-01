@@ -138,7 +138,8 @@ export async function check({ world, book, people, note, shots }) {
         of: ids.length, engine: { ...(await g.diagnose(room, behind)), tail: undefined },
       } })
       for (const one of messages) {
-        if (['sending', 'waiting'].includes(one.state)) add('never-leaves', 'A message stays on “sending” although the connection is good', { ...where, seen: one })
+        // A change that the app holds back until somebody's new identity is accepted says so.
+        if (['sending', 'waiting'].includes(one.state) && one.tick !== 'Not sent yet') add('never-leaves', 'A message stays on “sending” although the connection is good', { ...where, seen: one })
         // One kind of the test users' files is a picture that nothing can open.
         if (one.broken && !/photo (broken|logo) #/.test(one.file)) add('picture-broken', 'A picture doesn’t load', { ...where, seen: `${one.file} ${one.why ?? ''}` })
         // To someone who has left a chat for two nothing goes any more, and the app says so.
@@ -246,7 +247,8 @@ export async function check({ world, book, people, note, shots }) {
         const together = (message.text.match(/#[0-9a-z]{6}\b/g) ?? []).length > 1
         // As with a message: written in the last moments of a phone that is gone, and its keys with it.
         const phoneWent = g.approved > one.edited && g.approved - one.edited < 30_000
-        if (!outside && !wentAway && !phoneWent && !together && alive.includes(message.event) && !one.file && one.sent === 1 && !right.some((text) => plain(text) === plain(message.text))) add('text-differs', 'A message doesn’t say what its writer wrote last', { room: one.room, device: g.name, whose: one.changedOn, seen: { shows: message.text.slice(0, 90), wrote: one.text.slice(0, 90), edited: one.edited ?? null, signedIn: g.signedIn, edits: (truth.get(one.room) ?? []).filter((other) => other.relation === 'm.replace' && Math.abs(other.at - one.edited) < 5000).map((other) => ({ event: other.id, by: other.sender, from: other.content.device_id, mine: g.keyStory?.(other.content.session_id, g.owner.user), saved: inBackup(world, g.owner.user, other.content.session_id) })) } })
+        const held = [...shown.values()].some((rooms) => (rooms.get(one.room) ?? []).some((other) => other.event === message.event && other.tick === 'Not sent yet'))
+        if (!held && !outside && !wentAway && !phoneWent && !together && alive.includes(message.event) && !one.file && one.sent === 1 && !right.some((text) => plain(text) === plain(message.text))) add('text-differs', 'A message doesn’t say what its writer wrote last', { room: one.room, device: g.name, whose: one.changedOn, seen: { shows: message.text.slice(0, 90), wrote: one.text.slice(0, 90), edited: one.edited ?? null, signedIn: g.signedIn, edits: (truth.get(one.room) ?? []).filter((other) => other.relation === 'm.replace' && Math.abs(other.at - one.edited) < 5000).map((other) => ({ event: other.id, by: other.sender, from: other.content.device_id, mine: g.keyStory?.(other.content.session_id, g.owner.user), saved: inBackup(world, g.owner.user, other.content.session_id) })) } })
       }
       // Nor in a quote.
       if (one.gone?.size && alive.length === 0 && !shown.get(g).get(one.room).undecided) for (const message of shown.get(g).get(one.room)) if (message.quote?.includes(`#${one.token}`) && !left(one.room, g.owner.user, one.deleted?.at)) add('deleted-in-quote', 'A deleted message can still be read in the answer to it', { room: one.room, device: g.name, seen: { token: one.token, quote: message.quote.slice(0, 60), reply: message.event, went: truth.get(one.room)?.filter((event) => event.type === 'm.room.member' && event.key === g.owner.user).map((event) => [event.at, event.content.membership]), deleted: one.deleted } })

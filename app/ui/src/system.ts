@@ -32,7 +32,8 @@ export const whenHidden = (then: () => void) => when('window_hidden', then)
 export const headsetAllowed = () => new Promise<void>((done) => {
   if (!window.NacreScreen?.headset?.()) return done()
   window.nacreHeadset = done
-  setTimeout(done, 30_000)
+  // While that question stands, Android answers every other one with nothing, and the microphone would stay closed.
+  setTimeout(done, 300_000)
 })
 
 /** The system says it in a line of its own. What's there isn't the whole file. */
@@ -42,13 +43,19 @@ export const whyNotSaved = (error: unknown) =>
 /** On Android everything goes over to the app as text, about four letters for each byte. A film at once would need more memory than a phone gives. */
 const PART = 2 ** 20
 
+/** The phone keeps one answer for the question where. With two of them at a time one file would get the other's place. */
+let asks: Promise<unknown> = Promise.resolve()
+
 /** Save bytes where the person says. False when they changed their mind. `secret`: no other account of this computer may read it. `begins`: they have picked a place. */
 export async function saveFile(name: string, bytes: Blob, secret = false, begins?: () => void): Promise<boolean> {
   if (inApp) {
     // The shell asks where, and keeps that to itself. See its saving.rs.
     const { invoke } = await import('@tauri-apps/api/core')
     try {
-      const number = await invoke<number | null>('save_begin', { name: fileName(name), secret })
+      const begin = () => invoke<number | null>('save_begin', { name: fileName(name), secret })
+      const answer = asks.then(begin, begin)
+      asks = answer.catch(() => {})
+      const number = await answer
       if (number === null) return false
       begins?.()
       for (let at = 0; at < bytes.size; at += PART) {
