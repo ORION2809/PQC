@@ -59,7 +59,7 @@ const MOST_EARLY: usize = 4000;
 const DAY: u64 = 24 * 60 * 60 * 1000;
 /// A new device hears what was deleted since then.
 const LONG_AGO: u64 = 400 * DAY;
-const KEY: &[u8] = b"nacre.own.known";
+pub(crate) const KEY: &[u8] = b"nacre.own.known";
 /// The devices that were told.
 const TOLD: &[u8] = b"nacre.own.told";
 /// The server takes 64 KB for one message, and encrypted it's a third longer.

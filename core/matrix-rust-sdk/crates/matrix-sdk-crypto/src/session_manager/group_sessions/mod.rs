@@ -97,15 +97,23 @@ impl GroupSessionCache {
         }
 
         match self.store.get_outbound_group_session(room_id).await {
+            // Not part of the upstream SDK: whoever can write into the folder could put the
+            // one of another room here, and its members would get the key of this one.
+            Ok(Some(s)) if s.room_id() != room_id => {
+                error!("The outbound group session of a room is one of another room");
+                None
+            }
             Ok(Some(s)) => {
+                // Somebody else can have loaded it meanwhile, and used it already. Then this one
+                // is older.
+                let s = self.sessions.write().entry(room_id.to_owned()).or_insert(s).clone();
+
                 {
                     let mut sessions_being_shared = self.sessions_being_shared.write();
                     for request_id in s.pending_request_ids() {
                         sessions_being_shared.insert(request_id, s.clone());
                     }
                 }
-
-                self.sessions.write().insert(room_id.to_owned(), s.clone());
 
                 Some(s)
             }
@@ -240,7 +248,8 @@ impl GroupSessionManager {
 
     async fn session_to_encrypt(&self, room_id: &RoomId) -> MegolmResult<OutboundGroupSession> {
         let session = self.sessions.get_or_load(room_id).await;
-        session.filter(|session| !session.expired()).ok_or(MegolmError::NoRoomKeyToEncrypt)
+        let is_good = |session: &OutboundGroupSession| !session.expired() && !session.invalidated();
+        session.filter(is_good).ok_or(MegolmError::NoRoomKeyToEncrypt)
     }
 
     pub async fn encrypt(

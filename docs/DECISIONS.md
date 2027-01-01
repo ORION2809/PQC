@@ -756,6 +756,13 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 752 | What the app adds to a message when it goes out isn’t compared, when a change or a deletion looks for its message | If the first answer was lost, the second try can carry something else, and the change was dropped without a word |
 | 753 | A deletion that the server refuses for good isn’t tried again | It went on for ever, and held up what was written in that chat |
 | 754 | An encrypted file that doesn’t stay isn’t fetched again until somebody opens it | It was fetched and thrown away each hour |
+| 755 | What waits to be sent, files, and the app’s own records open only in their own place in the databases. What earlier versions wrote is taken over once | Whoever can write into the app’s folder, without its key, could have given a waiting message to another chat, or one chat the settings of another |
+| 756 | The databases aren’t opened if they’re older than the last time, or gone | What an older version wrote is taken over as it is, and the number of the version stands there for anybody to change |
+| 757 | If a record is gone that decides whom this device trusts, the app says that its folder is damaged | Without it, it would begin as on its first day, and trust whatever it sees first |
+| 758 | For which server somebody on the way may read along is noted in the sealed file with the sign-in | The open file about it is only for the time before the sign-in, and anybody could write it |
+| 759 | When a key of a call was made goes by the server’s clock, if it’s known | After a restart with the clock put right, nobody heard the one whose clock had been ahead |
+| 760 | A frame of a call without its time isn’t sent | The number that it’s sealed with is made from it, and all frames would have had the same |
+| 761 | A chat’s key for sending that turns out to be of another chat isn’t used | It would be handed to the people of this one |
 | 800 | Which files are still to come is written at most every two seconds, and told to the page at most once a second | On the first day of a new phone it was half a megabyte, three times for each photo. Whoever closes the app hard in these two seconds has the file when they open it |
 | 801 | Photos in a chat are read from the disk two screens or so before they come into view, and let go when they're far away again | The oldest of a hundred came first, and the ones on the screen last |
 | 802 | A group's call that rang and that others are in is said to go on, and isn't called missed. “Answer” takes part in it, also after whoever rang has left | Nobody has missed what they can still join |

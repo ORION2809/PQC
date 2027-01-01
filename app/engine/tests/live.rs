@@ -922,9 +922,11 @@ async fn files_come_by_themselves_but_not_without_end() {
         (message["event"].clone(), file)
     };
     let waiting = async |some: &[&Value]| {
-        let sources: Vec<_> = some.iter().map(|file| &file["source"]).collect();
+        let some = some.iter();
+        let some = some.map(|file| json!({ "source": file["source"], "gone": false }));
+        let some = Value::from_iter(some);
         bob.until("what waits", "media.waiting", json!({}), |list| {
-            *list == json!(sources)
+            *list == some
         })
         .await;
     };
@@ -1068,7 +1070,7 @@ async fn files_that_cant_be_opened_count_as_well() {
         carol.send(room, "m.room.message", content).await;
         tokio::time::sleep(Duration::from_secs(3)).await;
     }
-    let is_last = |one: &Value| one["file"]["url"] == last["url"];
+    let is_last = |one: &Value| one["source"]["file"]["url"] == last["url"];
     bob.until("what waits", "media.waiting", json!({}), |list| {
         list.as_array().unwrap().iter().any(is_last)
     })

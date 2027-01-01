@@ -268,3 +268,37 @@ async fn an_app_that_was_put_back_gives_out_new_one_time_keys() {
     dave.says(&room, "hello from someone new").await;
     alice.sees(&room, "hello from someone new").await;
 }
+
+/// Whoever can write into the folder takes a database away, and the app would begin as on its first day.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_without_one_of_its_databases_does_not_open() {
+    let Some(server) = server() else { return };
+    let (alice, ..) = register(&server, "alice").await;
+    let passcode = json!({ "passcode": "2718281" });
+    alice.run("app.set_passcode", passcode.clone()).await;
+    // What is there is noted when it opens.
+    for _ in 0..2 {
+        alice.run("app.lock", json!({})).await;
+        alice.run("app.unlock", passcode.clone()).await;
+    }
+    alice.run("app.lock", json!({})).await;
+    let (kept, store) = (
+        tempfile::tempdir().unwrap(),
+        alice._dir.path().join("store"),
+    );
+    for name in ["matrix-sdk-state", "matrix-sdk-crypto"] {
+        copy(&store, kept.path());
+        for file in fs::read_dir(&store).unwrap() {
+            let file = file.unwrap();
+            if file.file_name().to_string_lossy().starts_with(name) {
+                fs::remove_file(file.path()).unwrap();
+            }
+        }
+        let refused = alice.engine.dispatch("app.unlock", passcode.clone()).await;
+        assert_eq!(refused.unwrap_err().code, "damaged", "{name}");
+        fs::remove_dir_all(&store).unwrap();
+        copy(kept.path(), &store);
+        alice.run("app.unlock", passcode.clone()).await;
+        alice.run("app.lock", json!({})).await;
+    }
+}

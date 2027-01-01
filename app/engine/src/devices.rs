@@ -30,7 +30,7 @@ use crate::{
     trust::own_other_devices,
 };
 
-const KNOWN: &[u8] = b"nacre.own_devices";
+pub(crate) const KNOWN: &[u8] = b"nacre.own_devices";
 /// Whoever holds this device right now may be the one who approved the other. So the question comes
 /// when they are likely to have given it back.
 const LATER: u64 = 60 * 60 * 1000;
@@ -67,18 +67,18 @@ fn is_over(since: u64, later: u64, there: u64, ran: Duration) -> bool {
 /// When a new device couldn't be reached.
 const TELL_AGAIN: Duration = Duration::from_secs(20);
 /// Those that were removed, here or on another device of this user, and when.
-const REMOVED: &[u8] = b"nacre.own_devices.removed";
+pub(crate) const REMOVED: &[u8] = b"nacre.own_devices.removed";
 /// Those of them that were removed here, and when that began by the clock of this device alone.
-const REMOVED_HERE: &[u8] = b"nacre.own_devices.removed_here";
+pub(crate) const REMOVED_HERE: &[u8] = b"nacre.own_devices.removed_here";
 /// Since when, by the first word about it after the user last said that it's theirs.
 const SINCE: &[u8] = b"nacre.own_devices.out_since";
 /// Those that the user removed here, until this device has told the others what counts.
 const TO_CONFIRM: &[u8] = b"nacre.own_devices.to_confirm";
 /// By the name of a device: the marks of the others that said it was removed, since the user last said that it's theirs,
 /// and whether the user is said to have done it on that one. Otherwise it only passed it on.
-const OUT_BY: &[u8] = b"nacre.own_devices.out_by";
+pub(crate) const OUT_BY: &[u8] = b"nacre.own_devices.out_by";
 /// Those of them that had said so when the user said that it's theirs, how often that was, and when it was last.
-const DENIED: &[u8] = b"nacre.own_devices.denied";
+pub(crate) const DENIED: &[u8] = b"nacre.own_devices.denied";
 /// All that the user ever knew, also those that signed out since.
 const EVER_CLEAR: &[u8] = b"nacre.own_devices.ever_clear";
 /// Nobody has had that many either.
@@ -88,7 +88,7 @@ const CLOCKS_DIFFER: u64 = 10 * 60 * 1000;
 /// Those that were there when this device began to look. Only the server said so.
 const FIRST: &[u8] = b"nacre.own_devices.first";
 /// Those of them that another device of the user doesn't know.
-const DOUBTED: &[u8] = b"nacre.own_devices.doubted";
+pub(crate) const DOUBTED: &[u8] = b"nacre.own_devices.doubted";
 /// Nobody has had that many. Another device can say anything.
 const MOST_OUT: usize = 1000;
 /// Those that the user wants to remove, until it's known whether the server did it.

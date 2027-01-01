@@ -38,7 +38,7 @@ use crate::{
 
 /// The user's words and their signature, next to the list that the server goes by.
 const SIGNED: &str = "io.github.orion2809.signed";
-const KEY: &[u8] = b"nacre.blocked";
+pub(crate) const KEY: &[u8] = b"nacre.blocked";
 /// People sign what they say about a room. This is about none.
 const NOWHERE: &str = "!blocked:nacre";
 /// Not again and again, if the server doesn't take it.

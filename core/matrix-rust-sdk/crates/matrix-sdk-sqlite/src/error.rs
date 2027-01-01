@@ -57,6 +57,11 @@ pub enum OpenStoreError {
     #[error("The database is from a newer version: {0}, and this one knows {1}")]
     NewerVersion(u8, u8),
 
+    /// Not part of the upstream SDK: what an older version wrote is taken over as
+    /// it is, so nobody may say that a database is one of those again.
+    #[error("The database has version {0}, and the last time it had {1}")]
+    OlderVersion(u8, u8),
+
     /// Failed to apply migrations.
     #[error("Failed to run migrations: {0}")]
     Migration(#[from] Error),

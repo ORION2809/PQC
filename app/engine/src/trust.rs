@@ -132,7 +132,7 @@ const HOUR: Duration = Duration::from_secs(60 * 60);
 /// Followed by a person: the changed identity that this device told its user about first. What they
 /// ask that person counts for this one, and not for another that the server shows afterwards.
 const TOLD: &str = "nacre.told.";
-const DIFFERENT: &[u8] = b"nacre.different";
+pub(crate) const DIFFERENT: &[u8] = b"nacre.different";
 
 /// A device that has just signed in can ask before the server has its keys. So the server is asked for them
 /// after these pauses.

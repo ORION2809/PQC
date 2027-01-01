@@ -43,7 +43,7 @@ use ruma::{
     DeviceId, MilliSecondsSinceUnixEpoch, OwnedDeviceId, RoomId, TransactionId, UserId,
     events::secret::request::SecretName,
 };
-use rusqlite::{OptionalExtension, named_params};
+use rusqlite::{OptionalExtension, Transaction, named_params};
 use tokio::{
     fs,
     sync::{Mutex, OwnedMutexGuard},
@@ -177,6 +177,9 @@ impl SqliteCryptoStore {
         let pool = config.build_pool_of_connections(DATABASE_NAME)?;
         let pool_config = config.pool_config();
         let runtime_config = config.runtime_config();
+        if let Some((_, crypto, _)) = config.at_least {
+            pool.get().await?.refuse_older_version(crypto).await?;
+        }
 
         let this =
             Self::open_with_pool(pool, config.secret.clone(), pool_config, runtime_config).await?;
@@ -226,6 +229,34 @@ impl SqliteCryptoStore {
         let hash = cipher.hash_key("custom", key.as_bytes());
         let hash: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
         format!("{HIDDEN}{hash}")
+    }
+
+    /// From version 21 on, a custom value opens under its name only. What can't
+    /// be opened goes: nobody else than this store could have written it.
+    fn bind_custom_values(&self, txn: &Transaction<'_>) -> Result<()> {
+        if self.store_cipher.is_none() {
+            return Ok(());
+        }
+        let rows: Vec<(String, Vec<u8>)> = txn
+            .prepare("SELECT key, value FROM kv")?
+            .query_map((), |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        for (name, value) in rows {
+            if NAMES_OF_THE_STORE.contains(&name.as_str()) {
+                continue;
+            }
+            // It gets that one right after this.
+            let hidden =
+                if name.starts_with(HIDDEN) { name.clone() } else { self.custom_name(&name) };
+            match self.bind_value(&[b"kv", hidden.as_bytes()], &value) {
+                Some(value) => txn.set_kv(&name, &value)?,
+                None => {
+                    warn!("A custom value can't be opened, so it goes");
+                    txn.clear_kv(&name)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The same for those that earlier versions wrote.
@@ -333,7 +364,7 @@ impl SqliteCryptoStore {
     }
 }
 
-const DATABASE_VERSION: u8 = 20;
+pub(crate) const DATABASE_VERSION: u8 = 21;
 
 /// Key for the dehydrated device pickle key, also known as the dehydration key,
 /// in the key/value table. The value is persisted, so it keeps the old name.
@@ -659,6 +690,21 @@ pub(crate) async fn run_migrations(
                 "../migrations/crypto_store/020_keys_of_each_room.sql"
             ))?;
             txn.set_db_version(20)
+        })
+        .await?;
+    }
+
+    if max_version.is_some_and(|max_version| max_version < 21) {
+        return Ok(());
+    }
+
+    if version < 21 {
+        debug!("Upgrading database to version 21");
+        let store = store.clone();
+        conn.with_immediate_transaction(move |txn| -> Result<()> {
+            store.bind_custom_values(txn)?;
+            txn.set_db_version(21)?;
+            Ok(())
         })
         .await?;
     }
@@ -1969,28 +2015,17 @@ impl CryptoStore for SqliteCryptoStore {
     }
 
     async fn get_custom_value(&self, key: &str) -> Result<Option<Vec<u8>>> {
-        let Some(serialized) = self.read().await?.get_kv(&self.custom_name(key)).await? else {
+        let name = self.custom_name(key);
+        let Some(value) = self.read().await?.get_kv(&name).await? else {
             return Ok(None);
         };
-        let value = if let Some(cipher) = &self.store_cipher {
-            let encrypted = rmp_serde::from_slice(&serialized)?;
-            cipher.decrypt_value_data(encrypted)?
-        } else {
-            serialized
-        };
-
-        Ok(Some(value))
+        Ok(Some(self.decode_value_at(&[b"kv", name.as_bytes()], &value)?.into_owned()))
     }
 
     async fn set_custom_value(&self, key: &str, value: Vec<u8>) -> Result<()> {
-        let serialized = if let Some(cipher) = &self.store_cipher {
-            let encrypted = cipher.encrypt_value_data(value)?;
-            rmp_serde::to_vec_named(&encrypted)?
-        } else {
-            value
-        };
-
-        self.write().await?.set_kv(&self.custom_name(key), serialized).await?;
+        let name = self.custom_name(key);
+        let value = self.encode_value_at(&[b"kv", name.as_bytes()], value)?;
+        self.write().await?.set_kv(&name, value).await?;
         Ok(())
     }
 

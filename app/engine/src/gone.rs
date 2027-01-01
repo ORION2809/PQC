@@ -36,9 +36,9 @@ use crate::{
 };
 
 const EVENT: &str = "io.github.orion2809.chat_deleted";
-const STORE_KEY: &[u8] = b"nacre.gone";
+pub(crate) const STORE_KEY: &[u8] = b"nacre.gone";
 const MOST_GONE: usize = 5000;
-const BEFORE_KEY: &[u8] = b"nacre.gone_before";
+pub(crate) const BEFORE_KEY: &[u8] = b"nacre.gone_before";
 const KEYS_LEFT: &[u8] = b"nacre.gone_keys_left";
 /// The server's clock is known to about a second.
 const CLOCKS_DIFFER: u64 = 10_000;

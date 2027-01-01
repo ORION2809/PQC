@@ -284,11 +284,15 @@ const DAMAGED: [&str; 2] = ["file is not a database", "database disk image is ma
 /// Why what's on this device can't be opened. Only with a wrong key, or in a file that isn't what it was, is it
 /// lost. Another program can hold a file, or a disk can be slow to wake up: then the next try finds all.
 pub(crate) fn of_a_store(error: &(dyn std::error::Error + 'static)) -> Error {
-    const LOST: [&str; 5] = [
+    const LOST: [&str; 8] = [
         DAMAGED[0],
         DAMAGED[1],
         "Missing database version",
         "Invalid database version",
+        // Or it isn't there any more.
+        ", and the last time it had ",
+        "Error encrypting or decrypting a value",
+        "Unsupported ciphertext version",
         "Failed to initialize the store cipher",
     ];
     let lost = std::iter::successors(Some(error), |error| error.source()).any(|error| {

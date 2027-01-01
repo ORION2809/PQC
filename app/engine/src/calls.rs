@@ -269,7 +269,9 @@ impl Keys {
     fn new(index: u8) -> Self {
         /// Over all calls.
         static LAST: AtomicU64 = AtomicU64::new(0);
-        let now = crate::disappearing::now();
+        // By the clock here alone, one that was ahead and is right again after a restart would make a key that
+        // everybody takes for an older one.
+        let now = crate::clock::there_for_sure().unwrap_or_else(crate::disappearing::now);
         let last = LAST.try_update(Ordering::SeqCst, Ordering::SeqCst, |last| {
             Some(now.max(last + 1))
         });

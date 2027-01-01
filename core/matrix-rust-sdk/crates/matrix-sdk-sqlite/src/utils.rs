@@ -24,7 +24,7 @@ use async_trait::async_trait;
 use base64::Engine as _;
 use deadpool_sync::InteractError;
 use itertools::Itertools;
-use matrix_sdk_store_encryption::{EncryptableValue, StoreCipher};
+use matrix_sdk_store_encryption::{EncryptableValue, EncryptedValue, StoreCipher};
 use ruma::{OwnedEventId, OwnedRoomId, serde::Raw, time::SystemTime};
 use rusqlite::{
     OptionalExtension, Params, Row, Statement, Transaction, TransactionBehavior, limits::Limit,
@@ -719,6 +719,15 @@ pub(crate) trait SqliteKeyValueStoreAsyncConnExt: SqliteAsyncConnExt {
         if version > newest { Err(OpenStoreError::NewerVersion(version, newest)) } else { Ok(version) }
     }
 
+    /// Fail if the database isn't there or older than it was the last time.
+    async fn refuse_older_version(&self, at_least: u8) -> Result<(), OpenStoreError> {
+        let version = self.db_version().await?;
+        if version < at_least {
+            return Err(OpenStoreError::OlderVersion(version, at_least));
+        }
+        Ok(())
+    }
+
     /// Get the version of the database.
     async fn db_version(&self) -> Result<u8, OpenStoreError> {
         let kv_exists = self.kv_table_exists().await.map_err(OpenStoreError::LoadVersion)?;
@@ -873,6 +882,16 @@ pub(crate) fn time_to_timestamp(time: SystemTime) -> i64 {
         .unwrap_or(0)
 }
 
+/// So that no two places have the same one.
+fn one_name(place: &[&[u8]]) -> Vec<u8> {
+    let mut name = Vec::new();
+    for part in place {
+        name.extend((part.len() as u64).to_le_bytes());
+        name.extend(*part);
+    }
+    name
+}
+
 /// Trait for a store that can encrypt its values, based on the presence of a
 /// cipher or not.
 ///
@@ -916,6 +935,44 @@ pub(crate) trait EncryptableStore {
         } else {
             Ok(Cow::Borrowed(value))
         }
+    }
+
+    /// Not part of the upstream SDK: a value that opens in this place only, which
+    /// is its table and what the row is found by. Otherwise whoever can write
+    /// into the folder, but doesn't know the key, could give a message that
+    /// waits to another room, or one room the settings of another.
+    fn encode_value_at(&self, place: &[&[u8]], value: Vec<u8>) -> Result<Vec<u8>> {
+        let Some(key) = self.get_cypher() else { return Ok(value) };
+        let encrypted = key.encrypt_value_data_at(&one_name(place), value)?;
+        Ok(rmp_serde::to_vec_named(&encrypted)?)
+    }
+
+    fn decode_value_at<'a>(&self, place: &[&[u8]], value: &'a [u8]) -> Result<Cow<'a, [u8]>> {
+        let Some(key) = self.get_cypher() else { return Ok(Cow::Borrowed(value)) };
+        let encrypted = rmp_serde::from_slice(value)?;
+        Ok(Cow::Owned(key.decrypt_value_data_at(&one_name(place), encrypted)?))
+    }
+
+    /// The same for a table whose rows from before aren't all written anew.
+    fn decode_value_at_or_before<'a>(
+        &self,
+        place: &[&[u8]],
+        value: &'a [u8],
+    ) -> Result<Cow<'a, [u8]>> {
+        let Some(key) = self.get_cypher() else { return Ok(Cow::Borrowed(value)) };
+        let encrypted: EncryptedValue = rmp_serde::from_slice(value)?;
+        let decrypted = if encrypted.is_bound() {
+            key.decrypt_value_data_at(&one_name(place), encrypted)?
+        } else {
+            key.decrypt_value_data(encrypted)?
+        };
+        Ok(Cow::Owned(decrypted))
+    }
+
+    /// Writes a value from before for its place. `None` if it can't be opened.
+    fn bind_value(&self, place: &[&[u8]], value: &[u8]) -> Option<Vec<u8>> {
+        let decoded = self.decode_value(value).ok()?.into_owned();
+        self.encode_value_at(place, decoded).ok()
     }
 
     fn serialize_value(&self, value: &impl Serialize) -> Result<Vec<u8>> {

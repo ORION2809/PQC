@@ -106,8 +106,12 @@ done
 chmod 750 /var/lib/{synapse,livekit,caddy,nacre-ticket}
 secret() { [ -s "/etc/nacre/$1" ] || (umask 077; openssl rand -hex 32 > "/etc/nacre/$1"); }
 for one in macaroon-secret form-secret livekit-secret; do secret "$one"; done
-[ -s /etc/nacre/signing-key ] ||
-  (umask 077; echo "ed25519 a_$(openssl rand -hex 2) $(openssl rand -base64 32 | tr -d =)" > /etc/nacre/signing-key)
+if [ ! -s /etc/nacre/signing-key ]; then
+  # One after the other, so that this ends here if one of them fails.
+  number=$(openssl rand -hex 2)
+  key=$(openssl rand -base64 32)
+  (umask 077; echo "ed25519 a_$number ${key%=}" > /etc/nacre/signing-key)
+fi
 
 # What this version needs waits here until "Programs" below, and stays for the way back to it.
 programs=$repo/programs

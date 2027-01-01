@@ -129,7 +129,10 @@ async fn note_unknown(
 }
 
 fn take_oldest(all: &mut Unknown, most: usize) -> BTreeSet<OwnedRoomId> {
-    let mut by_age: Vec<_> = all.iter().map(|(room, since)| (*since, room.clone())).collect();
+    let mut by_age: Vec<_> = all
+        .iter()
+        .map(|(room, since)| (*since, room.clone()))
+        .collect();
     by_age.sort_unstable();
     by_age.truncate(all.len().saturating_sub(most));
     let oldest: BTreeSet<_> = by_age.into_iter().map(|(_, room)| room).collect();
@@ -302,7 +305,10 @@ impl Active {
         let encryption = self.client.encryption();
         for key in keys {
             let _turn = self.backup.lock().await;
-            encryption.symmetric_backup().forget_session(room, key).await?;
+            encryption
+                .symmetric_backup()
+                .forget_session(room, key)
+                .await?;
             encryption.forget_room_key(room, key).await?;
         }
         Ok(())

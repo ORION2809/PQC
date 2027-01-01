@@ -81,7 +81,7 @@ const OUT_LONG_AGO: usize = 5;
 const MOST_OUT: usize = 20;
 const BOOK: &str = "nacre.let_in.";
 /// The groups that this device had before it kept books are noted once.
-const STARTED: &[u8] = b"nacre.let_in";
+pub(crate) const STARTED: &[u8] = b"nacre.let_in";
 /// The people of groups that are being made, in case the app ends before the server's answer.
 const BEGUN: &[u8] = b"nacre.let_in.being_made";
 /// Nobody is let in so often. A word that says so counts for nothing, for everybody alike.

@@ -25,7 +25,7 @@ use base64::{
 use blake3::{Hash, derive_key};
 use chacha20poly1305::{
     Key as ChachaKey, KeyInit, XChaCha20Poly1305, XNonce,
-    aead::{Aead, Error as EncryptionError},
+    aead::{Aead, Error as EncryptionError, Payload},
 };
 use hkdf::Hkdf;
 use hmac::Hmac;
@@ -36,6 +36,8 @@ use sha2::Sha256;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 const VERSION: u8 = 1;
+/// Not part of the upstream SDK: what is bound to its place.
+const VERSION_AT: u8 = 2;
 const KDF_SALT_SIZE: usize = 32;
 const XNONCE_SIZE: usize = 24;
 const KDF_ROUNDS: u32 = 200_000;
@@ -111,6 +113,40 @@ pub struct StoreCipher {
 }
 
 impl StoreCipher {
+    /// Not part of the upstream SDK: encrypt a value that opens in this place
+    /// only. Whoever can write the database, but doesn't know the key, can't put
+    /// one value in the place of another.
+    pub fn encrypt_value_data_at<D>(&self, place: &[u8], mut data: D) -> Result<EncryptedValue, Error>
+    where
+        D: EncryptableValue,
+    {
+        let nonce = Keys::get_nonce();
+        let cipher = XChaCha20Poly1305::new(self.inner.encryption_key());
+
+        let payload = Payload { msg: data.as_bytes(), aad: place };
+        let ciphertext = cipher.encrypt(XNonce::cast_from_core(&nonce), payload)?;
+
+        data.zeroiize();
+        Ok(EncryptedValue { version: VERSION_AT, ciphertext, nonce })
+    }
+
+    /// Decrypt what [`StoreCipher::encrypt_value_data_at()`] gave. What was
+    /// encrypted without a place isn't accepted.
+    pub fn decrypt_value_data_at(
+        &self,
+        place: &[u8],
+        value: EncryptedValue,
+    ) -> Result<Vec<u8>, Error> {
+        if value.version != VERSION_AT {
+            return Err(Error::Version(VERSION_AT, value.version));
+        }
+
+        let cipher = XChaCha20Poly1305::new(self.inner.encryption_key());
+        let nonce = XNonce::cast_from_core(&value.nonce);
+        let payload = Payload { msg: value.ciphertext.as_ref(), aad: place };
+        Ok(cipher.decrypt(nonce, payload)?)
+    }
+
     /// Generate a new random store cipher.
     pub fn new() -> Result<Self, Error> {
         Ok(Self { inner: Keys::new()? })
@@ -677,6 +713,14 @@ impl MacKey {
 
 /// Encrypted value, ready for storage, as created by the
 /// [`StoreCipher::encrypt_value_data()`]
+impl EncryptedValue {
+    /// Not part of the upstream SDK: whether it says that it opens in one place
+    /// only. One that lies opens nowhere.
+    pub fn is_bound(&self) -> bool {
+        self.version == VERSION_AT
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct EncryptedValue {
     version: u8,
@@ -920,6 +964,24 @@ mod tests {
     use crate::{
         EncryptedStoreCipher, EncryptedValue, EncryptedValueBase64, EncryptedValueBase64DecodeError,
     };
+
+    #[test]
+    fn a_value_opens_in_its_place_only() {
+        let cipher = StoreCipher::new().unwrap();
+        let sealed = |place: &[u8]| cipher.encrypt_value_data_at(place, b"Yes".to_vec()).unwrap();
+        assert!(sealed(b"Ann").is_bound());
+        assert_eq!(cipher.decrypt_value_data_at(b"Ann", sealed(b"Ann")).unwrap(), b"Yes");
+        assert!(cipher.decrypt_value_data_at(b"Ben", sealed(b"Ann")).is_err());
+        // Nor one that says it's of the other kind.
+        let mut free = sealed(b"Ann");
+        free.version = super::VERSION;
+        assert!(cipher.decrypt_value_data(free).is_err());
+        let mut bound = cipher.encrypt_value_data(b"Yes".to_vec()).unwrap();
+        bound.version = super::VERSION_AT;
+        assert!(cipher.decrypt_value_data_at(b"Ann", bound).is_err());
+        let bound = cipher.encrypt_value_data(b"Yes".to_vec()).unwrap();
+        assert!(cipher.decrypt_value_data_at(b"Ann", bound).is_err());
+    }
 
     #[test]
     fn generating() {
