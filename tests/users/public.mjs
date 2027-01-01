@@ -23,7 +23,7 @@ for (const line of read('findings.jsonl').split('\n').filter(Boolean)) {
   const one = JSON.parse(line)
   // Three examples of each are enough.
   if ((seen[one.check] = (seen[one.check] ?? 0) + 1) > 3) continue
-  console.log('FINDING', JSON.stringify(one).slice(0, one.seen?.news ? 7000 : one.check === 'unreadable' ? 6000 : 1800))
+  console.log('FINDING', JSON.stringify(one).slice(0, one.seen?.news ? 7000 : /^(unreadable|stranger)$/.test(one.check) ? 6000 : 1800))
   // Everything that this person did in that chat around then.
   if (['lost', 'text-differs'].includes(one.check) && one.seen?.token) {
     const note = log.find((other) => JSON.stringify(other.args ?? '').includes(one.seen.token))
@@ -34,6 +34,8 @@ for (const line of read('findings.jsonl').split('\n').filter(Boolean)) {
     const at = (one.seen.at - Date.parse(result.began)) / 1000
     for (const other of log.filter((other) => other.t > at - 60 && other.t < at + 15 && other.gadget?.startsWith(`${one.seen.sender}-`) && ['move', 'trouble'].includes(other.kind)).slice(-12)) console.log('  sender', at.toFixed(1), JSON.stringify(other).slice(0, 200))
   }
+  // Who was asked, taken out or left there, and when a device had no connection then.
+  if (one.check === 'stranger') for (const other of log.filter((other) => other.t <= one.at && other.t > one.at - 400 && (other.kind === 'trouble' || (other.args?.room === one.room && /person|leave|remove|accept|group|identity/.test(other.move ?? '')))).slice(-25)) console.log('  there', JSON.stringify(other).slice(0, 220))
   if (!one.private) for (const line of before(one)) console.log('  before', line)
 }
 // What the engine of a device said that got stuck: each thing once, with its first time and how often.

@@ -90,6 +90,15 @@ jobs:
             /mnt/target
           key: android-${{ hashFiles('app/Cargo.lock') }}-${{ github.sha }}
           restore-keys: android-${{ hashFiles('app/Cargo.lock') }}-
+      # The same as in android.yml, which fills it on main.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: steps.apk.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('app/shell/Cargo.toml', 'app/shell/mobile/prepare_android.py') }}
+          restore-keys: gradle-
       - name: Servers and interface
         run: |
           python3 -m venv ~/synapse && ~/synapse/bin/pip install -q --require-hashes -r hosting/server/requirements.txt

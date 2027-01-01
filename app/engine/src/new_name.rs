@@ -8,7 +8,6 @@ use std::{
     time::Duration,
 };
 
-use futures_util::StreamExt;
 use matrix_sdk::{Client, ruma::OwnedRoomId};
 use matrix_sdk_ui::sync_service::State;
 use serde_json::json;
