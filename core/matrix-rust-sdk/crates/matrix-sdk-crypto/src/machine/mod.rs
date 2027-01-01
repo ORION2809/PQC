@@ -104,7 +104,7 @@ use crate::{
         Account, CrossSigningStatus, EncryptionSettings, IdentityKeys, InboundGroupSession,
         KnownSenderData, OlmDecryptionInfo, PickledCrossSigningIdentity,
         PrivateCrossSigningIdentity, SenderData, SenderDataFinder, StaticAccountData,
-        note_used_session,
+        note_used_session, sender_data_finder::SessionDeviceKeysCheckError,
     },
     session_manager::{GroupSessionManager, SessionManager},
     store::{
@@ -1280,11 +1280,14 @@ impl OlmMachine {
                 let find = || {
                     SenderDataFinder::find_using_event(self.store(), sender_key, event, &session)
                 };
-                let sender_data = until_the_store_answers(find).await?;
+                let sender_data = until_the_store_answers(find, |error| {
+                    matches!(error, SessionDeviceKeysCheckError::CryptoStoreError(_))
+                })
+                .await?;
                 session.sender_data = sender_data;
 
                 let merge = || self.store().merge_received_group_session(session.clone());
-                Ok(until_the_store_answers(merge).await?)
+                Ok(until_the_store_answers(merge, |_| true).await?)
             }
             Err(e) => {
                 Span::current().record("session_id", &content.session_id);
@@ -4377,6 +4380,42 @@ fn megolm_error_to_utd_info(
     Ok(UnableToDecryptInfo { session_id, reason })
 }
 
+/// Not part of the upstream SDK, which takes a store that can't be read at this moment for a message
+/// that can't be opened. The server hands each one out only once. So it's asked again for about a
+/// minute, and once it has said nothing for that long, nobody waits any more until it answers.
+///
+/// `is_the_store` says whether the store is at fault. What is wrong with the message itself stays wrong,
+/// and whoever sent it could keep everything behind it waiting.
+pub(crate) async fn until_the_store_answers<T, E, F>(
+    ask: impl Fn() -> F,
+    is_the_store: impl Fn(&E) -> bool,
+) -> Result<T, E>
+where
+    F: Future<Output = Result<T, E>>,
+    E: std::fmt::Debug,
+{
+    static SILENT: std::sync::Mutex<Option<ruma::time::Instant>> = std::sync::Mutex::new(None);
+    let silent = || SILENT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    let mut wait = Duration::from_millis(250);
+    loop {
+        let error = match ask().await {
+            Err(error) if is_the_store(&error) => error,
+            answer => {
+                *silent() = None;
+                return answer;
+            }
+        };
+        let since = *silent().get_or_insert_with(ruma::time::Instant::now);
+        if since.elapsed() >= Duration::from_secs(50) {
+            return Err(error);
+        }
+        warn!(?error, "The store couldn't be read, trying again");
+        matrix_sdk_common::sleep::sleep(wait).await;
+        wait = (wait * 2).min(Duration::from_secs(20));
+    }
+}
+
 /// An error that can occur during [`OlmMachine::decrypt_to_device_event`]:
 ///
 /// - because decryption failed, or
@@ -4385,26 +4424,6 @@ fn megolm_error_to_utd_info(
 ///
 /// - because the sender device was a dehydrated device, which should never send
 ///   any to-device messages.
-/// Not part of the upstream SDK, which takes a store that can't be read at this moment for a message
-/// that can't be opened. The server hands each one out only once. So it's asked again for about a
-/// minute.
-pub(crate) async fn until_the_store_answers<T, E, F>(ask: impl Fn() -> F) -> Result<T, E>
-where
-    F: Future<Output = Result<T, E>>,
-    E: std::fmt::Debug,
-{
-    let mut wait = Duration::from_millis(250);
-    for _ in 0..8 {
-        match ask().await {
-            Ok(answer) => return Ok(answer),
-            Err(error) => warn!(?error, "The store couldn't be read, trying again"),
-        }
-        matrix_sdk_common::sleep::sleep(wait).await;
-        wait = (wait * 2).min(Duration::from_secs(20));
-    }
-    ask().await
-}
-
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum DecryptToDeviceError {
     #[error("An Olm error occurred meaning we failed to decrypt the event")]

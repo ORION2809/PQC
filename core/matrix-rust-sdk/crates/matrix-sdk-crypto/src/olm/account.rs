@@ -1478,7 +1478,7 @@ impl Account {
         // Not only when it can't be opened: the first message of a session that was forgotten
         // since opens once more for as long as its fallback key is there.
         #[cfg(feature = "post-quantum")]
-        if until_the_store_answers(|| store.is_message_known(&message_hash)).await? {
+        if until_the_store_answers(|| store.is_message_known(&message_hash), |_| true).await? {
             info!(?sender_key, "An Olm message got replayed");
             return Err(OlmError::ReplayedMessage(sender.to_owned(), sender_key));
         }
