@@ -764,6 +764,16 @@ async fn gets_books(alice: Device, meanwhile: impl Future<Output = ()>) -> Devic
             .unwrap();
         let had = store.remove_custom_value(b"nacre.let_in").await.unwrap();
         assert!(had.is_some());
+        // An app of that time didn't note that it has to stay.
+        let (here, there) = (
+            copy.path().join("session.sealed"),
+            dir.join("session.sealed"),
+        );
+        std::fs::copy(&there, &here).unwrap();
+        let mut saved: Value = vault.load(&key, "session").unwrap().unwrap();
+        saved["must_stay"] = json!([]);
+        vault.save(&key, "session", &saved).unwrap();
+        std::fs::copy(&here, &there).unwrap();
     }
     let engine = nacre_engine::Engine::new(&dir, secret.clone()).unwrap();
     let alice = Device {

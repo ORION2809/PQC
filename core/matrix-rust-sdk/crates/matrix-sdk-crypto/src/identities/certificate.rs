@@ -621,8 +621,38 @@ impl HybridIdentity {
         // In the order in which they came.
         let mut words: Vec<_> = heard.by.values().collect();
         words.sort_by_key(|word| word.at);
-        for word in words {
+        let before = (known.pinned, known.checked, known.disputed);
+        let earlier = (known.earlier.clone(), known.earlier_from.clone());
+        for word in &words {
             known.weigh_told(&word.note);
+        }
+        // The server chooses in which order they come, so what else they say of the one that counts doesn't depend on
+        // it. And the user is asked if they give way to somebody else, or if the first ones of a new device differ.
+        let counts = |word: &&&Word| !word.note.by_user || !is_never(word.note.since, A_DAY);
+        let of_it = words.iter().filter(counts).map(|word| &word.note);
+        let of_it = of_it.filter(|note| Some(note.fingerprint) == known.pinned);
+        let checked = of_it.map(|note| note.checked).max().unwrap_or_default();
+        known.checked = known.checked.max(checked);
+        if before.0.is_some() && before.0 == known.pinned {
+            known.checked = known.checked.max(before.1);
+            (known.earlier, known.earlier_from) = earlier;
+        } else {
+            let of_it = words.iter().filter(counts).map(|word| &word.note);
+            let of_it = of_it.filter(|note| Some(note.fingerprint) == known.pinned);
+            let said = of_it.max_by_key(|note| (note.by_user, note.since, &note.earlier));
+            if let Some(note) = said {
+                let earlier = note.earlier.iter().rev().take(MOST_EARLIER).rev();
+                known.earlier = earlier.copied().collect();
+            }
+        }
+        if known.by_user {
+            known.disputed = false;
+        } else if before.0.is_none() {
+            let mut all = words.iter().filter(counts).map(|word| word.note.fingerprint);
+            known.disputed = before.2 || all.any(|one| Some(one) != known.pinned);
+        } else {
+            // Not if they gave way only until the next word came.
+            known.disputed = before.2 || before.0 != known.pinned;
         }
         known.heard = Some(heard).filter(|heard| !heard.by.is_empty());
         *self = known;
@@ -669,8 +699,8 @@ impl HybridIdentity {
         let Some(heard) = &self.heard else { return Some(Vec::new()) };
         // A note can be from any of them.
         let before = heard.before.noted.as_ref().map_or(&heard.before, |noted| &noted.before);
-        if (before.pinned, before.checked, before.by_user)
-            == (self.pinned, self.checked, self.by_user)
+        if (before.pinned, before.checked, before.by_user, before.since)
+            == (self.pinned, self.checked, self.by_user, self.since)
         {
             return Some(Vec::new());
         }
@@ -738,10 +768,6 @@ impl HybridIdentity {
         true
     }
 
-    fn pinned_by(&self) -> (Option<Fingerprint>, Checked, bool) {
-        (self.pinned, self.checked, self.by_user)
-    }
-
     /// This master key was pinned before a note said anything.
     pub(crate) fn keep_master_key(&mut self, pinned: &MasterPubkey) {
         if let Some(noted) = &mut self.noted {
@@ -805,9 +831,13 @@ impl HybridIdentity {
 
         if self.pinned == Some(note.fingerprint) {
             self.checked = self.checked.max(note.checked);
-            if note.by_user && !by_user {
-                self.since = since;
-            }
+            self.since = match (note.by_user, by_user) {
+                (true, true) => since.max(self.since),
+                (true, false) => since,
+                (false, true) => self.since,
+                // Of two first looks the earlier one counts.
+                (false, false) => since.min(self.since),
+            };
             self.by_user |= note.by_user;
             self.disputed &= !note.by_user;
         } else if match (note.by_user, by_user && self.pinned.is_some()) {
@@ -1391,10 +1421,59 @@ mod tests {
         laptop.pin();
         laptop.pin();
 
-        assert!(!phone.take_in(&laptop.note(user).unwrap()));
-        assert!(phone.is_checked());
+        // At most the time of the decision changes.
+        phone.take_in(&laptop.note(user).unwrap());
+        assert!(phone.is_checked() && phone.since >= laptop.since);
         assert!(laptop.take_in(&phone.note(user).unwrap()));
         assert!(laptop.is_checked());
+    }
+
+    /// The server chooses in which order the words of the user's devices come.
+    #[test]
+    fn test_the_order_of_what_devices_say_changes_nothing() {
+        let user = user_id!("@bob:example.org");
+        let at = |seconds: u32| MilliSecondsSinceUnixEpoch(UInt::from(seconds) * uint!(1000));
+        let mut seed = 7_u32;
+        let mut pick = |most: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 16) % most
+        };
+        const ORDERS: [[usize; 3]; 6] =
+            [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+        for _ in 0..5_000 {
+            let words: [(u8, bool, u32, bool); 3] = std::array::from_fn(|_| {
+                (1 + pick(2) as u8, pick(2) == 0, 1 + pick(3), pick(2) == 0)
+            });
+            let mut before = HybridIdentity::new();
+            if pick(2) == 0 {
+                before.see(&BTreeSet::from([[1; 32]]));
+                before.pin_first(false);
+                before.since = at(1 + pick(3));
+                before.by_user = pick(2) == 0;
+            }
+            let after = ORDERS.map(|order| {
+                let mut known = before.clone();
+                for (turn, one) in order.into_iter().enumerate() {
+                    let (who, by_user, since, checked) = words[one];
+                    let told = Told {
+                        fingerprint: [who; 32],
+                        by_user,
+                        since: at(since),
+                        checked,
+                        earlier: vec![[5 + one as u8; 32]; one],
+                        who: format!("DEVICE{one}"),
+                        through: Vec::new(),
+                        at: at(100 + turn as u32),
+                    };
+                    known.told(user, told);
+                }
+                (known.pinned, known.checked, known.by_user, known.since, known.disputed, known.earlier)
+            });
+            assert!(
+                after.iter().all(|one| *one == after[0]),
+                "{words:?} after {before:?}: {after:?}"
+            );
+        }
     }
 
     /// A device of the user turns out to be somebody else's. What it said about

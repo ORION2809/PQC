@@ -137,6 +137,12 @@ pub(super) async fn keep_known_events(
             let target_sender = target.as_ref().and_then(|target| target.sender());
 
             if !may_redact(room, event.sender(), target_sender.as_deref()).await {
+                // Whoever wrote a message may delete it also after they have left, and the server can pass on that one
+                // last. Whether it was theirs shows then.
+                if target.is_none() && reason_of(event).is_some() {
+                    wait.extend(waiting::Waiting::new(room, event, target_id, true));
+                    continue;
+                }
                 warn!(event_id = ?event.event_id(), ?target_id, "Ignoring a redaction");
                 continue;
             }
@@ -661,17 +667,22 @@ pub(super) mod waiting {
         if !is_new {
             return true;
         }
-        while all.len() > MOST {
+        // Of those that weren't encrypted the server can make up any number in anybody's
+        // name, and of the others a member can make up as many as they like. So neither
+        // kind takes anything from the other.
+        while let Some(told) =
+            [true, false].into_iter().find(|told| {
+                all.iter().filter(|one| one.told == *told).count() > MOST
+            })
+        {
             // The server can make up those without a signature.
-            if let Some(oldest) = all.iter().position(|one| one.reason.is_none()) {
+            if !told && let Some(oldest) = all.iter().position(|one| !one.told && one.reason.is_none()) {
                 all.remove(oldest);
                 continue;
             }
             // Whoever has the most of them loses their oldest, so that nobody pushes
-            // out someone else's. Those that weren't encrypted go first, whoever they
-            // say that they're from: the server can make them up in anybody's name.
-            let is_any_made_up = all.iter().any(|one| !one.told);
-            let is_first = |one: &Waiting| !one.told || !is_any_made_up;
+            // out someone else's.
+            let is_first = |one: &Waiting| one.told == told;
             let mut counts = BTreeMap::<_, usize>::new();
             for one in all.iter().filter(|one| is_first(one)) {
                 *counts.entry(&one.sender).or_default() += 1;

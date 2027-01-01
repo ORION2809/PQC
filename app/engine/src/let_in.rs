@@ -259,6 +259,9 @@ struct Said {
     /// By whose word this device knew the others. Only what the user's own devices tell each other is asked
     /// for it, and without it that doesn't count: nobody could tell whom the user let in themselves.
     heard: Option<By>,
+    /// Higher each time that somebody says it anew. The server can hand out older words later, and then these don't
+    /// say any more as whom their author knows the others.
+    number: u64,
 }
 
 /// How often they were let in and went, when they were let in the last time, and their fingerprint.
@@ -279,6 +282,12 @@ struct Written {
     /// When those of `people` went who are out, one after the other, as in `,,1767225600000`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     gone: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    number: u64,
+}
+
+fn is_zero(number: &u64) -> bool {
+    *number == 0
 }
 
 impl From<Said> for Written {
@@ -328,6 +337,7 @@ impl From<Said> for Written {
             pictured: said.pictured,
             heard,
             gone,
+            number: said.number,
         }
     }
 }
@@ -337,6 +347,7 @@ impl From<Written> for Said {
         let mut said = Self {
             named: written.named,
             pictured: written.pictured,
+            number: written.number,
             heard: written.heard.map(|(whose, all)| {
                 // Whoever isn't mentioned there isn't one of those whom the user let in.
                 let all = all.split(',').map(Some).chain(std::iter::repeat(None));
@@ -441,6 +452,9 @@ struct Book {
     /// As whom each of those knows the people here.
     #[serde(default)]
     who: BTreeMap<String, Who>,
+    /// Which of the words of each of those that is from: by whom they were signed, their number, and their name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    who_from: BTreeMap<String, (String, u64, String)>,
     #[serde(default)]
     named: Option<Named>,
     /// This user gave it that name.
@@ -795,8 +809,32 @@ impl Book {
         heard
     }
 
+    /// As whom somebody knows the others, by their newest words. Apps from before gave these no number, and the server
+    /// still has them: they don't take away what is known, whichever of them comes last.
+    fn knows_as(&mut self, place: &str, mut who: Who, signer: String, number: u64, name: String) {
+        // Whoever starts over begins anew.
+        let before = self.who_from.get(place).filter(|(by, ..)| *by == signer);
+        if before.is_some_and(|(_, known, its)| (number, &name) < (*known, its)) {
+            return;
+        }
+        if number == 0 && (before.is_some() || !self.who_from.contains_key(place)) {
+            let known = self.who.remove(place).unwrap_or_default().into_iter();
+            // Not more than there are here, whoever makes them up.
+            let known = known.filter(|(user, _)| self.words.inside.contains_key(user));
+            for (user, name) in known {
+                who.entry(user).or_insert(name);
+            }
+        }
+        self.who.insert(place.to_owned(), who);
+        let from = (signer, number, name);
+        self.who_from.insert(place.to_owned(), from);
+    }
+
     /// Somebody can name people who aren't there, and go or be taken out before they come. The server could
     /// bring them in much later, and nobody would be asked.
+    ///
+    /// They don't count as taken out, but as never named: the word of somebody who is still there can come later, and
+    /// counts for as much as if it had come first.
     fn forget_who_never_came(&mut self, there: &BTreeSet<OwnedUserId>) {
         let words = &self.words;
         self.awaited
@@ -808,7 +846,9 @@ impl Book {
         };
         let never_came = self.through.iter().filter(never_came);
         for user in never_came.map(|(user, _)| user.clone()).collect::<Vec<_>>() {
-            self.words.put_out(&user);
+            self.words.inside.remove(&user);
+            self.words.at.remove(&user);
+            self.through.remove(&user);
         }
     }
 
@@ -1032,8 +1072,9 @@ impl Book {
         }
         self.read.clear();
         self.partly.clear();
-        self.who
-            .retain(|place, _| place == NOTE || device_in(place).is_some());
+        let is_own = |place: &String| place == NOTE || device_in(place).is_some();
+        self.who.retain(|place, _| is_own(place));
+        self.who_from.retain(|place, _| is_own(place));
         self.knew.clear();
         // The user's other devices may have forgotten the same, and hear all of it again.
         self.told = None;
@@ -1135,12 +1176,12 @@ impl Words {
         for (user, often) in other.inside.iter().filter(|(_, often)| **often <= MOST) {
             if *often > self.inside.get(user).copied().unwrap_or(0) {
                 self.inside.insert(user.clone(), *often);
-                // A word without a time doesn't make the one that is known go. All that was said of them
-                // before would count again.
-                if let Some(at) = other.at.get(user) {
-                    let known = self.at.entry(user.clone()).or_default();
-                    *known = (*known).max(*at);
-                }
+            }
+            // The latest time counts, whichever word comes first. One without a time doesn't make the one that is
+            // known go: all that was said of them before would count again.
+            if let Some(at) = other.at.get(user) {
+                let known = self.at.entry(user.clone()).or_default();
+                *known = (*known).max(*at);
             }
         }
         for (user, often) in other.outside.iter().filter(|(_, often)| **often <= MOST) {
@@ -3043,7 +3084,16 @@ async fn learn_from(
     }
     // What the user says in the group is for the others, and has no place for by whose word it is.
     all.retain(|(place, user, _)| user != own || place == NOTE && !is_any_out);
-    all.retain(|(place, _, signed)| book.read.get(place) != Some(&signed.name()));
+    // What somebody may say there counts as soon as the server says so, and that can come after their words.
+    let roles = name_of_roles(room, &book).await;
+    // An app from before noted only the name, also of those that it didn't let count.
+    let is_read = |read: &String, signed: &Signed| {
+        let name = signed.name();
+        *read == format!("{name} {ALL_OF_IT}") || *read == format!("{name} {roles}")
+    };
+    all.retain(|(place, _, signed)| {
+        !(book.read.get(place)).is_some_and(|read| is_read(read, signed))
+    });
 
     let mut seen = everyone_seen(room).await?;
     let mut are_all_here = room.are_members_synced();
@@ -3076,7 +3126,7 @@ async fn learn_from(
         let by = if user == own {
             said.heard.take().unwrap_or_default()
         } else {
-            let by = Who::from([(user.clone(), name)]);
+            let by = Who::from([(user.clone(), name.clone())]);
             let inside = said.words.inside.keys();
             inside.map(|one| (one.clone(), by.clone())).collect()
         };
@@ -3126,14 +3176,23 @@ async fn learn_from(
                 .retain(|one, _| *one == user || one == own || said.who.contains_key(one));
         }
         let again = again || too_late || not_yet;
+        // A time from after they were signed is made up, and would be a later one each time they're read.
+        if said.number > 0 {
+            let until = said.number.saturating_add(2 * CLOCKS_DIFFER);
+            let all = said.words.at.values_mut();
+            all.for_each(|at| *at = (*at).min(until));
+        }
         said.words = said.words.said_by(&user, right_now());
         let mut took_out = Vec::new();
+        let mut may_not = false;
         for out in said.words.outside.keys().cloned().collect::<Vec<_>>() {
             // Of those of whom the user said that they belong here it's known that they say themselves
             // that they left, and whoever believed them passes it on. An admin who takes one of them
             // out says so in a message.
             let is_settled = user != own && book.stay.contains(&out);
-            if is_settled || !book.counts_who_is_out(room, &user, &out).await {
+            let counts = is_settled || book.counts_who_is_out(room, &user, &out).await;
+            may_not |= !counts;
+            if is_settled || !counts {
                 said.words.outside.remove(&out);
                 said.words.gone.remove(&out);
             } else {
@@ -3154,10 +3213,16 @@ async fn learn_from(
         }
         let now = words_until() + CLOCKS_DIFFER;
         let again = again || latest.into_iter().flatten().max() > Some(now);
+        // Nor does a number from days to come: nothing that they say later would count.
+        let (again, number) = match said.number {
+            number if number > now => (true, 0),
+            number => (again, number),
+        };
         let named = match said.named {
             Some(named) if named.at <= now && named.is_fine() => {
                 let what = StateEventType::RoomName;
                 let may = may_have_set(room, &user, what, &named.name, named.at).await;
+                may_not |= !may;
                 (may || book.hosts.contains(&user)).then_some((named, may))
             }
             _ => None,
@@ -3167,6 +3232,7 @@ async fn learn_from(
                 let what = StateEventType::RoomAvatar;
                 let shows = one.picture.clone().address().unwrap_or_default();
                 let may = may_have_set(room, &user, what, &shows, one.at).await;
+                may_not |= !may;
                 (may || book.hosts.contains(&user)).then_some((one, may))
             }
             _ => None,
@@ -3238,7 +3304,7 @@ async fn learn_from(
             if user == own {
                 book.settle();
             }
-            book.who.insert(place.clone(), said.who);
+            book.knows_as(&place, said.who, name, number, signed.name());
             if again {
                 book.read.remove(&place);
                 // Those of somebody who went are read again as long as they stand in `goodbyes`.
@@ -3249,7 +3315,9 @@ async fn learn_from(
                 }
             } else {
                 book.partly.remove(&place);
-                book.read.insert(place, signed.name());
+                let how_far = if may_not { &roles } else { ALL_OF_IT };
+                let read = format!("{} {how_far}", signed.name());
+                book.read.insert(place, read);
             }
         })
         .await?;
@@ -3281,6 +3349,34 @@ async fn learn_from(
         book = change(room, |book| book.forget_who_never_came(&there)).await?;
     }
     Ok(book)
+}
+
+/// Stands behind the name of words of which everything counts that they say.
+const ALL_OF_IT: &str = "all";
+
+/// On what it depends whether somebody's word counts there: who may do what, who gave the group its name and its
+/// picture, and whose invitation the user accepted.
+async fn name_of_roles(room: &Room, book: &Book) -> String {
+    let mut all = Sha256::new();
+    let kinds = [
+        StateEventType::RoomPowerLevels,
+        StateEventType::RoomName,
+        StateEventType::RoomAvatar,
+    ];
+    for kind in kinds {
+        if let Ok(Some(RawAnySyncOrStrippedState::Sync(one))) = room.get_state_event(kind, "").await
+        {
+            let one: Value = one.deserialize_as_unchecked().unwrap_or_default();
+            all.update(json!([one["sender"], one["content"]]).to_string());
+        }
+        all.update([0]);
+    }
+    for host in &book.hosts {
+        all.update(host.as_bytes());
+        all.update([0]);
+    }
+    let name = all.finalize();
+    name[..8].iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Whether a name for the group replaces the one that's known, of that time. The person who invited this
@@ -3495,7 +3591,8 @@ async fn say_why(room: &Room, strangers: &[OwnedUserId]) {
         for (user, signed) in &words {
             let theirs = signed.read(room, user).await;
             let theirs = theirs.map(|said| numbers(&said.words, stranger));
-            let is_read = book.read.get(user.as_str()) == Some(&signed.name());
+            let read = book.read.get(user.as_str());
+            let is_read = read.is_some_and(|read| read.starts_with(&signed.name()));
             others.push((user, book.words.has(user), is_read, theirs));
         }
         let here = numbers(&book.words, stranger);
@@ -4396,7 +4493,10 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
         || !known_alone.is_empty()
         || book.named_here && said.named != book.named
         || book.pictured_here && said.pictured != book.pictured;
+    // Without a number the server could hand out older ones in their place.
+    let has_no_number = |said: &Said| said.number == 0 && !said.who.is_empty();
     let mut to_say = is_old(&said.who)
+        || has_no_number(&said)
         || says_refused
         || book.mine.iter().any(|user| {
             let is_there = book.words.has(user) && who.contains_key(user);
@@ -4436,6 +4536,7 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
     // they are.
     let knows_more = who.keys().any(|user| !noted.who.contains_key(user));
     let to_note = is_old(&noted.who)
+        || has_no_number(&noted)
         || notes_refused
         || knows_more
         || !noted.words.covers(&own_words)
@@ -4454,6 +4555,7 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
         who,
         named: book.named,
         pictured: book.pictured,
+        number: 0,
     };
     // Whom this device doesn't know by their keys, it knows only from the server. The others would take
     // its word for whomever the server shows them under that address.
@@ -4480,6 +4582,9 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
 
     // Also if the server doesn't take the words for all, because this user may not say anything there.
     let told = tell_own_devices(room).await;
+    // Whoever had one of the user's devices can have taken the last number of all.
+    let latest = words_until() + CLOCKS_DIFFER;
+    let last = [said.number, noted.number].map(|last| if last > latest { 0 } else { last });
     let mut noted = Ok(());
     // They also hear it first. Only the note says who let somebody in whom this user knows by others' word.
     for (due, to_all) in [(to_note, false), (to_say, true)] {
@@ -4493,7 +4598,12 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
         if !due || just_told {
             continue;
         }
-        let words = serde_json::to_string(now)?;
+        let last = if to_all { last[0] } else { last[1] };
+        let numbered = Said {
+            number: right_now().max(last.saturating_add(1)),
+            ..now.clone()
+        };
+        let words = serde_json::to_string(&numbered)?;
         let encryption = room.client().encryption();
         // Until this device is approved, nobody would believe it.
         let Some(signature) = encryption.sign_words(room.room_id(), &words).await else {
@@ -4559,7 +4669,15 @@ impl Engine {
                         }
                     }
                     let kind = event.event_type().to_string();
-                    if kind == PEOPLE || kind == "m.room.member" {
+                    // Who may name a group, or take somebody out, decides what their words say. See `name_of_roles`.
+                    let kinds = [
+                        PEOPLE,
+                        "m.room.member",
+                        "m.room.power_levels",
+                        "m.room.name",
+                        "m.room.avatar",
+                    ];
+                    if kinds.contains(&&*kind) {
                         let _ = changed.send(room.room_id().to_owned());
                     }
                 }
@@ -4805,6 +4923,82 @@ mod tests {
         assert_eq!(said.wait(after(60)), None);
         said.is_said(after(60));
         assert_eq!(said.wait(after(60)), Some(Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn older_words_dont_take_away_as_whom_somebody_knows_the_others() {
+        let (ann, eve) = ("@ann:x", user_id!("@eve:x"));
+        let key = || "her key".to_owned();
+        let who = |name: &str| Who::from([(eve.to_owned(), name.to_owned())]);
+        let mut book = Book::default();
+        book.words.let_in(eve);
+        // Without a number, from an app from before. None of them takes her away.
+        book.knows_as(ann, who("right"), key(), 0, "b".to_owned());
+        book.knows_as(ann, Who::new(), key(), 0, "c".to_owned());
+        assert_eq!(book.who[ann], who("right"));
+        book.knows_as(ann, who("right"), key(), 20, "b".to_owned());
+        book.knows_as(ann, Who::new(), key(), 0, "z".to_owned());
+        assert_eq!(book.who[ann], who("right"));
+        // From before Eve came, or from before she began anew. The server hands it out once more.
+        book.knows_as(ann, Who::new(), key(), 10, "a".to_owned());
+        assert_eq!(book.who[ann], who("right"));
+        // Two with one number: the same one for everybody.
+        book.knows_as(ann, who("other"), key(), 20, "a".to_owned());
+        assert_eq!(book.who[ann], who("right"));
+        book.knows_as(ann, Who::new(), key(), 21, "a".to_owned());
+        assert_eq!(book.who[ann], Who::new());
+        // Somebody who had her device can't speak for her once she has started over.
+        book.knows_as(ann, who("false"), key(), u64::MAX, "a".to_owned());
+        book.knows_as(ann, who("right"), "new".to_owned(), 22, "a".to_owned());
+        assert_eq!(book.who[ann], who("right"));
+        // The number goes with the words.
+        let said = Said {
+            number: 7,
+            ..Said::default()
+        };
+        let text = serde_json::to_string(&said).unwrap();
+        assert_eq!(serde_json::from_str::<Said>(&text).unwrap().number, 7);
+        assert!(
+            !serde_json::to_string(&Said::default())
+                .unwrap()
+                .contains("number")
+        );
+    }
+
+    /// Those who named her may go, and the server chooses when each of us hears of it.
+    #[test]
+    fn the_word_of_somebody_who_is_still_there_counts_whenever_it_comes() {
+        let (ann, dan) = (user_id!("@ann:x"), user_id!("@dan:x"));
+        let xena = user_id!("@xena:x");
+        let there = BTreeSet::from([dan.to_owned()]);
+        let by = |user: &UserId| {
+            By::from([(
+                xena.to_owned(),
+                Who::from([(user.to_owned(), "key".to_owned())]),
+            )])
+        };
+        let words = || {
+            let mut words = Words::default();
+            words.let_in(xena);
+            words
+        };
+        for dan_is_first in [true, false] {
+            let mut book = Book::default();
+            book.words.let_in(ann);
+            book.words.let_in(dan);
+            book.take_in(&words(), &by(ann));
+            if dan_is_first {
+                book.take_in(&words(), &by(dan));
+            }
+            book.words.put_out(ann);
+            book.forget_who_never_came(&there);
+            if !dan_is_first {
+                assert!(!book.words.has(xena));
+                book.take_in(&words(), &by(dan));
+            }
+            book.forget_who_never_came(&there);
+            assert!(book.words.has(xena), "{dan_is_first}");
+        }
     }
 
     #[test]

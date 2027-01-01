@@ -208,7 +208,12 @@ pub fn newest_of<'a, T: 'a>(changes: impl IntoIterator<Item = &'a Raw<T>>) -> Op
             None => last.push(change),
         }
     }
-    last.into_iter().max_by_key(|one| (one.written, one.at)).map(|one| one.at)
+    // Two from the same moment: the same one for everybody. Only without a name it's the order.
+    let last = last.into_iter().map(|one| {
+        let named = one.place.map(|place| (place, one.says));
+        ((one.written, named, one.at), one.at)
+    });
+    last.max_by(|one, other| one.0.cmp(&other.0)).map(|(_, at)| at)
 }
 
 /// The name of a message that was encrypted just now.
@@ -262,6 +267,10 @@ mod tests {
         // Whoever has somebody's device says something from the year 3000.
         let now = u64::from(super::MilliSecondsSinceUnixEpoch::now().get());
         assert_eq!(newest_of([&change("a:0", u64::MAX), &change("b:0", now)]), Some(1));
+
+        // Of the same moment.
+        assert_eq!(newest_of([&change("a:1", 7), &change("b:1", 7)]), Some(1));
+        assert_eq!(newest_of([&change("b:1", 7), &change("a:1", 7)]), Some(0));
 
         // Two with one name.
         let says = |words: &str| {

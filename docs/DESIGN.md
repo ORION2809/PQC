@@ -277,7 +277,7 @@ Each device keeps a book of who belongs in each group:
   (`still`). If that's ten minutes or more after the time at which somebody else is said to have let them in again, they're out: whoever took them out would have heard of it. Without this two
   members and the server could keep the first of them in the group, for some of it, after both were taken out.
 - Whoever was in the group before and is named again counts once they're there. Whoever isn't there, and was named only by
-  people who are out by now, is out as well. Nobody passes on a name before that person is there, except whom they let in
+  people who are out by now, counts as never named: the word of somebody who is still there can come later. Nobody passes on a name before that person is there, except whom they let in
   themselves.
 - The numbers count as they are, up to 2^40, in whatever order they come. A limit that hangs on what a device knows already would
   let a member raise them in steps that everyone present accepts, and all would be strangers for whoever joins later.

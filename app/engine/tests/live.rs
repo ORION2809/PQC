@@ -253,11 +253,8 @@ impl Device {
     async fn sees(&self, room: &str, text: &str) -> Value {
         let found = self.sees_whatever_is_missing(room, text).await;
         let said = self.run("timeline.missing", json!({ "room": room })).await;
-        assert_eq!(
-            said,
-            json!({ "missing": [], "late": [], "moved": [] }),
-            "after {text}"
-        );
+        let mut kinds = said.as_object().unwrap().values();
+        assert!(kinds.all(|kind| *kind == json!([])), "after {text}: {said}");
         found
     }
 

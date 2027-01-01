@@ -1179,6 +1179,17 @@ pub(crate) async fn are_out(
     let was_due = load::<bool>(client, DOUBTS_DUE).await?.is_some();
     put(client, DOUBTS_DUE, &true).await?;
     let is_first = note_since(client, &all).await? | note_since(client, &since).await?;
+    // Also whoever says it with an earlier time than somebody else did. If the user says then that it's theirs, that
+    // one can't shut it out any more either.
+    let agree: Vec<_> = (all.keys().filter(|id| known.contains_key(*id)).cloned()).collect();
+    if !agree.is_empty() {
+        let mut out_by: SaidBy = load(client, OUT_BY).await?.unwrap_or_default();
+        for id in agree {
+            let out_by = out_by.entry(id.clone()).or_default();
+            out_by.entry(by.to_owned()).or_insert(here.contains(&id));
+        }
+        put(client, OUT_BY, &out_by).await?;
+    }
     let mut all = believed(all, &known, seen, to_sign());
     all.retain(|id, _| Some(&**id) != client.device_id());
     if all.is_empty() {

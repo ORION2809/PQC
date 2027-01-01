@@ -2837,7 +2837,7 @@ pub(crate) async fn all_different(client: &Client) -> Result<Different> {
     let waiting = NOT_WRITTEN.lock().expect("not poisoned");
     for (user, word) in waiting.get(&device_of(client)).into_iter().flatten() {
         let word_here = all.entry(user.clone()).or_insert(*word);
-        if word.1 > word_here.1 {
+        if (word.1, word.0) > (word_here.1, word_here.0) {
             *word_here = *word;
         }
     }
@@ -2880,15 +2880,14 @@ fn keep_writing_different(active: &Arc<Active>) {
 }
 
 async fn note_different(client: &Client, user: &UserId, different: bool) -> Result<bool> {
-    if differs(client, user)
-        .await
-        .is_ok_and(|before| before == different)
-    {
+    // That it's different is said again with its new time: a word from before can still be on its way that it was the
+    // same once more.
+    if !different && differs(client, user).await.is_ok_and(|before| !before) {
         return Ok(false);
     }
     let word = (different, crate::clock::heard_at());
     let changed = take_in_different(client, [(user.to_owned(), word)].into()).await?;
-    if !changed.is_empty()
+    if (different || !changed.is_empty())
         && let Err(error) = crate::own::note_about(client, user).await
     {
         tracing::warn!("The other devices may not hear of this: {error}");
@@ -2932,9 +2931,11 @@ async fn take_in_different(client: &Client, more: Different) -> Result<Vec<Owned
     let mut changed = Vec::new();
     for (user, (different, at)) in more {
         let word = known.get(&user).copied();
-        // The same once more, for what isn't written down yet.
-        let is_known = |before| at < before || at == before && !waits.contains_key(&user);
-        if word.is_some_and(|(_, before)| is_known(before)) {
+        // Of two from the same moment the warning counts, whichever comes first. The same once more, for what isn't
+        // written down yet.
+        let now = (at, different);
+        let is_known = |before| now < before || now == before && !waits.contains_key(&user);
+        if word.is_some_and(|(before, at)| is_known((at, before))) {
             continue;
         }
         if word.is_some_and(|(before, _)| before) != different {
@@ -2951,7 +2952,7 @@ async fn take_in_different(client: &Client, more: Different) -> Result<Vec<Owned
     let mut all = known;
     for (user, word) in waits {
         let here = all.entry(user).or_insert(word);
-        if word.1 >= here.1 {
+        if (word.1, word.0) >= (here.1, here.0) {
             *here = word;
         }
     }
