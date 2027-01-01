@@ -279,6 +279,10 @@ status, answer = ask("POST", f"{CLIENT}/keys/signatures/upload", approval, ben["
 fits(status == 200 and not answer["failures"], "which approves their phone", answer)
 backup = {"algorithm": "m.megolm_backup.v1.curve25519-aes-sha2", "auth_data": {}}
 fits(ask("POST", f"{CLIENT}/room_keys/version", backup, ben["access_token"])[0] == 200, "the phone may do everything")
+# It can read which key has to sign, and say anything about its own.
+made_up = of_device(secrets.token_bytes(32), thief)
+made_up["signatures"][ben["user_id"]][f"ed25519:{signed(signs, '')[0]}"] = signed(master, "x")[1]
+fits(ask("POST", f"{CLIENT}/keys/upload", {"device_keys": made_up}, thief["access_token"])[0] == 200, "a made-up approval is taken")
 may = lambda method, path, body: ask(method, f"{CLIENT}/{path}", body, thief["access_token"])[0]
 uia = {"auth": {"type": "m.login.password", "identifier": login["identifier"], "password": login["password"]}}
 fits(may("GET", "account/whoami", None) == 200 and may("POST", "keys/query", {"device_keys": {}}) == 200, "a device that nobody approved can look")
@@ -297,7 +301,21 @@ for method, path, body, words in [
     ("POST", "keys/claim", {"one_time_keys": {ann["user_id"]: {ann["device_id"]: "signed_curve25519"}}}, "nor takes their keys"),
 ]:
     fits(may(method, path, body) == 403, words, may(method, path, body))
+fits(ask("POST", UPLOAD, picture(), thief["access_token"])[0] == 403, "nor sends files")
 fits(ask("POST", f"{CLIENT}/logout", {}, thief["access_token"])[0] == 200, "and can always sign out")
+noted = ask("GET", f"{CLIENT}/user/{ben['user_id']}/account_data/io.github.orion2809.sign_ins", token=ben["access_token"])[1]
+fits(thief["device_id"] in noted.get("all", {}) or len(noted.get("all", {})) >= 1, "but it's written down for the owner", noted)
+# A device that was approved and removed: its keys and the signature on them aren't secret.
+spare = login | {"device_id": "SPARE"}
+status, tablet = ask("POST", f"{CLIENT}/login", spare)
+fits(status == 200, "Ben has a tablet", tablet)
+whole = of_device(secrets.token_bytes(32), tablet)
+fits(ask("POST", f"{CLIENT}/keys/upload", {"device_keys": whole}, tablet["access_token"])[0] == 200, "with its keys")
+plain = {name: whole[name] for name in ("user_id", "device_id", "algorithms", "keys")}
+approval = {ben["user_id"]: {"SPARE": signed_by(signs, ben["user_id"], plain)}}
+fits(not ask("POST", f"{CLIENT}/keys/signatures/upload", approval, ben["access_token"])[1]["failures"], "which the phone approves")
+fits(ask("POST", f"{CLIENT}/delete_devices", uia | {"devices": ["SPARE"]}, ben["access_token"])[0] == 200, "and removes")
+fits(ask("POST", f"{CLIENT}/login", spare)[0] == 403, "nobody signs in under the name of a device that was removed")
 
 
 # Files have an end for each person already.

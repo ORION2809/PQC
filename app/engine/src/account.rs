@@ -1056,14 +1056,6 @@ impl Engine {
         self.save_session(&client, &args.server).await?;
         let user = client.user_id().expect("signed in").to_owned();
         let encryption = client.encryption();
-        if there && let Some(left) = left {
-            let (left, auth) = ([left], || {
-                Some(password_auth(&client, &args.password, None))
-            });
-            if let Err(error) = patiently!(client.delete_devices(&left, auth())) {
-                tracing::warn!("The device of the last try stays on the account: {error}");
-            }
-        }
         if !there {
             patiently!(self.approve_first_device(&client, &args.password))?;
         } else if patiently!(self.never_used(&client))? {
@@ -1076,6 +1068,15 @@ impl Engine {
         } else {
             // It was their own account from before, so this is a sign-in like any other.
             return Box::pin(self.open(client)).await;
+        }
+        // Not before: the server takes that only from an approved device.
+        if there && let Some(left) = left {
+            let (left, auth) = ([left], || {
+                Some(password_auth(&client, &args.password, None))
+            });
+            if let Err(error) = patiently!(client.delete_devices(&left, auth())) {
+                tracing::warn!("The device of the last try stays on the account: {error}");
+            }
         }
         // Whoever leaves it open is called like their account, whatever they typed to get there.
         let account = new_name(&args.username);
@@ -1305,7 +1306,17 @@ impl Engine {
             saved.again = true;
             self.0.vault.save(&self.key().await?, "session", &saved)?;
         }
-        let answer = match client.send(request).await.map_err(wrong_password) {
+        // See `only_one` in nacre_events.py.
+        let refused = |error: matrix_sdk::HttpError| {
+            if error.to_string().contains("Only the app on that device") {
+                return Error::new(
+                    "other_device",
+                    "The server knows this device by another key. Sign out here and sign in again. What the server still has comes back with your recovery key.",
+                );
+            }
+            wrong_password(error)
+        };
+        let answer = match client.send(request).await.map_err(refused) {
             Ok(answer) => answer,
             Err(error) => {
                 // An earlier one may have worked all the same.
@@ -1336,6 +1347,7 @@ impl Engine {
         // The user's other devices may have it.
         crate::own::note_absence(&client, seen.saturating_sub(COPY_IS_FROM)).await?;
         self.save_session(&client, &saved.server).await?;
+        Self::call_it_by_its_name(&client).await;
         if let Err(error) = patiently!(encryption.continue_after_login()) {
             tracing::warn!("The server may not know this device's keys: {error}");
         }
@@ -1345,6 +1357,25 @@ impl Engine {
             patiently!(encryption.request_user_identity(&user))?;
         }
         Box::pin(self.open(client)).await
+    }
+
+    /// A server that was put back to a copy doesn't know this device, and calls it by what only proves which one it is.
+    async fn call_it_by_its_name(client: &Client) {
+        let own = client.device_id().expect("signed in").to_owned();
+        let all = crate::error::soon(client.devices()).await;
+        let named = all.is_ok_and(|all| {
+            let mut all = all.devices.into_iter();
+            let name = all
+                .find(|one| one.device_id == own)
+                .and_then(|one| one.display_name);
+            name.is_some_and(|name| name.len() > 80 && name.contains(':'))
+        });
+        if named {
+            let name = default_device_name();
+            if let Err(error) = crate::error::soon(client.rename_device(&own, &name)).await {
+                tracing::warn!("This device has an odd name: {error}");
+            }
+        }
     }
 
     /// Everybody knows what a device is called, and its name isn't enough to sign in as that one. So the app signs it

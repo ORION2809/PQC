@@ -572,7 +572,7 @@ export function StartOver({ seen, lost, doubt, onClose }: { seen?: boolean; lost
       </>
     }>
       {doubt && <p>Your recovery key is whole, and yet the server shows nothing that it opens. A server that wants you to start over can do that. Ask whoever runs it first, or try the key again later.</p>}
-      {seen
+      {seen || app.get().replaced
         ? <p>Your messages stay on this device, and a new backup is made with a new key. Your other devices have to be approved again with the new recovery key.</p>
         : <p>You keep your account and your chats, but nobody can bring back the messages from before. Your backup is deleted, and your other devices have to be approved again. Chats that were muted or archived aren’t any more.</p>}
       {calling && <p>Your call ends.</p>}

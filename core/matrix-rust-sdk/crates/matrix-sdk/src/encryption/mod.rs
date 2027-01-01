@@ -1114,7 +1114,9 @@ impl Client {
                     let member = room.get_member_no_sync(&user).await;
                     // If that can't be looked up, they'd wait for nothing.
                     is_close = member.map_or(true, |member| {
-                        member.is_some_and(|member| *member.membership() == MembershipState::Join)
+                        member.map_or(!room.are_members_synced(), |member| {
+                            *member.membership() == MembershipState::Join
+                        })
                     });
                     if is_close {
                         break;

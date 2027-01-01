@@ -980,11 +980,12 @@ impl Engine {
             // "It was me", about what `new_devices` of the state shows.
             "trust.know_sign_ins" => {
                 #[derive(Deserialize)]
-                struct Mine {
+                struct Answer {
                     devices: BTreeSet<OwnedDeviceId>,
+                    mine: bool,
                 }
-                let Mine { devices } = parse(args)?;
-                crate::sign_ins::are_known(&active, &devices).await?;
+                let Answer { devices, mine } = parse(args)?;
+                crate::sign_ins::answer(&active, &devices, mine).await?;
                 self.emit("app.state", self.state().await?);
                 done()
             }
@@ -995,6 +996,9 @@ impl Engine {
                 }
                 let Mine { devices } = parse(args)?;
                 crate::devices::are_known(&active, &devices).await?;
+                // What it said until now counted for nothing, and it has told it only once.
+                let since = crate::disappearing::now().saturating_sub(33 * 24 * 60 * 60 * 1000);
+                crate::own::note_absence(&active.client, since).await?;
                 self.emit("app.state", self.state().await?);
                 let (engine, account) = (self.clone(), Arc::downgrade(&active));
                 active.spawn(async move {

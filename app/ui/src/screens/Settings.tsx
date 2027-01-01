@@ -219,6 +219,7 @@ export function NewDevices() {
   /** Looked at, but not answered. The next start asks again, and another device does at once. */
   const [later, setLater] = useState('')
   const signedIn = signIns.map((one) => one.id).join()
+  const [laterToo, setLaterToo] = useState('')
   const [quiet] = useQuiet(phase === 'ready' && (which || waits || signedIn) ? which || signedIn || 'password' : null)
   const calling = usePart(call, (now) => now?.small === false)
   // A window that went because the account did would open again for the next one.
@@ -226,21 +227,22 @@ export function NewDevices() {
   if (phase !== 'ready') return null
   if (page) {
     return (
-      <Dialog key={page} title={TITLES[page]} onClose={() => { setPage(null); if (!closedByApp()) setLater(which || signedIn) }} wide>
+      <Dialog key={page} title={TITLES[page]} onClose={() => { setPage(null); if (!closedByApp()) { setLater(which); setLaterToo(signedIn) } }} wide>
         {page === 'devices' ? <DevicesPage onAccount={() => setPage('account')} /> : <AccountPage />}
       </Dialog>
     )
   }
   // Over a call nobody could hang up or mute any more. It's asked afterwards.
   if (!quiet || calling) return null
-  if (signedIn && !which && later !== signedIn) {
+  if (signedIn && laterToo !== signedIn && (!which || later === which)) {
     const there = signIns.some((one) => !one.gone)
     const only = signIns.length === 1
+    const answer = (mine: boolean) => attempt(run('trust.know_sign_ins', { devices: signIns.map((one) => one.id), mine }))
     return (
       <Dialog title="Did you sign in on another device?" footer={
         <>
-          <Button look="plain" className="danger-text" onClick={() => setPage(there ? 'devices' : 'account')}>No</Button>
-          <Button look="main" onClick={() => attempt(run('trust.know_sign_ins', { devices: signIns.map((one) => one.id) }))}>Yes, that was me</Button>
+          <Button look="plain" className="danger-text" onClick={() => { void answer(false); setPage(there ? 'devices' : 'account') }}>No</Button>
+          <Button look="main" onClick={() => answer(true)}>Yes, that was me</Button>
         </>
       }>
         {signIns.map((one) => <Row key={one.id} icon={Laptop} title={one.name || 'Unnamed device'} hint={`${one.gone ? 'Signed out since. Came' : 'New since'} ${exactly(one.at)} · Not approved`} />)}
