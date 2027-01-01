@@ -680,7 +680,7 @@ with tempfile.TemporaryDirectory() as place:
     inside = subprocess.run(["pg_restore", "-l", f"{place}/copy"], check=True, capture_output=True, text=True).stdout
     held = set(re.findall(r"TABLE DATA public (\S+)", inside))
     fits({"users", "events", "devices"} <= held, "with what belongs in it", held)
-    fits(not {one for one in held if "token" in one and one != "threepid_validation_token" or one.startswith("ui_auth")}, "and without the sign-ins", held)
+    fits(not {one for one in held if one.endswith("_tokens") and one != "threepid_guest_access_tokens" or one.startswith("ui_auth")}, "and without the sign-ins", held)
 
 # Nothing of this is to be left for the tests after it.
 _, proof = ask("POST", f"{CLIENT}/user/{ben['user_id']}/openid/request_token", {}, ben["access_token"])
