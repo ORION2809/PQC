@@ -6271,7 +6271,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         await world.stopServer()
         writeFileSync(more, `${before}\nregistration_requires_token: true\n`)
         const db = new DatabaseSync(world.db)
-        for (const code of ['firstcode', 'nextcode']) db.prepare('INSERT OR REPLACE INTO registration_tokens (token, uses_allowed, pending, completed, expiry_time) VALUES (?, 1, 0, 0, NULL)').run(code)
+        for (const code of ['firstcode', 'nextcode', 'thirdcode']) db.prepare('INSERT OR REPLACE INTO registration_tokens (token, uses_allowed, pending, completed, expiry_time) VALUES (?, 1, 0, 0, NULL)').run(code)
         db.close()
         await world.startServer(); await wait(1000)
         const make = (username, invite_code, password = 'a good long one 1') => ask('account.register', { server: g.engine.line.url, username, password, invite_code })
@@ -6284,8 +6284,11 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         const last = (invite_code) => h.page.evaluate((args) => window.ear.run('account.register', args).then(() => 'done', (error) => error.message), { server: h.engine.line.url, username: 'codelast', password: 'a good long one 2', invite_code })
         h.engine.line.set('unheard'); const unheard = await last('nextcode'); h.engine.line.set('good')
         const afterwards = unheard === 'done' ? unheard : await last('nextcode')
-        const seen = { none, wrong, lost, again, unheard, afterwards }
-        return { there: /asks for an invite code/.test(none) && /doesn’t work/.test(wrong) && /reached/.test(lost) ? again !== 'done' || afterwards !== 'done' : null, seen }
+        // And with another name, because somebody thinks that it was the name.
+        const i = (await c.blank('tom')).gadgets[0], third = (username) => i.page.evaluate((args) => window.ear.run('account.register', args).then(() => 'done', (error) => error.message), { server: i.engine.line.url, username, password: 'a good long one 3', invite_code: 'thirdcode' })
+        i.engine.line.counts.codes = 0; i.engine.line.set('code'); const first = await third('onename'); i.engine.line.set('good'); const other = first === 'done' ? first : await third('othername')
+        const seen = { none, wrong, lost, again, unheard, afterwards, first, other }
+        return { there: /asks for an invite code/.test(none) && /doesn’t work/.test(wrong) && /reached/.test(lost) ? again !== 'done' || afterwards !== 'done' || other !== 'done' : null, seen }
       } finally { await world.stopServer(); writeFileSync(more, before); await world.startServer() }
     },
   },
@@ -9817,6 +9820,90 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       const { page } = ann, seen = {}; await ann.home(); await ann.button('New chat').first().click(); await page.getByRole('dialog').getByText('New group').click(); await page.getByRole('dialog', { name: 'New group' }).waitFor({ timeout: 5000 })
       await page.keyboard.press('Control+,'); await wait(500); seen.stays = await page.getByRole('dialog', { name: 'New group' }).count(); await ann.tidy(); await ann.home(); await page.keyboard.press('Control+,'); await wait(500); seen.opens = await page.getByRole('dialog', { name: 'Settings' }).count(); await ann.tidy()
       return { there: !seen.stays || !seen.opens, seen }
+    },
+  },
+  B738: {
+    words: 'The server takes the password at a sign-in, and its answer gets lost: each further press leaves one more unknown device on the account',
+    async run({ cleo }, c) {
+      const g = (await c.blank('mei')).gadgets[0], seen = { said: [] }, args = { server: g.engine.line.url, username: cleo.owner.user.slice(1).split(':')[0], password: cleo.owner.password ?? PASSWORD }, sign = async () => seen.said.push((await ask(g, 'account.login', args)).error ?? 'in')
+      const devices = async () => (await ask(cleo, 'trust.devices')).devices.length; seen.before = await devices()
+      try { for (let n = 0; n < 2; n++) { g.engine.line.set('unheard'); await sign(); g.engine.line.set('good') } if (!seen.said.includes('in')) await sign(); await wait(2500); seen.now = await devices() } finally { g.engine.line.set('good'); await ask(g, 'account.logout') }
+      return { there: seen.said[0] !== 'in' && seen.said.includes('in') ? seen.now !== seen.before + 1 : null, seen }
+    },
+  },
+  B739: {
+    words: 'A change is refused because the other person is blocked, and after that the message is changed once more: a minute later everybody sees the older words',
+    async run({ ann, ben }, c) {
+      const room = (await ask(ann, 'rooms.start_chat', { user: ben.owner.user })).room, seen = {}, at = (n) => `we meet at ${n} ${Date.now() % 10_000}`, [five, six, seven] = [at('five'), at('six'), at('seven')], last = async () => (await ask(ben, 'timeline.open', { room })).items?.map((one) => one.text).filter((text) => [five, six, seven].includes(text)).at(-1)
+      await ask(ann, 'timeline.send', { room, text: five, mentions: [] }); if (!await until(async () => (await last()) === five, 20_000)) return { there: null, seen: 'the message didn’t come' }
+      const event = (await ask(ann, 'timeline.open', { room })).items.find((one) => one.text === five)?.event, change = (text) => ask(ann, 'timeline.edit', { room, event, text, mentions: [] })
+      try {
+        ann.engine.line.set('cut'); seen.six = (await change(six)).error; await wait(500); await ask(ann, 'people.block', { user: ben.owner.user, on: true }); ann.engine.line.set('good'); await wait(9000); seen.blocked = await last()
+        await Promise.all([ask(ann, 'people.block', { user: ben.owner.user, on: false }), change(seven).then((said) => (seen.seven = said.error))]); seen.came = Boolean(await until(async () => (await last()) === seven, 20_000)); await wait(64_000); seen.then = await last()
+      } finally { ann.engine.line.set('good'); await ask(ann, 'people.block', { user: ben.owner.user, on: false }) }
+      return { there: seen.six || seen.seven ? null : seen.then !== seven, seen }
+    },
+  },
+  B740: {
+    words: '“Send it to them too?” is answered with yes without a connection, and the app is closed before the line is back: the change is thrown away, as if nobody had been asked',
+    async run({ ann, ben, cleo }, c) {
+      const room = await c.together(ann.owner, [ben.owner], `Yes, them too ${Date.now() % 1000}`), seen = {}, first = `the first words ${Date.now()}`, then = `the better words ${Date.now()}`; await ask(ann, 'timeline.open', { room }); await ask(ann, 'timeline.send', { room, text: first, mentions: [] })
+      const find = async (g, text) => (await ask(g, 'timeline.open', { room })).items?.find((one) => one.text === text)?.event, event = await until(() => find(ben, first), 20_000); if (!event) return { there: null, seen: 'the message didn’t come' }
+      await ask(ann, 'rooms.invite', { room, user: cleo.owner.user }); await until(async () => (await cleo.rooms())?.find((one) => one.id === room), 20_000); await ask(cleo, 'rooms.accept', { room }); await until(async () => (await ask(ann, 'rooms.info', { room })).people?.some((one) => one.user_id === cleo.owner.user && !one.invited), 20_000); await wait(2000)
+      seen.asks = (await ask(ann, 'timeline.edit', { room, event, text: then, mentions: [] })).newcomers?.length; ann.engine.line.set('cut'); seen.error = (await ask(ann, 'timeline.edit', { room, event, text: then, mentions: [], also_to: [cleo.owner.user] })).error
+      await wait(1000); await ann.crash(); await wait(3000); ann.engine.line.set('good'); seen.came = Boolean(await until(() => find(ben, then), 45_000))
+      return { there: seen.asks === 1 && !seen.error ? !seen.came : null, seen }
+    },
+  },
+  B741: {
+    words: 'A message is changed without a connection, and somebody joins meanwhile: the change isn’t sent, and the words that were written stand nowhere any more',
+    async run({ ann, ben, cleo }, c) {
+      const room = await c.together(ben.owner, [ann.owner], `Written twice ${Date.now() % 1000}`), seen = {}, first = `short ${Date.now()}`, then = `a long and careful answer ${Date.now()}`; await ann.enter(room); await ask(ann, 'timeline.send', { room, text: first, mentions: [] })
+      const event = await until(async () => (await ask(ben, 'timeline.open', { room })).items?.find((one) => one.text === first)?.event, 20_000); if (!event) return { there: null, seen: 'the message didn’t come' }
+      try { ann.engine.line.set('cut'); await wait(300); seen.error = (await ask(ann, 'timeline.edit', { room, event, text: then, mentions: [] })).error; await ask(ben, 'rooms.invite', { room, user: cleo.owner.user }); await until(async () => (await cleo.rooms())?.find((one) => one.id === room), 20_000); await ask(cleo, 'rooms.accept', { room }); await wait(2500) } finally { ann.engine.line.set('good') }
+      seen.said = await until(async () => (await ann.look()).toasts.map((one) => one.text).find((text) => /wasn’t sent/.test(text)), 90_000); await wait(700); await ann.menu(event, 'Edit'); await wait(400); seen.box = await ann.field.inputValue(); await ann.page.keyboard.press('Escape'); await wait(300)
+      return { there: seen.said && !seen.error ? seen.box !== then : null, seen }
+    },
+  },
+  B742: {
+    words: 'Somebody presses “Save” on a long change, the line hangs, and they sign out: nothing says that it would be lost',
+    async run({ ann, pair }) {
+      const { page } = ann, seen = {}, text = `to change ${Date.now()}`; await ann.enter(pair); await ask(ann, 'timeline.send', { room: pair, text, mentions: [] }); const event = await until(async () => (await ann.messages()).find((one) => one.text === text)?.event, 15_000), engine = await tamper(ann, { 'timeline.edit': { hold: true, ok: {} } })
+      try {
+        await ann.menu(event, 'Edit'); await wait(300); await ann.field.fill('and now it is much longer'); await ann.field.press('Enter'); await until(() => engine.held(), 4000); await page.getByRole('button', { name: 'Chats, open settings' }).click(); await page.locator('.dialog .row', { hasText: 'Sign out' }).click(); const asks = page.getByRole('dialog', { name: 'Sign out?' }); await asks.waitFor({ timeout: 8000 }); await wait(500)
+        seen.warns = await asks.getByText('Something you wrote hasn’t been sent yet').count(); await asks.getByRole('button', { name: 'Cancel' }).click()
+      } finally { await engine.honest(); await wait(300); await ann.tidy() }
+      return { there: !seen.warns, seen }
+    },
+  },
+  B743: {
+    words: '“Mute”, and the server’s answer gets lost: the chat stands there as not muted, and whoever names the person in it isn’t noticed any more',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ben.owner, [ann.owner], `Half muted ${Date.now() % 1000}`), seen = {}, muted = async () => (await ann.rooms()).find((one) => one.id === room)?.muted; ann.engine.line.set('unheard')
+      try { seen.error = (await ask(ann, 'rooms.mute', { room, on: true })).error } finally { ann.engine.line.set('good') }
+      await wait(6000); seen.shows = await muted(); await ask(ann, 'rooms.mute', { room, on: false }); await wait(1500); seen.after = await muted()
+      return { there: !seen.shows || seen.after, seen }
+    },
+  },
+  B744: {
+    words: 'Somebody makes an account, closes the app at “Make a recovery key”, and opens it without a connection: when that’s back nobody asks them for the key',
+    async run(_, c) {
+      const [g] = (await c.blank('tom')).gadgets, { line } = g.engine, seen = {}, page = async () => (await g.page.locator('main, #root').first().innerText()).slice(0, 200); const said = await ask(g, 'account.register', { server: line.url, username: `early${Date.now() % 100_000}`, password: PASSWORD }); if (said?.error) return { there: null, seen: said }
+      if (!await until(async () => /Make a recovery key/.test(await page()), 20_000)) return { there: null, seen: await page() }
+      try { await g.engine.kill(); line.set('cut'); await g.engine.up(); await g.reload(); await wait(14_000); seen.without = await page() } finally { line.set('good') }
+      seen.later = Boolean(await until(async () => /Make a recovery key/.test(await page()), 60_000)); await ask(g, 'account.logout')
+      return { there: /Make a recovery key/.test(seen.without) ? null : !seen.later, seen }
+    },
+  },
+  B745: {
+    words: 'Two ways to approve a device at once, and the recovery key is faster: the new device warns of itself, “A device that just signed in asks to be approved. If that wasn’t you, change your password”',
+    async run({ ann }) {
+      const { page } = ann, seen = {}, tell = (event, data) => page.evaluate(([event, data]) => window.ear.say(event, data), [event, data]), state = () => page.evaluate(() => window.ear.state), honest = await state()
+      try {
+        await ann.home(); await tell('app.state', { ...honest, protection: { ...honest.protection, device_approved: false } }); await tell('trust.verification', { flow: 'one', step: 'asked', user: ann.owner.user, own_device: true, incoming: true }); await wait(500); seen.first = await page.getByRole('dialog').first().getAttribute('aria-label') ?? (await page.getByRole('dialog').first().innerText()).slice(0, 80)
+        await tell('app.state', honest); await wait(500); seen.then = (await page.getByRole('dialog').first().innerText()).slice(0, 200)
+      } finally { await tell('trust.verification', { flow: 'one', step: 'cancelled', user: ann.owner.user, own_device: true, incoming: true }); await ann.reload() }
+      return { there: /Approve this device/.test(`${seen.first} ${seen.then}`) || /just signed in/.test(seen.then) ? /just signed in/.test(seen.then) : null, seen }
     },
   },
 }

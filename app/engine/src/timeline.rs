@@ -484,8 +484,9 @@ impl Engine {
                     if !newcomers.is_empty() {
                         return Ok(Some(json!({ "newcomers": newcomers })));
                     }
-                    let mut may_have = active.may_have.lock().expect("not poisoned");
-                    may_have.insert(event, args.also_to.clone());
+                    active.they_may_have(&event, &args.also_to).await;
+                    // It would go out after this one as soon as it may, and its words would count.
+                    active.drop_refused_changes(timeline.room(), &event).await;
                 }
                 for tries in 0.. {
                     let content = RoomMessageEventContentWithoutRelation::text_plain(text)
@@ -987,7 +988,7 @@ impl Engine {
                             .await?
                             .is_some_and(|message| disappearing::is_deleted(message.raw()))
                     {
-                        return Err(Error::new(sent::NEWER, "That message was deleted."));
+                        return Err(Error::new(sent::GONE, "That message was deleted."));
                     }
                     if how == "m.replace" {
                         nothing_newer_elsewhere(&room, &message).await?;

@@ -111,6 +111,27 @@ struct Query {
     query: String,
 }
 
+/// Until then, the rule that mutes a chat and what the user's devices say may differ.
+const RULE_FOLLOWS: Duration = Duration::from_secs(30);
+
+/// The server decides by this rule what counts as being named, and what wakes a phone.
+async fn mute_at_the_server(
+    settings: &matrix_sdk::notification_settings::NotificationSettings,
+    room: &Room,
+    on: bool,
+) -> Result<(), matrix_sdk::NotificationSettingsError> {
+    let id = room.room_id();
+    if on {
+        let mute = RoomNotificationMode::Mute;
+        settings.set_room_notification_mode(id, mute).await?;
+        room.update_cached_user_defined_notification_mode(mute);
+    } else {
+        settings.delete_user_defined_room_rules(id).await?;
+        room.clear_user_defined_notification_mode();
+    }
+    Ok(())
+}
+
 impl Engine {
     /// An invitation that isn't good any more goes from the list, instead of offering “Accept” again
     /// and again.
@@ -615,16 +636,13 @@ impl Engine {
                 let Flag { room, on } = parse(args)?;
                 let settings = client.notification_settings().await;
                 let known = self.room(&active, &room)?;
-                if on {
-                    settings
-                        .set_room_notification_mode(&room, RoomNotificationMode::Mute)
-                        .await?;
-                    known.update_cached_user_defined_notification_mode(RoomNotificationMode::Mute);
-                } else {
-                    settings.delete_user_defined_room_rules(&room).await?;
-                    known.clear_user_defined_notification_mode();
-                }
+                // First what this app goes by, on all devices. The server's rule follows it, and if its
+                // answer gets lost, `watch_muted` tries again.
                 aside::set(&active, &room, What::Muted, on).await?;
+                if let Err(error) = mute_at_the_server(&settings, &known, on).await {
+                    tracing::warn!("The server doesn't know yet whether a chat is muted: {error}");
+                    active.rules.notify_one();
+                }
                 self.emit("rooms.list", room_list(&active).await?);
                 done()
             }
@@ -704,6 +722,15 @@ impl Engine {
                 }
                 let Block { user, on } = parse(args)?;
                 crate::blocked::block(&active, &user, on).await?;
+                if !on {
+                    // What was refused because of that goes now, and not in a minute.
+                    let (engine, account) = (self.clone(), Arc::downgrade(&active));
+                    active.spawn(async move {
+                        if let Some(active) = account.upgrade() {
+                            engine.send_refused(&active, None).await;
+                        }
+                    });
+                }
                 if on {
                     // The server only holds back what comes from now on.
                     let (engine, account) = (self.clone(), Arc::downgrade(&active));
@@ -806,15 +833,35 @@ impl Engine {
             drop(active);
             let mut changes = settings.subscribe_to_changes();
             let mut again = false;
+            // Chats whose rule says something else than what this user's devices say, and since when.
+            let mut wrong: BTreeMap<OwnedRoomId, Instant> = BTreeMap::new();
             loop {
                 let Some(active) = weak.upgrade() else { return };
                 for room in active.client.joined_rooms() {
                     let id = room.room_id();
-                    match settings.get_user_defined_room_notification_mode(id).await {
+                    let mode = settings.get_user_defined_room_notification_mode(id).await;
+                    match mode {
                         Some(mode) => room.update_cached_user_defined_notification_mode(mode),
                         None => room.clear_user_defined_notification_mode(),
                     }
+                    let muted = aside::is(&room, What::Muted);
+                    if muted == (mode == Some(RoomNotificationMode::Mute)) {
+                        wrong.remove(id);
+                        continue;
+                    }
+                    // Another device can have said both just now, and one of them comes first.
+                    let since = *wrong.entry(id.to_owned()).or_insert_with(Instant::now);
+                    if since.elapsed() >= RULE_FOLLOWS
+                        && let Err(error) = mute_at_the_server(&settings, &room, muted).await
+                    {
+                        tracing::warn!("A chat's rule still says something else: {error}");
+                    }
                 }
+                let look_again = match wrong.is_empty() {
+                    true => Duration::MAX,
+                    false => RULE_FOLLOWS,
+                };
+                let rules = active.rules.clone();
                 // Nothing else says that a chat was muted on another device, and the library can have
                 // noted it by now.
                 if again {
@@ -824,9 +871,14 @@ impl Engine {
                     }
                 }
                 drop(active);
-                again = true;
-                if let Err(RecvError::Closed) = changes.recv().await {
-                    return;
+                again = false;
+                tokio::select! {
+                    change = changes.recv() => match change {
+                        Err(RecvError::Closed) => return,
+                        _ => again = true,
+                    },
+                    () = rules.notified() => (),
+                    () = tokio::time::sleep(look_again) => (),
                 }
             }
         });

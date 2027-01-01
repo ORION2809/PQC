@@ -212,9 +212,9 @@ export const followed = new Store(0)
 /** Chats that this person is just leaving, so that nobody tells them. */
 export const leaving = new Set<string>()
 /** What someone made of a message that they were changing, when they went away before it was saved. */
-export const halfChanged = new Map<string, { room: string; text: string; from: string }>()
-/** `from`: what the message said until then. */
-export function keepChange(item: string, room: string, text: string, from: string) {
+export const halfChanged = new Map<string, { room: string; text: string; from: string | null }>()
+/** `from`: what the message said until then. Nothing if it doesn't matter what it says by now. */
+export function keepChange(item: string, room: string, text: string, from: string | null) {
   // The text box goes a moment after everything else.
   if (gone.has(room)) return
   if (CLOSED.includes(app.get().phase)) changesLeft += Number(shut())
@@ -240,6 +240,13 @@ const letWait = (room: string, voice: Voice) => voicesOf(room, [...(unsentVoices
 export const unsentFiles = new Map<string, { files: File[]; caption: string; original: boolean } & Answers>()
 /** Files that are on their way to the engine. */
 export const goingOut = new Set<unknown>()
+/** Until the engine has it, closing the app or signing out asks first. */
+export function isGoingOut<T>(work: Promise<T>) {
+  goingOut.add(work)
+  const over = () => void goingOut.delete(work)
+  work.then(over, over)
+  return work
+}
 /** Chats in whose text box somebody has picked files or speaks right now. */
 export const inHand = new Set<unknown>()
 /** What only this page knows, and what is gone when the app ends. */
@@ -248,7 +255,7 @@ export async function sendVoice(room: string, voice: Voice, about: Answers & { d
   const now = life
   dropVoice(room, voice)
   const ready = { ...voice, reply_to: about.reply_to ?? voice.reply_to }
-  const sent = await attempt(run('timeline.send_file', { room, ...about, ...ready }).then(() => true))
+  const sent = await attempt(isGoingOut(run('timeline.send_file', { room, ...about, ...ready }).then(() => true)))
   if (!sent && life === now) letWait(room, ready)
   // The app locked at that moment, and may be open again by now.
   else if (!sent && shut()) voicesLeft++
@@ -551,7 +558,9 @@ const states = inOrder()
 /** Who used the app here before leaves no settings behind. */
 function isSignedOut(state: AppState, before: AppState['phase']) {
   // A try to sign in that didn't work says it once more. Then the address that was typed stays.
-  if (state.phase === 'signed_out' && before !== 'signed_out') ofAccount.forEach((clear) => clear(before === 'starting'))
+  if (state.phase === 'signed_out' && before !== 'signed_out') ofAccount.forEach((clear) => clear(before === 'starting' || Boolean(signedOutByServer.get())))
+  // Also when the sign-in was cut off, and went on by itself at the next start.
+  if (state.user_id && ['signed_out', 'starting'].includes(before)) signedOutByServer.set(null)
 }
 
 listen('app.state', (state: AppState) => {
@@ -634,11 +643,13 @@ listen('trust.unreachable', ({ room, people }: { room: string; people: string[] 
   news.forEach((user) => told.add(`${room} ${user}`))
   if (news.length) say(`${news.map(shortName).join(', ')} can’t read this yet: the server didn’t hand over a key for them.`, 'error')
 })
-listen('timeline.not_changed', ({ room, why }: { room: string; why: string }) => {
+listen('timeline.not_changed', ({ room, why, message, text }: { room: string; why: string; message?: string | null; text?: string | null }) => {
+  // They stood only in the change. The message shows its old words again a moment from now.
+  if (message && text) keepChange(message, room, text, null)
   // By now they can be in another chat.
   const name = rooms.get()?.find((one) => one.id === room)?.name
   const there = name ? ` in ${name}` : ''
-  say(why === 'left' ? `They have left this chat, so your change${there} wasn’t sent.` : why === 'refused' ? `The server didn’t take your change${there}, so the message is as it was.` : `Someone has joined since that message was sent, so your change${there} wasn’t sent. Change it again if they may read it.`, 'error')
+  say(why === 'left' ? `They have left this chat, so your change${there} wasn’t sent.` : why === 'refused' ? `The server didn’t take your change${there}, so the message is as it was. Your words are still there when you choose “Edit”.` : why === 'elsewhere' ? `You changed that message${there} on another device as well, later than here. That change stays, and the one from here wasn’t sent.` : `Someone has joined since that message was sent, so your change${there} wasn’t sent. Change it again if they may read it.`, 'error')
 })
 listen('rooms.not_sent', ({ name, waited }: { name: string; waited: number }) => say(`You left ${name} on another device. ${waited === 1 ? 'A message that waited here wasn’t sent' : `${waited} messages that waited here weren’t sent`}.`, 'error'))
 listen('app.missed_events', () => void refresh())

@@ -1,10 +1,14 @@
 //! Changes and reactions, between the device and the server.
 
-use std::{collections::VecDeque, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::Arc,
+    time::Duration,
+};
 
 use matrix_sdk::{
-    QueueWedgeError,
-    ruma::{OwnedEventId, OwnedTransactionId, UserId},
+    Client, QueueWedgeError,
+    ruma::{EventId, OwnedEventId, OwnedTransactionId, OwnedUserId, UserId},
     send_queue::{LocalEchoContent, RoomSendQueueUpdate},
 };
 use matrix_sdk_ui::timeline::{EditError, Error as TimelineError, Timeline, TimelineEventItemId};
@@ -20,8 +24,9 @@ const MOMENT: Duration = Duration::from_millis(200);
 pub(crate) const TRIES: usize = 25;
 /// A change that isn't sent, because somebody came since the message was.
 pub(crate) const NEWCOMERS: &str = "newcomers";
-/// A waiting change is older than one from another device of this person, or its message is gone.
+/// A waiting change is older than one from another device of this person. Or its message is gone.
 pub(crate) const NEWER: &str = "newer_change";
+pub(crate) const GONE: &str = "message_gone";
 /// How often to look whether something that was refused may go now.
 const LOOK_AGAIN: Duration = Duration::from_secs(60);
 
@@ -48,6 +53,45 @@ impl Names {
         sent.map_or(id.clone(), |(_, event)| {
             TimelineEventItemId::EventId(event.clone())
         })
+    }
+}
+
+/// Kept until nothing waits to be sent any more: a change can wait for days, over a lock or a restart,
+/// and the user isn't asked twice.
+const MAY_HAVE: &[u8] = b"nacre.may_have";
+pub(crate) type MayHave = HashMap<OwnedEventId, Vec<OwnedUserId>>;
+
+/// To be called when an account is opened.
+pub(crate) async fn may_have(client: &Client) -> std::sync::Mutex<MayHave> {
+    let store = client.state_store();
+    let waiting = store.load_rooms_with_unsent_requests().await;
+    if waiting.is_ok_and(|rooms| rooms.is_empty()) {
+        let _ = store.remove_custom_value(MAY_HAVE).await;
+        return Default::default();
+    }
+    let kept = store.get_custom_value(MAY_HAVE).await.ok().flatten();
+    let kept = kept.and_then(|kept| serde_json::from_slice(&kept).ok());
+    std::sync::Mutex::new(kept.unwrap_or_default())
+}
+
+impl Active {
+    /// The user said that these people may have this message too, though it's older than they are here.
+    pub(crate) async fn they_may_have(&self, message: &EventId, people: &[OwnedUserId]) {
+        let all = {
+            let mut all = self.may_have.lock().expect("not poisoned");
+            let before = match people {
+                [] => all.remove(message),
+                people => all.insert(message.to_owned(), people.to_vec()),
+            };
+            if before.as_deref().unwrap_or_default() == people {
+                return;
+            }
+            serde_json::to_vec(&*all).expect("names and names")
+        };
+        let store = self.client.state_store();
+        if let Err(error) = store.set_custom_value(MAY_HAVE, all).await {
+            tracing::warn!("Who may have a message isn't known after the next start: {error}");
+        }
     }
 }
 
@@ -95,6 +139,17 @@ pub(crate) fn belongs_to_another(kind: &str, content: &Value) -> bool {
     kind == "m.reaction" || content["m.relates_to"]["rel_type"] == "m.replace"
 }
 
+/// Which message a change is about, and its new words.
+fn change_in(event: &matrix_sdk::store::SerializableEventContent) -> (Value, Value) {
+    let content = event.raw().0.deserialize_as_unchecked::<Value>();
+    content.map_or((Value::Null, Value::Null), |content| {
+        (
+            content["m.relates_to"]["event_id"].clone(),
+            content["m.new_content"]["body"].clone(),
+        )
+    })
+}
+
 impl Engine {
     pub(crate) fn watch_sent(&self, active: &Arc<Active>) {
         let mut updates = active.client.send_queue().subscribe();
@@ -110,7 +165,7 @@ impl Engine {
                                 event_id,
                             } => active.names.add(transaction_id, event_id),
                             RoomSendQueueUpdate::SendError { error, .. }
-                                if [NEWCOMERS, NEWER]
+                                if [NEWCOMERS, NEWER, GONE]
                                     .iter()
                                     .any(|why| error.to_string().contains(why)) =>
                             {
@@ -169,11 +224,18 @@ impl Engine {
                 .into_iter()
                 .filter_map(|echo| match echo.content {
                     LocalEchoContent::Event {
+                        serialized_event,
                         send_handle,
                         send_error: Some(QueueWedgeError::GenericApiError { msg }),
-                        ..
-                    } if msg == NEWCOMERS || msg == NEWER => {
-                        not_changed.push((send_handle, (msg == NEWCOMERS).then_some("newcomers")));
+                    } if [NEWCOMERS, NEWER, GONE].contains(&msg.as_str()) => {
+                        let why = match msg.as_str() {
+                            NEWCOMERS => Some("newcomers"),
+                            NEWER => Some("elsewhere"),
+                            // Whoever deleted it doesn't miss a change of it.
+                            _ => None,
+                        };
+                        let change = why.map(|why| (why, change_in(&serialized_event)));
+                        not_changed.push((send_handle, change));
                         None
                     }
                     // The server doesn't take it, and won't the next time. Or the contact has left
@@ -194,7 +256,8 @@ impl Engine {
                             } else {
                                 "refused"
                             };
-                            not_changed.push((send_handle, is_change.then_some(why)));
+                            let change = is_change.then(|| (why, change_in(&serialized_event)));
+                            not_changed.push((send_handle, change));
                         }
                         None
                     }
@@ -217,11 +280,13 @@ impl Engine {
                 .collect();
             // The message shows its old words again, and the person can change it once more. Then
             // the app asks about whoever came.
-            for (one, why) in not_changed {
+            for (one, change) in not_changed {
                 if one.abort().await.unwrap_or(false)
-                    && let Some(why) = why
+                    && let Some((why, (message, text))) = change
                 {
-                    self.emit("timeline.not_changed", json!({ "room": id, "why": why }));
+                    // The words with it: they stand nowhere else any more.
+                    let news = json!({ "room": id, "why": why, "message": message, "text": text });
+                    self.emit("timeline.not_changed", news);
                 }
             }
             if refused.is_empty() {

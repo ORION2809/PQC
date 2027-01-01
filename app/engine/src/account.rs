@@ -81,7 +81,7 @@ impl Unfinished {
 /// The server keeps one use of an invite code for whoever gave it, and knows them by their session.
 /// Asked in another one, it says that the code is used up.
 pub(crate) struct Kept {
-    by: Unfinished,
+    server: String,
     code: String,
     session: Option<String>,
 }
@@ -964,8 +964,10 @@ impl Engine {
             }))
         };
         let keep = |kept| *self.0.code_kept.lock().expect("not poisoned") = kept;
+        // Also for another name or password: nobody has an account with that code yet.
         let kept = self.0.code_kept.lock().expect("not poisoned").take();
-        let kept = kept.filter(|kept| kept.by == Unfinished::of(args) && Some(&*kept.code) == code);
+        let server = args.server.trim();
+        let kept = kept.filter(|kept| kept.server == server && Some(&*kept.code) == code);
         let mut goes_on = kept.is_some();
         request.auth = kept
             .as_ref()
@@ -1026,7 +1028,7 @@ impl Engine {
                 Step::Code(code) => {
                     code_given = true;
                     keep(Some(Kept {
-                        by: Unfinished::of(args),
+                        server: server.to_owned(),
                         code: code.to_owned(),
                         session: session.clone(),
                     }));
@@ -1057,15 +1059,30 @@ impl Engine {
         self.must_be_signed_out().await?;
         let client = self.client(&args.server, None).await?;
         let device = args.device.unwrap_or_else(default_device_name);
+        // If the answer gets lost, the next try is for the same device. Otherwise each of them would
+        // leave one on the account that nobody knows.
+        let id = {
+            let who = (
+                args.server.trim().to_owned(),
+                known_name(&args.username).to_owned(),
+            );
+            let mut tried = self.0.signing_in.lock().expect("not poisoned");
+            let before = tried.take().filter(|(before, _)| *before == who);
+            let id = before.map_or_else(matrix_sdk::ruma::DeviceId::new, |(_, id)| id);
+            *tried = Some((who, id.clone()));
+            id
+        };
         client
             .matrix_auth()
             .login_username(known_name(&args.username), &args.password)
+            .device_id(id.as_str())
             .initial_device_display_name(&device)
             .request_refresh_token()
             .send()
             .await
             .map_err(wrong_password)?;
         self.save_session(&client, &args.server).await?;
+        self.0.signing_in.lock().expect("not poisoned").take();
 
         // An account gets its identity where it's registered. When the server
         // shows none here, it may be hiding it, and a new one would shut out
@@ -1387,7 +1404,8 @@ impl Engine {
             listed: Default::default(),
             names: Default::default(),
             renamed: Default::default(),
-            may_have: Default::default(),
+            may_have: crate::sent::may_have(&client).await,
+            rules: Default::default(),
             reads: crate::reads::Reads::load(&client).await,
             tasks: Default::default(),
         });
