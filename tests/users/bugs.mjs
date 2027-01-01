@@ -10852,7 +10852,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         await until(() => listed(ann, ben), 15_000); const { line } = ann.engine; let asked = false
         // The answer gets lost in the moment in which this device puts its goodbye off. It makes a new one then.
         line.late = { path: /delayed_events/, ms: 1500 }; line.heard = (request) => { if (/delayed_events/.test(request.url)) asked = true }
-        await until(async () => asked, 15_000, 20); line.set('cut'); await wait(150); line.late = null; line.heard = null; line.set('good'); const back = Date.now(); if (!asked) return { there: null, seen: 'nothing was put off' }
+        await until(async () => asked, 15_000, 20); line.set('cut'); line.late = null; line.heard = null; await wait(5500); line.set('good'); const back = Date.now(); if (!asked) return { there: null, seen: 'nothing was put off' }
         // The one of before is said half a minute after it was last put off.
         while (Date.now() - back < 38_000) { if (!await listed(ben, ann)) { seen.at ??= Date.now() - back; seen.gone++ } await wait(400) }
       } finally { Object.assign(ann.engine.line, { late: null, heard: null }); ann.engine.line.set('good'); await ask(ann, 'calls.leave'); await ask(ben, 'calls.leave') }
