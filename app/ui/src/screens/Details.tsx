@@ -319,6 +319,8 @@ function Invite({ room, already, onClose }: { room: string; already: Person[]; o
     // When the app is closed, the person is asked about those that still wait.
     last.current = isGoingOut(last.current.then(async () => {
       try {
+        // Whoever signs in after that isn't the one who pressed.
+        if (app.get().phase === 'signed_out') return
         if (CLOSED.includes(app.get().phase)) return inviteLeft()
         await run('rooms.invite', { room, user })
         setAdded((all) => [...all, user])

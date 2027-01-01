@@ -173,6 +173,8 @@ export type Person = {
 }
 
 export type RoomInfo = {
+  /** From when the chat was open the last time. The next answer takes its place. */
+  old?: boolean
   id: string
   name: string
   direct: boolean

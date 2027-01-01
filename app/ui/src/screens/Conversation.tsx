@@ -10,7 +10,7 @@ import { countsAsUnread, gist, inOneLine, isBubble, people, day, keysOf, withDay
 import { twins } from '../names'
 import { goesInOrOut, howCallsEnded } from '../ended'
 import { inView, isCovered, OPEN_WINDOWS } from '../system'
-import { type Absence, absences, heardOf, keepHeard, answerOf, answersNothing, app, attempt, cameAsleep, chats, connection, draftOf, followed, identities, keepAnswer, keyNews, keepDraft, lastSleep, leftOver, loadOlder, markRead, NEW_AT_MOST, notToBeSent, openChat, openRoom, say, shorten, stillWaits, today, typing, useOne, usePart, useStore, waitingVoice, waitsThere, wantedEvent, rooms } from '../store'
+import { type Absence, absences, heardOf, keepHeard, lifeNow, answerOf, answersNothing, app, attempt, cameAsleep, chats, connection, draftOf, followed, identities, keepAnswer, keyNews, keepDraft, lastSleep, leftOver, loadOlder, markRead, NEW_AT_MOST, notToBeSent, openChat, openRoom, say, shorten, stillWaits, today, typing, useOne, usePart, useStore, waitingVoice, waitsThere, wantedEvent, rooms } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
 
@@ -70,9 +70,14 @@ function useKeyNews(info: RoomInfo | null) {
 
 /** Begins with what was said when the chat was open the last time. On a slow phone the text box would be there
  *  first and go away again, under the fingers of whoever began to write, each time that somebody's keys are in doubt. */
-function useHeard<Answer>(room: string, what: string, first: Answer) {
-  const [answer, setAnswer] = useState<Answer>(() => (heardOf(room, what) as Answer | undefined) ?? first)
+function useHeard<Answer>(room: string, what: string, first: Answer, asOld = (answer: Answer) => answer) {
+  const [answer, setAnswer] = useState<Answer>(() => {
+    const heard = heardOf(room, what) as Answer | undefined
+    return heard === undefined ? first : asOld(heard)
+  })
+  const mine = useRef(lifeNow()).current
   const take = (answer: Answer) => {
+    if (mine !== lifeNow()) return
     keepHeard(room, what, answer)
     setAnswer(answer)
   }
@@ -80,7 +85,7 @@ function useHeard<Answer>(room: string, what: string, first: Answer) {
 }
 
 export function useRoomInfo(room: string) {
-  const [info, setInfo] = useHeard<RoomInfo | null>(room, 'info', null)
+  const [info, setInfo] = useHeard<RoomInfo | null>(room, 'info', null, (info) => info && { ...info, old: true })
   const seen = useKeyNews(info)
   const load = useAsking(() => run<RoomInfo>('rooms.info', { room }), setInfo)
   useEffect(() => void load(), [room, load, seen])

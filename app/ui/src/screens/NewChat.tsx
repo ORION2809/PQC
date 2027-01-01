@@ -4,8 +4,9 @@ import { Avatar, Button, Dialog, Empty, Field, onEnter, Row } from '../parts/bas
 import { code, run, words } from '../engine'
 import { shortName } from '../format'
 import { asWritten, isCalled } from '../names'
-import { app, connection, isOfTheLock, ofAccount, openChat, rooms, say, useStore } from '../store'
+import { app, connection, isOfTheLock, openChat, rooms, say, useStore } from '../store'
 import { closedByApp } from '../system'
+import { CLOSED } from '../phase'
 import type { Person } from '../types'
 
 /** Who fits, or nobody known yet, and why the server didn't say. */
@@ -94,7 +95,8 @@ export function PersonRow({ person, end, disabled, onClick }: { person: Person; 
 
 /** A group that somebody was putting together when the window went, and nobody had said that it's over. */
 let unfinished: { group: Person[]; name: string } | null = null
-ofAccount.push(() => { unfinished = null })
+// It names people, and nothing of them stays here while the app is locked.
+app.subscribe(() => { if (CLOSED.includes(app.get().phase)) unfinished = null })
 
 export function NewChat({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = useState('')

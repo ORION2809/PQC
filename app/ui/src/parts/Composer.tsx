@@ -6,7 +6,7 @@ import { code, run, words as problem } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
 import { hush, prepare, type Ready, VoiceRecorder } from '../media'
 import { asWritten, askedFor, byName, calledThen, direction, fileName, folded, hasWord, mentionedIn } from '../names'
-import { app, attempt, draftOf, dropVoice, isGoingOut, halfChanged, handOver, inHand, keepAnswer, keepChange, keepDraft, keepVoice, namedIn, leftBehind, leftChoosing, putBack, rooms, say, sendVoice, unsentFiles, unsentVoices, useOne, usePart, useStore } from '../store'
+import { app, attempt, draftOf, dropVoice, isGoingOut, halfChanged, handOver, inHand, keepAnswer, keepChange, keepDraft, keepVoice, namedIn, leftBehind, leftChoosing, putBack, rooms, say, sendVoice, unsentFiles, unsentVoices, useOne, usePart, useStore, openRoom } from '../store'
 import { CLOSED } from '../phase'
 import { closedByApp, PHONE, watchDrops, whenHidden } from '../system'
 import type { Item, Person, RoomInfo, RoomSummary } from '../types'
@@ -200,14 +200,21 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
 
   // One of the lines that stand in the place of the box can come and go within a moment, while somebody writes.
   // What they type after that would go nowhere.
+  const hadBox = useRef<HTMLTextAreaElement | null>(null)
   useLayoutEffect(() => {
+    // It also goes and comes back for a voice message.
     const field = box.current
+    if (field === hadBox.current) return
+    hadBox.current = field
     if (wroteIn.room === room.id && performance.now() - wroteIn.at < 5000 && document.activeElement === document.body) field?.focus()
     // Whoever opens a chat wants to write. But it can load slowly, and somebody with the keyboard is in its details by then.
     if (!matchMedia('(pointer: coarse)').matches && !document.activeElement?.closest('.conversation, .details, dialog, .menu')) field?.focus()
     // By itself the cursor stands in front of a draft, and what somebody types on would go there.
     if (field && document.activeElement === field) field.setSelectionRange(field.value.length, field.value.length)
-    return () => { if (box.current && document.activeElement === box.current) wroteIn = { room: room.id, at: performance.now() } }
+  })
+  useLayoutEffect(() => () => {
+    // Not for somebody who leaves the chat and comes back.
+    if (openRoom.get() === room.id && box.current && document.activeElement === box.current) wroteIn = { room: room.id, at: performance.now() }
   }, [room.id])
 
   // While a message is being changed its text is in the box. What was there before comes back
@@ -279,7 +286,8 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
   }, [room.id])
 
   // What the line above the text box says, also when the chat's setting changes at this moment.
-  const disappearing = info ? (info.disappearing ?? 0) : undefined
+  // What was known when the chat was open the last time isn't what the writer goes by: the engine takes what holds now.
+  const disappearing = info && !info.old ? (info.disappearing ?? 0) : undefined
   // Whoever hasn't accepted yet reads it later, and hears of it then.
   const people = info?.people.filter((person) => !person.me) ?? []
   const begins = (person: Person) => Number(folded(person.name ?? shortName(person.user_id)).startsWith(folded(asking!.word)))

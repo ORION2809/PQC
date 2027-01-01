@@ -795,6 +795,8 @@ function nothingGoesThere(room: RoomSummary) {
 /** What the engine said last about the chats that were open, until the next answer is there. */
 const heard = new Map<string, unknown>()
 export const heardOf = (room: string, what: string) => heard.get(`${room} ${what}`)
+/** Goes up with each lock and each account. An answer to a question from before is for nobody then. */
+export const lifeNow = () => life
 export function keepHeard(room: string, what: string, answer: unknown) {
   const name = `${room} ${what}`
   heard.delete(name)
