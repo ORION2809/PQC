@@ -42,6 +42,8 @@ pub(crate) const LONGEST: u64 = 366 * 24 * 60 * 60;
 const GRACE: u64 = 60 * 60 * 1000;
 const DAY: u64 = 24 * 60 * 60 * 1000;
 const TRY_AGAIN: Duration = Duration::from_secs(30);
+/// So long after its end the server is asked to delete a message.
+const A_LITTLE_LATER: Duration = Duration::from_secs(8);
 const TOLD_NOBODY: &str = "told_nobody";
 const NOT_SOON: Duration = Duration::from_secs(10 * 60);
 
@@ -612,6 +614,14 @@ impl Engine {
         if !ending.own {
             return None;
         }
+        // Where it's still open it would say for a moment that somebody deleted it: clocks differ by some seconds. Here
+        // it's gone already.
+        if !ending.taken_back && !ending.untold {
+            let over = Duration::from_millis(now().saturating_sub(ending.at));
+            if over < A_LITTLE_LATER {
+                return Some(A_LITTLE_LATER - over);
+            }
+        }
         if ending.untold {
             // Whoever isn't there any more can tell nobody.
             let goes_on = now().saturating_sub(ending.at) < 30 * DAY
@@ -805,8 +815,11 @@ impl Active {
             told: false,
         };
         crate::ended::remember(room, id, ending.at).await;
-        let newest = (id, there, ending.at);
-        crate::ended::remember_newest(&self.client, &ending.room, newest).await;
+        // A change of one that is older doesn't make it the newest.
+        if crate::timeline::changes(event).is_none() {
+            let newest = (id, there, ending.at);
+            crate::ended::remember_newest(&self.client, &ending.room, newest).await;
+        }
         self.with_endings(async |all| all.insert(id.to_owned(), ending))
             .await;
         self.endings.changed.notify_one();

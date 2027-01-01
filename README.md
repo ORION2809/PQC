@@ -253,7 +253,8 @@ Please wait for the outside review before real conversations go over it. To try 
 
 Any fresh Ubuntu 24.04 server with a public address will do, for example with 2 processors and 12 GB of memory,
 which is what Oracle gives away for free. Point two names at it, one for chats and one for calls, such as
-`chat.example.com` and `turn.example.com`, and open these ports: **TCP 80, 443 and 7881, UDP 3478 and 7882**. You also need
+`chat.example.com` and `turn.example.com`: an A record each with the machine's address, no AAAA record that leads elsewhere, and
+no proxy in front (at Cloudflare “DNS only”). Open these ports: **TCP 80, 443 and 7881, UDP 3478 and 7882**. You also need
 **TCP 22** to log in to the machine with SSH. Most providers have it open already; if yours lets you, allow it only from your own address.
 
 ### 2. One file sets it up
@@ -276,7 +277,8 @@ The script shows nothing where you started it. To see what it does, log in a sec
 sudo tail -f /var/log/nacre-setup.log
 ```
 
-It's done when it says *Ready*. If it says *Stopped*, it tries again every ten minutes until it works, so correct the
+It's done when it says *Ready*. If it stands still right after the programs from Ubuntu, GitHub is still testing the newest
+version, and it waits for that. If it says *Stopped*, it tries again every ten minutes until it works, so correct the
 cause and wait: most often a port is still closed, or a name doesn't lead to the machine yet. If the connection broke
 or the machine started again meanwhile, run the same command once more. And if you mistyped the name at the top, stop
 the script with Ctrl+C, correct it, and run `sudo rm /etc/nacre/name` before you start it again.

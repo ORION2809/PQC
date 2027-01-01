@@ -431,6 +431,7 @@ impl Engine {
                     forwarded,
                     disappearing,
                 } = parse(args)?;
+                let is_forwarded = forwarded;
                 let timeline = self.timeline(&active, &room).await?;
                 self.may_queue(timeline.room()).await?;
                 let text = text.trim_end();
@@ -460,7 +461,10 @@ impl Engine {
                     None => content.with_relation(None).into(),
                 };
                 Box::pin(timeline.send_with_extra_content(content, extra)).await?;
-                if let Err(error) = take_out_of_draft(&active, timeline.room(), text).await {
+                // What is forwarded was never in the text box. The same words in there are somebody's own.
+                if !is_forwarded
+                    && let Err(error) = take_out_of_draft(&active, timeline.room(), text).await
+                {
                     tracing::warn!("A message that was sent stays in the draft: {error}");
                 }
                 done()
@@ -1497,7 +1501,10 @@ impl Engine {
             hit["room_name"] = json!(room_name);
             hits.push(hit);
         }
-        Ok(json!({ "results": hits, "more": more, "behind": behind }))
+        let coming = !active.has_history.load(Ordering::Relaxed);
+        Ok(
+            json!({ "results": hits, "more": more, "behind": behind, "coming": coming, "failed": failed }),
+        )
     }
 }
 

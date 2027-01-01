@@ -1774,6 +1774,7 @@ impl Engine {
             renamed: Default::default(),
             may_have: crate::sent::may_have(&client).await,
             rules: Default::default(),
+            has_history: Default::default(),
             reads: crate::reads::Reads::load(&client).await,
             flips: crate::flips::Flips::load(&client).await,
             tasks: Default::default(),

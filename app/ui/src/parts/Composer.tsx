@@ -292,7 +292,11 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
     const { editing, text, asItIs } = latest.current
     if (editing?.kind === 'edit' && text.trim() && text !== editing.item.text) {
       keepChange(nameOfItem(asItIs ?? editing.item), room.id, text, editing.item.text ?? '', mentions.current)
-      if (halfChanged.has(nameOfItem(asItIs ?? editing.item))) say(CHANGE_WAITS)
+      const chat = rooms.get()?.find((one) => one.id === room.id)
+      if (chat && (chat.over || chat.left)) {
+        halfChanged.delete(nameOfItem(asItIs ?? editing.item))
+        say('Your change isn’t sent, because nothing can be sent to this chat any more.', 'error')
+      } else if (halfChanged.has(nameOfItem(asItIs ?? editing.item))) say(CHANGE_WAITS)
     }
     if (!(editing?.kind === 'edit' ? kept.current : text).trim()) namedIn(room.id).clear()
     keepDraft(room.id, latest.current.editing?.kind === 'edit' ? kept.current : latest.current.text, 0)
@@ -420,7 +424,7 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
     // The second of two quick presses on “Save”. What came back into the box isn’t finished.
     if (performance.now() - savedAt.current < 700 && text === kept.current) return
     // On a new device the list of who is here can come later than the first words, and then they'd name nobody.
-    if (!room.direct && (!info || info.complete === false) && /@[\p{L}\p{N}]/u.test(words)) {
+    if (!room.direct && (!info || info.complete === false) && /[@＠][\p{L}\p{N}]/u.test(words)) {
       const before = listComes.current
       const list = run<RoomInfo>('rooms.info', { room: room.id }).then((now) => now.people.filter((person) => !person.me), () => people)
       const comes = Promise.resolve(before).then(() => Promise.race([list, new Promise<Person[]>((done) => setTimeout(done, 4000, people))]))
@@ -489,7 +493,7 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
   }
 
   /** Where the last emoji went, while the box has no cursor. */
-  const spot = useRef({ text: '', at: 0 })
+  const spot = useRef({ text, at: text.length })
   /** Puts something where the cursor is. */
   function insert(piece: string) {
     setAsking(null)
@@ -510,7 +514,10 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
   function onKeyDown(event: KeyboardEvent) {
     if (goesOn() && event.key === 'Enter') return event.preventDefault()
     if (composing(event)) return
-    if (suggestions.length) {
+    // Whoever has moved the cursor away from the “@” means the text, and not the list.
+    const caret = box.current?.selectionStart
+    if (asking && caret !== asking.start + 1 + asking.word.length) setAsking(null)
+    else if (suggestions.length) {
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault()
         return setChoice((choice + (event.key === 'ArrowDown' ? 1 : suggestions.length - 1)) % suggestions.length)

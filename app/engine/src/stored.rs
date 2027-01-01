@@ -5,7 +5,10 @@
 
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Weak},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -19,7 +22,7 @@ use matrix_sdk::{
     },
 };
 use matrix_sdk_ui::sync_service::State as SyncState;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::{
@@ -52,7 +55,7 @@ const A_MOMENT: Duration = Duration::from_millis(500);
 /// too.
 async fn fetch_history(account: Weak<Active>) {
     // Where the server has no more, although it doesn't say so, and when something came there last.
-    let mut complete = BTreeMap::new();
+    let mut complete = BTreeMap::<OwnedRoomId, _>::new();
     for turn in 0_u32.. {
         // Right after signing in, not all of them are here yet.
         let mut rest = turn < 5;
@@ -103,6 +106,13 @@ async fn fetch_history(account: Weak<Active>) {
                 break;
             }
         }
+        if let Some(active) = account.upgrade() {
+            let joined = active.client.joined_rooms();
+            let is_here = joined
+                .iter()
+                .all(|room| complete.contains_key(room.room_id()));
+            active.has_history.store(is_here, Ordering::Relaxed);
+        }
         tokio::time::sleep(if rest { SOON } else { LATER }).await;
     }
 }
@@ -124,6 +134,19 @@ async fn rooms_of(account: &Weak<Active>) -> Option<Vec<(OwnedRoomId, Room)>> {
 }
 
 impl Engine {
+    /// A search that stands on the screen is looked at again. Once for all that comes within some seconds.
+    fn tell_the_search(&self, active: &Arc<Active>, told: &Arc<AtomicBool>) {
+        if told.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (engine, told) = (self.clone(), told.clone());
+        active.spawn(async move {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            told.store(false, Ordering::SeqCst);
+            engine.emit("search.news", json!({}));
+        });
+    }
+
     pub(crate) fn watch_what_is_stored(&self, active: &Arc<Active>) {
         let Some(cache) = active.client.event_cache() else {
             return;
@@ -172,9 +195,11 @@ impl Engine {
                     .renew_search_of(all.map(|room| room.room_id().to_owned()).collect())
                     .await;
             }
+            let told = Arc::new(AtomicBool::new(false));
             loop {
                 let got = stored.recv().await;
                 let Some(active) = weak.upgrade() else { return };
+                engine.tell_the_search(&active, &told);
                 match got {
                     Ok((id, events)) => {
                         let mut deleted = Vec::new();

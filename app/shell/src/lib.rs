@@ -131,11 +131,26 @@ async fn engine(
 /// What somebody pastes on Linux, where the web view keeps a picture to itself. Empty if it's none. The page asks only
 /// when somebody has pressed the keys for it.
 #[tauri::command]
-fn pasted_picture() -> tauri::ipc::Response {
+async fn pasted_picture(app: tauri::AppHandle) -> tauri::ipc::Response {
     #[cfg(target_os = "linux")]
-    let picture = clipboard::picture().unwrap_or_default();
+    let picture = {
+        let (give, take) = tokio::sync::oneshot::channel();
+        let _ = app.run_on_main_thread(move || {
+            clipboard::picture(move |picture| drop(give.send(picture)));
+        });
+        // Whoever pressed the keys looks at the box, and does something else if nothing comes.
+        let picture = tokio::time::timeout(std::time::Duration::from_secs(5), take).await;
+        picture
+            .ok()
+            .and_then(Result::ok)
+            .flatten()
+            .unwrap_or_default()
+    };
     #[cfg(not(target_os = "linux"))]
-    let picture = Vec::new();
+    let picture = {
+        let _ = app;
+        Vec::new()
+    };
     tauri::ipc::Response::new(picture)
 }
 

@@ -17,7 +17,8 @@ exec > >(tee -a /var/log/nacre-setup.log /dev/console > /dev/null 2>&1) 2>&1
 export HOME=/root DEBIAN_FRONTEND=noninteractive
 mkdir -p /etc/nacre
 {
-  echo "NACRE_LETSENCRYPT_TERMS=$terms"
+  # On a second machine the answers of the first one can lie here already.
+  [ -z "$terms" ] || echo "NACRE_LETSENCRYPT_TERMS=$terms"
   [ -z "$name" ] || echo "NACRE_NAME=$name"
   [ -z "$turn" ] || echo "NACRE_TURN_NAME=$turn"
   [ -z "$ip" ] || echo "NACRE_IP=$ip"

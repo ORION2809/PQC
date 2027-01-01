@@ -93,6 +93,10 @@ async fn newest_in(client: &Client, room: &RoomId) -> Vec<(Option<OwnedEventId>,
         .collect()
 }
 
+/// To the second no device knows the other's time, and a device whose clock is a little ahead has the server delete
+/// its messages a little early.
+const NEARLY: u64 = 10_000;
+
 /// When the newest message was written that disappeared from a chat by itself. One that somebody took
 /// back before its end never did.
 pub(crate) async fn last_that_ended(room: &Room) -> Option<u64> {
@@ -106,8 +110,7 @@ pub(crate) async fn last_that_ended(room: &Room) -> Option<u64> {
             None => None,
         };
         let deleted_at = times.and_then(|times| times["deleted_at"].as_u64());
-        // To the second no device knows the other's time.
-        let was_taken_back = deleted_at.is_some_and(|at| crate::clock::here(at) + 10_000 < end);
+        let was_taken_back = deleted_at.is_some_and(|at| crate::clock::here(at) + NEARLY < end);
         if !was_taken_back {
             return Some(sent);
         }
@@ -194,7 +197,13 @@ async fn how_long(room: &Room, item: &Value, lasts: &mut Option<Option<u64>>) ->
 async fn times_of(room: &Room, id: &EventId) -> Option<Value> {
     let event = on_this_device(room, id).await?;
     let unsigned = event.raw().get_field::<Value>("unsigned").ok()??;
-    let deleted_at = unsigned["redacted_because"]["origin_server_ts"].as_u64()?;
+    let because = &unsigned["redacted_because"];
+    let deleted_at = because["origin_server_ts"].as_u64()?;
+    // This device emptied its own copy, by its own clock. Everything else has the server's time.
+    let deleted_at = match because["event_id"] == json!("$emptied") {
+        true => crate::clock::at_the_server(deleted_at),
+        false => deleted_at,
+    };
     let at = event.raw().get_field::<u64>("origin_server_ts").ok()??;
     Some(json!({ "at": at, "deleted_at": deleted_at }))
 }
@@ -234,7 +243,7 @@ fn guess(item: &Value, lasts: Option<u64>) -> Option<u64> {
     let end = item["at"]
         .as_u64()?
         .checked_add(lasts?.checked_mul(1000)?)?;
-    (item["deleted_at"].as_u64()? >= end).then_some(end)
+    (item["deleted_at"].as_u64()? + NEARLY >= end).then_some(end)
 }
 
 #[cfg(test)]
@@ -246,6 +255,7 @@ mod tests {
         let deleted = |at: u64| json!({ "kind": "deleted", "at": 1_000, "deleted_at": at });
         assert_eq!(guess(&deleted(31_500), Some(30)), Some(31_000));
         assert_eq!(guess(&deleted(20_000), Some(30)), None);
+        assert_eq!(guess(&deleted(27_000), Some(30)), Some(31_000));
         assert_eq!(guess(&deleted(99_000), None), None);
         assert_eq!(guess(&json!({ "at": 1_000 }), Some(30)), None);
     }

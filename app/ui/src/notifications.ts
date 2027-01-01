@@ -215,7 +215,7 @@ function follow(room: string) {
 
 /** A call fills the screen, and says only what is written in its own chat. */
 const behindCall = (room: RoomSummary) => call.get()?.small === false && call.get()!.room !== room.id
-const isForNow = (room: RoomSummary, own = false) => !room.muted && (own || !room.preview?.own) && room.preview?.content.kind !== 'blocked' && !(inView() && openRoom.get() === room.id && !isCovered() && !behindCall(room))
+const isForNow = (room: RoomSummary, own = false) => !room.muted && (own || !room.preview?.own) && !['blocked', 'disappeared'].includes(room.preview?.content.kind ?? '') && !(inView() && openRoom.get() === room.id && !isCovered() && !behindCall(room))
 
 /** How long a chat that was just heard keeps still. After that the newest message speaks for all that came meanwhile. */
 const PAUSE = 4000

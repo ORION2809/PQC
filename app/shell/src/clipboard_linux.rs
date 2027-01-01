@@ -8,13 +8,17 @@ use gtk::{Clipboard, TargetEntry, TargetFlags, gdk};
 /// What KDE's Klipper asks for, and others by now.
 const HINT: &str = "x-kde-passwordManagerHint";
 
-/// A picture that was copied, like a screenshot, as a PNG.
-pub fn picture() -> Option<Vec<u8>> {
-    let clipboard = Clipboard::get(&gdk::SELECTION_CLIPBOARD);
-    if !clipboard.wait_is_image_available() {
-        return None;
-    }
-    clipboard.wait_for_image()?.save_to_bufferv("png", &[]).ok()
+/// More points than any screen has. Making a PNG of them would hold the window up.
+const MOST: i64 = 64_000_000;
+
+/// A picture that was copied, like a screenshot, as a PNG. On the main thread. The program that it was copied in may
+/// take its time, or never answer, and the window goes on meanwhile.
+pub fn picture(then: impl FnOnce(Option<Vec<u8>>) + 'static) {
+    Clipboard::get(&gdk::SELECTION_CLIPBOARD).request_image(move |_, picture| {
+        let picture =
+            picture.filter(|one| i64::from(one.width()) * i64::from(one.height()) <= MOST);
+        then(picture.and_then(|picture| picture.save_to_bufferv("png", &[]).ok()));
+    });
 }
 
 /// False if the system didn't take it.

@@ -3,7 +3,7 @@ import { memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo,
 import { Avatar, Button, Dots, Empty, holdsWindow, IconButton, layers, Mark, measured, useEarly, useMatches } from '../parts/basics'
 import { Boundary } from '../parts/Boundary'
 import { Composer, type Editing } from '../parts/Composer'
-import { Busy, type Called, MessageRow, Note } from '../parts/Message'
+import { Busy, type Called, copy, MessageRow, Note } from '../parts/Message'
 import { isThereToo, call, joinCall, pressesCall, setCamera } from '../call'
 import { listen, run, words } from '../engine'
 import { countsAsUnread, gist, inOneLine, isBubble, people, day, keysOf, withDays, OVER, shortName, shownState, exactly, counted } from '../format'
@@ -250,7 +250,7 @@ function OpenChat({ room }: { room: RoomSummary }) {
           <Timeline room={room} details={details} items={chat.items} sure={chat.sure} told={chat.told ?? 0} atStart={chat.atStart} writable={writable} me={me} nameOf={nameOf} called={called} same={same} timer={info?.disappearing} onEdit={setEditing} />
         )}
         {room.over ? (
-          <p ref={measured} className="blocked">{OVER} You can read it until you delete it.</p>
+          <Over room={room.id} />
         ) : room.blocked && room.contact ? (
           <Blocked name={room.name} user={room.contact} />
         ) : room.left && room.contact ? (
@@ -294,6 +294,15 @@ function Blocked({ name, user }: { name: string; user: string }) {
 }
 
 /** Nobody would read what is written here. It goes along into the new chat. */
+/** What somebody had begun to write goes nowhere any more, and it can have been a lot. */
+function Over({ room }: { room: string }) {
+  useOne(leftOver, room)
+  const words = draftOf(room).trim()
+  return (
+    <p ref={measured} className="blocked">{OVER} You can read it until you delete it.{words && <> <button type="button" className="link" onClick={() => copy(words)}>Copy what you had begun to write</button></>}</p>
+  )
+}
+
 function Left({ room, contact }: { room: RoomSummary; contact: string }) {
   const [busy, setBusy] = useState(false)
   return (
@@ -843,6 +852,7 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
     // Whoever writes wants to see it.
     if (wrote && last.state !== 'sent') {
       wantedEvent.set(null)
+      onceBack.current = null
       jumping.current?.abort()
       setAtEnd(true)
     } else if (news.length) setMissed((count) => count + news.length)
@@ -996,6 +1006,7 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
   /** To the first new one that nobody has got to yet, or else to the end. */
   const down = () => {
     wantedEvent.set(null)
+    onceBack.current = null
     // The press before this one, or a quote that was tapped just now, would take them back up. So would older ones that come.
     jumping.current?.abort()
     setUnsure(false)
@@ -1054,6 +1065,8 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
   useEffect(() => {
     if (!wanted) return void (began.current = null)
     onceBack.current = null
+    // A quote that was tapped a moment ago would take them back.
+    jumping.current?.abort()
     const quietly = back.current?.event === wanted
     const at = shown.findIndex((item) => item.event === wanted)
     if (at >= 0) {
@@ -1171,7 +1184,7 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
       <Busy.Provider value={busy}><div className="timeline" ref={box} onScroll={onScroll} tabIndex={0} role="log" aria-live="off" aria-label="Messages">
         <div className="timeline-inner">
           {/* It turns only while someone can see it: an animation costs battery, also out of sight. */}
-          {atStart && start === 0 ? <Beginning room={room} /> : <span className={`older ${outOfSight ? 'spinner still' : 'spinner'}`} role="status" aria-label={outOfSight ? undefined : 'Loading older messages'} />}
+          {atStart && start === 0 ? <Beginning room={room} /> : <span className={`older ${outOfSight || pauses ? 'spinner still' : 'spinner'}`} role="status" aria-label={outOfSight ? undefined : pauses ? 'Scroll up for older messages' : 'Loading older messages'} />}
           {withThoseAside(drawn.map((item, place) => {
             const index = start + place
             if (item.kind === 'day') return <Day key={item.id} at={item.at} away={between(absent, shown[index - 1], shown[index + 1])} />

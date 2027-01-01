@@ -198,6 +198,11 @@ function saveDraft(room: string) {
   })
 }
 /** What was typed in the last moment and isn't saved yet. Whoever takes it here saves it. */
+/** The words under files that wait to be sent. The files go with the lock, and the words are somebody's work. */
+export function captionsStay() {
+  for (const [room, { caption }] of unsentFiles) if (caption.trim()) (keepDraft(room, [draftOf(room), caption.trim()].filter(Boolean).join('\n')), captionsKept = true)
+}
+let captionsKept = false
 export function unsaved() {
   if (!saving) {
     // Or these came while older words were still being saved, and would have been the next.
@@ -355,7 +360,7 @@ app.subscribe(() => {
   }
   if (shut()) shutBy = phase === 'locked' ? 'the app locked' : 'the server ended your session'
   phaseBefore = phase
-  if (phase === 'ready' && leftByLock) say(`${leftByLock === 1 ? 'One file wasn’t' : `${leftByLock} files weren’t`} sent, because ${shutBy}. Choose ${leftByLock === 1 ? 'it' : 'them'} again.`, 'error')
+  if (phase === 'ready' && leftByLock) say(`${leftByLock === 1 ? 'One file wasn’t' : `${leftByLock} files weren’t`} sent, because ${shutBy}. Choose ${leftByLock === 1 ? 'it' : 'them'} again.${captionsKept ? ' What you wrote with it is in the text box.' : ''}`, 'error')
   if (phase === 'ready' && voicesLeft) say(voicesLeft === 1 ? `A voice message wasn’t sent, because ${shutBy}.` : `${voicesLeft} voice messages weren’t sent, because ${shutBy}.`, 'error')
   if (phase === 'ready' && changesLeft) say(`A message still says what it said before: ${shutBy} before your change was saved.`, 'error')
   if (phase === 'ready' && forwardsLeft) say(`${forwardsLeft === 1 ? 'A message wasn’t' : `${forwardsLeft} messages weren’t`} forwarded, because ${shutBy}.`, 'error')
@@ -366,6 +371,7 @@ app.subscribe(() => {
   if (phase === 'ready') sayTried()
   if (phase === 'ready' || phase === 'signed_out') {
     leftByLock = voicesLeft = changesLeft = forwardsLeft = invitesLeft = 0
+    captionsKept = false
     savesLeft = []
     passwordWords = ''
     choosing = false

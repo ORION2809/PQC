@@ -533,7 +533,13 @@ impl Engine {
                     if !may_oneself(&room, &newest_roles(&room).await?, DISAPPEARING).await {
                         return Err(Error::new("forbidden", NOT_YOURS_TO_CHANGE));
                     }
-                    timer::set(&room, seconds).await?;
+                    if let Err(error) = timer::set(&room, seconds).await {
+                        // The word may have got through without an answer. Then it holds, and the chat says so a bit later.
+                        if error.may_have_worked() {
+                            active.spawn(time_it_as_signed(room.clone(), seconds));
+                        }
+                        return Err(error);
+                    }
                     // From here on it holds. So this doesn't fail any more: the server hears of it as
                     // soon as it can, and then the chat says it too.
                     let setting = json!({ "seconds": seconds });
@@ -751,7 +757,14 @@ impl Engine {
             }
             "people.search" => {
                 let Query { query } = parse(args)?;
-                let query = query.trim();
+                // A keyboard for Chinese or Japanese has wide signs. And many write it like a mail address.
+                let query = query.trim().replace('＠', "@").replace('：', ":");
+                let own = client.user_id().map(|own| own.server_name().to_string());
+                let like_mail = query.split_once('@').filter(|(name, server)| {
+                    !name.is_empty() && own.as_deref() == Some(&*server.to_lowercase())
+                });
+                let like_mail = like_mail.map(|(name, server)| format!("@{name}:{server}"));
+                let query = like_mail.as_deref().unwrap_or(&query);
                 let mut people: Vec<Value> = Vec::new();
                 let mut more = false;
                 if let Some(user) = address(query) {

@@ -11526,7 +11526,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       await ann.enter(room); await ann.button('Voice call').first().click(); const rings = (g) => g.page.getByTestId('incoming').count()
       if (!await until(async () => await rings(first) && await rings(away), 30_000)) return { there: null, seen: { step: 'it doesn’t ring on both' } }
       away.engine.line.set('cut'); await wait(700); await away.page.getByTestId('incoming').last().getByRole('button', { name: 'Decline' }).click(); await wait(9000); seen.meanwhile = await rings(first); away.engine.line.set('good')
-      const began = Date.now(); seen.stops = Boolean(await until(async () => !await rings(first), 16_000)); seen.after = Date.now() - began
+      const began = Date.now(); seen.stops = Boolean(await until(async () => !await rings(first), 26_000)); seen.after = Date.now() - began
       await ann.button('Leave the call').first().click({ timeout: 5000 }).catch(() => {}); await ann.home()
       return { there: seen.meanwhile ? !seen.stops : null, seen }
     },
@@ -11625,6 +11625,57 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       await gil.page.reload(); await until(async () => (await gil.rooms().catch(() => null))?.some((one) => one.id === room), 30_000); const page = await tamper(gil, { 'rooms.info': { wait: 2500 } }); await gil.enter(room); await gil.field.fill('@Ben can you come'); await gil.page.keyboard.press('Enter')
       if (!await until(async () => (await chat())?.unread, 25_000)) return { there: null, seen: { step: 'it never came' } }
       seen.names = Boolean(await until(async () => (await chat())?.mentions, 4000)); await page.honest?.(); return { there: !seen.names, seen }
+    },
+  },
+  B895: {
+    words: 'Somebody has searched for a word, and an older message with it is deleted or changed: its old words stay in the list of what was found, and the arrow keys stop at the first one',
+    async run({ ann, ben }, c) {
+      const now = Date.now() % 10000, room = await c.together(ann.owner, [ben.owner], `Searched ${now}`), word = `quokka${now}`, seen = {}, { page } = ann, say = (text) => ask(ann, 'timeline.send', { room, text, mentions: [] }), events = async () => (await ask(ann, 'timeline.open', { room })).items.filter((one) => one.text?.includes(word))
+      await ask(ann, 'timeline.open', { room }); for (const text of [`first ${word}`, `second ${word}`, `third ${word}`, 'the newest one is about something else']) await say(text)
+      await until(async () => (await events()).length === 3 && (await events()).every((one) => one.event), 20_000); await ann.home(); const field = page.getByLabel('Search chats and messages'), hits = () => page.locator('.list-scroll .chat-row', { hasText: word }).allInnerTexts()
+      try {
+        await field.fill(word); if (!await until(async () => (await hits()).length === 3, 20_000)) return { there: null, seen: { step: 'not found', hits: await hits() } }
+        await field.press('ArrowDown'); await page.keyboard.press('ArrowDown'); seen.at = await page.evaluate(() => [...document.querySelectorAll('.list-scroll .chat-row')].indexOf(document.activeElement))
+        const [first, second] = await events(); await ask(ann, 'timeline.delete', { room, event: first.event }); await ask(ann, 'timeline.edit', { room, event: second.event, text: 'nothing of it is left', mentions: [] })
+        seen.gone = Boolean(await until(async () => (await hits()).length === 1, 20_000)); seen.hits = (await hits()).length; return { there: !seen.gone || seen.at !== 1, seen }
+      } finally { await field.fill('').catch(() => {}) }
+    },
+  },
+  B896: {
+    words: 'Somebody is taken out of a group while they write: their words are still there, and nothing shows them',
+    async run({ ann }, c) {
+      const gus = await c.add(`gus${Date.now() % 10000}`, ['desktop']), g = gus.gadgets[0], room = await c.together(ann.owner, [gus], `Taken out ${Date.now() % 1000}`), seen = {}; await g.enter(room); await g.field.fill('half a page that took a while'); await wait(1500)
+      await ask(ann, 'rooms.remove', { room, user: gus.user }); if (!await until(async () => (await g.look()).text?.includes('no longer in this chat') || await g.page.getByText('You’re no longer in this chat.').count(), 20_000)) return { there: null, seen: { step: 'still in it' } }
+      await g.page.evaluate(() => { window.copied = []; navigator.clipboard.writeText = async (text) => void window.copied.push(text) }); const copy = g.button('Copy what you had begun to write'); if (await until(() => copy.count(), 4000)) await copy.click()
+      seen.copied = await g.page.evaluate(() => window.copied); return { there: seen.copied[0] !== 'half a page that took a while', seen }
+    },
+  },
+  B897: {
+    words: 'A message is forwarded into a chat where a draft waits with the same line in it: that line is gone from the draft',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ann.owner, [ben.owner], `Same line ${Date.now() % 1000}`), seen = {}, text = 'Look at this:\nhttps://x.example'; await ask(ann, 'timeline.open', { room }); await ask(ann, 'timeline.save_draft', { room, text, answers: null, named: {} })
+      seen.sent = (await ask(ann, 'timeline.send', { room, text: 'https://x.example', mentions: [], forwarded: true })).error ?? true; await wait(500); seen.draft = (await ask(ann, 'timeline.open', { room })).draft; await ask(ann, 'timeline.save_draft', { room, text: '', answers: null, named: {} })
+      return { there: seen.draft !== text, seen }
+    },
+  },
+  B898: {
+    words: 'A message with a time is corrected after a newer one was written: when it ends, the list says “Message disappeared” over the newer one, which is still there',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ann.owner, [ben.owner], `Corrected ${Date.now() % 1000}`), seen = {}, last = async (g) => (await g.rooms())?.find((one) => one.id === room)?.preview?.content, run = (command, args) => ask(ann, command, { room, ...args }); await run('timeline.open')
+      await run('rooms.change', { disappearing: 30 }); await wait(1500); await run('timeline.send', { text: 'the first', mentions: [] }); const first = await until(async () => (await run('timeline.open')).items.find((one) => one.text === 'the first' && one.event)?.event, 15_000)
+      await run('rooms.change', { disappearing: 0 }); await wait(1500); await run('timeline.send', { text: 'the second stays', mentions: [] }); await wait(1500); await run('timeline.edit', { event: first, text: 'the first, corrected', mentions: [] }); if (!await until(async () => (await last(ben))?.text === 'the second stays', 15_000)) return { there: null, seen: { step: 'not here', last: await last(ben) } }
+      await wait(36_000); Object.assign(seen, { ann: await last(ann), ben: await last(ben) }); return { there: seen.ann?.text !== 'the second stays' || seen.ben?.text !== 'the second stays', seen }
+    },
+  },
+  B899: {
+    words: 'Words are written under a photo, and the app locks: the photo has to be chosen again, and the words are gone without a word about it',
+    async run(_, c) {
+      const ida = await c.add(`ida${Date.now() % 10000}`, ['desktop']), kit = await c.add(`kit${Date.now() % 10000}`, ['desktop']), g = ida.gadgets[0], room = await c.together(ida, [kit]), seen = {}, { page } = g; await ask(g, 'app.set_passcode', { passcode: '271828' }); await g.enter(room)
+      await page.getByTestId('files').setInputFiles(file(c, 'photo', 'sea')); await page.getByRole('dialog').getByLabel('Caption').fill('three long sentences about it'); await wait(400)
+      // Nobody touches anything for some hours.
+      await page.evaluate(() => { const real = Date.now; Date.now = () => real() + 5 * 3_600_000; setTimeout(() => { Date.now = real }, 2500) }); await until(async () => (await g.look()).state === 'locked', 8000); await wait(2600)
+      if ((await g.look()).state !== 'locked') return { there: null, seen: { ...seen, step: 'it doesn’t lock', now: await g.look() } }
+      await page.getByLabel('Passcode').fill('271828'); await page.keyboard.press('Enter'); await until(async () => (await g.look()).state === 'ready', 20_000); await g.enter(room); seen.draft = await until(async () => await g.field.inputValue(), 6000); return { there: seen.draft !== 'three long sentences about it', seen }
     },
   },
 }

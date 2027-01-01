@@ -261,7 +261,7 @@ function Who({ x, y, people, me, called, onClose }: { x: number; y: number; peop
   return <Menu at={{ x, y }} onClose={onClose} entries={all.map(label).map((label) => ({ icon: UserRound, label, run: () => {} }))} />
 }
 
-const copy = (text: string) => navigator.clipboard.writeText(text).then(() => say('Copied'), () => say('That couldn’t be copied.', 'error'))
+export const copy = (text: string) => navigator.clipboard.writeText(text).then(() => say('Copied'), () => say('That couldn’t be copied.', 'error'))
 const linkAt = (target: EventTarget) => {
   const link = (target as Element).closest<HTMLElement>('a[href], .unclear-link')
   return link instanceof HTMLAnchorElement ? link.href : link?.dataset.href
@@ -325,7 +325,7 @@ function linked(text: string, mentions: string[] | undefined, nameOf: (user: str
   const names = users.flatMap((user) => [`@${nameOf(user)}`, `@${shortName(user)}`, `@${then!.get(user) ?? ''}`]).filter((name) => name.length > 1).sort((a, b) => b.length - a.length)
   const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   // “@Jonas” isn't Jo, also when Jonas isn't in the chat. In the east, words stand right behind a name.
-  const named = names.length ? new RegExp(`(${names.map(escape).join('|')})(?!(?![\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}])[\\p{L}\\p{M}\\p{N}])`, 'giu') : null
+  const named = names.length ? new RegExp(`(${names.map((name) => escape(name).replace(/^@/, '[@＠]')).join('|')})(?!(?![\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}])[\\p{L}\\p{M}\\p{N}])`, 'giu') : null
   const marked = (part: string, key: number): ReactNode[] =>
     named && parts.length <= MOST_PARTS && part.split(named).length <= MOST_PARTS ? part.split(named).map((one, index) => (index % 2 ? <span key={`${key} ${index}`} className="mention">{one}</span> : pieces(one))).flat() : pieces(part)
   const whole = unpiled(steady(text))
