@@ -318,8 +318,8 @@ async fn the_server_cant_keep_somebody_in_for_everybody() {
     never_reads(&carol, &room, "Not for Carol").await;
 }
 
-/// The server doesn't take the word that somebody is out, and shows her to Bob as before. Then the next
-/// message says it.
+/// The server doesn't take the word that somebody is out, nor what Alice signs about it, and shows her to Bob as
+/// before. Then the next message says it.
 #[tokio::test(flavor = "multi_thread")]
 async fn each_message_says_who_is_out() {
     let Some(server) = server() else { return };
@@ -352,7 +352,13 @@ async fn each_message_says_who_is_out() {
         hide(answer, &hidden);
     });
     let refuse = |request: &str| {
-        let is_word = request.contains("/send/") || request.contains("/sendToDevice/");
+        let is_word = [
+            "/send/",
+            "/sendToDevice/",
+            "/state/io.github.orion2809.people",
+        ]
+        .iter()
+        .any(|kind| request.contains(kind));
         let no = json!({ "errcode": "M_FORBIDDEN", "error": "No" });
         is_word.then_some((403, no))
     };
