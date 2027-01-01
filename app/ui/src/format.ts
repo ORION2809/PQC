@@ -1,4 +1,4 @@
-import { UNSEEN, unpiled } from './names'
+import { passesForMore, UNSEEN, unpiled } from './names'
 import type { Content, FileInfo, Keys, Person } from './types'
 
 /**
@@ -211,9 +211,13 @@ export function membershipOfMany(change: string | undefined, who: string[], by: 
   return change === 'Invited' ? `${by} invited ${names}` : change === 'Left' ? `${names} left` : `${names} joined`
 }
 
-/** With the address, since anyone can take any name. */
+/** What somebody is called now, by their own word. */
+export const renamed = (user: string, before: string | null, now: string) =>
+  passesForMore(now) ? `${user} changed their name` : `${before && !passesForMore(before) ? before : shortName(user)} is now called ${now} (${user})`
+
+/** With the address, since anyone can take any name. One that is a whole sentence isn't quoted. */
 export function profileChange({ person = '', person_name }: Content): string {
-  return person_name ? `${shortName(person)} is now called ${person_name} (${person})` : `${person} changed their name`
+  return person_name && !passesForMore(person_name) ? `${shortName(person)} is now called ${person_name} (${person})` : `${person} changed their name`
 }
 
 const STATE_WORDS: Record<string, string> = {

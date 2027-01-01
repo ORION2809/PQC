@@ -488,7 +488,7 @@ pub(crate) async fn in_chat(
     Ok(Withheld {
         not_the_only_one: twice(events, &changed),
         other_words: other,
-        renamed: names::renamed(room, events).await?,
+        renamed: names::renamed(room, events, |user| blocked.get(user) == Some(&u64::MAX)).await?,
         missing,
         late: late(&all),
         moved: moved(&all),

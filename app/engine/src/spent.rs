@@ -376,7 +376,14 @@ impl Active {
             let here = self.client.get_room(&room);
             let gone = match here.map(|room| room.state()) {
                 // They came. What its messages need is looked at like that of every chat.
-                Some(RoomState::Joined | RoomState::Left | RoomState::Banned) => keys,
+                Some(RoomState::Joined) => keys,
+                Some(RoomState::Left | RoomState::Banned) => {
+                    // One that is being turned down right now goes from the list in a moment, and its keys count on.
+                    match self.client.get_room(&room) {
+                        Some(there) if crate::gone::has_messages(&there).await => keys,
+                        _ => continue,
+                    }
+                }
                 // It may keep them for good, and they can still accept.
                 Some(RoomState::Invited) if kept.is_none() => continue,
                 _ => {

@@ -117,6 +117,28 @@ const OFFICIAL: [&str; 9] = [
     "Help",
 ];
 
+/// The app's own words about somebody.
+const SAID: [&str; 10] = [
+    "Joined",
+    "Left",
+    "Removed",
+    "Invited",
+    "Added",
+    "Blocked",
+    "Deleted",
+    "Verified",
+    "Admin",
+    "Encrypted",
+];
+/// What stands between several names, and the signs of a check mark.
+const BETWEEN: &str = ",;•|،؛、，；✓✔✅☑🗸";
+
+/// Whether a name holds such a thing. In “约翰·史密斯” and “Gal·la” the dot is a part of it.
+fn says_more(name: &str) -> bool {
+    let is_said = |word: &str| word == "·" || SAID.iter().any(|said| fold(said) == fold(word));
+    name.contains(|one| BETWEEN.contains(one)) || name.split_whitespace().any(is_said)
+}
+
 /// Whether a name looks like a whole sentence. The lines about who came and went would say something else with it.
 fn is_sentence(name: &str) -> bool {
     let words: Vec<_> = name.split_whitespace().collect();
@@ -138,6 +160,7 @@ fn is_sentence(name: &str) -> bool {
 /// The same as on the page, where every name comes without what nobody sees.
 fn tidied(name: &str) -> String {
     let letters = name.chars().take(1000);
+    let letters = letters.map(|one| if one.is_control() { ' ' } else { one });
     let letters = letters.filter(|one| one.is_whitespace() || !is_unseen(*one));
     letters
         .collect::<String>()
@@ -164,6 +187,11 @@ pub(crate) fn sounds_official(username: &str) -> bool {
 
 /// Whether a name looks like nothing, like an address, like the app or its operator, or like a whole sentence.
 pub(crate) fn passes_for_more(name: &str) -> bool {
+    passes_for_more_as_a_group(name) || says_more(&tidied(name))
+}
+
+/// The same for the name of a group: “Mum, Dad & me” is a usual one.
+pub(crate) fn passes_for_more_as_a_group(name: &str) -> bool {
     let name = &*tidied(name);
     let is_address = name.starts_with('@')
         || name

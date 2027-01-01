@@ -26,6 +26,7 @@ import { app, attempt, identities, kept, ringing, say, Store, rooms } from './st
 import { shortName } from './format'
 import { beside, type Key, older, userOf, withKey } from './keys'
 import { twins } from './names'
+import { sameNames, whose } from './whose'
 import { askNobodyElse, sendEvenly, Voices } from './quiet'
 import { headsetAllowed, headsetWaited, inView, LINUX } from './system'
 import type { Ringing, RoomInfo, RoomSummary } from './types'
@@ -73,8 +74,12 @@ export type Call = {
   screen: boolean
   seats: Seat[]
   small: boolean
+  /** Which one this is, where another chat is called the same or the name passes for more. */
+  address?: string
   /** Somebody in the call, or whoever has a device of this person, is connected with one that isn't shown. */
   unseen?: boolean
+  /** The chat is out of reach for so long that this device sends with a key that nobody has. */
+  unheard?: boolean
 }
 
 sendEvenly()
@@ -281,8 +286,10 @@ listen('calls.rings_nowhere', ({ ring: which }: { ring: string }) => {
   ringsNowhere = which
   nobodyHearsIt()
 })
-listen('calls.cut_off', ({ call: cut }: { call: string }) => {
-  if (call.get()?.call === cut) say('Nacre can’t reach the chat, so nobody can hear you until it can.', 'error')
+listen('calls.cut_off', ({ call: cut, over }: { call: string; over?: boolean }) => {
+  if (call.get()?.call !== cut) return
+  call.set((now) => now && { ...now, unheard: !over })
+  if (!over) say('Nacre can’t reach the chat, so nobody can hear you until it can.', 'error')
 })
 listen('calls.removed', ({ room }: { room: string }) => {
   if (call.get()?.room !== room) return
@@ -330,6 +337,7 @@ function sound(room: Room) {
   for (const person of room.remoteParticipants.values()) {
     // Nobody is heard in the middle of a phone call.
     person.setVolume(onPhone ? 0 : 1)
+    person.setVolume(onPhone ? 0 : 1, Track.Source.ScreenShareAudio)
     for (const { track, isEncrypted } of person.audioTrackPublications.values()) {
       if (!track) continue
       const play = isEncrypted && belongs(person)
@@ -479,9 +487,15 @@ function look() {
       // While they are being switched on, what counts is what the person wants.
       mic: starting || remakes() ? wanted.mic : isHeard(room),
       camera: starting || remakes() ? wanted.camera : isSeen(room),
-      screen: isShared(room),
+      screen: remakes() ? shared.some(({ track }) => track.readyState === 'live') : isShared(room),
     }
   })
+}
+
+/** Where another chat is called the same, or the name passes for more than that. */
+export function addressOf(chat: Pick<RoomSummary, 'id' | 'contact'>) {
+  const all = rooms.get() ?? []
+  return sameNames(all).has(chat.contact ?? chat.id) ? whose(all.find((one) => one.id === chat.id)) : undefined
 }
 
 type Chat = Pick<RoomSummary, 'id' | 'name' | 'avatar' | 'direct' | 'contact'>
@@ -548,7 +562,7 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
   ring = answers?.event ?? null
   right = null
   declined = null
-  call.set({ room: chat.id, name: chat.name, avatar: chat.avatar, direct: chat.direct, contact: chat.contact, names: {}, calls: rings && !answers, call: '', status: 'connecting', since: null, mic, camera: video, screen: false, seats: [], small })
+  call.set({ room: chat.id, name: chat.name, avatar: chat.avatar, direct: chat.direct, contact: chat.contact, names: {}, calls: rings && !answers, call: '', status: 'connecting', since: null, mic, camera: video, screen: false, seats: [], small, address: addressOf(chat) })
   try {
     await before
     if (over()) return
@@ -916,6 +930,8 @@ async function connect(ticket: Ticket) {
     if (live?.room !== room) return track.stop()
     live.sent.add(track)
     if ((track.source === Track.Source.Microphone && !wanted.mic) || (track.source === Track.Source.Camera && !wanted.camera)) track.mediaStreamTrack.enabled = false
+    // The person stopped it while a new connection was about to share it again.
+    if (SCREEN.includes(track.source) && !shared.length) track.stop()
   })
   // The system can keep the microphone or the camera to itself, for example for a phone call or with a key of the laptop.
   room.on(RoomEvent.LocalTrackPublished, ({ track }) => {
@@ -988,7 +1004,8 @@ async function connect(ticket: Ticket) {
       const index = /missing key at index (\d+)/.exec(error.message)?.[1]
       // With a newer key at hand this is over in a moment, when its sender starts to use it.
       const newer = known.some((one) => one.identity === participant.identity && (one.index - Number(index) + 16) % 16 < 8)
-      if (index && !newer) void askFor(participant.identity)
+      // Without a number the key is there, and it's the wrong one: an older one had the same number.
+      if (!newer) void askFor(participant.identity)
       // A new key may still be on its way. Look again a little later.
       setTimeout(() => { live?.undecodable.delete(participant.identity); look() }, 3000)
       look()
@@ -1464,6 +1481,8 @@ async function shareAgain(room: Room) {
     const again = () => room.localParticipant.publishTrack(track.clone(), { source })
     await again().catch(async () => { await wait(1000); if (live?.room === room && track.readyState === 'live') await again() }).catch((error) => console.warn('Sharing again failed', error))
   }
+  // Stopped meanwhile. Nothing of it goes out, but the others would still see a dark picture.
+  if (!shared.length && live?.room === room) await room.localParticipant.setScreenShareEnabled(false).catch(() => {})
 }
 
 export const canShareScreen = Boolean(navigator.mediaDevices?.getDisplayMedia) && !/Android|iPhone|iPad/.test(navigator.userAgent)

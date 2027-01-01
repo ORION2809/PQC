@@ -372,7 +372,8 @@ impl SharingView<'_> {
 
 /// How much to add to the payload of a message, so that its length says little:
 /// up to the next 256 bytes, and for a long one up to the next eighth of its
-/// size. The longest ones all have the same.
+/// size. The longest ones all have the same, and so have all short ones: a
+/// reaction, an answer and a change say more than the words that someone types.
 #[cfg(feature = "post-quantum")]
 fn padding(length: usize) -> usize {
     /// What the field itself takes: its name, its quotes, the colon and the comma.
@@ -380,10 +381,14 @@ fn padding(length: usize) -> usize {
     /// An event can have 64 KB, and the encryption makes it a third longer.
     const LONG: usize = 40_000;
     const LONGEST: usize = 46_400;
+    const SHORTEST: usize = 1536;
 
     let length = length + FIELD;
     if length > LONG {
         return LONGEST.saturating_sub(length);
+    }
+    if length < SHORTEST {
+        return SHORTEST - length;
     }
     // At least one, because the field is left out when it's empty.
     let step = (length.next_power_of_two() / 8).max(256);

@@ -19,6 +19,7 @@ what it leaves:
 
 import json
 import shutil
+import sys
 import time
 
 import psycopg2
@@ -105,6 +106,7 @@ with link, link.cursor() as at:
         )
 
 link.autocommit = True
+is_held_back = False
 with link.cursor() as at:
     # A table that is made anew keeps what was deleted for whoever began to read before that. So they
     # finish first, which takes Synapse moments, and nothing here holds them up.
@@ -113,14 +115,16 @@ with link.cursor() as at:
     for _ in range(120):
         at.execute(
             "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()"
-            " AND pid <> pg_backend_pid() AND age(backend_xmin) > age(%s::text::xid8::xid)",
+            " AND pid <> pg_backend_pid() AND greatest(age(backend_xmin), age(backend_xid)) > age(%s::text::xid8::xid)"
+            # PostgreSQL's own sweeping holds nothing back.
+            " AND pid NOT IN (SELECT pid FROM pg_stat_progress_vacuum)",
             (here,),
         )
         if not at.fetchone()[0]:
             break
         time.sleep(1)
     else:
-        print("nacre-forget: something reads for very long, so part of what was deleted stays in the files until tomorrow")
+        is_held_back = True
     for table in (
         "event_json", "events", "device_inbox", "local_media_repository", "devices", "user_daily_visits",
         "room_memberships", "open_id_tokens", "user_ips", "current_state_delta_stream", "state_events",
@@ -141,3 +145,6 @@ with link.cursor() as at:
             except (psycopg2.errors.QueryCanceled, psycopg2.errors.LockNotAvailable):
                 print(f"nacre-forget: {table} isn't swept tonight")
 print(f"nacre-forget: emptied {shells} last messages, dropped {waiting} that waited too long and {former} old notes about calls and groups")
+if is_held_back:
+    # It counts as failed, so nacre-check says so.
+    sys.exit("nacre-forget: something reads the database for very long, so part of what was deleted stays in its files until tomorrow")

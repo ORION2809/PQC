@@ -7,7 +7,7 @@ import { Composer, type Editing } from '../parts/Composer'
 import { Busy, type Called, copy, MessageRow, Note } from '../parts/Message'
 import { isThereToo, call, joinCall, pressesCall, setCamera } from '../call'
 import { code, listen, run, words } from '../engine'
-import { countsAsUnread, gist, inOneLine, isBubble, people, day, keysOf, withDays, OVER, shortName, shownState, exactly, counted } from '../format'
+import { countsAsUnread, gist, inOneLine, isBubble, people, day, keysOf, withDays, OVER, renamed, shortName, shownState, exactly, counted } from '../format'
 import { twins } from '../names'
 import { goesInOrOut, howCallsEnded } from '../ended'
 import { inView, isCovered, isHere, OPEN_WINDOWS, PHONE, RETURNED } from '../system'
@@ -358,7 +358,7 @@ type Withheld = {
   moved: string[]
   not_the_only_one: { event: string; changes?: string | null }[]
   other_words: { event: string; by: string }[]
-  renamed: { user: string; before: string; now: string; at: number }[]
+  renamed: { user: string; before_name: string | null; now_name: string; at: number }[]
 }
 
 /** Where the server kept something to itself, or for a while. Asked a little after the last news, when what belongs together is here. */
@@ -390,7 +390,7 @@ function leftOutBefore(shown: Item[], atStart: boolean, { at }: Missing) {
 
 /** New names that the server has no line for. */
 function Renamed({ all }: { all: Withheld['renamed'] }) {
-  return all.map(({ user, before, now }) => <div key={user} className="note" data-testid="renamed"><bdi>{before}</bdi> is now called <bdi>{now}</bdi> ({user})</div>)
+  return all.map(({ user, before_name, now_name }) => <div key={user} className="note" data-testid="renamed">{renamed(user, before_name, now_name)}</div>)
 }
 
 function LeftOut({ all, me, called }: { all: Missing[]; me: string; called: Called }) {

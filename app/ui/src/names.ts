@@ -58,9 +58,12 @@ export const fold = remembered((name: string) =>
 /** What the app and whoever runs the server are called. */
 const OFFICIAL = new Set(['You', 'Support', 'Admin', 'Administrator', 'Moderator', 'System', 'Server', 'Security', 'Help'].map(fold))
 const NACRE = fold('Nacre')
+/** The app's own words about somebody, what stands between several names, and the signs of a check mark. */
+const SAID = new Set(['Joined', 'Left', 'Removed', 'Invited', 'Added', 'Blocked', 'Deleted', 'Verified', 'Admin', 'Encrypted'].map(fold))
+const BETWEEN = /[,;•|،؛、，；✓✔✅☑🗸]/u
 /** A name that looks like nothing, like an address, like the app or its operator, or like a whole sentence: the lines
  *  about who came and went would say something else. */
-export const passesForMore = remembered((name: string): boolean => {
+const passesAsAGroup = remembered((name: string): boolean => {
   const plain = plainName(name)
   const all = fold(name)
   if (!all || OFFICIAL.has(all) || /^@|@.*:/.test(plain) || [...plain].length > 40 || (plain.match(/["“”„]/g)?.length ?? 0) > 1 || plain.includes('。')) return true
@@ -74,12 +77,20 @@ export const passesForMore = remembered((name: string): boolean => {
   })
 })
 
-type Named = { user: string; name: string }
+/** People with “left” or a comma in their name, too. “Mum, Dad & me” is a usual one for a group, and in “约翰·史密斯” the
+ *  dot is a part of it. */
+export const passesForMore = (name: string): boolean => passesAsAGroup(name) || saysMore(name)
+const saysMore = remembered((name: string): boolean => {
+  const plain = plainName(name)
+  return BETWEEN.test(plain) || plain.split(/\s+/).some((word) => word === '·' || SAID.has(fold(word)))
+})
+
+type Named = { user: string; name: string; group?: boolean }
 /** People whose name someone else has too, or whose name passes for more than that. Theirs is shown with their address. */
 export function twins(people: Named[]): Set<string> {
   const by = new Map<string, Set<string>>()
   for (const { user, name } of people) by.set(fold(name), (by.get(fold(name)) ?? new Set()).add(user))
-  return new Set(people.filter(({ name }) => by.get(fold(name))!.size > 1 || passesForMore(name)).map(({ user }) => user))
+  return new Set(people.filter(({ name, group }) => by.get(fold(name))!.size > 1 || (group ? passesAsAGroup : passesForMore)(name)).map(({ user }) => user))
 }
 
 /** Where a link really goes, when its text could make someone think of another place. */
@@ -343,6 +354,9 @@ export function mentionedIn(text: string, picked: Called[], people: Called[]): s
     if (/[\p{L}\p{M}\p{N}]$/u.test(before) && !ENDS_CLOSE.test(before)) continue
     const name = names.find((one) => lower.startsWith(one, at + 1) && ends(one, lower.slice(at + 1 + one.length, at + 7 + one.length)))
     whose.get(name ?? '')?.forEach((user) => found.add(user))
+    // Somebody can be called “Ann, can you”. Whoever was picked hears of it all the same.
+    const also = name && !chosen.has(name) && names.find((one) => chosen.has(one) && name.startsWith(one) && /^[^\p{L}\p{M}\p{N}\s]/u.test(name.slice(one.length)))
+    if (also) whose.get(also)!.forEach((user) => found.add(user))
   }
   return [...found]
 }

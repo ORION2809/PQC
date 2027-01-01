@@ -1,7 +1,7 @@
 // What only the app in its own window on Linux does: the number of unread messages in the taskbar, and a key
 // storage that doesn't have the key of what is here. Run it with a screen, like `xvfb-run`, and NACRE_APP as
 // the app built with the feature `test-driver`, under `dbus-run-session`.
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -90,7 +90,17 @@ await wait(1500)
 await until(async () => (await page('window.stays')) === 1, 'F5 doesn’t start the page again')
 // The system ends the page when the memory runs out.
 await wait(1000)
-execFileSync('pkill', ['-KILL', '-P', String(app.pid), '-f', 'WebKitWebProcess'])
+// In its sandbox it's the child of a child.
+const all = execFileSync('ps', ['-eo', 'pid=,ppid=,args='], { encoding: 'utf8' }).trim().split('\n').map((line) => line.trim().split(/\s+/))
+const family = [String(app.pid)]
+for (const id of family) family.push(...all.filter(([, parent]) => parent === id).map(([one]) => one))
+const pages = all.filter(([id, , program]) => family.includes(id) && program.endsWith('/WebKitWebProcess')).map(([id]) => Number(id))
+if (!pages.length) throw new Error('There’s no process of the page')
+const canShut = spawnSync('bwrap', '--ro-bind / / --proc /proc --dev /dev --unshare-pid --unshare-uts --unshare-net true'.split(' ')).status === 0
+const isShut = all.every(([id, parent]) => !pages.includes(Number(id)) || parent !== String(app.pid))
+if (canShut !== isShut) throw new Error(`The page ${isShut ? 'runs' : 'doesn’t run'} in a sandbox`)
+console.log(`ok   the page runs ${isShut ? 'in a sandbox' : 'without a sandbox, because this system has none'}`)
+pages.forEach((id) => process.kill(id, 'SIGKILL'))
 await until(async () => (await page('String(window.stays) + document.body.innerText'))?.startsWith?.('undefined'), 'a page that is gone comes back by itself')
 await says('I already have an account')
 await stop()

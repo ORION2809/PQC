@@ -2599,6 +2599,19 @@ async fn call_keys_go_to_the_people_in_the_call_and_change() {
         );
     }
     assert_ne!(bobs, alices);
+    // Alice has spoken with that key while nobody else was there. Whoever comes now gets another one.
+    let mut carol = carol;
+    carol.events = carol.engine.events();
+    carol.run("calls.join", json!({ "room": room })).await;
+    let got = carol
+        .event("calls.key", |e| fresh_key(e, alices).is_some())
+        .await;
+    assert_ne!(
+        fresh_key(&got, alices).unwrap().1,
+        newest,
+        "Carol could open what was said before she came"
+    );
+    carol.run("calls.leave", json!({})).await;
     alice_again.run("calls.leave", json!({})).await;
     carol
         .until(

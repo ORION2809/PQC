@@ -18,6 +18,7 @@ import re
 import secrets
 import time
 
+import attr
 import nacl.signing
 from canonicaljson import encode_canonical_json
 from synapse.api.errors import InteractiveAuthIncompleteError
@@ -303,6 +304,8 @@ class Events:
         self.claimed = {}
         # Which ones were used before that, nobody knows.
         self.began = int(time.time())
+        # What was there when somebody signed in with an app that doesn't say which device it is.
+        self.nameless = {}
         self.noting = Linearizer(name="nacre_sign_ins", clock=api._hs.get_clock())
         self.guessing = Linearizer(name="nacre_guesses", clock=api._hs.get_clock())
         self.starting_over = Linearizer(name="nacre_identities", clock=api._hs.get_clock())
@@ -352,6 +355,8 @@ class Events:
         LoginRestServlet.__init__ = also_by_network
         for one in (RoomMessageListRestServlet, RoomEventServlet, RoomEventContextServlet, RelationPaginationServlet, ThreadsServlet):
             one.on_GET = self.only_who_is_in(one.on_GET)
+        syncs = api._hs.get_sliding_sync_handler()
+        self.room_for_sync, syncs.get_room_sync_data = syncs.get_room_sync_data, self.nothing_of_an_invitation
         self.members = api._hs.get_room_member_handler()
         self.count_invite, self.members.ratelimit_invite = self.members.ratelimit_invite, self.only_of_members
         self.set_keys, store.set_e2e_device_keys = store.set_e2e_device_keys, self.since_the_first
@@ -367,11 +372,8 @@ class Events:
             who = await servlet.auth.get_user_by_access_token(servlet.auth.get_access_token_from_request(request))
             who = who.user.to_string()
             what, _ = await store.get_local_current_membership_for_user_in_room(who, room_id)
-            if what != "join":
-                was_in = {"user_id": who, "room_id": room_id, "membership": "join"}
-                was_in = await store.db_pool.simple_select_onecol("room_memberships", was_in, "event_id", "nacre_was_in")
-                if what == "invite" or not was_in:
-                    raise SynapseError(403, "Only for those who are in the chat", Codes.FORBIDDEN)
+            if what != "join" and (what not in ("leave", "ban") or not await self.was_in(who, room_id)):
+                raise SynapseError(403, "Only for those who are in the chat", Codes.FORBIDDEN)
             # Synapse looks only at the chat in the address, and not whether the event is from there.
             event = names.get("event_id") or names.get("parent_id")
             event = event and await store.get_event(event, allow_none=True, allow_rejected=True)
@@ -380,6 +382,30 @@ class Events:
             return await answer(servlet, request, room_id, **names)
 
         return on_GET
+
+    async def was_in(self, who, room_id):
+        """Whether somebody who is out was in the chat until then, and not only invited."""
+        which = {"user_id": who, "room_id": room_id}
+        names = ("membership", "event_stream_ordering")
+        all_of = await self.api._store.db_pool.simple_select_list("room_memberships", which, names, "nacre_was_in")
+        for what, _ in sorted(all_of, key=lambda one: one[1] or 0, reverse=True):
+            if what not in ("leave", "ban"):
+                return what == "join"
+        return False
+
+    async def nothing_of_an_invitation(self, **asked):
+        """The same for the app's own way to its news: whoever said no, or whose invitation was taken back, hears only that."""
+        found = await self.room_for_sync(**asked)
+        who = asked["sync_config"].user.to_string()
+        stands = asked["room_membership_for_user_at_to_token"].membership
+        if stands not in ("leave", "ban") or await self.was_in(who, asked["room_id"]):
+            return found
+        own = [one for one in found.timeline_events if (one.event.type, one.event.get("state_key")) == ("m.room.member", who)]
+        state = [one for one in found.required_state if (one.type, one.get("state_key")) == ("m.room.member", who)]
+        return attr.evolve(
+            found, required_state=state, timeline_events=own, bundled_aggregations=None, sticky_events=found.sticky_events and [],
+            num_live=found.num_live and min(found.num_live, len(own)),
+        )
 
     async def only_one(self, user, device, name, where_from, provider=None):
         """Whoever signs in once more on a device is the only one there from then on. Synapse would let a copy of the app's
@@ -400,7 +426,10 @@ class Events:
             if not await self.keys_of(user, device):
                 await self.note_sign_in(user, device)
         else:
-            await self.note_sign_in(user, None)
+            # Synapse gives it a name only after this.
+            before = set(await self.api._store.get_devices_by_user(user))
+            self.nameless.setdefault(user, []).append(before)
+            self.api.delayed_background_call(3000, self.note_nameless_sign_in, user, before, int(time.time() * 1000))
         return "NOT_SPAM"
 
     def last_proof(self, user, device):
@@ -410,9 +439,23 @@ class Events:
 
     async def note_sign_in(self, user, device):
         """The user's apps read that. Whoever signs in, looks around and signs out again stands in no list otherwise."""
-        # One without a name of its own gets one from Synapse only after this.
-        device = device or f"?{secrets.token_hex(4)}"
         await self.change_sign_ins(user, lambda known, approved: known.__setitem__(device, int(time.time() * 1000)))
+
+    async def note_nameless_sign_in(self, user, before, at):
+        """Of two at once each takes another one: what was there when the next one began is from before that. A device that
+        isn't there any more keeps a name that says so."""
+        there = await self.api._store.get_devices_by_user(user)
+        waiting = self.nameless[user]
+        waiting[:] = [one for one in waiting if one is not before]
+        later = set().union(*waiting)
+        if not waiting:
+            del self.nameless[user]
+
+        def change(known, approved):
+            new = sorted((one for one in there if one not in before and one not in known), key=lambda one: (one not in later, one))
+            known[new[0] if new else f"?{secrets.token_hex(4)}"] = at
+
+        await self.change_sign_ins(user, change)
 
     async def change_sign_ins(self, user, change):
         data = self.api.account_data_manager

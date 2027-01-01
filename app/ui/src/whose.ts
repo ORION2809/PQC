@@ -4,7 +4,7 @@ import type { RoomSummary } from './types'
 
 /** The chats that are called like another one, by whom or what they're with. And those whose name the engine knows from somebody in a group. */
 export const sameNames = (list: RoomSummary[]) => {
-  const same = twins(list.filter((room) => !room.invited).map((room) => ({ user: room.contact ?? room.id, name: room.name })))
+  const same = twins(list.filter((room) => !room.invited).map((room) => ({ user: room.contact ?? room.id, name: room.name, group: !room.contact })))
   for (const room of list) if (room.twin) same.add(room.contact ?? room.id)
   return same
 }

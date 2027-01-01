@@ -166,6 +166,7 @@ test('A text mentions whoever it names, also without the list', () => {
     { user: '@sam2:a', names: ['Sam', 'sam2'] },
     { user: '@ana:a', names: ['Ana María', 'ana'] },
     { user: '@none:a', names: ['', 'none'] },
+    { user: '@m:a', names: ['Jo, can you'] },
   ]
   for (const [text, wanted, picked = []] of [
     ['@Jo hello', ['@jo:a']],
@@ -182,6 +183,7 @@ test('A text mentions whoever it names, also without the list', () => {
     ['@Sam and @Sam', ['@sam1:a', '@sam2:a'], [{ user: '@sam1:a', names: ['Sam'] }, { user: '@sam2:a', names: ['Sam'] }]],
     ['hello', [], [{ user: '@jo:a', names: ['Jo'] }]],
     ['@Jonas', ['@jonas:a'], [{ user: '@jo:a', names: ['Jo'] }]],
+    ['@Jo, can you look?', ['@jo:a', '@m:a'], [{ user: '@jo:a', names: ['Jo'] }]],
     ['@', []],
     ['@@Jo', ['@jo:a']],
   ]) assert.deepEqual(mentionedIn(text, picked, people).toSorted(), wanted, text)
@@ -190,6 +192,11 @@ test('A text mentions whoever it names, also without the list', () => {
 test('No pattern looks at what stands before it: the page would stay empty on iOS 16.0 to 16.3', () => {
   const here = new URL('../src/', import.meta.url)
   for (const file of readdirSync(here, { recursive: true }).filter((one) => /\.tsx?$/.test(one))) assert.doesNotMatch(readFileSync(new URL(file, here), 'utf8'), /\(\?<[=!]/, file)
+})
+
+test('A group may have a comma in its name', () => {
+  const both = (group) => [...twins([{ user: 'x', name: 'Mum, Dad & me', group }])]
+  assert.deepEqual([both(true), both(false)], [[], ['x']])
 })
 
 test('Nobody can be called what the app calls the person who reads it', () => {

@@ -113,6 +113,8 @@ class MainActivity : TauriActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             getSystemService(ContentCaptureManager::class.java)?.isContentCaptureEnabled = false
         }
+        // The list of open apps would keep a picture of the chat, also of what is deleted or disappears meanwhile.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) setRecentsScreenshotEnabled(false)
         // What another app lays over this one could show other words around a button than are there.
         // Before Android 12 nothing keeps it away, and only presses through it are refused.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) window.setHideOverlayWindows(true)
@@ -128,6 +130,17 @@ class MainActivity : TauriActivity() {
             tell()
             WindowInsetsCompat.CONSUMED
         }
+    }
+
+    private var looked = false
+
+    /** The page takes a copied recovery key back when the person returns. If Android ended the app meanwhile, that page is gone. */
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus || looked) return
+        looked = true
+        val clipboard = getSystemService(ClipboardManager::class.java)
+        if (clipboard.primaryClipDescription?.extras?.getBoolean(COPIED_HERE) == true) clipboard.clearPrimaryClip()
     }
 
     private fun startAgain() {
@@ -175,6 +188,8 @@ class MainActivity : TauriActivity() {
 
     companion object {
         private const val PRESSED = "nacre.pressed"
+        /** On what this app has copied. */
+        private const val COPIED_HERE = "nacre.copied"
         /** Whether this process has had a screen before. */
         var opened = false
             private set
@@ -411,7 +426,10 @@ class MainActivity : TauriActivity() {
         @JavascriptInterface
         fun copySecret(text: String) = runOnUiThread {
             val secret = ClipData.newPlainText("", text)
-            secret.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+            secret.description.extras = PersistableBundle().apply {
+                putBoolean("android.content.extra.IS_SENSITIVE", true)
+                putBoolean(COPIED_HERE, true)
+            }
             getSystemService(ClipboardManager::class.java).setPrimaryClip(secret)
         }
 

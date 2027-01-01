@@ -165,6 +165,11 @@ impl News {
 const MOST_REACTIONS: usize = 20;
 /// The signs of one reaction. A family with its joiners has seven.
 const LONGEST_REACTION: usize = 12;
+/// Words below a message, like “Not sent”, would look like the app's own. Some emoji are made of letters.
+fn has_letters(key: &str) -> bool {
+    let is_emoji = |one: char| "ℹⓂ🅰🅱🅾🅿".contains(one);
+    key.chars().any(|one| one.is_alphabetic() && !is_emoji(one))
+}
 
 /// Who looks at a chat, and whose messages they don't want to see.
 ///
@@ -2237,7 +2242,7 @@ fn event_json(event: &EventTimelineItem, reader: &Reader) -> Value {
             (key, people)
         })
         // Whoever presses one says the same, and only its beginning is shown.
-        .filter(|(key, people)| !people.is_empty() && key.chars().count() <= LONGEST_REACTION)
+        .filter(|(key, people)| !people.is_empty() && key.chars().count() <= LONGEST_REACTION && !has_letters(key))
         .map(|(key, people)| json!({ "key": key, "mine": people.contains(&reader.own), "people": people }))
         .collect();
     let read_by: Vec<_> = event
@@ -2792,6 +2797,32 @@ pub(crate) fn message_json(message: &MessageType) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn words_are_no_reaction() {
+        for key in ["Not sent", "✓ Verified", "ok", "نعم", "🄽🄾🅃", "left"] {
+            assert!(has_letters(key), "{key}");
+        }
+        for key in [
+            "👍🏽",
+            "❤️",
+            "1️⃣",
+            "🇮🇳",
+            "👨‍👩‍👧‍👦",
+            "🅰️",
+            "🆗",
+            "ℹ️",
+            "Ⓜ️",
+            "㊗️",
+            "©️",
+            "™️",
+            "✓",
+            "🔤",
+            "+1",
+        ] {
+            assert!(!has_letters(key), "{key}");
+        }
+    }
 
     #[test]
     fn of_several_changes_of_one_message_only_the_last_is_told() {

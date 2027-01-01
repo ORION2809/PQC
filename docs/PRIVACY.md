@@ -52,7 +52,7 @@ chat with which role and who let them in, that an admin is about to leave, chat 
 (with read receipts turned off, the server still has them and the people in the chat don't),
 who is writing in which chat at the moment (also with read receipts turned off, and the people in the chat see it too), about how large each file is
 and that it's a picture or a film, who opens a very large one and when, which chat somebody has open,
-when, how much and from which of their devices someone sends, who deleted something and when, who calls whom and when, who compared emoji
+when, how much, about how long each message is and from which of their devices someone sends, who deleted something and when (and with a message, which earlier ones were changes of it; in a chat with disappearing messages also which were reactions), who calls whom and when, who compared emoji
 with whom and how it ended, and IP addresses for as long as the server's settings say. Also each person's own lists: whom they
 blocked, or had blocked once, and when, which chats are for two and with whom, which they muted, pinned, archived or marked unread,
 whether they switched read receipts off, and what they type to find a person. The server can't mute or block anybody in someone's name: these lists are signed. But it
@@ -100,6 +100,7 @@ Encrypted sound and pictures, IP addresses, times, and who takes part, by their 
 It sees who is muted, when a camera is on and when a screen is shared, but not who speaks when. It also sees from which
 of their devices someone takes part, whose picture they have in view and about how large, the kind of system with its
 version (on Android the model of the phone, too), the kind of connection, and perhaps the address of the device in its own network.
+The server's front door, which passes this on, can also see the languages that are set on the device.
 It learns a hash in place of the chat's name.
 
 ## On the network

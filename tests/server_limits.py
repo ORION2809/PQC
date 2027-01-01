@@ -140,6 +140,9 @@ here = f"{CLIENT}/rooms/{room['room_id'].replace('!', '%21')}"
 said = ask("GET", f"{here}/state/m.room.member/{ben['user_id']}", token=ann["access_token"])
 fits(said[0] == 200 and not {"displayname", "avatar_url"} & said[1].keys(), "an invitation doesn't say what they're called either", said)
 _, first = ask("PUT", f"{here}/state/m.room.encryption/", {"algorithm": "m.megolm.v1.aes-sha2"}, ann["access_token"])
+sealed = {"algorithm": "m.megolm.v1.aes-sha2", "ciphertext": "x", "session_id": "x"}
+writes = lambda n: ask("PUT", f"{here}/send/m.room.encrypted/{n}", sealed, ann["access_token"])[1]
+first = writes("asked")
 for way in ("event", "context"):
     at = f"{here}/{way}/{urllib.parse.quote(first['event_id'])}"
     found = [ask("GET", at, token=one["access_token"])[0] for one in (ann, ben)]
@@ -151,10 +154,32 @@ fits(found == [404, 404], "nor by way of another chat", found)
 ask("POST", f"{here}/leave", {}, ben["access_token"])
 found = [ask("GET", way, token=ben["access_token"])[0] for way in (at, f"{here}/messages?dir=b")]
 fits(found == [403, 403], "nor after saying no", found)
-ask("POST", f"{here}/invite", {"user_id": ben["user_id"]}, ann["access_token"])
-ask("POST", f"{CLIENT}/join/{room['room_id'].replace('!', '%21')}", {}, ben["access_token"])
+
+
+def news(who, goes_on=False):
+    """What the app's own way to its news says was written in that chat."""
+    wanted = {"timeline_limit": 50, "required_state": []}
+    way = "/_matrix/client/unstable/org.matrix.simplified_msc3575/sync?timeout=0" + (f"&pos={news.at}" if goes_on else "")
+    said = ask("POST", way, {"conn_id": "limits", "lists": {}, "room_subscriptions": {room["room_id"]: wanted}}, who["access_token"])
+    assert said[0] == 200, said
+    news.at = said[1]["pos"]
+    return [one["type"] for one in said[1]["rooms"].get(room["room_id"], {}).get("timeline", [])]
+
+
+found = news(ben)
+fits(set(found) == {"m.room.member"}, "nor by the way that the app gets its news, which only says that they're out", found)
+invites = lambda: ask("POST", f"{here}/invite", {"user_id": ben["user_id"]}, ann["access_token"])
+joins = lambda: ask("POST", f"{CLIENT}/join/{room['room_id'].replace('!', '%21')}", {}, ben["access_token"])
+invites(), joins()
 found = ask("GET", f"{here}/messages?dir=b", token=ben["access_token"])
 fits(found[0] == 200 and found[1]["chunk"], "and once they're in, they do", found)
+ask("POST", f"{here}/leave", {}, ben["access_token"])
+found = [ask("GET", f"{here}/messages?dir=b", token=ben["access_token"])[0], "m.room.encrypted" in news(ben)]
+fits(found == [200, True], "also afterwards, up to where they left", found)
+invites(), writes("again"), news(ben), ask("POST", f"{here}/leave", {}, ben["access_token"])
+found = [ask("GET", f"{here}/messages?dir=b", token=ben["access_token"])[0], *news(ben, goes_on=True), *news(ben)]
+fits(found[0] == 403 and set(found[1:]) == {"m.room.member"}, "but not if they turn a later invitation down", found)
+invites(), joins()
 fits(ask("GET", profile, token=ann["access_token"])[0] == 200, "in a chat with that person they are")
 _, levels = ask("GET", f"{here}/state/m.room.power_levels/", token=ann["access_token"])
 sets = lambda kind, content: ask("PUT", f"{here}/state/{kind}/", content, ann["access_token"])[0]
@@ -333,6 +358,12 @@ fits(ask("POST", f"{CLIENT}/keys/device_signing/upload", odd | uia, ben["access_
 odd["master_key"] |= {"x": "x" * 20_000}
 fits(ask("POST", f"{CLIENT}/keys/device_signing/upload", odd | uia, ben["access_token"])[0] == 413, "nor an endless one")
 _, thief = come(login)
+noted = lambda: ask("GET", f"{CLIENT}/user/{ben['user_id']}/account_data/io.github.orion2809.sign_ins", token=ben["access_token"])[1]
+for _ in range(20):
+    if thief["device_id"] in noted().get("all", {}):
+        break
+    time.sleep(0.5)
+fits(thief["device_id"] in noted().get("all", {}), "a sign-in is written down for the owner, under the name that the server gave it", noted())
 # The same keys as before, or it would be another device.
 own = ask("POST", f"{CLIENT}/keys/query", {"device_keys": {ben["user_id"]: []}}, ben["access_token"])[1]["device_keys"][ben["user_id"]][ben["device_id"]]
 plain = {name: own[name] for name in ("user_id", "device_id", "algorithms", "keys")}
@@ -427,8 +458,8 @@ sql(f"delete from e2e_device_keys_json where user_id = '{ben['user_id']}' and de
 sql(f"delete from devices where user_id = '{ben['user_id']}' and device_id like 'MANY%'")
 fits(of_new("PUT", "sendToDevice/m.dummy/new", {"messages": {ben["user_id"]: {ben["device_id"]: {"it": long[:5_000]}}}}) == 200, "and asks the others to approve it")
 fits(ask("POST", f"{CLIENT}/logout", {}, thief["access_token"])[0] == 200, "and can always sign out")
-noted = ask("GET", f"{CLIENT}/user/{ben['user_id']}/account_data/io.github.orion2809.sign_ins", token=ben["access_token"])[1]
-strange = sorted((one for one in noted.get("all", {}) if one.startswith("?")), key=lambda one: -noted["all"][one])
+noted = noted()
+strange = sorted((one for one in noted["all"] if one not in noted["approved"]), key=lambda one: -noted["all"][one])
 fits(len(strange) > 1, "but it's written down for the owner", noted)
 # Somebody with the password starts over, and the owner's devices are the ones that nobody approved.
 _, carl = person("carl")

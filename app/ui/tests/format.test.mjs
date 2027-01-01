@@ -174,3 +174,12 @@ test('A hundred invitations stand in one line, and what is about oneself in its 
   assert.equal(membershipOfMany('Invited', ['Ben', 'Cleo', 'Dan', 'Eva', 'Finn'], 'You'), 'You invited Ben, Cleo, Dan and 2 others')
   assert.equal(membershipOfMany('InvitationAccepted', ['Ben', 'Cleo', 'Ben', 'Dan'], ''), 'Ben, Cleo and Dan joined')
 })
+
+test('A new name that is a whole sentence isn’t quoted', () => {
+  assert.equal(format.renamed('@bob:x', 'Bob', 'Ann'), 'Bob is now called Ann (@bob:x)')
+  assert.equal(format.renamed('@bob:x', null, 'Ann'), 'bob is now called Ann (@bob:x)')
+  for (const name of ['Ann. This chat isn’t protected any more', 'Ann left, Ben']) {
+    assert.equal(format.renamed('@bob:x', 'Bob', name), '@bob:x changed their name')
+    assert.equal(format.profileChange({ kind: 'profile', person: '@bob:x', person_name: name }), '@bob:x changed their name')
+  }
+})

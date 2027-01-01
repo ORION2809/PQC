@@ -2555,7 +2555,11 @@ async fn summary(room: &Room) -> Value {
 
     let name = long("the name of a chat", name(room)).await;
     let own = room.own_user_id();
-    let twin = looks::passes_for_more(&name)
+    let passes_for_more = match contact {
+        Some(_) => looks::passes_for_more,
+        None => looks::passes_for_more_as_a_group,
+    };
+    let twin = passes_for_more(&name)
         || contact.as_ref().is_some_and(|contact| {
             if !invited {
                 names::note_contact(own, contact, &name);
@@ -3770,11 +3774,17 @@ async fn has_come_in(room: &Room, user: &UserId) -> bool {
 
 /// Whoever presses it once more, though they've read that this person is in the group, wants them out.
 fn is_told_first(room: &Room, user: &UserId) -> bool {
-    static TOLD: std::sync::Mutex<BTreeSet<(OwnedRoomId, OwnedUserId)>> =
-        std::sync::Mutex::new(BTreeSet::new());
+    static TOLD: std::sync::Mutex<BTreeMap<(OwnedRoomId, OwnedUserId), Instant>> =
+        std::sync::Mutex::new(BTreeMap::new());
     let mut told = TOLD.lock().expect("not poisoned");
+    // After that it's about another invitation, or nobody remembers.
+    told.retain(|_, since| since.elapsed() < Duration::from_secs(600));
     let which = (room.room_id().to_owned(), user.to_owned());
-    !told.remove(&which) && told.insert(which)
+    if told.remove(&which).is_some() {
+        return false;
+    }
+    told.insert(which, Instant::now());
+    true
 }
 
 /// Nobody has come into this group yet, and its only member goes. Whoever accepts later would hear that the

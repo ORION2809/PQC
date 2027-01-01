@@ -155,10 +155,9 @@ impl Engine {
         let id = room.room_id().to_owned();
         {
             let mut all = active.flips.all();
-            // The server can know of one that it didn't confirm. So what it shows later isn't from another device for sure.
-            let is_sure = !all
-                .iter()
-                .any(|flip| flip.room == id && flip.what == what && !flip.told);
+            // The server can know of one that it didn't confirm, or didn't show here yet. So what it shows later isn't from
+            // another device for sure.
+            let is_sure = !all.iter().any(|flip| flip.room == id && flip.what == what);
             all.retain(|flip| flip.room != id || flip.what != what);
             all.push(Flip {
                 room: id.clone(),
@@ -272,8 +271,17 @@ impl Engine {
                 told
             };
             let Some((press, taken)) = told else { return };
-            if taken.is_ok() {
+            if let Ok(on) = taken {
+                let since = std::time::Instant::now();
                 tokio::time::sleep(REPEATED).await;
+                let client = account.upgrade().map(|active| active.client.clone());
+                let is_shown = |room: Room| what != What::Pinned || room.is_favourite() == on;
+                // The line broke right after the answer.
+                if let Some(client) = client
+                    && !client.get_room(&id).is_none_or(is_shown)
+                {
+                    client.heard_after(Some(since)).await;
+                }
             }
             let Some(active) = account.upgrade() else {
                 return;

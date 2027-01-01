@@ -102,7 +102,13 @@ async fn start(app: &AppHandle, anew: bool) -> nacre_engine::Result<Engine> {
     tauri::async_runtime::spawn(async move {
         loop {
             match events.recv().await {
-                Ok(event) => drop(app.emit("engine", event)),
+                Ok(event) => {
+                    #[cfg(target_os = "ios")]
+                    if event.event == "app.state" && event.data["phase"] == "signed_out" {
+                        empty_temporary_folder(false);
+                    }
+                    drop(app.emit("engine", event));
+                }
                 // The interface was too slow, so it has to look again.
                 Err(RecvError::Lagged(_)) => {
                     let missed = nacre_engine::Event {
@@ -138,6 +144,13 @@ async fn engine(
 async fn pasted_picture(app: tauri::AppHandle) -> tauri::ipc::Response {
     #[cfg(target_os = "linux")]
     let picture = {
+        // Nobody presses keys in a window that isn't in front.
+        let is_in_front = app
+            .get_webview_window("main")
+            .is_some_and(|window| window.is_focused().unwrap_or(false));
+        if !is_in_front {
+            return tauri::ipc::Response::new(Vec::new());
+        }
         let (give, take) = tokio::sync::oneshot::channel();
         let _ = app.run_on_main_thread(move || {
             clipboard::picture(move |picture| drop(give.send(picture)));
@@ -241,6 +254,55 @@ fn remove_empty_files(app: &AppHandle) {
         {
             let _ = std::fs::remove_file(file.path());
         }
+    }
+}
+
+/// The web view of an iPhone copies each photo and file that somebody picks into the app's temporary folder, and takes
+/// it away only when it ends by itself, which no app there ever does.
+#[cfg(target_os = "ios")]
+fn empty_temporary_folder(only_older: bool) {
+    let now = std::time::SystemTime::now();
+    let just_now = now - std::time::Duration::from_secs(60);
+    let all = std::fs::read_dir(std::env::temp_dir());
+    for one in all.into_iter().flatten().flatten() {
+        let Ok(about) = one.metadata() else { continue };
+        if only_older && about.modified().is_ok_and(|changed| changed > just_now) {
+            continue;
+        }
+        let _ = if about.is_dir() {
+            std::fs::remove_dir_all(one.path())
+        } else {
+            std::fs::remove_file(one.path())
+        };
+    }
+}
+
+/// The part that opens pictures, sound and films of others has no business in this person's files. The web views of the
+/// other systems see to that by themselves. An AppImage has its own copy of the web view, which the sandbox wouldn't find,
+/// and without these two programs the page wouldn't come up.
+#[cfg(target_os = "linux")]
+fn keep_the_page_in_a_sandbox() {
+    // A program that is an AppImage itself and starts this one leaves these words behind, too.
+    let is_moved = std::env::var_os("APPDIR").is_some_and(|folder| {
+        std::env::current_exe().map_or(true, |here| here.starts_with(&folder))
+    });
+    if is_moved || !std::path::Path::new("/usr/bin/xdg-dbus-proxy").exists() {
+        return;
+    }
+    // Some systems have it and don't let it work.
+    let all =
+        "--ro-bind / / --proc /proc --dev /dev --unshare-pid --unshare-uts --unshare-net true";
+    let nothing = std::process::Stdio::null;
+    let works = std::process::Command::new("/usr/bin/bwrap")
+        .args(all.split(' '))
+        .stdin(nothing())
+        .stdout(nothing())
+        .stderr(nothing())
+        .status()
+        .is_ok_and(|status| status.success());
+    if works {
+        // SAFETY: nothing else runs yet.
+        unsafe { std::env::set_var("WEBKIT_FORCE_SANDBOX", "1") }
     }
 }
 
@@ -388,6 +450,8 @@ pub fn run() {
     room_to_work();
     #[cfg(target_os = "linux")]
     memory::stays_here();
+    #[cfg(target_os = "linux")]
+    keep_the_page_in_a_sandbox();
     // With these another program could open a way into the page for debugging, past the app lock.
     #[cfg(windows)]
     for (name, _) in std::env::vars_os() {
@@ -587,6 +651,7 @@ pub fn run() {
             if matches!(_event, tauri::RunEvent::Ready) {
                 cover::install();
                 remove_empty_files(_app);
+                empty_temporary_folder(true);
             }
         });
 }

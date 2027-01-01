@@ -148,7 +148,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, w
 
   return (
     <Within.Provider value={within}><InRow.Provider value={stay}>
-    <div className={aside ? 'message aside' : 'message'} role="article" aria-label={`${item.own ? 'You' : name}, ${clock(item.at)}`} data-own={item.own} data-first={firstOfGroup} data-last={lastOfGroup} data-event={aside ? undefined : (item.event ?? undefined)} data-state={item.state}>
+    <div className={aside ? 'message aside' : 'message'} role="article" aria-label={`${item.own ? 'You' : twin ? `${name} ${item.sender}` : name}, ${clock(item.at)}`} data-own={item.own} data-first={firstOfGroup} data-last={lastOfGroup} data-event={aside ? undefined : (item.event ?? undefined)} data-state={item.state}>
       {!item.own && !direct && <span className="message-avatar">{lastOfGroup && <Avatar name={name} seed={item.sender} url={item.avatar} size={30} />}</span>}
       <div className="message-column">
         {firstOfGroup && !item.own && !direct && <span className="message-name">{name}{twin && <small> {item.sender}</small>}</span>}
@@ -311,7 +311,7 @@ function Body({ item, nameOf, early }: { item: Item; nameOf: (user: string) => s
     default:
       return <span className="body">This version of Nacre can’t show this.</span>
   }
-  const text = item.text ? <span className="body" dir={direction(item.text)}>{linked(item.text, item.mentions, nameOf, item.reply?.sender)}</span> : null
+  const text = item.text ? <span className="body" dir={direction(item.text)}>{linked(item.text.replace(MANY_EMPTY, '\n\n\n'), item.mentions, nameOf, item.reply?.sender)}</span> : null
   if (item.type === 'text' || !item.file) return text
   return (
     <>
@@ -320,6 +320,9 @@ function Body({ item, nameOf, early }: { item: Item; nameOf: (user: string) => s
     </>
   )
 }
+
+/** With thousands of them one message would push the whole chat out of sight. */
+const MANY_EMPTY = /(?:(?:\r\n|[\n\v\f\r\u0085\u2028\u2029])[^\S\n\v\f\r\u0085\u2028\u2029]*){3,}(?:\r\n|[\n\v\f\r\u0085\u2028\u2029])/gu
 
 /** So many links and names are marked in one message, at most. */
 const MOST_PARTS = 400

@@ -204,9 +204,16 @@ async fn test_the_length_of_a_message_says_little() {
     assert_eq!(text(80).await, short);
     let to = json!({ "event_id": "$0123456789012345678901234567890123456789012", "key": "👍", "rel_type": "m.annotation" });
     assert_eq!(length("m.reaction", json!({ "m.relates_to": to })).await, short);
+    // What the app adds to a change: whose words they are, and the new ones twice.
+    let words = "b".repeat(100);
+    let change = json!({
+        "msgtype": "m.text", "body": words, "m.new_content": { "msgtype": "m.text", "body": words },
+        "m.relates_to": to, "belongs_to": "c".repeat(64), "picture": "d".repeat(150),
+    });
+    assert_eq!(length("m.room.message", change).await, short);
     let lengths: std::collections::BTreeSet<_> =
-        futures_util::future::join_all((1..60).map(|tens| text(tens * 10))).await.into_iter().collect();
-    assert_eq!(lengths.len(), 3, "{lengths:?}");
+        futures_util::future::join_all((1..90).map(|tens| text(tens * 20))).await.into_iter().collect();
+    assert!((2..5).contains(&lengths.len()), "{lengths:?}");
 
     // As long as an event may be, so nothing is added.
     assert!(text(46_000).await < 65_000);

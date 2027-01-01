@@ -281,6 +281,8 @@ pub(crate) struct OpenCall {
     /// The chat can't be reached for so long that nobody knows who is still in it. Until it says so, nobody is
     /// given a key.
     is_cut_off: AtomicBool,
+    /// This device sends with a key that nobody has, since it was cut off.
+    is_unheard: AtomicBool,
     /// The chat has said that this device is in the call, and since when it was last seen to be missing there.
     was_listed: AtomicBool,
     missed_at: std::sync::Mutex<Option<Instant>>,
@@ -781,6 +783,7 @@ impl Engine {
             look: Default::default(),
             back: Default::default(),
             is_cut_off: Default::default(),
+            is_unheard: Default::default(),
             was_listed: Default::default(),
             missed_at: Default::default(),
             late: Default::default(),
@@ -1037,11 +1040,12 @@ impl Engine {
                 } else if reached.elapsed() > cut_off()
                     && !open.is_cut_off.swap(true, Ordering::SeqCst)
                 {
-                    // Somebody can have been taken out of the chat meanwhile. Those who stay get this key once
+                    // Somebody can have been taken out of the chat meanwhile. Those who stay get another one once
                     // the chat can be reached.
                     let mut state = open.state.lock().await;
                     state.renew();
                     state.missed = true;
+                    open.is_unheard.store(true, Ordering::SeqCst);
                     engine.switch_later(&open, state.now.clone(), Duration::ZERO);
                     drop(state);
                     engine.emit("calls.cut_off", json!({ "call": open.call }));
@@ -1235,8 +1239,10 @@ impl Engine {
         if !others.is_empty() {
             open.rings.lock().await.take();
         }
+        let is_alone = others.is_empty();
         // A device that was removed, or whose owner's identity changed, counts as gone.
         let others = self.approved(active, open, others).await;
+        let is_heard = is_alone || !others.is_empty();
         // Whoever left and came back within a moment is here for another visit.
         let mut visits = visits(&all, call, &others);
         {
@@ -1258,7 +1264,9 @@ impl Engine {
         // Someone came or went: a new key for all that are there now.
         let own = {
             let mut state = open.state.lock().await;
-            if !state.is_unused {
+            // Nobody was given this one. But what was said with it, while nobody was there, could be played to
+            // whoever comes now.
+            if !state.is_unused || open.used.load(Ordering::SeqCst) >= state.now.made {
                 state.renew();
             }
             state.is_given_to(visits.clone())
@@ -1268,7 +1276,22 @@ impl Engine {
         let (engine, active, call) = (self.clone(), active.clone(), open.clone());
         let task = tokio::spawn(async move {
             engine.share_key(&active, &call, &own, others, visits).await;
+            let is_sent = {
+                let state = call.state.lock().await;
+                state.now.made == own.made && !state.missed
+            };
             engine.switch_later(&call, own, SWITCH_AFTER);
+            if is_heard && is_sent {
+                tokio::time::sleep(SWITCH_AFTER).await;
+            }
+            if is_heard
+                && is_sent
+                && !call.is_cut_off.load(Ordering::SeqCst)
+                && call.is_unheard.swap(false, Ordering::SeqCst)
+            {
+                let over = json!({ "call": call.call, "over": true });
+                engine.emit("calls.cut_off", over);
+            }
         });
         keep(open, task.abort_handle());
     }

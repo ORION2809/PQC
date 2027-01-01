@@ -439,20 +439,26 @@ pub(crate) async fn read(
 #[derive(Debug, PartialEq, Serialize)]
 pub(crate) struct NewName {
     user: OwnedUserId,
-    before: String,
-    now: String,
+    /// Nothing if only the server has said one: it could write any sentence into the chat with that.
+    before_name: Option<String>,
+    now_name: String,
     at: u64,
 }
 
 /// Who in this chat, of those who wrote these, said a new name that the server didn't tell of. Whoever says it only
 /// inside the encryption could be called something else with each person, and nobody would see that it changed. They
 /// can have said it in another chat.
-pub(crate) async fn renamed(room: &Room, events: &[TimelineEvent]) -> Result<Vec<NewName>> {
+pub(crate) async fn renamed(
+    room: &Room,
+    events: &[TimelineEvent],
+    is_blocked: impl Fn(&UserId) -> bool,
+) -> Result<Vec<NewName>> {
     let client = room.client();
     let changed = changes(&client).await?;
     let writers: BTreeSet<_> = events
         .iter()
         .filter_map(|event| Some(event.encryption_info()?.sender.clone()))
+        .filter(|user| !is_blocked(user))
         .collect();
     let mut found = Vec::new();
     for user in writers {
@@ -480,16 +486,14 @@ impl Change {
     /// `there` is what the server calls them in the chat. Where that's the same the chat has a line already.
     fn as_a_line(&self, user: OwnedUserId, there: Option<&str>) -> Option<NewName> {
         let there = there.map(shortened).unwrap_or_default();
-        let before = match &self.before {
-            Some(before) => before.clone(),
-            // It's their first one. Nobody knew them by another.
-            None if there.is_empty() => return None,
-            None => there.clone(),
-        };
-        (there != self.now && before != self.now).then(|| NewName {
+        // It's their first one. Nobody knew them by another.
+        if self.before.is_none() && there.is_empty() {
+            return None;
+        }
+        (there != self.now && self.before.as_ref() != Some(&self.now)).then(|| NewName {
             user,
-            before,
-            now: self.now.clone(),
+            before_name: self.before.clone(),
+            now_name: self.now.clone(),
             at: self.at,
         })
     }
@@ -748,14 +752,14 @@ mod tests {
             };
             change.as_a_line(user_id!("@mallory:x").to_owned(), there)
         };
-        let before = |line: Option<super::NewName>| line.map(|line| line.before);
-        let some = |name: &str| Some(name.to_owned());
+        let before = |line: Option<super::NewName>| line.map(|line| line.before_name);
+        let some = |name: &str| Some(Some(name.to_owned()));
         assert_eq!(
             before(line(Some("Mallory"), Some("Mallory"))),
             some("Mallory")
         );
-        // The first one that they ever said.
-        assert_eq!(before(line(None, Some("Mal"))), some("Mal"));
+        // The first one that they ever said. The one before is the server's word, which could be a whole sentence.
+        assert_eq!(before(line(None, Some("Mal"))), Some(None));
         // Nobody knew them by another one.
         assert_eq!(before(line(None, None)), None);
         // The server has a line for it.

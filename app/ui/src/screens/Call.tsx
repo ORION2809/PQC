@@ -2,7 +2,7 @@ import { ChevronDown, LayoutGrid, Maximize2, MessageCircle, Mic, MicOff, Monitor
 import { type Track, TrackEvent } from 'livekit-client'
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Avatar, Button, Dialog, holdsWindow, layers, letterOf } from '../parts/basics'
-import { call, type Call, canCall, canGoBack, canShareScreen, choose, chosen, devices, flipCamera, joinCall, leaveCall, type Seat, setCamera, setLoud, setMic, setScreen } from '../call'
+import { addressOf, call, type Call, canCall, canGoBack, canShareScreen, choose, chosen, devices, flipCamera, joinCall, leaveCall, type Seat, setCamera, setLoud, setMic, setScreen } from '../call'
 import { listen, run } from '../engine'
 import { missedCall } from '../notes'
 import { length } from '../format'
@@ -137,7 +137,9 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
       speak(about, goesOn)
     }
     const speak = (about: ReturnType<typeof chat>, goesOn: boolean) => {
-      say(goesOn ? `The call in ${ring.room_name} goes on. You can still join it.` : `Missed call from ${ring.room_name}`)
+      const room = rooms.get()?.find((one) => one.id === ring.room), address = room && addressOf(room)
+      const named = ring.room_name + (address ? ` (${address})` : '')
+      say(goesOn ? `The call in ${named} goes on. You can still join it.` : `Missed call from ${named}`)
       if (inView()) endCall(ring.room)
       else if (about) showCall(about, goesOn ? GOES_ON : 'Missed call')
     }
@@ -305,6 +307,7 @@ function statusWords(now: Call) {
   if (now.status === 'reconnecting') return 'Reconnecting…'
   if (now.status === 'waiting' && !now.since) return now.nowhere ? (now.direct ? 'Can’t be reached right now' : 'Nobody can be reached right now') : !now.direct ? 'Waiting for others…' : now.calls ? 'Ringing…' : 'Connecting…'
   if (now.status === 'waiting' && !now.direct) return 'Nobody else is here'
+  if (now.unheard) return 'Nobody can hear you right now'
   return ''
 }
 
@@ -419,10 +422,10 @@ function FullCall({ now }: { now: Call }) {
         <span className="unseen" role="status">{cameOrWent}</span>
         {now.direct && anyPicture && <span className="unseen" role="status">{quiet}</span>}
         <div className="call-head">
-          <b>{now.name}</b>
+          <b>{now.name}{now.address && ` (${now.address})`}</b>
           <small>{now.status === 'reconnecting' && <WifiOff size={13} aria-hidden />}<span role="status">{statusWords(now)}</span>{!statusWords(now) && <span role="timer">{clock}</span>}</small>
         </div>
-        {now.unseen ? <span className="call-protected" role="alert"><ShieldAlert size={14} aria-hidden /> Somebody unseen may be listening</span> : allOpen && <span className="call-protected" data-testid="call-protected"><ShieldCheck size={14} aria-hidden /> Encrypted end to end</span>}
+        {now.unseen ? <span className="call-protected" role="alert"><ShieldAlert size={14} aria-hidden /> Somebody unseen may be listening</span> : allOpen && !now.unheard && <span className="call-protected" data-testid="call-protected"><ShieldCheck size={14} aria-hidden /> Encrypted end to end</span>}
         {others.length > 1 && !sharing && (
           <button type="button" className="call-small" onClick={() => setSpeakerView(!speakerView)} aria-label={speakerView ? 'Show everyone' : 'Show who speaks'}>
             {speakerView ? <LayoutGrid size={20} aria-hidden /> : <UserRound size={20} aria-hidden />}
@@ -531,9 +534,9 @@ function SmallCall({ now }: { now: Call }) {
     <div className="small-call" data-testid="small-call">
       {/* Its words change every second, and a screen reader would say them each time. */}
       <button type="button" className="small-call-main" onClick={() => call.set({ ...now, small: false })}>
-        <span className="unseen">Open the call with {now.name}{sends || only}</span>
+        <span className="unseen">Open the call with {now.name}{now.address && ` (${now.address})`}{sends || only}</span>
         {picture ? <Picture key={`${picture.identity} ${Boolean(picture.screen)}`} track={(picture.screen ?? picture.camera)!} contain={Boolean(picture.screen)} /> : <Avatar name={now.name} seed={now.contact ?? now.room} url={now.avatar} size={38} />}
-        <span aria-hidden><b>{now.name}</b><small>{statusWords(now) || clock}{sends || only}</small></span>
+        <span aria-hidden><b>{now.name}{now.address && ` (${now.address})`}</b><small>{statusWords(now) || clock}{sends || only}</small></span>
         <Maximize2 size={16} aria-hidden />
       </button>
       <span className="unseen" role="status">{statusWords(now)}</span>
