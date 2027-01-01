@@ -10484,6 +10484,52 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !seen.stands || !seen.came, seen }
     },
   },
+  B796: {
+    words: 'The answer to “Create group” gets lost, and the group is there all the same. Somebody makes another one with other people right after that: the first one disappears',
+    async run({ ann, ben, cleo }) {
+      const n = Date.now() % 10000, [first, second] = [`Family ${n}`, `Work ${n}`], seen = {}, has = async (g, name) => (await g.rooms())?.some((one) => one.name === name)
+      const { line } = ann.engine; line.set('unheard'); const lost = line.counts.unheard ?? 0
+      const made = ask(ann, 'rooms.start_group', { name: first, people: [ben.owner.user] }); await until(async () => (line.counts.unheard ?? 0) > lost, 10_000, 20); line.set('cut'); seen.said = (await made).error ?? null; line.set('good')
+      if (!seen.said || !await until(() => has(ann, first), 30_000)) return { there: null, seen }
+      seen.second = (await ask(ann, 'rooms.start_group', { name: second, people: [cleo.owner.user] })).room ?? null; await until(() => has(ann, second), 10_000); await wait(3000)
+      Object.assign(seen, { stays: await has(ann, first), asked: await has(ben, first) }); return { there: !seen.second ? null : !seen.stays || !seen.asked, seen }
+    },
+  },
+  B797: {
+    words: 'Someone taps a quote and presses the arrow to the end right after that: a second later they’re taken up to the quoted message again',
+    async run({ ann, ben }, c) {
+      const room = await longChat(c, ann, ben, 'Up and down', 60), seen = {}; await wait(800)
+      const event = (await ask(ben, 'timeline.open', { room })).items.find((one) => one.text === 'Idea 25')?.event; await ask(ben, 'timeline.send', { room, text: 'about that one', reply_to: event, mentions: [] })
+      const quote = ann.page.locator('.message').last().locator('.quoted'); if (!event || !await until(async () => quote.count(), 15_000)) return { there: null, seen: { event } }
+      const below = () => ann.page.evaluate(() => { const view = document.querySelector('.timeline'); return Math.round(view.scrollHeight - view.scrollTop - view.clientHeight) })
+      await wait(600); await quote.click(); await ann.page.locator('.to-end').click({ timeout: 4000 }); seen.pressed = true; await wait(2500); seen.below = await below(); return { there: seen.below > 60, seen }
+    },
+  },
+  B798: {
+    words: 'An older message of the chat that is open is changed and names its reader: the “@” stays in the list for as long as they look at it',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ann.owner, [ben.owner], `Named ${Date.now() % 1000}`), seen = {}, mentions = async () => (await ben.rooms())?.find((one) => one.id === room)?.mentions
+      await ask(ann, 'timeline.open', { room }); await ask(ann, 'timeline.send', { room, text: 'who can come', mentions: [] }); await ask(ann, 'timeline.send', { room, text: 'on Sunday', mentions: [] }); await ben.enter(room)
+      const event = await until(async () => { const all = await ben.messages(); return all.at(-1)?.text === 'on Sunday' && all.find((one) => one.text === 'who can come')?.event }, 15_000); await wait(1500)
+      const named = until(async () => (await mentions()) > 0, 15_000, 30); await ask(ann, 'timeline.edit', { room, event, text: `@${ben.owner.name} can you come`, mentions: [ben.owner.user] })
+      await until(async () => (await ben.messages()).some((one) => /can you come/.test(one.text)), 15_000); await wait(4000); seen.mentions = await mentions(); seen.named = Boolean(await named)
+      return { there: !seen.named && !seen.mentions ? null : seen.mentions > 0, seen }
+    },
+  },
+  B799: {
+    words: 'Someone stands far up in a chat, and presses the notification of its new messages: nothing moves',
+    async run({ ann, ben }, c) {
+      const room = await longChat(c, ann, ben, 'Far up', 260), seen = {}; await settings(ann, 'Notifications'); await listens(ann); await ann.home(); await ann.enter(room); await wait(1000)
+      try {
+        for (let n = 0; n < 60 && !(await reading(ann)).text?.match(/^Idea \d\d?$/); n++) { await ann.page.locator('.timeline').hover(); await ann.page.mouse.wheel(0, -2500); await wait(150) }
+        seen.before = await reading(ann); await ann.page.evaluate(() => { document.hasFocus = () => false }); await sayMany(ben, room, 'Fresh', 4)
+        if (!await until(() => ann.page.evaluate(() => window.notes.length), 15_000)) return { there: null, seen: { ...seen, no: 'notification' } }
+        await wait(2500); seen.notes = await ann.page.evaluate(() => window.notes.map((one) => one.body)); await ann.page.evaluate(() => { delete document.hasFocus; window.notes.at(-1)?.onclick() }); await wait(3000); seen.after = await reading(ann)
+        seen.shows = await ann.page.evaluate(() => { const view = document.querySelector('.timeline').getBoundingClientRect(); return [...document.querySelectorAll('.bubble')].some((one) => /^Fresh/.test(one.innerText) && one.getBoundingClientRect().top < view.bottom && one.getBoundingClientRect().bottom > view.top) })
+        return { there: !seen.shows, seen }
+      } finally { await ann.page.evaluate(() => { delete document.hasFocus }); await ann.home() }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

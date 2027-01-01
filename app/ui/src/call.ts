@@ -441,8 +441,13 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
   // Only the last press counts.
   const press = ++presses
   const small = moves && Boolean(call.get()?.small)
+  // The app goes over by itself, and nobody chose another side of the phone to be seen.
+  const side = moves ? facing : undefined
+  const isSharing = moves && shared.length > 0
   if (call.get()) await goodbye()
   if (press !== presses) return
+  facing = side
+  if (isSharing) say('The call moved on. Your screen isn’t shared any more.')
   // The last goodbye can take a while on a slow line. Meanwhile the window stands there, and can be closed.
   const before = leaving
   Object.assign(wanted, { mic, camera: video })

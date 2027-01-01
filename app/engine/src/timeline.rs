@@ -342,6 +342,7 @@ impl Engine {
         Ok(match command {
             "timeline.open" => {
                 let Open { room, afresh } = parse(args)?;
+                crate::rooms::is_found(&active.client, &room);
                 Some(Box::pin(self.open_timeline(&active, &room, afresh)).await?)
             }
             // Something is done in a chat that nobody looks at. The one on the screen stays as it is.
