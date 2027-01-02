@@ -131,7 +131,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, w
   // Deleted at that moment: nothing in the menu is about it any more.
   const isOver = item.kind !== 'message'
   useEffect(() => { if (isOver) setMenu(null) }, [isOver])
-  const react = (key: string) => void attempt(run('timeline.react', { ...which, key }))
+  const react = (key: string) => void attempt(run('timeline.react', { ...which, key }), true)
   const name = item.name ?? nameOf(item.sender)
 
   if (item.kind === 'call') return ended === 'met' ? null : <CallNote item={item} words={callWords(item, direct || !item.sender ? name : called(item.sender, item.name), direct, ended)} missed={direct && ended === 'missed'} />

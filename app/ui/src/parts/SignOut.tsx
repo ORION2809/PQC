@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { run } from '../engine'
 import { SYSTEM_KEEPS_THEM } from '../notifications'
 import { call } from '../call'
-import { app, changing, draftOf, halfChanged, leftOver, notify, openRoom, signOut, usePart, wouldLose } from '../store'
+import { app, draftOf, leftOver, notify, openRoom, signOut, usePart, wouldLose } from '../store'
 import { Confirm } from './basics'
 
 interface Lost { unsent: number; keys_behind: boolean; only_device?: boolean }
@@ -14,7 +14,7 @@ function useLosses() {
   // What only this page knows of: files, voice messages, also while somebody speaks, and what is half written or half changed.
   const [waits] = useState(() => {
     const [open, drafts] = [openRoom.get(), Object.values(leftOver.get())]
-    return wouldLose() || changing.size > 0 || halfChanged.size > 0 || drafts.some((text) => text.trim()) || Boolean(open && draftOf(open).trim())
+    return wouldLose() || drafts.some((text) => text.trim()) || Boolean(open && draftOf(open).trim())
   })
   useEffect(() => {
     const look = run<Lost>('account.unsent').catch(() => null)

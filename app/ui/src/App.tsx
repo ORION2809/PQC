@@ -138,7 +138,7 @@ function Closing() {
       if (yes) await inShell('close_app')
       setAsked(null)
     }}>
-      <p>There are files or a voice message that haven’t been sent yet. They’re gone when Nacre closes.</p>
+      <p>There are files, a voice message or a changed message that haven’t been sent yet. They’re gone when Nacre closes.</p>
     </Confirm>
   )
   return (

@@ -942,6 +942,8 @@ impl Active {
                 rest.untold = true;
                 self.put_ending(room.room_id(), id, Some(rest)).await;
             }
+            // The app locked meanwhile. Nobody hears that it didn't work, so it goes on after that as if the app had ended.
+            Err(_) if self.client.has_ended() => return result.map(|_| ()),
             // An answer that didn't get here says nothing about what the server did.
             Err(error) if error.may_have_worked() && before.is_none() => {
                 rest.if_begun = true;

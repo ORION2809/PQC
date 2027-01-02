@@ -70,7 +70,7 @@ export function Details({ room, info, problem, onChange, onClose }: { room: Room
   const isWanted = (person: Person) => wanted.trim().split(/\s+/).every((word) => ` ${folded(person.name ?? '')} ${folded(person.user_id)}`.includes(folded(word)))
   const everyone = info.people.filter(isWanted).sort((a, b) => Number(b.admin) - Number(a.admin) || byName(a.name ?? shortName(a.user_id), b.name ?? shortName(b.user_id)))
   const change = async (args: object) => {
-    const changed = await attempt(run('rooms.change', { room: room.id, ...args }).then(() => true))
+    const changed = await attempt(run('rooms.change', { room: room.id, ...args }).then(() => true), true)
     await onChange()
     return changed
   }
@@ -101,7 +101,7 @@ export function Details({ room, info, problem, onChange, onClose }: { room: Room
     over()
   }
   const setRole = async (person: Person, admin: boolean) => {
-    await underWay('Changing who is an admin…', run('rooms.set_role', { room: room.id, user: person.user_id, admin }))
+    await underWay('Changing who is an admin…', run('rooms.set_role', { room: room.id, user: person.user_id, admin }), true)
     await onChange()
   }
 

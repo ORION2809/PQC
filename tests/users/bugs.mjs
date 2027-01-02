@@ -13175,8 +13175,9 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       await until(async () => (await other.rooms())?.some((one) => one.id === room), 20_000); await ask(other, 'timeline.open', { room }); await g.enter(room); await ask(g, 'timeline.send', { room, text: 'first', mentions: [] }); await wait(3000)
       g.engine.line.set('ended'); await g.field.fill(`while it ended ${now}`); await page.keyboard.press('Enter'); const password = page.getByLabel('Password'); await password.waitFor({ timeout: 40_000 }); await wait(1500); g.engine.line.set('good')
       await password.fill(PASSWORD); await g.button('Sign in').click(); await until(async () => (await g.look()).heading === 'home', 40_000); seen.in = (await g.look()).heading
-      seen.came = Boolean(await until(async () => JSON.stringify(await ask(other, 'timeline.open', { room })).includes(`while it ended ${now}`), 25_000)); await g.enter(room).catch(() => {}); seen.failed = await page.getByText('Not sent').count()
-      return { there: seen.in !== 'home' ? null : !seen.came || seen.failed > 0, seen }
+      seen.came = Boolean(await until(async () => JSON.stringify(await ask(other, 'timeline.open', { room })).includes(`while it ended ${now}`), 25_000)); await g.enter(room).catch(() => {}); seen.failed = await page.getByText('Not sent').count(); seen.box = await g.field.inputValue().catch(() => null)
+      // The account can be closed already when the words come. Then they're back in the box.
+      return { there: seen.in !== 'home' ? null : !seen.came && !seen.box?.includes(`while it ended ${now}`) || seen.failed > 0, seen }
     },
   },
   B1722: {
@@ -13236,6 +13237,18 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       await wait(700); await pressing(desk, 'They match', 5000); await wait(1000); await desk.page.keyboard.press('Escape'); await wait(800); seen.closed = (await desk.look()).dialogs; if (seen.closed.length) return { there: null, seen }
       await pressing(fresh, 'They’re different', 5000); const says = await until(async () => (await desk.look()).dialogs.at(-1), 12_000); seen.says = says || null; seen.words = (await desk.page.getByRole('dialog').allInnerTexts()).join(' | ').slice(0, 250)
       return { there: !says, seen }
+    },
+  },
+  B1727: {
+    words: 'Somebody deletes a message on a bad line, and the app locks before the server answers: nothing says that it stays with everyone',
+    async run(_, c) {
+      const seen = {}, now = Date.now() % 10000, una = await c.add(`una${now}`, ['desktop']), vic = await c.add(`vic${now}`, ['desktop']), [g] = una.gadgets, [other] = vic.gadgets, room = await c.together(una, [vic]), { line } = g.engine, words = `not for them ${now}`
+      await settings(g, 'App lock'); await g.page.getByLabel('Passcode', { exact: true }).fill('738291'); await g.page.getByLabel('Again').fill('738291'); await g.button('Turn on').click(); await g.button('Lock now').waitFor({ timeout: 20_000 }); await g.tidy()
+      await until(async () => (await other.rooms())?.some((one) => one.id === room), 20_000); await g.enter(room); await ask(g, 'timeline.send', { room, text: words, mentions: [] })
+      const there = async () => (await ask(other, 'timeline.open', { room })).items.some((one) => one.text === words); if (!await until(there, 20_000)) return { there: null, seen: { step: 'the message didn’t come' } }
+      const event = (await g.messages()).find((one) => one.text === words)?.event; line.hangs = /\/redact\//; await g.page.evaluate(([room, event]) => void window.ear.run('timeline.delete', { room, event }).catch(() => {}), [room, event]); await wait(2500)
+      await ask(g, 'app.lock').then((said) => seen.locked = said?.error ?? true); line.hangs = null; await wait(1500); await unlock(g, '738291'); seen.home = Boolean(await until(async () => (await g.look()).heading === 'home', 20_000))
+      seen.gone = Boolean(await until(async () => !await there(), 30_000, 1000)); return { there: !event || !seen.home ? null : !seen.gone, seen }
     },
   },
 }

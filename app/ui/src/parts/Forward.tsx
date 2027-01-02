@@ -55,7 +55,7 @@ export function ForwardDialog({ item, room: from, onClose }: { item: Item; room:
 
   async function send(room: string, name: string) {
     setBusy(room)
-    let locked = false
+    let locked = false, ended = false
     const sent = await attempt(isGoingOut((async () => {
       await run('timeline.need', { room })
       // One that isn't loaded any more can have been deleted without this window hearing of it.
@@ -87,9 +87,9 @@ export function ForwardDialog({ item, room: from, onClose }: { item: Item; room:
       }
       // The engine closes it by itself later on. The person can be in that chat by now.
       return true
-    })()).catch((error) => { locked = code(error) === 'locked'; throw error }))
+    })()).catch((error) => { locked = code(error) === 'locked'; ended = code(error) === 'signed_out'; throw error }))
     // While it's locked nobody sees that, and afterwards nothing would say so.
-    if (locked || (!sent && app.get().phase === 'locked')) forwardLeft()
+    if (locked || ended || (!sent && ['locked', 'needs_password'].includes(app.get().phase))) forwardLeft()
     setBusy(null)
     if (!sent) went.current = false
     if (sent) {

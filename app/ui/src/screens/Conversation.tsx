@@ -480,7 +480,7 @@ function useActs() {
   const [busy, setBusy] = useState<'say' | 'do' | null>(null)
   const act = async (which: 'say' | 'do', all: Promise<unknown>[]) => {
     setBusy(which)
-    await Promise.all(all.map(attempt))
+    await Promise.all(all.map((one) => attempt(one)))
     setBusy(null)
   }
   return { busy, act }

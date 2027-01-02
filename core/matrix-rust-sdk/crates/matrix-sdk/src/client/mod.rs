@@ -4869,6 +4869,12 @@ impl Client {
         false
     }
 
+    /// Whether [`Client::end()`] was called. Then a request that failed says
+    /// nothing about the server.
+    pub fn has_ended(&self) -> bool {
+        self.inner.http_client.ended.is_cancelled()
+    }
+
     /// Send every request from now on with another HTTP client, and so over new
     /// connections.
     ///

@@ -6,7 +6,7 @@ import { code, run, words as problem } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
 import { hush, prepare, type Ready, VoiceRecorder } from '../media'
 import { asWritten, askedFor, byName, calledThen, direction, fileName, folded, hasWord, mentionedIn } from '../names'
-import { answerOf, app, attempt, captionsOnTheirWay, changing, chats, draftOf, dropVoice, elsewhere, isGoingOut, halfChanged, handOver, inHand, keepAnswer, keepChange, keepDraft, keepVoice, namedIn, leftBehind, leftChoosing, deviceNow, putBack, rooms, say, sendVoice, unsentFiles, unsentVoices, useOne, usePart, useStore, openRoom, stillAnswers } from '../store'
+import { answerOf, app, attempt, captionsOnTheirWay, captionStays, changing, chats, draftOf, dropVoice, elsewhere, isGoingOut, halfChanged, handOver, inHand, keepAnswer, keepChange, keepDraft, keepVoice, namedIn, leftBehind, leftChoosing, deviceNow, putBack, rooms, say, sendVoice, unsentFiles, unsentVoices, useOne, usePart, useStore, openRoom, stillAnswers } from '../store'
 import { CLOSED } from '../phase'
 import { closedByApp, PHONE, pastedPicture, watchDrops, whenHidden } from '../system'
 import type { Item, Person, RoomInfo, RoomSummary } from '../types'
@@ -505,6 +505,8 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
       kept.current = before(kept.current)
     } else {
       setText((latest.current.text = before(now)))
+      // The account can close before the box shows it.
+      keepDraft(room.id, latest.current.text)
       // It was an answer, and still is one.
       if (editing && !lost && !doing && !now) onEditing(editing)
     }
@@ -907,8 +909,10 @@ function SendFiles({ files, came, onCame, onPaste, mentionsOf, onLeft, onBack, s
   // And what was chosen in one account doesn't go out from the next.
   const device = useRef(deviceNow()).current
   const stopped = () => closed.current || isShut() || device !== deviceNow()
-  const byLock = (count: number) => {
+  const byLock = (count: number, ended = false, words = '') => {
     if (['locked', 'needs_password'].includes(app.get().phase)) leftBehind(count)
+    // The server has ended the session, and the page hears of it in a moment.
+    else if (ended) (leftBehind(count), captionStays(room.id, words))
     else if (closed.current && !isShut()) say(count === 1 ? 'One file wasn’t sent.' : `${count} files weren’t sent.`)
   }
   /** What the engine doesn't have yet would be lost with a sign-out, also when this window is closed. */
@@ -963,7 +967,7 @@ function SendFiles({ files, came, onCame, onPaste, mentionsOf, onLeft, onBack, s
         answers.current = null
       } catch (error) {
         // The app locked while the engine was given this one.
-        if (isShut() || code(error) === 'signed_out') return byLock(left.length + unclear.length + these.length - index)
+        if (isShut() || code(error) === 'signed_out') return byLock(left.length + unclear.length + these.length - index, code(error) === 'signed_out', words)
         say(files.length > 1 ? `${file.name}: ${problem(error)}` : problem(error), 'error')
         left.push(file)
         // One file can be too big, or not be there any more. Anything else stands in the way of the others as well.

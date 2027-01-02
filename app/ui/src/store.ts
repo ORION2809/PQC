@@ -129,18 +129,22 @@ export function say(text: string, tone: 'info' | 'error' = 'info') {
 
 /** Run something from a button: a failure becomes a message. */
 /** For what a menu starts: it's closed by then, and on a slow line nothing would show that it's under way. */
-export async function underWay<T>(what: string, work: Promise<T>): Promise<T | undefined> {
+export async function underWay<T>(what: string, work: Promise<T>, told = false): Promise<T | undefined> {
   const slow = window.setTimeout(() => say(what), 1500)
-  return attempt(work.finally(() => clearTimeout(slow)))
+  return attempt(work.finally(() => clearTimeout(slow)), told)
 }
+/** What was pressed a moment before the lock, and didn't get through. */
+let undone = 0
 /** What the lock stopped. While it's closed, the engine has no account, and says “Sign in first.” to what comes after that. */
 export const isOfTheLock = (error: unknown) => app.get().phase === 'locked' && ['locked', 'signed_out'].includes(code(error) ?? '')
-export async function attempt<T>(work: Promise<T>): Promise<T | undefined> {
+/** `told`: whoever pressed that hears afterwards that it wasn't done. Nothing else shows it. */
+export async function attempt<T>(work: Promise<T>, told = false): Promise<T | undefined> {
   try {
     return await work
   } catch (error) {
     // On the lock screen nobody asked for anything. What got lost is said afterwards.
     if (!isOfTheLock(error)) say(words(error), 'error')
+    else if (told) undone++
     return undefined
   }
 }
@@ -185,6 +189,31 @@ const onItsWay = new Map<string, string[]>()
 const toKeep = (room: string) => [...(onItsWay.get(room) ?? []), draftOf(room)].filter(Boolean).join('\n')
 /** Chats whose draft is being saved. The value says that it changed since. */
 const beingSaved = new Map<string, boolean>()
+/** The server had ended the session when these were to be saved, and the engine had closed the account already. */
+const notSaved = new Set<string>()
+/** They wait here while the app asks for the password: somebody had just written them. For no other account, and no lock. */
+let writtenLast: { account?: string | null; kept: ReturnType<typeof draftWith>[] } | null = null
+function keepWrittenLast() {
+  const state = app.get()
+  if (state.phase !== 'needs_password') return void (writtenLast = null)
+  const words = new Map([...new Set([...notSaved, ...beingSaved.keys(), ...(saving ? [saving.room] : [])])].map((room) => [room, draftWith(room)]))
+  for (const [room, caption] of captionsLeft()) words.set(room, { ...(words.get(room) ?? draftWith(room)), text: [words.get(room)?.text ?? toKeep(room), caption].filter((one) => one.trim()).join('\n') })
+  const all = [...words.values()].filter((one) => one.text.trim())
+  if (all.length) writtenLast = { account: state.user_id ?? state.account, kept: all }
+}
+function writtenIsBack() {
+  const last = writtenLast
+  writtenLast = null
+  if (!last || last.account !== app.get().user_id) return
+  for (const one of last.kept) {
+    drafts.set(one.room, one.text)
+    answers.set(one.room, one.answers)
+    named.set(one.room, new Map(Object.entries(one.named)))
+    noteLeftOver(one.room, one.text)
+    saveDraft(one.room)
+  }
+  say('What you wrote last wasn’t sent. It’s back in the text box of its chat.')
+}
 /** Said once. */
 let draftsLost = false
 /** One at a time, and the next one with the newest words: whoever writes quickly doesn't wait for all that is out of date. */
@@ -198,7 +227,11 @@ function saveDraft(room: string) {
     beingSaved.delete(room)
     if (changed && !CLOSED.includes(app.get().phase)) saveDraft(room)
   }
-  run('timeline.save_draft', draftWith(room)).then(over, (error) => {
+  run('timeline.save_draft', draftWith(room)).then(() => {
+    notSaved.delete(room)
+    over()
+  }, (error) => {
+    if (life === now && ['signed_out', 'locked'].includes(code(error) ?? '')) notSaved.add(room)
     over()
     if (code(error) !== 'disk_full' || draftsLost) return
     draftsLost = true
@@ -207,10 +240,18 @@ function saveDraft(room: string) {
 }
 /** What was typed in the last moment and isn't saved yet. Whoever takes it here saves it. */
 /** The words under files that wait to be sent. The files go with the lock, and the words are somebody's work. */
+const captionsLeft = () => [
+  ...[...captionsOnTheirWay].filter(([room]) => !unsentFiles.get(room)?.caption.trim()),
+  ...[...unsentFiles].map(([room, { caption }]) => [room, caption] as const),
+].map(([room, words]) => [room, words.trim()] as const).filter(([, words]) => words)
 export function captionsStay() {
-  for (const [room, words] of captionsOnTheirWay) if (words.trim() && !unsentFiles.get(room)?.caption.trim()) (keepDraft(room, [draftOf(room), words.trim()].filter(Boolean).join('\n')), captionsKept = true)
+  for (const [room, words] of captionsLeft()) captionStays(room, words)
   captionsOnTheirWay.clear()
-  for (const [room, { caption }] of unsentFiles) if (caption.trim()) (keepDraft(room, [draftOf(room), caption.trim()].filter(Boolean).join('\n')), captionsKept = true)
+}
+export function captionStays(room: string, words: string) {
+  if (!words.trim()) return
+  keepDraft(room, [draftOf(room), words.trim()].filter(Boolean).join('\n'))
+  captionsKept = true
 }
 let captionsKept = false
 export function unsaved() {
@@ -332,7 +373,7 @@ export const changing = new Set<unknown>()
 /** Files that are being written where somebody wanted them. Half a film is left otherwise. */
 export const beingWritten = new Set<unknown>()
 /** What only this page knows, and what is gone when the app ends. */
-export const wouldLose = () => inHand.size > 0 || goingOut.size > 0 || unsentFiles.size > 0 || Object.keys(unsentVoices.get()).length > 0
+export const wouldLose = () => inHand.size > 0 || goingOut.size > 0 || unsentFiles.size > 0 || Object.keys(unsentVoices.get()).length > 0 || changing.size > 0 || halfChanged.size > 0 || writtenLast !== null
 /** They read something else by now, and would take it for that. */
 export function elsewhere(room: string, what: string, error: unknown) {
   const chat = openRoom.get() === room ? undefined : rooms.get()?.find((one) => one.id === room)
@@ -394,6 +435,7 @@ app.subscribe(() => {
   phaseBefore = phase
   if (phase === 'ready' && leftByLock) say(`${leftByLock === 1 ? 'One file wasn’t' : `${leftByLock} files weren’t`} sent, because ${shutBy}. Choose ${leftByLock === 1 ? 'it' : 'them'} again.${captionsKept ? ' What you wrote with it is in the text box.' : ''}`, 'error')
   if (phase === 'ready' && voicesLeft) say(voicesLeft === 1 ? `A voice message wasn’t sent, because ${shutBy}.` : `${voicesLeft} voice messages weren’t sent, because ${shutBy}.`, 'error')
+  if (phase === 'ready' && undone) say('Something you changed a moment before the app locked wasn’t done. Look at it again.', 'error')
   if (phase === 'ready' && changesLeft) say(`A message still says what it said before: ${shutBy} before your change was saved.`, 'error')
   if (phase === 'ready' && forwardsLeft) say(`${forwardsLeft === 1 ? 'A message wasn’t' : `${forwardsLeft} messages weren’t`} forwarded, because ${shutBy}.`, 'error')
   if (phase === 'ready' && invitesLeft) say(`${invitesLeft === 1 ? 'One person wasn’t' : `${invitesLeft} people weren’t`} invited, because ${shutBy}. Add them again.`, 'error')
@@ -402,7 +444,7 @@ app.subscribe(() => {
   if (phase === 'ready' && passwordWords) say(passwordWords, 'error')
   if (phase === 'ready') sayTried()
   if (phase === 'ready' || phase === 'signed_out') {
-    leftByLock = voicesLeft = changesLeft = forwardsLeft = invitesLeft = 0
+    undone = leftByLock = voicesLeft = changesLeft = forwardsLeft = invitesLeft = 0
     captionsKept = false
     savesLeft = []
     passwordWords = ''
@@ -736,7 +778,10 @@ listen('app.state', (state: AppState) => {
   // It was only for a sign-in that didn't work out, and nothing here is encrypted.
   if (state.user_id) localStorage.removeItem('server')
   if (CLOSED.includes(state.phase)) forget()
-  else if (state.phase === 'ready') void (rooms.get() ? ofThisAccount() : loadRooms())
+  else if (state.phase === 'ready') {
+    void (rooms.get() ? ofThisAccount() : loadRooms())
+    writtenIsBack()
+  }
   if (state.phase === 'signed_out') absences.set([])
   isSignedOut(state, before)
 })
@@ -1007,6 +1052,8 @@ listen('account.signed_out_by_server', ({ had_lock, was_deleting }: { had_lock?:
 let life = 0
 /** After locking or signing out, nothing of a chat stays in memory here. */
 function forget() {
+  keepWrittenLast()
+  notSaved.clear()
   life++
   wentBack.set(false)
   searched.set('')
