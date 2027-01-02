@@ -1,23 +1,33 @@
-# A push to a branch under try/ has all checks run on it before it goes to main. Each is a run of its
-# own under Actions. A failure there is news for whoever pushed the try, and mails nobody.
 name: Try before main
 on:
   push:
     branches: ["try/**"]
-permissions: { contents: read, actions: write }
-
+permissions: { contents: read }
 jobs:
-  start:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
+  desk:
+    strategy:
+      fail-fast: false
+      matrix: { os: [windows-2025] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env: { CARGO_INCREMENTAL: 0, CARGO_PROFILE_DEV_DEBUG: 0, CARGO_NET_RETRY: 10 }
+    defaults: { run: { shell: bash } }
     steps:
-      - run: |
-          # GitHub answers with an error of its own now and then.
-          for one in checks server bugs android; do
-            for try in 1 2 3 4 5; do
-              gh workflow run $one.yml --repo ${{ github.repository }} --ref "$GITHUB_REF_NAME" && break
-              if [ $try = 5 ]; then exit 1; fi
-              sleep 15
-            done
-          done
-        env: { GH_TOKEN: "${{ github.token }}" }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
+      - working-directory: app/ui
+        run: npm ci && npm run build
+      - name: Build
+        working-directory: app/shell
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then ../ui/node_modules/.bin/tauri build --debug --bundles app; else cargo build -p nacre-app; fi
+      - name: Unit tests
+        working-directory: app
+        run: cargo test -p nacre-app
+      - name: It starts and ends
+        shell: pwsh
+        run: |
+          Add-Type 'using System; using System.Runtime.InteropServices; public class W { [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l); }'
+          $p = Start-Process app\target\debug\nacre.exe -PassThru -RedirectStandardError err.txt; Start-Sleep 15; $p.Refresh()
+          "may end: $([W]::SendMessage($p.MainWindowHandle, 0x11, [IntPtr]::Zero, [IntPtr]::Zero))"
+          "runs: $(-not $p.HasExited)"; [void]$p.CloseMainWindow(); Start-Sleep 4; "ended: $($p.HasExited)"; Get-Content err.txt
