@@ -17,7 +17,7 @@ declare global {
     nacreCovered?: () => void
     nacreHeadset?: () => void
     /** Earphones or a headset came or went during a call. */
-    nacreDevices?: () => void
+    nacreDevices?: (went?: boolean) => void
     /** A call of the phone's own begins or ends during one of the app's. */
     nacrePhoneCall?: (on: boolean) => void
   }

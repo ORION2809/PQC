@@ -151,6 +151,7 @@ pub(crate) struct Active {
     pub news: timeline::News,
     /// When a check of people's keys last took too long.
     pub key_check: std::sync::Mutex<Option<Instant>>,
+    pub all_fine: std::sync::Mutex<timeline::AllFine>,
     pub endings: Arc<disappearing::Endings>,
     /// The chats in which something should have gone from here, and it didn't work.
     pub not_done: std::sync::Mutex<std::collections::BTreeSet<OwnedRoomId>>,

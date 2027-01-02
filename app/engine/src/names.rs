@@ -257,6 +257,7 @@ pub(crate) fn forget(own: &UserId) {
     OF_GROUPS.write().expect("not poisoned").remove(own);
     BY_LOOKS.write().expect("not poisoned").remove(own);
     CONTACTS.write().expect("not poisoned").remove(own);
+    crate::rooms::forget_looks(own);
 }
 
 /// `at` is when it came, by the server's clock.
@@ -281,6 +282,7 @@ async fn note(client: &Client, user: &UserId, said: Said, at: u64) -> Result<boo
     };
     if let Some(names) = &news {
         BY_LOOKS.write().expect("not poisoned").remove(own);
+        crate::rooms::forget_looks(own);
         if user == own
             && let Some(said) = names.get(own)
         {

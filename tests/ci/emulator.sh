@@ -31,9 +31,10 @@ start() {
 case "$1" in
   start)
     tools="$ANDROID_HOME/cmdline-tools/latest/bin"
-    (yes || true) | "$tools/sdkmanager" --install "$image" emulator platform-tools > /dev/null
+    here=$(dirname "$0")
+    "$here"/fetch.sh 900 bash -c '(yes || true) | "$0" --install "$1" emulator platform-tools > /dev/null' "$tools/sdkmanager" "$image" || exit 1
     echo no | "$tools/avdmanager" create avd -n phone -k "$image" -d pixel_7
-    [ "$GPU" = host ] && sudo apt-get install -yqq libgl1-mesa-dri libegl1 libglx-mesa0 > /dev/null
+    [ "$GPU" = host ] && "$here"/apt.sh libgl1-mesa-dri libegl1 libglx-mesa0 > /dev/null
     sudo sysctl -w kernel.core_pattern=$AVD/core.%e > /dev/null
     nohup bash -c 'while sleep 10; do echo "$(date -u +%T) $(free -m | sed -n 2p) load $(cut -d" " -f1 /proc/loadavg) emulator $(ps -C qemu-system-x86_64-headless -o rss=,pcpu= | head -1)"; done' > machine.log 2>&1 &
     start

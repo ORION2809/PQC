@@ -255,7 +255,7 @@ class MainActivity : TauriActivity() {
             }
             // The sound would go on from the loud speaker, and the button says that it's at the ear.
             override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) {
-                web?.evaluateJavascript("window.nacreDevices && window.nacreDevices()", null)
+                web?.evaluateJavascript("window.nacreDevices && window.nacreDevices(true)", null)
             }
         }
         audio.registerAudioDeviceCallback(devices, Handler(Looper.getMainLooper()))

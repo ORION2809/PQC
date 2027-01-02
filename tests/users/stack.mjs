@@ -184,7 +184,7 @@ async function line(ports, seed, port = 0) {
   const sockets = new Set()
   const me = { told: [], syncs: [], mode: 'good', listening: new Set(), counts: { asked: 0, lost: 0, unanswered: 0, refused: 0 } }
   const server = http.createServer((request, answer) => {
-    me.counts.asked++
+    me.counts.asked++; me.hears?.(request)
     if (/\/sync(\?|$)/.test(request.url)) { me.listening.add(request.socket); answer.on('close', () => me.listening.delete(request.socket)) }
     // Over https the app itself gives a dead connection up after 15 seconds. Here it can't, so the line does.
     if ((request.socket.stale || me.mode === 'hang') && process.env.LINE_GIVES_UP) setTimeout(() => request.socket.destroy(), Number(process.env.LINE_GIVES_UP))

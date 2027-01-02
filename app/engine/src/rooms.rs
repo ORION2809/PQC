@@ -1218,6 +1218,13 @@ impl Engine {
                 let (engine, account) = (engine.clone(), account.clone());
                 async move {
                     let kind = event.get_field::<String>("type").ok().flatten();
+                    if kind.as_deref() == Some("m.room.member") {
+                        // Somebody comes, goes, or has a new name.
+                        if let Some(active) = account.upgrade() {
+                            active.all_fine.lock().expect("not poisoned").forget();
+                        }
+                        forget_looks_in(&room);
+                    }
                     if kind.as_deref() != Some(DISAPPEARING) {
                         return;
                     }
@@ -3421,21 +3428,93 @@ pub(crate) async fn called(room: &Room, user: &UserId) -> (Option<String>, bool)
 
 /// Whether somebody else in this group has a name that looks like that one, or it looks like something else yet.
 async fn has_a_twin(room: &Room, user: &UserId, name: Option<&str>) -> bool {
+    look_for_a_twin(room, user, name, Duration::ZERO).await
+}
+
+/// The same for the list of chats, which asks after every message. To read a group of three hundred takes long.
+async fn had_a_twin(room: &Room, user: &UserId, name: Option<&str>) -> bool {
+    look_for_a_twin(room, user, name, LOOKS_LAST).await
+}
+
+/// Who looks how in a group.
+type LooksThere = Arc<Vec<(OwnedUserId, String)>>;
+
+#[derive(Default)]
+struct Looks {
+    /// What was read before that doesn't count.
+    since: Option<Instant>,
+    /// With when it was read, or when it ended.
+    rooms: HashMap<OwnedRoomId, (Instant, Option<LooksThere>)>,
+}
+
+/// By account.
+static LOOKS_THERE: LazyLock<std::sync::Mutex<HashMap<OwnedUserId, Looks>>> =
+    LazyLock::new(Default::default);
+const LOOKS_LAST: Duration = Duration::from_secs(300);
+
+/// Somebody has a new name, or the account was closed.
+pub(crate) fn forget_looks(own: &UserId) {
+    let mut all = LOOKS_THERE.lock().expect("not poisoned");
+    let since = Some(Instant::now());
+    let rooms = HashMap::new();
+    all.insert(own.to_owned(), Looks { since, rooms });
+}
+
+fn forget_looks_in(room: &Room) {
+    let mut all = LOOKS_THERE.lock().expect("not poisoned");
+    let looks = all.entry(room.own_user_id().to_owned()).or_default();
+    let over = (Instant::now(), None);
+    looks.rooms.insert(room.room_id().to_owned(), over);
+}
+
+async fn look_for_a_twin(room: &Room, user: &UserId, name: Option<&str>, last: Duration) -> bool {
     let Some(name) = name else {
         return false;
     };
-    if looks::passes_for_more(name) || names::is_of_a_contact(room.own_user_id(), user, name) {
+    let own = room.own_user_id();
+    if looks::passes_for_more(name) || names::is_of_a_contact(own, user, name) {
         return true;
     }
     if room.active_members_count() <= 2 {
         return false;
     }
     let name = looks::fold(name);
-    let people = room.members_no_sync(RoomMemberships::ACTIVE).await;
-    people.unwrap_or_default().iter().any(|member| {
-        let theirs = names::of(room, member.user_id(), own_name(member));
-        member.user_id() != user && theirs.is_some_and(|theirs| looks::fold(&theirs) == name)
-    })
+    let known = {
+        let all = LOOKS_THERE.lock().expect("not poisoned");
+        let known = all.get(own).and_then(|all| all.rooms.get(room.room_id()));
+        known.and_then(|(at, looks)| looks.clone().filter(|_| at.elapsed() < last))
+    };
+    let there = match known {
+        Some(there) => there,
+        None => {
+            let began = Instant::now();
+            let people = room.members_no_sync(RoomMemberships::ACTIVE).await;
+            let people = people.unwrap_or_default();
+            let there = people.iter().filter_map(|member| {
+                let theirs = names::of(room, member.user_id(), own_name(member))?;
+                Some((
+                    member.user_id().to_owned(),
+                    looks::fold(&theirs).to_string(),
+                ))
+            });
+            let there = Arc::new(there.collect::<Vec<_>>());
+            if !last.is_zero() {
+                let mut all = LOOKS_THERE.lock().expect("not poisoned");
+                let looks = all.entry(own.to_owned()).or_default();
+                let ended = looks.rooms.get(room.room_id());
+                if looks.since.is_none_or(|since| began > since)
+                    && ended.is_none_or(|(at, _)| began > *at)
+                {
+                    let now = (began, Some(there.clone()));
+                    looks.rooms.insert(room.room_id().to_owned(), now);
+                }
+            }
+            there
+        }
+    };
+    there
+        .iter()
+        .any(|(other, theirs)| other != user && *theirs == *name)
 }
 
 /// The chat of these two, and whether both are in it.
@@ -3537,7 +3616,7 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
                 _ => None,
             };
             let name = names::of(room, &sender, name);
-            let is_twin = !is_own && has_a_twin(room, &sender, name.as_deref()).await;
+            let is_twin = !is_own && had_a_twin(room, &sender, name.as_deref()).await;
             let mut value = json!({
                 "own": is_own, "sender": sender, "name": name, "twin": is_twin, "content": content,
             });

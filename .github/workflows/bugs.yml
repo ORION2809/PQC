@@ -7,7 +7,7 @@ on:
     branches: [main, ui-remodel]
     paths: ["app/**", "core/**", "tests/users/**", ".github/workflows/bugs.yml"]
 concurrency: { group: "bugs-${{ github.ref }}", cancel-in-progress: true }
-permissions: { contents: read }
+permissions: { contents: read, actions: read }
 
 jobs:
   engine:
@@ -29,6 +29,9 @@ jobs:
           cargo build --locked -p nacre-bridge -p nacre-call-token
           mkdir -p ../built && strip -o ../built/nacre-bridge target/debug/nacre-bridge && strip -o ../built/nacre-call-token target/debug/nacre-call-token
           cd ../core/matrix-rust-sdk && CARGO_TARGET_DIR=../../app/target cargo test -p matrix-sdk-search --lib
+      # The cache is only for the next run: when it can't be kept, the parts would have nothing.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: built, path: built, retention-days: 1, overwrite: true }
   # Side by side, because one after the other takes longer than the time between two pushes.
   bugs:
     needs: engine
@@ -36,16 +39,13 @@ jobs:
     timeout-minutes: 100
     strategy:
       fail-fast: false
-      matrix: { part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] }
+      matrix: { part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: { node-version: 22 }
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: built
-          key: test-users-${{ hashFiles('app/engine/**', 'app/bridge/**', 'app/call-token/**', 'app/Cargo.lock', 'core/**') }}
-          fail-on-cache-miss: true
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: tests/ci/fetch.sh 300 bash -c 'rm -rf built && gh run download ${{ github.run_id }} --name built --dir built' && chmod +x built/*
       - name: Servers and interface
         run: |
           python3 -m venv ~/synapse && ~/synapse/bin/pip install -q --require-hashes -r hosting/server/requirements.txt
@@ -53,8 +53,8 @@ jobs:
           cc -shared -fPIC -O2 -o /tmp/shim.so tests/users/shim.c -ldl
           "$GITHUB_WORKSPACE"/tests/ci/apt.sh xvfb > /dev/null
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 > /dev/null || true
-          cd app/ui && npm ci && npx vite build && node node_modules/electron/install.js
+          cd app/ui && npm ci && npx vite build && "$GITHUB_WORKSPACE"/tests/ci/fetch.sh 300 node node_modules/electron/install.js
       - name: The steps of each bug
         run: |
           export NACRE_BIN=$PWD/built PYTHON=~/synapse/bin/python LIVEKIT=/usr/local/bin/livekit-server NACRE_SHIM_LIB=/tmp/shim.so
-          tests/ci/on_a_screen.sh node --no-warnings tests/users/bugs.mjs --out ~/bugs --part ${{ matrix.part }}/12
+          tests/ci/on_a_screen.sh node --no-warnings tests/users/bugs.mjs --out ~/bugs --part ${{ matrix.part }}/16

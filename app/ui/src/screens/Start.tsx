@@ -600,7 +600,7 @@ export function StartOver({ seen, lost, doubt, none, onClose }: { seen?: boolean
   const ready = password && !(stranger && !isNew && (next.length < 10 || next !== again))
   async function go() {
     setBusy(true)
-    let changing = stranger && !isNew
+    let changing = stranger && !isNew, changed = false
     // The next screen shows the new recovery key. In the settings it would take this one away too early.
     if (!seen) recoveryKept.set(false)
     try {
@@ -610,6 +610,7 @@ export function StartOver({ seen, lost, doubt, none, onClose }: { seen?: boolean
         // If the rest doesn't work, it's tried again with this one.
         now = next
         changing = false
+        changed = true
         setPassword(next)
         setIsNew(true)
       }
@@ -618,13 +619,15 @@ export function StartOver({ seen, lost, doubt, none, onClose }: { seen?: boolean
     } catch (error) {
       recoveryKept.set(true)
       setOfNext(changing && ['weak_password', 'same'].includes(code(error)))
-      setProblem(code(error) === 'wrong_password' ? `That isn’t your password.${stranger ? ' If you changed it a moment ago, it’s the new one.' : ''}` : words(error))
+      // Nothing else would say it, and the old one opens nothing any more.
+      const unclear = ['offline', 'server', 'internal', 'locked', 'signed_out'].includes(code(error))
+      const first = changed ? 'Your password is changed, the rest didn’t work. ' : changing && unclear ? 'The server didn’t say whether your password is changed. Try both. ' : ''
+      setProblem(code(error) === 'wrong_password' && !changed ? `That isn’t your password.${stranger ? ' If you changed it a moment ago, it’s the new one.' : ''}` : first + words(error))
       setBusy(false)
       // Whoever has closed this would take the old keys for worthless.
       if (here.current) return
       // Without an answer it can have worked, and the app goes on looking.
-      const unknown = ['offline', 'server', 'internal', 'locked', 'signed_out'].includes(code(error))
-      saidLater(unknown ? `The server didn’t say whether you have new keys. Nacre goes on looking.` : `${seen ? 'You don’t have new keys.' : 'Nothing has started over.'} ${words(error)}`, ['locked', 'signed_out'].includes(code(error)))
+      saidLater(changing && unclear ? first + words(error) : unclear ? `${changed ? 'Your password is changed. ' : ''}The server didn’t say whether you have new keys. Nacre goes on looking.` : `${changed ? 'Your password is changed. ' : ''}${seen ? 'You don’t have new keys.' : 'Nothing has started over.'} ${words(error)}`, ['locked', 'signed_out'].includes(code(error)))
     }
   }
   /** As in every other form. */

@@ -592,14 +592,25 @@ pub(super) mod waiting {
     /// Nothing if they can't be read right now. Whoever took that for none would write over them.
     async fn load_for_sure(client: &Client) -> Option<Vec<Waiting>> {
         match client.state_store().get_custom_value(STORE_KEY).await {
-            Ok(saved) => Some(
-                saved.and_then(|saved| serde_json::from_slice(&saved).ok()).unwrap_or_default(),
-            ),
+            Ok(saved) => {
+                let all: Vec<Waiting> =
+                    saved.and_then(|saved| serde_json::from_slice(&saved).ok()).unwrap_or_default();
+                note(client, &all);
+                Some(all)
+            }
             Err(error) => {
                 warn!("Couldn't read the redactions that wait: {error}");
                 None
             }
         }
+    }
+
+    /// Every event that comes asks whether one of them is for it, and there can be
+    /// a thousand. So which events they are for is known without reading them.
+    fn note(client: &Client, all: &[Waiting]) {
+        let Some(cache) = client.event_cache() else { return };
+        let all = all.iter().map(|one| (one.room.clone(), one.target.clone())).collect();
+        *cache.inner.waiting.lock().expect("not poisoned") = Some(all);
     }
 
     /// Returns whether that worked.
@@ -608,6 +619,8 @@ pub(super) mod waiting {
         let saved = client.state_store().set_custom_value(STORE_KEY, value).await;
         if let Err(error) = &saved {
             warn!("Couldn't save the redactions that wait: {error}");
+        } else {
+            note(client, all);
         }
         saved.is_ok()
     }
@@ -839,6 +852,15 @@ pub(super) mod waiting {
         /// The same for those of this event. It's here now, or its key is.
         pub async fn look_at_redactions_of(&self, room: &Room, event: &Event) {
             let Some(id) = event.event_id() else { return };
+            // Those that couldn't be kept aren't among them.
+            let all_kept = !NOT_KEPT.lock().expect("not poisoned").contains_key(&device_of(&room.client()));
+            let of = (room.room_id().to_owned(), id.to_owned());
+            if all_kept
+                && let Some(known) = &*self.inner.waiting.lock().expect("not poisoned")
+                && !known.contains(&of)
+            {
+                return;
+            }
             let is_of = |one: &Waiting| one.target == id && one.room == room.room_id();
             self.look_again(&room.client(), is_of).await;
         }

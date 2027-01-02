@@ -64,7 +64,7 @@ export function VerificationDialog() {
   const title = newHere ? 'Approve this device' : flow.own_device ? (flow.incoming && me ? 'New device' : 'Approve with another device') : `Check it’s really ${other}`
 
   /** The same for whoever hears it. The steps take each other's place, and nothing else would say so. How it ends is an alert of its own. */
-  const waits = flow.own_device ? 'Open Nacre on your other device, unlock it, and press “Start” there.' : `${other} has to press “Start” in Nacre now.`
+  const waits = flow.own_device ? 'Open Nacre on your other device, unlock it, and press “Start” there. If nothing shows there, close this and ask again.' : `${other} has to press “Start” in Nacre now.`
   const step = flow.step === 'waiting' ? waits
     : flow.step === 'compare' ? `Compare these on both screens: ${(flow.emoji?.map(([, label]) => label) ?? flow.numbers ?? []).join(', ')}`
       : flow.step === 'confirmed' ? `Now ${other} has to confirm it too.` : ''

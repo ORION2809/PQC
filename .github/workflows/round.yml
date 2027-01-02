@@ -47,7 +47,7 @@ jobs:
           cc -shared -fPIC -O2 -o /tmp/shim.so tests/users/shim.c -ldl
           "$GITHUB_WORKSPACE"/tests/ci/apt.sh xvfb > /dev/null
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 > /dev/null || true
-          cd app/ui && npm ci && npx vite build --minify false && node node_modules/electron/install.js
+          cd app/ui && npm ci && npx vite build --minify false && "$GITHUB_WORKSPACE"/tests/ci/fetch.sh 300 node node_modules/electron/install.js
       - name: A round
         run: |
           export NACRE_BIN=$PWD/built PYTHON=~/synapse/bin/python LIVEKIT=/usr/local/bin/livekit-server NACRE_SHIM_LIB=/tmp/shim.so
@@ -104,7 +104,7 @@ jobs:
           python3 -m venv ~/synapse && ~/synapse/bin/pip install -q --require-hashes -r hosting/server/requirements.txt
           tests/ci/livekit.sh
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 > /dev/null || true
-          cd app/ui && npm ci && npx vite build --minify false && node node_modules/electron/install.js
+          cd app/ui && npm ci && npx vite build --minify false && "$GITHUB_WORKSPACE"/tests/ci/fetch.sh 300 node node_modules/electron/install.js
       - name: Engine and the Android app
         if: steps.apk.outputs.cache-hit != 'true'
         run: |
@@ -179,7 +179,7 @@ jobs:
           key: built-macos-15-${{ hashFiles('app/engine/**', 'app/bridge/**', 'app/call-token/**', 'app/shell/src/**', 'app/shell/mobile/**', 'app/shell/*.*', 'app/shell/capabilities/**', 'app/ui/src/**', 'app/ui/*.*', 'app/Cargo.lock', 'core/**') }}
       - name: Interface
         working-directory: app/ui
-        run: npm ci && npm run build && node node_modules/electron/install.js
+        run: npm ci && npm run build && "$GITHUB_WORKSPACE"/tests/ci/fetch.sh 300 node node_modules/electron/install.js
       - name: Engine and the iPhone app
         if: steps.built.outputs.cache-hit != 'true'
         run: |

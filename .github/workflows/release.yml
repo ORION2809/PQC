@@ -222,7 +222,7 @@ jobs:
           python3 -m venv ~/synapse && ~/synapse/bin/pip install -q --require-hashes -r hosting/server/requirements.txt
           tests/ci/livekit.sh
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 > /dev/null || true
-          (cd app/ui && npm ci && node node_modules/electron/install.js)
+          (cd app/ui && npm ci && "$GITHUB_WORKSPACE"/tests/ci/fetch.sh 300 node node_modules/electron/install.js)
           tar xf new/page.tar -C app/ui && chmod +x new/nacre-*
           sudo ip addr add 10.0.2.2/32 dev lo
           PYTHON=~/synapse/bin/python tests/servers.sh ~/servers new
@@ -279,7 +279,7 @@ jobs:
           cc -shared -fPIC -O2 -o /tmp/shim.so tests/users/shim.c -ldl
           tests/ci/apt.sh xvfb > /dev/null
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 > /dev/null || true
-          (cd app/ui && npm ci && node node_modules/electron/install.js)
+          (cd app/ui && npm ci && "$GITHUB_WORKSPACE"/tests/ci/fetch.sh 300 node node_modules/electron/install.js)
           for one in new before; do tar xf in/people-$one/page.tar -C in/people-$one && chmod +x in/people-$one/nacre-*; done
       - name: They understand each other
         run: |

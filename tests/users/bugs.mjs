@@ -13191,6 +13191,53 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: seen.there !== 1 ? null : seen.many !== 1 || seen.own.length !== 1, seen }
     },
   },
+  B1723: {
+    words: 'Somebody writes in a group where one person has no device: every three seconds, with each sign that they type, the app asks the server for all the keys again',
+    async run(_, c) {
+      const seen = {}, now = Date.now() % 10000, ida = await c.add(`ida${now}`, ['desktop']), jon = await c.add(`jon${now}`, ['desktop']), amy = await c.add(`amy${now}`, ['desktop']), [g] = ida.gadgets, [other] = jon.gadgets, { line } = g.engine
+      const room = await c.together(ida, [jon, amy], `Typing ${now}`); await wait(2000); await ask(amy.gadgets[0], 'account.logout', {}).then((said) => seen.out = said?.error ?? true); await wait(3000)
+      await g.enter(room); await ask(g, 'timeline.send', { room, text: 'hello', mentions: [] }); await wait(4000)
+      const asked = []; line.hears = (request) => { if (/\/(keys\/(claim|query)|typing\/)/.test(request.url)) asked.push(/typing/.test(request.url) ? 't' : 'k') }
+      for (let turn = 0; turn < 6; turn++) { await ask(g, 'timeline.typing', { room, on: true }); await wait(1200) }
+      line.hears = null; seen.asked = asked.join('')
+      await ask(other, 'timeline.open', { room }); const heard = () => other.page.evaluate(() => window.ear.typing ?? 0), before = await heard(); await ask(g, 'timeline.typing', { room, on: false }); await ask(g, 'timeline.typing', { room, on: true }); seen.heard = Boolean(await until(async () => await heard() > before, 15_000))
+      return { there: !asked.includes('t') || !seen.heard ? null : asked.filter((one) => one === 'k').length > 2, seen }
+    },
+  },
+  B1724: {
+    words: 'Somebody started over in this person’s name, and “It wasn’t me” changes the password, but the rest fails: nothing says that the old password doesn’t count any more',
+    async run(_, c) {
+      const seen = {}, now = Date.now() % 10000, kai = await c.add(`kai${now}`, ['desktop', 'phone']), [one, two] = kai.gadgets, next = `quiet river stone ${now}`
+      await ask(two, 'trust.start_over', { password: PASSWORD }); const it = one.page.getByRole('button', { name: 'It wasn’t me' }); if (!await it.waitFor({ timeout: 40_000 }).then(() => true, () => false)) return { there: null, seen: await one.look() }
+      await it.click(); const box = one.page.getByRole('dialog').last(); await box.getByLabel('Your password').fill(PASSWORD); await box.getByLabel('New password').fill(next); await box.getByLabel('Again').fill(next)
+      const line = await tamper(one, { 'trust.start_over': { error: { code: 'offline', message: 'The server can’t be reached.' } } }); await box.getByRole('button', { name: 'Start over' }).click()
+      seen.says = await until(async () => { const words = await box.innerText(); return /can’t be reached/.test(words) && words.match(/[^\n]*can’t be reached[^\n]*/)[0] }, 30_000); await line.honest()
+      const old = (await fetch(`${c.world.api}/_matrix/client/v3/login`, { method: 'POST', body: JSON.stringify({ type: 'm.login.password', identifier: { type: 'm.id.user', user: kai.user }, password: PASSWORD, device_id: `OLD${now}` }) })).ok; seen.old = old
+      return { there: !seen.says || old ? null : !/Your password is changed/.test(seen.says), seen }
+    },
+  },
+  B1725: {
+    words: 'A new device asks to be approved, and the only other one locks before “Start” is pressed there: the question is gone after the unlocking, and the new one says for ten minutes to press “Start”',
+    async run(_, c) {
+      const seen = {}, now = Date.now() % 10000, ira = await c.add(`ira${now}`, ['desktop']), [desk] = ira.gadgets; await settings(desk, 'App lock'); await desk.page.getByLabel('Passcode', { exact: true }).fill('738291'); await desk.page.getByLabel('Again').fill('738291'); await desk.button('Turn on').click(); await desk.button('Lock now').waitFor({ timeout: 20_000 })
+      const fresh = await c.another(ira, 'small', `ira-new-${now}`, false); await fresh.button('Use another device').click()
+      const asks = (g) => g.page.locator('dialog.dialog[open]').last().getByRole('button', { name: 'Start', exact: true }).count(); if (!await until(() => asks(desk), 20_000)) return { there: null, seen }
+      const at = Date.now(); await ask(desk, 'app.lock').then((said) => seen.locked = said?.error ?? true); const said = async () => (await fresh.page.getByRole('dialog').allInnerTexts()).join(' | ').slice(0, 300); seen.first = await said()
+      const ended = await until(async () => !/press “Start” there/.test(await said()), 15_000); seen.took = Date.now() - at; seen.then = await said(); await unlock(desk, '738291')
+      return { there: !ended, seen }
+    },
+  },
+  B1726: {
+    words: 'Somebody compares the pictures, presses “They match” and closes the window. The other device says that they’re different: nothing says so here',
+    async run(_, c) {
+      const seen = {}, now = Date.now() % 10000, noa = await c.add(`noa${now}`, ['desktop']), [desk] = noa.gadgets, pictures = (g) => g.page.getByTestId('emoji').count()
+      const fresh = await c.another(noa, 'small', `noa-new-${now}`, false); await fresh.button('Use another device').click(); await pressing(desk, 'Start', 40_000)
+      if (!await until(async () => (await pictures(desk)) && pictures(fresh), 40_000)) return { there: null, seen: { step: 'no pictures' } }
+      await wait(700); await pressing(desk, 'They match', 5000); await wait(1000); await desk.page.keyboard.press('Escape'); await wait(800); seen.closed = (await desk.look()).dialogs; if (seen.closed.length) return { there: null, seen }
+      await pressing(fresh, 'They’re different', 5000); const says = await until(async () => (await desk.look()).dialogs.at(-1), 12_000); seen.says = says || null; seen.words = (await desk.page.getByRole('dialog').allInnerTexts()).join(' | ').slice(0, 250)
+      return { there: !says, seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

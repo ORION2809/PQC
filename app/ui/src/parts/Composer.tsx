@@ -277,7 +277,7 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
       // It was changed since, on another device for example. Going on from the older words would undo that.
       const half = ids.map((id) => halfChanged.get(id)).find((one) => one?.room === room.id)
       const fits = half && [null, editing.item.text ?? ''].includes(half.from)
-      if (half && !fits) say('This message was changed since then, so your unfinished change isn’t used.')
+      if (half && !fits && half.text !== editing.item.text) say('This message was changed since then, so your unfinished change isn’t used.')
       setText(fits ? half.text : (editing.item.text ?? ''))
       if (fits && half.named) mentions.current = new Map(half.named)
       ids.forEach((id) => halfChanged.delete(id))
@@ -413,8 +413,10 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
       const goes = isGoingOut(ready.then((change) => run<{ newcomers?: string[]; changed?: string } | null>('timeline.edit', change)))
       // The lock can come first. Then it's said that a change was lost.
       kept(editing.item.text ?? '')
+      const mine = halfChanged.get(nameOfItem(asItIs ?? editing.item))
       const change = await ready
-      halfChanged.delete(nameOfItem(asItIs ?? editing.item))
+      // Meanwhile they can have begun anew, and gone away again.
+      if (mine && halfChanged.get(nameOfItem(asItIs ?? editing.item)) === mine) halfChanged.delete(nameOfItem(asItIs ?? editing.item))
       const answer = await attempt(goes.then((answer) => answer ?? {}))
       // It shows a moment after that. If it didn’t go, the older words are right.
       if (answer && answer.changed === undefined && !answer.newcomers?.length) setTimeout(isThere, 2000)

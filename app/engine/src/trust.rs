@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use futures_util::StreamExt;
+use futures_util::{FutureExt as _, StreamExt};
 use matrix_sdk::{
     Client, Room, RoomMemberships, ToDeviceMessage,
     encryption::identities::Device,
@@ -176,7 +176,8 @@ pub(crate) enum Flow {
 }
 
 /// Take back what this device asked, and what it was in the middle of. Nobody can answer here any more.
-/// A question from someone else that nobody has answered stays: another device can do that.
+/// A question from someone else that nobody has answered stays: another device can do that. One of their own new
+/// device waits for whoever unlocks this one, and it's gone by then: so that one hears it, if nobody else is there.
 pub(crate) async fn stop_checks(active: &Active) {
     let flows: Vec<_> = active
         .verifications
@@ -185,12 +186,16 @@ pub(crate) async fn stop_checks(active: &Active) {
         .values()
         .cloned()
         .collect();
+    let is_alone = own_other_devices(&active.client)
+        .await
+        .is_ok_and(|all| all.is_empty());
     for flow in flows {
         let stopped = match flow {
             Flow::Request(request)
                 if request.is_done()
                     || request.is_cancelled()
                     || !request.we_started()
+                        && !(is_alone && request.is_self_verification())
                         && matches!(
                             request.state(),
                             VerificationRequestState::Requested { .. }
@@ -2727,8 +2732,17 @@ impl Engine {
                 };
                 cache.look_at_waiting_redactions(&active.client).await;
                 drop(active);
+                // A new device of somebody is no news for these.
+                let news = async {
+                    while let Some(change) = changes.next().await {
+                        if !change.new.is_empty() || !change.changed.is_empty() {
+                            return true;
+                        }
+                    }
+                    false
+                };
                 tokio::select! {
-                    change = changes.next() => if change.is_none() {
+                    goes_on = news => if !goes_on {
                         return;
                     },
                     () = cache.redaction_waits() => {
@@ -2743,23 +2757,40 @@ impl Engine {
         let account = weak.clone();
         let own = client.user_id().expect("signed in").to_owned();
         active.spawn(async move {
-            let Ok(changes) = encryption.user_identities_stream().await else {
+            let (Ok(changes), Ok(devices)) = tokio::join!(
+                encryption.user_identities_stream(),
+                encryption.devices_stream()
+            ) else {
                 return;
             };
             let mut changes = std::pin::pin!(changes);
+            let mut devices = std::pin::pin!(devices);
             // The app can have ended right after this device was approved.
             if let Some(active) = account.upgrade() {
                 engine.go_on_if_approved(&active).await;
             }
             while let Some(change) = changes.next().await {
+                if let Some(active) = account.upgrade() {
+                    active.all_fine.lock().expect("not poisoned").forget();
+                }
+                // Both come at once, one of each for every change. Somebody's new device is no news about everybody in a chat.
+                let mut owners = BTreeSet::new();
+                if let Some(Some(news)) = devices.next().now_or_never() {
+                    owners.extend(news.new.into_keys().chain(news.changed.into_keys()));
+                }
                 let people: Vec<_> = change.new.keys().chain(change.changed.keys()).collect();
+                if people.is_empty() {
+                    engine.emit("trust.identities", json!({ "people": owners }));
+                    continue;
+                }
                 if let Some(active) = account.upgrade() {
                     let people: Vec<_> = people.iter().map(|user| (*user).clone()).collect();
                     if let Err(error) = crate::own::compare(&active.client, &people).await {
                         tracing::warn!("Who somebody is wasn't compared: {error}");
                     }
                 }
-                engine.emit("trust.identities", json!({ "people": people }));
+                owners.extend(people.iter().map(|user| (*user).clone()));
+                engine.emit("trust.identities", json!({ "people": owners }));
                 // Only whoever knows their keys can say to others in a group who they are.
                 if let Some(active) = account.upgrade()
                     && let Some(changed) = active.people_changed.get()

@@ -1567,9 +1567,9 @@ if (window.NacreScreen) {
     void route()
   })
   // Earbuds that are put in during the call. Until the person allows it, the page doesn't see them.
-  window.nacreDevices = () => {
-    // As it begins, the call asks by itself.
-    if (live && call.get()?.status !== 'connecting') void headsetAllowed().then(route)
+  window.nacreDevices = (went) => {
+    // As it begins, the call asks by itself. And whoever takes some off isn't asked about others.
+    if (live && call.get()?.status !== 'connecting') void (went ? Promise.resolve() : headsetAllowed()).then(route)
   }
   // Or while something else was in front, where nobody can be asked.
   document.addEventListener('visibilitychange', () => { if (!document.hidden && headsetWaited()) window.nacreDevices?.() })

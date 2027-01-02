@@ -70,6 +70,34 @@ use crate::{
 /// How long a message waits for the check of its readers' keys, and when the next one asks again.
 const KEYS_WAIT: Duration = Duration::from_secs(4);
 const KEYS_AGAIN: Duration = Duration::from_secs(30);
+/// How long nobody looks again whether typing and reading may be told. A message is looked at each time.
+const STAYS_FINE: Duration = Duration::from_secs(10);
+
+/// Where nothing was in the way of sending a moment ago.
+#[derive(Default)]
+pub(crate) struct AllFine {
+    /// What was looked at before that doesn't count.
+    since: Option<Instant>,
+    rooms: HashMap<OwnedRoomId, Instant>,
+}
+
+impl AllFine {
+    pub(crate) fn forget(&mut self) {
+        self.since = Some(Instant::now());
+        self.rooms.clear();
+    }
+
+    fn knows(&self, room: &Room) -> bool {
+        let at = self.rooms.get(room.room_id());
+        at.is_some_and(|at| at.elapsed() < STAYS_FINE)
+    }
+
+    fn note(&mut self, room: &Room, began: Instant) {
+        if self.since.is_none_or(|since| began > since) {
+            self.rooms.insert(room.room_id().to_owned(), began);
+        }
+    }
+}
 
 /// How long a message waits, after a break, for what happened meanwhile, and how soon the next one
 /// waits again when nothing came.
@@ -762,7 +790,7 @@ impl Engine {
                 let Typing { room, on } = parse(args)?;
                 let room = self.room(&active, &room)?;
                 // Nor does anybody see it whom nothing is sent to.
-                if !on || self.may_queue(&room).await.is_ok() {
+                if !on || self.looks_fine(&room).await == Some(true) {
                     room.typing_notice(on).await?;
                 }
                 done()
@@ -1153,14 +1181,32 @@ impl Engine {
     /// Whoever gets nothing from the user doesn't see either when they look into the chat: somebody who is blocked, whose
     /// identity changed, or whom nobody let in.
     pub(crate) async fn reads_quietly(&self, room: &Room) -> bool {
+        self.looks_fine(room).await == Some(false)
+    }
+
+    /// Whether a message could go to this chat now. Nothing if that isn't known.
+    async fn looks_fine(&self, room: &Room) -> Option<bool> {
         if rooms::is_with_blocked(room).await {
-            return true;
+            return Some(false);
         }
-        let Ok(members) = rooms::members_soon(room).await else {
-            return false;
-        };
+        // In a large group this looks at everybody's keys, and it's asked for every message that is read and every
+        // three seconds while somebody writes. New keys of anybody, or somebody who comes or goes, end that at once.
+        let active = self.active().await.ok()?;
+        let fine = |active: &Active| active.all_fine.lock().expect("not poisoned").knows(room);
+        if fine(&active) {
+            return Some(true);
+        }
+        let began = Instant::now();
+        let members = rooms::members_soon(room).await.ok()?;
         let fine = self.is_as_it_should_be(room, members).await;
-        fine.is_err_and(|error| !error.is_for_now())
+        match fine {
+            Ok(()) => {
+                let mut all = active.all_fine.lock().expect("not poisoned");
+                all.note(room, began);
+                Some(true)
+            }
+            Err(error) => (!error.is_for_now()).then_some(false),
+        }
     }
 
     /// A message can wait for a connection, and the chat can change meanwhile.

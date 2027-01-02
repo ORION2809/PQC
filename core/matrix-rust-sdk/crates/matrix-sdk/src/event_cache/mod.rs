@@ -412,6 +412,7 @@ impl EventCache {
             enable_automatic_back_pagination,
             back_pagination_queue: OnceLock::new(),
             thread_subscriber_sender,
+            waiting: Default::default(),
         });
 
         let drop_handles = Arc::new(EventCacheDropHandles::new(
@@ -1051,6 +1052,10 @@ struct EventCacheInner {
     /// This is helpful for tests to coordinate that a new thread subscription
     /// has been sent or not.
     thread_subscriber_sender: Sender<()>,
+
+    /// Not part of the upstream SDK: of which events a redaction waits, once
+    /// that was read. See [`known_events`].
+    waiting: std::sync::Mutex<Option<std::collections::BTreeSet<(OwnedRoomId, OwnedEventId)>>>,
 
     #[cfg(feature = "e2e-encryption")]
     redecryption_channels: redecryptor::RedecryptorChannels,

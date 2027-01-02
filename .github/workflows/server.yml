@@ -25,9 +25,11 @@ jobs:
       # (RFC 5737) and works from here alone: from the inside it leads nowhere.
       - name: The machine
         run: |
+          # By what is in them, so that none of them changes under the test.
+          for image in ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 node:24-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef; do tests/ci/fetch.sh 300 docker pull -q $image; done
           docker build -q -t machine - <<'IMAGE'
-          FROM ubuntu:24.04
-          RUN apt-get update -q && apt-get install -yq --no-install-recommends systemd systemd-sysv dbus iproute2 iptables sudo ca-certificates > /dev/null && rm -f /usr/sbin/policy-rc.d
+          FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+          RUN apt-get -o Acquire::Retries=5 update -q && apt-get -o Acquire::Retries=5 install -yq --no-install-recommends systemd systemd-sysv dbus iproute2 iptables sudo ca-certificates > /dev/null && rm -f /usr/sbin/policy-rc.d
           CMD ["/sbin/init"]
           IMAGE
           docker network create --subnet 172.30.0.0/24 cloud
@@ -40,7 +42,7 @@ jobs:
       # Signs certificates like Let's Encrypt, for tests.
       - name: A place that signs certificates
         run: |
-          docker create --name pebble --network host -e PEBBLE_VA_NOSLEEP=1 ghcr.io/letsencrypt/pebble:latest -config /own.json
+          docker create --name pebble --network host -e PEBBLE_VA_NOSLEEP=1 ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef -config /own.json
           docker cp pebble:/test/certs/pebble.minica.pem pebble.pem
           docker cp pebble:/test/config/pebble-config.json own.json
           python3 -c "
@@ -87,7 +89,7 @@ jobs:
           PY
           docker exec machine bash -c "echo $GITHUB_SHA > /srv/passed; mkdir -p /etc/nacre; printf 'NACRE_IP=$OUTSIDE\nNACRE_ACME_SERVER=https://localhost:14000/dir\nNACRE_SOURCE=/srv/PQC\nNACRE_API=http://127.0.0.1:9000\nNACRE_PAUSE=5\nNACRE_TRIES=2\nNACRE_NO_FILES_AT=99\nNACRE_NO_WRITING_AT=100\n' > /etc/nacre/answers"
           docker exec machine bash -c 'git config --system --add safe.directory "*" 2> /dev/null || printf "[safe]\n\tdirectory = *\n" > /etc/gitconfig'
-          docker exec machine apt-get install -yqq python3 curl > /dev/null
+          docker exec machine apt-get -o Acquire::Retries=5 install -yqq python3 curl > /dev/null
           docker exec -d machine python3 /srv/answers.py
       - name: The setup file
         run: |
@@ -111,7 +113,7 @@ jobs:
           curl -s -XPOST https://$NAME/_matrix/client/v3/register -d '{"username":"someone","password":"a long pass phrase"}' | tee answer; echo
           grep -q m.login.registration_token answer
           # A visitor who takes nothing but X25519 and ML-KEM together gets in.
-          docker run --rm --network host -v $PWD/root.pem:/root.pem:ro node:24-slim node -e "
+          docker run --rm --network host -v $PWD/root.pem:/root.pem:ro node:24-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 node -e "
           const { connect } = require('tls')
           const at = connect({ host: '$OUTSIDE', port: 443, servername: '$NAME', ca: require('fs').readFileSync('/root.pem'), ecdhCurve: 'X25519MLKEM768' }, () => { console.log('ML-KEM for https:', at.getProtocol(), at.authorized); at.end() })"
       - name: How it does
@@ -139,11 +141,11 @@ jobs:
       - name: The app
         run: |
           "$GITHUB_WORKSPACE"/tests/ci/fetch.sh 300 rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
-          (cd app/ui && npm ci && python3 ../licences.py && npm run build && node node_modules/electron/install.js)
+          (cd app/ui && npm ci && python3 ../licences.py && npm run build && "$GITHUB_WORKSPACE"/tests/ci/fetch.sh 300 node node_modules/electron/install.js)
           (cd app && cargo build --locked -p nacre-bridge)
       - name: The whole test, from the outside
         run: |
-          sudo apt-get install -yqq xvfb > /dev/null
+          (sudo apt-get -o Acquire::Retries=5 update -q && sudo apt-get -o Acquire::Retries=5 install -yqq xvfb) > /dev/null
           (Xvfb :99 -screen 0 1600x1200x24 > /dev/null 2>&1 &)
           mkdir -p out ~/profiles
           (nohup app/target/debug/nacre-bridge ~/profiles app/ui/dist > out/bridge.log 2>&1 &)

@@ -1952,6 +1952,7 @@ impl Engine {
             strangers: Default::default(),
             news: Default::default(),
             key_check: Default::default(),
+            all_fine: Default::default(),
             endings: Default::default(),
             not_done: Default::default(),
             backup: Default::default(),
@@ -2529,6 +2530,8 @@ const ASKS_LIMIT: Duration = Duration::from_secs(6 * 3600);
 /// No answer came. When the server answers that it's in trouble, the connection isn't broken.
 fn is_a_break(error: &matrix_sdk::Error) -> bool {
     match error {
+        // That was the line before, and it's known already.
+        matrix_sdk::Error::Http(http) if matches!(**http, matrix_sdk::HttpError::Ended) => false,
         matrix_sdk::Error::Http(http) => http.as_client_api_error().is_none(),
         matrix_sdk::Error::ConcurrentRequestFailed => true,
         _ => false,

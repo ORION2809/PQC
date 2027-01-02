@@ -39,11 +39,12 @@ export const headsetAllowed = () => (headset ??= askForHeadset().finally(() => {
 const askForHeadset = () => new Promise<void>((done) => {
   // Android shows a question only for the app that is in front, and one at a time: behind another app, or while it asks for the
   // microphone, this one would never be answered.
-  if (!window.NacreScreen?.headset?.()) return done()
+  // `headset` is the question itself.
   if (!inView()) {
-    waited = true
+    waited = Boolean(window.NacreScreen?.headset)
     return done()
   }
+  if (!window.NacreScreen?.headset?.()) return done()
   window.nacreHeadset = done
   // While that question stands, Android answers every other one with nothing, and the microphone would stay closed.
   setTimeout(done, 300_000)

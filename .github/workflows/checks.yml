@@ -51,21 +51,21 @@ jobs:
         run: npm ci && npm run build
       - working-directory: app
         run: cargo test --locked -p nacre-app --lib && cargo build --locked -p nacre-app --features test-driver,tauri/custom-protocol
-      - run: NACRE_APP=$PWD/app/target/debug/nacre LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 dbus-run-session -- xvfb-run -a -s "-screen 0 1280x672x24" node tests/ui/desktop.mjs
+      - run: NACRE_APP=$PWD/app/target/debug/nacre LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 SCREEN=1280x672x24 dbus-run-session -- tests/ci/on_a_screen.sh node tests/ui/desktop.mjs
   libraries:
     name: Known weaknesses in libraries
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: |
           "$GITHUB_WORKSPACE"/tests/ci/fetch.sh 300 rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0 && cargo install --locked cargo-audit@0.23.0
-      - run: for folder in app core/matrix-rust-sdk core/vodozemac; do (cd $folder && cargo audit) || failed=1; done; exit ${failed:-0}
+      - run: for folder in app core/matrix-rust-sdk core/vodozemac; do (cd $folder && "$GITHUB_WORKSPACE"/tests/ci/again.sh cargo audit) || failed=1; done; exit ${failed:-0}
       # That skips the two libraries that lie here as copies.
-      - run: tests/audit_copies.sh
+      - run: tests/ci/again.sh tests/audit_copies.sh
       - working-directory: app/ui
-        run: npm audit
-      - run: tests/ci/audit_server.sh
+        run: ../../tests/ci/again.sh npm audit
+      - run: tests/ci/again.sh tests/ci/audit_server.sh
   oracle:
     name: The machine at Oracle, against a stand-in
     runs-on: ubuntu-24.04

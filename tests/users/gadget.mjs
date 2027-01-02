@@ -69,7 +69,7 @@ function ear({ skew, sluggish = 0 }) {
     if (one.command === 'timeline.open' && ok) ear.follow(one.args.room, ok.session, [], ok.items)
     if (ok?.phase) ear.state = ok
     if (['timeline.typing', 'timeline.save_draft', 'media.get', 'rooms.info', 'trust.changed', 'trust.contact', 'timeline.older', 'calls.members'].includes(one.command) && !error) return
-    tell({ command: one.command, args: one.args, error: error ?? null, asks: Boolean(ok?.newcomers?.length), room: ok?.room, ms: Math.round(performance.now() - one.at) })
+    tell({ command: one.command, args: one.args, error: error ?? null, asks: Boolean(ok?.newcomers?.length || ok?.changed !== undefined), room: ok?.room, ms: Math.round(performance.now() - one.at) })
   }
   ear.event = (event, data) => {
     if (event === 'rooms.list') listed(data)

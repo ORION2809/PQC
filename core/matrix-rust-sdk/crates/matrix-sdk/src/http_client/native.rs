@@ -172,8 +172,15 @@ impl HttpClient {
                 let sending =
                     send_request_inner(&sender, &request, config.timeout, &retry_count, observer);
                 let is_left_behind = async {
-                    // A server does these only once, and they don't take long by themselves.
-                    if request.method() != http::Method::PUT || request.body().len() > SMALL {
+                    // A server does these only once, they don't take long by themselves, and whoever
+                    // sends them tries again. What goes out later is another one each time.
+                    let uri = request.uri();
+                    let has_a_number = uri.path().contains("/send/") || uri.path().contains("/sendToDevice/");
+                    if request.method() != http::Method::PUT
+                        || !has_a_number
+                        || uri.query().is_some_and(|query| query.contains("delay="))
+                        || request.body().len() > SMALL
+                    {
                         return std::future::pending().await;
                     }
                     renewed.cancelled().await;

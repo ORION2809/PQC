@@ -950,8 +950,11 @@ verification.subscribe(() => {
 })
 /** A question that nobody had answered yet was taken back a moment ago. */
 let takenBack: { flow: string; at: number } | null = null
+/** Comparisons that got as far as the pictures. Whoever closes their window still hears how they end. */
+const begun = new Set<string>()
 listen('trust.verification', (next: Verification) => {
   const now = verification.get()
+  if (next.step === 'compare' || next.step === 'confirmed') begun.add(next.flow)
   const over = (one: Verification) => ['done', 'unsigned', 'cancelled'].includes(one.step)
   // A second request doesn't push away the one on the screen. But it takes its place when that one is
   // taken back: a device whose app was closed asks once more, and either can be heard of first.
@@ -966,7 +969,7 @@ listen('trust.verification', (next: Verification) => {
   const crossed = now?.step === 'cancelled' && takenBack?.flow === now.flow && performance.now() - takenBack.at < 5000 && now.user === next.user
   if (now && now.flow !== next.flow && next.step === 'asked' && !crossed) return void (asksNext = next)
   // Taken back before anybody saw it. If it stood here unseen, nothing could come after it, and a warning stays.
-  if (next.step === 'cancelled' && next.incoming && now?.flow !== next.flow) {
+  if (next.step === 'cancelled' && next.incoming && now?.flow !== next.flow && !begun.has(next.flow)) {
     if (asksNext?.flow === next.flow) asksNext = null
     return void putAway.delete(next.flow)
   }
