@@ -23,10 +23,11 @@ use crate::{Active, Error, clock::surely_now};
 
 /// Most keys come by themselves a moment later. Another device tries its uploads again after a
 /// minute.
-const WAITS: [Duration; 4] = [
+const WAITS: [Duration; 5] = [
     Duration::from_secs(4),
     Duration::from_secs(60),
-    Duration::from_secs(5 * 60),
+    Duration::from_secs(2 * 60),
+    Duration::from_secs(3 * 60),
     Duration::from_secs(30 * 60),
 ];
 /// Whoever opens a chat a day later wants the app to look again.

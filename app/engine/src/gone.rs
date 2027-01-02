@@ -109,6 +109,9 @@ struct Gone {
     /// before that.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     back: bool,
+    /// The person read that it didn't work, and goes on with that chat. So it isn't left by itself later.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    failed: bool,
 }
 
 impl Gone {
@@ -252,8 +255,10 @@ pub(crate) fn is_message(event: &TimelineEvent) -> bool {
 pub(crate) async fn since(client: &Client, since: u64) -> Result<BTreeMap<OwnedRoomId, u64>> {
     let mut gone = all_before(client).await?;
     let known = for_sure(client).await?.into_iter();
-    // Whoever knows of those says it itself.
-    for (id, one) in known.filter(|(_, one)| !one.never_here && !one.had_nothing) {
+    // Whoever knows of those says it itself. And one that this device hasn't left yet is still in use: another device would
+    // empty it for good.
+    let counts = |one: &Gone| !one.never_here && !one.had_nothing && one.next != NOT_YET;
+    for (id, one) in known.filter(|(_, one)| counts(one)) {
         let at = gone.entry(id).or_default();
         *at = (*at).max(one.at);
     }
@@ -269,6 +274,7 @@ pub(crate) async fn declined_since(
     let gone = for_sure(client).await?.into_iter();
     let gone =
         gone.filter(|(_, one)| one.had_nothing && !one.never_here && !one.back && one.at >= since);
+    let gone = gone.filter(|(_, one)| one.next != NOT_YET);
     Ok(gone.map(|(id, one)| (id, one.at)).collect())
 }
 
@@ -398,11 +404,23 @@ impl Active {
         Ok(())
     }
 
-    /// This person leaves a group. The others hear it first, and then the server. If the app is closed in
+    /// This person leaves a chat. In a group the others hear it first, and then the server. If the app is closed in
     /// between, it goes on from here.
-    pub(crate) async fn will_go(&self, room: &Room) -> Result<()> {
-        let (id, word) = (room.room_id().to_owned(), self.word(room, true).await);
+    pub(crate) async fn will_go(&self, room: &Room, announced: bool) -> Result<()> {
+        let (id, word) = (room.room_id().to_owned(), self.word(room, announced).await);
         self.change_gone(|gone| drop(gone.insert(id, word))).await
+    }
+
+    /// The person reads that the server didn't let them go, and may write there again.
+    pub(crate) async fn didnt_go(&self, room: &Room) -> Result<()> {
+        self.change_gone(|gone| {
+            if let Some(one) = gone.get_mut(room.room_id())
+                && one.next == NOT_YET
+            {
+                one.failed = true;
+            }
+        })
+        .await
     }
 
     async fn word(&self, room: &Room, announced: bool) -> Gone {
@@ -429,6 +447,7 @@ impl Active {
             never_here: false,
             had_nothing: room.state() == RoomState::Invited,
             back: false,
+            failed: false,
         }
     }
 
@@ -966,6 +985,7 @@ impl Active {
                     never_here: false,
                     had_nothing,
                     back: false,
+                    failed: false,
                 };
                 gone.insert(room, word);
             }
@@ -1027,11 +1047,13 @@ impl Active {
             }
             match (before, gone.contains_key(id)) {
                 // It was left, and the server never heard of it, but the others did. Or it's the chat with
-                // someone who was blocked without a connection.
+                // someone who was blocked without a connection. Or the app was closed before anything came of it.
                 (RoomState::Joined, true)
                     if joined
                         && gone[id].next == NOT_YET
-                        && (gone[id].announced || rooms::is_with_blocked(&room).await) =>
+                        && (gone[id].announced
+                            || !gone[id].failed
+                            || rooms::is_with_blocked(&room).await) =>
                 {
                     match self.go_on_leaving(&room).await {
                         Ok(went) => changed |= went,
@@ -1377,6 +1399,7 @@ mod tests {
             never_here: false,
             had_nothing: false,
             back: false,
+            failed: false,
         };
         assert!(word(now - 200 * day, Some(now)).counts(now));
         assert!(!word(now - 200 * day, None).counts(now));

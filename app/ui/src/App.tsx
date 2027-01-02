@@ -11,7 +11,7 @@ import { Button, Confirm, Dialog, Mark, Toasts } from './parts/basics'
 import { Boundary, Failed } from './parts/Boundary'
 import { useAutoLock } from './lock'
 import { useNotifications } from './notifications'
-import { app, attempt, beingWritten, connection, dayIs, readAlong, refusedToday, recoveryInSettings, recoveryKept, recoveryLater, recoveryRefused, refresh, say, textSize, theme, today, usePart, useStore, wentBack, wouldLose } from './store'
+import { app, attempt, beingWritten, connection, dayIs, readAlong, refusedToday, recoveryInSettings, recoveryKept, recoveryLater, recoveryRefused, refresh, say, sending, holdsNow, textSize, theme, today, usePart, useStore, wentBack, wouldLose } from './store'
 import { closedByApp, ENDS_WITH_WINDOW, inShell, whenClosed } from './system'
 
 /** In a new day and in another time zone, whatever shows a time is written anew. Nobody loses what they're filling in. */
@@ -114,7 +114,9 @@ function Closing() {
     const looks = setInterval(() => { setHolds(wouldLose()); setWrites(beingWritten.size > 0) }, 300)
     return () => clearInterval(looks)
   }, [])
-  const on = calls || holds || writes
+  const sends = usePart(sending, Boolean)
+  const on = calls || holds || writes || sends
+  useEffect(() => holdsNow(calls ? 'call' : holds ? 'unsent' : null), [calls, holds])
   // With app lock on, closing the window locks a Mac's too, and then a voice message or files are lost.
   const locks = useStore(app).has_passcode
   const [asked, setAsked] = useState<'window' | 'app' | null>(null)
@@ -125,6 +127,14 @@ function Closing() {
   if (!asked || !on) return null
   // There only the window goes, and the app stays.
   const onlyWindow = asked === 'window' && !ENDS_WITH_WINDOW
+  if (!calls && !holds && !writes) return (
+    <Confirm title="Close Nacre while it sends a file?" action="Close" danger onDone={async (yes) => {
+      if (yes) await inShell('close_app')
+      setAsked(null)
+    }}>
+      <p>The file begins anew once you open Nacre again. Until then nobody gets it.</p>
+    </Confirm>
+  )
   if (!calls && !holds) return (
     <Confirm title="Close Nacre while it saves a file?" action="Close" danger onDone={async (yes) => {
       if (yes) await inShell('close_app')

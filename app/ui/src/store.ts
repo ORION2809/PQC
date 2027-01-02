@@ -372,6 +372,22 @@ export const inHand = new Set<unknown>()
 export const changing = new Set<unknown>()
 /** Files that are being written where somebody wanted them. Half a film is left otherwise. */
 export const beingWritten = new Set<unknown>()
+/** Files that are on their way to the server. If the app ends, they begin anew once it's open again. */
+export const sending = new Store(0)
+listen('files.going', ({ count }: { count: number }) => sending.set(count))
+/** The system can end the page and not the app, and then the page begins anew. What it held then is gone, and nothing else says so. */
+const HELD = 'nacre.held'
+let heldBefore: string | null = null
+try {
+  heldBefore = sessionStorage.getItem(HELD)
+  sessionStorage.removeItem(HELD)
+} catch { /* Then nobody hears of it. */ }
+export function holdsNow(what: 'call' | 'unsent' | null) {
+  try {
+    if (what) sessionStorage.setItem(HELD, what)
+    else sessionStorage.removeItem(HELD)
+  } catch { /* As above. */ }
+}
 /** What only this page knows, and what is gone when the app ends. */
 export const wouldLose = () => inHand.size > 0 || goingOut.size > 0 || unsentFiles.size > 0 || Object.keys(unsentVoices.get()).length > 0 || changing.size > 0 || halfChanged.size > 0 || writtenLast !== null
 /** They read something else by now, and would take it for that. */
@@ -442,6 +458,9 @@ app.subscribe(() => {
   if (phase === 'ready' && savesLeft.length) say(savesLeft.length === 1 ? `“${savesLeft[0]}” wasn’t saved, because ${shutBy}. Save it again.` : `${savesLeft.length} files weren’t saved, because ${shutBy}. Save them again.`, 'error')
   if (phase === 'ready' && choosing) say(`Files that you chose weren’t taken over, because ${shutBy}. Choose them again.`, 'error')
   if (phase === 'ready' && passwordWords) say(passwordWords, 'error')
+  if (phase === 'ready' && heldBefore) say(heldBefore === 'call' ? 'Nacre’s window had to start again, and your call ended with it.' : 'Nacre’s window had to start again. Look whether something you wrote or recorded wasn’t sent.', 'error')
+  if (phase === 'ready') heldBefore = null
+  if (phase !== 'ready') sending.set(0)
   if (phase === 'ready') sayTried()
   if (phase === 'ready' || phase === 'signed_out') {
     undone = leftByLock = voicesLeft = changesLeft = forwardsLeft = invitesLeft = 0

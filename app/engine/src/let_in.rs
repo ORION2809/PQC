@@ -1869,6 +1869,7 @@ async fn note_let_in(
 
 /// When somebody pressed “Save”, and what was the newest by then. On a slow line the server's answer comes much later, and
 /// another device can have given the group another name meanwhile.
+#[derive(Serialize, Deserialize)]
 pub(crate) struct Press {
     at: u64,
     named: u64,

@@ -551,6 +551,8 @@ pub fn run() {
             #[cfg(any(windows, target_os = "linux"))]
             if matches!(_event, tauri::RunEvent::Ready) {
                 page_comes_back(_app);
+                #[cfg(windows)]
+                closing::at_the_end::asks_first(_app);
             }
             #[cfg(target_os = "macos")]
             if matches!(_event, tauri::RunEvent::Ready)

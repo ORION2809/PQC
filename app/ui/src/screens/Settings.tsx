@@ -521,7 +521,7 @@ function ShieldSwitch() {
   )
 }
 
-const UNHEARD = 'While it’s locked, no messages or calls reach this device. When you unlock it, you get what the server still has, and see which calls you missed.'
+const UNHEARD = 'While it’s locked, no messages or calls reach this device, and files that are being sent wait. When you unlock it, you get what the server still has, and see which calls you missed.'
 
 const FORGOTTEN = 'If you forget it, nobody can open these chats. You can sign in again with your password then and approve this device with your recovery key, but only the messages that the server still has come back.'
 

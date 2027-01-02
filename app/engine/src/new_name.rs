@@ -19,20 +19,22 @@ const KEY: &[u8] = b"nacre.names.untold";
 /// So many chats hear of it at once. It's those where somebody wrote last.
 const AT_ONCE: usize = 20;
 const THEN: Duration = Duration::from_secs(4);
+/// After something that didn't work.
+const LATER: Duration = Duration::from_secs(30);
 /// The list is read and written by both sides.
 static LIST: Mutex<()> = Mutex::const_new(());
 /// To all accounts that are open in this process. In the tests there are many.
 static NEWS: LazyLock<watch::Sender<()>> = LazyLock::new(|| watch::Sender::new(()));
 
-async fn load(client: &Client) -> Vec<OwnedRoomId> {
-    let saved = client.state_store().get_custom_value(KEY).await;
-    let saved = saved.ok().flatten();
-    saved
-        .and_then(|saved| serde_json::from_slice(&saved).ok())
-        .unwrap_or_default()
+/// An error when it can't be read right now. Whoever took that for an empty one would write over it.
+async fn load(client: &Client) -> Result<Vec<OwnedRoomId>, matrix_sdk_base::StoreError> {
+    let saved = client.state_store().get_custom_value(KEY).await?;
+    let saved = saved.and_then(|saved| serde_json::from_slice(&saved).ok());
+    Ok(saved.unwrap_or_default())
 }
 
-async fn save(client: &Client, list: &[OwnedRoomId]) {
+/// Returns whether that worked.
+async fn save(client: &Client, list: &[OwnedRoomId]) -> bool {
     let store = client.state_store();
     let saved = if list.is_empty() {
         store.remove_custom_value(KEY).await.map(|_| ())
@@ -40,9 +42,10 @@ async fn save(client: &Client, list: &[OwnedRoomId]) {
         let list = serde_json::to_vec(list).expect("plain data");
         store.set_custom_value(KEY, list).await.map(|_| ())
     };
-    if let Err(error) = saved {
+    if let Err(error) = &saved {
         tracing::warn!("Who hears of the new name couldn't be noted: {error}");
     }
+    saved.is_ok()
 }
 
 /// From now on every chat has to hear of it.
@@ -71,7 +74,12 @@ impl Engine {
                 let Some(client) = account.upgrade().map(|active| active.client.clone()) else {
                     return;
                 };
-                let Some(id) = load(&client).await.into_iter().next() else {
+                let Ok(list) = load(&client).await else {
+                    drop(client);
+                    tokio::time::sleep(LATER).await;
+                    continue;
+                };
+                let Some(id) = list.into_iter().next() else {
                     drop(client);
                     at_once = 0;
                     if news.changed().await.is_err() {
@@ -79,6 +87,7 @@ impl Engine {
                     }
                     continue;
                 };
+                let mut heard = true;
                 if let Some(room) = client.get_room(&id)
                     && let Err(error) = room
                         .send_raw(NEW_NAME, json!({}))
@@ -89,16 +98,27 @@ impl Engine {
                         "Somebody hears of the new name only later: {}",
                         error.message
                     );
-                    if error.is_for_now() {
-                        tokio::time::sleep(Duration::from_secs(30)).await;
-                        continue;
-                    }
+                    heard = !error.is_for_now() && error.code != "disk_full";
                 }
-                {
+                let is_noted = {
                     let _turn = LIST.lock().await;
-                    let mut left = load(&client).await;
-                    left.retain(|one| *one != id);
-                    save(&client, &left).await;
+                    match load(&client).await {
+                        Ok(mut left) => {
+                            let was_there = left.contains(&id);
+                            left.retain(|one| *one != id);
+                            // The server can refuse one chat for long, and the others shouldn't wait for it.
+                            if !heard && was_there {
+                                left.push(id);
+                            }
+                            save(&client, &left).await
+                        }
+                        Err(_) => false,
+                    }
+                };
+                if !heard || !is_noted {
+                    drop(client);
+                    tokio::time::sleep(LATER).await;
+                    continue;
                 }
                 at_once += 1;
                 if at_once >= AT_ONCE {

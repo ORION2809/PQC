@@ -402,6 +402,7 @@ impl Engine {
         let hush = crate::aside::receipts(&active.client).await;
         let hush = matches!(hush, Ok(Some(false)));
         let only: BTreeSet<_> = waiting.keys().cloned().collect();
+        let mut refused = 0;
         for (id, read) in waiting {
             // Each one can take a while, and they can have been switched off since.
             let is_hushed = |now: &Read| now.quietly;
@@ -435,7 +436,10 @@ impl Engine {
                 Ok::<_, matrix_sdk::Error>(())
             };
             let answer = crate::error::soon(answer).await;
-            let later = answer.as_ref().is_err_and(Error::is_for_now);
+            // One chat that the server refuses doesn't hold up the others.
+            let refuses = answer.as_ref().is_err_and(|error| error.code == "server");
+            refused += usize::from(refuses);
+            let later = answer.as_ref().is_err_and(Error::is_for_now) && (!refuses || refused > 2);
             if let Err(error) = self.heard(active, &room, &event, answer).await {
                 tracing::warn!("The server doesn't want to know what was read: {error}");
             }

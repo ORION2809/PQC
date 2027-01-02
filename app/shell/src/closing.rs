@@ -114,6 +114,146 @@ fn hide(window: &tauri::Window) {
     }
 }
 
+/// Signing out of Windows, or shutting it down. It asks each window, and without this one the app would be gone without a
+/// word. Windows shows the reason then, with “Shut down anyway” beside it.
+#[cfg(windows)]
+pub mod at_the_end {
+    use std::sync::atomic::Ordering;
+
+    use tauri::Manager;
+    use windows_sys::Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+        System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy},
+        UI::{
+            Shell::{DefSubclassProc, SetWindowSubclass},
+            WindowsAndMessaging::{ENDSESSION_CRITICAL, WM_ENDSESSION, WM_QUERYENDSESSION},
+        },
+    };
+
+    use super::InCall;
+
+    type Why = Box<dyn Fn() -> Option<&'static str>>;
+
+    pub fn asks_first(app: &tauri::AppHandle) {
+        let Some(Ok(window)) = app.get_webview_window("main").map(|window| window.hwnd()) else {
+            return;
+        };
+        let app = app.clone();
+        watch(
+            window.0,
+            Box::new(move || {
+                let call = app.state::<InCall>();
+                // The page says “on” for a call as well as for what would be lost, and `holds` only for what Windows
+                // needn't tell apart.
+                let is_something =
+                    call.on.load(Ordering::Relaxed) || call.holds.load(Ordering::Relaxed);
+                is_something.then_some(
+                    "You’re in a call, or something you wrote or recorded isn’t sent yet.",
+                )
+            }),
+        );
+    }
+
+    /// Has to run on the thread of the window.
+    fn watch(window: HWND, why: Why) {
+        // It's there as long as the app.
+        let why = Box::into_raw(Box::new(why)) as usize;
+        // Safety: the window is there, and `hears` gets what it expects for as long as the window is.
+        if unsafe { SetWindowSubclass(window, Some(hears), 1, why) } == 0 {
+            tracing::warn!("Windows ends the app without asking");
+        }
+    }
+
+    unsafe extern "system" fn hears(
+        window: HWND,
+        message: u32,
+        first: WPARAM,
+        second: LPARAM,
+        _: usize,
+        why: usize,
+    ) -> LRESULT {
+        // Safety: `watch` gave it, and it's never taken away.
+        let why = unsafe { &*(why as *const Why) };
+        // Windows ends everything in any case if it's out of something.
+        let must = second as u32 & ENDSESSION_CRITICAL != 0;
+        if message == WM_QUERYENDSESSION
+            && !must
+            && let Some(why) = why()
+        {
+            let why: Vec<u16> = why.encode_utf16().chain([0]).collect();
+            // Safety: the window is this thread's, and the words end with a zero.
+            unsafe { ShutdownBlockReasonCreate(window, why.as_ptr()) };
+            return 0;
+        }
+        // Nothing holds it any more, or the person has decided to stay.
+        if message == WM_QUERYENDSESSION || message == WM_ENDSESSION && first == 0 {
+            // Safety: the window is this thread's.
+            unsafe { ShutdownBlockReasonDestroy(window) };
+        }
+        // Safety: that's what was asked, unchanged.
+        unsafe { DefSubclassProc(window, message, first, second) }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::{
+            ptr::{null, null_mut},
+            rc::Rc,
+            sync::atomic::AtomicBool,
+        };
+
+        use windows_sys::{
+            Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, SendMessageW},
+            w,
+        };
+
+        use super::*;
+
+        #[test]
+        fn windows_waits_only_while_something_would_be_lost() {
+            // Safety: a window that nobody sees, of a kind that every system has.
+            let window = unsafe {
+                CreateWindowExW(
+                    0,
+                    w!("STATIC"),
+                    null(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    null(),
+                )
+            };
+            assert!(!window.is_null());
+            let holds = Rc::new(AtomicBool::new(false));
+            let this = holds.clone();
+            watch(
+                window,
+                Box::new(move || {
+                    this.load(Ordering::Relaxed)
+                        .then_some("A message isn’t sent yet.")
+                }),
+            );
+            // Safety: the window is there.
+            let may_end = |how: u32| unsafe {
+                SendMessageW(window, WM_QUERYENDSESSION, 0, how as LPARAM) != 0
+            };
+            assert!(may_end(0));
+            holds.store(true, Ordering::Relaxed);
+            assert!(!may_end(0));
+            assert!(may_end(ENDSESSION_CRITICAL));
+            holds.store(false, Ordering::Relaxed);
+            assert!(may_end(0));
+            // Safety: as above.
+            unsafe { DestroyWindow(window) };
+        }
+    }
+}
+
 pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
     let WindowEvent::CloseRequested { api, .. } = event else {
         return;

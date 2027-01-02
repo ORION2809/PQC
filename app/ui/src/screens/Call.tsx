@@ -143,6 +143,8 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
     }
     /** Whether anybody was in it when somebody last looked. */
     let talking = false
+    /** And anybody but whoever rang. */
+    let others = false
     /** When this last went on. A computer can have slept since, and then the one below says it first. */
     let awake = Date.now()
     let slept = false
@@ -157,7 +159,8 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
       listen('calls.declined', ({ event, by }) => {
         if (event !== ring.event) return
         if (by === ring.me) stopRinging(ring)
-        else if (by === ring.from) missed()
+        // They're still in it as this comes, and go now.
+        else if (by === ring.from) (talking = others, missed())
       }),
     ]
     // Who is in the call can arrive a little later than the ringing.
@@ -167,7 +170,10 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
       hasSlept()
       const { members } = await run('calls.members', { room: ring.room }).catch(() => ({ members: null }))
       if (!ringing.get().includes(ring)) return
-      if (members) talking = members.some(({ user }: { user: string }) => user !== ring.me)
+      if (members) {
+        talking = members.some(({ user }: { user: string }) => user !== ring.me)
+        others = members.some(({ user }: { user: string }) => user !== ring.me && user !== ring.from)
+      }
       // Another device of ours answered. One that was in the call before it rang didn't: its app was
       // closed or lost its line, and that is why they call back. Clocks differ a little.
       if (members?.some(({ user, since }: { user: string; since: number }) => user === ring.me && since > ring.began - 5000)) stopRinging(ring)

@@ -103,6 +103,24 @@ fn unless_they_agree(now: u64, written: Option<u64>, ahead: i64) -> i64 {
 }
 
 impl Ending {
+    fn taken_back(room: &Room) -> Self {
+        Self {
+            room: room.room_id().to_owned(),
+            at: now(),
+            own: true,
+            taken_back: true,
+            if_begun: false,
+            emptied: false,
+            edits: vec![],
+            there: None,
+            ahead: None,
+            doubt: None,
+            unclear: false,
+            untold: false,
+            told: false,
+        }
+    }
+
     /// Whether the server's clock says that it's over too, or nobody has to ask it.
     ///
     /// Not if it says so only because it went on by hours since the message came. A server could empty what nobody
@@ -891,21 +909,7 @@ impl Active {
     /// Delete a message with all its versions because the user says so. That takes several requests,
     /// so it's written down first: if the app ends in between, the next start goes on.
     pub(crate) async fn take_back(&self, room: &Room, id: &EventId) -> Result<()> {
-        let mut rest = Ending {
-            room: room.room_id().to_owned(),
-            at: now(),
-            own: true,
-            taken_back: true,
-            if_begun: false,
-            emptied: false,
-            edits: vec![],
-            there: None,
-            ahead: None,
-            doubt: None,
-            unclear: false,
-            untold: false,
-            told: false,
-        };
+        let mut rest = Ending::taken_back(room);
         let at_work = AtWork::on(&self.endings, (room.room_id().to_owned(), id.to_owned()));
         rest.edits = edits_of(room, id).await?;
         // If it can't be written down, it's still worth a try.
@@ -964,25 +968,38 @@ impl Active {
         result.map(|_| ())
     }
 
+    /// Somebody takes their own reactions back. They're written down first: they're gone from the screen at once, and if
+    /// the app ends before the server has heard it, everybody would see them again.
+    pub(crate) async fn taking_back<T>(
+        &self,
+        room: &Room,
+        ids: &[OwnedEventId],
+        work: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        let place = room.room_id();
+        let _at_work: Vec<_> = ids
+            .iter()
+            .map(|id| AtWork::on(&self.endings, (place.to_owned(), id.clone())))
+            .collect();
+        for id in ids {
+            self.put_ending(place, id, Some(Ending::taken_back(room)))
+                .await;
+        }
+        let result = work.await;
+        // Nobody reads it if the app locked at that moment.
+        if result.is_ok() || !self.client.has_ended() {
+            for id in ids {
+                self.put_ending(place, id, None).await;
+            }
+        }
+        result
+    }
+
     /// A change that got out although its message is gone, for example from a device that didn't
     /// know. Its words are still on the server and with everyone else, so it goes there too.
     pub(crate) async fn take_back_late_change(&self, room: &Room, id: &EventId) {
-        let late = Ending {
-            room: room.room_id().to_owned(),
-            at: now(),
-            own: true,
-            taken_back: true,
-            if_begun: false,
-            emptied: false,
-            edits: vec![],
-            there: None,
-            ahead: None,
-            doubt: None,
-            unclear: false,
-            untold: false,
-            told: false,
-        };
-        self.put_ending(room.room_id(), id, Some(late)).await;
+        self.put_ending(room.room_id(), id, Some(Ending::taken_back(room)))
+            .await;
         self.endings.changed.notify_one();
     }
 

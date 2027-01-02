@@ -156,13 +156,15 @@ function useKept(key: string | null, get: () => Kept, picture: boolean, drawn = 
         (problem) => {
           if (!current) return
           setState({ url: null, failed: true, why: problem?.code })
-          if (['not_found', 'forbidden', 'too_big', 'later', 'locked', 'broken', 'another_picture'].includes(problem?.code)) return
+          if (['not_found', 'forbidden', 'too_big', 'locked', 'broken', 'another_picture'].includes(problem?.code)) return
           const next = (tries: number) => {
             stop()
             clearTimeout(again)
             mine.uses--
             load(tries)
           }
+          // Enough for one day. A file in a chat comes by itself on the next one, and a face only if it's asked for.
+          if (problem?.code === 'later') return void (again = window.setTimeout(() => next(0), 3_600_000))
           again = window.setTimeout(() => next(tries + 1), Math.min(60_000, 3000 * 2 ** tries))
           // Whoever has it in front of them was told that it opens as soon as there's a connection.
           let was = connection.get()
@@ -483,6 +485,8 @@ export class VoiceRecorder {
   private levels: number[] = []
   private timer = 0
   private started = performance.now()
+  /** When the microphone was last listened to. A computer that sleeps does nothing, and its clocks can go on. */
+  private heard = { at: performance.now(), day: Date.now() }
   /** The microphone can go while someone speaks, for example because it was pulled out. */
   private over = 0
   private isStopped: Promise<unknown>
@@ -501,28 +505,32 @@ export class VoiceRecorder {
     })
     // AAC first: iPhones play WebM only since iOS 17.4.
     const mimeType = ['audio/mp4;codecs=mp4a.40.2', 'audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus'].find((type) => MediaRecorder.isTypeSupported(type))
-    let context: AudioContext, voice: VoiceRecorder
+    let context: AudioContext | undefined, voice: VoiceRecorder, meter: AnalyserNode
     try {
       context = new AudioContext()
       voice = new VoiceRecorder(stream, new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 32_000 }), context)
+      meter = context.createAnalyser()
+      meter.fftSize = 512
+      context.createMediaStreamSource(stream).connect(meter)
+      voice.recorder.start(250)
     } catch (error) {
       alone()
       stream.getTracks().forEach((track) => track.stop())
+      void context?.close()
       throw error
     }
-    const meter = context.createAnalyser()
-    meter.fftSize = 512
-    context.createMediaStreamSource(stream).connect(meter)
     const samples = new Float32Array(meter.fftSize)
     voice.recorder.ondataavailable = ({ data }) => voice.chunks.push(data)
     voice.recorder.addEventListener('stop', voice.isOver)
     // Somebody calls on the phone, or talks to the phone itself: another app has the microphone now, and the rest would be empty.
     if (APPLE_TOUCH) stream.getAudioTracks()[0]?.addEventListener('mute', () => { if (voice.recorder.state !== 'inactive') voice.recorder.stop() })
-    voice.recorder.start(250)
     VoiceRecorder.running++
     VoiceRecorder.now.add(voice)
     stayAwake('voice', true)
     voice.timer = window.setInterval(() => {
+      // Whoever opens the lid an hour later doesn't speak any more.
+      if (voice.slept()) return void (voice.recorder.state !== 'inactive' && voice.recorder.stop())
+      voice.heard = { at: performance.now(), day: Date.now() }
       meter.getFloatTimeDomainData(samples)
       const level = Math.min(1, Math.sqrt(samples.reduce((sum, value) => sum + value * value, 0) / samples.length) * 4)
       voice.levels.push(level)
@@ -531,14 +539,16 @@ export class VoiceRecorder {
     return voice
   }
 
-  elapsed = () => (this.over || performance.now()) - this.started
+  /** A window that nobody sees is woken less often. */
+  private slept = () => Math.max(performance.now() - this.heard.at, Date.now() - this.heard.day) > (document.hidden ? 90_000 : 30_000)
+  elapsed = () => (this.over || (this.slept() ? this.heard.at : performance.now())) - this.started
   /** Nothing is recorded any more. Without `cancel` or `finish` before, the microphone is gone. */
   stopped = () => this.over > 0
 
   /** Once for each recording. Otherwise nothing else could be played any more. */
   private isOver = () => {
     if (this.over) return
-    this.over = performance.now()
+    this.over = this.slept() ? this.heard.at : performance.now()
     clearInterval(this.timer)
     VoiceRecorder.running--
     VoiceRecorder.now.delete(this)

@@ -64,12 +64,13 @@ impl Active {
             let before = given.get(&what).copied();
             // Given on two devices at once there are two, and one of them can be gone from here before the
             // server's answer to that is.
-            let several = match id {
+            let mine = match id {
                 TimelineEventItemId::EventId(event) => {
-                    all_mine(timeline.room(), event, key).await?.len() > 1
+                    all_mine(timeline.room(), event, key).await?
                 }
-                TimelineEventItemId::TransactionId(_) => false,
+                TimelineEventItemId::TransactionId(_) => Vec::new(),
             };
+            let several = mine.len() > 1;
             // From then on it's the next tap that says whether there is one.
             let gone = Mutex::new(false);
             // The server's answer can take long, and the next tap only waits until it shows here.
@@ -110,18 +111,21 @@ impl Active {
                 }
                 Ok::<_, Error>(())
             };
-            tokio::join!(next, take_back).1?;
-            if let TimelineEventItemId::EventId(event) = id {
-                let given = self.reacting.lock().await;
-                // Given again meanwhile, and that one stays.
-                if given.get(&what).copied() != before {
-                    return Ok(());
+            let work = async {
+                tokio::join!(next, take_back).1?;
+                if let TimelineEventItemId::EventId(event) = id {
+                    let given = self.reacting.lock().await;
+                    // Given again meanwhile, and that one stays.
+                    if given.get(&what).copied() != before {
+                        return Ok(());
+                    }
+                    let left = all_mine(timeline.room(), event, key).await?;
+                    drop(given);
+                    take_back_all(timeline.room(), left, several).await?;
                 }
-                let left = all_mine(timeline.room(), event, key).await?;
-                drop(given);
-                take_back_all(timeline.room(), left, several).await?;
-            }
-            return Ok(());
+                Ok(())
+            };
+            return Box::pin(self.taking_back(timeline.room(), &mine, work)).await;
         }
         *given.entry(what).or_default() += 1;
         if timeline.toggle_reaction(id, key).await? {

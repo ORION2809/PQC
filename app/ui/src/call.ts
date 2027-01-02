@@ -162,7 +162,7 @@ let away = new Set<string>()
 let changed = new Set<string>()
 const belongs = (participant: RemoteParticipant) => members.has(participant.identity)
 
-let live: { room: Room; keys: Keys; worker: Worker; voices: Voices; undecodable: Set<string>; rebuilt: boolean; sent: Set<LocalTrack> } | null = null
+let live: { room: Room; keys: Keys; worker: Worker; voices: Voices; undecodable: Set<string>; rebuilt: boolean; sent: Set<LocalTrack>; broken?: boolean } | null = null
 /** The keys of this call. They can arrive before the connection stands, and a new connection needs them again. */
 let known: Key[] = []
 /** Before that, nobody can say that the call with them is protected: they may be silent, and then nothing fails to open. */
@@ -982,8 +982,14 @@ async function connect(ticket: Ticket) {
     if (!error) {
       // Not one frame, but the whole part that opens them has broken. Without it nobody hears anything.
       if (broke.call !== ticket.call) broke = { call: ticket.call, times: 0 }
-      if (live?.room === room && broke.times++ < 3) void recover(false)
-      return
+      if (live?.room !== room) return
+      // The repair that is under way looks at that.
+      live.broken = true
+      if (broke.times++ < 3) return void recover(false)
+      // It breaks again and again, and nobody hears anything any more.
+      if (recovering) return
+      say('The call was cut off.', 'error')
+      return void leaveCall()
     }
     console.warn('A frame couldn’t be opened', participant?.identity, error.message)
     if (participant && !participant.isLocal) {
@@ -1114,7 +1120,7 @@ async function joinAgain(hears: boolean) {
       if (wanted.mic !== was.mic || wanted.camera !== was.camera) wishAgain(await switchOn(live.room), before)
       if (over() || !live) return
       // It broke once more meanwhile. The news of that came while this was at work.
-      if (live.room.state === ConnectionState.Disconnected) throw new Error('The new connection broke')
+      if (live.room.state === ConnectionState.Disconnected || live.broken) throw new Error('The new connection broke')
       void checkPictures(live.room, [])
       void onceMore(live.room, without, before)
       // The other one can have left meanwhile, and this new connection never saw them. Or their line broke as well, and

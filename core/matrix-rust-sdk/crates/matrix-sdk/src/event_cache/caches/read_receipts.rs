@@ -100,7 +100,7 @@
 //! [`ThreadEventCache`]: super::thread::ThreadEventCache
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     ops::{ControlFlow, Deref, DerefMut, Not},
 };
 
@@ -670,6 +670,11 @@ pub(crate) async fn compute_unread_counts<T>(
                 .filter(|event| event_filter.filter(event))
                 .filter(|event| event.event_id() == Some(&*event_id) || event_filter.counts(event)),
         );
+        let after = linked_chunk
+            .revents()
+            .map(|(_pos, event)| event)
+            .take_while(|event| event.event_id() != Some(&*event_id));
+        leave_out_corrected_mentions(read_receipts, user_id, linked_chunk, event_filter, after);
 
         // Not part of the upstream SDK: after a long break the server sends only
         // the newest events, and those between the receipt and the gap before
@@ -713,8 +718,81 @@ pub(crate) async fn compute_unread_counts<T>(
     {
         read_receipts.process_event(event, user_id);
     }
+    let all = linked_chunk.events().map(|(_pos, event)| event);
+    leave_out_corrected_mentions(read_receipts, user_id, linked_chunk, event_filter, all);
 
     debug!(?read_receipts, "no better receipt");
+}
+
+/// Not part of the upstream SDK: somebody named this user, and then corrected
+/// it. What the message says now names them no more, so it doesn't count as a
+/// mention either.
+///
+/// `counted`: those that were counted, of which `event_filter` left some out.
+fn leave_out_corrected_mentions<'a>(
+    read_receipts: &mut ReadReceipts,
+    user_id: &UserId,
+    linked_chunk: &EventLinkedChunk,
+    event_filter: &impl EventFilter,
+    counted: impl Iterator<Item = &'a TimelineEvent>,
+) {
+    // Nearly always. The rest reads every event.
+    if read_receipts.num_mentions == 0 {
+        return;
+    }
+    // By the message, whether its newest version names the user. They come in order.
+    let mut now = HashMap::new();
+    for (_, event) in linked_chunk.events() {
+        if let Some((message, names)) = corrects(event, user_id) {
+            now.insert((message, event.sender()), names);
+        }
+    }
+    if now.is_empty() {
+        return;
+    }
+    let mut corrected = ReadReceipts::default();
+    for event in counted.filter(|event| event_filter.counts(event)) {
+        let id = event.event_id().map(ToOwned::to_owned);
+        if id.is_some_and(|id| now.get(&(id, event.sender())) == Some(&false)) {
+            corrected.process_event(event, user_id);
+        }
+    }
+    read_receipts.num_mentions =
+        read_receipts.num_mentions.saturating_sub(corrected.num_mentions);
+}
+
+/// Which message this changes, and whether that names the user from then on.
+fn corrects(event: &TimelineEvent, user_id: &UserId) -> Option<(OwnedEventId, bool)> {
+    #[derive(serde::Deserialize)]
+    struct Relation {
+        rel_type: String,
+        event_id: OwnedEventId,
+    }
+    #[derive(Default, serde::Deserialize)]
+    struct Mentions {
+        #[serde(default)]
+        user_ids: Vec<String>,
+        #[serde(default)]
+        room: bool,
+    }
+    #[derive(serde::Deserialize)]
+    struct New {
+        #[serde(default, rename = "m.mentions")]
+        mentions: Mentions,
+    }
+    #[derive(serde::Deserialize)]
+    struct Content {
+        #[serde(rename = "m.relates_to")]
+        relation: Relation,
+        #[serde(rename = "m.new_content")]
+        new: New,
+    }
+
+    let content = event.raw().get_field::<Content>("content").ok().flatten()?;
+    let Mentions { user_ids, room } = content.new.mentions;
+    (content.relation.rel_type == "m.replace").then(|| {
+        (content.relation.event_id, room || user_ids.iter().any(|user| *user == user_id.as_str()))
+    })
 }
 
 /// How many unread events stand before the ones in memory.

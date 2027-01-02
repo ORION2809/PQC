@@ -70,7 +70,8 @@ export function Details({ room, info, problem, onChange, onClose }: { room: Room
   const isWanted = (person: Person) => wanted.trim().split(/\s+/).every((word) => ` ${folded(person.name ?? '')} ${folded(person.user_id)}`.includes(folded(word)))
   const everyone = info.people.filter(isWanted).sort((a, b) => Number(b.admin) - Number(a.admin) || byName(a.name ?? shortName(a.user_id), b.name ?? shortName(b.user_id)))
   const change = async (args: object) => {
-    const changed = await attempt(run('rooms.change', { room: room.id, ...args }).then(() => true), true)
+    // The engine writes a new name or picture down first, and goes on with it after the lock.
+    const changed = await attempt(run('rooms.change', { room: room.id, ...args }).then(() => true), !('name' in args || 'picture' in args))
     await onChange()
     return changed
   }

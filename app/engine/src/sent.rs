@@ -235,10 +235,27 @@ impl Engine {
         active.spawn(async move {
             // What is refused at once each time would go round without a pause otherwise.
             let mut tried = None::<std::time::Instant>;
+            let mut files = std::collections::BTreeSet::new();
             loop {
                 match updates.recv().await {
                     Ok(news) => {
                         let Some(active) = weak.upgrade() else { return };
+                        // Whoever closes the app is asked about those: nothing sends them until it's open again.
+                        let before = files.len();
+                        match &news.update {
+                            RoomSendQueueUpdate::MediaUpload { related_to, .. } => {
+                                files.insert(related_to.clone());
+                            }
+                            RoomSendQueueUpdate::SentEvent { transaction_id, .. }
+                            | RoomSendQueueUpdate::SendError { transaction_id, .. }
+                            | RoomSendQueueUpdate::CancelledLocalEvent { transaction_id } => {
+                                files.remove(transaction_id);
+                            }
+                            _ => (),
+                        }
+                        if files.len() != before {
+                            engine.emit("files.going", json!({ "count": files.len() }));
+                        }
                         match news.update {
                             RoomSendQueueUpdate::SentEvent {
                                 transaction_id,
