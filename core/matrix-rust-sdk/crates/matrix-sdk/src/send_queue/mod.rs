@@ -1301,6 +1301,19 @@ impl RoomSendQueue {
             if lane == Lane::Files {
                 bells.rest.notify_one();
             }
+            // Not part of the upstream SDK: the global listeners hear that a file
+            // is on its way, once for each part of it, and nothing of its progress.
+            if let Some(related_to) = &related_txn_id {
+                let _ = global_update_sender.send(SendQueueUpdate {
+                    room_id: room_id.to_owned(),
+                    update: RoomSendQueueUpdate::MediaUpload {
+                        related_to: related_to.clone(),
+                        file: None,
+                        index: 0,
+                        progress: AbstractProgress { current: 0, total: 1 },
+                    },
+                });
+            }
             let result =
                 Self::handle_request(&room, queued_request, cancel_upload_rx, http_progress).await;
             match result {

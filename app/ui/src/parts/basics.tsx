@@ -34,16 +34,25 @@ export function Dots() {
 const hue = (seed: string) => [...seed].reduce((sum, letter) => (sum * 31 + letter.codePointAt(0)!) % 360, 7)
 
 /** With hundreds of chats all their pictures would be opened and made small at each start, long before anybody scrolls there. */
-const comesNear = new WeakMap<Element, () => void>()
-const nearby = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver((all) => {
-  for (const { isIntersecting, target } of all) if (isIntersecting) comesNear.get(target)?.()
-}, { rootMargin: '600px' })
+const nearby = sees('.list-scroll, .timeline, .details-scroll', '600px')
 
 /** The same for photos, a few screens ahead. One that is far away again is let go. */
-const near = new WeakMap<Element, (near: boolean) => void>()
-const around = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver((all) => {
-  for (const { isIntersecting, target } of all) near.get(target)?.(isIntersecting)
-}, { rootMargin: '2500px' })
+const around = sees('.timeline', '2500px')
+/** What lies in a box that scrolls is only seen ahead by an observer of that box: the margin of the window's own ends at the box. */
+function sees(box: string, rootMargin: string) {
+  if (typeof IntersectionObserver === 'undefined') return null
+  const hears = new WeakMap<Element, (near: boolean) => void>(), eyes = new WeakMap<object, IntersectionObserver>()
+  return (here: Element, hear: (near: boolean) => void) => {
+    const scrolls = (one: Element | null): Element | null => !one || /auto|scroll/.test(getComputedStyle(one).overflowY) ? one : scrolls(one.parentElement?.closest(box) ?? null)
+    const root = scrolls(here.closest(box))
+    let eye = eyes.get(root ?? document)
+    if (!eye) eyes.set(root ?? document, eye = new IntersectionObserver((all) => all.forEach(({ isIntersecting, target }) => hears.get(target)?.(isIntersecting)), { root, rootMargin }))
+    const sure = eye
+    hears.set(here, hear)
+    sure.observe(here)
+    return () => sure.unobserve(here)
+  }
+}
 /** Whether the window is that small, or whatever else is asked, also after it has changed. */
 export function useMatches(query: string): boolean {
   const asked = useMemo(() => matchMedia(query), [query])
@@ -53,11 +62,7 @@ export function useMatches(query: string): boolean {
 export function useNear(place: RefObject<Element | null>): boolean {
   const [is, set] = useState(!around)
   useEffect(() => {
-    if (!around) return
-    const here = place.current!
-    near.set(here, set)
-    around.observe(here)
-    return () => around.unobserve(here)
+    return around?.(place.current!, set)
   }, [])
   return is
 }
@@ -67,10 +72,7 @@ export function Avatar({ name, seed, url, size = 44 }: { name: string; seed: str
   const [near, setNear] = useState(!nearby)
   useEffect(() => {
     if (near || !url) return
-    const here = place.current!
-    comesNear.set(here, () => setNear(true))
-    nearby!.observe(here)
-    return () => nearby!.unobserve(here)
+    return nearby!(place.current!, (is) => is && setNear(true))
   }, [near, Boolean(url)])
   const picture = useFace(near ? url : null, seed)
   return (

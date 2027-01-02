@@ -752,7 +752,9 @@ fn leave_out_corrected_mentions<'a>(
     }
     let mut corrected = ReadReceipts::default();
     for event in counted.filter(|event| event_filter.counts(event)) {
-        let id = event.event_id().map(ToOwned::to_owned);
+        // A change can name somebody as well, and the next one takes that back.
+        let id = corrects(event, user_id).map(|(message, _)| message);
+        let id = id.or_else(|| event.event_id().map(ToOwned::to_owned));
         if id.is_some_and(|id| now.get(&(id, event.sender())) == Some(&false)) {
             corrected.process_event(event, user_id);
         }
@@ -788,6 +790,8 @@ fn corrects(event: &TimelineEvent, user_id: &UserId) -> Option<(OwnedEventId, bo
         new: New,
     }
 
+    // The server could invent one, and nobody would read that they were named.
+    event.encryption_info()?;
     let content = event.raw().get_field::<Content>("content").ok().flatten()?;
     let Mentions { user_ids, room } = content.new.mentions;
     (content.relation.rel_type == "m.replace").then(|| {

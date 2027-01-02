@@ -1107,6 +1107,10 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 1103 | If the system ended the page and it began anew in a call or with something unsent, the app says so once | The call was gone without a word |
 | 1104 | On Windows, signing out and shutting down wait while there’s a call or something unsent, and Windows says why, with “Shut down anyway” | The app was ended without a question. A Mac asks already |
 | 1105 | The backup is asked for a missing key after 4 s, 1, 3, 6 and 36 minutes (before: 4 s, 1, 6 and 36) | Another device that was offline passes its keys on after a minute or two (round 69) |
+| 1106 | An admin who gives the role up says so with a word that doesn’t count once the one who leaves has just made them an admin again | Nobody can take that word back without the role, and then a second person became an admin as well (B219) |
+| 1107 | Photos are looked at ahead by the box that scrolls, and no longer by the window (corrects 801, which never did what it says) | A photo beside the visible part of the chat didn’t count as near, and each was grey when it came |
+| 1108 | With a mouse, holding an enlarged photo moves it, and letting go isn’t a click | It went back to small each time |
+| 1109 | A change that isn’t encrypted takes no mention away | A server could have made one up |
 | 1200 | The private keys of one’s identity are kept aside for an hour when the server shows another one, and count again if it shows theirs again and no others came meanwhile | One wrong answer took them for good, and somebody with one device and no recovery key had to start over |
 | 1201 | When the server was put back to a copy from before the newest recovery key, the app asks for a new one | Settings said that there was one, and the one on paper opened nothing |
 | 1202 | That a contact was compared stays, also if the server has lost our signature, as long as they have the same key | After a restore everybody who was compared since the copy seemed to have another identity |

@@ -109,9 +109,10 @@ struct Gone {
     /// before that.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     back: bool,
-    /// The person read that it didn't work, and goes on with that chat. So it isn't left by itself later.
+    /// Nobody has heard yet whether the server did it. If the app ends before that, it goes on at the next start. Not once
+    /// the person has read that it didn't work, and goes on with that chat.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    failed: bool,
+    goes_on: bool,
 }
 
 impl Gone {
@@ -417,7 +418,7 @@ impl Active {
             if let Some(one) = gone.get_mut(room.room_id())
                 && one.next == NOT_YET
             {
-                one.failed = true;
+                one.goes_on = false;
             }
         })
         .await
@@ -447,7 +448,7 @@ impl Active {
             never_here: false,
             had_nothing: room.state() == RoomState::Invited,
             back: false,
-            failed: false,
+            goes_on: true,
         }
     }
 
@@ -499,6 +500,11 @@ impl Active {
         let Some(before) = all(&self.client).await.remove(room.room_id()) else {
             return Ok(false);
         };
+        // Whoever asked may have looked before the person read that it didn't work.
+        if !before.goes_on && !before.announced && !rooms::is_with_blocked(room).await {
+            self.is_back(room).await?;
+            return Ok(false);
+        }
         // Said again with each try, and somebody can have let them in between two.
         let since = if before.since == 0 {
             before.at
@@ -516,8 +522,8 @@ impl Active {
             self.is_back(room).await?;
             return Ok(false);
         }
-        rooms::hand_over_later(room).await;
-        rooms::step_back_later(room).await;
+        let heir = rooms::hand_over_later(room).await;
+        rooms::step_back_later(room, heir).await;
         let mut word = self.word(room, before.announced).await;
         word.since = since;
         word.had_nothing = before.had_nothing;
@@ -985,7 +991,7 @@ impl Active {
                     never_here: false,
                     had_nothing,
                     back: false,
-                    failed: false,
+                    goes_on: false,
                 };
                 gone.insert(room, word);
             }
@@ -1052,7 +1058,7 @@ impl Active {
                     if joined
                         && gone[id].next == NOT_YET
                         && (gone[id].announced
-                            || !gone[id].failed
+                            || gone[id].goes_on
                             || rooms::is_with_blocked(&room).await) =>
                 {
                     match self.go_on_leaving(&room).await {
@@ -1399,7 +1405,7 @@ mod tests {
             never_here: false,
             had_nothing: false,
             back: false,
-            failed: false,
+            goes_on: false,
         };
         assert!(word(now - 200 * day, Some(now)).counts(now));
         assert!(!word(now - 200 * day, None).counts(now));

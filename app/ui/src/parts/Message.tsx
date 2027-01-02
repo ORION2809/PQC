@@ -1,5 +1,5 @@
 import { Ban, Check, CheckCheck, Clock3, Copy, CornerUpLeft, Ellipsis, FileText, Forward, Hourglass, LockKeyholeOpen, Pause, Pencil, Phone, PhoneMissed, Play, RotateCcw, ShieldAlert, SmilePlus, Trash2, TriangleAlert, UserRound, Video } from 'lucide-react'
-import { type MouseEvent, type ReactNode, type SyntheticEvent, createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type SyntheticEvent, createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { code, run } from '../engine'
 import { clock, exactly, FILE_WORDS, gist, isOnlyEmoji, length, letters, machine, membership, membershipOfMany, profileChange, size, thumbnail, shortName, counted } from '../format'
@@ -131,7 +131,8 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, w
   // Deleted at that moment: nothing in the menu is about it any more.
   const isOver = item.kind !== 'message'
   useEffect(() => { if (isOver) setMenu(null) }, [isOver])
-  const react = (key: string) => void attempt(run('timeline.react', { ...which, key }), true)
+  // What is taken back goes on after the lock.
+  const react = (key: string) => void attempt(run('timeline.react', { ...which, key }), !item.reactions?.some((one) => one.key === key && one.mine))
   const name = item.name ?? nameOf(item.sender)
 
   if (item.kind === 'call') return ended === 'met' ? null : <CallNote item={item} words={callWords(item, direct || !item.sender ? name : called(item.sender, item.name), direct, ended)} missed={direct && ended === 'missed'} />
@@ -517,10 +518,19 @@ function Viewer({ kind, file, onClose: over }: { kind: string; file: FileInfo; o
   const stage = useRef<HTMLDivElement>(null)
   /** How wide it is while someone looks at it closely. */
   const [wide, setWide] = useState<number | null>(null)
+  /** With a mouse, holding it moves the part that is seen. Letting go after that isn't a click. */
+  const held = useRef<{ x: number; y: number; left: number; top: number; moved: boolean } | null>(null)
+  const moves = ({ clientX, clientY, buttons, pointerType }: ReactPointerEvent) => {
+    const from = held.current
+    if (!from || pointerType !== 'mouse' || !buttons) return
+    if (Math.hypot(clientX - from.x, clientY - from.y) > 5) from.moved = true
+    if (from.moved) stage.current?.scrollTo(from.left + from.x - clientX, from.top + from.y - clientY)
+  }
   const within = useContext(Within)
   /** Closer to where they pressed, or back. A long screenshot gets as wide as the window. */
   function closer(event: MouseEvent<HTMLImageElement>) {
     event.stopPropagation()
+    if (held.current?.moved) return
     // The second of two quick taps isn’t a wish of its own.
     if (event.detail > 1) return
     if (!tooSoon() && !look(event.currentTarget, event)) onClose()
@@ -583,7 +593,11 @@ function Viewer({ kind, file, onClose: over }: { kind: string; file: FileInfo; o
         if (!turns || !image) return
         event.preventDefault()
         if (!event.repeat) look(image)
-      }}><img src={url} alt={file.name} draggable={false} onClick={closer} onError={() => setUnknown(true)} style={wide ? { width: wide } : undefined} /></div> : <video src={url} controls controlsList={window.NacreScreen ? 'nofullscreen' : undefined} autoPlay={!interrupted.current()} playsInline onLoadedData={({ currentTarget }) => currentTarget.videoWidth || setUnknown(true)} onPlay={silence} onError={() => setUnknown(true)} /> : failed || unknown ? <p role="status">{NOT_SHOWN[why ?? ''] ?? 'Nacre can’t show this file. You can still save it.'}</p> : <span className="spinner" />}
+      }}><img src={url} alt={file.name} draggable={false} onPointerMove={moves} onPointerDown={({ clientX: x, clientY: y, currentTarget, pointerId, pointerType }) => {
+        const { scrollLeft: left, scrollTop: top } = stage.current!
+        held.current = { x, y, left, top, moved: false }
+        if (pointerType === 'mouse') currentTarget.setPointerCapture(pointerId)
+      }} onClick={closer} onError={() => setUnknown(true)} style={wide ? { width: wide } : undefined} /></div> : <video src={url} controls controlsList={window.NacreScreen ? 'nofullscreen' : undefined} autoPlay={!interrupted.current()} playsInline onLoadedData={({ currentTarget }) => currentTarget.videoWidth || setUnknown(true)} onPlay={silence} onError={() => setUnknown(true)} /> : failed || unknown ? <p role="status">{NOT_SHOWN[why ?? ''] ?? 'Nacre can’t show this file. You can still save it.'}</p> : <span className="spinner" />}
     </dialog>
   )
 }

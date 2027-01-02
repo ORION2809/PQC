@@ -13377,6 +13377,42 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !seen.said || seen.again, seen }
     },
   },
+  B1739: {
+    words: 'A film is on its way out and somebody closes the app: nothing asks, because the page never hears that something is being sent',
+    async run(_, c) {
+      const seen = {}, now = Date.now() % 10000, vic = await c.add(`vic${now}`, ['desktop']), wim = await c.add(`wim${now}`, ['desktop']), [g] = vic.gadgets, room = await c.together(vic, [wim]); await g.enter(room)
+      await g.page.evaluate(() => { window.going = []; const was = window.ear.event; window.ear.event = (event, data) => { if (event === 'files.going') window.going.push(data.count); return was(event, data) } }); const { line } = g.engine; line.uploads = 3_000_000
+      try { await g.page.getByTestId('files').setInputFiles(file(c, 'big', 'film1')); await g.page.getByRole('dialog').getByRole('button', { name: 'Send', exact: true }).click(); seen.going = await until(async () => { const all = await g.page.evaluate(() => window.going); return all.length && all }, 20_000); await wait(500); seen.during = await g.page.evaluate(() => window.going.at(-1)) } finally { line.uploads = 0 }
+      seen.over = Boolean(await until(async () => (await g.page.evaluate(() => window.going.at(-1))) === 0, 40_000))
+      return { there: !(seen.during > 0 && seen.over), seen }
+    },
+  },
+  B1740: {
+    words: 'A change names somebody, and the next one takes that back: that person’s list goes on saying that they’re mentioned',
+    async run(_, c) {
+      const seen = {}, now = Date.now() % 10000, fay = await c.add(`fae${now}`, ['desktop']), gus = await c.add(`gil${now}`, ['phone']), hal = await c.add(`hol${now}`, ['phone']), [g] = fay.gadgets, [wrong] = gus.gadgets, [right] = hal.gadgets, room = await c.together(fay, [gus, hal], `Names again ${now}`)
+      for (const one of [wrong, right]) { await until(async () => (await one.rooms())?.some((chat) => chat.id === room), 20_000); await one.home() } await g.enter(room)
+      const named = async (who) => (await who.rooms())?.find((one) => one.id === room)?.mentions ?? 0
+      await ask(g, 'timeline.send', { room, text: 'can you come?', mentions: [] }); const event = (await until(async () => (await g.messages()).find((one) => one.text?.includes('can you come?') && one.event), 15_000)).event
+      await ask(g, 'timeline.edit', { room, event, text: '@Gil can you come?', mentions: [gus.user] }); seen.first = Boolean(await until(() => named(wrong), 20_000)); if (!seen.first) return { there: null, seen }
+      await ask(g, 'timeline.edit', { room, event, text: '@Hol can you come?', mentions: [hal.user] }); await until(async () => JSON.stringify((await wrong.rooms()).find((one) => one.id === room)?.preview ?? '').includes('@Hol'), 20_000); await wait(1500)
+      seen.wrong = await named(wrong); seen.right = await named(right)
+      return { there: seen.wrong > 0 || !seen.right, seen }
+    },
+  },
+  B1741: {
+    words: 'Photos load only once they’re on the screen: whoever scrolls up in a chat with many of them sees grey boxes each time',
+    async run(_, c) {
+      const seen = {}, now = Date.now() % 10000, xia = await c.add(`xia${now}`, ['desktop']), yan = await c.add(`yan${now}`, ['desktop']), [g] = xia.gadgets, room = await c.together(xia, [yan]); await g.enter(room)
+      const shot = Buffer.from(await g.page.evaluate(() => { const all = Object.assign(document.createElement('canvas'), { width: 1600, height: 3200 }), on = all.getContext('2d'); for (let n = 0; n < 40; n++) { on.fillStyle = `hsl(${n * 9} 60% 60%)`; on.fillRect(0, n * 80, 1600, 80) } return all.toDataURL('image/png').split(',')[1] }), 'base64'); for (let n = 0; n < 8; n++) { await g.page.getByTestId('files').setInputFiles({ name: `map${n}.png`, mimeType: 'image/png', buffer: shot }); await g.page.getByRole('dialog').getByRole('button', { name: 'Send', exact: true }).click(); await until(async () => (await g.page.locator('.timeline .picture-button').count()) > n && !(await g.look()).dialogs.length, 20_000); await wait(300) }
+      await until(async () => (await g.page.locator('.timeline .picture-button').count()) >= 8, 30_000); await g.page.evaluate(() => { const box = document.querySelector('.timeline'); box.scrollTop = box.scrollHeight }); await wait(3000)
+      const ahead = await g.page.evaluate(() => { const top = document.querySelector('.timeline').getBoundingClientRect().top; return [...document.querySelectorAll('.timeline .picture-button')].filter((one) => { const { bottom } = one.getBoundingClientRect(); return bottom < top - 20 && bottom > top - 1800 }).map((one) => Boolean(one.querySelector('img'))) })
+      seen.ahead = ahead.length; seen.loaded = ahead.filter(Boolean).length
+      const photo = g.page.locator('.picture-button[aria-label^="Open photo"] img').last(); await photo.click(); const image = g.page.locator('.viewer-stage img'); await image.waitFor({ timeout: 10_000 }); await wait(900); await image.click(); await wait(400); const large = () => g.page.locator('.viewer-stage').getAttribute('data-large'); seen.before = await large()
+      if (seen.before === 'true') { const { x, y, width, height } = await g.page.locator('.viewer-stage').boundingBox(), at = () => g.page.locator('.viewer-stage').evaluate((one) => one.scrollTop + one.scrollLeft), from = await at(); await g.page.mouse.move(x + width / 2, y + height / 2); await g.page.mouse.down(); await g.page.mouse.move(x + width / 2 - 60, y + height / 2 - 60, { steps: 6 }); await g.page.mouse.up(); await wait(400); seen.after = await large(); seen.moved = (await at().catch(() => from)) !== from }
+      return { there: !seen.ahead ? null : seen.loaded < seen.ahead || (seen.before === 'true' && !(seen.after === 'true' && seen.moved)), seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

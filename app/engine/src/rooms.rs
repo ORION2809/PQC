@@ -375,7 +375,7 @@ impl Engine {
                     ));
                 }
                 // On a line where nothing comes back, everybody who leaves would wait for it.
-                hand_over_later(&room).await;
+                let heir = hand_over_later(&room).await;
                 let heard = AtomicBool::default();
                 let _leaving = Leaving::begin(&active, &room);
                 if !was_invited && room.state() == RoomState::Joined {
@@ -398,7 +398,7 @@ impl Engine {
                     let _ = tokio::time::timeout(Duration::from_secs(8), back).await;
                     // The other admin can have gone in the meantime, or goes at the same moment.
                     let again = async {
-                        match Box::pin(which_admins_go(&room)).await {
+                        match Box::pin(which_admins_go(&room, heir.as_deref(), false)).await {
                             Ok(gone) => {
                                 Box::pin(hand_over(&room, &gone)).await;
                                 Box::pin(step_back(&room, &gone)).await;
@@ -428,8 +428,8 @@ impl Engine {
                     && began.elapsed() < LEAVES_FOR
                 {
                     tokio::time::sleep(Duration::from_secs(4)).await;
-                    hand_over_later(&room).await;
-                    step_back_later(&room).await;
+                    let heir = hand_over_later(&room).await;
+                    step_back_later(&room, heir).await;
                     left = active.delete_chat(&room, true).await;
                 }
                 if heard.load(Ordering::Relaxed) && left.as_ref().is_err_and(Error::is_for_now) {
@@ -794,12 +794,6 @@ impl Engine {
                         active.spawn(async move { stay_after_all(&stays).await });
                     }
                     return Err(error);
-                }
-                // Somebody can make them an admin again in the next minutes, by leaving, for example, and would take them for
-                // one who goes as well.
-                if gives_up {
-                    let stays = room.clone();
-                    active.spawn(async move { stay_after_all(&stays).await });
                 }
                 done()
             }
@@ -3939,7 +3933,7 @@ async fn heir_now(room: &Room, gone: &[OwnedUserId]) -> Option<OwnedUserId> {
 /// moment: they say so first, and whoever gives the role up says it too. So one of the two sees the other.
 async fn leaves_nobody(room: &Room) -> Result<bool> {
     // Without an answer nobody knows, and this one can press it again.
-    let gone = soon(Box::pin(which_admins_go(room))).await?;
+    let gone = soon(Box::pin(which_admins_go(room, None, true))).await?;
     Ok(match Box::pin(after_this_one(room, &gone)).await {
         After::AnotherAdmin => false,
         After::Heir(_) => true,
@@ -4504,7 +4498,14 @@ fn with_level(mut list: Value, user: &UserId, level: i64) -> Option<Value> {
 ///
 /// If two go at the same moment, each would leave the group to the other. The server puts one of the two
 /// words before the other, and whoever looks after saying their own can't miss the first one.
-async fn which_admins_go(room: &Room) -> Result<Vec<OwnedUserId>> {
+///
+/// `heir` was made an admin by this device just now. `stays`: this one only gives the role up, and nobody can take that word
+/// back without the role. So it doesn't count against them once they have it again.
+async fn which_admins_go(
+    room: &Room,
+    heir: Option<&UserId>,
+    stays: bool,
+) -> Result<Vec<OwnedUserId>> {
     let there = joined_members::v3::Request::new(room.room_id().to_owned());
     let (list, there) = tokio::join!(newest_roles(room), room.client().send(there));
     let (list, there) = (list?, there?);
@@ -4522,8 +4523,11 @@ async fn which_admins_go(room: &Room) -> Result<Vec<OwnedUserId>> {
         return Ok(Vec::new());
     }
     let now = crate::clock::there();
-    room.send_state_event_raw(GOES, own.as_str(), json!({ "at": now }))
-        .await?;
+    let says = match stays {
+        true => json!({ "at": now, "stays": true }),
+        false => json!({ "at": now }),
+    };
+    room.send_state_event_raw(GOES, own.as_str(), says).await?;
     // By the server's clock for both. Two devices don't have to agree on what time it is.
     let when = async |user: OwnedUserId| {
         let mut ask = get_state_event_for_key::v3::Request::new(
@@ -4546,7 +4550,9 @@ async fn which_admins_go(room: &Room) -> Result<Vec<OwnedUserId>> {
         let word: Value = serde_json::from_str(word.event_or_content.get())?;
         // Without a time in it they took it back.
         let goes = word["content"]["at"].is_u64();
-        let at = word["origin_server_ts"].as_u64().filter(|_| goes);
+        let is_heir = heir == Some(&*user) && word["content"]["stays"] == true;
+        let at = word["origin_server_ts"].as_u64();
+        let at = at.filter(|_| goes && !is_heir);
         Ok(at.map(|at| (user, at)))
     };
     let (mine, all) = tokio::join!(when(own.to_owned()), join_all(admins.into_iter().map(when)));
@@ -4593,18 +4599,22 @@ async fn may_add_as_many_as_they_like(room: &Room) -> bool {
     me.is_ok_and(|me| me.is_none_or(|me| is_admin(&me)))
 }
 
-async fn hand_over(room: &Room, gone: &[OwnedUserId]) {
-    if let Some(user) = heir_now(room, gone).await
-        && let Err(error) = set_level(room, &user, 100).await
-    {
+/// Returns whom it made one.
+async fn hand_over(room: &Room, gone: &[OwnedUserId]) -> Option<OwnedUserId> {
+    let user = heir_now(room, gone).await?;
+    if let Err(error) = set_level(room, &user, 100).await {
         tracing::warn!("The group is left without an admin: {error}");
+        return None;
     }
+    Some(user)
 }
 
 /// The same for a group that is left later, because there was no connection the first time. Nobody else
 /// could give anyone the rights of an admin after that.
-pub(crate) async fn hand_over_later(room: &Room) {
-    let _ = tokio::time::timeout(Duration::from_secs(8), Box::pin(hand_over(room, &[]))).await;
+pub(crate) async fn hand_over_later(room: &Room) -> Option<OwnedUserId> {
+    let over = Box::pin(hand_over(room, &[]));
+    let over = tokio::time::timeout(Duration::from_secs(8), over).await;
+    over.ok().flatten()
 }
 
 /// Whoever leaves gives their role back, once somebody else has it. Otherwise they have it again as soon as anybody
@@ -4628,9 +4638,9 @@ async fn step_back(room: &Room, gone: &[OwnedUserId]) {
     }
 }
 
-pub(crate) async fn step_back_later(room: &Room) {
+pub(crate) async fn step_back_later(room: &Room, heir: Option<OwnedUserId>) {
     let back = async {
-        if let Ok(gone) = Box::pin(which_admins_go(room)).await {
+        if let Ok(gone) = Box::pin(which_admins_go(room, heir.as_deref(), false)).await {
             Box::pin(hand_over(room, &gone)).await;
             Box::pin(step_back(room, &gone)).await;
         }
@@ -4659,7 +4669,7 @@ pub(crate) async fn hand_all_over(client: &Client, password: &str) -> Result<Vec
     join_all(left_alone.into_iter().map(|room| hand_over(room, &[]))).await;
     // The other admin can go at the same moment, and then each would leave the group to the other.
     let shared = join_all(shared.into_iter().map(async |room| {
-        if let Ok(gone) = Box::pin(which_admins_go(room)).await {
+        if let Ok(gone) = Box::pin(which_admins_go(room, None, false)).await {
             hand_over(room, &gone).await;
         }
     }));

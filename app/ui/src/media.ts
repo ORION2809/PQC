@@ -413,8 +413,8 @@ async function firstFrame(file: Blob): Promise<Partial<Ready>> {
     })
     const long = Number.isFinite(video.duration)
     const about = {
-      width: video.videoWidth,
-      height: video.videoHeight,
+      // Nothing here knows this kind of film, and how large it is stood in the message already.
+      ...(video.videoWidth && { width: video.videoWidth, height: video.videoHeight }),
       duration: long ? Math.round(video.duration * 1000) : undefined,
     }
     await new Promise((resolve) => {
