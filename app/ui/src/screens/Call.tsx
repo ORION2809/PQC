@@ -185,6 +185,8 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
     }
     const check = setInterval(look, 1000)
     stop.push(listen('calls.others', ({ event }) => void (event === ring.event && look(false))))
+    // It can have been answered on another device before it rang here, and the first look by the clock can be a minute away.
+    void look(false)
     return () => {
       document.removeEventListener('visibilitychange', away)
       removeEventListener('blur', away)

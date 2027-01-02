@@ -279,6 +279,20 @@ pub(crate) fn belongs_to_another(kind: &str, content: &Value) -> bool {
     kind == "m.reaction" || content["m.relates_to"]["rel_type"] == "m.replace"
 }
 
+/// A change of this message to these words waits to be sent. The app can have been closed since it was made.
+pub(crate) async fn waits_with(room: &Room, message: &EventId, words: &str) -> bool {
+    let client = room.client();
+    let store = client.state_store();
+    let waiting = store.load_send_queue_requests(room.room_id()).await;
+    waiting.unwrap_or_default().iter().any(|one| {
+        let QueuedRequestKind::Event { content, .. } = &one.kind else {
+            return false;
+        };
+        let (changed, now) = change_in(content);
+        changed == message.as_str() && now.as_str().map(str::trim_end) == Some(words.trim_end())
+    })
+}
+
 /// Which message a change is about, and its new words.
 fn change_in(event: &matrix_sdk::store::SerializableEventContent) -> (Value, Value) {
     let content = event.raw().0.deserialize_as_unchecked::<Value>();
@@ -420,6 +434,7 @@ impl Engine {
             };
             // The server had taken it before it was refused here, and only its answer got lost. It would stand here
             // twice after the next start, and “Remove” on the second one would take it away from everybody.
+            let mut is_there = Vec::new();
             for echo in &echoes {
                 if let LocalEchoContent::Event {
                     send_handle,
@@ -431,11 +446,13 @@ impl Engine {
                     && is_there_already(&room, message).await.is_some()
                 {
                     let _ = send_handle.unwedge().await;
+                    is_there.push(message.clone());
                 }
             }
             let mut not_changed = Vec::new();
             let refused: Vec<_> = echoes
                 .into_iter()
+                .filter(|echo| !is_there.contains(&echo.transaction_id))
                 .filter_map(|echo| match echo.content {
                     LocalEchoContent::Event {
                         serialized_event,

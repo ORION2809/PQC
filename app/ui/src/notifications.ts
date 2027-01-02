@@ -209,7 +209,8 @@ export function useNotifications(state: AppState) {
     // Whoever has the device could read there what the lock hides in the app.
     if (!['signed_out', 'needs_password'].includes(state.phase) && !(state.phase === 'locked' && notify.get().show_content)) return
     // What nobody has seen yet would be forgotten with the words: a locked app says nothing more by itself.
-    const waits = state.phase !== 'locked' ? '' : [...calls.values()].some(({ until }) => !until) ? 'Missed call' : shown.size ? 'New message' : ''
+    // What was there already when the app was opened has been seen in the list.
+    const waits = state.phase !== 'locked' ? '' : [...calls.values()].some(({ until, older }) => !until && !older) ? 'Missed call' : [...shown.values()].some(({ older }) => !older) ? 'New message' : ''
     for (const room of [...shown.keys()]) takeBack(room)
     for (const [id, { room, body, until }] of [...calls]) {
       endCall(id)

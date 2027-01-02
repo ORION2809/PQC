@@ -121,14 +121,15 @@ export type FileAway = { source: MediaSource; gone: boolean }
 export const filesAway = (all: FileAway[]) => notHere.set(new Map(all.map(({ source, gone }) => [fileKey(source), gone])))
 
 let nextToast = 1
-/** `waits`: nobody may be looking right now. It stays until somebody does something, and for a while after that. */
-export function say(text: string, tone: 'info' | 'error' = 'info', waits = false) {
+/** `waits`: nobody may be looking right now. It stays until somebody does something, and for a while after that. They are
+ *  there then, and `waits` hears of it. */
+export function say(text: string, tone: 'info' | 'error' = 'info', waits?: () => void) {
   const id = nextToast++
   toasts.set((all) => [...all.slice(-2), { id, text, tone }])
   const goes = () => setTimeout(() => toasts.set((all) => all.filter((toast) => toast.id !== id)), tone === 'error' ? 7000 : 3500)
   if (!waits) return void goes()
   const seen = new AbortController()
-  for (const kind of ['pointerdown', 'keydown', 'wheel']) document.addEventListener(kind, () => { seen.abort(); goes() }, { signal: seen.signal, passive: true })
+  for (const kind of ['pointerdown', 'keydown', 'wheel']) document.addEventListener(kind, () => { seen.abort(); if (toasts.get().some((toast) => toast.id === id)) waits(); goes() }, { signal: seen.signal, passive: true })
 }
 
 /** Run something from a button: a failure becomes a message. */
@@ -429,8 +430,9 @@ listen('app.passcodes_tried', ({ times, since }: { times: number; since: number 
   if (app.get().phase === 'ready') sayTried()
 })
 function sayTried() {
-  if (triedWords) say(triedWords, 'error', true)
-  triedWords = ''
+  // The app can lock itself before anybody comes, and that takes the words away. Then they're said again.
+  const words = triedWords
+  if (words) say(words, 'error', () => { if (triedWords === words) triedWords = '' })
 }
 let forwardsLeft = 0
 let choosing = false

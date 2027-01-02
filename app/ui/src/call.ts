@@ -6,11 +6,11 @@ import {
   DisconnectReason,
   isE2EESupported,
   KeyProviderEvent,
-  LocalAudioTrack, LocalTrack,
+  LocalAudioTrack, LocalTrack, LocalTrackPublication,
   type Participant,
   ParticipantEvent,
   type RemoteParticipant,
-  RemoteTrack,
+  RemoteAudioTrack, RemoteTrack, type RemoteTrackPublication,
   RemoteVideoTrack,
   Room,
   RoomEvent,
@@ -218,6 +218,8 @@ async function askFor(identity: string) {
   }
 }
 
+/** Since when the contact isn't in the call any more by the chat. */
+let offTheList: number | null = null
 type Members = { room: string; call: string | null; members: { identity: string; user: string; fine?: boolean }[] }
 listen('calls.members', ({ room, call: running, members: all }: Members) => {
   const now = call.get()
@@ -225,6 +227,7 @@ listen('calls.members', ({ room, call: running, members: all }: Members) => {
     const had = live && hasCompany(live.room)
     const answered = now.direct && [...members].some((one) => userOf(one) === now.contact)
     members = new Set(all.map((one) => one.identity))
+    offTheList = [...members].some((one) => userOf(one) === now.contact) ? null : offTheList ?? performance.now()
     if (answered && !now.since && awaits === turn && ![...members].some((one) => userOf(one) === now.contact)) {
       // They answered, and hung up or gave up while they were still connecting. Nothing rings there any more.
       awaits = null
@@ -300,14 +303,16 @@ listen('calls.left', ({ call: left }: { call: string }) => {
 function seat(participant: Participant): Seat {
   const track = (source: Track.Source) => {
     const publication = participant.getTrackPublication(source)
-    return publication?.track && !publication.isMuted ? publication.track : null
+    // The others read from LiveKit that the system has taken it, and see nobody there.
+    const gone = publication?.isMuted || (publication instanceof LocalTrackPublication && publication.isUpstreamPaused)
+    return publication?.track && !gone ? publication.track : null
   }
   return {
     identity: participant.identity,
     user: userOf(participant.identity),
     me: participant.isLocal,
     speaking: live?.voices.speaks(participant.identity) ?? false,
-    muted: participant.isLocal && live ? !isHeard(live.room) : !participant.isMicrophoneEnabled,
+    muted: participant.isLocal && live ? !isHeard(live.room) || Boolean(live.room.localParticipant.getTrackPublication(Track.Source.Microphone)?.isUpstreamPaused) : !participant.isMicrophoneEnabled,
     camera: track(Track.Source.Camera),
     screen: track(Track.Source.ScreenShare),
     shares: Boolean(participant.getTrackPublication(Track.Source.ScreenShare)),
@@ -329,7 +334,7 @@ let onPhone = false
 function sound(room: Room) {
   for (const person of room.remoteParticipants.values()) {
     // Nobody is heard in the middle of a phone call.
-    person.setVolume(onPhone ? 0 : 1)
+    for (const source of [Track.Source.Microphone, Track.Source.ScreenShareAudio] as const) person.setVolume(onPhone ? 0 : 1, source)
     for (const { track, isEncrypted } of person.audioTrackPublications.values()) {
       if (!track) continue
       const play = isEncrypted && belongs(person)
@@ -922,14 +927,19 @@ async function connect(ticket: Ticket) {
     const what = track?.source === Track.Source.Microphone ? 'microphone' : track?.source === Track.Source.Camera ? 'camera' : null
     if (!track || !what) return
     let paused = false
-    track.on(Says.UpstreamPaused, () => {
-      if (paused || live?.room !== room || track.isMuted || !(what === 'camera' ? wanted.camera && inView() : wanted.mic)) return
+    const tell = () => {
+      if (paused || live?.room !== room || track.isMuted || !track.isUpstreamPaused || !(what === 'camera' ? wanted.camera : wanted.mic)) return
+      // Behind another app a phone takes the camera from everybody, and gives it back.
+      if (what === 'camera' && !inView()) return void addEventListener('focus', () => wait(1500).then(tell), { once: true })
       paused = true
       say(`Your system has turned the ${what} off, so the others don’t ${what === 'camera' ? 'see' : 'hear'} you.`, 'error')
-    })
+      look()
+    }
+    track.on(Says.UpstreamPaused, tell)
     track.on(Says.UpstreamResumed, () => {
       if (paused && live?.room === room && !track.isMuted) say(`Your ${what} is on again.`)
       paused = false
+      look()
     })
   })
   room.on(RoomEvent.LocalTrackPublished, ({ source }) => { if (source === Track.Source.Microphone) void route() })
@@ -956,7 +966,10 @@ async function connect(ticket: Ticket) {
   })
   room.on(RoomEvent.ParticipantDisconnected, (_, why) => {
     // Nobody hung up when a line breaks. The server takes them off the list after half a minute, and they can be back right then.
-    if (call.get()?.direct) void endWhenAlone(room, why === DisconnectReason.CLIENT_INITIATED ? 0 : 60_000)
+    // And if they were off it for a while and heard all the same, their app is making a new connection: it takes the
+    // old one down for that, as if they hung up, and goes back on the list.
+    const makesNew = offTheList !== null && performance.now() - offTheList > 3000
+    if (call.get()?.direct) void endWhenAlone(room, why !== DisconnectReason.CLIENT_INITIATED ? 60_000 : makesNew ? 20_000 : 0)
     // Whoever still waits for the first one goes on waiting, also when their own laptop leaves.
     else if (call.get()?.since) void leaveWhenLeft(room)
   })
@@ -978,6 +991,8 @@ async function connect(ticket: Ticket) {
     }
   })
   room.on(RoomEvent.TrackUnsubscribed, (track) => takeOff(track))
+  /** Whose sound or picture doesn't open, since when, and when that was heard last. */
+  const closed = new Map<string, { since: number; last: number }>()
   room.on(RoomEvent.EncryptionError, (error, participant) => {
     if (!error) {
       // Not one frame, but the whole part that opens them has broken. Without it nobody hears anything.
@@ -997,7 +1012,11 @@ async function connect(ticket: Ticket) {
       const index = /missing key at index (\d+)/.exec(error.message)?.[1]
       // With a newer key at hand this is over in a moment, when its sender starts to use it.
       const newer = known.some((one) => one.identity === participant.identity && (one.index - Number(index) + 16) % 16 < 8)
-      if (index && !newer) void askFor(participant.identity)
+      // Or it isn't over: the newer one is from an earlier visit of theirs, or something else stands under that number.
+      const { identity } = participant, at = performance.now(), before = closed.get(identity)
+      const since = before && at - before.last < 10_000 ? before.since : at
+      closed.set(identity, { since, last: at })
+      if ((index && !newer) || at - since >= 2500) void askFor(identity)
       // A new key may still be on its way. Look again a little later.
       setTimeout(() => { live?.undecodable.delete(participant.identity); look() }, 3000)
       look()
@@ -1168,9 +1187,17 @@ function wishAgain(without: { mic?: Error; camera?: Error }, before: typeof mute
 /** Goes up when the person switches something off themselves. */
 const muted = { mic: 0, camera: 0 }
 
-/** Who sends a picture, and how many of its frames were shown so far. */
+/** Who sends a picture, and how many of its frames were shown so far. And who is heard, and how much of that came. */
 async function pictures(room: Room) {
   const shown = new Map<string, number>()
+  for (const person of [...room.remoteParticipants.values()].filter(belongs)) {
+    // A microphone that is on sends all the time, also in silence. If their own line is gone, a new one here helps nobody.
+    for (const { track, isMuted, source } of person.audioTrackPublications.values()) {
+      if (isMuted || source !== Track.Source.Microphone || !(track instanceof RemoteAudioTrack)) continue
+      const bytes = (await track.getReceiverStats())?.bytesReceived
+      shown.set(soundOf(person.identity), bytes === undefined || person.connectionQuality === ConnectionQuality.Lost ? -1 : bytes)
+    }
+  }
   for (const person of [...room.remoteParticipants.values()].filter(belongs)) {
     for (const { track, isMuted, source, isEnabled } of person.videoTrackPublications.values()) {
       if (isMuted || source !== Track.Source.Camera) continue
@@ -1183,13 +1210,20 @@ async function pictures(room: Room) {
   return shown
 }
 
-/** Whoever turned the camera off themselves sends nothing, and nothing is wrong. */
-const switchedOff = (room: Room, person: string) =>
-  [...(room.remoteParticipants.get(person)?.videoTrackPublications.values() ?? [])].some(({ source, isMuted }) => source === Track.Source.Camera && isMuted)
+/** In the list of pictures, a sound stands beside them under a name of its own. */
+const SOUND = ' sound'
+const soundOf = (person: string) => person + SOUND
+const isSound = (name: string) => name.endsWith(SOUND)
+const whose = (name: string) => (isSound(name) ? name.slice(0, -SOUND.length) : name)
+const sentBy = (room: Room, name: string) =>
+  [...(room.remoteParticipants.get(whose(name))?.trackPublications.values() ?? [])].filter(({ source }) => source === (isSound(name) ? Track.Source.Microphone : Track.Source.Camera)) as RemoteTrackPublication[]
 
-/** One picture, from the beginning. */
-async function fetchAnew(room: Room, person: string) {
-  const pictures = [...(room.remoteParticipants.get(person)?.videoTrackPublications.values() ?? [])].filter(({ source, isMuted }) => source === Track.Source.Camera && !isMuted)
+/** Whoever turned it off themselves sends nothing, and nothing is wrong. */
+const switchedOff = (room: Room, name: string) => sentBy(room, name).some(({ isMuted }) => isMuted)
+
+/** One picture or sound, from the beginning. */
+async function fetchAnew(room: Room, name: string) {
+  const pictures = sentBy(room, name).filter(({ isMuted }) => !isMuted)
   for (const one of pictures) one.setSubscribed(false)
   await wait(300)
   for (const one of pictures) one.setSubscribed(true)
@@ -1208,12 +1242,12 @@ async function checkPictures(room: Room, before: string[]) {
     for (const person of new Set([...before, ...now.keys()])) {
       const stands = now.has(person)
         ? now.get(person) !== -1 && now.get(person) === last.get(person)
-        : room.remoteParticipants.has(person) && !switchedOff(room, person)
+        : room.remoteParticipants.has(whose(person)) && !switchedOff(room, person)
       still.set(person, stands ? (still.get(person) ?? 0) + 1 : 0)
     }
     const stuck = [...still].filter(([, times]) => times >= 3).map(([person]) => person)
     // While others move, this line is fine, and it's the line of that one person, or only this one picture.
-    if (stuck.length && [...now].some(([person, frames]) => frames > (last.get(person) ?? 0))) {
+    if (stuck.length && [...now].some(([person, frames]) => isSound(person) === isSound(stuck[0]) && frames > (last.get(person) ?? 0))) {
       for (const person of stuck) if (!fetched.has(person)) { fetched.add(person); still.set(person, 0); void fetchAnew(room, person) }
     } else if (stuck.length) {
       if (repairs++ < 3) await recover()

@@ -62,11 +62,9 @@ class CallService : Service() {
      *  sleeping with a connection that is gone, and a call that comes in just then wouldn't ring. */
     private val awhile by lazy { getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nacre:network").apply { setReferenceCounted(false) } }
     private val networks = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) {
-            stayAwake()
-            if (retries) lookLater()
-        }
-        override fun onLost(network: Network) = stayAwake()
+        // Each time counts from anew, also a shorter one.
+        override fun onAvailable(network: Network) = if (retries) retry() else stayAwake()
+        override fun onLost(network: Network) = if (retries) retry() else stayAwake()
     }
     private var listens = false
 

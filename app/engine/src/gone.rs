@@ -428,8 +428,18 @@ impl Active {
     /// wants it, and what they write doesn't go with it.
     pub(crate) async fn writes_there(&self, room: &Room) -> Result<()> {
         let gone = all(&self.client).await.remove(room.room_id());
-        if gone.is_some_and(|one| one.next == NOT_YET && !one.announced) {
-            self.is_back(room).await?;
+        let Some(gone) = gone.filter(|one| one.next == NOT_YET) else {
+            return Ok(());
+        };
+        if !gone.announced {
+            return self.is_back(room).await;
+        }
+        // The others may have read that this person leaves, and give them no keys any more.
+        if gone.goes_on {
+            return Err(Error::new(
+                "leaves_later",
+                "You’re leaving this group. That’s done as soon as there’s a connection.",
+            ));
         }
         Ok(())
     }
@@ -540,6 +550,11 @@ impl Active {
         // What the others wrote since the press stays on this person's other devices, however often it's tried.
         if before.at > 0 {
             word.at = before.at;
+        }
+        // All that took a while, and somebody can have written there again in the meantime.
+        let now = all(&self.client).await.remove(room.room_id());
+        if now.is_none_or(|now| now.since != before.since) {
+            return Ok(false);
         }
         self.delete_by(room, word).await?;
         Ok(true)

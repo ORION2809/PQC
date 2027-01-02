@@ -588,6 +588,7 @@ impl Engine {
                         && now.trim_end() != began.trim_end()
                         && now.trim_end() != text
                         && !active.names.is_on_its_way(&event, now, began)
+                        && !sent::waits_with(timeline.room(), &event, began).await
                     {
                         return Ok(Some(json!({ "changed": now })));
                     }
