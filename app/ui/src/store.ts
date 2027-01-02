@@ -401,6 +401,8 @@ export function elsewhere(room: string, what: string, error: unknown) {
   return chat ? { code: code(error), message: `${what} ${chat.direct ? 'to' : 'in'} “${chat.name}” wasn’t sent, and waits there. ${words(error)}` } : error
 }
 export async function sendVoice(room: string, voice: Voice, about: Answers & { disappearing?: number }) {
+  // It was still being finished when the app locked, and goes with the rest.
+  if (shut()) return void voicesLeft++, false
   const now = life
   dropVoice(room, voice)
   const ready = { ...voice, reply_to: about.reply_to ?? voice.reply_to }
@@ -483,7 +485,7 @@ export const usedBefore = new Store(false)
 export async function signOut() {
   usedBefore.set(true)
   const answer = await attempt(run<{ still_listed?: boolean; asked?: boolean } | null>('account.logout'))
-  if (answer?.still_listed) say(answer.asked === false ? STILL_LISTED : 'The server can’t be reached, so this device is still in your list. Remove it under Devices on another one.', 'error')
+  if (answer?.still_listed) say(answer.asked === false ? STILL_LISTED : 'The server can’t be reached, so this device can still be in your list. Look under Devices on another one, and remove it there.', 'error')
 }
 /** What still waits in a chat that someone left goes along to the new one with them. An answer has nothing to answer there. */
 export function waitsThere(from: string, to: string) {

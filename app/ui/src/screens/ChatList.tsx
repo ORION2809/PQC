@@ -102,7 +102,10 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   const pane = useRef<HTMLElement>(null)
   const toFirst = (what: 'focus' | 'click' | null = goal.current) => {
     goal.current = upToDate ? null : what
-    if (upToDate && what) pane.current?.querySelector<HTMLElement>('.chat-row')?.[what]()
+    const row = upToDate && what ? pane.current?.querySelector<HTMLElement>('.chat-row') : null
+    // Out of the search field, or the text box of the chat would leave the keyboard there.
+    row?.focus()
+    if (what === 'click') row?.click()
   }
   useEffect(() => toFirst(), [upToDate])
   // A row that was archived or deleted, or an invitation that was declined, goes with the keyboard's place in it.

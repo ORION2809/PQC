@@ -1,7 +1,7 @@
 /** What a phone does around the page: its bars, its keyboard and its back button. */
 import { stayAwake } from './awake'
 import { call, onlyVoices } from './call'
-import { VoiceRecorder } from './media'
+import { hush, VoiceRecorder } from './media'
 import { askSystem, callsShown, permitted } from './notifications'
 import { app, connection, notify, openRoom, say, searched, secretsShown, shieldScreen, stayConnected } from './store'
 import { APPLE_TOUCH, shieldScreenHere, OPEN_WINDOWS } from './system'
@@ -13,6 +13,8 @@ declare global {
     nacreBars?: (top: number, bottom: number) => void
     nacreBack?: () => boolean
     nacreSilenced?: () => void
+    /** The headphones are gone, and what plays would go on for everybody around. */
+    nacreNoisy?: () => void
     /** A press that didn't count, because another app shows something over this one. */
     nacreCovered?: () => void
     nacreHeadset?: () => void
@@ -162,6 +164,7 @@ if (window.NacreScreen) {
   void askSystem()
   // The phone's own calls take the microphone from a voice message too.
   window.nacreSilenced = () => VoiceRecorder.silenced()
+  window.nacreNoisy = () => hush()
   // Android refuses it while another app is in front, for example when the person left before the account was open.
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible') return

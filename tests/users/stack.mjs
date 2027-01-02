@@ -200,6 +200,13 @@ async function line(ports, seed, port = 0) {
     if (me.mode === 'nokeys' && request.url.includes('/sendToDevice/')) { me.counts.lost++; request.resume(); return void answer.writeHead(200, { 'content-type': 'application/json' }).end('{}') }
     // Only what a test names never arrives.
     if (me.refuse?.test(request.url)) { me.counts.lost++; return request.destroy() }
+    // A server that is busy for a while: the device gives up, and it's done all the same, so many milliseconds later. Once.
+    if (me.holds && !me.holds.took && me.holds.path.test(request.url)) {
+      const body = [], { holds } = me; holds.took = true
+      request.on('data', (part) => body.push(part))
+      request.on('end', () => { answer.destroy(); setTimeout(() => http.request({ host: '127.0.0.1', port: ports.synapse, path: request.url, method: request.method, headers: request.headers }, (from) => { holds.did = from.statusCode; from.resume() }).end(Buffer.concat(body)), holds.ms) })
+      return
+    }
     // Or the server has a problem with just that. `counts.sick`: how often. `refuses`: it has no room for it.
     if (me.sick?.test(`${request.method} ${request.url}`)) { me.counts.sick = (me.counts.sick ?? 0) + 1; request.resume(); return void answer.writeHead(me.refuses ? 403 : 500, { 'content-type': 'application/json', 'access-control-allow-origin': '*' }).end(me.refuses ? '{"errcode":"M_RESOURCE_LIMIT_EXCEEDED","error":"This server has no room right now","admin_contact":""}' : '{"errcode":"M_UNKNOWN","error":"Internal server error"}') }
     // Or isn't there any more, as a file after 30 days.

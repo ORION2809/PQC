@@ -3,9 +3,12 @@ package io.github.orion2809.nacre
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.NotificationManager
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.media.AudioAttributes
@@ -32,6 +35,7 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -106,6 +110,7 @@ class MainActivity : TauriActivity() {
         opened = true
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        ContextCompat.registerReceiver(this, noisy, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), ContextCompat.RECEIVER_NOT_EXPORTED)
         CallService.isOpen(this)
         // From before, when Android ended the app while it rang. The page announces what still rings.
         CallService.ringNoMore(this)
@@ -153,7 +158,15 @@ class MainActivity : TauriActivity() {
         return true
     }
 
+    /** Headphones are pulled out, or their battery is empty. A voice message would go on from the loudspeaker. */
+    private val noisy = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            web?.evaluateJavascript("window.nacreNoisy && window.nacreNoisy()", null)
+        }
+    }
+
     override fun onDestroy() {
+        runCatching { unregisterReceiver(noisy) }
         Ring.set(this, false)
         atEar(false)
         listen(false)

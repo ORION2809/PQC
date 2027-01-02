@@ -41,6 +41,9 @@ def how(run):
         return "running"
     if now["conclusion"] == "success":
         return "passed"
+    # Somebody stopped it, because there's something newer to test.
+    if now["conclusion"] == "cancelled" and now["head_sha"] != newest():
+        return "nothing"
     jobs = (api(f"actions/runs/{run}/jobs") or {}).get("jobs", [])
     # A job that ran on a machine and didn't pass has failed, also when it ran out of time.
     return "failed" if any(job.get("runner_name") for job in jobs) else "nothing"

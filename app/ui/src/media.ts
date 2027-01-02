@@ -3,6 +3,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import { run } from './engine'
 import { cleaned, cleanVideo, isOnlySound, isPlaylist, kindOf, moves, plainName, safeType, saysMore, sizeOf, scaleFor } from './pictures'
 import { connection, fileKey as keyOf, filesAway, notHere, type FileAway } from './store'
+import { type Level, waveOf } from './wave'
 import { stayAwake } from './awake'
 import { APPLE_TOUCH, PHONE } from './system'
 import type { MediaSource } from './types'
@@ -482,7 +483,7 @@ export class VoiceRecorder {
   }
   private static now = new Set<VoiceRecorder>()
   private chunks: Blob[] = []
-  private levels: number[] = []
+  private levels: Level[] = []
   private timer = 0
   private started = performance.now()
   /** When the microphone was last listened to. A computer that sleeps does nothing, and its clocks can go on. */
@@ -533,7 +534,7 @@ export class VoiceRecorder {
       voice.heard = { at: performance.now(), day: Date.now() }
       meter.getFloatTimeDomainData(samples)
       const level = Math.min(1, Math.sqrt(samples.reduce((sum, value) => sum + value * value, 0) / samples.length) * 4)
-      voice.levels.push(level)
+      voice.levels.push({ at: voice.elapsed(), level })
       onLevel(level)
     }, 80)
     return voice
@@ -580,11 +581,7 @@ export class VoiceRecorder {
     // Another app can hold the microphone, and then nothing comes. Nobody could play that.
     if (!this.chunks.some((chunk) => chunk.size)) throw { code: 'microphone', message: 'The microphone gave no sound, so there is nothing to send. Try again.' }
     const mime = this.recorder.mimeType.split(';')[0]
-    const bars = 60
-    const waveform = Array.from({ length: Math.min(bars, this.levels.length) }, (_, bar, all = Math.min(bars, this.levels.length)) => {
-      const part = this.levels.slice(Math.floor((bar * this.levels.length) / all), Math.floor(((bar + 1) * this.levels.length) / all))
-      return Math.max(0, ...part)
-    })
+    const waveform = waveOf(this.levels, duration)
     const name = `Voice message.${mime.includes('mp4') ? 'm4a' : mime.includes('ogg') ? 'ogg' : 'webm'}`
     return { name, mime, duration, waveform, data: await toBase64(new Blob(this.chunks, { type: mime })) }
   }

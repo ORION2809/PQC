@@ -498,10 +498,13 @@ impl Engine {
                     Ok(Ok(_)) => false,
                     Ok(Err(error)) => match Error::from(error) {
                         // The sign-in is over, but the device can still be there.
-                        error if error.code == "signed_out" => is_still_listed(saved).await,
-                        error => error.is_for_now(),
+                        error if error.code == "signed_out" || error.is_for_now() => {
+                            is_still_listed(saved).await
+                        }
+                        _ => false,
                     },
-                    Err(_) => true,
+                    // It can have done it all the same.
+                    Err(_) => is_still_listed(saved).await,
                 };
                 drop(active);
                 self.wipe().await?;
@@ -710,8 +713,9 @@ impl Engine {
                     if error.code != "offline"
                         || !known.is_err_and(|error| error.code == "signed_out")
                     {
-                        // The server said no. Without an answer the next one says what became of it.
-                        if !error.may_have_worked() {
+                        // The server said no. Without an answer the next one says what became of it. And if the sign-in is
+                        // over, an earlier try has worked.
+                        if !error.may_have_worked() && error.code != "signed_out" {
                             self.isnt_deleted();
                             active.spawn(async move {
                                 for room in told {

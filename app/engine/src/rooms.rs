@@ -248,7 +248,15 @@ impl Engine {
                         let made = create(client, None, None, vec![user.clone()]).await;
                         // The server made it, and never heard that it's one for two.
                         let unmarked = made.as_ref().is_ok_and(|(_, marked)| !marked);
-                        let made = made.map(|(room, _)| room);
+                        let mut made = made.map(|(room, _)| room);
+                        // A busy server can take longer than anybody waits for its answer, and make it all the same.
+                        if made.as_ref().is_err_and(Error::may_have_worked) {
+                            let late = Box::pin(late_chat(client, &user));
+                            let late = tokio::time::timeout(Duration::from_secs(12), late).await;
+                            if let Ok(Ok(Some(room))) = late {
+                                made = Ok(room);
+                            }
+                        }
                         // First, or nothing would say so if the app is closed in between.
                         let noted = match &made {
                             Ok(room) => is_with(room, &user).await,
@@ -431,6 +439,18 @@ impl Engine {
                         active.delete_chat(&room, heard).await
                     }
                 };
+                // The server did it, and only its answer got lost.
+                if left.as_ref().is_err_and(Error::may_have_worked)
+                    && becomes(&room, RoomState::Left).await
+                {
+                    left = match was_invited {
+                        true => active.drop_empty(&room).await.map(drop),
+                        false => {
+                            let heard = heard.load(Ordering::Relaxed);
+                            active.delete_chat(&room, heard).await
+                        }
+                    };
+                }
                 while heard.load(Ordering::Relaxed)
                     && left.as_ref().is_err_and(Error::is_for_now)
                     && began.elapsed() < LEAVES_FOR
@@ -1645,17 +1665,28 @@ async fn mark_begun(client: &Client, room: &Room, person: &OwnedUserId) -> Resul
     Ok(())
 }
 
+/// The server has made no chat that this device hasn't heard of. A busy one can still be at it, so one answer isn't
+/// enough for that.
+async fn is_last_look(client: &Client, turn: u32) -> Result<bool> {
+    const EVERY: u32 = 8;
+    const AT_LEAST: u32 = 3 * EVERY;
+    if !turn.is_multiple_of(EVERY) {
+        return Ok(false);
+    }
+    let there = client.send(joined_rooms::v3::Request::new()).await?;
+    let known = |id: &OwnedRoomId| client.get_room(id).is_some();
+    Ok(turn >= AT_LEAST && there.joined_rooms.iter().all(known))
+}
+
 /// Someone taps the person again after a break. The chat may have been made after all, and be on
 /// its way here. A second one would send them a second invitation.
 async fn late_chat(client: &Client, person: &OwnedUserId) -> Result<Option<Room>> {
-    let there = client.send(joined_rooms::v3::Request::new()).await?;
-    let known = |id: &OwnedRoomId| client.get_room(id).is_some();
-    for _ in 0..40 {
+    for turn in 0..40 {
         if let Ok(Some(room)) = begun_with(client, person).await {
             mark_begun(client, &room, person).await?;
             return Ok(Some(room));
         }
-        if there.joined_rooms.iter().all(known) {
+        if is_last_look(client, turn).await? {
             break;
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
@@ -1715,16 +1746,20 @@ async fn accept(
     {
         // Everyone has left, or it was taken back and this device hasn't heard yet.
         let said = error.as_client_api_error();
-        if !matches!(said.map(|said| said.status_code.as_u16()), Some(403 | 404)) {
-            return Err(error.into());
+        if matches!(said.map(|said| said.status_code.as_u16()), Some(403 | 404)) {
+            if let Some(host) = into_group {
+                let_in::not_accepted(room, &host).await?;
+            }
+            return Err(Error::new(
+                "invitation_over",
+                "This invitation isn’t good any more. Ask for a new one.",
+            ));
         }
-        if let Some(host) = into_group {
-            let_in::not_accepted(room, &host).await?;
+        // The server did it, and only its answer got lost. The news say so.
+        let error = Error::from(error);
+        if !error.may_have_worked() || !becomes(room, RoomState::Joined).await {
+            return Err(error);
         }
-        return Err(Error::new(
-            "invitation_over",
-            "This invitation isn’t good any more. Ask for a new one.",
-        ));
     }
     // Without an invitation to read, because this person is in already, nobody knows here what it is. As a
     // group, a chat for two could never be written in again.
@@ -1737,6 +1772,17 @@ async fn accept(
         tracing::warn!("What this user said in a group before isn't known: {error}");
     }
     Ok(inviter)
+}
+
+/// Whether the news say within some seconds that this came about, though no answer did.
+async fn becomes(room: &Room, state: RoomState) -> bool {
+    for _ in 0..20 {
+        if room.state() == state {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    room.state() == state
 }
 
 /// The invitations of someone that wait for an answer.
@@ -1878,8 +1924,8 @@ async fn create(
         .lock()
         .expect("not poisoned")
         .take_if(|lost| same(lost) && lost.at.elapsed() < MEANS_THE_SAME);
-    if let Some(lost) = lost {
-        let found = lost_group(client, &lost).await;
+    if let Some(lost) = &lost {
+        let found = lost_group(client, lost).await;
         if let Some(room) = found.inspect_err(|_| keep_lost(lost.clone()))? {
             return Ok((room, true));
         }
@@ -1909,7 +1955,8 @@ async fn create(
         user,
         name,
         people,
-        before,
+        // The one that was tried first can still come.
+        before: lost.map_or(before, |lost| lost.before),
         at: Instant::now(),
     };
     for _ in 0..if error.code == "offline" { 40 } else { 12 } {
@@ -2018,13 +2065,11 @@ impl Engine {
 
 /// The group that was made after all. It may still be on its way here.
 async fn lost_group(client: &Client, lost: &Lost) -> Result<Option<Room>> {
-    let there = client.send(joined_rooms::v3::Request::new()).await?;
-    let known = |id: &OwnedRoomId| client.get_room(id).is_some();
-    for _ in 0..40 {
+    for turn in 0..40 {
         if let Some(room) = lost.is_here(client) {
             return Ok(Some(room));
         }
-        if there.joined_rooms.iter().all(known) {
+        if is_last_look(client, turn).await? {
             break;
         }
         tokio::time::sleep(Duration::from_millis(250)).await;

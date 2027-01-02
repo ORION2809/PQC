@@ -605,7 +605,7 @@ function Viewer({ kind, file, onClose: over }: { kind: string; file: FileInfo; o
 function Sound({ file, voice, sent }: { file: FileInfo; voice: boolean; sent: boolean }) {
   const audio = useRef<HTMLAudioElement | null>(null)
   const [playing, setPlaying] = useState(false)
-  useStays(playing)
+  
   // Without its key: this can be written down once more while the app locks.
   const place = 'file' in file.source ? file.source.file.url : file.source.url
   const [at, setAt] = useState(() => heardUntil.get(place) ?? 0)
@@ -620,6 +620,7 @@ function Sound({ file, voice, sent }: { file: FileInfo; voice: boolean; sent: bo
   const here = useRef(false)
   const loading = useRef(false)
   const [waits, setWaits] = useState(false)
+  useStays(playing || waits)
   useEffect(() => {
     here.current = true
     return () => {

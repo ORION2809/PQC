@@ -39,6 +39,17 @@ function lateFiles(room: RoomSummary, files: File[]) {
   if (all.length > MOST_FILES) return say(tooMany(all.length - MOST_FILES), 'error')
   say(`${files.length === 1 ? 'The file you chose waits' : 'The files you chose wait'} in ${room.name}.`)
 }
+/** What the engine refused when its text box had gone. */
+function waitWith(room: RoomSummary, files: File[], { caption, ...more }: { caption: string; original: boolean; reply_to?: string | null }) {
+  const waiting = unsentFiles.get(room.id)
+  const there = takers.get(room.id)
+  const words = [caption, waiting?.caption ?? ''].filter((one) => one.trim()).join('\n')
+  // The window for them is made anew from that.
+  if (!there || !waiting) unsentFiles.set(room.id, { ...more, ...waiting, files: [...files, ...(waiting?.files ?? [])].slice(0, MOST_FILES), caption: words })
+  else captionStays(room.id, caption)
+  if (there) there.current(files)
+  say(`${files.length === 1 ? `“${fileName(files[0].name)}” wasn’t sent. It waits` : `${files.length} files weren’t sent. They wait`} in ${room.name}.`, 'error')
+}
 let written = 0
 /** The text box that had the keyboard when it went away. */
 let wroteIn = { room: '', at: -Infinity }
@@ -137,6 +148,7 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
   /** How often the app's window was closed while the app went on. */
   const left = useRef(0)
   async function record() {
+    if (Date.now() - cut < 1000) return
     // A headset can take a moment. Whoever presses again meanwhile would get a second one that never ends.
     if (starting.current) return
     starting.current = true
@@ -234,7 +246,7 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
     hadBox.current = field
     if (wroteIn.room === room.id && performance.now() - wroteIn.at < 5000 && document.activeElement === document.body) field?.focus()
     // Whoever opens a chat wants to write. But it can load slowly, and somebody with the keyboard is in its details by then.
-    if (!matchMedia('(pointer: coarse)').matches && !document.activeElement?.closest('.conversation, .details, dialog, .menu')) field?.focus()
+    if (!matchMedia('(pointer: coarse)').matches && !document.activeElement?.closest('.conversation, .details, .search, dialog, .menu')) field?.focus()
     // By itself the cursor stands in front of a draft, and what somebody types on would go there.
     if (field && document.activeElement === field) field.setSelectionRange(field.value.length, field.value.length)
   })
@@ -383,6 +395,8 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
   }
 
   async function send() {
+    // “Save” was pressed in the moment when the message went away. What stands in the box by then is something else.
+    if (editing?.kind !== 'edit' && Date.now() - cut < 1000) return
     const words = asWritten(text)
     if (!words) return void (editing?.kind === 'edit' && say('A message can’t be empty. You can delete it instead.', 'error'))
     setAsking(null)
@@ -996,6 +1010,8 @@ function SendFiles({ files, came, onCame, onPaste, mentionsOf, onLeft, onBack, s
         if (!rest.length) return
         return onBack(rest, words, answers.current, anyway)
       }
+      // They went to another chat, or a warning took the place of the text box. All of it waits there.
+      if (rest.length && !isShut() && !closed.current && device === deviceNow()) return waitWith(room, rest, { caption: words, original: anyway, reply_to: answers.current })
       if (rest.length && !isShut()) say(`${rest.length === 1 ? `“${fileName(rest[0].name)}” wasn’t` : `${rest.length} files weren’t`} sent to ${room.name}. Pick ${rest.length === 1 ? 'it' : 'them'} again.`, 'error')
       return
     }
