@@ -424,6 +424,16 @@ impl Active {
         .await
     }
 
+    /// The app ended before the server had answered, and the chat is in the list as usual. Whoever writes there again
+    /// wants it, and what they write doesn't go with it.
+    pub(crate) async fn writes_there(&self, room: &Room) -> Result<()> {
+        let gone = all(&self.client).await.remove(room.room_id());
+        if gone.is_some_and(|one| one.next == NOT_YET && !one.announced) {
+            self.is_back(room).await?;
+        }
+        Ok(())
+    }
+
     async fn word(&self, room: &Room, announced: bool) -> Gone {
         Gone {
             // By the server's clock, like the times of the messages. What this device has read counts in any case.
@@ -527,6 +537,10 @@ impl Active {
         let mut word = self.word(room, before.announced).await;
         word.since = since;
         word.had_nothing = before.had_nothing;
+        // What the others wrote since the press stays on this person's other devices, however often it's tried.
+        if before.at > 0 {
+            word.at = before.at;
+        }
         self.delete_by(room, word).await?;
         Ok(true)
     }
@@ -743,6 +757,7 @@ impl Active {
         self.timelines.lock().await.remove(room.room_id().as_str());
         crate::let_in::forget(room).await;
         crate::timer::forget(room).await;
+        rooms::wants_nothing_more(room).await;
         crate::spent::forget(&self.client, room.room_id()).await;
         if let Some(cache) = self.client.event_cache() {
             match cache.stored_events(room.room_id()).await {

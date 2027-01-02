@@ -151,7 +151,8 @@ export async function check({ world, book, people, note, shots }) {
         if (one.state === 'failed' && !alone && !wentOut(room, user, ([...book.notes.values()].find((note) => note.token === TOKEN.exec(one.text)?.[1])?.at ?? 0) - 120_000) && !g.owner.everBlocked.size && !/^film /.test(one.file ?? '')) {
           const told = (await g.diagnose(room, null)).tail
           // Somebody in the chat started over. Until this person accepts that, the app keeps the message back, and says so.
-          const waits = told?.some((other) => other.problem === 'identity_changed' && other.text && one.text.endsWith(other.text))
+          // Or somebody joined since it was written, and it waits for a “Try again”.
+          const waits = told?.some((other) => ['identity_changed', 'joined_since'].includes(other.problem) && other.text && one.text.endsWith(other.text))
           if (!waits) add('failed-stays', 'A message couldn’t be sent, although the connection is good again', { ...where, seen: { ...one, told, log: g.unsent?.() } })
         }
         if (!one.event) continue

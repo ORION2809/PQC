@@ -481,7 +481,11 @@ async fn say_declined(room: &Room, ring: &matrix_sdk::ruma::EventId) -> Result<(
     let content = room
         .make_decline_call_event(ring)
         .await
-        .map_err(|error| Error::new("internal", error.to_string()))?;
+        .map_err(|error| match error {
+            // The call may not be here yet, and then the server is asked for it. Without a connection that's for now.
+            matrix_sdk::room::calls::CallError::Fetch(error) => Error::from(*error),
+            error => Error::new("internal", error.to_string()),
+        })?;
     crate::error::soon(room.send(content)).await?;
     Ok(())
 }
@@ -2024,6 +2028,23 @@ impl Engine {
                 "began": ring.until.min(latest).saturating_sub(RING_FOR.as_millis() as u64),
             }),
         );
+        // Another device of this person's can answer. The page looks each second, but Android runs the timers of one
+        // that is behind another app only once a minute.
+        let ends = Instant::now() + RING_FOR + Duration::from_secs(5);
+        let mut before = None;
+        while Instant::now() < ends {
+            let who = everyone_in_calls(room).await.ok().map(|all| {
+                let who = all.into_iter().map(|one| (one.member, one.since));
+                who.collect::<Vec<_>>()
+            });
+            if who.is_some() && who != before {
+                if before.is_some() {
+                    self.emit("calls.others", json!({ "event": ring.event }));
+                }
+                before = who;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
     }
 
     async fn receive_key(

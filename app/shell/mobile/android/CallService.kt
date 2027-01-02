@@ -1,6 +1,7 @@
 package io.github.orion2809.nacre
 
 import android.Manifest
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -16,6 +17,7 @@ import android.net.Network
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 
 /**
@@ -60,15 +62,35 @@ class CallService : Service() {
      *  sleeping with a connection that is gone, and a call that comes in just then wouldn't ring. */
     private val awhile by lazy { getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nacre:network").apply { setReferenceCounted(false) } }
     private val networks = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) = stayAwake()
+        override fun onAvailable(network: Network) {
+            stayAwake()
+            if (retries) lookLater()
+        }
         override fun onLost(network: Network) = stayAwake()
     }
     private var listens = false
 
-    private fun stayAwake() = awhile.acquire(20_000)
+    private fun stayAwake(time: Long = 20_000) = awhile.acquire(time)
+
+    /** The connection broke, and the network is still there. The app tries again after up to half a minute, and the
+     *  clock that it waits by stands still while the phone sleeps. Nothing would wake it: there's no connection left
+     *  that something could come through. */
+    private fun retry() {
+        stayAwake(60_000)
+        lookLater()
+    }
+
+    private val look by lazy { PendingIntent.getBroadcast(this, 0, Intent(this, LookAgain::class.java), PendingIntent.FLAG_IMMUTABLE) }
+    private fun lookLater() {
+        // Without any network there's nothing to try, and Android says when there's one.
+        if (getSystemService(ConnectivityManager::class.java).activeNetwork == null) return
+        getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 10 * 60_000, look)
+    }
 
     override fun onCreate() {
         super.onCreate()
+        here = this
+        if (retries) retry()
         try {
             getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networks)
             listens = true
@@ -79,6 +101,8 @@ class CallService : Service() {
 
     override fun onDestroy() {
         running = false
+        here = null
+        getSystemService(AlarmManager::class.java).cancel(look)
         if (listens) getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networks)
         if (awhile.isHeld) awhile.release()
         super.onDestroy()
@@ -137,6 +161,21 @@ class CallService : Service() {
         /** Android was asked for the service and it isn't up yet. */
         private var starting = false
         private var wanted = false
+        /** There's no connection at the moment. */
+        private var retries = false
+        private var here: CallService? = null
+
+        fun retries(on: Boolean) {
+            val began = on && !retries
+            retries = on
+            val service = here ?: return
+            if (began) service.retry()
+            if (!on) service.getSystemService(AlarmManager::class.java).cancel(service.look)
+        }
+
+        fun lookAgain() {
+            if (retries) here?.retry()
+        }
 
         private fun remembered(context: Context) = context.getSharedPreferences("closed", Context.MODE_PRIVATE)
 
@@ -192,6 +231,11 @@ class CallService : Service() {
             }
         }
     }
+}
+
+/** While there's no connection the phone wakes up now and then, and the app tries again. */
+class LookAgain : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) = CallService.lookAgain()
 }
 
 /** The phone was started again, or the app was updated. Nothing may open it then but the person. */

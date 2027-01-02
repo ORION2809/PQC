@@ -9,7 +9,7 @@ import { APPLE_TOUCH, shieldScreenHere, OPEN_WINDOWS } from './system'
 declare global {
   interface Window {
     /** Made by MainActivity.kt. */
-    NacreScreen?: { ready(): void; pressed(): string; shows?(kind: string): boolean; records?(on: boolean): void; dark(on: boolean): void; keep(call: boolean, connected: boolean, offline: boolean): void; expects(on: boolean): void; ring(on: boolean): void; awake?(on: boolean): void; ear?(on: boolean): void; fills?(on: boolean): void; headset?(): boolean; shield(on: boolean): void; guard?(on: boolean): void; copySecret(text: string): void }
+    NacreScreen?: { ready(): void; pressed(): string; shows?(kind: string): boolean; records?(on: boolean): void; dark(on: boolean): void; keep(call: boolean, connected: boolean, offline: boolean): void; expects(on: boolean): void; ring(on: boolean): void; awake?(on: boolean): void; retries?(on: boolean): void; ear?(on: boolean): void; fills?(on: boolean): void; headset?(): boolean; shield(on: boolean): void; guard?(on: boolean): void; copySecret(text: string): void }
     nacreBars?: (top: number, bottom: number) => void
     nacreBack?: () => boolean
     nacreSilenced?: () => void
@@ -134,7 +134,9 @@ if (window.NacreScreen) {
   // Its notice says that messages can come. Not when there has been no connection for a while.
   let gone = 0
   connection.subscribe(() => {
+    if (connection.get() !== 'online') screen.retries?.(true)
     if (connection.get() !== 'online') return void (gone ||= setTimeout(() => { offline = true; keep() }, 60_000))
+    screen.retries?.(false)
     clearTimeout(gone)
     gone = 0
     offline = false

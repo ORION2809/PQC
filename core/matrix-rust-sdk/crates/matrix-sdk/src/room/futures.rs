@@ -173,11 +173,20 @@ pub struct SendRawMessageLikeEvent<'a> {
     tracing_span: Span,
     transaction_id: Option<OwnedTransactionId>,
     request_config: Option<RequestConfig>,
+    is_noted: bool,
     #[cfg(feature = "unstable-msc4354")]
     sticky_duration: Option<StickyDurationMs>,
 }
 
 impl<'a> SendRawMessageLikeEvent<'a> {
+    /// Not part of the upstream SDK: from the moment when the server can have
+    /// this event, that is noted for its transaction ID. Whatever fails before
+    /// that, like asking for somebody's devices, leaves no note.
+    pub(crate) fn noted(mut self) -> Self {
+        self.is_noted = true;
+        self
+    }
+
     pub(crate) fn new(
         room: &'a Room,
         event_type: &'a str,
@@ -191,6 +200,7 @@ impl<'a> SendRawMessageLikeEvent<'a> {
             tracing_span: Span::current(),
             transaction_id: None,
             request_config: None,
+            is_noted: false,
             #[cfg(feature = "unstable-msc4354")]
             sticky_duration: None,
         }
@@ -274,11 +284,20 @@ impl<'a> IntoFuture for SendRawMessageLikeEvent<'a> {
             tracing_span,
             transaction_id,
             request_config,
+            is_noted,
             #[cfg(feature = "unstable-msc4354")]
             sticky_duration,
         } = self;
 
         let fut = async move {
+            // The server took it already, and only its answer got lost.
+            #[cfg(feature = "post-quantum")]
+            if let Some(txn_id) = transaction_id.as_ref().filter(|_| is_noted)
+                && room.client.send_queue().tried_at(txn_id).await.is_some()
+            {
+                room.ask_send_guard_about(None, Some(txn_id.clone())).await?;
+            }
+
             let PreparedMessageLikeEvent {
                 txn_id,
                 event_type,
@@ -308,7 +327,20 @@ impl<'a> IntoFuture for SendRawMessageLikeEvent<'a> {
                 _ => None,
             };
 
-            let response = room.client.send(request).with_request_config(request_config).await?;
+            let noted = match is_noted {
+                true => room.client.send_queue().note_try(&request.txn_id).await,
+                false => None,
+            };
+            let response = room.client.send(request).with_request_config(request_config).await;
+            let response = match response.map_err(crate::Error::from) {
+                Ok(response) => response,
+                Err(error) => {
+                    if let Some(noted) = noted {
+                        noted.ended_with(&error).await;
+                    }
+                    return Err(error);
+                }
+            };
 
             #[cfg(feature = "post-quantum")]
             if let Some(content) = encrypted_content
@@ -385,6 +417,7 @@ impl<'a> IntoFuture for SendDelayedRawMessageLikeEvent<'a> {
                     tracing_span,
                     transaction_id,
                     request_config,
+                    is_noted: _,
                     #[cfg(feature = "unstable-msc4354")]
                     sticky_duration,
                 },

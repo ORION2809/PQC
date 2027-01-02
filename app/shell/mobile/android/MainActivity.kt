@@ -361,6 +361,9 @@ class MainActivity : TauriActivity() {
         }
 
         @JavascriptInterface
+        fun retries(on: Boolean) = runOnUiThread { CallService.retries(on) }
+
+        @JavascriptInterface
         fun ring(on: Boolean) = Ring.set(this@MainActivity, on)
 
         /** Whether the person is being asked now if calls may use the Bluetooth headset that is connected.

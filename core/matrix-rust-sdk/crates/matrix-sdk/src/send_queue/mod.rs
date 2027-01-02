@@ -337,6 +337,16 @@ impl SendQueue {
         Some(std::str::from_utf8(&at).ok().and_then(|at| at.parse().ok()).unwrap_or(0))
     }
 
+    /// Not part of the upstream SDK: whatever ends the next lines, a crash too,
+    /// the server may have this message then. Until this is noted an edit
+    /// changes what is saved here.
+    ///
+    /// Returns something if that is news.
+    pub(crate) async fn note_try(&self, message: &TransactionId) -> Option<NotedTry> {
+        let noted = NotedTry { client: self.client.clone(), message: message.to_owned() };
+        note_try(self.client.state_store(), message, true).await.then_some(noted)
+    }
+
     /// Unwedge every request that was wedged for one kind of reason, in every
     /// room that has unsent requests.
     async fn unwedge_requests(&self, kind: Kind<'_>) {
@@ -438,6 +448,12 @@ impl SendQueue {
         self.data().global_update_sender.subscribe()
     }
 
+    /// Not part of the upstream SDK: each message whose file begins to go out
+    /// now, once for each part of it. Nothing of its progress.
+    pub fn files_on_their_way(&self) -> broadcast::Receiver<OwnedTransactionId> {
+        self.data().files_sender.subscribe()
+    }
+
     /// Get local echoes from all room send queues.
     pub async fn local_echoes(
         &self,
@@ -526,6 +542,9 @@ pub(super) struct SendQueueData {
     /// See [`SendQueue::subscribe`].
     global_update_sender: broadcast::Sender<SendQueueUpdate>,
 
+    /// See [`SendQueue::files_on_their_way`].
+    files_sender: broadcast::Sender<OwnedTransactionId>,
+
     /// Global error updates for the send queue.
     error_sender: broadcast::Sender<SendQueueRoomError>,
 
@@ -545,11 +564,13 @@ impl SendQueueData {
         // Not as in the upstream SDK, where it's 32: many messages can fail at once.
         let (global_update_sender, _) = broadcast::channel(512);
         let (error_sender, _) = broadcast::channel(32);
+        let (files_sender, _) = broadcast::channel(512);
 
         Self {
             rooms: Default::default(),
             globally_enabled: AtomicBool::new(globally_enabled),
             global_update_sender,
+            files_sender,
             error_sender,
             is_dropping: Arc::new(false.into()),
             report_media_upload_progress: Arc::new(false.into()),
@@ -785,7 +806,25 @@ async fn is_the_one_sent(room: &Room, parent: &SentRequestKey, waits: bool) -> O
     }
 }
 
-/// See `QueueStorage::mark_as_tried`.
+/// See [`SendQueue::note_try`].
+pub(crate) struct NotedTry {
+    client: Client,
+    message: OwnedTransactionId,
+}
+
+impl NotedTry {
+    /// The note goes if the server certainly didn't get the message.
+    pub(crate) async fn ended_with(self, error: &crate::Error) {
+        if !may_have_arrived(error) {
+            note_try(self.client.state_store(), &self.message, false).await;
+        }
+    }
+}
+
+/// Notes that a request is about to be sent, or that the server certainly
+/// didn't get it. Returns whether that is news.
+///
+/// Not part of the upstream SDK, which has no word for "nobody knows".
 async fn note_try(store: &DynStateStore, transaction_id: &TransactionId, tried: bool) -> bool {
     if !cfg!(feature = "post-quantum") {
         return false;
@@ -1172,10 +1211,8 @@ impl RoomSendQueue {
             }
 
             let next = queue.peek_next_to_send(lane).await;
-            let (queued_request, cancel_upload_rx, first_try) = match next {
-                Ok(Next::Send(request, cancel_upload_rx, first_try)) => {
-                    (request, cancel_upload_rx, first_try)
-                }
+            let (queued_request, cancel_upload_rx) = match next {
+                Ok(Next::Send(request, cancel_upload_rx)) => (request, cancel_upload_rx),
 
                 Ok(Next::WaitFor(time)) => {
                     let _ = timeout(notifier.notified(), time).await;
@@ -1301,18 +1338,8 @@ impl RoomSendQueue {
             if lane == Lane::Files {
                 bells.rest.notify_one();
             }
-            // Not part of the upstream SDK: the global listeners hear that a file
-            // is on its way, once for each part of it, and nothing of its progress.
             if let Some(related_to) = &related_txn_id {
-                let _ = global_update_sender.send(SendQueueUpdate {
-                    room_id: room_id.to_owned(),
-                    update: RoomSendQueueUpdate::MediaUpload {
-                        related_to: related_to.clone(),
-                        file: None,
-                        index: 0,
-                        progress: AbstractProgress { current: 0, total: 1 },
-                    },
-                });
+                let _ = room.client().send_queue().data().files_sender.send(related_to.clone());
             }
             let result =
                 Self::handle_request(&room, queued_request, cancel_upload_rx, http_progress).await;
@@ -1597,9 +1624,7 @@ impl RoomSendQueue {
 
                 Err(err) => {
                     let is_recoverable = is_recoverable(&err);
-                    if first_try && !may_have_arrived(&err) {
-                        queue.mark_as_tried(&txn_id, false).await;
-                    }
+                    
 
                     if is_recoverable {
                         // Disable the queue for this room; there's nothing else
@@ -1729,7 +1754,8 @@ impl RoomSendQueue {
                 let future = room
                     .send_raw(&event_type, &event)
                     .with_transaction_id(&request.transaction_id)
-                    .with_request_config(config);
+                    .with_request_config(config)
+                    .noted();
 
                 #[cfg(feature = "unstable-msc4354")]
                 let future = match sticky_duration {
@@ -2119,8 +2145,7 @@ const REFUSED: Duration = Duration::from_secs(3);
 
 /// What a task of a room does next.
 enum Next {
-    /// And whether it's tried for the first time.
-    Send(QueuedRequest, Option<oneshot::Receiver<()>>, bool),
+    Send(QueuedRequest, Option<oneshot::Receiver<()>>),
     /// A file is on its way, and goes first for so much longer.
     WaitFor(Duration),
     Nothing,
@@ -2383,12 +2408,7 @@ impl QueueStorage {
                 cancel_upload: cancel_upload_tx,
             });
 
-            // Whatever ends the next lines, a crash too, the server may have it then. Until this is
-            // noted an edit changes what is saved here, and these are the words from before.
-            let first_try = matches!(request.kind, QueuedRequestKind::Event { .. })
-                && note_try(guard.client()?.state_store(), &request.transaction_id, true).await;
-
-            Ok(Next::Send(request, cancel_upload_rx, first_try))
+            Ok(Next::Send(request, cancel_upload_rx))
         } else {
             Ok(Next::Nothing)
         }
@@ -2567,15 +2587,7 @@ impl QueueStorage {
         self.drop_or_take_back(client.state_store(), transaction_id, reason).await
     }
 
-    /// Notes that a request is about to be sent, or that the server certainly
-    /// didn't get it. Returns whether that is news.
-    ///
-    /// Not part of the upstream SDK, which has no word for "nobody knows".
-    async fn mark_as_tried(&self, transaction_id: &TransactionId, tried: bool) -> bool {
-        let guard = self.store.lock().await;
-        let Ok(client) = guard.client() else { return false };
-        note_try(client.state_store(), transaction_id, tried).await
-    }
+    
 
     async fn forget_tries(&self, store: &DynStateStore, transaction_id: &TransactionId) {
         if cfg!(feature = "post-quantum")
@@ -2701,6 +2713,14 @@ impl QueueStorage {
                     },
                 )
                 .await?;
+
+            // It was refused while the new words were written. Nothing would look at it again:
+            // whoever changes it sees no "Try again" any more.
+            if request.error.is_some() {
+                store
+                    .update_send_queue_request_status(&self.room_id, transaction_id, None)
+                    .await?;
+            }
 
             return Ok(Some(local_echo));
         }
@@ -4993,7 +5013,7 @@ mod tests {
         let queue = &q.inner.queue;
         let store = client.state_store();
         let next = queue.peek_next_to_send(Lane::Rest).await.unwrap();
-        let Next::Send(request, _, true) = next else { panic!("nothing to send") };
+        let Next::Send(request, _) = next else { panic!("nothing to send") };
         let id = request.transaction_id;
         assert!(queue.cancel_event(&id, None).await.unwrap());
 
@@ -5011,6 +5031,38 @@ mod tests {
         let waits = store.load_dependent_queued_requests(room.room_id()).await.unwrap();
         assert!(waits[0].parent_key.is_some());
         assert!(store.load_send_queue_requests(room.room_id()).await.unwrap().is_empty());
+    }
+
+    /// Somebody corrects a message that the server may have, and it's refused
+    /// before they're done. Nothing would send it, and it says "Sending".
+    #[cfg(feature = "post-quantum")]
+    #[async_test]
+    async fn test_a_refused_message_is_looked_at_again_once_its_corrected() {
+        let mock = MatrixMockServer::new().await;
+        let client = mock.client_builder().build().await;
+        let room = mock.sync_default_joined_room(&client).await;
+        client.send_queue().set_enabled(false).await;
+
+        let q = room.send_queue();
+        q.send(RoomMessageEventContent::text_plain("hello").into()).await.unwrap();
+        let (queue, store) = (&q.inner.queue, client.state_store());
+        let Next::Send(request, _) = queue.peek_next_to_send(Lane::Rest).await.unwrap() else {
+            panic!("nothing to send")
+        };
+        // Until it's sent off, the server certainly doesn't have it.
+        let id = request.transaction_id;
+        assert!(!queue.may_be_on_server(store, &id).await.unwrap());
+        assert!(client.send_queue().note_try(&id).await.is_some());
+        let reason = QueueWedgeError::GenericApiError { msg: "refused".to_owned() };
+        queue.mark_as_wedged(&id, reason).await.unwrap();
+
+        let words = RoomMessageEventContent::text_plain("hi").into();
+        let words = SerializableEventContent::new(&words).unwrap();
+        assert!(queue.replace_event(&id, words).await.unwrap().is_some());
+        let waits = store.load_send_queue_requests(room.room_id()).await.unwrap();
+        assert!(waits[0].error.is_none());
+        // Its first words go first.
+        assert_eq!(store.load_dependent_queued_requests(room.room_id()).await.unwrap().len(), 1);
     }
 
     #[async_test]

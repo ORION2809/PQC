@@ -51,6 +51,8 @@ if ".CallService" not in text:
         f'<property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="{html.escape(why)}" /></service>'
     )
     text = text.replace("</application>", f"    {service}\n    </application>", 1)
+if ".LookAgain" not in text:
+    text = text.replace("</application>", '    <receiver android:name=".LookAgain" android:exported="false" />\n    </application>', 1)
 if ".AfterStart" not in text:
     after = "".join(f'<action android:name="android.intent.action.{one}" />' for one in ("BOOT_COMPLETED", "MY_PACKAGE_REPLACED"))
     receiver = f'<receiver android:name=".AfterStart" android:exported="false"><intent-filter>{after}</intent-filter></receiver>'

@@ -166,8 +166,11 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
     // Who is in the call can arrive a little later than the ringing.
     let seen = false
     let empty = 0
-    const check = setInterval(async () => {
-      hasSlept()
+    // Android runs the timer of a page that nobody looks at only once a minute, after a while. The engine says it too, so
+    // that a phone in a bag doesn't ring on after another device has answered.
+    const look = async (byItself = true) => {
+      if (byItself) hasSlept()
+      
       const { members } = await run('calls.members', { room: ring.room }).catch(() => ({ members: null }))
       if (!ringing.get().includes(ring)) return
       if (members) {
@@ -178,8 +181,10 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
       // closed or lost its line, and that is why they call back. Clocks differ a little.
       if (members?.some(({ user, since }: { user: string; since: number }) => user === ring.me && since > ring.began - 5000)) stopRinging(ring)
       else if (members?.length) seen = true
-      else if (members && (seen || ++empty >= 8)) missed()
-    }, 1000)
+      else if (members && (seen || (byItself && ++empty >= 8))) missed()
+    }
+    const check = setInterval(look, 1000)
+    stop.push(listen('calls.others', ({ event }) => void (event === ring.event && look(false))))
     return () => {
       document.removeEventListener('visibilitychange', away)
       removeEventListener('blur', away)

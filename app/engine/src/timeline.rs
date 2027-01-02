@@ -582,10 +582,12 @@ impl Engine {
                 }
                 if let TimelineEventItemId::EventId(event) = active.names.newest(id.clone()) {
                     // Another device of this person's changed it meanwhile. That would be undone without a word.
+                    let now = words_now(timeline.room(), &event).await;
                     if let Some(began) = &args.began
-                        && let Some(now) = words_now(timeline.room(), &event).await
+                        && let Some(now) = &now
                         && now.trim_end() != began.trim_end()
                         && now.trim_end() != text
+                        && !active.names.is_on_its_way(&event, now, began)
                     {
                         return Ok(Some(json!({ "changed": now })));
                     }
@@ -600,6 +602,7 @@ impl Engine {
                         .await;
                     // It would go out after this one as soon as it may, and its words would count.
                     active.drop_refused_changes(timeline.room(), &event).await;
+                    active.names.saves(&event, now, text);
                 }
                 for tries in 0.. {
                     let content = RoomMessageEventContentWithoutRelation::text_plain(text)
@@ -655,9 +658,7 @@ impl Engine {
                 if let Some(message) = &args.transaction
                     && sent::waits_because_of(timeline.room(), message, sent::JOINED).await
                 {
-                    let now = crate::let_in::right_now();
-                    let mut agreed = active.agreed.lock().expect("not poisoned");
-                    agreed.insert(message.clone(), now);
+                    active.agree_to(message).await;
                 }
                 timeline.room().send_queue().set_enabled(true);
                 self.send_handle(&timeline, &args)
@@ -1147,7 +1148,11 @@ impl Engine {
     /// line nobody should wait long until their message stands in the chat.
     async fn may_queue(&self, room: &Room) -> Result<()> {
         self.may_send_to(room, rooms::members_soon(room), true)
-            .await
+            .await?;
+        if let Ok(active) = self.active().await {
+            active.writes_there(room).await?;
+        }
+        Ok(())
     }
 
     async fn may_send_to(
@@ -1341,8 +1346,15 @@ impl Engine {
             return fine;
         };
         let written = crate::clock::at_the_server(send_handle.created_at.get().into());
+        let tried = active.client.send_queue().tried_at(message).await;
+        // The server took it already, and only the answer got lost. Whatever changed since then, nobody has to agree.
+        if tried.is_some()
+            && let Some(there) = sent::is_there_already(room, message).await
+        {
+            return Err(format!("{}{there}", matrix_sdk::send_queue::IS_THERE));
+        }
         // By then the server has forgotten what it was asked, and would take the same once more.
-        if let Some(tried) = active.client.send_queue().tried_at(message).await
+        if let Some(tried) = tried
             && u64::from(matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now().get())
                 .saturating_sub(tried)
                 > sent::FORGOTTEN
@@ -1376,7 +1388,7 @@ impl Engine {
         match crate::let_in::has_somebody_joined_since(room, written).await {
             Ok(false) => fine,
             // The server took it already, and only the answer got lost.
-            Ok(true) if sent::is_there_already(room, message).await => fine,
+            Ok(true) if sent::is_there_already(room, message).await.is_some() => fine,
             Ok(true) => Err(sent::JOINED.to_owned()),
             Err(error) => {
                 tracing::warn!("Who joined since a message was written isn't known: {error}");

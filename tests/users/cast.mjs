@@ -98,8 +98,8 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
     }
     const approves = page.getByRole('heading', { name: 'Approve this device.' })
     // The line can break just then, and the person presses once more.
-    await until(async () => { if (await approves.count()) return true; if ((await g.button('Sign in').count()) && /can’t be reached/.test(await page.locator('main').first().innerText())) await g.button('Sign in').click({ timeout: 2000 }).catch(() => {}); return false }, 40_000, 1500)
-    await approves.waitFor({ timeout: 2000 })
+    await until(async () => { if (await approves.count()) return true; if ((await g.button('Sign in').count()) && /can’t be reached/.test(await page.locator('main').first().innerText())) await g.button('Sign in').click({ timeout: 2000 }).catch(() => {}); return false }, 90_000, 1500)
+    if (!await approves.count()) throw new Error(`signing in didn't get on: ${(await page.locator('main').first().innerText().catch(() => '')).slice(0, 300)}`)
     if (!approve) return
     await page.getByLabel('Recovery key').fill(owner.key)
     await g.button('Approve with the key').click()

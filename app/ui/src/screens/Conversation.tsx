@@ -784,6 +784,14 @@ function AllOfIt({ room, details, items, sure, told, atStart, refused, writable,
   const stays = useRef(atEnd)
   /** Where someone was reading when the messages were loaded anew. */
   const back = useRef<{ event: string; above: number } | null>(null)
+  /** So much is missing above for them to stand where they stood, and nobody can scroll further up than to the top. Older
+   * messages or the words at the beginning can come a moment later. */
+  const short = useRef(0)
+  const fills = (moved: number) => {
+    const some = Math.min(short.current, Math.max(moved, 0))
+    short.current -= some
+    return moved - some
+  }
   useLayoutEffect(() => {
     const view = box.current!
     stays.current = atEnd
@@ -798,7 +806,7 @@ function AllOfIt({ room, details, items, sure, told, atStart, refused, writable,
       wantedEvent.set(event!)
     }
     if (atEnd) view.scrollTop = view.scrollHeight
-    else if (moved && !lost) view.scrollTop = top + moved
+    else if (moved && !lost) view.scrollTop = top + fills(moved)
     anchor.current = { ...placeIn(view), first }
   }, [items, shown.length, first, atEnd, atStart, start, until])
 
@@ -813,7 +821,7 @@ function AllOfIt({ room, details, items, sure, told, atStart, refused, writable,
       const row = anchor.current.rows.find(isIn)
       const moved = row ? row.row.offsetTop - row.at : 0
       if (!moved) return
-      view.scrollTop += moved
+      view.scrollTop += fills(moved)
       Object.assign(anchor.current, placeIn(view))
     })
     observer.observe(view)
@@ -1098,9 +1106,12 @@ function AllOfIt({ room, details, items, sure, told, atStart, refused, writable,
     if (before) {
       const row = box.current!.querySelector<HTMLElement>(`[data-event="${CSS.escape(goTo.current)}"]`)
       if (!row) return
-      box.current!.scrollTop = row.offsetTop - before.above
+      const to = row.offsetTop - before.above
+      box.current!.scrollTop = to
+      short.current = Math.max(-to, 0)
     } else if (!show(goTo.current, 'instant')) return
     goTo.current = back.current = null
+    if (!before) short.current = 0
     // The browser tells of the new place only later. More messages above can come before that.
     const view = box.current!
     Object.assign(anchor.current, placeIn(view))
@@ -1142,6 +1153,7 @@ function AllOfIt({ room, details, items, sure, told, atStart, refused, writable,
     const stop = (event: Event) => {
       if ((event.target as Element).closest('dialog')) return
       onceBack.current = null
+      short.current = 0
       if (!wantedEvent.get()) return
       if (slowly.current) say('Stopped looking for that message.')
       wantedEvent.set(null)
@@ -1150,7 +1162,8 @@ function AllOfIt({ room, details, items, sure, told, atStart, refused, writable,
     return () => { for (const kind of ['wheel', 'touchmove', 'keydown']) view.removeEventListener(kind, stop) }
   }, [])
   useEffect(() => {
-    if (!wanted) return void (back.current = null)
+    // It can have been found and not be drawn yet.
+    if (!wanted) return void (goTo.current || (back.current = null))
     if (back.current?.event === wanted) return
     // One from months ago takes a while, and what was said goes from the screen after some seconds.
     const looks = () => { slowly.current = true; say('Looking for that message…') }

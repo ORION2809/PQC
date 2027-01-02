@@ -2939,7 +2939,7 @@ pub(crate) async fn name_as_signed_everywhere(engine: &Engine, account: Weak<Act
         let mut is_waiting = false;
         for look in [Look::Name, Look::Picture] {
             if let Some(active) = account.upgrade()
-                && let Err(error) = sign_what_was_wanted(&active, &room, look).await
+                && let Err(error) = sign_what_was_wanted(engine, &active, &room, look).await
             {
                 tracing::warn!("A group's new look isn't signed yet: {error}");
                 // Until it is, the old one doesn't go to the server.
@@ -3011,6 +3011,12 @@ async fn want(room: &Room, look: Look, says: &Picture, press: &let_in::Press) {
     }
 }
 
+pub(crate) async fn wants_nothing_more(room: &Room) {
+    for look in [Look::Name, Look::Picture] {
+        wants_no_more(room, look).await;
+    }
+}
+
 async fn wants_no_more(room: &Room, look: Look) {
     let client = room.client();
     let store = client.state_store();
@@ -3027,7 +3033,12 @@ async fn heard_no(room: &Room, look: Look) {
 }
 
 /// The app ended while the server was asked for a new name or picture. It may have it, and nobody has signed it.
-async fn sign_what_was_wanted(active: &Arc<Active>, room: &Room, look: Look) -> Result<()> {
+async fn sign_what_was_wanted(
+    engine: &Engine,
+    active: &Arc<Active>,
+    room: &Room,
+    look: Look,
+) -> Result<()> {
     let client = room.client();
     let store = client.state_store();
     let Some(saved) = store.get_custom_value(&wanted(room, look)).await? else {
@@ -3039,8 +3050,12 @@ async fn sign_what_was_wanted(active: &Arc<Active>, room: &Room, look: Look) -> 
     };
     if let Ok(Wanted { says, press }) = serde_json::from_slice(&saved)
         && other_person(room).await.is_none()
-        && let_in::may_set(room, room.own_user_id(), what).await
     {
+        if !let_in::may_set(room, room.own_user_id(), what).await {
+            // Somebody took the role away meanwhile. The person has read nothing of it.
+            engine.emit(not_done(look), json!({ "name": let_in::name(room).await }));
+            return forget_this(room, look, &saved).await;
+        }
         match look {
             Look::Name => let_in::call_it(room, &says.url, false, &press).await?,
             Look::Picture => let_in::picture_it(room, says, false, &press).await?,
@@ -3050,8 +3065,30 @@ async fn sign_what_was_wanted(active: &Arc<Active>, room: &Room, look: Look) -> 
             let_in::tell_later(active, room);
         }
     }
-    wants_no_more(room, look).await;
+    forget_this(room, look, &saved).await
+}
+
+/// All that took a while, and the person can have pressed again since.
+async fn forget_this(room: &Room, look: Look, saved: &[u8]) -> Result<()> {
+    let client = room.client();
+    let key = wanted(room, look);
+    if client
+        .state_store()
+        .get_custom_value(&key)
+        .await?
+        .as_deref()
+        == Some(saved)
+    {
+        wants_no_more(room, look).await;
+    }
     Ok(())
+}
+
+fn not_done(look: Look) -> &'static str {
+    match look {
+        Look::Name => "rooms.not_named",
+        Look::Picture => "rooms.not_pictured",
+    }
 }
 
 /// A new picture of a group, or none, that the server didn't answer to can be said again if this user may give it one.
@@ -3151,11 +3188,7 @@ impl Engine {
                 }
                 // Not what only the server calls it.
                 let name = let_in::name(&room).await;
-                let what = match look {
-                    Look::Name => "rooms.not_named",
-                    Look::Picture => "rooms.not_pictured",
-                };
-                engine.emit(what, json!({ "name": name }));
+                engine.emit(not_done(look), json!({ "name": name }));
                 if let Some(active) = account.upgrade()
                     && let Ok(list) = room_list(&active).await
                 {
@@ -4499,7 +4532,7 @@ fn with_level(mut list: Value, user: &UserId, level: i64) -> Option<Value> {
 /// If two go at the same moment, each would leave the group to the other. The server puts one of the two
 /// words before the other, and whoever looks after saying their own can't miss the first one.
 ///
-/// `heir` was made an admin by this device just now. `stays`: this one only gives the role up, and nobody can take that word
+/// `heir` was made an admin by this device just now. They can give it up at once, and that counts. `stays`: this one only gives the role up, and nobody can take that word
 /// back without the role. So it doesn't count against them once they have it again.
 async fn which_admins_go(
     room: &Room,
@@ -4529,6 +4562,10 @@ async fn which_admins_go(
     };
     room.send_state_event_raw(GOES, own.as_str(), says).await?;
     // By the server's clock for both. Two devices don't have to agree on what time it is.
+    let since = match heir {
+        Some(_) => roles_changed_at(room).await?,
+        None => 0,
+    };
     let when = async |user: OwnedUserId| {
         let mut ask = get_state_event_for_key::v3::Request::new(
             room.room_id().to_owned(),
@@ -4550,9 +4587,11 @@ async fn which_admins_go(
         let word: Value = serde_json::from_str(word.event_or_content.get())?;
         // Without a time in it they took it back.
         let goes = word["content"]["at"].is_u64();
-        let is_heir = heir == Some(&*user) && word["content"]["stays"] == true;
         let at = word["origin_server_ts"].as_u64();
-        let at = at.filter(|_| goes && !is_heir);
+        let is_from_before = heir == Some(&*user)
+            && word["content"]["stays"] == true
+            && at.is_some_and(|at| at <= since);
+        let at = at.filter(|_| goes && !is_from_before);
         Ok(at.map(|at| (user, at)))
     };
     let (mine, all) = tokio::join!(when(own.to_owned()), join_all(admins.into_iter().map(when)));
@@ -4561,6 +4600,19 @@ async fn which_admins_go(
     // One from long ago is from somebody who has come back, or who couldn't leave.
     let goes = |(user, at): (OwnedUserId, u64)| (at.abs_diff(mine) < GOES_FOR).then_some(user);
     Ok(all.into_iter().flatten().filter_map(goes).collect())
+}
+
+/// When somebody last got or lost a role, by the server's clock.
+async fn roles_changed_at(room: &Room) -> Result<u64> {
+    let mut ask = get_state_event_for_key::v3::Request::new(
+        room.room_id().to_owned(),
+        StateEventType::RoomPowerLevels,
+        String::new(),
+    );
+    ask.format = get_state_event_for_key::v3::StateEventFormat::Event;
+    let word = room.client().send(ask).await.map_err(Error::from)?;
+    let word: Value = serde_json::from_str(word.event_or_content.get())?;
+    Ok(word["origin_server_ts"].as_u64().unwrap_or(0))
 }
 
 /// It didn't work, and this admin is still there. Another one who leaves in the next minutes would make somebody

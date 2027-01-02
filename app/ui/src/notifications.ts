@@ -43,9 +43,10 @@ export async function allowNotifications(): Promise<boolean> {
  * Android shows nothing until the person allowed it. The app asks once, when there's a chat that something
  * can come from. An iPhone lets no app work in the background, so there it's asked in the settings.
  */
-function askOnce() {
+function askOnce(expects = false) {
   if (!/Android/.test(navigator.userAgent) || !('Notification' in window) || localStorage.getItem('notifications-asked')) return
-  if (!notify.get().on || !rooms.get()?.length || !recoveryKept.get() || !inView()) return
+  // Whoever has just passed on their address waits for the first one.
+  if (!notify.get().on || !(rooms.get()?.length || expects === true) || !recoveryKept.get() || !inView()) return
   localStorage.setItem('notifications-asked', 'true')
   void allowNotifications().catch(() => {})
 }
@@ -63,8 +64,11 @@ export function useNotifications(state: AppState) {
     if (known && PHONE && inApp) knowOlder(known)
     if (known) showUnread(unreadIn(known))
     for (const { id, at } of known ?? []) since.set(id, { at, seen: 0, told: false })
-    const asking = [rooms, recoveryKept].map((store) => store.subscribe(askOnce))
+    const asking = [rooms, recoveryKept].map((store) => store.subscribe(() => askOnce()))
     askOnce()
+    const passesOn = () => { if (String(getSelection()).includes(me)) askOnce(true) }
+    document.addEventListener('copy', passesOn)
+    asking.push(() => void document.removeEventListener('copy', passesOn))
     const stop = rooms.subscribe(() => {
       const list = rooms.get()
       if (!list) return
@@ -85,9 +89,10 @@ export function useNotifications(state: AppState) {
         const older = room && !room.invited && room.unread > 0 && (ended || ((room.at ?? 0) < one.at && room.preview?.content.kind === 'message')) && isForNow(room, false, ended)
         // The new one takes its place.
         // On a phone it would make itself heard, also when the person has just wiped the other one away.
-        if (!older || PHONE) takeBack(id)
+        if (!older || (PHONE && notify.get().show_content)) takeBack(id)
         else if (notify.get().show_content && !SYSTEM_KEEPS_THEM) show(room, me, true)
-        else one.at = room.at ?? 0
+        // “New message” is still true.
+        else Object.assign(one, { at: room.at ?? 0, event: room.preview?.event })
         if (ended && shown.has(id)) shown.get(id)!.ended = true
       }
       for (const [id, one] of calls) {
@@ -193,6 +198,7 @@ export function useNotifications(state: AppState) {
       post({ id: SIGN_IN, name: 'Nacre' } as RoomSummary, 'Sign in again to get messages and calls.', SIGN_IN)
     }, 1500)
     if (state.phase === 'ready' && inApp) void remove([SIGN_IN])
+    if (state.phase !== 'locked') waiting = void waiting?.()
     // While it's locked the page doesn't hear that it rings no longer, and the notice would stand there for good. Once it's
     // open again, what rang shows as a missed call, or not at all.
     if (state.phase === 'locked') {
@@ -202,6 +208,8 @@ export function useNotifications(state: AppState) {
     }
     // Whoever has the device could read there what the lock hides in the app.
     if (!['signed_out', 'needs_password'].includes(state.phase) && !(state.phase === 'locked' && notify.get().show_content)) return
+    // What nobody has seen yet would be forgotten with the words: a locked app says nothing more by itself.
+    const waits = state.phase !== 'locked' ? '' : [...calls.values()].some(({ until }) => !until) ? 'Missed call' : shown.size ? 'New message' : ''
     for (const room of [...shown.keys()]) takeBack(room)
     for (const [id, { room, body, until }] of [...calls]) {
       endCall(id)
@@ -210,6 +218,8 @@ export function useNotifications(state: AppState) {
     }
     // Without any names it means all of them, also those from before the app was started.
     if (PHONE && inApp) void remove([])
+    // Not who and not what. It goes when the app is opened.
+    if (waits && !SYSTEM_KEEPS_THEM && !inView()) setTimeout(() => { if (app.get().phase === 'locked') waiting = post({ id: WAITS, name: 'Nacre' } as RoomSummary, waits, WAITS) }, 300)
     if (PHONE && state.phase === 'locked' && warned.current && !inView()) setTimeout(warn, 300)
   }, [state.phase])
 }
@@ -217,6 +227,8 @@ export function useNotifications(state: AppState) {
 
 const SIGN_IN = 'sign in'
 const SIGNED_IN = 'signed in'
+const WAITS = 'waits'
+let waiting: (() => void) | undefined
 const COMPARES = 'compare pictures'
 // Who doesn't want them any more, or not with names, means those that stand there too.
 let before = notify.get()

@@ -36,9 +36,42 @@ const LOOK_AGAIN: Duration = Duration::from_secs(60);
 /// The names of messages before and after they were sent. Whoever changes a message that is on its
 /// way still knows it by the first one when they're done, and it can have the second by then.
 #[derive(Default)]
-pub(crate) struct Names(std::sync::Mutex<VecDeque<(OwnedTransactionId, OwnedEventId)>>);
+pub(crate) struct Names(
+    std::sync::Mutex<VecDeque<(OwnedTransactionId, OwnedEventId)>>,
+    /// The last changes that were made here: of which message, and its words before and after.
+    std::sync::Mutex<VecDeque<(OwnedEventId, String, String)>>,
+);
 
 impl Names {
+    /// Until a change has come back from the server, the chat shows it here already, and whoever changes the message
+    /// again goes on from it.
+    pub(crate) fn saves(&self, event: &EventId, before: Option<String>, words: &str) {
+        let mut all = self.1.lock().expect("not poisoned");
+        if all.len() == NAMES {
+            all.pop_front();
+        }
+        all.push_back((
+            event.to_owned(),
+            before.unwrap_or_default(),
+            words.to_owned(),
+        ));
+    }
+    /// The message still has the words `now`, and a change made here to those in which somebody `began` is on its way.
+    pub(crate) fn is_on_its_way(&self, event: &EventId, now: &str, began: &str) -> bool {
+        let all = self.1.lock().expect("not poisoned");
+        let mine = all.iter().rev().find(|(one, ..)| one == event);
+        // More than one can be on its way: then it has the words of an earlier one, or from before all of them.
+        mine.is_some_and(|(_, _, words)| words.trim_end() == began.trim_end())
+            && all
+                .iter()
+                .filter(|(one, ..)| one == event)
+                .any(|(_, before, words)| {
+                    [before, words]
+                        .iter()
+                        .any(|one| one.trim_end() == now.trim_end())
+                })
+    }
+
     fn add(&self, before: OwnedTransactionId, after: OwnedEventId) {
         let mut all = self.0.lock().expect("not poisoned");
         if all.len() == NAMES {
@@ -64,16 +97,31 @@ impl Names {
 const MAY_HAVE: &[u8] = b"nacre.may_have";
 /// By `rooms::place_of`.
 pub(crate) type MayHave = HashMap<String, Vec<OwnedUserId>>;
+const AGREED: &[u8] = b"nacre.agreed";
+/// When somebody pressed “Try again” on a message that waited because somebody had joined.
+pub(crate) type Agreed = HashMap<OwnedTransactionId, u64>;
 
 /// To be called when an account is opened.
 pub(crate) async fn may_have(client: &Client) -> std::sync::Mutex<MayHave> {
+    while_something_waits(client, MAY_HAVE).await
+}
+/// To be called when an account is opened.
+pub(crate) async fn agreed(client: &Client) -> std::sync::Mutex<Agreed> {
+    while_something_waits(client, AGREED).await
+}
+
+/// What the user said about messages that wait. Once nothing waits, nobody needs it any more.
+async fn while_something_waits<T: Default + serde::de::DeserializeOwned>(
+    client: &Client,
+    key: &[u8],
+) -> std::sync::Mutex<T> {
     let store = client.state_store();
     let waiting = store.load_rooms_with_unsent_requests().await;
     if waiting.is_ok_and(|rooms| rooms.is_empty()) {
-        let _ = store.remove_custom_value(MAY_HAVE).await;
+        let _ = store.remove_custom_value(key).await;
         return Default::default();
     }
-    let kept = store.get_custom_value(MAY_HAVE).await.ok().flatten();
+    let kept = store.get_custom_value(key).await.ok().flatten();
     let kept = kept.and_then(|kept| serde_json::from_slice(&kept).ok());
     std::sync::Mutex::new(kept.unwrap_or_default())
 }
@@ -103,6 +151,23 @@ impl Active {
             tracing::warn!("Who may have a message isn't known after the next start: {error}");
         }
     }
+    /// The user pressed “Try again”: whoever joined until now may have this message. The app can be locked or closed
+    /// before it's out, and then nobody asks a second time.
+    pub(crate) async fn agree_to(&self, message: &TransactionId) {
+        let all = {
+            let mut all = self.agreed.lock().expect("not poisoned");
+            all.insert(message.to_owned(), crate::let_in::right_now());
+            serde_json::to_vec(&*all).unwrap_or_default()
+        };
+        if let Err(error) = self
+            .client
+            .state_store()
+            .set_custom_value(AGREED, all)
+            .await
+        {
+            tracing::warn!("That a message may go isn't known after the next start: {error}");
+        }
+    }
 }
 
 /// Was this message refused for that reason the last time?
@@ -119,20 +184,17 @@ pub(crate) async fn waits_because_of(room: &Room, message: &TransactionId, why: 
     })
 }
 
-/// Has the server this message of ours already?
-pub(crate) async fn is_there_already(room: &Room, message: &TransactionId) -> bool {
+/// Has the server this message of ours already, and as what?
+pub(crate) async fn is_there_already(room: &Room, message: &TransactionId) -> Option<OwnedEventId> {
     let client = room.client();
-    let Some(cache) = client.event_cache() else {
-        return false;
-    };
-    let all = cache.stored_events(room.room_id()).await;
-    all.is_ok_and(|all| {
-        all.iter().any(|one| {
-            let of = one.raw().get_field::<Value>("unsigned").ok().flatten();
-            of.is_some_and(|of| of["transaction_id"] == *message.as_str())
-                && one.sender().as_deref() == Some(room.own_user_id())
-        })
-    })
+    let all = client.event_cache()?.stored_events(room.room_id()).await;
+    let all = all.ok()?;
+    let one = all.iter().find(|one| {
+        let of = one.raw().get_field::<Value>("unsigned").ok().flatten();
+        of.is_some_and(|of| of["transaction_id"] == *message.as_str())
+            && one.sender().as_deref() == Some(room.own_user_id())
+    });
+    one?.event_id().map(ToOwned::to_owned)
 }
 
 /// The server knows for a day what it was asked to send. This is a little less.
@@ -231,21 +293,32 @@ fn change_in(event: &matrix_sdk::store::SerializableEventContent) -> (Value, Val
 impl Engine {
     pub(crate) fn watch_sent(&self, active: &Arc<Active>) {
         let mut updates = active.client.send_queue().subscribe();
+        let mut on_their_way = active.client.send_queue().files_on_their_way();
         let (engine, weak) = (self.clone(), Arc::downgrade(active));
         active.spawn(async move {
             // What is refused at once each time would go round without a pause otherwise.
             let mut tried = None::<std::time::Instant>;
-            let mut files = std::collections::BTreeSet::new();
+            let mut files = std::collections::BTreeSet::<OwnedTransactionId>::new();
             loop {
-                match updates.recv().await {
+                let news = tokio::select! {
+                    biased;
+                    file = on_their_way.recv() => {
+                        // Whoever closes the app is asked about those: nothing sends them until it's open again.
+                        if matches!(file, Err(RecvError::Closed)) {
+                            return;
+                        }
+                        if file.is_ok_and(|file| files.insert(file)) {
+                            engine.emit("files.going", json!({ "count": files.len() }));
+                        }
+                        continue;
+                    }
+                    news = updates.recv() => news,
+                };
+                match news {
                     Ok(news) => {
                         let Some(active) = weak.upgrade() else { return };
-                        // Whoever closes the app is asked about those: nothing sends them until it's open again.
                         let before = files.len();
                         match &news.update {
-                            RoomSendQueueUpdate::MediaUpload { related_to, .. } => {
-                                files.insert(related_to.clone());
-                            }
                             RoomSendQueueUpdate::SentEvent { transaction_id, .. }
                             | RoomSendQueueUpdate::SendError { transaction_id, .. }
                             | RoomSendQueueUpdate::CancelledLocalEvent { transaction_id } => {
@@ -282,7 +355,12 @@ impl Engine {
                             _ => (),
                         }
                     }
-                    Err(RecvError::Lagged(_)) => (),
+                    // An end can be among them. Each file that still goes out says so again with its next part.
+                    Err(RecvError::Lagged(_)) => {
+                        if !std::mem::take(&mut files).is_empty() {
+                            engine.emit("files.going", json!({ "count": 0 }));
+                        }
+                    }
                     Err(RecvError::Closed) => return,
                 }
             }
@@ -340,6 +418,21 @@ impl Engine {
             let Ok((echoes, _)) = room.send_queue().subscribe().await else {
                 continue;
             };
+            // The server had taken it before it was refused here, and only its answer got lost. It would stand here
+            // twice after the next start, and “Remove” on the second one would take it away from everybody.
+            for echo in &echoes {
+                if let LocalEchoContent::Event {
+                    send_handle,
+                    send_error: Some(_),
+                    ..
+                } = &echo.content
+                    && let message = &echo.transaction_id
+                    && active.client.send_queue().tried_at(message).await.is_some()
+                    && is_there_already(&room, message).await.is_some()
+                {
+                    let _ = send_handle.unwedge().await;
+                }
+            }
             let mut not_changed = Vec::new();
             let refused: Vec<_> = echoes
                 .into_iter()

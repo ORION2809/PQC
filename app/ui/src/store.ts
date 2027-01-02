@@ -121,10 +121,14 @@ export type FileAway = { source: MediaSource; gone: boolean }
 export const filesAway = (all: FileAway[]) => notHere.set(new Map(all.map(({ source, gone }) => [fileKey(source), gone])))
 
 let nextToast = 1
-export function say(text: string, tone: 'info' | 'error' = 'info') {
+/** `waits`: nobody may be looking right now. It stays until somebody does something, and for a while after that. */
+export function say(text: string, tone: 'info' | 'error' = 'info', waits = false) {
   const id = nextToast++
   toasts.set((all) => [...all.slice(-2), { id, text, tone }])
-  setTimeout(() => toasts.set((all) => all.filter((toast) => toast.id !== id)), tone === 'error' ? 7000 : 3500)
+  const goes = () => setTimeout(() => toasts.set((all) => all.filter((toast) => toast.id !== id)), tone === 'error' ? 7000 : 3500)
+  if (!waits) return void goes()
+  const seen = new AbortController()
+  for (const kind of ['pointerdown', 'keydown', 'wheel']) document.addEventListener(kind, () => { seen.abort(); goes() }, { signal: seen.signal, passive: true })
 }
 
 /** Run something from a button: a failure becomes a message. */
@@ -425,7 +429,7 @@ listen('app.passcodes_tried', ({ times, since }: { times: number; since: number 
   if (app.get().phase === 'ready') sayTried()
 })
 function sayTried() {
-  if (triedWords) say(triedWords, 'error')
+  if (triedWords) say(triedWords, 'error', true)
   triedWords = ''
 }
 let forwardsLeft = 0

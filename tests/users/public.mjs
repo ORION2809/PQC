@@ -6,6 +6,7 @@ const read = (name) => (existsSync(join(dir, name)) ? readFileSync(join(dir, nam
 const result = JSON.parse(read('result.json') || '{}')
 console.log('RESULT', JSON.stringify({ ...result, costs: undefined }))
 for (const one of result.costs ?? []) console.log('COST', JSON.stringify(one))
+const told = new Set()
 const log = read('log.jsonl').split('\n').filter(Boolean).flatMap((line) => { try { return [JSON.parse(line)] } catch { return [] } })
 const seen = {}
 // What happened to this message, and else what this device did last: enough to try it again.
@@ -36,6 +37,16 @@ for (const line of read('findings.jsonl').split('\n').filter(Boolean)) {
   }
   // Who was asked, taken out or left there, and when a device had no connection then.
   if (one.check === 'stranger') for (const other of log.filter((other) => other.t <= one.at && other.t > one.at - 400 && (other.kind === 'trouble' || (other.args?.room === one.room && /person|leave|remove|accept|group|identity/.test(other.move ?? '')))).slice(-25)) console.log('  there', JSON.stringify(other).slice(0, 220))
+  // The app showed it and it never went out: what its device did from then on, and what the engine said in the next two minutes.
+  if (one.check === 'lost' && one.seen?.at && !told.has(one.seen.token)) {
+    told.add(one.seen.token)
+    const at = (one.seen.at - Date.parse(result.began)) / 1000
+    for (const other of log.filter((other) => other.t > at - 20 && other.t <= one.at && other.gadget === one.device && ['move', 'trouble'].includes(other.kind)).slice(0, 40)) console.log('  its', at.toFixed(1), JSON.stringify(other).slice(0, 160))
+    // eslint-disable-next-line no-control-regex
+    const lines = read(`world/logs/engine-${one.device}.log`).replace(/\x1b\[[0-9;]*m/g, '').split(/\n(?=\d{4}-\d\d-\d\dT)/)
+    const near = lines.filter((line) => { const then = Date.parse(line.slice(0, 27)); return then > one.seen.at - 3000 && then < one.seen.at + 120_000 && /send_queue|upload|nacre_engine|media/.test(line) })
+    for (const line of near.slice(0, 40)) console.log('  said', line.slice(11, 300).replace(/\s+/g, ' '))
+  }
   if (!one.private) for (const line of before(one)) console.log('  before', line)
 }
 // What the engine of a device said that got stuck: each thing once, with its first time and how often.
