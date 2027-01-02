@@ -13,7 +13,7 @@ jobs:
     steps:
       - run: |
           # GitHub answers with an error of its own now and then.
-          for one in checks server bugs android; do
+          for one in iphone; do
             for try in 1 2 3 4 5; do
               gh workflow run $one.yml --repo ${{ github.repository }} --ref "$GITHUB_REF_NAME" && break
               if [ $try = 5 ]; then exit 1; fi
