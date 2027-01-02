@@ -143,6 +143,7 @@ impl LatestEvent {
 
         // At least one `LatestEventValue` exists for local events (i.e. coming
         // from the send queue)?
+        self.buffer_of_values_for_local_events.is_from_the_past();
         let last_local = self.buffer_of_values_for_local_events.last_value().cloned();
 
         let current_event = self.current_value.get().await;
@@ -446,7 +447,9 @@ mod tests_latest_event {
     use stream_assert::{assert_next_matches, assert_pending};
     use tokio::task::yield_now;
 
-    use super::{super::local_room_message, LatestEvent, LatestEventValue, With};
+    use super::{
+        super::local_room_message, BufferOfValuesForLocalEvents, LatestEvent, LatestEventValue, With,
+    };
     use crate::{
         room::WeakRoom,
         send_queue::{LocalEcho, LocalEchoContent, RoomSendQueue, RoomSendQueueUpdate, SendHandle},
@@ -889,6 +892,55 @@ mod tests_latest_event {
         assert_matches!(latest_event.current_value.get().await, LatestEventValue::Remote(value) => {
             assert_eq!(value.event_id(), Some(event_id!("$after")));
         });
+    }
+
+    /// This device's clock was hours ahead when somebody tried to send
+    /// something, and is right since.
+    #[async_test]
+    async fn test_a_failed_message_from_a_clock_that_was_ahead_hides_nothing() {
+        crate::server_clock::is_the_same_for_tests();
+        let room_id = room_id!("!r0");
+        let me = user_id!("@me:localhost");
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let f = EventFactory::new().room(room_id).sender(user_id!("@mnt_io:matrix.org"));
+        let room = server.sync_joined_room(&client, room_id).await;
+        let (cache, _drop_handles) = client.event_cache().unwrap().room(room_id).await.unwrap();
+        let mut latest_event = With::inner(LatestEvent::new(
+            &WeakRoom::new(client.downgrade(), room_id.to_owned()),
+            None,
+        ));
+        let queue = client.send_queue().for_room(room);
+        let transaction_id = OwnedTransactionId::from("txnid0");
+        let content = new_local_echo_content(&queue, &transaction_id, "waits");
+        let echo = LocalEcho { transaction_id: transaction_id.clone(), content };
+        let update = RoomSendQueueUpdate::NewLocalEvent(echo);
+        latest_event.update_with_send_queue(&update, &cache, me, None).await;
+        let Some(LatestEventValue::LocalIsSending(mut value)) =
+            latest_event.buffer_of_values_for_local_events.last_value().cloned()
+        else {
+            panic!("it isn't there");
+        };
+        let now = u64::from(MilliSecondsSinceUnixEpoch::now().get());
+        value.timestamp =
+            MilliSecondsSinceUnixEpoch((now + 5 * 60 * 60 * 1000).try_into().unwrap());
+        latest_event.buffer_of_values_for_local_events = BufferOfValuesForLocalEvents::new();
+        latest_event
+            .buffer_of_values_for_local_events
+            .push(transaction_id, LatestEventValue::LocalCannotBeSent(value.clone()));
+        latest_event.update(LatestEventValue::LocalCannotBeSent(value)).await;
+
+        // What was said a while ago is still older than that.
+        let earlier = f.text_msg("earlier").event_id(event_id!("$earlier")).server_ts(now - 600_000);
+        let after = f.text_msg("after").event_id(event_id!("$after")).server_ts(now);
+        for (event, is_newer) in [(earlier, false), (after, true)] {
+            server
+                .sync_room(&client, JoinedRoomBuilder::new(room_id).add_timeline_event(event))
+                .await;
+            latest_event.update_with_event_cache(&cache, me, None).await;
+            let shows = latest_event.current_value.get().await;
+            assert_eq!(matches!(shows, LatestEventValue::Remote(_)), is_newer);
+        }
     }
 
     /// A large file is on its way for minutes. What others say meanwhile shows,

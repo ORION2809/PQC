@@ -1111,6 +1111,12 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 1107 | Photos are looked at ahead by the box that scrolls, and no longer by the window (corrects 801, which never did what it says) | A photo beside the visible part of the chat didn’t count as near, and each was grey when it came |
 | 1108 | With a mouse, holding an enlarged photo moves it, and letting go isn’t a click | It went back to small each time |
 | 1109 | A change that isn’t encrypted takes no mention away | A server could have made one up |
+| 1110 | In the list of chats, what couldn’t be sent counts as from a minute ago if the time that it says hasn’t come yet | The clock was hours ahead when it was written, and what the others wrote didn’t show until that time had come |
+| 1111 | If nobody knows when a change that waited was written, because it says a time that hasn’t come, it gives way to any change from another device | The older words could take the place of the newer ones |
+| 1112 | Nothing is said to be missing across a time in which the user was out of the chat, as the chat says it | A device that hadn’t heard of it yet had gone on with the same key, and the server was blamed |
+| 1113 | The line “New” moves only to messages that were there when it got its place | In a chat whose messages disappear it stood above one that somebody had watched as it came |
+| 1114 | The list behind an “@” has up to fifty names and scrolls after five. Whoever corrects a name in its middle replaces all of it | The sixth of the same name couldn’t be reached, and a letter stayed behind |
+| 1115 | Two people who have other names since an old message was written are both mentioned by a change of it only while both old names stand there | Nobody knows which of them is left, and the wrong one was mentioned |
 | 1200 | The private keys of one’s identity are kept aside for an hour when the server shows another one, and count again if it shows theirs again and no others came meanwhile | One wrong answer took them for good, and somebody with one device and no recovery key had to start over |
 | 1201 | When the server was put back to a copy from before the newest recovery key, the app asks for a new one | Settings said that there was one, and the one on paper opened nothing |
 | 1202 | That a contact was compared stays, also if the server has lost our signature, as long as they have the same key | After a restore everybody who was compared since the copy seemed to have another identity |

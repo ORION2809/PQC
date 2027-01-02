@@ -316,6 +316,13 @@ test('whoever changed their name is still named in what was written before', () 
   assert.deepEqual(then('@Anna can you look?', '@am77:x'), { '@am77:x': 'Anna' })
   assert.deepEqual(then('@Ben and @Anna, look', '@am77:x', '@ben:x'), { '@am77:x': 'Anna', '@ben:x': 'Ben' })
   assert.deepEqual(then('@anna schmidt, look', '@am77:x'), { '@am77:x': 'Anna Schmidt' })
+  // Of two with other names since, nobody knows who is who. Of one it's clear.
+  const guessed = new Set(), later = (user) => ({ '@a77:x': ['Zoe Lang', 'a77'], '@q88:x': ['Nina', 'q88'] })[user]
+  calledThen('@Zo and @Nini bring cake', ['@a77:x', '@q88:x'], later, undefined, guessed)
+  assert.deepEqual([...guessed], ['@a77:x', '@q88:x'])
+  guessed.clear()
+  calledThen('@Nini brings cake', ['@q88:x'], later, undefined, guessed)
+  assert.equal(guessed.size, 0)
   // Nobody can say which of the two it was.
   assert.deepEqual(then('@Anna or @Eve, look', '@am77:x'), {})
   assert.deepEqual(then('mail@example.org', '@am77:x'), {})

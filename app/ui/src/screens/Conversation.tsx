@@ -121,7 +121,7 @@ export const Conversation = memo(OpenChat)
 function OpenChat({ room }: { room: RoomSummary }) {
   const chat = useOne(chats, room.id)
   const me = useStore(app).user_id!
-  const writing = (useOne(typing, room.id) ?? []).filter((person) => person !== me)
+  const writing = (useOne(typing, room.id) ?? []).filter((person) => person !== me && !room.over)
   const [info, reload, seen, problem] = useRoomInfo(room.id)
   const inThisCall = usePart(call, (now) => now?.room === room.id)
   /** Whoever is in the call already wants to see it again, or to show themselves, and not to hang up. */
@@ -664,12 +664,15 @@ function AllOfIt({ room, details, items, sure, told, atStart, refused, writable,
   const began = useRef<{ event: string; at: number } | null>(null)
   const [newFrom, setNewFrom] = useState<string | undefined>(shown[begin] && keyOf(shown[begin]))
   const newAt = useRef(0)
+  /** The newest one when the line got its place. What came while somebody was looking isn't new to them. */
+  const newUntil = useRef({ from: newFrom, at: shown.at(-1)?.at ?? 0 })
+  if (newUntil.current.from !== newFrom) newUntil.current = { from: newFrom, at: shown.at(-1)?.at ?? 0 }
   /** The first of the new ones can go, when its time is over. Then the next one is where they begin. */
   const newLine = useMemo(() => {
     const one = newFrom && shown.find((item) => keyOf(item) === newFrom)
     if (one) newAt.current = one.at
     if (one || !newFrom || !newAt.current) return newFrom
-    const next = shown.find((item) => item.event && !item.own && item.at >= newAt.current)
+    const next = shown.find((item) => item.event && !item.own && item.at >= newAt.current && item.at <= newUntil.current.at)
     return next && keyOf(next)
   }, [shown, newFrom])
   // Everything that was loaded stays loaded, but only a part of a long chat is drawn: the newest

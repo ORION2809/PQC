@@ -76,6 +76,7 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
   useEffect(() => () => unasked.current?.(), [])
   /** Whom the person picked from the list, and as whom. */
   const mentions = useRef<Map<string, string>>(undefined as never)
+  const guessed = useRef(new Set<string>())
   mentions.current ??= namedIn(room.id)
   const box = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
@@ -271,7 +272,8 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
         keptMentions.current = mentions.current
       }
       // Whom it names already. With two people of one name, the words alone don't say it.
-      const then = calledThen(editing.item.text ?? '', editing.item.mentions ?? [], (user) => [nameOf(user), shortName(user)], editing.item.reply?.sender)
+      guessed.current = new Set()
+      const then = calledThen(editing.item.text ?? '', editing.item.mentions ?? [], (user) => [nameOf(user), shortName(user)], editing.item.reply?.sender, guessed.current)
       mentions.current = new Map(editing.item.mentions?.map((user) => [user, then.get(user) ?? nameOf(user)]))
       const ids = idsOf(editing.item)
       // It was changed since, on another device for example. Going on from the older words would undo that.
@@ -323,10 +325,14 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
   const disappearing = info && !info.old ? (info.disappearing ?? 0) : undefined
   // Whoever hasn't accepted yet reads it later, and hears of it then.
   const people = info?.people.filter((person) => !person.me) ?? []
+  /** Somebody corrects a name in its middle: the rest of it stands behind the cursor. */
+  const rest = asking ? /^[\p{L}\p{M}\p{N}]*/u.exec(text.slice(asking.start + asking.word.length + 1))![0] : ''
+  const isWhole = (person: Person) => rest !== '' && hasWord(`${person.name ?? ''} ${shortName(person.user_id)}`, asking!.word + rest)
   const begins = (person: Person) => Number(folded(person.name ?? shortName(person.user_id)).startsWith(folded(asking!.word)))
+  useEffect(() => void document.getElementById(`suggestion-${choice}`)?.scrollIntoView({ block: 'nearest' }), [choice])
   const suggestions = asking && !room.direct
     // Some people are called by their last name, or by the one in their address.
-    ? people.filter((person) => hasWord(`${person.name ?? ''} ${shortName(person.user_id)}`, asking.word)).sort((a, b) => begins(b) - begins(a) || byName(a.name ?? shortName(a.user_id), b.name ?? shortName(b.user_id))).slice(0, 5)
+    ? people.filter((person) => hasWord(`${person.name ?? ''} ${shortName(person.user_id)}`, asking.word)).sort((a, b) => Number(isWhole(b)) - Number(isWhole(a)) || begins(b) - begins(a) || byName(a.name ?? shortName(a.user_id), b.name ?? shortName(b.user_id))).slice(0, 50)
     : []
 
   // Without the list too: a draft doesn't remember what was picked, and some people type faster.
@@ -346,6 +352,9 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
   }
   const mentionsSoon = async (words: string) => {
     const picked = new Map(mentions.current)
+    // Two who have other names since: once one of those is taken out, nobody knows who of them is left.
+    const guesses = [...guessed.current]
+    if (guesses.some((user) => picked.has(user) && !words.includes(`@${picked.get(user)}`))) guesses.forEach((user) => picked.delete(user))
     return mentionsOf(words, picked, await whoComes(words) ?? here.current.people)
   }
 
@@ -367,7 +376,8 @@ export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, 
     for (const [user, other] of mentions.current) if (other === name && !text.slice(0, asking!.start).includes(`@${name}`) && !text.slice(asking!.start + 1).includes(`@${name}`)) mentions.current.delete(user)
     mentions.current.set(person.user_id, name)
     pickedAnew.current = true
-    const [from, to] = [asking!.start, asking!.start + asking!.word.length + 1]
+    const from = asking!.start, end = from + asking!.word.length + 1
+    const to = isWhole(person) ? end + rest.length : end
     if (!(box.current?.value === text && typeIn(box.current, `@${name} `, from, to))) put(`${text.slice(0, from)}@${name} `, text.slice(to))
     setAsking(null)
   }

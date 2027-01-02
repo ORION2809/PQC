@@ -21,7 +21,7 @@ use matrix_sdk::{
     Client, Room,
     deserialized_responses::{EncryptionInfo, TimelineEvent},
     ruma::{
-        OwnedDeviceId, OwnedEventId, OwnedUserId,
+        OwnedDeviceId, OwnedEventId, OwnedUserId, UserId,
         events::ignored_user_list::IgnoredUserListEventContent,
     },
 };
@@ -114,6 +114,8 @@ struct One {
     written: Option<u64>,
     /// It's a change of this one, and has no place of its own in the chat.
     changes: Option<OwnedEventId>,
+    /// The user was out of the chat from then on. The chat says it there.
+    is_out: bool,
 }
 
 fn read<T: DeserializeOwned>(event: &TimelineEvent, name: &str) -> Option<T> {
@@ -221,6 +223,7 @@ impl One {
             event: event.event_id().map(ToOwned::to_owned),
             written: info.and_then(|_| read(event, WRITTEN)),
             changes: None,
+            is_out: false,
         }
     }
 }
@@ -303,11 +306,29 @@ fn suspicious(
         let was_away = away
             .iter()
             .any(|away| away.from < one.at && away.to > all[earlier].at);
-        if !blank && !was_blocked && !was_away && now.saturating_sub(all[earlier].at) < longest {
+        // What was said while this user wasn't in the chat wasn't for them, and a device that hadn't heard of it yet went on
+        // with the same key.
+        let was_out = all[earlier..at].iter().any(|other| other.is_out);
+        if !blank
+            && !was_blocked
+            && !was_away
+            && !was_out
+            && now.saturating_sub(all[earlier].at) < longest
+        {
             found.push(at);
         }
     }
     found
+}
+
+/// Whether this says that the user left, or was taken out.
+fn is_out(event: &TimelineEvent, own: Option<&UserId>) -> bool {
+    let who: Option<String> = read(event, "state_key");
+    if who.is_none() || who.as_deref() != own.map(UserId::as_str) {
+        return false;
+    }
+    let membership = read::<Value>(event, "content").map(|content| content["membership"].clone());
+    membership.is_some_and(|now| now == "leave" || now == "ban")
 }
 
 /// Whether a message was sent before the one of these names, by the same device.
@@ -445,8 +466,10 @@ pub(crate) async fn in_chat(
 ) -> Result<Withheld> {
     let client = room.client();
     let changed = changed(events);
+    let own = client.user_id().map(ToOwned::to_owned);
     let with_changes = |(event, changes): (&TimelineEvent, &Option<OwnedEventId>)| One {
         changes: changes.clone(),
+        is_out: is_out(event, own.as_deref()),
         ..One::new(event)
     };
     let all: Vec<One> = events.iter().zip(&changed).map(with_changes).collect();
@@ -611,6 +634,7 @@ mod tests {
             event: Some(event_id!("$one").to_owned()),
             written: None,
             changes: None,
+            is_out: false,
         }
     }
 
@@ -692,6 +716,15 @@ mod tests {
 
         // Nothing older is here: this device came later.
         assert_eq!(suspicious(&all()[2..], now), none);
+        // Or this user wasn't in the chat in between, and a device that hadn't heard of it went on with the same key.
+        for at in 0..2 {
+            let mut out = all();
+            let mut left = one("", "");
+            (left.from, left.is_out) = (None, true);
+            out.insert(at + 1, left);
+            let found = if at == 0 { vec![3] } else { vec![] };
+            assert_eq!(suspicious(&out, now), found, "{at}");
+        }
         // Something was deleted there, or can't be opened.
         let mut deleted = all();
         deleted.insert(2, blank());

@@ -299,8 +299,8 @@ export const byName = (one: string, other: string) => folded(one).localeCompare(
 
 /** What each of them is called in a text that was written before. Whoever changed their name since then stands there
  *  with the older one: that's the word behind an “@” that is left over, if there are as many as there are people.
- *  `answered`: whoever is answered is named without standing in the text. */
-export function calledThen(text: string, users: string[], namesOf: (user: string) => string[], answered?: string): Map<string, string> {
+ *  `answered`: whoever is answered is named without standing in the text. `guessed` hears who is only right together. */
+export function calledThen(text: string, users: string[], namesOf: (user: string) => string[], answered?: string, guessed?: Set<string>): Map<string, string> {
   const lower = plainAt(text).toLowerCase()
   const then = new Map<string, string>()
   for (const user of users) {
@@ -314,7 +314,12 @@ export function calledThen(text: string, users: string[], namesOf: (user: string
     .filter(({ index, 1: before }) => !known.some((name) => lower.startsWith(name, index + before.length + 1)))
     .map(([, , word]) => word)
   const words = [...new Set(left)]
-  others.forEach((user, at) => { if (words.length === others.length) then.set(user, words[at]) })
+  others.forEach((user, at) => {
+    if (words.length !== others.length) return
+    then.set(user, words[at])
+    // Which of them is which, nobody knows.
+    if (others.length > 1) guessed?.add(user)
+  })
   return then
 }
 

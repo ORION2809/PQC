@@ -2496,6 +2496,11 @@ async fn nothing_newer_elsewhere(room: &Room, message: &EventId) -> Result<()> {
     });
     let Some(ours) = ours else { return Ok(()) };
     let written = crate::clock::at_the_server(ours.created_at.get().into());
+    // The clock here was ahead then, and is right since. So nobody knows when it was, and the older words must not win.
+    let written = match written > crate::clock::there().saturating_add(60 * 1000) {
+        true => 0,
+        false => written,
+    };
     let client = room.client();
     let this_device = client.device_id();
     for edit in disappearing::edits_of(room, message).await? {

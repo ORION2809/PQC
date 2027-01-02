@@ -13413,6 +13413,48 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !seen.ahead ? null : seen.loaded < seen.ahead || (seen.before === 'true' && !(seen.after === 'true' && seen.moved)), seen }
     },
   },
+  B1742: {
+    words: 'Somebody is taken out of a group while another one writes there: “Anna is typing” stays in their chat for good',
+    async run(_, c) {
+      const seen = {}, now = Date.now() % 10000, mira = await c.add(`mira${now}`, ['desktop']), anna = await c.add(`anna${now}`, ['desktop']), tom = await c.add(`tom${now}`, ['desktop']), [g] = mira.gadgets, [writer] = anna.gadgets, [out] = tom.gadgets, room = await c.together(mira, [anna, tom], `Club ${now}`)
+      for (const one of [writer, out]) { await until(async () => (await one.rooms())?.some((chat) => chat.id === room), 20_000); await one.enter(room) } const head = () => out.page.locator('.conversation-title small').innerText().catch(() => ''); await wait(1500)
+      for (let n = 0; n < 8 && !seen.typing; n++) { await ask(writer, 'timeline.typing', { room, on: true }); seen.typing = Boolean(await until(async () => /typing/.test(await head()), 1500, 100)) } if (!seen.typing) return { there: null, seen }
+      await ask(g, 'rooms.remove', { room, user: tom.user }); await until(async () => (await out.rooms()).find((one) => one.id === room)?.over, 15_000); await wait(3000); seen.after = await head()
+      return { there: /typing/.test(seen.after), seen }
+    },
+  },
+  B1743: {
+    words: 'Somebody is taken out by mistake and added again, and a message went out in between: their app says that the server kept something back',
+    async run(_, c) {
+      const seen = {}, now = Date.now() % 10000, uma = await c.add(`uma${now}`, ['desktop']), ben = await c.add(`bob${now}`, ['desktop']), tom = await c.add(`tod${now}`, ['desktop']), [g] = uma.gadgets, [other] = ben.gadgets, [out] = tom.gadgets, room = await c.together(uma, [ben, tom], `Lively ${now}`)
+      for (const one of [other, out]) await until(async () => (await one.rooms())?.some((chat) => chat.id === room), 20_000)
+      const say = (text) => ask(other, 'timeline.send', { room, text: `${text} ${now}`, mentions: [] }); await say('one'); await say('two'); await out.enter(room); if (!await until(async () => (await out.messages()).some((one) => one.text === `two ${now}`), 15_000)) return { there: null, seen }
+      other.engine.line.set('nonews'); await wait(300); await ask(g, 'rooms.remove', { room, user: tom.user }); await until(async () => (await out.rooms()).find((one) => one.id === room)?.over, 15_000); seen.between = await say('between'); await wait(1500); other.engine.line.set('good'); await wait(2500)
+      seen.back = await ask(g, 'rooms.invite', { room, user: tom.user }); await until(async () => (await out.rooms()).find((one) => one.id === room)?.invited, 15_000); seen.accepted = await ask(out, 'rooms.accept', { room, from: uma.user, seen: true }); await until(async () => { const one = (await out.rooms()).find((chat) => chat.id === room); return one && !one.invited && !one.over }, 15_000); await wait(3000)
+      await say('after'); await say('and after'); await out.home(); await out.enter(room); seen.reads = Boolean(await until(async () => (await out.messages()).some((one) => one.text === `and after ${now}`), 20_000)); await wait(13_000); seen.missing = await out.page.getByTestId('missing').count(); seen.says = await ask(out, 'timeline.missing', { room }).then((said) => said?.missing ?? said)
+      return { there: !seen.reads ? null : seen.missing > 0 || seen.says?.length > 0, seen }
+    },
+  },
+  B1744: {
+    words: 'Somebody corrects a name behind an “@” in its middle and takes it from the list: a letter stays behind it. And of seven people called the same only five can be reached',
+    async run(_, c) {
+      const seen = {}, now = Date.now() % 10000, zoe = await c.add(`zoe${now}`, ['desktop']), all = []; for (let n = 0; n < 6; n++) all.push(await c.add(`lina${now}${n}`, ['phone'])); const [g] = zoe.gadgets, room = await c.together(zoe, all, `Class ${now}`); await g.enter(room)
+      await until(async () => (await ask(g, 'rooms.info', { room })).people?.length === 7, 20_000); await wait(1000)
+      await g.field.click(); await g.page.keyboard.type('@Lina'); await wait(600); seen.offered = await g.page.locator('#suggestions li').count(); await g.field.fill(''); await wait(300)
+      await g.page.keyboard.type(`@Lna${now}3`); for (let n = 0; n < `na${now}3`.length; n++) await g.page.keyboard.press('ArrowLeft'); await g.page.keyboard.type('i'); await wait(600); seen.list = await g.page.locator('#suggestions li').count(); await g.page.keyboard.press('Enter'); await wait(500); seen.text = await g.field.inputValue()
+      return { there: !seen.list ? null : seen.offered !== 6 || seen.text !== `@Lina${now}3 `, seen }
+    },
+  },
+  B1745: {
+    words: 'In a chat whose messages disappear, the line “New” moves on to messages that somebody watched as they came',
+    async run(_, c) {
+      const seen = {}, now = Date.now() % 10000, wes = await c.add(`wes${now}`, ['phone']), yu = await c.add(`yu${now}`, ['desktop']), [g] = wes.gadgets, [other] = yu.gadgets, room = await c.together(wes, [yu])
+      await until(async () => (await other.rooms())?.some((one) => one.id === room), 20_000); await g.home(); seen.set = await ask(other, 'rooms.change', { room, disappearing: 30 }); await wait(1500)
+      const say = (text) => ask(other, 'timeline.send', { room, text, mentions: [] }); seen.say = await say('first'); await until(async () => (await g.rooms()).find((one) => one.id === room)?.unread > 0, 15_000); seen.unread = (await g.rooms()).find((one) => one.id === room)?.unread; await g.enter(room); await until(async () => (await g.page.locator('.new-line').count()) > 0, 5000, 100); seen.line = await g.page.locator('.new-line').count(); if (!seen.line) return { there: null, seen }
+      for (let n = 1; n < 5; n++) { await wait(8000); await say(`later ${n}`) } await until(async () => !(await g.messages()).some((one) => one.text === 'first'), 30_000); await wait(1500); seen.after = await g.page.locator('.new-line').count(); seen.shown = (await g.messages()).map((one) => one.text).slice(-5)
+      return { there: seen.after > 0, seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

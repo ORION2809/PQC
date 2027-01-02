@@ -947,6 +947,9 @@ function listOf({ rooms: list, order, comes }: List) {
     return was && JSON.stringify(was) === JSON.stringify(room) ? was : room
   })
   for (const room of all) if (room.over && before.has(room.id) && !before.get(room.id)!.over) nothingGoesThere(room)
+  // The server says nothing more about a chat that they're out of, so nobody would ever stop writing there.
+  const talking = new Set(all.filter((room) => !room.over && !room.invited).map((room) => room.id))
+  if (Object.keys(typing.get()).some((room) => !talking.has(room))) typing.set((now) => Object.fromEntries(Object.entries(now).filter(([room]) => talking.has(room))))
   const now = rooms.get()
   if (now?.length !== all.length || all.some((room, index) => room !== now[index])) rooms.set(all)
 }

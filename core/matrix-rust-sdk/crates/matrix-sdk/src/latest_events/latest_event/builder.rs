@@ -469,6 +469,7 @@ impl Builder {
         own_user_id: &UserId,
         power_levels: Option<&RoomPowerLevels>,
     ) -> Option<LatestEventValue> {
+        buffer_of_values_for_local_events.is_from_the_past();
         let local = buffer_of_values_for_local_events.last().map(|(_, value)| value.clone());
 
         // Not part of the upstream SDK: what couldn't be sent stays until somebody does
@@ -706,6 +707,27 @@ impl BufferOfValuesForLocalEvents {
         self.last().map(|(_, value)| value)
     }
 
+    /// Not part of the upstream SDK: this device's clock can have been hours
+    /// ahead when these were written, and is right since. Nothing that the
+    /// others write would show until that time has come. So they're from a
+    /// minute ago then.
+    pub fn is_from_the_past(&mut self) {
+        const A_MINUTE: u64 = 60 * 1000;
+        let now = u64::from(crate::server_clock::there().get());
+        for (_, value) in &mut self.buffer {
+            let (LatestEventValue::LocalIsSending(LocalLatestEventValue { timestamp, .. })
+            | LatestEventValue::LocalCannotBeSent(LocalLatestEventValue { timestamp, .. })) = value
+            else {
+                continue;
+            };
+            if u64::from(timestamp.get()) > now + A_MINUTE
+                && let Ok(earlier) = (now - A_MINUTE).try_into()
+            {
+                *timestamp = ruma::MilliSecondsSinceUnixEpoch(earlier);
+            }
+        }
+    }
+
     /// Find the position of the [`LatestEventValue`] matching `transaction_id`.
     fn position(&self, transaction_id: &TransactionId) -> Option<usize> {
         self.buffer
@@ -719,7 +741,7 @@ impl BufferOfValuesForLocalEvents {
     ///
     /// Panics if `value` is not of kind [`LatestEventValue::LocalIsSending`] or
     /// [`LatestEventValue::LocalCannotBeSent`].
-    fn push(&mut self, transaction_id: OwnedTransactionId, value: LatestEventValue) {
+    pub(super) fn push(&mut self, transaction_id: OwnedTransactionId, value: LatestEventValue) {
         assert!(value.is_local(), "`value` must be a local `LatestEventValue`");
 
         self.buffer.push((transaction_id, value));
