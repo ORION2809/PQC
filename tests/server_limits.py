@@ -190,6 +190,23 @@ for what, content in {
     "keeps the others from calling": {**levels, "events": {"io.github.orion2809.people": 0}},
 }.items():
     fits(sets("m.room.power_levels", content) == 403, f"no admin {what}", content)
+_, dee = person("dee")
+fits(sets("m.room.power_levels", {**levels, "users": {dee["user_id"]: 100}}) == 403, "nor makes somebody one who isn't there")
+ask("POST", f"{here}/invite", {"user_id": dee["user_id"]}, ann["access_token"])
+fits(sets("m.room.power_levels", {**levels, "users": {dee["user_id"]: 100}}) == 403, "nor somebody who hasn't come yet")
+ask("POST", f"{here}/kick", {"user_id": dee["user_id"]}, ann["access_token"])
+found = [
+    ask("POST", f"{here}/ban", {"user_id": dee["user_id"]}, ann["access_token"])[0],
+    ask("PUT", f"{here}/state/m.room.member/{dee['user_id']}", {"membership": "ban"}, ann["access_token"])[0],
+]
+fits(found == [403, 403], "nor keeps anybody out for good", found)
+for what, more in {
+    "with somebody above all admins": {"creation_content": {"additional_creators": [dee["user_id"]]}},
+    "with two of those": {"preset": "trusted_private_chat", "invite": [ben["user_id"], dee["user_id"]]},
+    "with a list of its own of who is one": {"initial_state": [*begins["initial_state"], {"type": "m.room.power_levels", "content": {**levels, "users": {dee["user_id"]: 100}}}]},
+    "with an admin who isn't there": {"power_level_content_override": {**usual, "users": {dee["user_id"]: 100}}},
+}.items():
+    fits(ask("POST", f"{CLIENT}/createRoom", begins | {"power_level_content_override": usual} | more, ann["access_token"])[0] == 403, f"no group begins {what}")
 fits(sets("m.room.join_rules", {"join_rule": "public"}) == 403, "no admin opens a group to everybody")
 fits(sets("m.room.history_visibility", {"history_visibility": "world_readable"}) == 403, "nor to be read by everybody")
 fits(sets("m.room.history_visibility", {"history_visibility": "shared"}) == 403, "nor by whoever was taken out")

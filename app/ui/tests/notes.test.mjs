@@ -26,4 +26,7 @@ test('Whoever gives up the admin role hasn’t taken it from themselves', async 
   const item = (sender) => ({ kind: 'state', type: 'm.room.power_levels', sender, detail: { not_admins: ['@ann:x'] } })
   assert.equal(setting(item('@ann:x'), 'You', () => 'you', 'Garden'), 'You gave up the admin role')
   assert.equal(setting(item('@ben:x'), 'Ben', () => 'Ann', 'Garden'), 'Ben took the admin role from Ann')
+  const both = { ...item('@ann:x'), detail: { admins: ['@eve:x'], not_admins: ['@ann:x'] } }
+  assert.equal(setting(both, 'Ann', (user) => user.slice(1, 4), 'Garden'), 'Ann made eve an admin and gave up the role')
+  assert.equal(setting({ ...both, sender: '@ben:x' }, 'Ben', (user) => user.slice(1, 4), 'Garden'), 'Ben made eve an admin and took the role from ann')
 })

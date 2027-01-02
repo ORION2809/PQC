@@ -14,6 +14,7 @@ export function setting(item: Item, by: string, nameOf: (user: string) => string
   if (admins.length && !not_admins.length) return `${by} made ${list(admins)} ${admins.length > 1 ? 'admins' : 'an admin'}`
   if (not_admins.length === 1 && not_admins[0] === item.sender && !admins.length) return `${by} gave up the admin role`
   if (not_admins.length && !admins.length) return `${by} took the admin role from ${list(not_admins)}`
+  if (admins.length) return `${by} made ${list(admins)} ${admins.length > 1 ? 'admins' : 'an admin'} and ${not_admins.length === 1 && not_admins[0] === item.sender ? 'gave up the role' : `took the role from ${list(not_admins)}`}`
   return state(item.type, by)
 }
 

@@ -359,6 +359,7 @@ class Events:
         self.room_for_sync, syncs.get_room_sync_data = syncs.get_room_sync_data, self.nothing_of_an_invitation
         self.members = api._hs.get_room_member_handler()
         self.count_invite, self.members.ratelimit_invite = self.members.ratelimit_invite, self.only_of_members
+        self.comes_or_goes, self.members.update_membership = self.members.update_membership, self.shuts_nobody_out
         self.set_keys, store.set_e2e_device_keys = store.set_e2e_device_keys, self.since_the_first
 
     def only_who_is_in(self, answer):
@@ -883,6 +884,13 @@ class Events:
                 raise SynapseError(403, "Nobody here has that address", Codes.NOT_FOUND)
         await self.count_invite(requester, room, invited)
 
+    async def shuts_nobody_out(self, requester, target, room_id, action, *args, **more):
+        """The app has nothing that keeps somebody out for good, and nothing that lets them in again after that. An admin could
+        do it to anybody, and nobody in the group would know why they can't be added."""
+        if action == "ban":
+            raise SynapseError(403, "Nobody is kept out for good here", Codes.FORBIDDEN)
+        return await self.comes_or_goes(requester, target, room_id, action, *args, **more)
+
     async def leads(self, user, room):
         state = await self.api.get_room_state(room, [("m.room.power_levels", None), ("m.room.create", None)])
         levels, made = state.get(("m.room.power_levels", "")), state.get(("m.room.create", ""))
@@ -960,6 +968,10 @@ class Events:
                 room.get("preset", "private_chat") not in ("private_chat", "trusted_private_chat"),
                 odd_ones(room.get("power_level_content_override") or {}),
                 size(room.get("creation_content") or {}) > USUAL,
+                # These would stand above every admin, and no app shows them. In a chat for two it's the other one.
+                "additional_creators" in (room.get("creation_content") or {}),
+                room.get("preset") == "trusted_private_chat" and len(room.get("invite") or []) > 1,
+                set((room.get("power_level_content_override") or {}).get("users") or {}) - {user},
                 size({"name": room.get("name")}) > USUAL,
                 size({"topic": room.get("topic")}) > LONGEST["m.room.topic"],
             ]
@@ -967,7 +979,8 @@ class Events:
             wrong.append("m.room.history_visibility" not in [one["type"] for one in room.get("initial_state") or []])
             for one in room.get("initial_state") or []:
                 kind = one["type"]
-                wrong.append(kind not in KINDS or one.get("state_key", "") != "" or not is_as_the_app_sets_it(kind, one["content"]))
+                # Who is an admin stands in the list above.
+                wrong.append(kind == "m.room.power_levels" or kind not in KINDS or one.get("state_key", "") != "" or not is_as_the_app_sets_it(kind, one["content"]))
         except (AttributeError, KeyError, TypeError, ValueError):
             return Codes.BAD_JSON
         return Codes.FORBIDDEN if any(wrong) else "NOT_SPAM"
@@ -991,6 +1004,8 @@ class Events:
             try:
                 if not is_as_the_app_sets_it(event.type, event.content) and not await self.is_no_worse(event, length):
                     return Codes.FORBIDDEN
+                if event.type == "m.room.power_levels" and not await self.are_all_there(event):
+                    return Codes.FORBIDDEN
             except (AttributeError, TypeError, ValueError):
                 return Codes.BAD_JSON
         key = event.state_key
@@ -1008,6 +1023,18 @@ class Events:
             return Codes.FORBIDDEN
         device = key[len(mine) :].removesuffix("_m.call")
         return False if device in await self.api._store.get_devices_by_user(event.sender) else Codes.FORBIDDEN
+
+    async def are_all_there(self, event):
+        """Whoever becomes an admin is in the chat. The app shows nobody else, so an admin who goes could leave one behind
+        whom nobody sees, and who is one the moment that somebody adds them."""
+        known = (await self.api.get_room_state(event.room_id, [(event.type, None)])).get((event.type, ""))
+        before = known.content.get("users", {}) if known else {}
+        for user, level in event.content.get("users", {}).items():
+            if level and before.get(user) != level:
+                what, _ = await self.api._store.get_local_current_membership_for_user_in_room(user, event.room_id)
+                if what != "join":
+                    return False
+        return True
 
     async def is_no_worse(self, event, length):
         """In a chat from before, admins can still say who is one, though some other level there is odd."""

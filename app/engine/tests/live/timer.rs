@@ -142,11 +142,11 @@ async fn whoever_doesnt_belong_there_doesnt_set_it() {
     let invite = json!({ "user_id": mallory.user });
     hand.ask("POST", &format!("rooms/{room}/invite"), invite)
         .await;
+    mallory.join(&room).await;
     let place = format!("rooms/{room}/state/m.room.power_levels");
     let mut levels = hand.ask("GET", &place, Value::Null).await;
     levels["users"][&mallory.user] = 100.into();
     hand.ask("PUT", &place, levels).await;
-    mallory.join(&room).await;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()

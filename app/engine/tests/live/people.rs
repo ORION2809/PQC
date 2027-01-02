@@ -170,12 +170,24 @@ async fn nobody_gets_into_a_group_on_the_servers_word_alone() {
     are_there(&[&alice], &room, 3).await;
     assert_eq!(strangers(&alice, &room).await, json!([carol_id]));
 
-    // Alice knows better, and says so. That counts for her alone.
+    // Alice knows better, and says so. That counts for her alone, also once something else has her app say anew
+    // who is in the group.
     let belongs = json!({ "room": room, "people": [carol_id] });
     alice.run("rooms.they_belong", belongs).await;
     all_belong(&alice, &room).await;
     assert_eq!(says(&alice, &room, "It was me").await, "fine");
     carol.sees(&room, "It was me").await;
+    let name = json!({ "room": room, "name": "Another name" });
+    alice.run("rooms.change", name).await;
+    bob.until("the new name", "rooms.list", json!({}), |list| {
+        let all = list["rooms"].as_array().unwrap();
+        all.iter().any(|one| one["name"] == "Another name")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(strangers(&bob, &room).await, json!([carol_id]));
+    assert_eq!(says(&bob, &room, "Still not").await, "not_let_in");
+    all_belong(&alice, &room).await;
 }
 
 /// Somebody was let in again and said no. Then the server invites them once more, at once.
