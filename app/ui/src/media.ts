@@ -1,7 +1,7 @@
 /** Files: opening encrypted ones, and getting ones ready to send. All of it happens on the device. */
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { run } from './engine'
-import { cleaned, cleanVideo, isOnlySound, isPlaylist, kindOf, moves, plainName, safeType, saysMore, sizeOf, scaleFor } from './pictures'
+import { cleaned, cleanVideo, isOnlySound, isPlaylist, kindOf, moves, plainName, safeType, saysMore, sizeOf, scaleFor, unreadable } from './pictures'
 import { connection, fileKey as keyOf, filesAway, notHere, type FileAway } from './store'
 import { stayAwake } from './awake'
 import { APPLE_TOUCH, PHONE } from './system'
@@ -293,11 +293,13 @@ export async function prepare(file: File, original = false): Promise<{ ready: Re
   const bytes = new Uint8Array(await file.arrayBuffer().catch(() => { throw { code: 'file', message: 'That file can’t be read.' } }))
   const kind = kindOf(bytes)
   // A Mac and Windows take every “.ts” for a film of a television. It can be a program, and such a film begins with this sign.
-  if (/^video\/(mp2t|vnd\.dlna\.mpeg-tts)$/.test(mime) && bytes[0] !== 0x47) mime = 'application/octet-stream'
-  const video = mime.startsWith('video/') || ((kind === 'mp4' || kind === 'webm') && !mime.startsWith('audio/'))
+  // That of a camera has four more in front.
+  if (/^video\/(mp2t|vnd\.dlna\.mpeg-tts)$/.test(mime) && bytes[0] !== 0x47 && bytes[4] !== 0x47) mime = 'application/octet-stream'
+  const hidden = kind === null ? unreadable(bytes) : null
+  const video = mime.startsWith('video/') || hidden === 'video' || ((kind === 'mp4' || kind === 'webm') && !mime.startsWith('audio/'))
   // The system doesn't know what a file without an ending is, and then nobody could play it.
-  if (video && mime === 'application/octet-stream') mime = `video/${kind}`
-  const picture = !video && (mime.startsWith('image/') || (kind !== null && kind !== 'mp4' && kind !== 'webm'))
+  if (video && kind && mime === 'application/octet-stream') mime = `video/${kind}`
+  const picture = !video && (mime.startsWith('image/') || hidden === 'image' || (kind !== null && kind !== 'mp4' && kind !== 'webm'))
   const name = original || !(picture || video) ? file.name : plainName(file.name, video ? 'Video' : 'Photo')
   // Voice memos of a phone say where they were made.
   const sound = !video && !picture && kind === 'mp4'
@@ -339,8 +341,17 @@ export async function prepare(file: File, original = false): Promise<{ ready: Re
   return { ready: { name: clean ? name : file.name, mime, data: await toBase64(new Blob([bytes])), ...small }, clean }
 }
 
+const lists = new WeakMap<File, Promise<boolean>>()
+/** Whether a film is only a list of others, or can't be read. Nor is a long one: it would fill the memory of a phone, and
+ *  its name stands there. */
+export function isList(file: File) {
+  const known = lists.get(file) ?? (file.size > 60e6 ? Promise.resolve(true) : file.arrayBuffer().then((bytes) => isPlaylist(new Uint8Array(bytes)), () => true))
+  lists.set(file, known)
+  return known
+}
+
 /** A file that somebody sent, on its way to others. They get it without the place and the device, as with one's own. Not clean: it may still say that. */
-export async function sentOn(file: Blob): Promise<{ file: Blob; clean: boolean }> {
+export async function sentOn(file: Blob, said = ''): Promise<{ file: Blob; clean: boolean }> {
   const bytes = new Uint8Array(await file.arrayBuffer())
   const kind = kindOf(bytes)
   if (kind === 'mp4' || kind === 'webm') {
@@ -351,7 +362,7 @@ export async function sentOn(file: Blob): Promise<{ file: Blob; clean: boolean }
     const drawn = await redrawn(file)
     return { file: drawn?.full.blob ?? file, clean: Boolean(drawn) }
   }
-  if (kind === 'heif' || kind === 'tiff') return { file, clean: false }
+  if (kind === 'heif' || kind === 'tiff' || (!kind && (unreadable(bytes) || /^video\//.test(said)))) return { file, clean: false }
   const without = cleaned(bytes)
   return { file: without ? new Blob([without], { type: file.type }) : file, clean: Boolean(without) || !['gif', 'png', 'webp'].includes(String(kind)) }
 }

@@ -4,6 +4,7 @@ import { giveBack } from '../focus'
 import { people, shortName } from '../format'
 import { code, run } from '../engine'
 import { mediaUrl, sentOn, stillOf, toBase64 } from '../media'
+import { plainName } from '../pictures'
 import { isCalled } from '../names'
 import { app, attempt, forwardLeft, isGoingOut, deviceNow, isGoneFor, rooms, say, useStore } from '../store'
 import { closedByApp } from '../system'
@@ -73,7 +74,7 @@ export function ForwardDialog({ item, room: from, onClose }: { item: Item; room:
         await run('timeline.send', { room, text: item.text, forwarded: true })
       } else {
         const { info, name: file, source, waveform } = item.file
-        const { file: bytes, clean } = await sentOn(await fetch(await mediaUrl(source, info?.mimetype)).then((answer) => answer.blob()))
+        const { file: bytes, clean } = await sentOn(await fetch(await mediaUrl(source, info?.mimetype)).then((answer) => answer.blob()), info?.mimetype)
         if (!clean && !heard.current) {
           heard.current = true
           say(`“${file}” may say where and with what it was made. Choose the chat again to send it as it is.`)
@@ -83,7 +84,9 @@ export function ForwardDialog({ item, room: from, onClose }: { item: Item; room:
         const still = await stillOf(bytes)
         if (!await stillThere() || closed.current) return false
         went.current = true
-        await run('timeline.send_file', { room, name: file, mime: info?.mimetype ?? 'application/octet-stream', data, caption: item.text, width: info?.w, height: info?.h, duration: info?.duration, waveform: waveform?.map((level) => level / 1024), ...still, forwarded: true })
+        // What a camera calls a picture says when it was made.
+        const plain = item.type === 'image' || item.type === 'video' ? plainName(file, item.type === 'video' ? 'Video' : 'Photo') : file
+        await run('timeline.send_file', { room, name: plain, mime: info?.mimetype ?? 'application/octet-stream', data, caption: item.text, width: info?.w, height: info?.h, duration: info?.duration, waveform: waveform?.map((level) => level / 1024), ...still, forwarded: true })
       }
       // The engine closes it by itself later on. The person can be in that chat by now.
       return true

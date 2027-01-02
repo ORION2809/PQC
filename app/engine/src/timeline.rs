@@ -535,8 +535,8 @@ impl Engine {
                 // Nobody has to look at the chat while several of them go out.
                 let timeline = self.timeline_to_write(&active, &args.room).await?;
                 self.may_queue(timeline.room()).await?;
-                Box::pin(self.send_file(&timeline, args)).await?;
-                done()
+                let message = Box::pin(self.send_file(&timeline, args)).await?;
+                Some(json!({ "transaction": message }))
             }
             "timeline.edit" => {
                 let args: MessageArg = parse(args)?;
@@ -1317,9 +1317,26 @@ impl Engine {
             if !active.news.wait(&active.client).await {
                 return Err(matrix_sdk::send_queue::TRY_AGAIN.to_owned());
             }
-            if let Some(there) = sent::is_there_since(room, serialized_event, written).await {
-                let is_there = matrix_sdk::send_queue::IS_THERE;
-                return Err(format!("{is_there}{there}"));
+            let agreed = active.agreed.lock().expect("not poisoned").clone();
+            let agreed = agreed
+                .get(message)
+                .is_some_and(|all| all.contains_key(sent::PERHAPS));
+            // Nobody can press anything on a reaction or a change, and twice they do no harm.
+            let (content, kind) = serialized_event.raw();
+            let content = content.deserialize_as_unchecked::<Value>();
+            let is_another = content.is_ok_and(|one| sent::belongs_to_another(kind, &one));
+            match sent::is_there_since(room, message, serialized_event, written).await {
+                Some(sent::There::It(there)) => {
+                    let is_there = matrix_sdk::send_queue::IS_THERE;
+                    return Err(format!("{is_there}{there}"));
+                }
+                // It would come back after it was deleted, so the user decides.
+                Some(sent::There::Perhaps) if !agreed && !is_another => {
+                    return Err(sent::PERHAPS.to_owned());
+                }
+                // The store doesn't answer right now.
+                None => return Err(matrix_sdk::send_queue::TRY_AGAIN.to_owned()),
+                _ => (),
             }
         }
         let is_for_two = rooms::other_person(room).await.is_some();
@@ -1552,7 +1569,12 @@ impl Engine {
             .ok_or_else(|| Error::not_found("message"))
     }
 
-    async fn send_file(&self, timeline: &Timeline, mut args: SendFile) -> Result<()> {
+    /// Returns what the message is called until the server has it. Several can go into one chat at once.
+    async fn send_file(
+        &self,
+        timeline: &Timeline,
+        mut args: SendFile,
+    ) -> Result<OwnedTransactionId> {
         must_fit(args.caption.as_deref().unwrap_or_default(), LONGEST / 2)?;
         let mime: mime::Mime = args.mime.parse().unwrap_or(mime::APPLICATION_OCTET_STREAM);
         let decode = |data: &str| {
@@ -1619,7 +1641,9 @@ impl Engine {
             _ => None,
         };
         let caption = args.caption.filter(|caption| !caption.trim().is_empty());
+        let message = TransactionId::new();
         let config = AttachmentConfig {
+            txn_id: Some(message.clone()),
             info: Some(info),
             thumbnail,
             caption: caption.map(|caption| TextMessageEventContent::plain(caption.trim())),
@@ -1642,7 +1666,7 @@ impl Engine {
             .send_attachment(source, mime, config)
             .use_send_queue()
             .await?;
-        Ok(())
+        Ok(message)
     }
 
     async fn search(
@@ -2507,9 +2531,10 @@ async fn nothing_newer_elsewhere(room: &Room, message: &EventId) -> Result<()> {
 }
 
 /// Why the guard doesn't let something go.
-pub(crate) const REFUSED: [&str; 11] = [
+pub(crate) const REFUSED: [&str; 12] = [
     sent::JOINED,
     sent::WAITED,
+    sent::PERHAPS,
     "not_protected",
     "identity_changed",
     "someone_else",
@@ -2629,6 +2654,12 @@ pub(crate) fn content(content: &TimelineItemContent, reader: &Reader) -> Value {
             let mut value = match &message.kind {
                 MsgLikeKind::Message(text) => {
                     let mut value = message_json(text.msgtype());
+                    // The server could read it, and give each person another one. What was sent from here and isn't
+                    // there yet has no other address.
+                    let address = value["file"]["source"]["url"].as_str();
+                    if address.is_some_and(|url| !url.starts_with("mxc://send-queue.localhost/")) {
+                        return json!({ "kind": "unprotected" });
+                    }
                     value["kind"] = json!("message");
                     value["edited"] = json!(text.is_edited());
                     value["mentions"] = json!(text.mentions().map(|mentions| &mentions.user_ids));

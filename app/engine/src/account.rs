@@ -1607,12 +1607,11 @@ impl Engine {
         if encryption.get_user_identity(&user).await?.is_none() {
             patiently!(encryption.request_user_identity(&user))?;
         }
-        Box::pin(self.open(client)).await?;
         // What was written while the session ended says “Not sent.”
-        if let Ok(active) = self.active().await {
-            active.client.send_queue().try_again_as_signed_in().await;
+        if let Err(error) = patiently!(client.send_queue().try_again_as_signed_in()) {
+            tracing::warn!("What wasn't sent at the end of the session goes on waiting: {error}");
         }
-        Ok(())
+        Box::pin(self.open(client)).await
     }
 
     /// A server that was put back to a copy doesn't know this device, and calls it by what only proves which one it is.

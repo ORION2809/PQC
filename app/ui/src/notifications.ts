@@ -368,7 +368,7 @@ function knowOlder(list: RoomSummary[]) {
   for (const room of list) if (!calls.has(room.id) && (room.mentions || room.unread)) calls.set(room.id, { close: () => {}, counted: true, room, body: 'Missed call', older: true })
   // Nothing in the list tells of a chat that went meanwhile. What its notification says would stand there for weeks.
   if (/Android/.test(navigator.userAgent)) void import('@tauri-apps/api/core').then(async ({ invoke }) => {
-    const stay = new Set([...OF_THE_SERVICE, number(SIGNED_IN), ...list.flatMap(({ id }) => [number(id), number(`call ${id}`)])])
+    const stay = new Set([...OF_THE_SERVICE, number(SIGNED_IN), number(COMPARES), ...list.flatMap(({ id }) => [number(id), number(`call ${id}`)])])
     const there = await invoke<{ id: number }[]>('plugin:notification|get_active')
     const notifications = there.filter(({ id }) => !stay.has(id)).map(({ id }) => ({ id }))
     if (notifications.length) await invoke('plugin:notification|remove_active', { notifications })

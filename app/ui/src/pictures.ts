@@ -21,6 +21,14 @@ export function kindOf(bytes: Uint8Array): Kind {
   return /^(\xef\xbb\xbf)?\s*((<\?xml|<!DOCTYPE svg)[^>]*>\s*|<!--[^]*?-->\s*)*<svg\b/i.test(letters(bytes, 0, 1024)) ? 'svg' : null
 }
 
+/** Pictures and films that no device here shows, and that can say where they were made all the same: a raw one from a Fuji,
+ *  JPEG XL, JPEG 2000, AVI. The system doesn't always know their endings. */
+export function unreadable(bytes: Uint8Array): 'image' | 'video' | null {
+  const start = letters(bytes, 0, 16)
+  if (/^RIFF....AVI /s.test(start)) return 'video'
+  return /^(FUJIFILMCCD-RAW|\xff\x0a|\xff\x4f\xff\x51|\0\0\0\x0c(JXL|jP) {1,2}\r\n)/.test(start) ? 'image' : null
+}
+
 /** How large a picture gets when it's drawn. Null when that isn't clear before drawing it. */
 export function sizeOf(bytes: Uint8Array): Size | null {
   try {
@@ -221,6 +229,32 @@ const MEDIA_PARTS = 'mdhd hdlr minf elng free skip udta meta uuid'.split(' ')
 const PIECE_PARTS = ['mfhd', 'traf']
 const TRAF_PARTS = 'tfhd tfdt trun sbgp sgpd subs saiz saio senc'.split(' ')
 
+const inTable = (bytes: Uint8Array, media: Box[], name: string) => {
+  const within = (all: Box[], one: string) => { const box = all.find(({ name }) => name === one); return box ? boxes(bytes, box.start, box.end) : [] }
+  return within(within(media, 'minf'), 'stbl').find((box) => box.name === name)
+}
+
+/** Many cameras count the pictures from the time of the day. False when it isn't clear where that stands. */
+function withoutClock(bytes: Uint8Array, media: Box[]): boolean {
+  const data = view(bytes), sizes = inTable(bytes, media, 'stsz'), long = inTable(bytes, media, 'co64'), places = long ?? inTable(bytes, media, 'stco')
+  if (!sizes || !places) return false
+  const size = data.getUint32(sizes.start + 4), count = data.getUint32(sizes.start + 8), chunks = data.getUint32(places.start + 4)
+  // One number in each place.
+  if (size !== 4 && !(size === 0 && count === 1 && data.getUint32(sizes.start + 12) === 4) || count !== chunks) return false
+  for (let one = 0; one < chunks; one++) {
+    const at = long ? Number(data.getBigUint64(places.start + 8 + 8 * one)) : data.getUint32(places.start + 8 + 4 * one)
+    if (at + 4 > bytes.length) return false
+    bytes.fill(0, at, at + 4)
+  }
+  return true
+}
+
+/** The name of what packed the pictures, which can be that of the camera. */
+function withoutMaker(bytes: Uint8Array, media: Box[]) {
+  const kinds = inTable(bytes, media, 'stsd')
+  if (kinds) for (const { at, end } of boxes(bytes, kinds.start + 8, kinds.end)) if (at + 82 <= end) bytes.fill(0, at + 50, at + 82)
+}
+
 function cleanMp4(bytes: Uint8Array): boolean {
   const known = (all: Box[], parts: string[]) => all.every(({ name }) => parts.includes(name))
   const empty = ({ at, start, end }: Box) => {
@@ -252,6 +286,8 @@ function cleanMp4(bytes: Uint8Array): boolean {
     const holds = letters(bytes, kind.start + 8)
     const says = new TextDecoder('latin1').decode(bytes.subarray(media.start, media.end))
     if (!['vide', 'soun', 'tmcd'].includes(holds) && !(holds === 'meta' && /mebx/.test(says) && !/location|gps/i.test(says))) return false
+    if (holds === 'tmcd' && (top.some(({ name }) => name === 'moof') || !withoutClock(bytes, within))) return false
+    if (holds === 'vide') withoutMaker(bytes, within)
     undate(parts)
     undate(within)
     about(within)

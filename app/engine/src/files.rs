@@ -446,6 +446,11 @@ fn everything_in(message: &MessageType) -> Vec<Named> {
     ]
     .into_iter()
     .filter(|(source, ..)| source.to_string().len() <= LONGEST_SOURCE)
+    // Nothing that lies at the server in the clear is shown, so nobody fetches it.
+    .filter(|(source, ..)| {
+        let address = source["url"].as_str();
+        address.is_none_or(|url| url.starts_with("mxc://send-queue.localhost/"))
+    })
     .filter_map(|(source, size, small)| {
         Some(Named {
             source: serde_json::from_value(source.clone()).ok()?,
@@ -957,7 +962,12 @@ impl Active {
         if all.is_none() {
             // If it can't be read right now, that isn't kept: the list would be begun anew.
             match self.saved_for_sure(WAITING).await {
-                Ok(saved) => *all = Some(saved.unwrap_or_default()),
+                Ok(saved) => {
+                    let mut saved: Vec<Waiting> = saved.unwrap_or_default();
+                    // From before these weren't shown any more.
+                    saved.retain(|one| matches!(one.source, MediaSource::Encrypted(_)));
+                    *all = Some(saved);
+                }
                 Err(error) => tracing::warn!("Nobody knows which files are to come: {error}"),
             }
         }
@@ -1043,6 +1053,11 @@ impl Active {
             {
                 let known = all.iter_mut().find(|one| is(&one.source, source));
                 if let Some(one) = known {
+                    // And as a small one, which is given up after two megabytes.
+                    if one.small && !small {
+                        (one.small, one.tries, one.later) = (false, 0, false);
+                        one.from.clone_from(&from);
+                    }
                     // Anybody in the chat can name somebody else's file, with a size that keeps it from
                     // coming by itself.
                     if let Some(size) = the_likely_one(one.size, *size) {

@@ -29,6 +29,8 @@ pub(crate) const NEWCOMERS: &str = "newcomers";
 pub(crate) const JOINED: &str = "joined_since";
 /// Or because it waited for a week.
 pub(crate) const WAITED: &str = "waited_long";
+/// It may have gone out a day ago, and have been deleted since.
+pub(crate) const PERHAPS: &str = "perhaps_sent";
 /// A waiting change is older than one from another device of this person. Or its message is gone.
 pub(crate) const NEWER: &str = "newer_change";
 pub(crate) const GONE: &str = "message_gone";
@@ -169,7 +171,7 @@ async fn wait_because_of(room: &Room) -> Vec<(OwnedTransactionId, SendHandle, St
             send_error: Some(QueueWedgeError::GenericApiError { msg }),
             send_handle,
             ..
-        } if [JOINED, WAITED].contains(&msg.as_str()) => {
+        } if [JOINED, WAITED, PERHAPS].contains(&msg.as_str()) => {
             Some((one.transaction_id, send_handle, msg))
         }
         _ => None,
@@ -196,39 +198,68 @@ pub(crate) async fn is_there_already(room: &Room, message: &TransactionId) -> bo
 /// The server knows for a day what it was asked to send. This is a little less.
 pub(crate) const FORGOTTEN: u64 = 20 * 60 * 60 * 1000;
 
-/// The same message of ours, if the server took it since it was written: only its answer got lost, and that is too
-/// long ago for the server to say which one it was.
+/// What became of a message whose answer got lost.
+pub(crate) enum There {
+    It(OwnedEventId),
+    /// A message of ours from that time was deleted since or has disappeared, and nobody can say which one it was.
+    Perhaps,
+    No,
+}
+
+/// Whether the server took this message of ours since it was written: only its answer got lost, and that is too
+/// long ago for the server to say which one it was. Nothing if that can't be found out right now.
 pub(crate) async fn is_there_since(
     room: &Room,
+    message: &TransactionId,
     event: &matrix_sdk::store::SerializableEventContent,
     written: u64,
-) -> Option<OwnedEventId> {
+) -> Option<There> {
     // The clocks can differ by a little.
     let since = written.saturating_sub(10_000);
-    let ours = event.raw().0.deserialize_as_unchecked::<Value>().ok()?;
-    let ours = ours.as_object()?;
+    let ours = event.raw().0.deserialize_as_unchecked::<Value>();
+    let Ok(Value::Object(ours)) = ours else {
+        return Some(There::No);
+    };
     let client = room.client();
-    let all = client
-        .event_cache()?
-        .stored_events(room.room_id())
-        .await
-        .ok()?;
+    let Some(cache) = client.event_cache() else {
+        return Some(There::No);
+    };
+    let all = cache.stored_events(room.room_id()).await.ok()?;
+    let own_device = client.device_id();
+    let mut perhaps = false;
     let found = all.iter().find(|one| {
+        // The same words, written twice or on another device, are another message.
+        let of = one.raw().get_field::<Value>("unsigned").ok().flatten();
+        let named = of.and_then(|of| of["transaction_id"].as_str().map(ToOwned::to_owned));
+        let sent_by = one.encryption_info();
+        let sent_by = sent_by.and_then(|info| info.sender_device.as_deref());
+        if named.as_deref() == Some(message.as_str()) {
+            return true;
+        }
+        if named.is_some() || sent_by.is_some_and(|device| Some(device) != own_device) {
+            return false;
+        }
         let content = one.raw().get_field::<Map<String, Value>>("content");
         // What the app adds can be another thing in each try.
         let mut words = ours
             .iter()
             .filter(|(key, _)| !key.starts_with("io.github.orion2809."));
-        one.sender().as_deref() == Some(room.own_user_id())
+        let is_ours = one.sender().as_deref() == Some(room.own_user_id())
             && one
                 .timestamp()
-                .is_some_and(|at| u64::from(at.get()) >= since)
+                .is_some_and(|at| u64::from(at.get()) >= since);
+        perhaps |= is_ours && crate::disappearing::is_deleted(one.raw());
+        is_ours
             && content.ok().flatten().is_some_and(|there| {
                 there.contains_key("msgtype")
                     && words.all(|(key, value)| there.get(key) == Some(value))
             })
-    })?;
-    found.event_id().map(ToOwned::to_owned)
+    });
+    Some(match found.and_then(|found| found.event_id()) {
+        Some(event) => There::It(event.to_owned()),
+        None if perhaps => There::Perhaps,
+        None => There::No,
+    })
 }
 
 /// Was it only that the message got its other name just then?

@@ -4,7 +4,7 @@ import { flushSync } from 'react-dom'
 import { call, inCall } from '../call'
 import { code, run, words as problem } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
-import { hush, prepare, type Ready, VoiceRecorder } from '../media'
+import { hush, isList, prepare, type Ready, VoiceRecorder } from '../media'
 import { asWritten, askedFor, byName, calledThen, direction, fileName, folded, hasWord, mentionedIn } from '../names'
 import { answerOf, app, attempt, captionsOnTheirWay, changing, chats, draftOf, dropVoice, elsewhere, isGoingOut, halfChanged, handOver, inHand, keepAnswer, keepChange, keepDraft, keepVoice, namedIn, leftBehind, leftChoosing, deviceNow, putBack, rooms, say, sendVoice, unsentFiles, unsentVoices, useOne, usePart, useStore, openRoom, stillAnswers } from '../store'
 import { CLOSED } from '../phase'
@@ -841,10 +841,20 @@ function SendFiles({ files, came, onCame, onPaste, mentionsOf, onLeft, onBack, s
   /** Those that may still say where they were made. The person decides. */
   const [doubtful, setDoubtful] = useState<File[] | null>(null)
   useEffect(() => {
-    const urls = files.map((file) => (/^(image|video)\//.test(file.type) ? URL.createObjectURL(file) : ''))
-    setPreviews(urls)
+    const urls = files.map((file) => (file.type.startsWith('image/') ? URL.createObjectURL(file) : ''))
+    setPreviews([...urls])
+    let over = false
+    void (async () => {
+      for (const [index, file] of files.entries()) {
+        // A “film” that is only a list of addresses would fetch them.
+        if (!file.type.startsWith('video/') || await isList(file)) continue
+        if (over) return
+        urls[index] = URL.createObjectURL(file)
+        setPreviews([...urls])
+      }
+    })()
     // A moment later, because the ones on the screen may still be loading.
-    return () => void setTimeout(() => urls.forEach((url) => url && URL.revokeObjectURL(url)), 2000)
+    return () => void (over = true, setTimeout(() => urls.forEach((url) => url && URL.revokeObjectURL(url)), 2000))
   }, [files])
 
   
@@ -942,16 +952,14 @@ function SendFiles({ files, came, onCame, onPaste, mentionsOf, onLeft, onBack, s
         if (stopped()) return byLock(left.length + unclear.length + these.length - index)
         // A long chat that nobody looks at is closed in the engine, also between two files.
         await run('timeline.need', { room: room.id })
-        const before = new Set(chats.get()[room.id]?.items.map((item) => item.transaction))
         captionsOnTheirWay.delete(room.id)
         const reply_to = await stillAnswers(room.id, answers.current)
-        await run('timeline.send_file', { room: room.id, ...ready, disappearing, caption: words || undefined, mentions: named, reply_to })
+        const { transaction } = await run<{ transaction: string }>('timeline.send_file', { room: room.id, ...ready, disappearing, caption: words || undefined, mentions: named, reply_to })
         // “Cancel” was pressed while the engine was given this one.
         if (closed.current && !isShut()) {
-          const mine = () => chats.get()[room.id]?.items.findLast((item) => item.own && item.file && item.transaction && !before.has(item.transaction))
-          for (let tries = 0; !mine() && tries < 20; tries++) await new Promise((done) => setTimeout(done, 50))
-          const item = mine()
-          const gone = item && await run<{ cancelled: boolean }>('timeline.cancel', { room: room.id, event: item.event, transaction: item.transaction }).catch(() => null)
+          const isThere = () => chats.get()[room.id]?.items.some((item) => item.transaction === transaction)
+          for (let tries = 0; !isThere() && tries < 20; tries++) await new Promise((done) => setTimeout(done, 50))
+          const gone = await run<{ cancelled: boolean }>('timeline.cancel', { room: room.id, transaction }).catch(() => null)
           if (gone?.cancelled) return byLock(left.length + unclear.length + these.length - index)
           const others = left.length + unclear.length + these.length - index - 1
           return say(`“${fileName(file.name)}” had already gone out.${others ? ` ${others === 1 ? 'The other file wasn’t' : `The other ${others} files weren’t`} sent.` : ''} You can delete it in the chat.`)

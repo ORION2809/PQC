@@ -314,9 +314,21 @@ impl SendQueue {
     }
 
     /// Not part of the upstream SDK: the user has signed in again on this device.
-    /// That makes another client, which hears of no refreshed token.
-    pub async fn try_again_as_signed_in(&self) {
-        self.unwedge_requests(&is_expired_token).await;
+    /// That makes another client, which hears of no refreshed token. To be
+    /// called before any of its queues is there: one that began would take what
+    /// was written later first.
+    pub async fn try_again_as_signed_in(&self) -> Result<(), matrix_sdk_base::StoreError> {
+        let store = self.client.state_store();
+        for room in store.load_rooms_with_unsent_requests().await? {
+            for request in store.load_send_queue_requests(&room).await? {
+                if request.error.as_ref().is_some_and(is_expired_token) {
+                    store
+                        .update_send_queue_request_status(&room, &request.transaction_id, None)
+                        .await?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Not part of the upstream SDK: the connection is back. What waits for a

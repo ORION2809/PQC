@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { cleaned, cleanVideo, isOnlySound, isPlaylist, kindOf, moves, plainName, safeType, saysMore, shownName, sizeOf, scaleFor } from '../src/pictures.ts'
+import { cleaned, cleanVideo, isOnlySound, isPlaylist, kindOf, moves, plainName, safeType, saysMore, shownName, sizeOf, scaleFor, unreadable } from '../src/pictures.ts'
 
 /** Three points wide and two high. All but the last two have PLACE written into them, and png, gif and webp move. */
 const PICTURES = {
@@ -207,4 +207,27 @@ test('a recording in a film’s file counts as sound', () => {
   assert.ok(isOnlySound(webm(2)))
   assert.ok(!isOnlySound(webm(1, 2)))
   assert.ok(!isOnlySound(new Uint8Array(20)))
+})
+
+test('A film loses the clock that its pictures count from, and the name of what packed them', () => {
+  const four = (...all) => { const out = Buffer.alloc(4 * all.length); all.forEach((one, at) => out.writeUInt32BE(one, 4 * at)); return out }
+  const hdlr = (kind) => box('hdlr', four(0, 0), kind, four(0, 0, 0))
+  const entry = Buffer.alloc(78); entry.write('\x0cMAKER OF IT', 42, 'latin1')
+  const pictures = box('trak', box('mdia', hdlr('vide'), box('minf', box('stbl', box('stsd', four(0, 1), box('avc1', entry))))))
+  const made = (size, count, place) => new Uint8Array(Buffer.concat([
+    box('ftyp', 'isom'), box('mdat', 'CLOCpictures'),
+    box('moov', pictures, box('trak', box('mdia', hdlr('tmcd'), box('minf', box('stbl', box('stsz', four(0, size, count)), box('stco', four(0, 1, place))))))),
+  ]))
+  const film = made(4, 1, 20), says = (words) => Buffer.from(film).includes(words)
+  assert.ok(says('CLOC') && says('MAKER'))
+  assert.ok(cleanVideo(film))
+  assert.ok(!says('CLOC') && !says('MAKER') && says('pictures') && says('avc1'))
+  for (const unclear of [made(4, 2, 20), made(8, 1, 20), made(4, 1, 1e6)]) assert.equal(cleanVideo(unclear), false)
+})
+
+test('Pictures and films that nothing here shows are known as such', () => {
+  const kind = (text) => unreadable(new Uint8Array(Buffer.from(text, 'latin1')))
+  for (const one of ['FUJIFILMCCD-RAW 0201', '\xff\x0a\x00\x00', '\0\0\0\x0cJXL \r\n\x87\n', '\0\0\0\x0cjP  \r\n\x87\n']) assert.equal(kind(one), 'image')
+  assert.equal(kind('RIFF\x10\0\0\0AVI LIST'), 'video')
+  for (const other of ['RIFF\x10\0\0\0WAVEfmt ', 'Hello there', '%PDF-1.7']) assert.equal(kind(other), null)
 })

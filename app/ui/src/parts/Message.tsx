@@ -34,6 +34,7 @@ const PROBLEMS: Record<string, string> = {
   someone_else: 'Not sent: this chat is for two, and someone else is in it now.',
   not_let_in: 'Not sent: someone is in this group whom nobody you know let in.',
   joined_since: 'Not sent: someone joined this group since you wrote it. “Try again” sends it to them, too, and everything else here that waits for the same reason.',
+  perhaps_sent: 'Not sent again: it may have gone out a day ago, and have been deleted since. “Try again” sends it now.',
   waited_long: 'Not sent: it has waited here for over a week. “Try again” sends it now, and everything else here that waits for the same reason.',
   contact_left: 'Not sent: they aren’t in this chat any more.',
   contact_blocked: 'Not sent: you blocked them.',
