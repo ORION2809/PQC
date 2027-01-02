@@ -34,7 +34,7 @@ use tokio::sync::{Mutex, MutexGuard, OwnedRwLockReadGuard, RwLock};
 use tracing::{Span, field::display, instrument, trace};
 
 use super::{CryptoStoreError, CryptoStoreWrapper};
-use crate::{Account, identities::DeviceData, olm::Session};
+use crate::{Account, identities::DeviceData, olm::Session, types::DeviceKeys};
 
 /// In-memory store for Olm Sessions.
 #[derive(Debug, Default, Clone)]
@@ -54,6 +54,18 @@ impl SessionStore {
     /// This is intended to be used when regenerating olm machines.
     pub async fn clear(&self) {
         self.entries.write().await.clear()
+    }
+
+    /// Our own device says something else of itself from now on.
+    pub(crate) async fn change_own_keys(&self, keys: &DeviceKeys) {
+        #[cfg(feature = "post-quantum")]
+        let keys = &keys.clone().without_certificate();
+        let all: Vec<_> = self.entries.read().await.values().cloned().collect();
+        for sessions in all {
+            for session in sessions.lock().await.iter_mut() {
+                session.our_device_keys = keys.clone();
+            }
+        }
     }
 
     /// Add a session to the store.

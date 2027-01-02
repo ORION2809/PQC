@@ -5,7 +5,7 @@ import { travelled } from './format'
 import { CallLayer } from './screens/Call'
 import { Home } from './screens/Home'
 import { Approve, Closed, Damaged, Lock, Recovery, SignInAgain, Welcome } from './screens/Start'
-import { BlockedBefore, NewDevices } from './screens/Settings'
+import { BlockedBefore, NewDevices, useAskFirst } from './screens/Settings'
 import { VerificationDialog } from './screens/Verify'
 import { Button, Confirm, Dialog, Mark, Toasts } from './parts/basics'
 import { Boundary, Failed } from './parts/Boundary'
@@ -73,15 +73,19 @@ function ReadAlong() {
   const server = useStore(readAlong)
   const phase = usePart(app, (now) => now.phase)
   const calling = usePart(call, (now) => now?.small === false)
+  const [field, askFirst] = useAskFirst()
   // Nobody decides that on the lock screen.
   if (!server || calling || ['locked', 'closed', 'damaged', 'starting'].includes(phase)) return null
-  return (
+  return field || (
     <Confirm sudden title="Let somebody on the way read along?" action="Connect anyway" danger onDone={async (yes) => {
       // Somebody pressed a notification, and nobody has read this yet.
       if (!yes && closedByApp()) return
-      if (yes) await attempt(run('app.let_read_along', { on: true, server }))
-      else refusedToday.add(server)
-      readAlong.set(null)
+      if (!yes) return (refusedToday.add(server), readAlong.set(null))
+      // Whoever holds the open app for a moment would read along from then on.
+      await askFirst('Let somebody on the way read along?', async (passcode) => {
+        await attempt(run('app.let_read_along', { on: true, server, passcode }))
+        readAlong.set(null)
+      }, 'Connect anyway')
     }}>
       <p>Something between this device and {server} opens the encrypted connection. That can be a company’s network, a virus scanner, or a server that made its certificate itself. Nacre doesn’t connect like this unless you say so.</p>
       <p>Whoever it is would see what the server sees: your password when you type it, names, and who writes to whom and when. They can’t read your messages or hear your calls, but with the password they could have your chats deleted. It holds until you sign out.</p>

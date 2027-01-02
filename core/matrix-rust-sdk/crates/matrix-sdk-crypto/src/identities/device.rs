@@ -69,7 +69,7 @@ use crate::{
 };
 #[cfg(feature = "post-quantum")]
 use crate::{
-    olm::{ONLY_FOR_READING, SessionProof},
+    olm::SessionProof,
     types::HYBRID_ONE_TIME_KEY_ALGORITHM,
 };
 
@@ -451,12 +451,18 @@ impl Device {
     pub async fn set_local_trust(&self, trust_state: LocalTrust) -> StoreResult<()> {
         self.inner.set_trust_state(trust_state);
 
-        let changes = Changes {
-            devices: DeviceChanges { changed: vec![self.inner.clone()], ..Default::default() },
-            ..Default::default()
+        // Not as in the upstream SDK, which writes back all that was known when this was looked
+        // up. Nor does it count for another device that has taken its place since.
+        let store = self.verification_machine.store.inner();
+        let _guard = store.identities_lock.lock().await;
+        let now = store.get_device(self.user_id(), self.device_id()).await?;
+        let Some(now) = now.filter(|now| now.keys() == self.keys()) else {
+            tracing::warn!("This device isn't there any more");
+            return Ok(());
         };
-
-        self.verification_machine.store.save_changes(changes).await
+        now.set_trust_state(trust_state);
+        let devices = DeviceChanges { changed: vec![now], ..Default::default() };
+        store.save_changes(Changes { devices, ..Default::default() }).await
     }
 
     /// Encrypt the given content for this `Device`.
@@ -755,6 +761,13 @@ impl Store {
         Ok(())
     }
 
+    /// Not part of the upstream SDK: whether a device may have keys from here.
+    /// One of the user's own may not as long as they haven't said that it's
+    /// theirs, see [`Store::share_only_with`].
+    pub async fn may_have_keys(&self, device: &DeviceData) -> StoreResult<bool> {
+        Ok(device.user_id() != self.user_id() || self.who_gets_room_keys().await?(device))
+    }
+
     /// Whether a device of the user's own gets room keys from here.
     pub(crate) async fn who_gets_room_keys(&self) -> StoreResult<impl Fn(&DeviceData) -> bool> {
         let saved = self.crypto_store().get_custom_value(SHARE_ONLY_WITH).await?;
@@ -956,8 +969,13 @@ impl DeviceData {
         }
     }
 
-    /// Find and return the most recently created Olm [`Session`] we are sharing
-    /// with this device and can use to send something.
+    /// Find and return the Olm [`Session`] that we're to send something over.
+    ///
+    /// Not part of the upstream SDK, which takes the one that was created last:
+    /// if both sides begin at the same time, each of them has another one for the
+    /// last. None of the two would ever change its direction then, and only
+    /// that brings new keys. So it's the one over which the other side wrote last,
+    /// unless there's a newer one that hasn't been used yet.
     pub(crate) async fn get_most_recent_session(
         &self,
         store: &CryptoStoreWrapper,
@@ -965,6 +983,19 @@ impl DeviceData {
         if let Some(sender_key) = self.curve25519_key() {
             if let Some(sessions) = store.get_sessions(&sender_key.to_base64()).await? {
                 let mut sessions = sessions.lock().await;
+                #[cfg(feature = "post-quantum")]
+                {
+                    let now = u64::from(MilliSecondsSinceUnixEpoch::now().get());
+                    // The clock was far ahead once. That one would stay the newest for as long.
+                    let if_past = |at: u64| if at > now + 3_600_000 { 0 } else { at };
+                    sessions.sort_by_key(|s| {
+                        // That's only known to the second. Within it a new one comes first.
+                        let created = u64::from(s.creation_time.get()) * 1000 + 999;
+                        let opened = if_past(s.last_opened());
+                        (if_past(created).max(opened), opened)
+                    });
+                }
+                #[cfg(not(feature = "post-quantum"))]
                 sessions.sort_by_key(|s| s.creation_time);
 
                 Ok(sessions.iter().rfind(|session| self.can_use(session)).cloned())
@@ -1292,7 +1323,7 @@ impl DeviceData {
     /// see `OlmMachine::send_over_new_sessions`.
     pub(crate) fn can_use(&self, _session: &Session) -> bool {
         #[cfg(feature = "post-quantum")]
-        return _session.creation_time != ONLY_FOR_READING
+        return !_session.is_only_for_reading()
             && _session.may_be_with(self)
             && (self.ml_dsa_signing_key().is_none()
                 || _session.proof_for(self) == SessionProof::MlDsa);

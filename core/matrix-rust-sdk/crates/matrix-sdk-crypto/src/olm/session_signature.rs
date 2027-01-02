@@ -35,6 +35,7 @@
 //! other.
 
 use ruma::{
+    MilliSecondsSinceUnixEpoch,
     OwnedDeviceId, OwnedUserId,
     events::AnyToDeviceEvent,
     serde::{JsonObject, Raw},
@@ -45,7 +46,7 @@ use vodozemac::{
     Ed25519PublicKey, LabelledMessage, MlDsa65PublicKey, MlDsa65SecretKey, MlDsa65Signature,
 };
 
-use super::Session;
+use super::{ONLY_FOR_READING, Session};
 use crate::{DeviceData, SignatureError, types::DeviceKeys};
 
 const SIGNATURE: &str = "io.github.orion2809.session_signature";
@@ -100,6 +101,13 @@ pub struct SessionTrust {
     with: Option<OtherSide>,
     /// The other side said that it knows it's us.
     other_is_sure: bool,
+    /// When the last message came over the session, in milliseconds since 1970. It
+    /// stands here because all copies of a session share this.
+    #[serde(default)]
+    opened: u64,
+    /// Nothing is sent over it any more.
+    #[serde(default)]
+    only_for_reading: bool,
 }
 
 /// The two fields of a message that are about its session.
@@ -113,7 +121,7 @@ struct Fields {
 
 impl SessionTrust {
     pub(super) fn new(proof: SessionProof) -> Self {
-        Self { proof, with: None, other_is_sure: false }
+        Self { proof, with: None, other_is_sure: false, opened: 0, only_for_reading: false }
     }
 }
 
@@ -128,6 +136,26 @@ pub(super) fn without_fields(message: Raw<AnyToDeviceEvent>) -> Raw<AnyToDeviceE
 }
 
 impl Session {
+    /// When the other side wrote over it the last time, as far as it came here.
+    pub(crate) fn last_opened(&self) -> u64 {
+        self.trust.read().opened
+    }
+
+    /// A copy of it that is saved later doesn't change that.
+    pub(crate) fn use_only_for_reading(&mut self) {
+        self.creation_time = ONLY_FOR_READING;
+        self.trust.write().only_for_reading = true;
+    }
+
+    /// Also those of which an app from before noted only the time.
+    pub(crate) fn is_only_for_reading(&self) -> bool {
+        self.creation_time == ONLY_FOR_READING || self.trust.read().only_for_reading
+    }
+
+    pub(super) fn was_opened_now(&self) {
+        self.trust.write().opened = MilliSecondsSinceUnixEpoch::now().get().into();
+    }
+
     /// What proves that the session is with the right device.
     #[cfg(test)]
     pub(crate) fn proof(&self) -> SessionProof {

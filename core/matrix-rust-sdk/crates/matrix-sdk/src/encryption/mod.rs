@@ -2215,9 +2215,15 @@ impl Encryption {
     /// sends with them could never be opened.
     #[cfg(feature = "post-quantum")]
     async fn use_up_one_time_keys(&self) {
-        if let Err(error) = self.claim_own_one_time_keys().await {
-            // Whoever gets one of them starts again later, as after any lost session.
-            warn!("The server may still have old one-time keys: {error}");
+        // The server could take its time for each of them, and the application waits for this.
+        let limit = std::time::Duration::from_secs(40);
+        let claimed =
+            matrix_sdk_common::timeout::timeout(self.claim_own_one_time_keys(), limit).await;
+        // Whoever gets one of them starts again later, as after any lost session.
+        match claimed {
+            Ok(Ok(())) => (),
+            Ok(Err(error)) => warn!("The server may still have old one-time keys: {error}"),
+            Err(_) => warn!("The server may still have old one-time keys: it takes too long"),
         }
     }
 
@@ -2227,11 +2233,16 @@ impl Encryption {
         let left = self.client.send(upload_keys::v3::Request::new()).await?.one_time_key_counts;
 
         for (algorithm, count) in left {
-            // A server has 50 of them, or it says something odd.
-            for _ in 0..u64::from(count).min(100) {
+            // A server has 50 of them, or it says something odd. One after the other they take
+            // too long on a slow line.
+            let claims = (0..u64::from(count).min(100)).map(|_| {
                 let keys = BTreeMap::from([(device.device_id().to_owned(), algorithm.clone())]);
                 let keys = BTreeMap::from([(device.user_id().to_owned(), keys)]);
-                self.client.send(claim_keys::v3::Request::new(keys)).await?;
+                self.client.send(claim_keys::v3::Request::new(keys)).into_future()
+            });
+            let mut claims = futures_util::stream::iter(claims).buffer_unordered(8);
+            while let Some(claimed) = claims.next().await {
+                claimed?;
             }
         }
         Ok(())
@@ -3244,12 +3255,13 @@ impl Encryption {
             #[cfg(feature = "post-quantum")]
             {
                 let now = olm.get_device(device.user_id(), device.device_id(), None).await?;
-                let is_the_same = now.is_some_and(|now| {
+                let is_the_same = now.as_ref().is_some_and(|now| {
                     !now.is_blacklisted()
                         && now.curve25519_key() == device.curve25519_key()
                         && now.ed25519_key() == device.ed25519_key()
                 });
-                if !is_the_same {
+                // Or nobody is sure any more that it's the user's.
+                if !is_the_same || !olm.store().may_have_keys(device).await? {
                     failures.push((device.user_id().to_owned(), device.device_id().to_owned()));
                     continue;
                 }
@@ -3369,10 +3381,44 @@ mod tests {
             encryption.encrypt_and_send_raw_to_device(vec![&laptop], "words", words, strategy).await
         };
         assert!(tell().await.unwrap().is_empty());
+        // The user hasn't said yet that it's theirs.
+        let olm = alice.olm_machine_for_testing().await;
+        let store = olm.as_ref().unwrap().store();
+        store.share_only_with(Some(&Default::default())).await.unwrap();
+        assert_eq!(tell().await.unwrap()[0].1, id);
+        store.share_only_with(None).await.unwrap();
+        assert!(tell().await.unwrap().is_empty());
         encryption.keep_out(&[id.to_owned()]).await.unwrap();
         let missed = tell().await.unwrap();
         assert_eq!(missed.len(), 1);
         assert_eq!(missed[0].1, id);
+    }
+
+    /// The server shows other keys for a device than when somebody looked.
+    #[cfg(all(feature = "post-quantum", feature = "experimental-send-custom-to-device"))]
+    #[async_test]
+    async fn test_a_device_with_other_keys_hears_nothing() {
+        use matrix_sdk_base::crypto::CollectStrategy;
+        use ruma::{device_id, serde::Raw};
+
+        use crate::test_utils::mocks::MatrixMockServer;
+
+        let server = MatrixMockServer::new().await;
+        server.mock_crypto_endpoints_preset().await;
+        server.mock_send_to_device().expect_any_access_token().ok().mount().await;
+        let (alice, bob) = server.set_up_alice_and_bob_for_encryption().await;
+        let id = device_id!("LAPTOP");
+        let _laptop = server.set_up_new_device_for_encryption(&alice, id, vec![&bob]).await;
+        let user = alice.user_id().unwrap();
+        let encryption = alice.encryption();
+        let theirs = matrix_sdk_base::crypto::OlmMachine::new(user, id).await;
+        let inner = theirs.get_device(user, id, None).await.unwrap().unwrap();
+        let laptop = crate::encryption::Device { inner, client: alice.clone() };
+        let words = Raw::new(&json!({ "a": 1 })).unwrap().cast_unchecked();
+        let strategy = CollectStrategy::AllDevices;
+        let missed =
+            encryption.encrypt_and_send_raw_to_device(vec![&laptop], "words", words, strategy).await;
+        assert_eq!(missed.unwrap()[0].1, id);
     }
 
     #[async_test]

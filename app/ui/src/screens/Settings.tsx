@@ -253,11 +253,14 @@ export function NewDevices() {
   const [later, setLater] = useState('')
   const signedIn = signIns.map((one) => one.id).join()
   const [laterToo, setLaterToo] = useState('')
+  // Nothing asks about it again after a “Yes”. Whoever brought the device along could hold this one for a moment, too.
+  const [field, askFirst] = useAskFirst()
   const [quiet] = useQuiet(phase === 'ready' && (which || waits || signedIn) ? which || signedIn || 'password' : null)
   const calling = usePart(call, (now) => now?.small === false)
   // A window that went because the account did would open again for the next one.
   useEffect(() => { if (phase !== 'ready' && phase !== 'locked') setPage(null) }, [phase])
   if (phase !== 'ready') return null
+  if (field) return field
   if (page) {
     return (
       <Dialog key={page} title={TITLES[page]} onClose={() => { setPage(null); setOfSignIns(false); setRemoves(false); if (closedByApp()) return; if (ofSignIns) setLaterToo(signedIn); else setLater(which) }} wide>
@@ -275,7 +278,7 @@ export function NewDevices() {
       <Dialog key={`in ${signedIn}`} sudden title="Did you sign in on another device?" onClose={() => closedByApp() || setLaterToo(signedIn)} footer={
         <>
           <Button look="plain" className="danger-text" onClick={() => { void answer(false); setOfSignIns(true); setRemoves(there); setPage('account') }}>No</Button>
-          <Button onClick={() => answer(true)}>Yes, that was me</Button>
+          <Button onClick={() => askFirst('Was that you?', () => answer(true), 'Yes, that was me')}>Yes, that was me</Button>
         </>
       }>
         {signIns.map((one) => <Row key={one.id} icon={Laptop} title={one.name || 'Unnamed device'} hint={`${one.gone ? 'Signed out since. Came' : 'New since'} ${exactly(one.at)} · ${one.read ? 'Was approved' : 'Not approved'}`} />)}
@@ -302,7 +305,7 @@ export function NewDevices() {
   if (cut.length) return (
     <Dialog key={`cut ${which}`} sudden title={one ? 'This device isn’t removed yet' : 'These devices aren’t removed yet'} footer={
       <>
-        <Button look="plain" onClick={() => attempt(run('trust.know_devices', { devices: added.map((device) => device.mark) }))}>Keep {one ? 'it' : 'them'}</Button>
+        <Button look="plain" onClick={() => askFirst(one ? 'Keep this device?' : 'Keep these devices?', () => attempt(run('trust.know_devices', { devices: added.map((device) => device.mark) })), 'Keep')}>Keep {one ? 'it' : 'them'}</Button>
         <Button look="main" onClick={() => setPage('devices')}>Remove {one ? 'it' : 'them'}</Button>
       </>
     }>
@@ -319,7 +322,7 @@ export function NewDevices() {
           setRemoves(false)
           setPage(there.length ? 'devices' : 'account')
         }}>No</Button>
-        <Button onClick={() => attempt(run('trust.know_devices', { devices: added.map((device) => device.mark) }))}>{one ? 'Yes, it’s mine' : 'Yes, they’re mine'}</Button>
+        <Button onClick={() => askFirst(one ? 'Is this device yours?' : 'Are these devices yours?', () => attempt(run('trust.know_devices', { devices: added.map((device) => device.mark) })), one ? 'Yes, it’s mine' : 'Yes, they’re mine')}>{one ? 'Yes, it’s mine' : 'Yes, they’re mine'}</Button>
       </>
     }>
       {added.map((device) => <Row key={device.mark} icon={Laptop} title={device.name || 'Unnamed device'} hint={`${device.gone ? 'Signed out since. Came' : 'New since'} ${exactly(device.at)} · Code ${device.code}`} />)}
@@ -359,6 +362,7 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
   const [renaming, setRenaming] = useState<Device | null>(null)
   const [approving, setApproving] = useState<string | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
+  const [field, askFirst] = useAskFirst()
   const newest = useRef(0)
   const load = useCallback(() => {
     const mine = ++newest.current
@@ -413,12 +417,13 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
           />
           <div className="card-actions">
             <Button look="plain" onClick={() => setRenaming(device)}>Rename</Button>
-            {waitsFor(device) && <Button look="plain" onClick={async () => { await attempt(waitsFor(device)!()); await load() }}>It’s mine</Button>}
+            {waitsFor(device) && <Button look="plain" onClick={() => askFirst(`Is ${device.name || 'this device'} yours?`, async () => { await attempt(waitsFor(device)!()); await load() }, 'It’s mine')}>It’s mine</Button>}
             {!device.this && !device.approved && <Button look="plain" busy={approving === device.id} onClick={async () => { setApproving(device.id); await attempt(run('trust.verify', { device: device.id })); setApproving(null) }}>Approve</Button>}
             {!device.this && <Button look="plain" className="danger-text" onClick={() => setRemoving(device)}>Remove</Button>}
           </div>
         </section>
       ))}
+      {field}
       {renaming && <OneField title="Rename device" label="Name" now={renaming.name ?? ''} most={60} action="Save" onDone={async (name) => {
         if (name !== null && !(await attempt(run('trust.rename_device', { device: renaming.id, name }).then(() => true)))) return
         // Another one can be open by now.
@@ -493,14 +498,17 @@ function OneField({ title, label, now = '', most, action, secret, danger, onDone
 
 /** Whoever holds the open app for a moment could make the lock weaker, and find it open later. So with app lock on it asks
  * for the passcode first. */
-function useAskFirst() {
+export function useAskFirst() {
   const on = useStore(app).has_passcode
-  const [asking, setAsking] = useState<null | { title: string; then: () => void }>(null)
-  const ask = (title: string, then: () => void) => (on ? setAsking({ title, then }) : then())
-  const field = asking && <OneField title={asking.title} label="Your passcode" action="Change" secret onDone={async (passcode) => {
+  type Then = (passcode?: string) => unknown
+  const [asking, setAsking] = useState<null | { title: string; action: string; then: Then }>(null)
+  // Of an account that isn’t here any more.
+  useEffect(() => { if (!on) setAsking(null) }, [on])
+  const ask = (title: string, then: Then, action = 'Change') => (on ? setAsking({ title, action, then }) : then())
+  const field = asking && <OneField title={asking.title} label="Your passcode" action={asking.action} secret onDone={async (passcode) => {
     if (passcode !== null) {
       if (!(await attempt(run('app.check_passcode', { passcode }).then(() => true)))) return
-      asking.then()
+      await asking.then(passcode)
     }
     setAsking(null)
   }} />
@@ -628,7 +636,7 @@ function NotificationsPage() {
         {window.NacreScreen && <Switch label="Stay connected" hint={`Messages and calls reach you while another app is open${locks ? ', until Nacre locks' : ''}. Android shows a small notice for it.`} on={(on || (now.on && rings)) && connected} disabled={!on && !(now.on && rings)} onChange={stayConnected.set} />}
       </section>
       <section className="card">
-        <Switch label="Read receipts" hint="Others see when you’ve read their messages. An answer shows it too, and that you’re writing shows either way. This holds on all your devices." on={receipts} onChange={chooseReceipts} />
+        <Switch label="Read receipts" hint="Others see when you’ve read their messages. An answer shows it too, and that you’re writing shows either way. This holds on all your devices." on={receipts} onChange={(on) => (on ? askFirst('Show others what you’ve read?', () => chooseReceipts(true)) : chooseReceipts(false))} />
       </section>
     </div>
   )

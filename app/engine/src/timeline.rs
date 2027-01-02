@@ -67,6 +67,9 @@ use crate::{
     trust::Keys,
 };
 
+/// So much later than now nobody has written anything.
+const CLOCK_WAS_AHEAD: u64 = 10_000;
+
 /// How long a message waits for the check of its readers' keys, and when the next one asks again.
 const KEYS_WAIT: Duration = Duration::from_secs(4);
 const KEYS_AGAIN: Duration = Duration::from_secs(30);
@@ -114,8 +117,41 @@ impl News {
         *self.since.lock().expect("not poisoned") = Some(Instant::now());
     }
 
+    /// The same right now.
+    pub(crate) async fn are_here(&self, client: &matrix_sdk::Client) -> bool {
+        self.look_for_a_break(client);
+        let since = *self.since.lock().expect("not poisoned");
+        let heard = tokio::time::timeout(Duration::ZERO, client.heard_after(since));
+        heard.await.is_ok()
+    }
+
+    /// The computer slept, and nobody has said so yet. The server answers at least every half a minute.
+    fn look_for_a_break(&self, client: &matrix_sdk::Client) {
+        let is_silent = client.is_silent_for_long();
+        let mut since = self.since.lock().expect("not poisoned");
+        // A break from before that nobody has looked at since ended with an answer before this one.
+        if is_silent {
+            *since = Some(Instant::now());
+        }
+    }
+
+    /// Without the news the server is asked who is in this chat, and with what devices. Says whether that's known now.
+    pub(crate) async fn ask_who_is_there(&self, room: &Room) -> bool {
+        if self.just_asked(room.room_id()) {
+            // That question may still be under way.
+            let _ = rooms::members(room).await;
+            return room.are_members_synced();
+        }
+        room.mark_members_missing();
+        // First the list: whoever is new on it can have a new device, too.
+        let _ = rooms::members(room).await;
+        let _ = room.mark_devices_unknown().await;
+        room.are_members_synced()
+    }
+
     /// Says whether this device knows what happened meanwhile.
     pub(crate) async fn wait(&self, client: &matrix_sdk::Client) -> bool {
+        self.look_for_a_break(client);
         let break_at = *self.since.lock().expect("not poisoned");
         let in_vain = *self.in_vain.lock().expect("not poisoned");
         // They can have come since a message waited in vain.
@@ -688,8 +724,7 @@ impl Engine {
                 let timeline = self.timeline(&active, &room).await?;
                 // Somebody who is blocked would see when the chat was opened, as often as they change their name there.
                 // And what was said on another device last counts, also before this page has heard of it.
-                let hush = crate::aside::receipts(&active.client).await;
-                let quietly = quietly || !matches!(hush, Ok(None | Some(true)));
+                let quietly = quietly || crate::aside::reads_in_silence(&active.client).await;
                 // Without read receipts nobody else hears of it. The person's own devices have to,
                 // or what was read would count as unread for ever.
                 let room = timeline.room();
@@ -1205,12 +1240,7 @@ impl Engine {
                     has_news = false;
                     // The news can take longer than the message. Then the server is asked who is in
                     // this chat, and with what devices, because these couldn't open it otherwise.
-                    if !active.news.just_asked(room.room_id()) {
-                        room.mark_members_missing();
-                        // First the list: whoever is new on it can have a new device, too.
-                        let _ = rooms::members(&room).await;
-                        let _ = room.mark_devices_unknown().await;
-                    }
+                    active.news.ask_who_is_there(&room).await;
                 }
                 // Another device deleted this chat, and it goes on. What waited here since before that isn't sent any
                 // more. It can only go once the queue has put it down.
@@ -1351,8 +1381,8 @@ impl Engine {
             agreed.get(message).cloned().unwrap_or_default()
         };
         // Whoever heard only that it waited for long hasn't heard yet that somebody joined.
-        let counts_from = |why: &str| written.max(agreed.get(why).copied().unwrap_or(0));
-        let (late_from, joined_from) = (counts_from(sent::WAITED), counts_from(sent::JOINED));
+        let counts_from = |why: &str, from: u64| from.max(agreed.get(why).copied().unwrap_or(0));
+        let late_from = counts_from(sent::WAITED, written);
         let (content, kind) = serialized_event.raw();
         let content = content.deserialize_as_unchecked::<Value>();
         // These are asked about in another way.
@@ -1376,11 +1406,20 @@ impl Engine {
         if is_for_two {
             return fine;
         }
-        match crate::let_in::has_somebody_joined_since(room, joined_from).await {
+        let now = crate::let_in::right_now();
+        // The clock was ahead, and the same connection that lets this go has set it right.
+        let from = match written > now + CLOCK_WAS_AHEAD {
+            true => sent::last_from_here(room).await,
+            false => written,
+        };
+        let joined_from = counts_from(sent::JOINED, from);
+        // Was it looked at here, or does it go by when the message was written?
+        let was_told = joined_from > from;
+        match crate::let_in::has_somebody_joined_since(room, joined_from, was_told).await {
             Ok(false) => fine,
             // The server took it already, and only the answer got lost.
             Ok(true) if sent::is_there_already(room, message).await => fine,
-            Ok(true) => Err(sent::JOINED.to_owned()),
+            Ok(true) => Err(sent::joined_by(now)),
             Err(error) => {
                 tracing::warn!("Who joined since a message was written isn't known: {error}");
                 Err(matrix_sdk::send_queue::TRY_AGAIN.to_owned())
@@ -2591,7 +2630,7 @@ fn problem(error: &matrix_sdk::Error) -> &'static str {
             // What the guard above said.
             Wedge::GenericApiError { msg } => REFUSED
                 .into_iter()
-                .find(|code| code == msg)
+                .find(|code| *code == sent::why_of(msg).0)
                 .unwrap_or("other"),
             _ => "other",
         },

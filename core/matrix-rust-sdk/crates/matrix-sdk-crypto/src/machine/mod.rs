@@ -1686,7 +1686,7 @@ impl OlmMachine {
                     continue;
                 };
                 for session in sessions.lock().await.iter_mut() {
-                    session.creation_time = crate::olm::ONLY_FOR_READING;
+                    session.use_only_for_reading();
                     changes.sessions.push(session.clone());
                 }
             }
@@ -2453,9 +2453,14 @@ impl OlmMachine {
             )
         }
 
-        let (events, changes) = self
+        #[cfg_attr(not(feature = "post-quantum"), allow(unused_mut))]
+        let (events, mut changes) = self
             .preprocess_sync_changes(&mut store_transaction, sync_changes, decryption_settings)
             .await?;
+        #[cfg(feature = "post-quantum")]
+        if !changes.sessions.is_empty() {
+            changes.account = Some(Arc::new(store_transaction.account().await?.pickle()));
+        }
 
         // Technically save_changes also does the same work, so if it's slow we
         // could refactor this to do it only once.

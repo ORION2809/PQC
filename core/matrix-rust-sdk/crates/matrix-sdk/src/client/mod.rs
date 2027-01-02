@@ -4927,6 +4927,14 @@ impl Client {
         (*self.inner.steady.lock().unwrap())?.until
     }
 
+    /// Whether the server hasn't answered for longer than it ever takes, or the
+    /// device slept. Nobody may have noticed that yet.
+    #[cfg(feature = "post-quantum")]
+    pub fn is_silent_for_long(&self) -> bool {
+        let steady = *self.inner.steady.lock().unwrap();
+        steady.is_some_and(|steady| !steady.goes_on(Instant::now(), SystemTime::now()))
+    }
+
     /// Ask this before every message, right where the room key is shared.
     ///
     /// The send queue can hold a message for a long time, and the room may

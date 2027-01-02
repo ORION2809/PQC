@@ -12944,6 +12944,41 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: seen.window > 0 || !seen.chat || !seen.details || !seen.then.chat || seen.then.details, seen }
     },
   },
+  // From here to B2099: what the security review found.
+  B2001: {
+    words: 'Somebody changes their message while another one looks for the chat to forward it to, and the new words go out in that person’s name',
+    async run({ ann, ben, pair, group }) {
+      const seen = {}, now = Date.now(), { page } = ann, dialog = page.getByRole('dialog', { name: 'Forward to' }), old = `at five ${now}`, other = `at nine ${now}`; await ann.enter(pair); await ben.enter(pair); await ask(ben, 'timeline.send', { room: pair, text: old, mentions: [] })
+      const event = await until(async () => (await ann.messages()).find((one) => one.text === old)?.event, 15_000); if (!event) return { there: null, seen: 'it didn’t come' }
+      await ann.menu(event, 'Forward'); await dialog.waitFor({ timeout: 5000 }); const sent = await ask(ben, 'timeline.edit', { room: pair, event, text: other, mentions: [] }); seen.edit = sent?.error ?? 'fine'; await page.locator('.message', { hasText: other }).last().waitFor({ state: 'attached', timeout: 15_000 })
+      await dialog.locator('.person').first().click(); await wait(2500); seen.toasts = (await ann.look()).toasts.map((one) => one.text); const all = []
+      for (const { id } of (await ann.rooms()).filter((one) => !one.invited)) if (id !== pair) all.push(...((await ask(ann, 'timeline.open', { room: id })).items ?? []).map((one) => one.text))
+      seen.went = all.filter((one) => [old, other].includes(one)); if (await dialog.count()) await page.keyboard.press('Escape'); await ann.home()
+      return { there: seen.edit !== 'fine' ? null : seen.went.includes(other) || !seen.toasts.some((one) => /changed meanwhile/.test(one)), seen }
+    },
+  },
+  B2002: {
+    words: '“I asked, they belong here” comes in where the text box was, and a press meant for that lets a stranger into the group',
+    async run({ ann, group }) {
+      const seen = {}, { page } = ann; await ann.home(); const lies = await tamper(ann, { 'rooms.strangers': { ok: { people: ['@eve:chat.test'], out: [], by: {} } }, 'rooms.they_belong': { hold: true } })
+      try {
+        await ann.enter(group).catch(() => {}); const button = page.getByRole('button', { name: /they belong here/ }), box = await until(() => button.boundingBox({ timeout: 200 }).catch(() => null), 15_000, 20); if (!box) return { there: null, seen: 'nobody asked' }
+        await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2); await wait(200); seen.early = await lies.held(); await wait(1500); await button.click(); await wait(300); seen.later = await lies.held()
+      } finally { await lies.honest(); await ann.home() }
+      return { there: seen.early ? true : seen.later ? false : null, seen }
+    },
+  },
+  B2003: {
+    words: 'In “Add people”, somebody who writes at that moment moves to the top, and whoever is added makes the others move up: the next press invites the wrong one',
+    async run({ ann, ben }, c) {
+      const seen = {}, now = Date.now() % 10000, { page } = ann, zoe = await c.add(`zoe${now}`, ['desktop']), [other] = zoe.gadgets, two = await c.together(ann.owner, [zoe]); await ask(ben, 'timeline.open', { room: two }).catch(() => {})
+      const room = (await ask(ann, 'rooms.start_group', { name: `Few ${now}`, people: [ben.user ?? ben.owner.user] })).room, rows = () => page.getByRole('dialog', { name: 'Add people' }).locator('.person small').allTextContents(); seen.room = Boolean(room); if (!room) return { there: null, seen }
+      const pair = (await ann.rooms()).find((one) => one.contact && one.id !== two && !one.invited)?.id; if (pair) await ask(ann, 'timeline.send', { room: pair, text: 'first', mentions: [] }); await wait(1500); await ann.enter(room); await ann.button('Chat details').first().click(); await page.locator('.details .row', { hasText: 'Add people' }).click(); await wait(1000)
+      seen.before = (await rows()).filter((one) => one.startsWith('@')); await ask(other, 'timeline.open', { room: two }); await ask(other, 'timeline.send', { room: two, text: 'now', mentions: [] }); await until(async () => (await ann.rooms())[0]?.id === two, 15_000); await wait(800); seen.after = (await rows()).filter((one) => one.startsWith('@'))
+      await page.getByRole('dialog', { name: 'Add people' }).locator('.person').first().click(); await page.getByText('Invited', { exact: true }).waitFor({ timeout: 15_000 }).catch(() => {}); await wait(2500); seen.added = (await rows()).filter((one) => one.startsWith('@')); await page.keyboard.press('Escape'); await ann.home()
+      return { there: seen.before.length < 2 ? null : [seen.after, seen.added].some((one) => String(one) !== String(seen.before)), seen }
+    },
+  },
   B1702: {
     words: 'On the page for a new recovery key Android’s “back” does nothing, twice, if a chat was open before',
     async run({ ben, pair }) {

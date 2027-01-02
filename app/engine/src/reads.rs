@@ -219,7 +219,7 @@ impl Reads {
     /// hears of it a moment after it's back.
     pub(crate) fn has_heard(&self) -> bool {
         let online = self.online.lock().expect("not poisoned");
-        online.is_none_or(|since| since.elapsed() > FIRST_NEWS)
+        online.is_some_and(|since| since.elapsed() > FIRST_NEWS)
     }
 
     pub(crate) fn marks(&self, room: &RoomId) -> (u64, bool) {
@@ -406,11 +406,13 @@ impl Engine {
         }
         // Another device can have switched the receipts off meanwhile, and that comes with the first answers.
         // So does a mark that was made there after this.
+        let mut hush = false;
         if waiting.values().any(|read| !read.quietly || read.marked) {
+            // A server that says nothing could hold back just that.
+            hush = !active.news.wait(&active.client).await;
             tokio::time::sleep(FIRST_NEWS).await;
         }
-        let hush = crate::aside::receipts(&active.client).await;
-        let hush = !matches!(hush, Ok(None | Some(true)));
+        let hush = hush || crate::aside::reads_in_silence(&active.client).await;
         let only: BTreeSet<_> = waiting.keys().cloned().collect();
         for (id, read) in waiting {
             // Each one can take a while, and they can have been switched off since.

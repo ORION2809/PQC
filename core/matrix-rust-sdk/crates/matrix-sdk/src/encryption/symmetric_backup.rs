@@ -818,13 +818,30 @@ impl SymmetricBackup {
         let olm = olm.as_ref().ok_or(crate::Error::NoOlmMachine)?;
         let name = name_of(&state.key);
         let result = if is_trusted {
-            olm.store().import_from_symmetric_backup(sessions, &version, &name).await?
+            let result = olm.store().import_from_symmetric_backup(sessions, &version, &name).await?;
+            self.look_once_more(&state, &name).await?;
+            result
         } else {
             olm.store().import_from_doubted_backup(sessions, &version, &name).await?
         };
         info!(imported = result.imported_count, total = result.total_count, "Backup restored");
         let there = backup.rooms.values().map(|room| room.sessions.len()).sum();
         Ok((result.imported_count, there))
+    }
+
+    /// It takes a while until all that came from there is saved. Whoever found out meanwhile that somebody else could
+    /// write to it looked only at what was here.
+    async fn look_once_more(&self, state: &State, name: &str) -> Result<()> {
+        let olm = self.client.olm_machine().await;
+        let olm = olm.as_ref().ok_or(crate::Error::NoOlmMachine)?;
+        // Whoever finds that out notes it first and looks then. So if it isn't noted by now, all of this is looked at.
+        // Not if only a newer backup has taken its place.
+        if !self.is_trusted(state).await?
+            && let Some(since) = olm.store().doubted_backup_since(name).await?
+        {
+            olm.store().doubt_senders_from_backup(name, since).await?;
+        }
+        Ok(())
     }
 
     /// Look for one room key that this device doesn't have, or only a later part
@@ -860,7 +877,10 @@ impl SymmetricBackup {
         let olm = self.client.olm_machine().await;
         let store = olm.as_ref().ok_or(crate::Error::NoOlmMachine)?.store();
         let result = if is_trusted {
-            store.import_from_symmetric_backup(vec![session], version, &name).await?
+            let result =
+                store.import_from_symmetric_backup(vec![session], version, &name).await?;
+            self.look_once_more(&state, &name).await?;
+            result
         } else {
             store.import_from_doubted_backup(vec![session], version, &name).await?
         };

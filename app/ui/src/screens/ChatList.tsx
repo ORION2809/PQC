@@ -159,7 +159,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
       )}
       <span className="unseen" role="status">{wanted && upToDate && found ? hits : ''}</span>
       <div className="list-scroll" onKeyDown={moveInList} onFocus={(event) => { had.current = { one: event.target, at: rowsOf(pane.current).indexOf(event.target) } }}>
-        {(wanted ? allInvites.filter(isWanted) : invites).map((room) => <Invite key={`${room.id} ${room.inviter?.user_id}`} room={room} onDecline={() => {
+        {(wanted ? allInvites.filter(isWanted) : invites).map((room) => <Invite key={`${room.id} ${room.inviter?.user_id} ${room.direct} ${room.direct || room.name}`} room={room} onDecline={() => {
           const { user_id, name } = room.inviter ?? {}
           if (!user_id) return
           // Another try with the same one doesn't count, but one that went and came back does.
@@ -399,7 +399,7 @@ function Invite({ room, onDecline }: { room: RoomSummary; onDecline: () => void 
             if (early) return
             setBusy('yes')
             const waits = stillWaits()
-            if ((await attempt(run('rooms.accept', { room: room.id, from: room.inviter?.user_id, seen: true }))) && waits()) void openChat(room.id)
+            if ((await attempt(run('rooms.accept', { room: room.id, from: room.inviter?.user_id, seen: true, direct: room.direct }))) && waits()) void openChat(room.id)
             setBusy(null)
           }}><Check size={16} aria-hidden /> Accept</Button>
         </div>

@@ -21,7 +21,7 @@ use matrix_sdk::{
     encryption::identities::Device,
     event_cache::Deletion,
     ruma::{
-        MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedRoomId, OwnedUserId, RoomId, UserId,
+        MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedRoomId, OwnedUserId, RoomId, UInt, UserId,
         events::AnyToDeviceEventContent, serde::Raw,
     },
 };
@@ -531,6 +531,41 @@ async fn who_is_out(client: &Client) -> Result<Vec<Known>> {
         ..Known::default()
     });
     Ok(parts.collect())
+}
+
+/// The same for a message that has to say something else as well: whom the user removed here, then those in `first`,
+/// and then the newest, as far as they fit.
+pub(crate) async fn who_is_out_in_short(
+    client: &Client,
+    first: &BTreeSet<String>,
+) -> Result<(Out, Out, BTreeSet<OwnedDeviceId>)> {
+    let (out, since) = devices::who_is_out(client).await?;
+    let here = devices::removed_here(client).await?;
+    let out = in_short(out, &here, first);
+    let (since, here) = (of_these(&since, &out), removed_here(&here, &out));
+    Ok((out, since, here))
+}
+
+type Out = BTreeMap<OwnedDeviceId, u64>;
+
+fn in_short(out: Out, here: &BTreeSet<OwnedDeviceId>, first: &BTreeSet<String>) -> Out {
+    const BYTES: usize = 5_000;
+    let mut out: Vec<_> = out.into_iter().collect();
+    out.sort_by_key(|(id, at)| {
+        (
+            !here.contains(id),
+            !first.contains(id.as_str()),
+            u64::MAX - at,
+        )
+    });
+    let mut left = BYTES;
+    out.retain(|(id, _)| {
+        let takes = id.as_str().len() + 20;
+        let fits = takes <= left;
+        left -= if fits { takes } else { 0 };
+        fits
+    });
+    out.into_iter().collect()
 }
 
 fn removed_here(
@@ -1767,20 +1802,21 @@ fn take_in_people(all: &mut Told, by: &str, said: u64, more: People, now: u64) {
 /// These devices of the user were removed, each at its time by the server's clock. What they have said since then
 /// doesn't count, nor what the others have from them. The others hear what this one knows without that.
 pub(crate) async fn doubt(client: &Client, out: &BTreeMap<String, u64>) -> Result<()> {
+    let _turn = COMPARES.lock().await;
     let mut who = BTreeSet::new();
     change_told(client, |all| who = forget(all, out)).await?;
     for user in &who {
         note_about(client, user).await?;
     }
     // First what they said before. If the app is closed here, that is known already.
-    compare(client, &Vec::from_iter(who.clone())).await?;
+    compare_now(client, &Vec::from_iter(who.clone())).await?;
     let more = client.encryption().doubt_told(out).await;
     who.extend(more.map_err(internal)?);
     if who.is_empty() {
         return Ok(());
     }
     tracing::info!("A removed device had said who {} people are", who.len());
-    compare(client, &Vec::from_iter(who.clone())).await?;
+    compare_now(client, &Vec::from_iter(who.clone())).await?;
     for user in &who {
         note_about(client, user).await?;
     }
@@ -1816,6 +1852,15 @@ fn is_from(by: &str, word: &Word, out: &BTreeMap<String, u64>) -> bool {
 /// somebody new, whom the user hasn't accepted. To be called when either comes: what the other one knows, or
 /// what the server shows.
 pub(crate) async fn compare(client: &Client, people: &[OwnedUserId]) -> Result<()> {
+    let _turn = COMPARES.lock().await;
+    compare_now(client, people).await
+}
+
+/// From reading what the other devices said until the last of it is taken in. Otherwise what a removed one had said
+/// would be back right after it was taken out, and the server chooses the moment.
+static COMPARES: Mutex<()> = Mutex::const_new(());
+
+async fn compare_now(client: &Client, people: &[OwnedUserId]) -> Result<()> {
     let told = told(client).await?;
     let (mut known, mut known_better) = (Vec::new(), Vec::new());
     for user in people {
@@ -1898,6 +1943,12 @@ async fn hear(active: &Active, message: ToDeviceMessage) -> Result<News> {
         tracing::error!("It isn't noted what another device said of a comparison: {error}");
         Vec::new()
     });
+    // Until the words are taken in, or this device could be removed meanwhile, and nobody would take them out again.
+    let turn = COMPARES.lock().await;
+    let user = client.user_id().expect("signed in");
+    if devices::is_out(client, user, by.device_id()).await {
+        return Ok(news);
+    }
     if known.people.values().any(|one| !one.through.is_empty()) {
         // The one that says it may not have heard yet that one of them was removed. And what it has from
         // here alone is nothing new.
@@ -1917,8 +1968,9 @@ async fn hear(active: &Active, message: ToDeviceMessage) -> Result<News> {
         let said = said.min(there);
         let change = |all: &mut Told| take_in_people(all, from, said, known.people, there);
         change_told(client, change).await?;
-        compare(client, &people).await?;
+        compare_now(client, &people).await?;
     }
+    drop(turn);
     let by_whom = devices::mark(&by);
     let mut out = known.out;
     // Whoever has it could say that it's out only since now. No device says that about itself.
@@ -1970,7 +2022,12 @@ async fn hear(active: &Active, message: ToDeviceMessage) -> Result<News> {
         news.gone = true;
     }
     if let Some(cache) = client.event_cache() {
-        for (room, deletions) in known.deletions {
+        // Only the newest are kept. With times from days to come a few hundred made-up ones would push out all others.
+        let latest = MilliSecondsSinceUnixEpoch(UInt::new_saturating(crate::clock::words_until()));
+        for (room, mut deletions) in known.deletions {
+            deletions
+                .iter_mut()
+                .for_each(|one| one.at = one.at.min(latest));
             let Some(room) = client.get_room(&room) else {
                 keep_for_later(client, room, deletions).await?;
                 continue;
@@ -2157,7 +2214,7 @@ impl Engine {
                             engine.emit("trust.identities", json!({ "people": news.people }));
                         }
                         if news.gone {
-                            engine.look_for_deleted(&active).await;
+                            active.look_gone.notify_one();
                         }
                     }
                     Err(error) => {
@@ -2311,6 +2368,24 @@ mod tests {
         (to_ask.tries, to_ask.at) = (ASKS, Some(at(50)));
         to_ask.ask_again(at(51));
         assert_eq!((to_ask.tries, to_ask.again), (0, 1));
+    }
+
+    /// In a message that is about something else there isn't room for all of them.
+    #[test]
+    fn the_most_important_ones_come_first_where_little_fits() {
+        let id = |name: String| OwnedDeviceId::from(name.as_str());
+        let mut out: super::Out = (0..400)
+            .map(|one| (id(format!("{one:0>100}")), 1_000 + one))
+            .collect();
+        out.extend([(id("HERE".into()), 1), (id("HADIT".into()), 2)]);
+        let here = BTreeSet::from([id("HERE".into())]);
+        let first = BTreeSet::from(["HADIT".to_owned()]);
+        let short = super::in_short(out, &here, &first);
+        assert!(short.contains_key(&id("HERE".into())) && short.contains_key(&id("HADIT".into())));
+        assert!(short.contains_key(&id(format!("{:0>100}", 399))));
+        assert!(short.len() < 45, "{}", short.len());
+        let few = super::Out::from([(id("ONE".into()), 7)]);
+        assert_eq!(super::in_short(few.clone(), &here, &first), few);
     }
 
     #[test]

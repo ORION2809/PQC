@@ -266,7 +266,7 @@ function OpenChat({ room }: { room: RoomSummary }) {
         ) : changed.length > 0 ? (
           <Changed key={changed[0].user + changed[0].identity} people={changed} nameOf={nameOf} />
         ) : strangers.length > 0 ? (
-          <Strangers room={room.id} people={strangers} out={takenOut} by={invitedBy} nameOf={nameOf} mayRemove={!!info?.can.remove} />
+          <Strangers key={[...strangers, '', ...takenOut].join()} room={room.id} people={strangers} out={takenOut} by={invitedBy} nameOf={nameOf} mayRemove={!!info?.can.remove} />
         ) : !room.encrypted ? (
           <p ref={measured} className="blocked">This chat isn’t encrypted, so Nacre doesn’t send anything to it.</p>
         ) : keys.nobody ? (
@@ -488,6 +488,8 @@ function useActs() {
 
 function Strangers({ room, people, out, by, nameOf, mayRemove }: { room: string; people: string[]; out: string[]; by: Record<string, string>; nameOf: (user: string) => string; mayRemove: boolean }) {
   const { busy, act } = useActs()
+  // It comes in where the text box was, and with somebody else in it it's another question.
+  const early = useEarly(true)
   const names = people.map((user) => `${nameOf(user)} (${user})`).join(', ')
   const one = people.length === 1
   // Without a connection each of them is out here all the same, and it's said once.
@@ -509,7 +511,7 @@ function Strangers({ room, people, out, by, nameOf, mayRemove }: { room: string;
       <div>
         <b>{wereIn ? `${names} ${one ? 'isn’t' : 'aren’t'} in this group any more.` : `Nobody you know let ${names} into this group.`}</b>
         {wereIn ? <p>{one ? 'They were' : 'They were all'} taken out or left, but the server still shows them here. That can be over in a moment. Nothing is sent until it is, or until you decide. Only say that they belong here if someone from the group told you so in person or on the phone.</p> : <p>The server says that {one ? 'they’re' : 'they are all'} in it, but no member’s app confirms it, or their own app said that they left. It would also look like this if the server had put someone in. {hosts && `The server says that ${hosts} invited them. `}Nothing is sent until you decide. Ask someone from the group in person or on the phone.</p>}
-        <div className="pair">
+        <div className="pair" inert={early}>
           <Button busy={busy === 'say'} onClick={() => act('say', [run('rooms.they_belong', { room, people })])}>I asked, {one ? 'they belong' : 'they all belong'} here</Button>
           {mayRemove && <Button look="main" busy={busy === 'do'} onClick={() => act('do', [removeAll()])}>Remove {one ? 'them' : 'them all'}</Button>}
         </div>

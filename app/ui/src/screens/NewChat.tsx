@@ -20,13 +20,16 @@ export function usePeople(query: string, without: Person[] = []) {
   /** Who else “@ann” can be, next to an Anna who stands there. */
   const [other, setOther] = useState<string | null>(null)
   const known = useStore(rooms)
+  const order = useRef<string[]>([])
   const wanted = asWritten(query.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, ''))
   /** People there's a chat with already. Whoever has two chats with someone still knows one person. */
   const friends = () => {
     const people = new Map<string, Person>()
     for (const { contact, invited, name, avatar } of known ?? []) if (contact && !invited && !people.has(contact)) people.set(contact, { user_id: contact, name, avatar })
     for (const { user_id } of without) people.delete(user_id)
-    return [...people.values()]
+    // In the order of when the window opened. Otherwise whoever writes now takes the place of another one under the finger.
+    for (const id of people.keys()) if (!order.current.includes(id)) order.current.push(id)
+    return order.current.flatMap((id) => people.get(id) ?? [])
   }
   useEffect(() => {
     // Nobody writes to those whom they've blocked. Who looks for one by name finds them.

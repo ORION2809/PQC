@@ -2663,12 +2663,29 @@ mod tests {
                 )) if users == [bob.to_owned()]
             );
 
+            // The same for what goes to some of the devices, like the key of a call.
+            let split = async || {
+                let bobs = machine.store().get_device_data_for_user_filtered(bob).await.unwrap();
+                let all = bobs.into_values().collect();
+                let strategy = settings.sharing_strategy.clone();
+                crate::session_manager::split_devices_for_share_strategy(machine.store(), all, strategy).await
+            };
+            assert!(split().await.is_err_and(|error| matches!(
+                error,
+                crate::OlmError::SessionRecipientCollectionError(
+                    crate::SessionRecipientCollectionError::VerifiedUserChangedIdentity(_)
+                )
+            )));
+
             // Once the user accepts the new identity, sharing goes on.
             let identity = machine.get_identity(bob, None).await.unwrap().unwrap();
             identity.other().unwrap().pin_current_master_key().await.unwrap();
             let recipients =
                 share_test_session_and_collect_recipients(&machine, bob, &settings).await;
             assert_shared_with(recipients, bob, [device].into());
+            let (may, not) = split().await.unwrap();
+            assert_eq!(may.iter().map(|one| one.device_id()).collect::<Vec<_>>(), [device]);
+            assert!(not.iter().all(|(_, why)| *why == WithheldCode::Unverified));
         }
 
         /// Common helper for

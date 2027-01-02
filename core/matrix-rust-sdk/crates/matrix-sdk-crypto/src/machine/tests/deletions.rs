@@ -131,6 +131,12 @@ async fn test_only_the_person_can_sign_a_deletion() {
     .await;
     let forged = invented.sign_deletion(room, event, message.names.clone()).await.unwrap();
     assert!(!signed(bob(), room, event, &forged).await);
+    // And shows it to a new device of Bob's, which doesn't know yet who Bob is.
+    let new = OlmMachine::new(bob(), device_id!("NEW")).await;
+    let server = device(&invented_identity, device_id!("SERVER"), true).await;
+    show(&new, &invented_identity, &[server]).await;
+    assert!(new.get_identity(bob(), None).await.unwrap().is_some());
+    assert!(!new.is_deletion_signed(bob(), room, event, &message, &forged).await);
 
     // Alice accepts that Bob started over.
     let identity = machine.get_identity(bob(), None).await.unwrap().unwrap().other().unwrap();

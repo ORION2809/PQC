@@ -123,6 +123,8 @@ impl Session {
         let plaintext = String::from_utf8_lossy(&plaintext).to_string();
 
         self.last_use_time = SecondsSinceUnixEpoch::now();
+        #[cfg(feature = "post-quantum")]
+        self.was_opened_now();
 
         Ok(plaintext)
     }

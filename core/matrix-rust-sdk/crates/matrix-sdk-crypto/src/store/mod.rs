@@ -664,6 +664,25 @@ impl Store {
         StoreTransaction::new(self.clone()).await
     }
 
+    /// Not part of the upstream SDK: change what is known about a device, as it is now. What was
+    /// read a moment ago can have changed since, and is never to be written back.
+    ///
+    /// Says whether that device is there.
+    pub(crate) async fn change_device(
+        &self,
+        user: &UserId,
+        device: &DeviceId,
+        change: impl FnOnce(&mut DeviceData),
+    ) -> Result<bool> {
+        let store = self.crypto_store();
+        let _guard = store.identities_lock.lock().await;
+        let Some(mut device) = store.get_device(user, device).await? else { return Ok(false) };
+        change(&mut device);
+        let devices = DeviceChanges { changed: vec![device], ..Default::default() };
+        store.save_changes(Changes { devices, ..Default::default() }).await?;
+        Ok(true)
+    }
+
     pub(crate) async fn with_transaction<T>(
         &self,
         func: impl AsyncFnOnce(&mut StoreTransaction) -> Result<T, crate::OlmError>,
@@ -700,8 +719,14 @@ impl Store {
         self.inner.store.get_sessions(sender_key).await
     }
 
-    pub(crate) async fn save_changes(&self, changes: Changes) -> Result<()> {
-        self.inner.store.save_changes(changes).await
+    pub(crate) async fn save_changes(&self, mut changes: Changes) -> Result<()> {
+        let began = std::mem::take(&mut changes.began_sessions);
+        self.inner.store.save_changes(changes).await?;
+        for (user, device) in began {
+            let bump = |device: &mut DeviceData| device.olm_wedging_index.increment();
+            self.change_device(&user, &device, bump).await?;
+        }
+        Ok(())
     }
 
     /// Keep a session in memory only. Whoever calls this has to save it soon.

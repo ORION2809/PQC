@@ -23,7 +23,7 @@ Read `docs/DESIGN.md` first, then `docs/DECISIONS.md` and `docs/FEATURES.md`.
     (cd core/matrix-rust-sdk && cargo test -p matrix-sdk-crypto --lib)
 
     # Live, against a local Synapse with open registration
-    (cd app && NACRE_TEST_SERVER=http://127.0.0.1:8008 cargo test -p nacre-engine)
+    (cd app && NACRE_MUST_RUN=1 NACRE_TEST_SERVER=http://127.0.0.1:8008 NACRE_CALL_SERVICE=http://127.0.0.1:8090/_nacre/call/ticket cargo test -p nacre-engine)
     python3 tests/check_server_is_blind.py path/to/homeserver.db path/to/media_store
 
     # The whole app, see tests/ui/README.md

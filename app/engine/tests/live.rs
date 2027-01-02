@@ -29,7 +29,12 @@ const PASSWORD: &str = "correct horse battery 42";
 fn server() -> Option<String> {
     let server = std::env::var("NACRE_TEST_SERVER").ok();
     if server.is_none() {
+        // Where all of them have to run, nobody reads that one was skipped.
+        let must = std::env::var_os("NACRE_MUST_RUN").is_some();
+        assert!(!must, "NACRE_TEST_SERVER isn't set");
         eprintln!("NACRE_TEST_SERVER isn't set, so this test is skipped");
+    } else if std::env::var_os("NACRE_MUST_RUN").is_some() {
+        std::env::var("NACRE_CALL_SERVICE").expect("the tests of calls need it");
     }
     let _ = tracing_subscriber::fmt()
         .with_env_filter(

@@ -461,6 +461,32 @@ async fn a_server_far_away_needs_https() {
     }
 }
 
+/// Whoever has the old recovery key, and kept the backup that it opens, has the key that Bob writes with right now.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_recovery_key_begins_new_keys_in_every_chat() {
+    let Some(server) = server() else { return };
+    let ((alice, _, _), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let room = group(&alice, &[(&bob, &bob_id)]).await;
+    let hand = ByHand::new(&server, &bob_id).await;
+    let key_in_use = async |text: &str| {
+        let send = json!({ "room": room, "text": text });
+        bob.run("timeline.send", send).await;
+        alice.sees(&room, text).await;
+        let path = format!("rooms/{room}/messages?dir=b&limit=10");
+        let said = hand.ask("GET", &path, Value::Null).await;
+        let mut all = said["chunk"].as_array().unwrap().iter();
+        let last = all.find(|one| one["type"] == "m.room.encrypted" && one["sender"] == *bob_id);
+        last.unwrap()["content"]["session_id"].clone()
+    };
+    let first = key_in_use("One").await;
+    assert_eq!(key_in_use("Two").await, first);
+    bob.run("account.prove", json!({ "password": PASSWORD }))
+        .await;
+    bob.run("trust.create_recovery", json!({})).await;
+    assert_ne!(key_in_use("Three").await, first);
+}
+
 /// Someone may have taken their place. Until the user has looked, neither calls the other.
 /// Needs `NACRE_CALL_SERVICE` as well.
 #[tokio::test(flavor = "multi_thread")]
@@ -1070,7 +1096,11 @@ async fn a_false_invitation_brings_nobody_back() {
     let other = json!({ "room": room, "from": alice_id });
     let error = bob.engine.dispatch("rooms.accept", other).await;
     assert_eq!(error.unwrap_err().code, "invitation_changed");
-    let accept = json!({ "room": room, "from": carol_id });
+    // It was shown as a chat for two.
+    let other = json!({ "room": room, "from": carol_id, "direct": true });
+    let error = bob.engine.dispatch("rooms.accept", other).await;
+    assert_eq!(error.unwrap_err().code, "invitation_changed");
+    let accept = json!({ "room": room, "from": carol_id, "direct": false });
     bob.run("rooms.accept", accept).await;
     to_bob.be_honest();
     bob.until("who is there", "rooms.strangers", args, |said| {

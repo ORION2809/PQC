@@ -1894,6 +1894,22 @@ mod tests {
         let theirs =
             sign_words(user, room, words, &their_master, &their_self_signing).unwrap();
         assert_ne!(signed_by(&theirs).unwrap(), real);
+        // The fingerprint names her master key alone. So they could put that beside a self-signing key of their own.
+        let her_master = alice.certificate().master.clone();
+        let identity = identity_statement(
+            user,
+            (&master.public_key(), &her_master),
+            (&self_signing.public_key(), their_self_signing.ml_dsa.public_key()),
+        );
+        let borrowed = SignedWords {
+            master: her_master,
+            self_signing: their_self_signing.ml_dsa.public_key().clone(),
+            identity: their_master.sign(&identity).unwrap(),
+            words: their_self_signing
+                .sign(&words_statement(user, &identity, room, words))
+                .unwrap(),
+        };
+        assert_eq!(signed_by(&base64_encode(borrowed.to_bytes())), None);
         // Nor can they put their words under the part that names her.
         let words_only = |text: &str| {
             let bytes = base64_decode(text).unwrap();

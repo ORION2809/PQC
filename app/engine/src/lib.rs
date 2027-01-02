@@ -151,6 +151,8 @@ pub(crate) struct Active {
     pub news: timeline::News,
     /// When a check of people's keys last took too long.
     pub key_check: std::sync::Mutex<Option<Instant>>,
+    /// A device of this user said that chats are gone.
+    pub look_gone: Arc<tokio::sync::Notify>,
     pub endings: Arc<disappearing::Endings>,
     /// The chats in which something should have gone from here, and it didn't work.
     pub not_done: std::sync::Mutex<std::collections::BTreeSet<OwnedRoomId>>,
@@ -387,6 +389,8 @@ impl Engine {
         // On the heap: these futures are too big for a phone thread's stack.
         Ok(match area {
             "account" | "app" => Box::pin(self.account_command(command, args)).await?,
+            // Nor does it lie on top of all that the others need.
+            "rooms" if command == "rooms.leave" => Box::pin(self.leave_room(args)).await?,
             "rooms" | "people" => Box::pin(self.rooms_command(command, args)).await?,
             "timeline" | "media" => Box::pin(self.timeline_command(command, args)).await?,
             "calls" => Box::pin(self.calls_command(command, args)).await?,

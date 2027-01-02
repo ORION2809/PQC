@@ -19,6 +19,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
+    sync::Arc,
     time::Duration,
 };
 
@@ -41,8 +42,8 @@ use crate::types::events::secret_push::SecretPushContent;
 use crate::{
     Account, Device, DeviceData, GossippedSecret, Session, UserIdentity, UserIdentityData,
     olm::{
-        InboundGroupSession, OlmMessageHash, OutboundGroupSession, PrivateCrossSigningIdentity,
-        SenderData,
+        InboundGroupSession, OlmMessageHash, OutboundGroupSession, PickledAccount,
+        PrivateCrossSigningIdentity, SenderData,
     },
     types::{
         EventEncryptionAlgorithm,
@@ -81,6 +82,15 @@ pub struct Changes {
     pub backup_decryption_key: Option<BackupDecryptionKey>,
     pub dehydrated_device_pickle_key: Option<DehydratedDeviceKey>,
     pub sessions: Vec<Session>,
+    /// Not part of the upstream SDK: our account without the one-time keys with
+    /// which these sessions began. The SQLite store saves them together, or the
+    /// keys could stay when the app is closed in between, and open the first
+    /// messages of these sessions once more.
+    pub account: Option<Arc<PickledAccount>>,
+    /// Not part of the upstream SDK: devices that began a new session with us.
+    /// That's noted with what is known about them once the rest is saved, and not
+    /// with what was known when their message came.
+    pub began_sessions: Vec<(OwnedUserId, OwnedDeviceId)>,
     /// Not part of the upstream SDK: sessions that are to be deleted.
     pub forgotten_sessions: Vec<Session>,
     pub message_hashes: Vec<OlmMessageHash>,
@@ -176,6 +186,8 @@ impl Changes {
             && self.backup_decryption_key.is_none()
             && self.dehydrated_device_pickle_key.is_none()
             && self.sessions.is_empty()
+            && self.account.is_none()
+            && self.began_sessions.is_empty()
             && self.forgotten_sessions.is_empty()
             && self.message_hashes.is_empty()
             && self.inbound_group_sessions.is_empty()

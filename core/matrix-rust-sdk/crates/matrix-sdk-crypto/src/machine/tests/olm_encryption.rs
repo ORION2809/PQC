@@ -26,22 +26,23 @@ use ruma::{
     canonical_json::to_canonical_value,
     device_id,
     events::{AnyToDeviceEvent, dummy::ToDeviceDummyEventContent},
-    user_id,
+    uint, user_id,
 };
 use serde_json::json;
 use strass::assert_let;
 use vodozemac::Ed25519SecretKey;
 
 use crate::{
-    DecryptionSettings, DeviceData, OlmMachine, TrustRequirement,
+    CollectStrategy, DecryptionSettings, DeviceData, OlmMachine, TrustRequirement,
     machine::{
         test_helpers::{
             create_session, get_machine_pair, get_machine_pair_with_session,
             get_machine_pair_with_setup_sessions_test_helper,
+            receive_encrypted_to_device_test_helper,
         },
         tests::{self, megolm_sender_data::receive_to_device_event},
     },
-    olm::utility::SignJson,
+    olm::{SessionType, note_used_session, utility::SignJson},
     store::types::Changes,
     types::{DeviceKeys, events::ToDeviceEvent},
 };
@@ -314,4 +315,147 @@ async fn test_decrypt_to_device_message_with_unsigned_sender_keys() {
     assert_eq!(encrypted_event.get_field("type").unwrap(), Some("m.room.encrypted"));
 
     assert_eq!(utd_info.reason, ToDeviceUnableToDecryptReason::DecryptionFailure);
+}
+
+/// Not part of the upstream SDK: somebody passes on what was written to them, or writes in the name of somebody
+/// else.
+#[async_test]
+async fn test_what_is_for_or_from_somebody_else_isnt_opened() {
+    let user = tests::user_id();
+    let (alice, bob) =
+        get_machine_pair_with_setup_sessions_test_helper(tests::alice_id(), user, false).await;
+    let device = alice.get_device(bob.user_id(), bob.device_id(), None).await.unwrap().unwrap();
+    let mut session = device.get_most_recent_session().await.unwrap().unwrap();
+    let right = json!({
+        "sender": alice.user_id(),
+        "sender_device": alice.device_id(),
+        "keys": { "ed25519": alice.identity_keys().ed25519.to_base64() },
+        "recipient": bob.user_id(),
+        "recipient_keys": { "ed25519": bob.identity_keys().ed25519.to_base64() },
+        "type": "org.matrix.test",
+        "content": {"a": "b"},
+        "sender_device_keys": session.our_device_keys.clone(),
+    });
+    let settings =
+        DecryptionSettings { sender_device_trust_requirement: TrustRequirement::Untrusted };
+    let others = alice.identity_keys().ed25519.to_base64();
+    for (name, other, opens) in [
+        ("content", json!({ "a": "c" }), true),
+        ("sender", json!("@carol:example.org"), false),
+        ("recipient", json!("@carol:example.org"), false),
+        ("recipient_keys", json!({ "ed25519": others }), false),
+    ] {
+        let mut written = right.clone();
+        written[name] = other;
+        let secret = session.encrypt_helper(&written.to_string()).await.unwrap();
+        let event = ToDeviceEvent::new(
+            alice.user_id().to_owned(),
+            session.build_encrypted_event(secret, None).await.unwrap(),
+        );
+        let (events, _) = receive_to_device_event(&bob, &event, &settings).await;
+        let is_open = matches!(events.first(), Some(ProcessedToDeviceEvent::Decrypted { .. }));
+        assert_eq!(is_open, opens, "{name}");
+    }
+}
+
+/// Not part of the upstream SDK: each of two devices begins a session before the
+/// other one's has come. If each went on with its own, neither of the two would
+/// ever get new keys.
+#[cfg(feature = "post-quantum")]
+#[async_test]
+async fn test_two_who_begin_at_once_go_on_over_the_same_session() {
+    let (alice, bob, mut bobs_keys) =
+        get_machine_pair(tests::alice_id(), tests::user_id(), false).await;
+    let mut alices_keys = alice
+        .store()
+        .with_transaction(async |tr| {
+            let account = tr.account().await?;
+            account.generate_one_time_keys(1);
+            Ok(account.signed_one_time_keys())
+        })
+        .await
+        .unwrap();
+    for (one, other, keys) in
+        [(&alice, &bob, &mut bobs_keys), (&bob, &alice, &mut alices_keys)]
+    {
+        let (id, key) = keys.pop_first().unwrap();
+        create_session(one, other.user_id(), other.device_id(), id, key).await;
+    }
+
+    let writes = async |one: &OlmMachine, other: &OlmMachine| {
+        let device = one.get_device(other.user_id(), other.device_id(), None).await;
+        let device = device.unwrap().unwrap();
+        let session = device.get_most_recent_session().await.unwrap().unwrap();
+        let content = device
+            .encrypt_event_raw("m.test", &json!({}), CollectStrategy::AllDevices)
+            .await
+            .unwrap();
+        (session.session_id().to_owned(), content)
+    };
+    let settings = DecryptionSettings { sender_device_trust_requirement: TrustRequirement::Untrusted };
+    let comes = async |from: &OlmMachine, to: &OlmMachine, content| {
+        receive_encrypted_to_device_test_helper(from.user_id(), to, &settings, content).await;
+    };
+
+    // Both in the same second.
+    let now = SecondsSinceUnixEpoch::now();
+    for (one, other) in [(&alice, &bob), (&bob, &alice)] {
+        let key = other.identity_keys().curve25519.to_base64();
+        let sessions = one.store().get_sessions(&key).await.unwrap().unwrap();
+        sessions.lock().await[0].creation_time = now;
+    }
+
+    let (by_alice, hers) = writes(&alice, &bob).await;
+    let (by_bob, his) = writes(&bob, &alice).await;
+    assert_ne!(by_alice, by_bob);
+    comes(&alice, &bob, hers).await;
+    comes(&bob, &alice, his).await;
+
+    let (from_alice, next) = writes(&alice, &bob).await;
+    assert_eq!(from_alice, by_bob);
+    comes(&alice, &bob, next).await;
+    let (from_bob, _) = writes(&bob, &alice).await;
+    assert_eq!(from_bob, by_bob);
+
+    // One that is made to take the place of a broken one comes before both.
+    let (id, key) = bobs_keys.pop_first().unwrap();
+    create_session(&alice, bob.user_id(), bob.device_id(), id, key).await;
+    let all = alice.store().get_sessions(&bob.identity_keys().curve25519.to_base64()).await;
+    let all = all.unwrap().unwrap();
+    let newest = all.lock().await.last().map(|session| session.session_id().to_owned());
+    assert_eq!(Some(writes(&alice, &bob).await.0), newest);
+    // But not if the clock was ahead when it was made.
+    for session in all.lock().await.iter_mut().filter(|one| Some(one.session_id()) == newest.as_deref())
+    {
+        session.creation_time = SecondsSinceUnixEpoch(now.get() + uint!(5000));
+    }
+    assert_eq!(writes(&alice, &bob).await.0, by_bob);
+}
+
+/// Not part of the upstream SDK: what was known of a device when its message came
+/// isn't written back at the end of a long sync. Its owner can have started over
+/// by then, and it isn't trusted any more.
+#[cfg(feature = "post-quantum")]
+#[async_test]
+async fn test_a_new_session_writes_nothing_back_that_was_known_of_the_device() {
+    let (alice, bob) =
+        get_machine_pair_with_session(tests::alice_id(), tests::user_id(), false).await;
+    let get = async || {
+        let device = alice.store().get_device_data(bob.user_id(), bob.device_id()).await;
+        device.unwrap().unwrap()
+    };
+    let before = get().await.olm_wedging_index;
+    let key = bob.identity_keys().curve25519;
+    let sessions = alice.store().get_sessions(&key.to_base64()).await.unwrap().unwrap();
+    let session = sessions.lock().await[0].clone();
+
+    let mut changes = Changes::default();
+    note_used_session(alice.store(), bob.user_id(), SessionType::New(session), &mut changes)
+        .await
+        .unwrap();
+    assert!(changes.devices.is_empty());
+    assert_eq!(changes.sessions.len(), 1);
+    alice.store().save_changes(changes).await.unwrap();
+    // His room keys are sent to him again all the same.
+    assert!(before < get().await.olm_wedging_index);
 }

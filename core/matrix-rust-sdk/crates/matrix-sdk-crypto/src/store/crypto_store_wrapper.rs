@@ -119,6 +119,12 @@ impl CryptoStoreWrapper {
         }
     }
 
+    /// As they stand in the store, whatever is in memory.
+    #[cfg(test)]
+    pub(crate) async fn saved_sessions(&self, key: &vodozemac::Curve25519PublicKey) -> Vec<crate::Session> {
+        self.store.get_sessions(&key.to_base64()).await.unwrap().unwrap_or_default()
+    }
+
     /// Save the set of changes to the store.
     ///
     /// Also responsible for sending updates to the broadcast streams such as
@@ -168,14 +174,18 @@ impl CryptoStoreWrapper {
             .iter()
             .any(|d| d.user_id() == self.user_id && d.device_id() == self.device_id)
         {
-            // If our own device key changes, we need to clear the session cache
-            // because the sessions contain a copy of our device key.
-            self.sessions.clear().await;
-        } else {
-            // Otherwise add the sessions to the cache.
-            for session in &changes.sessions {
-                self.sessions.add(session.clone()).await;
+            // If our own device key changes, the sessions have to hear of it, because they contain a
+            // copy of it. The upstream SDK clears the cache. But one of them may have encrypted
+            // something a moment ago and not be saved yet: the same key would encrypt the next
+            // message, too.
+            for device in devices.changed.iter().filter(|device| {
+                device.user_id() == self.user_id && device.device_id() == self.device_id
+            }) {
+                self.sessions.change_own_keys(device.as_device_keys()).await;
             }
+        }
+        for session in &changes.sessions {
+            self.sessions.add(session.clone()).await;
         }
 
         self.store.save_changes(changes).await?;
@@ -508,33 +518,39 @@ impl Deref for CryptoStoreWrapper {
 mod test {
     use matrix_sdk_test::async_test;
     use ruma::user_id;
+    use vodozemac::olm::OlmMessage;
 
     use super::*;
     use crate::machine::test_helpers::get_machine_pair_with_setup_sessions_test_helper;
 
     #[async_test]
-    async fn test_cache_cleared_after_device_update() {
+    async fn test_sessions_stay_after_device_update() {
         let user_id = user_id!("@alice:example.com");
         let (first, second) =
             get_machine_pair_with_setup_sessions_test_helper(user_id, user_id, false).await;
 
         let sender_key = second.identity_keys().curve25519.to_base64();
+        let sessions = async || {
+            let sessions = first.store().inner.store.sessions.get(&sender_key).await;
+            let sessions = sessions.expect("We should have a session in the cache.");
+            sessions.lock().await[0].clone()
+        };
+        // Something is encrypted, and that isn't saved yet.
+        let index = |message| match message {
+            OlmMessage::Normal(message) => message.chain_index(),
+            OlmMessage::PreKey(message) => message.message().chain_index(),
+        };
+        let before = index(sessions().await.encrypt_helper("one").await.unwrap());
 
-        first
-            .store()
-            .inner
-            .store
-            .sessions
-            .get(&sender_key)
-            .await
-            .expect("We should have a session in the cache.");
-
-        let device_data = first
+        let mut device_data = first
             .get_device(user_id, first.device_id(), None)
             .await
             .unwrap()
             .expect("We should have access to our own device.")
             .inner;
+        let mut keys = device_data.as_device_keys().clone();
+        keys.algorithms.pop();
+        device_data.device_keys = keys.clone().into();
 
         // When we save a new version of our device keys
         first
@@ -546,10 +562,9 @@ mod test {
             .await
             .unwrap();
 
-        // Then the session is no longer in the cache
-        assert!(
-            first.store().inner.store.sessions.get(&sender_key).await.is_none(),
-            "The session should no longer be in the cache after our own device keys changed"
-        );
+        // Then the session says so, and doesn't use the same key again.
+        assert_eq!(sessions().await.our_device_keys.algorithms, keys.algorithms);
+        let after = index(sessions().await.encrypt_helper("two").await.unwrap());
+        assert_eq!(after, before + 1);
     }
 }

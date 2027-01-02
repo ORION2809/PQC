@@ -287,6 +287,16 @@ pub(crate) async fn receipts(client: &Client) -> Result<Option<bool>> {
     Ok(receipts_in(&book.list(clock::heard_at())))
 }
 
+/// Whether nobody else may hear what the user has read. Another device can have switched that off, and a new one hasn't
+/// heard it yet.
+pub(crate) async fn reads_in_silence(client: &Client) -> bool {
+    match receipts(client).await {
+        Ok(Some(on)) => !on,
+        Ok(None) => crate::own::is_being_told(client).await.unwrap_or(true),
+        Err(_) => true,
+    }
+}
+
 fn receipts_in(marks: &List) -> Option<bool> {
     marks.get(RECEIPTS_OFF).map(|off| !off.on)
 }

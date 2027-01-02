@@ -147,13 +147,15 @@ pub(crate) fn there_for_sure() -> Option<u64> {
 /// The latest time that the server's clock showed, and when that was.
 static LATEST: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
 const LATEST_KEY: &[u8] = b"nacre.clock.latest";
+/// For how many milliseconds both clocks have said that this one is wrong.
+const WRONG_KEY: &[u8] = b"nacre.clock.wrong";
 /// It isn't written down more often.
 const LATEST_EVERY: u64 = 5 * 60 * 1000;
 
 /// The time by the server's clock, for what is over once and for all then. A server could set its clock back,
 /// and what it kept for a day would be new again.
 pub(crate) fn there_at_least() -> u64 {
-    at_least(*LATEST.lock().expect("not poisoned")).max(there())
+    latest().max(there())
 }
 
 /// The latest time that the server has shown, and how long that has been. The clock here has no say in it.
@@ -164,7 +166,7 @@ pub(crate) fn latest() -> u64 {
 /// The time by the server's clock for when something came here, and up to when what others said isn't from days to
 /// come. Not the clock here alone, if that is wrong by days.
 pub(crate) fn heard_at() -> u64 {
-    at_least(*LATEST.lock().expect("not poisoned")).max(to_sign())
+    latest().max(to_sign())
 }
 
 /// For what is written down now and holds for days: by whichever clock is later. See [`surely_now`].
@@ -291,7 +293,15 @@ static AT_START: Mutex<u64> = Mutex::new(0);
 /// Whether this device's clock shows a time that was over long ago. The server alone can't bring that about: no
 /// time is believed that is later by so much, see [`told_for_sure`].
 fn was_set_back(now: u64, latest: u64) -> bool {
-    now.saturating_add(TOO_FAR as u64 + 60 * 60_000) < latest
+    now.saturating_add(TOO_FAR as u64 + A_DAY) < latest
+}
+
+const A_DAY: u64 = 24 * 60 * 60 * 1000;
+
+/// Whether the latest time is wrong by both clocks: the server showed one that was ahead. Nothing would ring any more, and
+/// what disappears would go at once.
+fn is_wrong(latest: u64, there: u64, now: u64) -> bool {
+    there > 0 && latest > now.max(there).saturating_add(TOO_FAR as u64)
 }
 
 fn note_latest(there: u64) -> u64 {
@@ -309,7 +319,23 @@ fn surely(ahead: Option<i64>) -> Option<i64> {
 /// device would take everyone else's words for older until then. So if the clock here is ahead of the
 /// server's by days, the server's counts: the earlier one can only make the words count for less.
 pub(crate) fn to_sign() -> u64 {
-    signed_at(now(), server_clock::ahead())
+    not_long_ago(signed_at(now(), server_clock::ahead()), now(), latest())
+}
+
+/// The server can't have something signed as if it were from last year, or somebody who is let in now would seem to have
+/// been there for long. Nor does the latest time that it has shown make it later than the clock here says.
+fn not_long_ago(time: u64, now: u64, latest: u64) -> u64 {
+    time.max(latest.saturating_sub(TOO_FAR as u64).min(now))
+}
+
+/// From when on a later word counts. The server can't make that tomorrow with one false time.
+pub(crate) fn to_sign_at_most() -> u64 {
+    to_sign().min(now().saturating_add_signed(usually_ahead()))
+}
+
+/// When somebody is let in or taken out. It can't be known better.
+pub(crate) fn of_who_is_in() -> u64 {
+    there_for_sure().map_or_else(to_sign, |there| not_long_ago(there, now(), latest()))
 }
 
 fn signed_at(now: u64, ahead: Option<i64>) -> u64 {
@@ -380,12 +406,36 @@ pub(crate) fn watch(active: &Arc<Active>) {
         let mut used = ahead();
         let mut told = server_clock::ahead();
         let mut latest_saved = 0;
+        let wrong = client.state_store().get_custom_value(WRONG_KEY).await;
+        let wrong = wrong.ok().flatten();
+        let mut wrong: u64 = wrong
+            .and_then(|wrong| serde_json::from_slice(&wrong).ok())
+            .unwrap_or(0);
         let mut before = (crate::disappearing::now(), Instant::now());
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
             let after = (crate::disappearing::now(), Instant::now());
-            let set_back = set_back(before.0, after.0, after.1.duration_since(before.1));
+            let ran = after.1.duration_since(before.1);
+            let set_back = set_back(before.0, after.0, ran);
             before = after;
+            if let Some(told) = server_clock::last_told() {
+                let there = at_least(Some(told));
+                let was = wrong;
+                wrong = match is_wrong(latest(), there, after.0) {
+                    true => wrong + ran.as_millis().min(60_000) as u64,
+                    false => 0,
+                };
+                if wrong >= A_WHILE.as_millis() as u64 {
+                    *LATEST.lock().expect("not poisoned") = Some((there, Instant::now()));
+                    *AT_START.lock().expect("not poisoned") = 0;
+                    (wrong, latest_saved) = (0, 0);
+                }
+                if wrong / LATEST_EVERY != was / LATEST_EVERY || (wrong == 0) != (was == 0) {
+                    let bytes = wrong.to_string().into_bytes();
+                    let store = client.state_store();
+                    let _ = store.set_custom_value_no_read(WRONG_KEY, bytes).await;
+                }
+            }
             if server_clock::last_told().is_some()
                 && let Some(latest) = told_for_sure().map(note_latest)
                 && latest.saturating_sub(latest_saved) >= LATEST_EVERY
@@ -481,7 +531,7 @@ mod tests {
             },
         );
         assert_eq!((then.at_most(now), then.at_least(now)), (1_000, 500));
-        let gap = TOO_FAR as u64 + 60 * 60_000;
+        let gap = TOO_FAR as u64 + A_DAY;
         assert!(was_set_back(1_000, 1_000 + gap + 1));
         assert!(!was_set_back(1_000, 1_000 + gap));
     }
@@ -555,6 +605,28 @@ mod tests {
         assert_eq!(for_rings(now, now + 20 * hour), now);
         // A ring from two days ago, and a server that says it was just now.
         assert!(for_rings(now - 48 * hour, now) > now - 48 * hour + 45_000);
+    }
+
+    #[test]
+    fn a_server_cant_have_something_signed_as_if_it_were_from_last_year() {
+        let (day, now) = (A_DAY, 20_000 * A_DAY);
+        let floor = now - TOO_FAR as u64;
+        assert_eq!(not_long_ago(now - 365 * day, now, now), floor);
+        assert_eq!(not_long_ago(now - 60_000, now, now), now - 60_000);
+        // A latest time that was wrong makes nothing later than now.
+        assert_eq!(not_long_ago(now - 60_000, now, now + 300 * day), now);
+        assert_eq!(not_long_ago(now, now, 0), now);
+    }
+
+    #[test]
+    fn a_latest_time_that_both_clocks_contradict_is_wrong() {
+        let (day, now) = (A_DAY, 20_000 * A_DAY);
+        assert!(is_wrong(now + 30 * day, now, now));
+        // Somebody has set the clock here back.
+        assert!(!is_wrong(now, now, now - 30 * day));
+        // Or the server's.
+        assert!(!is_wrong(now, now - 30 * day, now));
+        assert!(!is_wrong(now + day, now, now) && !is_wrong(now + 30 * day, 0, now));
     }
 
     #[test]

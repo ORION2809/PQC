@@ -238,12 +238,10 @@ impl GroupSessionManager {
 
         for (user_id, devices) in &no_olm {
             for device_id in devices {
-                let device = self.store.get_device(user_id, device_id).await;
+                let mark = |device: &mut DeviceData| device.mark_withheld_code_as_sent();
+                let is_there = self.store.change_device(user_id, device_id, mark).await;
 
-                if let Ok(Some(device)) = device {
-                    device.mark_withheld_code_as_sent();
-                    changes.devices.changed.push(device.inner);
-                } else {
+                if !matches!(is_there, Ok(true)) {
                     error!(
                         ?request_id,
                         "Marking to-device no olm as sent but device not found, might \

@@ -990,6 +990,39 @@ async fn those_who_stay_still_vouch_for_each_other() {
     carol.sees(&room, "Here I am").await;
 }
 
+/// Alice has read that somebody else becomes an admin when she goes.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_becomes_an_admin_whom_the_last_one_hasnt_read() {
+    let Some(server) = server() else { return };
+    let ((alice, _, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol")
+    );
+    let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
+    are_there(&[&alice, &bob, &carol], &room, 3).await;
+    let info = alice.run("rooms.info", json!({ "room": room })).await;
+    let heir = info["heir"].as_str().unwrap().to_owned();
+    let other = [bob_id.as_str(), carol_id.as_str()]
+        .into_iter()
+        .find(|one| *one != heir);
+    let leave = json!({ "room": room, "heir": other });
+    let error = alice.engine.dispatch("rooms.leave", leave).await;
+    let error = error.unwrap_err();
+    assert_eq!(error.code, "heir_changed");
+    assert!(error.to_string().contains(&heir), "{error}");
+    let leave = json!({ "room": room, "heir": heir });
+    alice.run("rooms.leave", leave).await;
+    let stays = if heir == *bob_id { &bob } else { &carol };
+    let args = json!({ "room": room });
+    stays
+        .until("that they're an admin", "rooms.info", args, |info| {
+            let mut all = info["people"].as_array().unwrap().iter();
+            all.any(|one| one["user_id"] == *heir && one["admin"] == true)
+        })
+        .await;
+}
+
 /// Carol has other keys, and Bob hasn't looked at that yet. So he doesn't tell the others that it's her.
 #[tokio::test(flavor = "multi_thread")]
 async fn nobody_vouches_for_a_change_they_havent_looked_at() {
@@ -1123,10 +1156,11 @@ async fn what_waited_because_of_a_stranger_goes_when_they_have_gone() {
 async fn what_waited_doesnt_go_to_somebody_who_joined_since() {
     let Some(server) = server() else { return };
     let line = Between::new(&server).await;
-    let ((alice, _, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+    let ((alice, _, _), (bob, bob_id, _), (carol, carol_id, _), (dave, dave_id, _)) = tokio::join!(
         register(&server, "alice"),
         register(&line.address, "bob"),
-        register(&server, "carol")
+        register(&server, "carol"),
+        register(&server, "dave")
     );
     let room = group(&alice, &[(&bob, &bob_id)]).await;
     line.set(|path| path.contains("/send/").then(|| (502, json!({}))));
@@ -1156,8 +1190,24 @@ async fn what_waited_doesnt_go_to_somebody_who_joined_since() {
     assert_eq!(says(&bob, &room, "Hello Carol").await, "fine");
     carol.sees(&room, "Hello Carol").await;
 
+    // Bob has read that somebody came in. That was Carol, and nobody has told him of Dave.
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    let invite = json!({ "room": room, "user": dave_id });
+    alice.run("rooms.invite", invite).await;
+    comes(&dave, &room).await;
+    are_there(&[&alice, &bob, &carol, &dave], &room, 4).await;
     let again = json!({ "room": room, "transaction": waiting(&chat) });
+    bob.run("timeline.retry", again.clone()).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    never_reads(&dave, &room, "About Carol").await;
+    never_reads(&carol, &room, "About Carol").await;
+    let open = json!({ "room": room });
+    bob.until("that both wait once more", "timeline.open", open, |chat| {
+        waiting(chat).is_some()
+    })
+    .await;
     bob.run("timeline.retry", again).await;
+    dave.sees(&room, "About Carol").await;
     carol.sees(&room, "About Carol").await;
     alice.sees(&room, "About Carol").await;
     // One press is enough for all that waited for this.

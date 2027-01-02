@@ -168,7 +168,16 @@ struct BackupKey {
     /// from the backup any more, also where nobody had heard of this key when that happened.
     #[serde(default)]
     with: BTreeSet<String>,
+    /// The devices that were removed, as in `own`. The server could hold that message back, and pass this one on:
+    /// what a removed device wrote into the backup before would go into the new one as if it were right.
+    #[serde(default)]
+    out: BTreeMap<OwnedDeviceId, u64>,
+    #[serde(default)]
+    out_since: BTreeMap<OwnedDeviceId, u64>,
+    #[serde(default)]
+    out_here: BTreeSet<OwnedDeviceId>,
 }
+
 #[derive(Clone)]
 pub(crate) enum Flow {
     Request(VerificationRequest),
@@ -247,6 +256,47 @@ struct FlowArg {
 
 const ALONE: &str = "The server shows no other approved device of yours. Use your recovery key.";
 
+/// The entry of the account with the key of the backup.
+const BACKUP_SECRET: &str = "io.github.orion2809.megolm_backup.v1";
+
+/// What is written from now on gets new keys. Those in use are in the backup from before already, and whoever has the old
+/// recovery key and a copy of that would go on reading with them for up to a day.
+async fn begin_new_keys(client: &Client) {
+    for room in client.joined_rooms() {
+        if let Err(error) = room.discard_room_key().await {
+            tracing::warn!("A key from before stays in use for now: {error}");
+        }
+    }
+}
+
+/// For which key of the backup this device has begun new keys.
+const BEGUN_FOR: &str = "nacre.keys.begun_for";
+
+/// The same, if the backup here has another key than the last time, however that came and also if the app was closed
+/// right after it.
+async fn begin_new_keys_if_due(client: &Client) {
+    if let Err(error) = begin_new_keys_for_another(client).await {
+        tracing::warn!("It isn't known whether new keys are due: {error}");
+    }
+}
+
+async fn begin_new_keys_for_another(client: &Client) -> Result<()> {
+    let Some(key) = client.encryption().symmetric_backup().key().await? else {
+        return Ok(());
+    };
+    let name = SymmetricBackup::name(&key).into_bytes();
+    let store = client.state_store();
+    let before = store.get_custom_value(BEGUN_FOR.as_bytes()).await?;
+    if before.as_ref() == Some(&name) {
+        return Ok(());
+    }
+    if before.is_some() {
+        begin_new_keys(client).await;
+    }
+    store.set_custom_value(BEGUN_FOR.as_bytes(), name).await?;
+    Ok(())
+}
+
 /// Is there a recovery key? What this device already knows comes first, so that the app also opens
 /// without a connection and doesn't wait for a slow one. `None` when only the server could say.
 async fn has_recovery(client: &Client) -> Option<bool> {
@@ -286,8 +336,10 @@ async fn opens_nothing(client: &Client, key: &str) -> bool {
     static SINCE: std::sync::Mutex<Option<(String, Instant)>> = std::sync::Mutex::new(None);
     const WRITES: Duration = Duration::from_secs(10 * 60);
     let mut is_shut = false;
-    for name in ["master", "self_signing", "user_signing"] {
-        let kind = format!("m.cross_signing.{name}");
+    let signing = ["master", "self_signing", "user_signing"];
+    let signing = signing.map(|name| format!("m.cross_signing.{name}"));
+    // Without the key of the backup it brings back no message.
+    for kind in signing.into_iter().chain([BACKUP_SECRET.to_owned()]) {
         let there = client.account().account_data_raw(kind.into()).await;
         let Ok(Some(there)) = there else { continue };
         let there: Value = there.deserialize_as_unchecked().unwrap_or_default();
@@ -378,6 +430,12 @@ struct WaitingKey {
     made: bool,
     #[serde(default)]
     with: BTreeSet<String>,
+    #[serde(default)]
+    out: BTreeMap<OwnedDeviceId, u64>,
+    #[serde(default)]
+    out_since: BTreeMap<OwnedDeviceId, u64>,
+    #[serde(default)]
+    out_here: BTreeSet<OwnedDeviceId>,
     /// The device that sent it, and the fingerprint of the identity that this user had then.
     from: String,
     identity: Option<String>,
@@ -459,9 +517,18 @@ async fn send_backup_key(
         .await?;
     // One of them can have been removed in between, and then nobody else would look at this note.
     crate::devices::distrust_what_they_have(client).await?;
+    let over = backup.given_up_to_tell().await?;
+    let mut had_one = BTreeSet::new();
+    for name in &over {
+        had_one.extend(backup.who_has(name).await?);
+    }
+    let (out, out_since, out_here) = crate::own::who_is_out_in_short(client, &had_one).await?;
     let message = BackupKey {
+        out,
+        out_since,
+        out_here,
         key: key.to_base64().to_string(),
-        over: backup.given_up_to_tell().await?,
+        over,
         made: backup.was_made_here().await?,
         with: backup.who_has(&name).await?,
     };
@@ -897,8 +964,9 @@ impl Engine {
                 self.emit("app.state", &state);
                 Some(state)
             }
-            // Makes a new recovery key and a new key for the backup. The older ones open nothing
-            // that is written from then on, not even on a server that kept what they opened.
+            // Makes a new recovery key and a new key for the backup. The older ones open nothing that this user writes from
+            // then on, not even on a server that kept what they opened. The others go on with their keys for up to a day,
+            // or a hundred messages.
             "trust.create_recovery" => {
                 let New { without_old } = parse(args)?;
                 // While a new identity is still on its way to the server, the interface may already
@@ -980,7 +1048,19 @@ impl Engine {
                 if !is_whole().await {
                     return Err(missing());
                 }
+                // This could have taken long, and another device has made one meanwhile. It would open everything but the
+                // backup then.
+                let there = encryption.secret_storage().fetch_default_key_id().await;
+                let there = there?.and_then(|there| there.deserialize().ok());
+                if there.is_some_and(|there| there.key_id != new.key_id()) {
+                    return Err(Error::new(
+                        "try_again",
+                        "Another of your devices has just made a recovery key. Keep that one, or try again.",
+                    ));
+                }
+                begin_new_keys_if_due(client).await;
                 backup.renew(&store).await.map_err(secret_storage)?;
+                begin_new_keys_if_due(client).await;
                 // Whoever sent one before this doesn't take the backup over later on.
                 forget_waiting_keys(client).await?;
                 self.share_backup_key(client).await;
@@ -1068,6 +1148,7 @@ impl Engine {
                     .remove_custom_value(NEW_RECOVERY)
                     .await
                     .map_err(matrix_sdk::Error::from)?;
+                begin_new_keys_if_due(client).await;
                 drop(turn);
                 let state = self.state().await?;
                 self.emit("app.state", &state);
@@ -1143,6 +1224,7 @@ impl Engine {
                 if has_backup {
                     self.bring_history(&active);
                 }
+                begin_new_keys_if_due(client).await;
                 // This one works, whatever became of a new one.
                 let _ = client.state_store().remove_custom_value(NEW_RECOVERY).await;
                 self.emit("app.state", self.state().await?);
@@ -1354,6 +1436,11 @@ impl Engine {
                     "keys": keys,
                     "verified": verified && !keys.is_some_and(Keys::stop_sending),
                     "different": different,
+                    // Somebody else can have held this device meanwhile, and "compared" with somebody of their own.
+                    "confirmed_at": identity
+                        .as_ref()
+                        .and_then(UserIdentity::known_since)
+                        .and_then(|(_, since, checked)| checked.then_some(since)),
                     "compared_before": identity
                         .as_ref()
                         .is_some_and(UserIdentity::was_verified_without_ml_dsa),
@@ -1750,6 +1837,9 @@ impl Engine {
             over,
             made,
             with,
+            mut out,
+            out_since,
+            out_here,
         } = message
             .raw
             .get_field("content")?
@@ -1761,6 +1851,8 @@ impl Engine {
         if backup.is_over(&given).await? {
             return Err(Error::bad_request("That key counts no more."));
         }
+        // No device says that about itself.
+        out.remove(from.device_id());
         let from = crate::devices::mark(&from);
         {
             // It comes only once.
@@ -1772,6 +1864,9 @@ impl Engine {
                 over,
                 made,
                 with,
+                out,
+                out_since,
+                out_here,
                 from,
                 identity: own_fingerprint(client).await?,
             });
@@ -1786,6 +1881,33 @@ impl Engine {
     /// Until that works, this device would go on with one that no longer counts.
     async fn use_new_backup_key(&self, active: &Arc<Active>) -> Result<()> {
         let client = &active.client;
+        // First who was removed, or what such a one wrote into the backup from before goes into this one.
+        let mut heard = BTreeSet::new();
+        let unclear = crate::devices::unclear(client).await?;
+        let user = client.user_id().expect("signed in");
+        // An app from before didn't note that, or this one was closed right after it went over to another.
+        begin_new_keys_if_due(client).await;
+        for one in waiting_keys(client).await? {
+            let id = crate::devices::id_in(&one.from);
+            if one.out.is_empty() || unclear(&one.from) {
+                continue;
+            }
+            if !crate::devices::is_out(client, user, id.into()).await {
+                let (out, since) = (one.out.clone(), one.out_since.clone());
+                let took = Box::pin(crate::devices::are_out(
+                    active,
+                    &one.from,
+                    out,
+                    since,
+                    &one.out_here,
+                ));
+                if let Err(error) = took.await {
+                    tracing::warn!("A key for the backup waits for who was removed: {error}");
+                    continue;
+                }
+            }
+            heard.insert((one.from.clone(), one.key.to_string()));
+        }
         let _turn = active.backup.lock().await;
         let mut all = waiting_keys(client).await?;
         // Those that whoever sent them made come first.
@@ -1793,6 +1915,11 @@ impl Engine {
         let mut waiting: Vec<WaitingKey> = Vec::new();
         let mut result = Ok(());
         for one in all {
+            // Or it has only just come. Whoever put it there looks again after this.
+            if !one.out.is_empty() && !heard.contains(&(one.from.clone(), one.key.to_string())) {
+                waiting.push(one);
+                continue;
+            }
             let is_any_made = waiting.iter().any(|one| one.made);
             let used = self.look_at_backup_key(active, &one, is_any_made).await;
             if used.as_ref().is_ok_and(|waits| !waits) {
@@ -1955,6 +2082,8 @@ impl Engine {
         if is_finished {
             client.encryption().forget_cross_signing_reset().await?;
         }
+        // It was made because somebody may have the recovery key from before.
+        begin_new_keys_if_due(client).await;
         if skipped {
             // The other device may still be filling it.
             let backup = backup.clone();
@@ -2017,6 +2146,7 @@ impl Engine {
         let nothing = Raw::new(&json!({}))?.cast_unchecked();
         let kind = "m.secret_storage.default_key".into();
         client.account().set_account_data_raw(kind, nothing).await?;
+        begin_new_keys(client).await;
         // From here on what the server holds can be from another device that came after this.
         if let Some(identity) = own_fingerprint(client).await? {
             let store = client.state_store();

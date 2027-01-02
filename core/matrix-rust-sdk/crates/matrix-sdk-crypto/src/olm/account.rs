@@ -453,12 +453,17 @@ impl Deref for Account {
     }
 }
 
+impl fmt::Debug for PickledAccount {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PickledAccount").finish_non_exhaustive()
+    }
+}
+
 /// A pickled version of an `Account`.
 ///
 /// Holds all the information that needs to be stored in a database to restore
 /// an account.
 #[derive(Serialize, Deserialize)]
-#[allow(missing_debug_implementations)]
 pub struct PickledAccount {
     /// The user id of the account owner.
     pub user_id: OwnedUserId,
@@ -2384,10 +2389,12 @@ pub(crate) async fn note_used_session(
             // use the session. If we don't have their device, this means
             // that we haven't tried to send them any Megolm sessions yet,
             // so we don't need to worry about it.
+            //
+            // Unlike in the upstream SDK the device isn't written back as it is here: until the
+            // end of a long sync the user can have started over, or have removed that device. It
+            // would be as trusted as before then.
             if let Some(device) = store.get_device_from_curve_key(sender, sender_key).await? {
-                let mut device_data = device.inner;
-                device_data.olm_wedging_index.increment();
-                changes.devices.changed.push(device_data);
+                changes.began_sessions.push((sender.to_owned(), device.device_id().to_owned()));
             }
         }
     }

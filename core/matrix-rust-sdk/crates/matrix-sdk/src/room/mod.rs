@@ -2729,6 +2729,7 @@ impl Room {
                         }
                     }
                     if !has_it_right {
+                        info!("Each time somebody had the key who isn't in the room any more");
                         use matrix_sdk_base::store::QueueWedgeError::GenericApiError;
                         let msg = crate::send_queue::TRY_AGAIN.to_owned();
                         return Err(Error::SendQueueWedgeError(Box::new(GenericApiError { msg })));

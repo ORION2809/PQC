@@ -71,6 +71,13 @@ const ARCHIVED: &str = "u.nacre.archived";
 pub(crate) const DISAPPEARING: &str = "io.github.orion2809.disappearing";
 pub(crate) const CALL_MEMBER: &str = "org.matrix.msc3401.call.member";
 
+/// Something that is there and says nothing isn't the same as something that isn't there.
+fn said<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    from: D,
+) -> std::result::Result<Option<Option<T>>, D::Error> {
+    Option::deserialize(from).map(Some)
+}
+
 #[derive(Deserialize)]
 struct RoomArg {
     room: OwnedRoomId,
@@ -175,6 +182,632 @@ impl Engine {
         });
     }
 
+    async fn start_group(&self, active: Arc<Active>, args: Value) -> Result<Option<Value>> {
+        let client = &active.client;
+        Ok({
+            let CreateGroup {
+                name,
+                topic,
+                mut people,
+            } = parse(args)?;
+            people.retain(|one| Some(&**one) != client.user_id());
+            let name = name.trim().to_owned();
+            if timeline::says_nothing(&name) {
+                return Err(Error::bad_request("Give the group a name."));
+            }
+            let mut stand_in_the_way = Vec::new();
+            for person in &people {
+                stand_in_the_way.extend(must_not_be_blocked(client, person).await.err());
+            }
+            // Each is a question to the server. One after the other, forty take half a minute on a phone.
+            for some in people.chunks(8) {
+                let asked = some.iter().map(|person| async {
+                    self.must_be_reachable(&active, person).await?;
+                    self.must_be_clear(&active, person).await
+                });
+                for answer in join_all(asked).await {
+                    match answer {
+                        Err(error) if error.is_for_now() => {
+                            return Err(error);
+                        }
+                        answer => stand_in_the_way.extend(answer.err()),
+                    }
+                }
+            }
+            all_at_once(stand_in_the_way)?;
+            let_in::begin(client, &name, &people).await?;
+            self.not_twice(&active, &name, &people).await?;
+            let (room, _) = create(client, Some(name.clone()), topic, people.clone())
+                .await
+                .map_err(|error| too_many_at_once(error, people.len()))?;
+            is_a_group(&room).await?;
+            let_in::let_in(&room, &people).await?;
+            let_in::is_made(client, &name, &people).await?;
+            let_in::call_it(&room, &name, true, &let_in::press(&room).await).await?;
+            // The others wait for it before they write. If it fails, it's told again later.
+            if let Err(error) = let_in::tell(&room).await {
+                tracing::warn!("Nobody knows yet who is in a new group: {error}");
+            }
+            Some(json!({ "room": room.room_id() }))
+        })
+    }
+
+    async fn accept_invitation(&self, active: Arc<Active>, args: Value) -> Result<Option<Value>> {
+        let client = &active.client;
+        Ok({
+            #[derive(Deserialize)]
+            struct Accept {
+                room: OwnedRoomId,
+                /// Whom the person saw there. Nobody, if the device didn't know yet.
+                #[serde(default)]
+                from: Option<OwnedUserId>,
+                #[serde(default)]
+                seen: bool,
+                /// Whether it was shown as a chat for two.
+                direct: Option<bool>,
+            }
+            let Accept {
+                room,
+                from,
+                seen,
+                direct,
+            } = parse(args)?;
+            let room = self.room(&active, &room)?;
+            // They could have archived it before they were taken out. And if only the answer gets lost, it's their
+            // chat all the same.
+            self.out_of_the_archive(&active, &room).await?;
+            let is_for_two = room.is_direct().await.unwrap_or(false);
+            let asker = from.clone().filter(|_| is_for_two);
+            let accepted = accept(
+                client,
+                &room,
+                (seen || from.is_some()).then_some(from),
+                direct,
+            )
+            .await;
+            let user = match accepted {
+                Err(error) if error.code == "invitation_over" => {
+                    self.take_away(&active, room);
+                    return Err(error);
+                }
+                Err(error) if error.code == "invitation_changed" => {
+                    self.emit("rooms.list", room_list(&active).await?);
+                    return Err(error);
+                }
+                Err(error) => {
+                    if error.may_have_worked() {
+                        self.take_back_own_later(&active, room, asker);
+                    }
+                    return Err(error);
+                }
+                Ok(user) => user,
+            };
+            active.is_back(&room).await?;
+            self.say_what_was_lost(&active).await;
+            active.spawn(timer::begin_again(room.clone()));
+            self.take_back_own_later(&active, room, user);
+            done()
+        })
+    }
+
+    async fn change_room(&self, active: Arc<Active>, args: Value) -> Result<Option<Value>> {
+        let client = &active.client;
+        Ok({
+            let Change {
+                room,
+                name,
+                topic,
+                picture,
+                mime,
+                disappearing,
+            } = parse(args)?;
+            let room = self.room(&active, &room)?;
+            let press = let_in::press(&room).await;
+            if let Some(name) = name {
+                let name = name.trim().to_owned();
+                if !name.is_empty() && timeline::says_nothing(&name) {
+                    return Err(Error::bad_request("Give the group a name."));
+                }
+                let group = other_person(&room).await.is_none();
+                let named = crate::error::soon(room.set_name(name.clone())).await;
+                let is_there = named.is_ok();
+                if let Err(error) = named {
+                    // The answer can have got lost, and then the server has the new name and the
+                    // people in the group have the old one.
+                    if !group
+                        || !error.is_for_now()
+                        || !let_in::may_set(&room, room.own_user_id(), StateEventType::RoomName)
+                            .await
+                    {
+                        return Err(error);
+                    }
+                }
+                if group {
+                    let_in::call_it(&room, &name, is_there, &press).await?;
+                    if !is_there {
+                        self.say_it_later(&active, &room, Look::Name, Some(name), None);
+                    }
+                    if let Err(error) = let_in::tell(&room).await {
+                        tracing::warn!("The others hear of the new name later: {error}");
+                        let_in::tell_later(&active, &room);
+                    }
+                    active.spawn(name_it_as_signed(room.clone()));
+                    // The server's news of it comes later, or not at all without a connection.
+                    self.show_chat(&active, room.room_id()).await?;
+                }
+            }
+            if let Some(topic) = topic {
+                crate::error::soon(room.set_room_topic(topic.trim())).await?;
+            }
+            if let Some(picture) = picture {
+                use base64::{Engine as _, engine::general_purpose::STANDARD};
+                let group = other_person(&room).await.is_none();
+                let is_there;
+                let mut info = None;
+                let said = if picture.is_empty() {
+                    let gone = crate::error::soon(room.remove_avatar()).await;
+                    is_there = gone.is_ok();
+                    if let Err(error) = gone {
+                        may_be_later(&room, group, error).await?;
+                    }
+                    Picture::none()
+                } else {
+                    let mime = mime.as_deref().unwrap_or("image/jpeg").parse();
+                    let mime = mime.map_err(|_| Error::bad_request("Unknown picture type"))?;
+                    let bytes = STANDARD
+                        .decode(picture)
+                        .map_err(|_| Error::bad_request("The picture is damaged"))?;
+                    let said = Picture::of("", &bytes);
+                    let answer = client.media().upload(&mime, bytes, None);
+                    let url = crate::error::soon(answer).await?.content_uri;
+                    let mut about = ImageInfo::new();
+                    about.mimetype = Some(mime.to_string());
+                    info = Some(about);
+                    let there = crate::error::soon(room.set_avatar_url(&url, info.clone())).await;
+                    is_there = there.is_ok();
+                    if let Err(error) = there {
+                        may_be_later(&room, group, error).await?;
+                    }
+                    let url = url.to_string();
+                    Picture { url, ..said }
+                };
+                if group {
+                    let says = said.clone().address();
+                    let_in::picture_it(&room, said, is_there, &press).await?;
+                    if !is_there {
+                        self.say_it_later(&active, &room, Look::Picture, says, info);
+                    }
+                    if let Err(error) = let_in::tell(&room).await {
+                        tracing::warn!("The others hear of the new picture later: {error}");
+                        let_in::tell_later(&active, &room);
+                    }
+                    self.show_chat(&active, room.room_id()).await?;
+                }
+            }
+            if let Some(seconds) = disappearing {
+                // This device may not have heard yet that somebody took the role away. Then the
+                // others would go on as before, and only the own messages went.
+                if !may_oneself(&room, &newest_roles(&room).await?, DISAPPEARING).await {
+                    return Err(Error::new("forbidden", NOT_YOURS_TO_CHANGE));
+                }
+                // The server takes the setting also if nobody else can hear the word for it.
+                self.may_send(&room).await?;
+                if let Err(error) = timer::set(&room, seconds).await {
+                    // The word may have got through without an answer. Then it holds, and the chat says so a bit later.
+                    if error.may_have_worked() {
+                        active.spawn(time_it_as_signed(room.clone(), seconds));
+                    }
+                    return Err(error);
+                }
+                // From here on it holds. So this doesn't fail any more: the server hears of it as
+                // soon as it can, and then the chat says it too.
+                let setting = json!({ "seconds": seconds });
+                let said = room.send_state_event_raw(DISAPPEARING, "", setting);
+                if let Err(error) = crate::error::soon(said).await {
+                    if !error.is_for_now() {
+                        return Err(error);
+                    }
+                    active.spawn(say_how_long(room.clone(), seconds));
+                }
+                active.spawn(time_it_as_signed(room.clone(), seconds));
+            }
+            done()
+        })
+    }
+
+    async fn invite_somebody(&self, active: Arc<Active>, args: Value) -> Result<Option<Value>> {
+        let client = &active.client;
+        Ok({
+            let RoomUser { room, user } = parse(args)?;
+            must_not_be_blocked(client, &user).await?;
+            self.must_be_reachable(&active, &user).await?;
+            self.must_be_clear(&active, &user).await?;
+            let room = self.room(&active, &room)?;
+            may_be_so_many(room.active_members_count())?;
+            // First, or the others would hear of someone whom nobody let in.
+            if other_person(&room).await.is_none() {
+                let_in::let_in(&room, std::slice::from_ref(&user)).await?;
+                match let_in::tell(&room).await {
+                    Err(error) if error.code == "offline" => {
+                        let_in::nobody_asked(&room, &user).await?;
+                        return Err(error);
+                    }
+                    // An app from before made the group. Everybody else would be asked about them.
+                    Err(error) if error.code == "forbidden" => {
+                        let_in::nobody_came(&room, &user).await;
+                        return Err(Error::new(
+                            "forbidden",
+                            "An older version of the app made this group, and in it only admins can add people. That changes once an admin opens it with the newest version.",
+                        ));
+                    }
+                    Err(error) => {
+                        tracing::warn!("The others can't hear who was let in: {error}")
+                    }
+                    Ok(()) => (),
+                }
+            }
+            let invited = room.invite_user_by_id(&user).await.map_err(Error::from);
+            if let Err(error) = invited {
+                // Only the answer can have got lost.
+                let is_in = error.may_have_worked() && let_in::is_in(&room, &user).await;
+                let is_there = !error.may_have_worked() && let_in::nobody_came(&room, &user).await;
+                // Somebody else asked them a moment before, and the server takes nobody twice.
+                if error.code == "slow_down" && !may_add_as_many_as_they_like(&room).await {
+                    return Err(Error::new(
+                        "slow_down",
+                        "You’ve added as many people here as one may in an hour. An admin can go on now, or you can later.",
+                    ));
+                }
+                if !is_in && (!is_there || error.code != "forbidden") {
+                    return Err(error);
+                }
+            }
+            active.spawn(async move { timer::say_again(&room).await });
+            done()
+        })
+    }
+
+    async fn remove_somebody(&self, active: Arc<Active>, args: Value) -> Result<Option<Value>> {
+        Ok({
+            let Remove {
+                room,
+                user,
+                invitation,
+            } = parse(args)?;
+            let room = self.room(&active, &room)?;
+            // Only once: the server could say so each time, and they would go on getting the keys.
+            if invitation
+                && has_come_in(&room, &user).await
+                && is_told_first(&room, &user, "came in")
+            {
+                return Err(Error::new(
+                    "came_in",
+                    "They’ve accepted the invitation, and are in the group now.",
+                ));
+            }
+            // First: the server decides when its answer comes, and the app can end before that. The
+            // others have to hear of it all the same.
+            let (asking, again) = let_in::Asking::begin(&room, &user).await;
+            // The button was pressed once more while the first try went on, and that one got through.
+            if again && let_in::is_out(&room, &user).await {
+                return Ok(done());
+            }
+            let going = let_in::Going::begin(&active, &room, &user);
+            let before = let_in::put_out(&room, &user).await?;
+            self.look_at_call(&active, &room).await;
+            let mut removed = room.kick_user(&user, None).await.map_err(Error::from);
+            // Only the answer can have got lost, and "again" isn't allowed then.
+            if let Err(error) = &removed
+                && ["offline", "forbidden"].contains(&error.code)
+                && let_in::is_out(&room, &user).await
+            {
+                removed = Ok(());
+            }
+            if let Err(error) = &removed
+                && !error.may_have_worked()
+            {
+                let_in::take_back(&room, &user, before).await?;
+                self.look_at_call(&active, &room).await;
+                return Err(error.clone());
+            }
+            drop(asking);
+            // The news of it takes a moment. A message that is sent meanwhile would still have a
+            // key that this person has, so the server is asked who is left before the next one.
+            room.mark_members_missing();
+            self.call_goes_on_without(&active, &room).await;
+            let is_out = removed.is_ok();
+            if is_out {
+                active.spawn(async move {
+                    // Until that's through, the next look at the chat doesn't take it for cut short.
+                    let _going = going;
+                    let_in::tell_who_was_taken_out(&room, &user, true).await;
+                });
+            } else {
+                // The others hear of it now. The server is asked again as soon as it answers, and not only
+                // when something happens in the chat: until then it goes on showing them there.
+                drop(going);
+                let_in::tell_later(&active, &room);
+                active.spawn(async move {
+                    let_in::tell_who_was_taken_out(&room, &user, false).await;
+                });
+            }
+            // It counts already, so it mustn't sound as if it hadn't worked.
+            if removed.is_err() {
+                return Err(Error::new(
+                    "removed_later",
+                    "They’re out of this group. The server hears of it as soon as there’s a connection.",
+                ));
+            }
+            done()
+        })
+    }
+
+    async fn set_role(&self, active: Arc<Active>, args: Value) -> Result<Option<Value>> {
+        Ok({
+            let Role { room, user, admin } = parse(args)?;
+            let room = self.room(&active, &room)?;
+            // The others can have given it up meanwhile.
+            let gives_up = !admin && user == room.own_user_id();
+            let nobody = match gives_up {
+                true => leaves_nobody(&room).await,
+                false => Ok(false),
+            };
+            if !matches!(nobody, Ok(false)) {
+                // The word that this one goes can be out already, also if what the others say didn't come.
+                let stays = room.clone();
+                active.spawn(async move { stay_after_all(&stays).await });
+                nobody?;
+                return Err(Error::new(
+                    "only_admin",
+                    "You’re the only admin now. Make somebody else one first.",
+                ));
+            }
+            // Another admin can have taken them out while this one was asked. The server doesn't mind,
+            // and they would be an admin as soon as anybody asks them back.
+            // They would stay one if they say no, and be one at once if anybody asks them again months later.
+            if admin && is_only_invited(&room, &user).await {
+                return Err(Error::new(
+                    "not_here",
+                    "They haven’t accepted the invitation yet. They can be an admin once they’re here.",
+                ));
+            }
+            if admin && let_in::is_out(&room, &user).await {
+                return Err(Error::new(
+                    "not_here",
+                    "They aren’t in this group any more.",
+                ));
+            }
+            if let Err(error) = set_level(&room, &user, if admin { 100 } else { 0 }).await {
+                if gives_up {
+                    let stays = room.clone();
+                    active.spawn(async move { stay_after_all(&stays).await });
+                }
+                return Err(error);
+            }
+            done()
+        })
+    }
+
+    async fn start_chat(&self, active: Arc<Active>, args: Value) -> Result<Option<Value>> {
+        let client = &active.client;
+        Ok({
+            let UserArg { user } = parse(args)?;
+            if Some(&*user) == client.user_id() {
+                return Err(Error::new("yourself", "That’s your own address."));
+            }
+            must_not_be_blocked(client, &user).await?;
+            // One in which they talk needs no server, and doesn't wait for another chat that is being begun.
+            if let Some((room, true)) = chat_with(client, &user).await
+                && crate::gone::has_messages(&room).await
+            {
+                self.out_of_the_archive(&active, &room).await?;
+                return Ok(Some(json!({ "room": room.room_id() })));
+            }
+            let mut last = active.starting.lock().await;
+            let just_made = last
+                .as_ref()
+                .filter(|(with, _, at)| *with == user && at.elapsed() < Duration::from_secs(20));
+            let mut existing = just_made
+                .and_then(|(_, room, _)| client.get_room(room))
+                .filter(|room| room.state() == RoomState::Joined);
+            // They can have left it within those seconds.
+            if let Some(room) = &existing
+                && has_left(room, &user).await
+            {
+                existing = None;
+            }
+            if existing.is_none() {
+                existing = chat_with(client, &user).await.map(|(room, _)| room);
+            }
+            // Nobody has said anything there, and this person has asked back meanwhile.
+            if let Some(ours) = existing.clone()
+                && !invitations_of(&active, &user).await.is_empty()
+                && !crate::gone::has_messages(&ours).await
+                && is_only_invited(&ours, &user).await
+                && let Some(theirs) = accept_from(&active, &user).await?
+            {
+                take_back_own(&active, &theirs, &user).await;
+                existing = Some(theirs);
+            }
+            // Begun when the connection broke off, and nobody heard whether it was made.
+            if existing.is_none() && begun(client).await?.contains(&user) {
+                existing = late_chat(client, &user).await?;
+            }
+            if existing.is_none() {
+                self.must_be_reachable(&active, &user).await?;
+                existing = accept_from(&active, &user).await?;
+            }
+            let room = match existing {
+                Some(room) => {
+                    // Whoever begins it again looks for it in the list from now on.
+                    self.out_of_the_archive(&active, &room).await?;
+                    room
+                }
+                None => {
+                    change_begun(client, |all| all.push(user.clone())).await;
+                    let made = create(client, None, None, vec![user.clone()]).await;
+                    // The server made it, and never heard that it's one for two.
+                    let unmarked = made.as_ref().is_ok_and(|(_, marked)| !marked);
+                    let made = made.map(|(room, _)| room);
+                    // First, or nothing would say so if the app is closed in between.
+                    let noted = match &made {
+                        Ok(room) => is_with(room, &user).await,
+                        Err(_) => Ok(()),
+                    };
+                    if unmarked || made.as_ref().is_err_and(Error::may_have_worked) {
+                        let state = active.sync.state();
+                        active.spawn(mark_begun_chats(client.clone(), move || state.get()));
+                    } else {
+                        change_begun(client, |all| all.retain(|one| *one != user)).await;
+                    }
+                    let made = made?;
+                    noted?;
+                    *last = Some((user, made.room_id().to_owned(), Instant::now()));
+                    made
+                }
+            };
+            Some(json!({ "room": room.room_id() }))
+        })
+    }
+
+    pub(crate) async fn leave_room(&self, args: Value) -> Result<Option<Value>> {
+        let active = &self.active().await?;
+        #[derive(Deserialize)]
+        struct Leave {
+            room: OwnedRoomId,
+            /// Who is an admin afterwards, as it was shown: somebody, or nobody new.
+            #[serde(default, deserialize_with = "said")]
+            heir: Option<Option<OwnedUserId>>,
+        }
+        let Leave { room, heir } = parse(args)?;
+        let room = self.room(active, &room)?;
+        let was_invited = room.state() == RoomState::Invited;
+        // An admin can do everything in a group, and nobody takes that back then. Without an answer it goes on.
+        if let Some(shown) = heir
+            && !was_invited
+            && let Ok(Some(now)) =
+                tokio::time::timeout(Duration::from_secs(4), Box::pin(heir_now(&room, &[]))).await
+            && shown.as_ref() != Some(&now)
+            && is_told_first(&room, &now, "heir")
+        {
+            return Err(Error::new(
+                "heir_changed",
+                format!(
+                    "The admins of this group changed, and {now} would become one. Look at it once more."
+                ),
+            ));
+        }
+        // The server hears of it with this question, and can make a chat of the invitation before it answers.
+        if was_invited && (accepted_elsewhere(&room).await? || room.state() == RoomState::Joined) {
+            // This device didn't hear of it. "Decline" would leave the chat, and delete it
+            // on the other devices as well.
+            active.is_back(&room).await?;
+            self.say_what_was_lost(active).await;
+            self.emit("rooms.list", room_list(active).await?);
+            return Err(Error::new(
+                "accepted_elsewhere",
+                "You accepted this invitation on another device. The chat is in your list now.",
+            ));
+        }
+        // On a line where nothing comes back, everybody who leaves would wait for it.
+        hand_over_later(&room).await;
+        let heard = AtomicBool::default();
+        let _leaving = Leaving::begin(active, &room);
+        if !was_invited && room.state() == RoomState::Joined {
+            // Whoever closes the app right after this has left all the same. The others would hear
+            // that this person goes, and wait for it for good.
+            if other_person(&room).await.is_none() {
+                active.will_go(&room).await?;
+            }
+            // Nobody waits long for that.
+            let told = Box::pin(let_in::tell_that_we_go(&room, &heard));
+            let _ = tokio::time::timeout(Duration::from_secs(3), told).await;
+            // The answer can have got lost, and then they wait for it all the same.
+            if other_person(&room).await.is_none()
+                && matches!(active.sync.state().get(), State::Running)
+            {
+                heard.store(true, Ordering::Relaxed);
+            }
+            // While this person may still do that.
+            let back = Box::pin(take_back_invitations(&room));
+            let _ = tokio::time::timeout(Duration::from_secs(8), back).await;
+            // The other admin can have gone in the meantime, or goes at the same moment.
+            let again = async {
+                match Box::pin(which_admins_go(&room)).await {
+                    Ok(gone) => {
+                        Box::pin(hand_over(&room, &gone)).await;
+                        Box::pin(step_back(&room, &gone)).await;
+                    }
+                    // If the last two admins go at once, each would leave it to the other one.
+                    Err(error) => {
+                        tracing::warn!("Nobody knows if another admin goes: {error}");
+                        Box::pin(hand_over(&room, &[])).await;
+                    }
+                }
+            };
+            // On the heap: a phone gives each of its threads little room, and all of this at once was too much.
+            let _ = tokio::time::timeout(Duration::from_secs(8), Box::pin(again)).await;
+        }
+        // The others have heard it, and write no more until somebody who has said this is
+        // out. So a break in the middle must not leave this person in.
+        let began = Instant::now();
+        let mut left = match was_invited {
+            true => active.drop_empty(&room).await.map(drop),
+            false => {
+                let heard = heard.load(Ordering::Relaxed);
+                active.delete_chat(&room, heard).await
+            }
+        };
+        while heard.load(Ordering::Relaxed)
+            && left.as_ref().is_err_and(Error::is_for_now)
+            && began.elapsed() < LEAVES_FOR
+        {
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            hand_over_later(&room).await;
+            step_back_later(&room).await;
+            left = active.delete_chat(&room, true).await;
+        }
+        if heard.load(Ordering::Relaxed) && left.as_ref().is_err_and(Error::is_for_now) {
+            // It isn't undone any more: `drop_deleted` goes on with it at the next connection. This
+            // one can last, and only this answer didn't come.
+            let (engine, account) = (self.clone(), Arc::downgrade(active));
+            active.spawn(async move {
+                for wait in [10, 20, 40, 60, 120, 300, 600, 1200] {
+                    tokio::time::sleep(Duration::from_secs(wait)).await;
+                    let Some(active) = account.upgrade() else {
+                        return;
+                    };
+                    if room.state() != RoomState::Joined {
+                        return;
+                    }
+                    if active.go_on_leaving(&room).await.is_ok() {
+                        if let Ok(list) = room_list(&active).await {
+                            engine.emit("rooms.list", list);
+                        }
+                        return;
+                    }
+                }
+            });
+            return Err(Error::new(
+                "leaves_later",
+                "You leave this group as soon as there’s a connection.",
+            ));
+        }
+        if let Err(error) = left {
+            let stays = room.clone();
+            active.spawn(async move { stay_after_all(&stays).await });
+            return Err(error);
+        }
+        self.show_chat(active, room.room_id()).await?;
+        let (engine, account) = (self.clone(), Arc::downgrade(active));
+        active.spawn(async move {
+            if let Some(active) = account.upgrade() {
+                engine.look_for_deleted(&active).await;
+            }
+        });
+        Ok(done())
+    }
+
     pub(crate) async fn rooms_command(&self, command: &str, args: Value) -> Result<Option<Value>> {
         let active = self.active().await?;
         let client = &active.client;
@@ -190,459 +823,11 @@ impl Engine {
                 }
                 Some(info)
             }
-            "rooms.start_chat" => {
-                let UserArg { user } = parse(args)?;
-                if Some(&*user) == client.user_id() {
-                    return Err(Error::new("yourself", "That’s your own address."));
-                }
-                must_not_be_blocked(client, &user).await?;
-                // One in which they talk needs no server, and doesn't wait for another chat that is being begun.
-                if let Some((room, true)) = chat_with(client, &user).await
-                    && crate::gone::has_messages(&room).await
-                {
-                    self.out_of_the_archive(&active, &room).await?;
-                    return Ok(Some(json!({ "room": room.room_id() })));
-                }
-                let mut last = active.starting.lock().await;
-                let just_made = last.as_ref().filter(|(with, _, at)| {
-                    *with == user && at.elapsed() < Duration::from_secs(20)
-                });
-                let mut existing = just_made
-                    .and_then(|(_, room, _)| client.get_room(room))
-                    .filter(|room| room.state() == RoomState::Joined);
-                // They can have left it within those seconds.
-                if let Some(room) = &existing
-                    && has_left(room, &user).await
-                {
-                    existing = None;
-                }
-                if existing.is_none() {
-                    existing = chat_with(client, &user).await.map(|(room, _)| room);
-                }
-                // Nobody has said anything there, and this person has asked back meanwhile.
-                if let Some(ours) = existing.clone()
-                    && !invitations_of(&active, &user).await.is_empty()
-                    && !crate::gone::has_messages(&ours).await
-                    && is_only_invited(&ours, &user).await
-                    && let Some(theirs) = accept_from(&active, &user).await?
-                {
-                    take_back_own(&active, &theirs, &user).await;
-                    existing = Some(theirs);
-                }
-                // Begun when the connection broke off, and nobody heard whether it was made.
-                if existing.is_none() && begun(client).await?.contains(&user) {
-                    existing = late_chat(client, &user).await?;
-                }
-                if existing.is_none() {
-                    self.must_be_reachable(&active, &user).await?;
-                    existing = accept_from(&active, &user).await?;
-                }
-                let room = match existing {
-                    Some(room) => {
-                        // Whoever begins it again looks for it in the list from now on.
-                        self.out_of_the_archive(&active, &room).await?;
-                        room
-                    }
-                    None => {
-                        change_begun(client, |all| all.push(user.clone())).await;
-                        let made = create(client, None, None, vec![user.clone()]).await;
-                        // The server made it, and never heard that it's one for two.
-                        let unmarked = made.as_ref().is_ok_and(|(_, marked)| !marked);
-                        let made = made.map(|(room, _)| room);
-                        // First, or nothing would say so if the app is closed in between.
-                        let noted = match &made {
-                            Ok(room) => is_with(room, &user).await,
-                            Err(_) => Ok(()),
-                        };
-                        if unmarked || made.as_ref().is_err_and(Error::may_have_worked) {
-                            let state = active.sync.state();
-                            active.spawn(mark_begun_chats(client.clone(), move || state.get()));
-                        } else {
-                            change_begun(client, |all| all.retain(|one| *one != user)).await;
-                        }
-                        let made = made?;
-                        noted?;
-                        *last = Some((user, made.room_id().to_owned(), Instant::now()));
-                        made
-                    }
-                };
-                Some(json!({ "room": room.room_id() }))
-            }
-            "rooms.start_group" => {
-                let CreateGroup {
-                    name,
-                    topic,
-                    mut people,
-                } = parse(args)?;
-                people.retain(|one| Some(&**one) != client.user_id());
-                let name = name.trim().to_owned();
-                if timeline::says_nothing(&name) {
-                    return Err(Error::bad_request("Give the group a name."));
-                }
-                let mut stand_in_the_way = Vec::new();
-                for person in &people {
-                    stand_in_the_way.extend(must_not_be_blocked(client, person).await.err());
-                }
-                // Each is a question to the server. One after the other, forty take half a minute on a phone.
-                for some in people.chunks(8) {
-                    let asked = some.iter().map(|person| async {
-                        self.must_be_reachable(&active, person).await?;
-                        self.must_be_clear(&active, person).await
-                    });
-                    for answer in join_all(asked).await {
-                        match answer {
-                            Err(error) if error.is_for_now() => {
-                                return Err(error);
-                            }
-                            answer => stand_in_the_way.extend(answer.err()),
-                        }
-                    }
-                }
-                all_at_once(stand_in_the_way)?;
-                let_in::begin(client, &name, &people).await?;
-                self.not_twice(&active, &name, &people).await?;
-                let (room, _) = create(client, Some(name.clone()), topic, people.clone())
-                    .await
-                    .map_err(|error| too_many_at_once(error, people.len()))?;
-                is_a_group(&room).await?;
-                let_in::let_in(&room, &people).await?;
-                let_in::is_made(client, &name, &people).await?;
-                let_in::call_it(&room, &name, true, &let_in::press(&room).await).await?;
-                // The others wait for it before they write. If it fails, it's told again later.
-                if let Err(error) = let_in::tell(&room).await {
-                    tracing::warn!("Nobody knows yet who is in a new group: {error}");
-                }
-                Some(json!({ "room": room.room_id() }))
-            }
-            "rooms.accept" => {
-                #[derive(Deserialize)]
-                struct Accept {
-                    room: OwnedRoomId,
-                    /// Whom the person saw there. Nobody, if the device didn't know yet.
-                    #[serde(default)]
-                    from: Option<OwnedUserId>,
-                    #[serde(default)]
-                    seen: bool,
-                }
-                let Accept { room, from, seen } = parse(args)?;
-                let room = self.room(&active, &room)?;
-                // They could have archived it before they were taken out. And if only the answer gets lost, it's their
-                // chat all the same.
-                self.out_of_the_archive(&active, &room).await?;
-                let is_for_two = room.is_direct().await.unwrap_or(false);
-                let asker = from.clone().filter(|_| is_for_two);
-                let accepted =
-                    accept(client, &room, (seen || from.is_some()).then_some(from)).await;
-                let user = match accepted {
-                    Err(error) if error.code == "invitation_over" => {
-                        self.take_away(&active, room);
-                        return Err(error);
-                    }
-                    Err(error) if error.code == "invitation_changed" => {
-                        self.emit("rooms.list", room_list(&active).await?);
-                        return Err(error);
-                    }
-                    Err(error) => {
-                        if error.may_have_worked() {
-                            self.take_back_own_later(&active, room, asker);
-                        }
-                        return Err(error);
-                    }
-                    Ok(user) => user,
-                };
-                active.is_back(&room).await?;
-                self.say_what_was_lost(&active).await;
-                active.spawn(timer::begin_again(room.clone()));
-                self.take_back_own_later(&active, room, user);
-                done()
-            }
-            "rooms.leave" => {
-                let RoomArg { room } = parse(args)?;
-                let room = self.room(&active, &room)?;
-                let was_invited = room.state() == RoomState::Invited;
-                // The server hears of it with this question, and can make a chat of the invitation before it answers.
-                if was_invited
-                    && (accepted_elsewhere(&room).await? || room.state() == RoomState::Joined)
-                {
-                    // This device didn't hear of it. "Decline" would leave the chat, and delete it
-                    // on the other devices as well.
-                    active.is_back(&room).await?;
-                    self.say_what_was_lost(&active).await;
-                    self.emit("rooms.list", room_list(&active).await?);
-                    return Err(Error::new(
-                        "accepted_elsewhere",
-                        "You accepted this invitation on another device. The chat is in your list now.",
-                    ));
-                }
-                // On a line where nothing comes back, everybody who leaves would wait for it.
-                hand_over_later(&room).await;
-                let heard = AtomicBool::default();
-                let _leaving = Leaving::begin(&active, &room);
-                if !was_invited && room.state() == RoomState::Joined {
-                    // Whoever closes the app right after this has left all the same. The others would hear
-                    // that this person goes, and wait for it for good.
-                    if other_person(&room).await.is_none() {
-                        active.will_go(&room).await?;
-                    }
-                    // Nobody waits long for that.
-                    let told = Box::pin(let_in::tell_that_we_go(&room, &heard));
-                    let _ = tokio::time::timeout(Duration::from_secs(3), told).await;
-                    // The answer can have got lost, and then they wait for it all the same.
-                    if other_person(&room).await.is_none()
-                        && matches!(active.sync.state().get(), State::Running)
-                    {
-                        heard.store(true, Ordering::Relaxed);
-                    }
-                    // While this person may still do that.
-                    let back = Box::pin(take_back_invitations(&room));
-                    let _ = tokio::time::timeout(Duration::from_secs(8), back).await;
-                    // The other admin can have gone in the meantime, or goes at the same moment.
-                    let again = async {
-                        match Box::pin(which_admins_go(&room)).await {
-                            Ok(gone) => {
-                                Box::pin(hand_over(&room, &gone)).await;
-                                Box::pin(step_back(&room, &gone)).await;
-                            }
-                            // If the last two admins go at once, each would leave it to the other one.
-                            Err(error) => {
-                                tracing::warn!("Nobody knows if another admin goes: {error}");
-                                Box::pin(hand_over(&room, &[])).await;
-                            }
-                        }
-                    };
-                    // On the heap: a phone gives each of its threads little room, and all of this at once was too much.
-                    let _ = tokio::time::timeout(Duration::from_secs(8), Box::pin(again)).await;
-                }
-                // The others have heard it, and write no more until somebody who has said this is
-                // out. So a break in the middle must not leave this person in.
-                let began = Instant::now();
-                let mut left = match was_invited {
-                    true => active.drop_empty(&room).await.map(drop),
-                    false => {
-                        let heard = heard.load(Ordering::Relaxed);
-                        active.delete_chat(&room, heard).await
-                    }
-                };
-                while heard.load(Ordering::Relaxed)
-                    && left.as_ref().is_err_and(Error::is_for_now)
-                    && began.elapsed() < LEAVES_FOR
-                {
-                    tokio::time::sleep(Duration::from_secs(4)).await;
-                    hand_over_later(&room).await;
-                    step_back_later(&room).await;
-                    left = active.delete_chat(&room, true).await;
-                }
-                if heard.load(Ordering::Relaxed) && left.as_ref().is_err_and(Error::is_for_now) {
-                    // It isn't undone any more: `drop_deleted` goes on with it at the next connection. This
-                    // one can last, and only this answer didn't come.
-                    let (engine, account) = (self.clone(), Arc::downgrade(&active));
-                    active.spawn(async move {
-                        for wait in [10, 20, 40, 60, 120, 300, 600, 1200] {
-                            tokio::time::sleep(Duration::from_secs(wait)).await;
-                            let Some(active) = account.upgrade() else {
-                                return;
-                            };
-                            if room.state() != RoomState::Joined {
-                                return;
-                            }
-                            if active.go_on_leaving(&room).await.is_ok() {
-                                if let Ok(list) = room_list(&active).await {
-                                    engine.emit("rooms.list", list);
-                                }
-                                return;
-                            }
-                        }
-                    });
-                    return Err(Error::new(
-                        "leaves_later",
-                        "You leave this group as soon as there’s a connection.",
-                    ));
-                }
-                if let Err(error) = left {
-                    let stays = room.clone();
-                    active.spawn(async move { stay_after_all(&stays).await });
-                    return Err(error);
-                }
-                self.show_chat(&active, room.room_id()).await?;
-                let (engine, account) = (self.clone(), Arc::downgrade(&active));
-                active.spawn(async move {
-                    if let Some(active) = account.upgrade() {
-                        engine.look_for_deleted(&active).await;
-                    }
-                });
-                done()
-            }
-            "rooms.change" => {
-                let Change {
-                    room,
-                    name,
-                    topic,
-                    picture,
-                    mime,
-                    disappearing,
-                } = parse(args)?;
-                let room = self.room(&active, &room)?;
-                let press = let_in::press(&room).await;
-                if let Some(name) = name {
-                    let name = name.trim().to_owned();
-                    if !name.is_empty() && timeline::says_nothing(&name) {
-                        return Err(Error::bad_request("Give the group a name."));
-                    }
-                    let group = other_person(&room).await.is_none();
-                    let named = crate::error::soon(room.set_name(name.clone())).await;
-                    let is_there = named.is_ok();
-                    if let Err(error) = named {
-                        // The answer can have got lost, and then the server has the new name and the
-                        // people in the group have the old one.
-                        if !group
-                            || !error.is_for_now()
-                            || !let_in::may_set(&room, room.own_user_id(), StateEventType::RoomName)
-                                .await
-                        {
-                            return Err(error);
-                        }
-                    }
-                    if group {
-                        let_in::call_it(&room, &name, is_there, &press).await?;
-                        if !is_there {
-                            self.say_it_later(&active, &room, Look::Name, Some(name), None);
-                        }
-                        if let Err(error) = let_in::tell(&room).await {
-                            tracing::warn!("The others hear of the new name later: {error}");
-                            let_in::tell_later(&active, &room);
-                        }
-                        active.spawn(name_it_as_signed(room.clone()));
-                        // The server's news of it comes later, or not at all without a connection.
-                        self.show_chat(&active, room.room_id()).await?;
-                    }
-                }
-                if let Some(topic) = topic {
-                    crate::error::soon(room.set_room_topic(topic.trim())).await?;
-                }
-                if let Some(picture) = picture {
-                    use base64::{Engine as _, engine::general_purpose::STANDARD};
-                    let group = other_person(&room).await.is_none();
-                    let is_there;
-                    let mut info = None;
-                    let said = if picture.is_empty() {
-                        let gone = crate::error::soon(room.remove_avatar()).await;
-                        is_there = gone.is_ok();
-                        if let Err(error) = gone {
-                            may_be_later(&room, group, error).await?;
-                        }
-                        Picture::none()
-                    } else {
-                        let mime = mime.as_deref().unwrap_or("image/jpeg").parse();
-                        let mime = mime.map_err(|_| Error::bad_request("Unknown picture type"))?;
-                        let bytes = STANDARD
-                            .decode(picture)
-                            .map_err(|_| Error::bad_request("The picture is damaged"))?;
-                        let said = Picture::of("", &bytes);
-                        let answer = client.media().upload(&mime, bytes, None);
-                        let url = crate::error::soon(answer).await?.content_uri;
-                        let mut about = ImageInfo::new();
-                        about.mimetype = Some(mime.to_string());
-                        info = Some(about);
-                        let there =
-                            crate::error::soon(room.set_avatar_url(&url, info.clone())).await;
-                        is_there = there.is_ok();
-                        if let Err(error) = there {
-                            may_be_later(&room, group, error).await?;
-                        }
-                        let url = url.to_string();
-                        Picture { url, ..said }
-                    };
-                    if group {
-                        let says = said.clone().address();
-                        let_in::picture_it(&room, said, is_there, &press).await?;
-                        if !is_there {
-                            self.say_it_later(&active, &room, Look::Picture, says, info);
-                        }
-                        if let Err(error) = let_in::tell(&room).await {
-                            tracing::warn!("The others hear of the new picture later: {error}");
-                            let_in::tell_later(&active, &room);
-                        }
-                        self.show_chat(&active, room.room_id()).await?;
-                    }
-                }
-                if let Some(seconds) = disappearing {
-                    // This device may not have heard yet that somebody took the role away. Then the
-                    // others would go on as before, and only the own messages went.
-                    if !may_oneself(&room, &newest_roles(&room).await?, DISAPPEARING).await {
-                        return Err(Error::new("forbidden", NOT_YOURS_TO_CHANGE));
-                    }
-                    // The server takes the setting also if nobody else can hear the word for it.
-                    self.may_send(&room).await?;
-                    if let Err(error) = timer::set(&room, seconds).await {
-                        // The word may have got through without an answer. Then it holds, and the chat says so a bit later.
-                        if error.may_have_worked() {
-                            active.spawn(time_it_as_signed(room.clone(), seconds));
-                        }
-                        return Err(error);
-                    }
-                    // From here on it holds. So this doesn't fail any more: the server hears of it as
-                    // soon as it can, and then the chat says it too.
-                    let setting = json!({ "seconds": seconds });
-                    let said = room.send_state_event_raw(DISAPPEARING, "", setting);
-                    if let Err(error) = crate::error::soon(said).await {
-                        if !error.is_for_now() {
-                            return Err(error);
-                        }
-                        active.spawn(say_how_long(room.clone(), seconds));
-                    }
-                    active.spawn(time_it_as_signed(room.clone(), seconds));
-                }
-                done()
-            }
-            "rooms.invite" => {
-                let RoomUser { room, user } = parse(args)?;
-                must_not_be_blocked(client, &user).await?;
-                self.must_be_reachable(&active, &user).await?;
-                self.must_be_clear(&active, &user).await?;
-                let room = self.room(&active, &room)?;
-                may_be_so_many(room.active_members_count())?;
-                // First, or the others would hear of someone whom nobody let in.
-                if other_person(&room).await.is_none() {
-                    let_in::let_in(&room, std::slice::from_ref(&user)).await?;
-                    match let_in::tell(&room).await {
-                        Err(error) if error.code == "offline" => {
-                            let_in::nobody_asked(&room, &user).await?;
-                            return Err(error);
-                        }
-                        // An app from before made the group. Everybody else would be asked about them.
-                        Err(error) if error.code == "forbidden" => {
-                            let_in::nobody_came(&room, &user).await;
-                            return Err(Error::new(
-                                "forbidden",
-                                "An older version of the app made this group, and in it only admins can add people. That changes once an admin opens it with the newest version.",
-                            ));
-                        }
-                        Err(error) => {
-                            tracing::warn!("The others can't hear who was let in: {error}")
-                        }
-                        Ok(()) => (),
-                    }
-                }
-                let invited = room.invite_user_by_id(&user).await.map_err(Error::from);
-                if let Err(error) = invited {
-                    // Only the answer can have got lost.
-                    let is_in = error.may_have_worked() && let_in::is_in(&room, &user).await;
-                    let is_there =
-                        !error.may_have_worked() && let_in::nobody_came(&room, &user).await;
-                    // Somebody else asked them a moment before, and the server takes nobody twice.
-                    if error.code == "slow_down" && !may_add_as_many_as_they_like(&room).await {
-                        return Err(Error::new(
-                            "slow_down",
-                            "You’ve added as many people here as one may in an hour. An admin can go on now, or you can later.",
-                        ));
-                    }
-                    if !is_in && (!is_there || error.code != "forbidden") {
-                        return Err(error);
-                    }
-                }
-                active.spawn(async move { timer::say_again(&room).await });
-                done()
-            }
+            "rooms.start_chat" => return Box::pin(self.start_chat(active, args)).await,
+            "rooms.start_group" => return Box::pin(self.start_group(active, args)).await,
+            "rooms.accept" => return Box::pin(self.accept_invitation(active, args)).await,
+            "rooms.change" => return Box::pin(self.change_room(active, args)).await,
+            "rooms.invite" => return Box::pin(self.invite_somebody(active, args)).await,
             // The people in this group whom nobody let in who belongs there.
             "rooms.strangers" => {
                 let RoomArg { room } = parse(args)?;
@@ -672,118 +857,8 @@ impl Engine {
                 self.they_belong(&active, &room, people).await?;
                 done()
             }
-            "rooms.remove" => {
-                let Remove {
-                    room,
-                    user,
-                    invitation,
-                } = parse(args)?;
-                let room = self.room(&active, &room)?;
-                // Only once: the server could say so each time, and they would go on getting the keys.
-                if invitation && has_come_in(&room, &user).await && is_told_first(&room, &user) {
-                    return Err(Error::new(
-                        "came_in",
-                        "They’ve accepted the invitation, and are in the group now.",
-                    ));
-                }
-                // First: the server decides when its answer comes, and the app can end before that. The
-                // others have to hear of it all the same.
-                let (asking, again) = let_in::Asking::begin(&room, &user).await;
-                // The button was pressed once more while the first try went on, and that one got through.
-                if again && let_in::is_out(&room, &user).await {
-                    return Ok(done());
-                }
-                let going = let_in::Going::begin(&active, &room, &user);
-                let before = let_in::put_out(&room, &user).await?;
-                self.look_at_call(&active, &room).await;
-                let mut removed = room.kick_user(&user, None).await.map_err(Error::from);
-                // Only the answer can have got lost, and "again" isn't allowed then.
-                if let Err(error) = &removed
-                    && ["offline", "forbidden"].contains(&error.code)
-                    && let_in::is_out(&room, &user).await
-                {
-                    removed = Ok(());
-                }
-                if let Err(error) = &removed
-                    && !error.may_have_worked()
-                {
-                    let_in::take_back(&room, &user, before).await?;
-                    self.look_at_call(&active, &room).await;
-                    return Err(error.clone());
-                }
-                drop(asking);
-                // The news of it takes a moment. A message that is sent meanwhile would still have a
-                // key that this person has, so the server is asked who is left before the next one.
-                room.mark_members_missing();
-                self.call_goes_on_without(&active, &room).await;
-                let is_out = removed.is_ok();
-                if is_out {
-                    active.spawn(async move {
-                        // Until that's through, the next look at the chat doesn't take it for cut short.
-                        let _going = going;
-                        let_in::tell_who_was_taken_out(&room, &user, true).await;
-                    });
-                } else {
-                    // The others hear of it now. The server is asked again as soon as it answers, and not only
-                    // when something happens in the chat: until then it goes on showing them there.
-                    drop(going);
-                    let_in::tell_later(&active, &room);
-                    active.spawn(async move {
-                        let_in::tell_who_was_taken_out(&room, &user, false).await;
-                    });
-                }
-                // It counts already, so it mustn't sound as if it hadn't worked.
-                if removed.is_err() {
-                    return Err(Error::new(
-                        "removed_later",
-                        "They’re out of this group. The server hears of it as soon as there’s a connection.",
-                    ));
-                }
-                done()
-            }
-            "rooms.set_role" => {
-                let Role { room, user, admin } = parse(args)?;
-                let room = self.room(&active, &room)?;
-                // The others can have given it up meanwhile.
-                let gives_up = !admin && user == room.own_user_id();
-                let nobody = match gives_up {
-                    true => leaves_nobody(&room).await,
-                    false => Ok(false),
-                };
-                if !matches!(nobody, Ok(false)) {
-                    // The word that this one goes can be out already, also if what the others say didn't come.
-                    let stays = room.clone();
-                    active.spawn(async move { stay_after_all(&stays).await });
-                    nobody?;
-                    return Err(Error::new(
-                        "only_admin",
-                        "You’re the only admin now. Make somebody else one first.",
-                    ));
-                }
-                // Another admin can have taken them out while this one was asked. The server doesn't mind,
-                // and they would be an admin as soon as anybody asks them back.
-                // They would stay one if they say no, and be one at once if anybody asks them again months later.
-                if admin && is_only_invited(&room, &user).await {
-                    return Err(Error::new(
-                        "not_here",
-                        "They haven’t accepted the invitation yet. They can be an admin once they’re here.",
-                    ));
-                }
-                if admin && let_in::is_out(&room, &user).await {
-                    return Err(Error::new(
-                        "not_here",
-                        "They aren’t in this group any more.",
-                    ));
-                }
-                if let Err(error) = set_level(&room, &user, if admin { 100 } else { 0 }).await {
-                    if gives_up {
-                        let stays = room.clone();
-                        active.spawn(async move { stay_after_all(&stays).await });
-                    }
-                    return Err(error);
-                }
-                done()
-            }
+            "rooms.remove" => return Box::pin(self.remove_somebody(active, args)).await,
+            "rooms.set_role" => return Box::pin(self.set_role(active, args)).await,
             "rooms.pin" => {
                 let Flag { room, on } = parse(args)?;
                 let room = self.room(&active, &room)?;
@@ -1624,6 +1699,7 @@ async fn accept(
     client: &Client,
     room: &Room,
     seen: Option<Option<OwnedUserId>>,
+    for_two: Option<bool>,
 ) -> Result<Option<OwnedUserId>> {
     let mut details = room.invite_details().await;
     // A chat shows a moment before the device has stored what the invitation says. On a busy one that
@@ -1651,6 +1727,17 @@ async fn accept(
         return Err(Error::new(
             "invitation_changed",
             "This invitation is from somebody else now. Look at it once more.",
+        ));
+    }
+    // In a group they'd say who else belongs there, and the others could read along.
+    if host.is_some() && for_two.is_some_and(|for_two| for_two != direct) {
+        return Err(Error::new(
+            "invitation_changed",
+            if direct {
+                "This is an invitation to a chat for two now. Look at it once more."
+            } else {
+                "This is an invitation to a group now. Look at it once more."
+            },
         ));
     }
     if let Some(host) = host.as_ref().filter(|_| !direct) {
@@ -1719,7 +1806,7 @@ async fn accept_from(active: &Active, user: &UserId) -> Result<Option<Room>> {
             // The server can make an invitation out of an old chat.
             && !crate::gone::has_messages(&room).await
         {
-            match accept(&active.client, &room, Some(Some(user.to_owned()))).await {
+            match accept(&active.client, &room, Some(Some(user.to_owned())), None).await {
                 Ok(_) => (),
                 Err(_) if room.state() == RoomState::Joined => (),
                 Err(error) if error.code == "invitation_over" => continue,
@@ -3396,8 +3483,13 @@ pub(crate) async fn is_direct(room: &Room) -> bool {
     if matches!(remembered(room).await, Ok(Some(Known::Group))) {
         return false;
     }
-    let known = other_person(room).await.is_some() || room.is_direct().await.unwrap_or(false);
-    known && is_for_two(room).await
+    if other_person(room).await.is_some() {
+        return is_for_two(room).await;
+    }
+    // The server says so. But this device knows who belongs in the group.
+    matches!(let_in::knows_people(room).await, Ok(false))
+        && room.is_direct().await.unwrap_or(false)
+        && is_for_two(room).await
 }
 
 async fn avatar(room: &Room, contact: Option<&UserId>) -> Option<String> {
@@ -3783,13 +3875,13 @@ async fn has_come_in(room: &Room, user: &UserId) -> bool {
 }
 
 /// Whoever presses it once more, though they've read that this person is in the group, wants them out.
-fn is_told_first(room: &Room, user: &UserId) -> bool {
-    static TOLD: std::sync::Mutex<BTreeMap<(OwnedRoomId, OwnedUserId), Instant>> =
+fn is_told_first(room: &Room, user: &UserId, what: &'static str) -> bool {
+    static TOLD: std::sync::Mutex<BTreeMap<(OwnedRoomId, OwnedUserId, &str), Instant>> =
         std::sync::Mutex::new(BTreeMap::new());
     let mut told = TOLD.lock().expect("not poisoned");
     // After that it's about another invitation, or nobody remembers.
     told.retain(|_, since| since.elapsed() < Duration::from_secs(600));
-    let which = (room.room_id().to_owned(), user.to_owned());
+    let which = (room.room_id().to_owned(), user.to_owned(), what);
     if told.remove(&which).is_some() {
         return false;
     }

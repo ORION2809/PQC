@@ -21,7 +21,7 @@ use std::collections::BTreeSet;
 
 use matrix_sdk_base::{
     crypto::{
-        Here, NAMED_DELETIONS, SIGNED_DELETIONS,
+        Here, NAMED_DELETIONS,
         olm::{PLACE, WRITTEN, names_of, place_of},
     },
     deserialized_responses::{TimelineEventKind, UnableToDecryptReason},
@@ -76,8 +76,8 @@ fn depth_of(json: &str) -> usize {
 /// Go through events from the server, before any cache gets them.
 ///
 /// - A redaction only stays if its sender [may redact](may_redact) the event,
-///   and [signed](is_signed) it if the event asks for that. Whether it does
-///   can't be said of an event that isn't here or that can't be opened yet, so
+///   and [signed](is_signed) it if the event was encrypted. Neither
+///   can be said of an event that isn't here or that can't be opened yet, so
 ///   its redaction [waits](waiting).
 /// - An encrypted event that we already have stays the way we have it.
 /// - An encrypted message that came before as another event is left out.
@@ -330,20 +330,17 @@ fn names_another(redaction: &Event, target_id: &EventId) -> bool {
 /// asks for that.
 ///
 /// The server can put any name on a redaction, and it can make up people who
-/// may redact everything. An event that we could decrypt says inside the
-/// encryption whether its sender signs redactions. Then nobody else's counts,
-/// except when the event was going to disappear by now anyway. If it says
-/// nothing, it was sent by an older app. As long as it's closed, nobody knows
-/// what it says.
+/// may redact everything. So for what was encrypted only a signed one counts,
+/// except when the event was going to disappear by now anyway. Every version of
+/// the app has signed them, and one that doesn't say so inside the encryption
+/// gets no other rule: the server could bring that about.
 async fn is_signed(
     room: &Room,
     target: &Event,
     sender: Option<OwnedUserId>,
     reason: Option<String>,
 ) -> bool {
-    let asks_for_it = target.encryption_info().is_some()
-        && target.raw().get_field::<bool>(SIGNED_DELETIONS).ok().flatten() == Some(true);
-    if !asks_for_it && !target.kind.is_utd() {
+    if target.encryption_info().is_none() && !target.kind.is_utd() {
         return true;
     }
     if is_over(target) {
@@ -948,6 +945,7 @@ pub(super) fn redacted_by(event: &Event) -> Option<Option<OwnedUserId>> {
 pub(super) mod tests {
     use std::{ops::Not, sync::Arc};
 
+    use matrix_sdk_base::crypto::SIGNED_DELETIONS;
     use matrix_sdk_base::deserialized_responses::{
         AlgorithmInfo, DecryptedRoomEvent, EncryptionInfo, UnableToDecryptInfo, VerificationState,
     };
@@ -1168,7 +1166,7 @@ pub(super) mod tests {
         };
         let mut number = 0;
         for is_closed in [false, true] {
-            for (asks, by, counts) in [
+            for (stays, by, counts) in [
                 (true, User::Alice, false),
                 (true, User::Carol, false),
                 (false, User::Alice, true),
@@ -1177,7 +1175,7 @@ pub(super) mod tests {
             ] {
                 number += 1;
                 let id: ruma::OwnedEventId = format!("$message{number}").try_into().unwrap();
-                let what = format!("closed: {is_closed}, asks: {asks}, by {by:?}");
+                let what = format!("closed: {is_closed}, stays: {stays}, by {by:?}");
                 let is_gone = async || {
                     let found = cache.find_event(&id).await.unwrap();
                     found.map(|found| redacted_by(&found).is_some())
@@ -1206,8 +1204,8 @@ pub(super) mod tests {
                     "sender": OwnedUserId::from(User::Alice),
                     "content": { "msgtype": "m.text", "body": "still here" },
                 });
-                if asks {
-                    message[SIGNED_DELETIONS] = true.into();
+                if !stays {
+                    message["content"][EXPIRES_IN] = 30.into();
                 }
                 let message = Raw::from_json_string(message.to_string()).unwrap();
                 let message = decrypted(message, User::Alice);
@@ -1531,8 +1529,9 @@ pub(super) mod tests {
         );
         state.store.save_event(room.room_id(), new).await.unwrap();
         for (by, first, second, counts) in [
-            (User::Alice, "$plain", "$plain", true),
-            (User::Carol, "$plain", "$plain", true),
+            // Without the mark as well: the server can see to it that it's missing.
+            (User::Alice, "$plain", "$plain", false),
+            (User::Carol, "$plain", "$plain", false),
             // Without the signature of the one who sent it, whatever power the server gives them.
             (User::Alice, "$marked", "$marked", false),
             (User::Carol, "$marked", "$marked", false),
@@ -1542,8 +1541,8 @@ pub(super) mod tests {
             (User::Carol, "$later", "$later", false),
             (User::Alice, "$new", "$new", false),
             // Which one it means mustn't depend on who reads it.
-            (User::Alice, "$plain", "$marked", false),
-            (User::Alice, "$marked", "$plain", false),
+            (User::Carol, "$over", "$marked", false),
+            (User::Carol, "$marked", "$over", false),
         ] {
             let events = vec![deletion(by, first, second)];
             let kept = keep_known_events(&room, &state.store, events).await.unwrap();

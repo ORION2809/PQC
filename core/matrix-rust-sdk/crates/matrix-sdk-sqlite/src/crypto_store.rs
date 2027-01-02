@@ -1456,6 +1456,10 @@ impl CryptoStore for SqliteCryptoStore {
                     txn.set_kv("identity", &serialized_private_identity)?;
                 }
 
+                if let Some(account) = &changes.account {
+                    txn.set_kv("account", &this.serialize_value(&**account)?)?;
+                }
+
                 if let Some(token) = &changes.next_batch_token {
                     let serialized_token = this.serialize_value(token)?;
                     txn.set_kv("next_batch_token", &serialized_token)?;

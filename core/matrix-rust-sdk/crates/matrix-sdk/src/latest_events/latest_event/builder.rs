@@ -49,6 +49,20 @@ pub(super) const MAX_STORED_CHUNKS_TO_SCAN: usize = 10;
 /// A builder of [`LatestEventValue`]s.
 pub(super) struct Builder;
 
+/// The one that the open chat shows, wherever it stands.
+#[cfg(feature = "experimental-search")]
+async fn latest_edit_anywhere(
+    room_event_cache: &RoomEventCache,
+    original: &TimelineEvent,
+    found: &TimelineEvent,
+) -> Option<TimelineEvent> {
+    let edits = room_event_cache.find_event_with_latest_edits(original.event_id()?).await;
+    let (_, mut edits) = edits.ok()??;
+    // Of very many edits the cache gives only some.
+    edits.push(found.clone());
+    latest_valid_edit(original, edits)
+}
+
 impl Builder {
     /// Create a new [`LatestEventValue::Remote`].
     ///
@@ -75,6 +89,7 @@ impl Builder {
 
         // Track the edits of each event, the most recent one first.
         let mut edits_of_event: HashMap<OwnedEventId, Vec<TimelineEvent>> = HashMap::new();
+        let mut original = None;
 
         let outcome = room_event_cache
             .rfind_map_event_until_gap_by(max_stored_chunks, |event| {
@@ -113,6 +128,7 @@ impl Builder {
                         let edits = event.event_id().and_then(|id| edits_of_event.remove(id));
                         let edit = edits
                             .and_then(|edits| latest_valid_edit(event, edits.into_iter().rev()));
+                        original = Some(event.clone());
                         Some(edit.unwrap_or_else(|| event.clone()))
                     }
                 }
@@ -121,6 +137,18 @@ impl Builder {
 
         let need_more_events = match outcome {
             Ok(RFindMapOutcome::Found(event)) => {
+                // Not as in the upstream SDK: the server can send an edit before its event, and
+                // the search ends at the event.
+                #[cfg(feature = "experimental-search")]
+                let event = match original {
+                    Some(original) => {
+                        let edit = latest_edit_anywhere(room_event_cache, &original, &event).await;
+                        edit.unwrap_or(event)
+                    }
+                    None => event,
+                };
+                #[cfg(not(feature = "experimental-search"))]
+                drop(original);
                 return (Some(LatestEventValue::Remote(event)), NeedMoreEvents::No);
             }
             Ok(RFindMapOutcome::ReachedGap) => NeedMoreEvents::Yes,
@@ -2468,6 +2496,72 @@ mod builder_tests {
 
         assert_remote_value_matches_room_message_with_body!(
             // We get `event_id_1` because it edits `event_id_0` which is a candidate.
+            Builder::new_remote(&room_event_cache, LatestEventValue::None, user_id, None, MAX_STORED_CHUNKS_TO_SCAN).await.0 => with body = "* goodbye"
+        );
+    }
+
+    /// Not part of the upstream SDK.
+    #[cfg(feature = "experimental-search")]
+    #[async_test]
+    async fn test_remote_edit_that_stands_before_its_event() {
+        let room_id = room_id!("!r0");
+        let user_id = user_id!("@mnt_io:matrix.org");
+        let event_factory = EventFactory::new().sender(user_id).room(room_id);
+        let event_id_0 = event_id!("$ev0");
+        let event_id_1 = event_id!("$ev1");
+
+        // Initialise the event cache store.
+        let event_cache_store = MemoryStore::new();
+        event_cache_store
+            .handle_linked_chunk_updates(
+                LinkedChunkId::Room(room_id),
+                vec![
+                    Update::NewItemsChunk {
+                        previous: None,
+                        new: ChunkIdentifier::new(0),
+                        next: None,
+                    },
+                    Update::PushItems {
+                        at: Position::new(ChunkIdentifier::new(0), 0),
+                        items: vec![
+                            // a replacement of the next message
+                            event_factory
+                                .text_msg("* goodbye")
+                                .event_id(event_id_1)
+                                .edit(
+                                    event_id_0,
+                                    RoomMessageEventContent::text_plain("goodbye").into(),
+                                )
+                                .into(),
+                            // a text message
+                            event_factory.text_msg("hello").event_id(event_id_0).into(),
+                        ],
+                    },
+                ],
+            )
+            .await
+            .unwrap();
+
+        let client = MockClientBuilder::new(None)
+            .on_builder(move |builder| {
+                builder.store_config(
+                    StoreConfig::new(CrossProcessLockConfig::MultiProcess {
+                        holder_name: "foo".to_owned(),
+                    })
+                    .event_cache_store(event_cache_store),
+                )
+            })
+            .build()
+            .await;
+
+        // Create the room.
+        client.base_client().get_or_create_room(room_id, RoomState::Joined);
+
+        let event_cache = client.event_cache().unwrap();
+        let (room_event_cache, _) = event_cache.room(room_id).await.unwrap();
+
+        assert_remote_value_matches_room_message_with_body!(
+            // The server can turn them around. The open chat shows the edit all the same.
             Builder::new_remote(&room_event_cache, LatestEventValue::None, user_id, None, MAX_STORED_CHUNKS_TO_SCAN).await.0 => with body = "* goodbye"
         );
     }

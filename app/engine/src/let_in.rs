@@ -61,7 +61,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     Active, Engine, Error, Result,
-    clock::{is_to_come, there, there_for_sure, to_sign, words_until},
+    clock::{is_to_come, there, to_sign, words_until},
     names::Picture,
     rooms,
 };
@@ -1206,7 +1206,7 @@ async fn may_take_out(room: &Room, from: &UserId, user: &UserId) -> bool {
 
 /// By the server's clock.
 pub(crate) fn right_now() -> u64 {
-    there_for_sure().unwrap_or_else(to_sign)
+    crate::clock::of_who_is_in()
 }
 
 impl Words {
@@ -1795,9 +1795,14 @@ pub(crate) async fn let_in_at(room: &Room, user: &UserId) -> Result<u64> {
 
 /// Whether somebody was let into this group after that, and came after it. Let in alone could be the word of somebody's
 /// app that was behind, and the server alone says only when they came.
-pub(crate) async fn has_somebody_joined_since(room: &Room, then: u64) -> Result<bool> {
+pub(crate) async fn has_somebody_joined_since(
+    room: &Room,
+    then: u64,
+    for_sure: bool,
+) -> Result<bool> {
     let let_in = all_let_in_at(room).await?;
-    let later = |at: u64| at > then.saturating_add(CLOCKS_DIFFER);
+    let differ = if for_sure { UNSURE } else { CLOCKS_DIFFER };
+    let later = |at: u64| at > then.saturating_add(differ);
     for (user, at) in let_in {
         if !later(at) || user == room.own_user_id() {
             continue;

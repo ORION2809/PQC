@@ -4,7 +4,7 @@ import { arrows, Avatar, Button, Confirm, Dialog, Empty, Field, IconButton, Menu
 import { call, leaveCall } from '../call'
 import { code, isForNow, run, words } from '../engine'
 import { CLOSED } from '../phase'
-import { people, disappearChoices, keysMissing, disappearWords, shortName } from '../format'
+import { people, disappearChoices, keysMissing, disappearWords, exactly, shortName } from '../format'
 import { portrait } from '../media'
 import { byName, folded } from '../names'
 import { app, attempt, identities, inviteLeft, isGoingOut, isOfTheLock, leaving, openChat, openRoom, say, underWay, stillWaits, useStore } from '../store'
@@ -15,7 +15,7 @@ import { NobodyYet, PersonRow, Said, SomebodyElse, usePeople } from './NewChat'
 const MANY = 60
 
 export function useContact(user: string | undefined) {
-  const [contact, setContact] = useState<{ known: boolean; verified: boolean; different?: boolean; changed: boolean; keys: Keys | null; compared_before: boolean } | null>(null)
+  const [contact, setContact] = useState<{ known: boolean; verified: boolean; different?: boolean; changed: boolean; keys: Keys | null; compared_before: boolean; confirmed_at?: number | null } | null>(null)
   const seen = useStore(identities)
   useEffect(() => {
     if (!user) return
@@ -83,7 +83,9 @@ export function Details({ room, info, problem, onChange, onClose }: { room: Room
     // The server can take minutes, and they would be heard there until then.
     if (call.get()?.room === room.id) void leaveCall()
     let later = false, tried = false
-    const left = await attempt(run('rooms.leave', { room: room.id }).then(() => true, (error) => {
+    const left = await attempt(run('rooms.leave', { room: room.id, ...(blocked || info.direct || gone ? {} : { heir: heir?.user_id ?? null }) }).then(() => true, (error) => {
+      // What the window says isn’t right any more.
+      if (code(error) === 'heir_changed') void onChange()
       // It can go long after this, and then it was still this person who wanted it.
       const goes = code(error) === 'leaves_later'
       tried = code(error) === 'offline' || (blocked && isForNow(error))
@@ -177,7 +179,7 @@ export function Details({ room, info, problem, onChange, onClose }: { room: Room
             if (made && waits()) void openChat(made.room)
           } },
           { icon: ShieldCheck, label: 'Verify', run: () => void underWay(`Asking ${menu.person.name ?? shortName(menu.person.user_id)} to compare pictures…`, run('trust.verify', { user: menu.person.user_id })) },
-          info.can.set_roles && !menu.person.role_stays && (menu.person.admin || !menu.person.invited) ? { icon: Crown, label: menu.person.admin ? 'No longer admin' : 'Make admin', run: () => (menu.person.admin ? setRole(menu.person, false) : setAsking({ steps: menu.person })) } : null,
+          info.can.set_roles && !menu.person.role_stays && (menu.person.admin || !menu.person.invited) ? { icon: Crown, label: menu.person.admin ? 'No longer admin' : 'Make admin', run: () => setAsking({ steps: menu.person }) } : null,
           info.can.remove && !menu.person.admin ? { icon: UserMinus, label: menu.person.invited ? 'Take back the invitation' : 'Remove from group', danger: true, run: () => setAsking(menu.person) } : null,
           menu.person.blocked
             ? { icon: Ban, label: 'Unblock', run: async () => { await underWay('Unblocking…', run('people.block', { user: menu.person.user_id, on: false })); await onChange() } }
@@ -201,11 +203,11 @@ export function Details({ room, info, problem, onChange, onClose }: { room: Room
         </Confirm>
       )}
       {asking && typeof asking === 'object' && 'steps' in asking && (
-        <Confirm title={asking.steps.me ? 'No longer be admin?' : `Make ${asking.steps.name ?? shortName(asking.steps.user_id)} an admin?`} action={asking.steps.me ? 'Give it up' : 'Make admin'} onDone={async (yes) => {
-          if (yes) await setRole(asking.steps, !asking.steps.me)
+        <Confirm title={asking.steps.me ? 'No longer be admin?' : asking.steps.admin ? `Is ${asking.steps.name ?? shortName(asking.steps.user_id)} no longer an admin?` : `Make ${asking.steps.name ?? shortName(asking.steps.user_id)} an admin?`} action={asking.steps.me ? 'Give it up' : asking.steps.admin ? 'No longer admin' : 'Make admin'} onDone={async (yes) => {
+          if (yes) await setRole(asking.steps, !asking.steps.admin)
           over()
         }}>
-          <p>{asking.steps.me ? 'Only another admin can make you one again.' : <><span className="mono">{asking.steps.user_id}</span> can then add and remove people, and change everything about this group. An admin can’t always take that back.</>}</p>
+          <p>{asking.steps.me ? 'Only another admin can make you one again.' : asking.steps.admin ? <><span className="mono">{asking.steps.user_id}</span> can’t add or remove people then, or change anything about this group.</> : <><span className="mono">{asking.steps.user_id}</span> can then add and remove people, and change everything about this group. An admin can’t always take that back.</>}</p>
         </Confirm>
       )}
       {asking && typeof asking === 'object' && 'blocks' in asking && (
@@ -280,7 +282,7 @@ function Checked({ contact, verified, different, name, asked, compare }: { conta
           <div className="card-actions"><Button look="plain" busy={asked} onClick={compare}>Compare again</Button></div>
         </>
       )
-      : <Row icon={ShieldCheck} title="Verified" hint={`You compared pictures with this person.${keys ? ` ${keysMissing(keys, [name], true)}` : ''}`} />
+      : <Row icon={ShieldCheck} title="Verified" hint={`You compared pictures with this person.${contact.confirmed_at ? ` Last confirmed on ${exactly(contact.confirmed_at)}.` : ''}${keys ? ` ${keysMissing(keys, [name], true)}` : ''}`} />
   }
   return keys
     ? <Row icon={ShieldQuestion} title="Not verified yet" hint={`${keysMissing(keys, [name], true)} Update both apps first, then compare.`} />
@@ -316,16 +318,19 @@ function Invite({ room, already, onClose }: { room: string; already: Person[]; o
   /** One after the other: somebody who adds twenty people doesn't wait for each. */
   const [busy, setBusy] = useState<string[]>([])
   const [added, setAdded] = useState<string[]>([])
+  // Whoever is added here stays where they stand. Otherwise the next one moves up under the finger.
+  const [were] = useState(already)
   /** Why somebody couldn't be added. It stands there until it's tried again, since others go through after it. */
   const [refused, setRefused] = useState<Record<string, { name: string; why: string }>>({})
   const open = useRef(true)
   useEffect(() => { open.current = true; return () => { open.current = false } }, [])
   const last = useRef(Promise.resolve())
-  const { people: found, lost, more, other } = usePeople(query, already)
-  const people = found?.filter((person) => added.includes(person.user_id) || !already.some((one) => one.user_id === person.user_id))
+  const { people: found, lost, more, other } = usePeople(query, were)
+  const people = found?.filter((person) => added.includes(person.user_id) || !were.some((one) => one.user_id === person.user_id))
+  const isIn = ({ user_id: user }: Person) => already.some((one) => one.user_id === user)
   const invite = (person: Person) => {
     const { user_id: user } = person
-    if (busy.includes(user) || added.includes(user)) return
+    if (busy.includes(user) || added.includes(user) || isIn(person)) return
     const name = person.name ?? shortName(user)
     setBusy((all) => [...all, user])
     setRefused(({ [user]: _, ...others }) => others)
@@ -356,7 +361,7 @@ function Invite({ room, already, onClose }: { room: string; already: Person[]; o
       <Said people={people ?? null} lost={lost} query={query} more={more} />
       <div className="people">
         {people?.map((person) => (
-          <PersonRow key={person.user_id} person={person} end={busy.includes(person.user_id) ? <span className="spinner" /> : added.includes(person.user_id) && <span className="person-tags"><small>Invited</small></span>} onClick={() => invite(person)} />
+          <PersonRow key={person.user_id} person={person} end={busy.includes(person.user_id) ? <span className="spinner" /> : (added.includes(person.user_id) || isIn(person)) && <span className="person-tags"><small>Invited</small></span>} onClick={() => invite(person)} />
         ))}
         {more && !!people?.length && <p className="small-print">There are more. Type more of the name to see them.</p>}
         <SomebodyElse user={other} />

@@ -114,5 +114,5 @@ export const run = <T = any>(command: string, args: object = {}): Promise<T> => 
 export const words = (error: unknown): string =>
   (error as EngineError)?.message ?? 'Something went wrong. Try again.'
 /** The server may do it a moment later. */
-export const isForNow = (error: unknown) => ['offline', 'server', 'slow_down', 'server_full'].includes(code(error) ?? '')
+export const isForNow = (error: unknown) => ['offline', 'server', 'slow_down', 'server_full', 'try_again'].includes(code(error) ?? '')
 export const code = (error: unknown): string => (error as EngineError)?.code ?? 'unknown'

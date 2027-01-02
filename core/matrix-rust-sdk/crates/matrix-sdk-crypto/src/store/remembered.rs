@@ -437,6 +437,14 @@ impl Store {
         Ok(saved.map(|saved| serde_json::from_slice(&saved)).transpose()?.unwrap_or_default())
     }
 
+    /// The same for one that is called that.
+    pub async fn doubted_backup_since(
+        &self,
+        name: &str,
+    ) -> Result<Option<MilliSecondsSinceUnixEpoch>> {
+        Ok(self.doubted_backups().await?.get(name).copied())
+    }
+
     pub(super) async fn note_doubted_backup(
         &self,
         name: &str,

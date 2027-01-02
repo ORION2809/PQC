@@ -12,6 +12,8 @@ import type { Item } from '../types'
 import { sameNames, whose } from '../whose'
 import { Avatar, Dialog, Empty } from './basics'
 
+const wordsOf = ({ type, text, file }: Item) => JSON.stringify([type, text, file?.name, file?.info?.mimetype, file?.source])
+
 /** Forwarding encrypts the message again for the other chat. It says that it was forwarded, not who wrote it. */
 export function ForwardDialog({ item, room: from, onClose }: { item: Item; room: string; onClose: () => void }) {
   const now = useStore(rooms) ?? []
@@ -44,6 +46,14 @@ export function ForwardDialog({ item, room: from, onClose }: { item: Item; room:
   const last = useRef(item)
   const went = useRef(false)
   last.current = item
+  // Whoever wrote it can change it while the person looks for the chat, and that would go out in the person's name.
+  const chosen = useRef(wordsOf(item)).current
+  const isAnother = () => {
+    if (wordsOf(last.current) === chosen) return false
+    say('That message was changed meanwhile. Look at it again before you forward it.')
+    if (here.current) onClose()
+    return true
+  }
   const isGone = () => {
     const end = last.current.expires_at
     // Somebody else can have signed in meanwhile.
@@ -69,7 +79,7 @@ export function ForwardDialog({ item, room: from, onClose }: { item: Item; room:
       }
       if (!await stillThere()) return false
       if (item.type === 'text' || !item.file) {
-        if (closed.current) return false
+        if (closed.current || isAnother()) return false
         went.current = true
         await run('timeline.send', { room, text: item.text, forwarded: true })
       } else {
@@ -82,7 +92,7 @@ export function ForwardDialog({ item, room: from, onClose }: { item: Item; room:
         }
         const data = await toBase64(bytes)
         const still = await stillOf(bytes)
-        if (!await stillThere() || closed.current) return false
+        if (!await stillThere() || closed.current || isAnother()) return false
         went.current = true
         // What a camera calls a picture says when it was made.
         const plain = item.type === 'image' || item.type === 'video' ? plainName(file, item.type === 'video' ? 'Video' : 'Photo') : file

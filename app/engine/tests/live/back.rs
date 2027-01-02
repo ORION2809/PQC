@@ -115,6 +115,12 @@ async fn of_two_copies_only_the_one_with_the_password_stays() {
     alice.says(&room, "only here").await;
     let passcode = json!({ "passcode": "2718281" });
     alice.run("app.set_passcode", passcode.clone()).await;
+    // Whoever holds the open app for a moment lets nobody on the way read along from then on.
+    let along = alice
+        .engine
+        .dispatch("app.let_read_along", json!({ "on": true }))
+        .await;
+    assert_eq!(along.unwrap_err().code, "wrong_passcode");
     alice.run("app.lock", json!({})).await;
     let kept = tempfile::tempdir().unwrap();
     copy(alice._dir.path(), kept.path());

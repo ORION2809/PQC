@@ -355,6 +355,7 @@ const remind = () => void import('../call').then(({ inCall }) => { if (inCall())
 
 /** The app was closed or locked after the key was saved, and before anybody could say so. */
 function KeptBefore({ onClose, onKept }: { onClose: () => void; onKept: (state: AppState) => void }) {
+  useSecretOnScreen()
   const [typed, setTyped] = useState('')
   const [problem, setProblem] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)

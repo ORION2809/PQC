@@ -66,4 +66,10 @@ async fn test_only_the_person_can_sign_their_words() {
     .await;
     assert!(!theirs(bob(), room, words, &forged).await);
     assert!(!theirs(bob(), room, words, &signature).await, "Bob has to be looked at first");
+    // A new device of Bob's doesn't know yet who Bob is.
+    let new = OlmMachine::new(bob(), device_id!("NEW")).await;
+    let server = device(&invented_identity, device_id!("SERVER"), true).await;
+    show(&new, &invented_identity, &[server]).await;
+    assert!(new.get_identity(bob(), None).await.unwrap().is_some());
+    assert!(!new.are_words_of(bob(), room, words, &forged).await);
 }

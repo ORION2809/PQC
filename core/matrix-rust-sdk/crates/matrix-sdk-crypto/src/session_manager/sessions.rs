@@ -124,12 +124,20 @@ impl SessionManager {
         sender: &UserId,
         curve_key: Curve25519PublicKey,
     ) -> OlmResult<()> {
+        // The newest one is asked, whichever of them was used last. If there are only some that
+        // nothing is sent over any more, that's from a very long time ago.
         if let Some(device) = self.store.get_device_from_curve_key(sender, curve_key).await?
-            && let Some(session) = device.get_most_recent_session().await?
+            && let Some(sessions) = self.store.get_sessions(&curve_key.to_base64()).await?
+            && let Some(created) = {
+                let sessions = sessions.lock().await;
+                let can_use = sessions.iter().filter(|session| device.inner.can_use(session));
+                let newest = can_use.map(|session| session.creation_time).max();
+                newest.or_else(|| sessions.first().map(|_| SecondsSinceUnixEpoch(Default::default())))
+            }
         {
             info!(sender_key = ?curve_key, "Marking session to be unwedged");
 
-            let creation_time = Duration::from_secs(session.creation_time.get().into());
+            let creation_time = Duration::from_secs(created.get().into());
             let now = Duration::from_secs(SecondsSinceUnixEpoch::now().get().into());
 
             let should_unwedge = now
@@ -235,12 +243,38 @@ impl SessionManager {
     /// Check if the session was created to unwedge a Device.
     ///
     /// If the device was wedged this will queue up a dummy to-device message.
-    async fn check_if_unwedged(&self, user_id: &UserId, device_id: &DeviceId) -> OlmResult<()> {
+    ///
+    /// Not as in the upstream SDK, which doesn't save that the session was used:
+    /// after a new start the same key would encrypt the next message. And `new`
+    /// takes the place of those before, also if something still comes over them.
+    async fn check_if_unwedged(
+        &self,
+        user_id: &UserId,
+        device_id: &DeviceId,
+        new: &str,
+    ) -> OlmResult<()> {
         if self.wedged_devices.write().get_mut(user_id).is_some_and(|d| d.remove(device_id))
             && let Some(device) = self.store.get_device(user_id, device_id).await?
         {
-            let (_, content, _) =
+            let mut changes = Changes::default();
+            #[cfg(feature = "post-quantum")]
+            if let Some(key) = device.curve25519_key()
+                && let Some(sessions) = self.store.get_sessions(&key.to_base64()).await?
+            {
+                for session in sessions.lock().await.iter_mut() {
+                    if session.session_id() != new && device.inner.can_use(session) {
+                        session.use_only_for_reading();
+                        changes.sessions.push(session.clone());
+                    }
+                }
+            }
+            #[cfg(not(feature = "post-quantum"))]
+            let _ = new;
+
+            let (session, content, _) =
                 device.encrypt("m.dummy", ToDeviceDummyEventContent::new()).await?;
+            changes.sessions.push(session);
+            self.store.save_changes(changes).await?;
 
             let event_type = content.event_type().to_owned();
 
@@ -711,10 +745,6 @@ impl SessionManager {
 
                 self.key_request_machine.retry_keyshare(user_id, device_id);
 
-                if let Err(e) = self.check_if_unwedged(user_id, device_id).await {
-                    error!(?user_id, ?device_id, "Error while treating an unwedged device: {e:?}");
-                }
-
                 let session_info = SessionInfo {
                     session_id: session.session_id().to_owned(),
                     algorithm: session.algorithm().await,
@@ -729,6 +759,17 @@ impl SessionManager {
         store_transaction.commit().await?;
         self.store.save_changes(changes).await?;
         info!(sessions = ?new_sessions, "Established new Olm sessions");
+
+        // Not before they're there, as in the upstream SDK: the other side would hear of the old,
+        // broken one.
+        for (user_id, devices) in &new_sessions {
+            for (device_id, new) in devices {
+                let new = &new.session_id;
+                if let Err(e) = self.check_if_unwedged(user_id, device_id, new).await {
+                    error!(?user_id, ?device_id, "Error while treating an unwedged device: {e:?}");
+                }
+            }
+        }
 
         for (user, device_map) in new_sessions {
             if let Some(user_cache) = self.failed_devices.read().get(user) {
@@ -994,6 +1035,11 @@ mod tests {
     async fn test_session_unwedging() {
         use ruma::{SecondsSinceUnixEpoch, time::SystemTime};
 
+        #[cfg(feature = "post-quantum")]
+        use crate::types::{
+            events::room::encrypted::ToDeviceEncryptedEventContent, requests::AnyOutgoingRequest,
+        };
+
         let (manager, _identity_manager) = session_manager_test_helper().await;
         let mut bob = bob_account();
 
@@ -1049,7 +1095,35 @@ mod tests {
 
         assert!(!manager.is_device_wedged(&bob_device));
         assert!(manager.get_missing_sessions(iter::once(bob.user_id())).await.unwrap().is_none());
-        assert!(!manager.outgoing_to_device_requests.read().is_empty())
+        assert!(!manager.outgoing_to_device_requests.read().is_empty());
+
+        // It goes over the new one, or Bob would go on with the broken one.
+        #[cfg(feature = "post-quantum")]
+        {
+            let sessions = manager.store.get_sessions(&curve_key.to_base64()).await.unwrap();
+            let sessions = sessions.unwrap();
+            let sessions = sessions.lock().await;
+            assert_eq!(sessions.len(), 2);
+            let requests = manager.outgoing_to_device_requests.read();
+            let request = requests.values().next().unwrap().request();
+            let AnyOutgoingRequest::ToDeviceRequest(request) = request else { panic!() };
+            let sent = request.messages[bob.user_id()].values().next().unwrap();
+            let sent = sent.deserialize_as_unchecked().unwrap();
+            let ToDeviceEncryptedEventContent::OlmV3Curve25519MlKemAesSha2(sent) = sent else {
+                panic!()
+            };
+            let vodozemac::olm::OlmMessage::PreKey(sent) = &sent.ciphertext else { panic!() };
+            let newest = sessions.iter().max_by_key(|session| session.creation_time).unwrap();
+            assert_eq!(sent.session_id(), newest.session_id());
+            assert!(sessions.iter().all(|one| one == newest || !bob_device.can_use(one)));
+            // That it was used is saved, or the next message would have the same key.
+            drop(sessions);
+            let saved = manager.store.crypto_store().saved_sessions(&curve_key).await;
+            let next = saved.iter().find(|one| one.session_id() == sent.session_id()).unwrap();
+            let next = next.clone().encrypt_helper("").await.unwrap();
+            let vodozemac::olm::OlmMessage::PreKey(next) = next else { panic!() };
+            assert_eq!(next.message().chain_index(), sent.message().chain_index() + 1);
+        }
     }
 
     /// Not part of the upstream SDK: whoever sends broken messages again and

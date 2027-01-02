@@ -27,6 +27,20 @@ pub(crate) const TRIES: usize = 25;
 pub(crate) const NEWCOMERS: &str = "newcomers";
 /// A message that isn't sent, because somebody joined the group since it was written.
 pub(crate) const JOINED: &str = "joined_since";
+
+/// With when it was looked at. Who came in after that isn't among those whom the user agrees to.
+pub(crate) fn joined_by(at: u64) -> String {
+    format!("{JOINED} {at}")
+}
+
+/// What the page knows of it, and until when that holds.
+pub(crate) fn why_of(said: &str) -> (&str, Option<u64>) {
+    let parts = said.split_once(' ').filter(|(why, _)| *why == JOINED);
+    match parts.and_then(|(why, at)| Some((why, at.parse().ok()?))) {
+        Some((why, at)) => (why, Some(at)),
+        None => (said, None),
+    }
+}
 /// Or because it waited for a week.
 pub(crate) const WAITED: &str = "waited_long";
 /// It may have gone out a day ago, and have been deleted since.
@@ -132,11 +146,15 @@ impl Active {
     pub(crate) async fn agrees(&self, room: &Room, message: &TransactionId) -> bool {
         let mut all = wait_because_of(room).await;
         let this = all.iter().find(|(one, _, _)| one == message);
-        let Some(why) = this.map(|(_, _, why)| why.clone()) else {
+        let Some((why, until)) = this.map(|(_, _, why)| {
+            let (why, until) = why_of(why);
+            (why.to_owned(), until)
+        }) else {
             return false;
         };
-        all.retain(|(_, _, one)| *one == why);
-        let now = crate::let_in::right_now();
+        all.retain(|(_, _, one)| why_of(one).0 == why);
+        // Somebody else can have come in since the user read that somebody did.
+        let now = until.unwrap_or_else(crate::let_in::right_now);
         let agreed = {
             let mut agreed = self.agreed.lock().expect("not poisoned");
             for (one, _, _) in &all {
@@ -171,7 +189,7 @@ async fn wait_because_of(room: &Room) -> Vec<(OwnedTransactionId, SendHandle, St
             send_error: Some(QueueWedgeError::GenericApiError { msg }),
             send_handle,
             ..
-        } if [JOINED, WAITED, PERHAPS].contains(&msg.as_str()) => {
+        } if [JOINED, WAITED, PERHAPS].contains(&why_of(&msg).0) => {
             Some((one.transaction_id, send_handle, msg))
         }
         _ => None,
@@ -193,6 +211,35 @@ pub(crate) async fn is_there_already(room: &Room, message: &TransactionId) -> bo
                 && one.sender().as_deref() == Some(room.own_user_id())
         })
     })
+}
+
+/// When the server got the last message that this device sent to this chat: what waits was written after that.
+pub(crate) async fn last_from_here(room: &Room) -> u64 {
+    let client = room.client();
+    let Some(cache) = client.event_cache() else {
+        return 0;
+    };
+    let all = cache.stored_events(room.room_id()).await;
+    let from_here = |one: &matrix_sdk::deserialized_responses::TimelineEvent| {
+        // The server says that only to the device that sent it.
+        let of = one.raw().get_field::<Value>("unsigned").ok().flatten()?;
+        of["transaction_id"].as_str()?;
+        // A reaction or a change that waited with it can have gone out just now.
+        let content = one.raw().get_field::<Value>("content").ok().flatten()?;
+        let kind = one.raw().get_field::<String>("type").ok().flatten()?;
+        if kind != "m.room.message" || belongs_to_another(&kind, &content) {
+            return None;
+        }
+        let is_own = one.sender().as_deref() == Some(room.own_user_id());
+        let at = one
+            .raw()
+            .get_field::<u64>("origin_server_ts")
+            .ok()
+            .flatten();
+        at.filter(|_| is_own)
+    };
+    let all = all.unwrap_or_default();
+    all.iter().filter_map(from_here).max().unwrap_or(0)
 }
 
 /// The server knows for a day what it was asked to send. This is a little less.
@@ -438,7 +485,7 @@ impl Engine {
                         send_handle,
                         send_error: Some(QueueWedgeError::GenericApiError { msg }),
                     } if msg == "contact_left"
-                        || !crate::timeline::REFUSED.contains(&msg.as_str()) =>
+                        || !crate::timeline::REFUSED.contains(&why_of(&msg).0) =>
                     {
                         let (content, kind) = serialized_event.raw();
                         let content = content.deserialize_as_unchecked::<Value>().ok()?;
@@ -459,7 +506,7 @@ impl Engine {
                         send_handle,
                         send_error: Some(QueueWedgeError::GenericApiError { msg }),
                         // Only what the app itself refused. What the server refused, it refuses again.
-                    } if crate::timeline::REFUSED.contains(&msg.as_str()) => {
+                    } if crate::timeline::REFUSED.contains(&why_of(&msg).0) => {
                         let (content, kind) = serialized_event.raw();
                         let content = content.deserialize_as_unchecked::<Value>().ok()?;
                         // Nobody has to say a word when a stranger has gone, or when it only now

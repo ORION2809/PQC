@@ -338,9 +338,13 @@ function sound(room: Room) {
     // Nobody is heard in the middle of a phone call.
     person.setVolume(onPhone ? 0 : 1)
     person.setVolume(onPhone ? 0 : 1, Track.Source.ScreenShareAudio)
-    for (const { track, isEncrypted } of person.audioTrackPublications.values()) {
+    for (const one of person.audioTrackPublications.values()) {
+      const { track, isEncrypted, source } = one
       if (!track) continue
-      const play = isEncrypted && belongs(person)
+      // What kind it is, the server says. With another one they'd be heard while the call shows them as silent.
+      const isKnown = source === Track.Source.Microphone || (source === Track.Source.ScreenShareAudio && Boolean(person.getTrackPublication(Track.Source.ScreenShare)))
+      // Of two of a kind the call shows the first, and only that one gets quieter.
+      const play = isEncrypted && isKnown && one === person.getTrackPublication(source) && belongs(person)
       if (play && !track.attachedElements.length) document.body.append(Object.assign(track.attach(), { hidden: true }))
       if (!play) takeOff(track)
     }
@@ -438,7 +442,14 @@ async function hear(room: Room, voices: Voices) {
   let times = 0
   const watchStrangers = strangers(room)
   const watchAbsent = absent(room)
+  let copied = Date.now()
   while (live?.room === room) {
+    // In case the worker doesn't answer when the connection breaks, see `drop`.
+    if (Date.now() - copied > 2000) {
+      copied = Date.now()
+      const { worker } = live, id = call.get()?.call
+      void heardBy(worker).then((all) => { if (all && id && live?.worker === worker) heardBefore = { call: id, all } })
+    }
     watchStrangers()
     watchAbsent()
     // Not in `look`: when a connection ends, the others go from it one after the other before it says so.
@@ -1338,9 +1349,11 @@ async function drop() {
 let heardBefore: { call: string; all: unknown } | null = null
 /** Which frames this worker let through. Not for long: a worker that hangs mustn't hold up the call. */
 const heardBy = (worker: Worker) => new Promise<unknown>((done) => {
-  worker.addEventListener('message', ({ data }) => data?.kind === 'heard' && done(data.data))
+  const over = new AbortController()
+  const ends = (all?: unknown) => { over.abort(); done(all) }
+  worker.addEventListener('message', ({ data }) => data?.kind === 'heard' && ends(data.data), { signal: over.signal })
   worker.postMessage({ kind: 'heard' })
-  setTimeout(done, 500)
+  setTimeout(ends, 500)
 })
 
 async function hangUp() {
@@ -1510,7 +1523,8 @@ export async function flipCamera() {
     if (live?.room !== room) return
     say(whyNot('camera', error), 'error')
     // The first one has been stopped for it.
-    await camera.restartTrack({ resolution, facingMode: next === 'user' ? 'environment' : 'user' }).catch(() => letGo(room, 'videoinput'))
+    if (!wanted.camera) return
+    await camera.restartTrack({ resolution, facingMode: next === 'user' ? 'environment' : 'user' }).then(() => { darkIfOff(camera) }, () => letGo(room, 'videoinput'))
   })
 }
 

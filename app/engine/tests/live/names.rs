@@ -604,7 +604,11 @@ async fn a_new_identity_gives_nobody_a_name_before_it_was_accepted() {
         .await;
     says(&alice, &room, "Trust me").await;
     // What the server said before was another name, and the chat has a line for that.
-    bob.sees_whatever_is_missing(&room, "Trust me").await;
+    // It comes with a key from after that, and stays closed until Bob accepts the new identity.
+    bob.messages(&room, "that it's closed", |items| {
+        items.iter().any(|item| item["other_identity"] == true)
+    })
+    .await;
     let changed = bob.until(
         "the change",
         "trust.changed",
@@ -616,6 +620,7 @@ async fn a_new_identity_gives_nobody_a_name_before_it_was_accepted() {
 
     let accept = json!({ "user": alice_id, "identity": changed["identity"] });
     bob.run("trust.accept_identity", accept).await;
+    bob.sees_whatever_is_missing(&room, "Trust me").await;
     says(&alice, &room, "It was me").await;
     bob.sees(&room, "It was me").await;
     is_called(&bob, &room, &alice_id, "The bank").await;

@@ -454,7 +454,7 @@ pub(crate) async fn are_known(active: &Active, marks: &Marks) -> Result<()> {
     put(client, OUT_BY, &out_by).await?;
     // What another device said before that counts no more, also if it gets here only now.
     let mut out = removed(client).await?;
-    let at = to_sign();
+    let at = crate::clock::to_sign_at_most();
     out.iter_mut()
         .filter(|(id, _)| ids.contains(id))
         .for_each(|(_, was)| *was = at.max(*was));
@@ -727,9 +727,15 @@ async fn finish_removing(active: &Active, these: &Begun, unclear: bool) -> Resul
             .await?;
     }
     // Not when the answer came: the server can hold that back, and what they said meanwhile would count.
+    // If the user had said that one is theirs, the others take only a later word.
+    let before = removed(&active.client).await?;
     let since = these.iter().map(|(id, began)| {
         let began = began.map(crate::clock::at_the_server);
-        (id.clone(), began.unwrap_or(u64::MAX).min(to_sign()))
+        let after = before.get(id).map_or(0, |last| last.saturating_add(1));
+        (
+            id.clone(),
+            began.unwrap_or(u64::MAX).min(to_sign()).max(after),
+        )
     });
     let first = here.iter().filter(|(id, _)| these.contains_key(*id));
     let first = first.map(|(id, since)| (id.clone(), crate::clock::at_the_server(*since)));
@@ -925,6 +931,9 @@ async fn shut_out(active: &Active, new: &Removed, first: &Removed) -> Result<()>
     put(client, HALF, &half).await
 }
 
+/// No time zone and no server makes so much of a difference.
+const DAYS_AHEAD: u64 = 2 * 26 * 60 * 60 * 1000;
+
 /// Since when each of those that were removed is out, by the clock here.
 async fn out_here(client: &Client) -> Result<BTreeMap<String, u64>> {
     let out = kept_out(client).await?;
@@ -938,7 +947,12 @@ async fn out_here(client: &Client) -> Result<BTreeMap<String, u64>> {
     Ok(when
         .map(|(id, at)| {
             let by_clock = |at| crate::clock::here(at).saturating_sub(CLOCKS_DIFFER);
-            let here = here.get(&id).copied().unwrap_or_else(|| by_clock(at));
+            // The clock here can have been ahead by days when it was removed.
+            let here = here.get(&id).map(|here| match crate::clock::here(at) {
+                right if *here > right.saturating_add(DAYS_AHEAD) => right,
+                _ => *here,
+            });
+            let here = here.unwrap_or_else(|| by_clock(at));
             // Another one knows that it was somebody else's from an earlier time on.
             let since = since.get(&id).filter(|since| **since < at);
             let since = since.map_or(here, |since| here.min(by_clock(*since)));

@@ -264,6 +264,8 @@ pub(crate) struct OpenCall {
     newest: std::sync::Mutex<BTreeMap<Member, u64>>,
     /// The earliest time that the server gave for someone in this call.
     started: AtomicU64,
+    /// Only one ring at a time.
+    ringing: Mutex<()>,
     state: Mutex<Keys>,
     /// Which key this device sends with, by when it was made.
     used: AtomicU64,
@@ -484,7 +486,8 @@ async fn say_declined(room: &Room, ring: &matrix_sdk::ruma::EventId) -> Result<(
         .make_decline_call_event(ring)
         .await
         .map_err(|error| Error::new("internal", error.to_string()))?;
-    crate::error::soon(room.send(content)).await?;
+    let send = || room.send(content.clone()).into_future();
+    crate::error::soon(Box::pin(crate::error::until_it_settles(send))).await?;
     Ok(())
 }
 
@@ -522,10 +525,7 @@ impl Engine {
                     from: join.from,
                     only: !join.rings,
                 };
-                Some(
-                    self.join_call(&active, &join.room, join.video, answers)
-                        .await?,
-                )
+                Some(Box::pin(self.join_call(&active, &join.room, join.video, answers)).await?)
             }
             // The chat said that a call goes on, but nobody is there.
             "calls.ring" => {
@@ -537,11 +537,30 @@ impl Engine {
                 let RingAgain { video } = parse(args)?;
                 let open = active.call.lock().await.clone();
                 let open = open.ok_or_else(|| Error::not_found("call"))?;
-                let mut rings = open.rings.lock().await;
-                if rings.is_none() {
-                    *rings = Some(self.ring(&active, &open.room, &open.call, video).await?);
-                }
-                Some(json!({ "ring": *rings }))
+                // Whoever hangs up, and somebody who comes in, doesn't wait for this.
+                let _turn = open.ringing.lock().await;
+                let before = open.rings.lock().await.clone();
+                let event = match before {
+                    Some(event) => event,
+                    None => {
+                        let ring = self.ring(&active, &open.room, &open.call, video);
+                        let event = Box::pin(ring).await?;
+                        *open.rings.lock().await = Some(event.clone());
+                        let now = active.call.lock().await.clone();
+                        // They hung up meanwhile. The others stop ringing.
+                        if now.is_none_or(|now| !Arc::ptr_eq(&now, &open))
+                            && let Some(event) = open.rings.lock().await.take()
+                        {
+                            let room = open.room.room_id().to_owned();
+                            let message = Declined { room, event };
+                            let tell =
+                                self.tell_devices(&active, &open.room, DECLINE_EVENT, &message);
+                            let _ = tokio::time::timeout(LEAVE_WITHIN, Box::pin(tell)).await;
+                        }
+                        event
+                    }
+                };
+                Some(json!({ "ring": event }))
             }
             // A new ticket for the call that this device is in, for when the
             // media connection broke. For everyone else nothing changes.
@@ -550,9 +569,8 @@ impl Engine {
                 let open = open.ok_or_else(|| Error::not_found("call"))?;
                 // After a long break the server has taken this device out, and nobody gives it a key.
                 open.back.notify_one();
-                let ticket = self
-                    .ticket(&active, &open.room, &open.call, &open.me)
-                    .await?;
+                let ticket =
+                    Box::pin(self.ticket(&active, &open.room, &open.call, &open.me)).await?;
                 let own = open.own_key().await;
                 Some(json!({
                     "call": open.call,
@@ -581,7 +599,7 @@ impl Engine {
                 done()
             }
             "calls.leave" => {
-                self.leave_call(&active).await?;
+                Box::pin(self.leave_call(&active)).await?;
                 done()
             }
             "calls.members" => {
@@ -659,8 +677,7 @@ impl Engine {
                     room: room.room_id().to_owned(),
                     event,
                 };
-                self.tell_devices(&active, &room, DECLINE_EVENT, &message)
-                    .await;
+                Box::pin(self.tell_devices(&active, &room, DECLINE_EVENT, &message)).await;
                 if let Err(error) = say_declined(&room, &message.event).await {
                     tracing::warn!("The chat doesn't say that the call was declined: {error}");
                     if error.is_for_now() {
@@ -727,10 +744,10 @@ impl Engine {
         };
         let _turn = active.joining.turn.lock().await;
         tokio::select! {
-            may = self.may_send(&room) => may.map_err(as_of_a_call)?,
+            may = Box::pin(self.may_send(&room)) => may.map_err(as_of_a_call)?,
             () = given_up() => return Err(hung_up()),
         }
-        self.leave_open_call(active).await?;
+        Box::pin(self.leave_open_call(active)).await?;
 
         let me = Member {
             user: active.client.user_id().expect("signed in").to_owned(),
@@ -738,11 +755,22 @@ impl Engine {
         };
         // Whoever calls right after the app woke up can't know yet that they're being called, or that the others
         // are in a call already. Two calls beside each other don't find together later.
-        if !answers.only {
-            tokio::select! {
-                _ = active.news.wait(&active.client) => (),
-                () = given_up() => return Err(hung_up()),
+        // And whoever was taken out while the app was closed would get the key of the call.
+        let knows = async {
+            let wait = active.news.wait(&active.client);
+            // Somebody waits at the other end.
+            let limit = Duration::from_secs(if answers.only { 2 } else { 20 });
+            if !tokio::time::timeout(limit, wait).await.unwrap_or(false) {
+                let knows = active.news.ask_who_is_there(&room).await;
+                if !knows && !active.news.are_here(&active.client).await {
+                    return Err(Error::new("offline", "The server can’t be reached."));
+                }
             }
+            self.may_send(&room).await
+        };
+        tokio::select! {
+            may = Box::pin(knows) => may.map_err(as_of_a_call)?,
+            () = given_up() => return Err(hung_up()),
         }
         // Right after hanging up, this device may still be listed in the last call.
         let mut all = everyone_in_calls(&room).await?;
@@ -774,6 +802,7 @@ impl Engine {
             me: me.clone(),
             newest: Default::default(),
             started: AtomicU64::new(u64::MAX),
+            ringing: Default::default(),
             state: Mutex::new(Keys::new(0)),
             used: Default::default(),
             tasks: Default::default(),
@@ -791,13 +820,13 @@ impl Engine {
         still()?;
         *active.call.lock().await = Some(open.clone());
         let goes_in = async {
-            self.stay_in_call(active, &open).await?;
+            Box::pin(self.stay_in_call(active, &open)).await?;
             // Everyone who is in already gets this device's key right away.
             let others = others.into_iter().flatten().collect();
-            let others = self.approved(active, &open, others).await;
+            let others = Box::pin(self.approved(active, &open, others)).await;
             let visits = visits(&all, &call, &others);
             let own = open.state.lock().await.is_given_to(visits.clone());
-            self.share_key(active, &open, &own, others, visits).await;
+            Box::pin(self.share_key(active, &open, &own, others, visits)).await;
             Ok::<_, Error>(())
         };
         // Whoever hangs up says goodbye right after this.
@@ -811,10 +840,10 @@ impl Engine {
             true => {
                 still()?;
                 let rings = async {
-                    let ring = self.start_ringing(&room, &call, video).await?;
+                    let ring = Box::pin(self.start_ringing(&room, &call, video)).await?;
                     // From here on hanging up can take it back.
                     *open.rings.lock().await = Some(ring.event.clone());
-                    self.tell_of_ring(active, &room, &ring).await;
+                    Box::pin(self.tell_of_ring(active, &room, &ring)).await;
                     Ok::<_, Error>(ring.event)
                 };
                 tokio::select! {
@@ -1694,7 +1723,9 @@ impl Engine {
             CallIntent::Audio
         });
         content.mentions = Some(Mentions::with_room_mention());
-        let event = room.send(content).await?.response.event_id;
+        let send = || room.send(content.clone()).into_future();
+        let sent = crate::error::until_it_settles(send).await?;
+        let event = sent.response.event_id;
         let until = u64::from(now.get()) + RING_FOR.as_millis() as u64;
         Ok(Ring {
             room: room.room_id().to_owned(),
@@ -2020,6 +2051,21 @@ impl Engine {
         if tokio::time::timeout(RING_WAITS, is_there).await.is_err() {
             tracing::warn!("Someone rang without a call");
             return;
+        }
+        // Who was taken out while the app was closed can ring before that is heard here.
+        if let Ok(active) = self.active().await
+            && !active.news.are_here(&active.client).await
+        {
+            let knows = Box::pin(active.news.ask_who_is_there(room)).await;
+            if !knows && !active.news.wait(&active.client).await {
+                tracing::warn!("Someone rang, and the server doesn't say who is in that chat");
+                return;
+            }
+            let member = room.get_member_no_sync(&caller.user).await.ok().flatten();
+            if member.is_none_or(|member| *member.membership() != MembershipState::Join) {
+                tracing::warn!("Someone rang who isn't in that chat any more");
+                return;
+            }
         }
         let name = crate::long("the name of a chat", crate::rooms::name(room)).await;
         // Meanwhile this person can have declined on another device, or the caller gave up. Whoever

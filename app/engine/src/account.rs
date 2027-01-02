@@ -92,6 +92,9 @@ pub(crate) struct Kept {
 }
 
 /// On a bad line, a few times before giving up. Only for what may be done twice.
+/// Somebody signed in again, and the server hasn't heard everything yet that it has to then.
+const GOES_ON: &[u8] = b"nacre.goes_on_after_login";
+
 macro_rules! patiently {
     ($work:expr) => {{
         let mut pauses = [500, 1500, 4000].into_iter();
@@ -281,25 +284,25 @@ impl Engine {
                 // The system can end the page of an app that nobody looks at, and load it anew when
                 // somebody opens the app. This part goes on meanwhile, and nobody says how long that was.
                 if new_page && self.0.key.read().await.is_some() {
-                    self.lock(None).await?;
+                    Box::pin(self.lock(None)).await?;
                 }
-                Some(self.start().await?)
+                Some(Box::pin(self.start()).await?)
             }
             "app.unlock" => {
                 let Passcode { passcode } = parse(args)?;
                 Box::pin(self.unlock(passcode.as_deref())).await?;
                 self.tell_who_tried();
-                Some(self.state().await?)
+                Some(Box::pin(self.state()).await?)
             }
             // What's on the device can't be opened any more. The user gives it up.
             "app.clear" => {
-                match self.start().await? {
+                match Box::pin(self.start()).await? {
                     state if state["phase"] == "damaged" => (),
                     _ => return Err(Error::bad_request("Nothing is damaged")),
                 }
                 let _guard = self.0.switching.lock().await;
-                self.wipe().await?;
-                Some(self.state().await?)
+                Box::pin(self.wipe()).await?;
+                Some(Box::pin(self.state()).await?)
             }
             // The device slept, or is in another network. The old connection can be dead by now, and
             // nothing would come over it until it's given up.
@@ -308,6 +311,8 @@ impl Engine {
                 // Started after that, the old account would go on for ever behind the lock.
                 let _guard = self.0.switching.lock().await;
                 let active = self.active().await?;
+                // First: what is being sent right now mustn't take the old news for new ones.
+                active.news.missed();
                 active.client.use_new_connections(crate::http::client());
                 active.sync.stop().await;
                 active.news.missed();
@@ -345,7 +350,7 @@ impl Engine {
                     draft: Option<Value>,
                 }
                 let Lock { draft } = parse(args)?;
-                self.lock(draft).await?;
+                Box::pin(self.lock(draft)).await?;
                 done()
             }
             "app.set_passcode" => {
@@ -367,7 +372,7 @@ impl Engine {
                 .await
                 .expect("no panic")?;
                 self.0.short_passcode.store(false, Ordering::SeqCst);
-                self.emit("app.state", self.state().await?);
+                self.emit("app.state", Box::pin(self.state()).await?);
                 done()
             }
             // Before something that makes the app lock weaker. Whoever holds the open app for a moment could
@@ -387,10 +392,10 @@ impl Engine {
                 if self.0.key.read().await.is_some() {
                     return Err(Error::bad_request("The app isn’t locked"));
                 }
-                self.wipe().await?;
+                Box::pin(self.wipe()).await?;
                 done()
             }
-            "app.state" => Some(self.state().await?),
+            "app.state" => Some(Box::pin(self.state()).await?),
             // The user lets somebody on the way to the server read along, or not any more.
             "app.let_read_along" => {
                 #[derive(Deserialize)]
@@ -398,11 +403,21 @@ impl Engine {
                     on: bool,
                     /// Before somebody is signed in: where they want to.
                     server: Option<String>,
+                    passcode: Option<String>,
                 }
-                let Allow { on, server } = parse(args)?;
+                let Allow {
+                    on,
+                    server,
+                    passcode,
+                } = parse(args)?;
                 let _guard = self.0.switching.lock().await;
                 // Nobody decides that on the lock screen.
                 self.key().await?;
+                // It lasts, and the next password would be read, too.
+                if on && self.0.vault.has_passcode()? {
+                    self.check_passcode(passcode).await?;
+                    self.tell_who_tried();
+                }
                 let saved = self.saved_session().await.map(|saved| saved.server);
                 let server = saved.or(server).unwrap_or_default();
                 crate::http::choose(&self.0.dir, Some(&*server).filter(|_| on))?;
@@ -414,22 +429,22 @@ impl Engine {
                     active.news.missed();
                     active.sync.start().await;
                 }
-                let state = self.state().await?;
+                let state = Box::pin(self.state()).await?;
                 self.emit("app.state", &state);
                 Some(state)
             }
             "account.register" => {
                 Box::pin(self.register(parse(args)?)).await?;
-                Some(self.state().await?)
+                Some(Box::pin(self.state()).await?)
             }
             "account.login" => {
                 Box::pin(self.login(parse(args)?)).await?;
-                Some(self.state().await?)
+                Some(Box::pin(self.state()).await?)
             }
             // For how many days the server keeps messages, if it says so.
             "account.server_keeps" => {
                 let active = self.active().await?;
-                let days = self.server_kept(&active).await;
+                let days = Box::pin(self.server_kept(&active)).await;
                 Some(json!({ "days": days, "now": crate::clock::there() }))
             }
             // The newest version of the app that people can get, if the server says so.
@@ -450,12 +465,12 @@ impl Engine {
                 }
                 let Choice { on } = parse(args)?;
                 let active = self.active().await?;
-                crate::aside::set_receipts(&active, on).await?;
+                Box::pin(crate::aside::set_receipts(&active, on)).await?;
                 done()
             }
             "account.absences" => {
                 let active = self.active().await?;
-                Some(json!(self.absences(&active).await))
+                Some(json!(Box::pin(self.absences(&active)).await))
             }
             "account.logout" => {
                 let _guard = self.0.switching.lock().await;
@@ -463,7 +478,7 @@ impl Engine {
                     // The server ended the session before. What's left goes.
                     self.key().await?;
                     let was_there = self.has_session().await.unwrap_or(true);
-                    self.wipe().await?;
+                    Box::pin(self.wipe()).await?;
                     // Pressed once more, while signing out took long: it's done by now.
                     if !was_there {
                         return Ok(Some(json!({ "still_listed": false, "asked": false })));
@@ -473,9 +488,9 @@ impl Engine {
                 };
                 // From here on it counts, also if the app is closed in the middle.
                 self.note_leaving();
-                let _ = tokio::time::timeout(CALL_ENDS, self.leave_call(&active)).await;
+                let _ = tokio::time::timeout(CALL_ENDS, Box::pin(self.leave_call(&active))).await;
                 active.sync.stop().await;
-                let _ = tokio::time::timeout(KEYS_ON_THE_WAY, last_keys(&active)).await;
+                let _ = tokio::time::timeout(KEYS_ON_THE_WAY, Box::pin(last_keys(&active))).await;
                 // The newest keys may not be in the backup yet, and this is the
                 // last chance.
                 let last = async {
@@ -504,7 +519,7 @@ impl Engine {
                     Err(_) => true,
                 };
                 drop(active);
-                self.wipe().await?;
+                Box::pin(self.wipe()).await?;
                 Some(json!({ "still_listed": still_listed }))
             }
             // What someone wrote and what hasn't been sent goes with the account.
@@ -578,13 +593,13 @@ impl Engine {
                 if sign_out_others {
                     let store = client.state_store();
                     let before = store.set_custom_value(PASSWORD_BEGUN, vec![1]).await?;
-                    let mut gone = self.sign_out_others_of(&client, &old).await;
+                    let mut gone = Box::pin(self.sign_out_others_of(&client, &old)).await;
                     // An earlier try can have worked without an answer.
                     if let Err(error) = gone {
                         let error = wrong_password(error);
                         gone = Err(error);
                         if gone.as_ref().is_err_and(is_wrong) {
-                            match self.sign_out_others_of(&client, &new).await {
+                            match Box::pin(self.sign_out_others_of(&client, &new)).await {
                                 Ok(()) => {
                                     gone = Ok(());
                                     old.clone_from(&new);
@@ -644,11 +659,12 @@ impl Engine {
                 if let Err(error) = noted.remove_custom_value(PASSWORD_BEGUN).await {
                     tracing::warn!("It isn't noted that the password is changed: {error}");
                 }
-                if let Err(error) = self.password_is_settled().await {
+                if let Err(error) = Box::pin(self.password_is_settled()).await {
                     tracing::info!("The account was closed meanwhile: {error}");
                 }
                 // Whoever has signed in meanwhile, with the old one.
-                if sign_out_others && let Err(error) = self.sign_out_others_of(&client, &new).await
+                if sign_out_others
+                    && let Err(error) = Box::pin(self.sign_out_others_of(&client, &new)).await
                 {
                     tracing::warn!("Nobody knows who signed in meanwhile: {error}");
                     return Err(Error::new(
@@ -660,14 +676,14 @@ impl Engine {
             }
             // The user knows, and leaves it as it is.
             "account.leave_password" => {
-                self.password_is_settled().await?;
+                Box::pin(self.password_is_settled()).await?;
                 done()
             }
             // The server ended the session, and what this device holds is still here.
             "account.sign_in_again" => {
                 let WithPassword { password } = parse(args)?;
                 Box::pin(self.sign_in_again(&password)).await?;
-                Some(self.state().await?)
+                Some(Box::pin(self.state()).await?)
             }
             // Before something that only the owner may do.
             "account.prove" => {
@@ -688,7 +704,7 @@ impl Engine {
                 }
                 let begins = self.closed_so_far();
                 let active = self.active().await?;
-                let told = crate::rooms::hand_all_over(&active.client, &password).await?;
+                let told = Box::pin(crate::rooms::hand_all_over(&active.client, &password)).await?;
                 let auth = password_auth(&active.client, &password, None);
                 self.note_deleting();
                 // Not kept under a name of its own: it holds the account, which ends below.
@@ -732,7 +748,7 @@ impl Engine {
                     self.note_leaving();
                     active.sync.stop().await;
                     drop(active);
-                    self.wipe().await?;
+                    Box::pin(self.wipe()).await?;
                 }
                 // Once it's unlocked it hears that the account is gone, see `note_deleting`.
                 done()
@@ -960,6 +976,12 @@ impl Engine {
             .await?;
         self.look_what_is_gone(&client, &saved).await?;
         Box::pin(client.restore_session(saved.session)).await?;
+        let goes_on = client.state_store().get_custom_value(GOES_ON).await;
+        if matches!(goes_on, Ok(Some(_))) {
+            // Nobody waits long for that at every start.
+            let goes_on = Box::pin(Self::go_on_after_login(&client));
+            let _ = tokio::time::timeout(Duration::from_secs(10), goes_on).await;
+        }
         if let Err(error) = Box::pin(self.open(client.clone())).await {
             // The next try opens another one on the same files.
             if self.0.active.read().await.is_none() {
@@ -1390,6 +1412,15 @@ impl Engine {
             let info = match error.as_uiaa_response() {
                 Some(info) if !last => info,
                 _ => {
+                    // It looks at the code once more at the last step.
+                    let is_over = code.is_some()
+                        && error
+                            .as_client_api_error()
+                            .is_some_and(|error| error.status_code.as_u16() == 401);
+                    if is_over {
+                        keep(None);
+                        return Err(code_is_no_good());
+                    }
                     return Err(match Error::from(error) {
                         error if error.code == "forbidden" => Error::new(
                             "no_new_accounts",
@@ -1405,10 +1436,7 @@ impl Engine {
             };
             if code_given && info.auth_error.is_some() {
                 keep(None);
-                return Err(Error::new(
-                    "needs_invite_code",
-                    "That invite code doesn’t work. It may be used up or too old, so ask for a new one.",
-                ));
+                return Err(code_is_no_good());
             }
             let flows: Vec<Vec<&str>> = info
                 .flows
@@ -1591,10 +1619,10 @@ impl Engine {
         // The user's other devices may have it.
         crate::own::note_absence(&client, seen.saturating_sub(COPY_IS_FROM)).await?;
         crate::trust::note_to_look_for_recovery(&client, seen).await?;
+        let store = client.state_store();
+        store.set_custom_value(GOES_ON, vec![1]).await?;
         self.save_session(&client, &saved.server).await?;
-        if let Err(error) = patiently!(encryption.continue_after_login()) {
-            tracing::warn!("The server may not know this device's keys: {error}");
-        }
+        Self::go_on_after_login(&client).await;
         if let Err(error) = patiently!(crate::trust::look_for_lost_recovery(&client)) {
             tracing::warn!(
                 "Whether the recovery key still opens anything is looked at later: {error}"
@@ -1612,6 +1640,18 @@ impl Engine {
             tracing::warn!("What wasn't sent at the end of the session goes on waiting: {error}");
         }
         Box::pin(self.open(client)).await
+    }
+
+    /// The app can end in the middle of that, and then the next start goes on with it.
+    async fn go_on_after_login(client: &Client) {
+        match patiently!(client.encryption().continue_after_login()) {
+            Ok(()) => {
+                let _ = client.state_store().remove_custom_value(GOES_ON).await;
+            }
+            Err(error) => {
+                tracing::warn!("The server may not know this device's keys: {error}");
+            }
+        }
     }
 
     /// A server that was put back to a copy doesn't know this device, and calls it by what only proves which one it is.
@@ -1955,6 +1995,7 @@ impl Engine {
             strangers: Default::default(),
             news: Default::default(),
             key_check: Default::default(),
+            look_gone: Default::default(),
             endings: Default::default(),
             not_done: Default::default(),
             backup: Default::default(),
@@ -3087,6 +3128,13 @@ fn default_device_name() -> String {
 }
 
 const CODE: &str = "m.login.registration_token";
+
+fn code_is_no_good() -> Error {
+    Error::new(
+        "needs_invite_code",
+        "That invite code doesn’t work. It may be used up or too old, so ask for a new one.",
+    )
+}
 const NOTHING: &str = "m.login.dummy";
 
 #[derive(Debug, PartialEq)]

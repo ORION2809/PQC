@@ -130,9 +130,13 @@ struct Word {
     room: OwnedRoomId,
     /// When it was deleted, in milliseconds since 1970. What was said later is from another time.
     at: u64,
-    /// See [`Gone::had_nothing`].
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    /// See [`Gone::had_nothing`]. Without it the word deletes no messages.
+    #[serde(default = "yes")]
     had_nothing: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 type All = BTreeMap<OwnedRoomId, Gone>;
@@ -1299,6 +1303,18 @@ impl Engine {
                     tracing::warn!("Ignored a word about a deleted chat: {error}");
                     continue;
                 }
+                active.look_gone.notify_one();
+            }
+        });
+        // The server is asked for that, and it can take its time. The words that come meanwhile aren't said twice.
+        let (engine, weak) = (self.clone(), Arc::downgrade(active));
+        active.spawn(async move {
+            loop {
+                let Some(active) = weak.upgrade() else { return };
+                let looks = active.look_gone.clone();
+                drop(active);
+                looks.notified().await;
+                let Some(active) = weak.upgrade() else { return };
                 engine.look_for_deleted(&active).await;
             }
         });

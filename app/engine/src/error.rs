@@ -29,7 +29,7 @@ impl Error {
     }
     /// The server didn't answer or was in trouble. A little later it may be different.
     pub(crate) fn is_for_now(&self) -> bool {
-        ["offline", "server", "slow_down", "server_full"].contains(&self.code)
+        ["offline", "server", "slow_down", "server_full", TRY_AGAIN].contains(&self.code)
     }
     /// Nobody knows whether the server did it. It can have, and only its answer got lost, or was held back.
     pub(crate) fn may_have_worked(&self) -> bool {
@@ -38,6 +38,24 @@ impl Error {
     pub fn not_found(what: &str) -> Self {
         Self::new("not_found", format!("That {what} isn’t here any more."))
     }
+}
+
+/// Who is in the chat, or with which devices, changed while something was being sent, and nobody had it yet.
+const TRY_AGAIN: &str = matrix_sdk::send_queue::TRY_AGAIN;
+
+/// What is written waits for that by itself. This is for what is sent at once, like a ring.
+pub(crate) async fn until_it_settles<T, F>(send: impl Fn() -> F) -> Result<T>
+where
+    F: Future<Output = std::result::Result<T, matrix_sdk::Error>>,
+{
+    for wait in [300, 1_000, 2_500] {
+        match send().await.map_err(Error::from) {
+            Err(error) if error.code == TRY_AGAIN => (),
+            done => return done,
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+    }
+    Ok(send().await?)
 }
 
 /// For what is small and has someone waiting for it, like a new picture of a group. A file may take
@@ -151,6 +169,12 @@ impl From<matrix_sdk::Error> for Error {
         // Two asked for the same thing at once, and the one that went out got no answer.
         if let matrix_sdk::Error::ConcurrentRequestFailed = &error {
             return Self::new("offline", "The server can’t be reached.");
+        }
+        if let matrix_sdk::Error::SendQueueWedgeError(why) = &error
+            && let matrix_sdk::QueueWedgeError::GenericApiError { msg } = &**why
+            && msg == TRY_AGAIN
+        {
+            return Self::new(TRY_AGAIN, "That didn’t work. Try again.");
         }
         let chain = std::iter::successors(
             std::error::Error::source(&error),
