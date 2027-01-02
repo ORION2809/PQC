@@ -809,6 +809,29 @@ impl Active {
             return;
         }
         let mut messages = 0;
+        // First the word of it: the app can end after any of them, and then nobody would know that they ever waited.
+        let counted = echoes.iter().filter(|echo| match &echo.content {
+            LocalEchoContent::Event {
+                serialized_event,
+                send_handle,
+                ..
+            } => {
+                let written = crate::clock::at_the_server(send_handle.created_at.get().into());
+                until.is_none_or(|until| written <= until)
+                    && is_message_of_its_own(serialized_event)
+            }
+            _ => false,
+        });
+        let word = tell.map(|name| Lost {
+            name,
+            waited: counted.count(),
+        });
+        let word = word.filter(|word| word.waited > 0);
+        if let Some(word) = &word
+            && let Err(error) = self.change_lost(|lost| lost.push(word.clone())).await
+        {
+            tracing::warn!("Nobody hears that something wasn't sent: {error}");
+        }
         for echo in echoes {
             let LocalEchoContent::Event {
                 serialized_event,
@@ -833,14 +856,17 @@ impl Active {
                 self.forget_cancelled_files(&content.msgtype).await;
             }
         }
-        // Nobody else knows of them any more.
-        if let Some(name) = tell.filter(|_| messages > 0) {
-            let more = Lost {
-                name,
-                waited: messages,
-            };
-            if let Err(error) = self.change_lost(|lost| lost.push(more)).await {
-                tracing::warn!("Nobody hears that something wasn't sent: {error}");
+        tracing::info!("{messages} messages that waited went with a chat");
+        // Some of them had gone out already.
+        if let Some(word) = word.filter(|word| word.waited != messages) {
+            let corrected = self.change_lost(|lost| {
+                if let Some(at) = lost.iter().rposition(|one| *one == word) {
+                    lost[at].waited = messages;
+                }
+                lost.retain(|one| one.waited > 0);
+            });
+            if let Err(error) = corrected.await {
+                tracing::warn!("How much wasn't sent is said wrongly: {error}");
             }
         }
     }
@@ -1444,7 +1470,7 @@ mod tests {
 }
 
 /// Messages that never went, in a chat that this person left on another device.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Lost {
     name: String,
     waited: usize,

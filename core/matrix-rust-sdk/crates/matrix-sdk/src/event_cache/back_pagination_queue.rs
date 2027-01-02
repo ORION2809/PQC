@@ -111,7 +111,8 @@ const GAP_FIRST_PAUSE: Duration = Duration::from_millis(if cfg!(test) { 50 } els
 /// Not part of the upstream SDK: how long others have before a large gap goes
 /// on.
 const GAP_SHORT_PAUSE: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 1000 });
-const GAP_LONGEST_PAUSE: Duration = Duration::from_secs(5 * 60);
+/// Whoever is back after an hour without a connection waits no longer than this.
+const GAP_LONGEST_PAUSE: Duration = Duration::from_secs(60);
 
 impl BackPaginationQueue {
     /// Not part of the upstream SDK: ask for what is missing between this event

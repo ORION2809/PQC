@@ -874,9 +874,11 @@ pub(super) mod waiting {
                 load(client).await
             };
             let mut done = Vec::new();
+            let mut failed = false;
             for one in all.into_iter().filter(at) {
                 let waits = self.redact_now(client, &one).await.unwrap_or_else(|error| {
                     warn!("Couldn't look at a redaction again: {error}");
+                    failed = true;
                     true
                 });
                 // A date that is set for a moment ends nothing: only if the server says so as well.
@@ -886,6 +888,14 @@ pub(super) mod waiting {
                 if !waits || is_late {
                     done.push(one);
                 }
+            }
+            // The disk was full at that moment, for example. Nothing else would call for another look before the next
+            // start, and until then the message stands there.
+            if failed {
+                matrix_sdk_common::executor::spawn(async {
+                    matrix_sdk_common::sleep::sleep(Duration::from_secs(20)).await;
+                    CAME.notify_one();
+                });
             }
             if done.is_empty() {
                 return;

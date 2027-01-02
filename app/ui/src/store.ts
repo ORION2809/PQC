@@ -415,6 +415,16 @@ export async function sendVoice(room: string, voice: Voice, about: Answers & { d
   else if (!sent && app.get().phase === 'ready') say('A voice message wasn’t sent, because the app locked.', 'error')
   return sent
 }
+/** How many files the app is getting ready right now, for the next start: the app can end in the middle of that. */
+const GOING = 'files-going-out'
+let filesGoing = 0
+export function filesGoOut(more: number) {
+  filesGoing += more
+  if (filesGoing > 0) localStorage.setItem(GOING, String(filesGoing))
+  else localStorage.removeItem(GOING)
+}
+let cutShort = Number(localStorage.getItem(GOING) ?? 0)
+localStorage.removeItem(GOING)
 /** Files that were still going out when the app locked. How many, and nothing more: it's locked. */
 let leftByLock = 0
 let voicesLeft = 0
@@ -457,6 +467,10 @@ app.subscribe(() => {
   }
   if (shut()) shutBy = phase === 'locked' ? 'the app locked' : 'the server ended your session'
   phaseBefore = phase
+  if (phase === 'ready' && cutShort) {
+    say(`${cutShort === 1 ? 'A file was still being prepared' : `${cutShort} files were still being prepared`} when Nacre closed. If ${cutShort === 1 ? 'it isn’t' : 'they aren’t'} in the chat, choose ${cutShort === 1 ? 'it' : 'them'} again.`, 'error', () => {})
+    cutShort = 0
+  }
   if (phase === 'ready' && leftByLock) say(`${leftByLock === 1 ? 'One file wasn’t' : `${leftByLock} files weren’t`} sent, because ${shutBy}. Choose ${leftByLock === 1 ? 'it' : 'them'} again.${captionsKept ? ' What you wrote with it is in the text box.' : ''}`, 'error')
   if (phase === 'ready' && voicesLeft) say(voicesLeft === 1 ? `A voice message wasn’t sent, because ${shutBy}.` : `${voicesLeft} voice messages weren’t sent, because ${shutBy}.`, 'error')
   if (phase === 'ready' && undone) say('Something you changed a moment before the app locked wasn’t done. Look at it again.', 'error')
@@ -916,7 +930,7 @@ listen('timeline.not_changed', ({ room, why, message, text }: { room: string; wh
   const there = name ? ` in ${name}` : ''
   say(why === 'left' ? `They have left this chat, so your change${there} wasn’t sent.` : why === 'refused' ? `The server didn’t take your change${there}, so the message is as it was. Your words are still there when you choose “Edit”.` : why === 'elsewhere' ? `You changed that message${there} on another device as well, later than here. That change stays, and the one from here wasn’t sent.` : `Someone has joined since that message was sent, so your change${there} wasn’t sent. Change it again if they may read it.`, 'error')
 })
-listen('rooms.not_sent', ({ name, waited }: { name: string; waited: number }) => say(`You deleted the chat “${name}” on another device. ${waited === 1 ? 'A message that waited here wasn’t sent' : `${waited} messages that waited here weren’t sent`}.`, 'error'))
+listen('rooms.not_sent', ({ name, waited }: { name: string; waited: number }) => say(`You deleted the chat “${name}” on another device. ${waited === 1 ? 'A message that waited here wasn’t sent' : `${waited} messages that waited here weren’t sent`}.`, 'error', () => {}))
 listen('rooms.not_pictured', ({ name }: { name: string | null }) => say(`${name ? `“${name}”` : 'A group'} has its old picture again. You aren’t an admin there any more, so your new one didn’t count.`, 'error'))
 listen('rooms.not_flipped', ({ name, what, on }: { name: string; what: 'pinned' | 'marked'; on: boolean }) => say(`The server didn’t take it: “${name}” is ${what === 'pinned' ? `${on ? 'not' : 'still'} pinned` : `${on ? 'not' : 'still'} marked as unread`}.`, 'error'))
 listen('timeline.not_reacted', ({ room, why }: { room: string; why: string }) => {

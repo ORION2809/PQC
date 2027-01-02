@@ -1056,6 +1056,11 @@ impl<P: RoomDataProvider> TimelineController<P> {
         // emit an error but also override to the given sent state.
         if let EventSendState::Sent { event_id: existing_event_id } = &local_item.send_state {
             error!(?existing_event_id, ?new_event_id, "Local echo already marked as sent");
+            // Not part of the upstream SDK: everybody has it, whatever became of a
+            // second try.
+            if matches!(send_state, EventSendState::SendingFailed { .. }) {
+                return;
+            }
         }
 
         // If the event has just been marked as sent, update the aggregations

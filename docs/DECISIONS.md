@@ -1162,6 +1162,12 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 1158 | On Android a voice message stops when the headphones are pulled out or their battery is empty | It went on from the loudspeaker |
 | 1159 | A voice message that is still loading keeps its place when the chat is loaded anew | It never began to play |
 | 1160 | The bars of a voice message go by time, and not by how often the app could listen | A hidden window is woken once a second, and that part was drawn much too short |
+| 1161 | A deletion that couldn’t be looked at, because the disk was full for a moment for example, is looked at again every 20 seconds until that works | Only the next start did, and until then the message stood there on that device |
+| 1162 | What is missing in a chat after a break is asked for at least once a minute, and not only every five | After an hour without a connection somebody waited that long, and deleted messages stood there |
+| 1163 | A message that this device sent and that another one deleted isn’t sent once more when its answer had got lost | With its words the name under which it was sent had gone too, and after a day it would have come back |
+| 1164 | That messages waited in a chat which was deleted on another device is written down before they go, and the notice stays until somebody touches the app | If the app ended in between, nobody heard of them |
+| 1165 | If the app ends while files are being prepared, the next start says so, with their number only | They are nowhere but in the open page until the engine has them |
+| 1166 | “Sent” stays “Sent”, whatever becomes of a second try | The message said “Not sent” although everybody had it, and “Remove” took it off the screen |
 | 1200 | The private keys of one’s identity are kept aside for an hour when the server shows another one, and count again if it shows theirs again and no others came meanwhile | One wrong answer took them for good, and somebody with one device and no recovery key had to start over |
 | 1201 | When the server was put back to a copy from before the newest recovery key, the app asks for a new one | Settings said that there was one, and the one on paper opened nothing |
 | 1202 | That a contact was compared stays, also if the server has lost our signature, as long as they have the same key | After a restore everybody who was compared since the copy seemed to have another identity |

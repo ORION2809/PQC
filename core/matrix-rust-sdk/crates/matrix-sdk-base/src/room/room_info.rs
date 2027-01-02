@@ -1496,6 +1496,12 @@ pub fn apply_redaction(
     #[cfg(feature = "post-quantum")]
     let names = [matrix_sdk_crypto::olm::PLACE, matrix_sdk_crypto::olm::PLACES]
         .map(|name| event_json.remove_entry(name));
+    // And under which name this device sent it. It may still wait here, because the answer got lost, and would be sent
+    // once more.
+    let sent_as = match event_json.get("unsigned") {
+        Some(ruma::CanonicalJsonValue::Object(unsigned)) => unsigned.get("transaction_id").cloned(),
+        _ => None,
+    };
 
     let redact_result = redact_in_place(&mut event_json, rules, Some(redacted_because));
 
@@ -1506,6 +1512,11 @@ pub fn apply_redaction(
 
     #[cfg(feature = "post-quantum")]
     event_json.extend(names.into_iter().flatten());
+    if let Some(sent_as) = sent_as
+        && let Some(ruma::CanonicalJsonValue::Object(unsigned)) = event_json.get_mut("unsigned")
+    {
+        unsigned.insert("transaction_id".to_owned(), sent_as);
+    }
 
     let raw = Raw::new(&event_json).expect("CanonicalJsonObject must be serializable");
     Some(raw.cast_unchecked())
@@ -2335,5 +2346,29 @@ mod tests {
         let retention = info.retention().expect("retention should be set after event");
         assert_eq!(retention.max_lifetime(), Some(max_lifetime));
         assert!(retention.min_lifetime().is_none());
+    }
+
+    /// Not part of the upstream SDK.
+    #[test]
+    fn test_a_redacted_event_still_says_how_this_device_sent_it() {
+        use ruma::{room_version_rules::RoomVersionRules, serde::Raw};
+
+        let event = json!({
+            "type": "m.room.message", "event_id": "$message", "sender": "@ann:here",
+            "origin_server_ts": 1, "content": { "msgtype": "m.text", "body": "hello" },
+            "unsigned": { "age": 5, "transaction_id": "sent-as" },
+        });
+        let redaction = json!({
+            "type": "m.room.redaction", "event_id": "$redaction", "sender": "@ann:here",
+            "origin_server_ts": 2, "redacts": "$message", "content": { "redacts": "$message" },
+        });
+        let event = Raw::new(&event).unwrap().cast_unchecked();
+        let redaction = Raw::new(&redaction).unwrap().cast_unchecked();
+        let redacted =
+            super::apply_redaction(&event, &redaction, &RoomVersionRules::V11.redaction).unwrap();
+        let redacted: serde_json::Value = redacted.deserialize_as_unchecked().unwrap();
+        assert_eq!(redacted["content"], json!({}));
+        assert_eq!(redacted["unsigned"]["transaction_id"], "sent-as");
+        assert_eq!(redacted["unsigned"]["redacted_because"]["event_id"], "$redaction");
     }
 }

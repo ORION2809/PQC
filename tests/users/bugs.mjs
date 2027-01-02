@@ -13779,6 +13779,16 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       seen.did = holds.did; seen.groups = await mine(); seen.asked = (await ben.rooms()).filter((one) => one.name === name).length; return { there: holds.did !== 200 || seen.first === 'done' ? null : seen.groups !== 1 || seen.asked > 1, seen }
     },
   },
+  B1776: {
+    words: 'Somebody sends a large photo and closes the app at once: after the next start the photo is nowhere, and nothing says that it wasn’t sent',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ann.owner, [ben.owner], `Closed ${Date.now() % 1000}`), seen = {}, { page } = ann, says = () => page.locator('.toast', { hasText: 'still being prepared' }).count(); await ann.enter(room)
+      await page.getByTestId('files').setInputFiles(file(c, 'photo', 'cut1')); const engine = await tamper(ann, { 'timeline.send_file': { hold: true, error: { code: 'x', message: 'x' } } }); await page.getByRole('dialog').getByRole('button', { name: 'Send', exact: true }).click(); seen.held = Boolean(await until(() => engine.held(), 8000, 100))
+      await ann.reload(); seen.says = Boolean(await until(says, 10_000)); await page.mouse.click(400, 300); await wait(8500); seen.stays = await says(); await ann.reload(); await wait(2500); seen.again = await says(); await ann.enter(room)
+      await page.getByTestId('files').setInputFiles(file(c, 'photo', 'cut2')); await page.getByRole('dialog').getByRole('button', { name: 'Send', exact: true }).click(); await until(async () => (await ann.messages()).at(-1)?.event, 20_000); await ann.reload(); await wait(2500); seen.sent = await says()
+      return { there: !seen.held ? null : !seen.says || seen.stays > 0 || seen.again > 0 || seen.sent > 0, seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

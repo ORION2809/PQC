@@ -6,7 +6,7 @@ import { code, run, words as problem } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
 import { hush, prepare, type Ready, VoiceRecorder } from '../media'
 import { asWritten, askedFor, byName, calledThen, direction, fileName, folded, hasWord, mentionedIn } from '../names'
-import { answerOf, app, attempt, captionsOnTheirWay, captionStays, changing, chats, draftOf, dropVoice, elsewhere, isGoingOut, halfChanged, handOver, inHand, keepAnswer, keepChange, keepDraft, keepVoice, namedIn, leftBehind, leftChoosing, deviceNow, putBack, rooms, say, sendVoice, unsentFiles, unsentVoices, useOne, usePart, useStore, openRoom, stillAnswers } from '../store'
+import { answerOf, app, attempt, captionsOnTheirWay, filesGoOut, captionStays, changing, chats, draftOf, dropVoice, elsewhere, isGoingOut, halfChanged, handOver, inHand, keepAnswer, keepChange, keepDraft, keepVoice, namedIn, leftBehind, leftChoosing, deviceNow, putBack, rooms, say, sendVoice, unsentFiles, unsentVoices, useOne, usePart, useStore, openRoom, stillAnswers } from '../store'
 import { CLOSED } from '../phase'
 import { closedByApp, PHONE, pastedPicture, watchDrops, whenHidden } from '../system'
 import type { Item, Person, RoomInfo, RoomSummary } from '../types'
@@ -946,9 +946,12 @@ function SendFiles({ files, came, onCame, onPaste, mentionsOf, onLeft, onBack, s
   async function give(these: File[], anyway: boolean) {
     if (sending.current) return
     captionsOnTheirWay.set(room.id, caption)
+    // Until the engine has them, they're only here. The next start says so, and nothing about them or the chat.
+    filesGoOut(these.length)
     try {
       await giveAll(these, anyway)
     } finally {
+      filesGoOut(-these.length)
       captionsOnTheirWay.delete(room.id)
     }
   }

@@ -518,6 +518,13 @@ impl Engine {
                 for room in store.load_rooms_with_unsent_requests().await? {
                     unsent += store.load_send_queue_requests(&room).await?.len();
                 }
+                // A photo between its upload and its message stands only here.
+                for room in active.client.joined_rooms() {
+                    let room = room.room_id();
+                    if store.load_send_queue_requests(room).await?.is_empty() {
+                        unsent += store.load_dependent_queued_requests(room).await?.len();
+                    }
+                }
                 // What only this device can open goes as well, unless the server has the keys by now.
                 let keys = async {
                     let _turn = active.backup.lock().await;

@@ -1072,7 +1072,9 @@ impl QueueStorage {
         // At this point, all the requests and dependent requests have been
         // cleaned up. Perform the final step: empty the cache from the local
         // items.
-        {
+        // Nothing is sent any more, whatever becomes of these. An error would
+        // say that it still waits.
+        let cleaned = async {
             let media_store = client.media_store().lock().await?;
             media_store
                 .remove_media_content_for_uri(&Media::make_local_uri(&handles.upload_file_txn))
@@ -1080,9 +1082,13 @@ impl QueueStorage {
             if let Some(txn) = &handles.upload_thumbnail_txn {
                 media_store.remove_media_content_for_uri(&Media::make_local_uri(txn)).await?;
             }
+            Ok::<_, RoomSendQueueStorageError>(())
+        };
+        if let Err(error) = cleaned.await {
+            warn!("The file of an upload that was taken back stays here: {error}");
         }
 
-        debug!("successfully aborted!");
+        tracing::info!(%event_txn, "An upload was taken back");
         Ok(true)
     }
 
