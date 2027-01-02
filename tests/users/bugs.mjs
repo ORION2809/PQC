@@ -13658,6 +13658,64 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: seen.two !== 'fine' ? null : seen.three !== 'fine' || seen.other === 'fine' || !seen.ends, seen }
     },
   },
+  B1764: {
+    words: 'Messages disappear after a while, and somebody corrected one of them. On a device that was off meanwhile “Message deleted” stands there in its place, though nobody deleted anything',
+    async run({ ann, ben }) {
+      const room = await c.together(ann.owner, [ben.owner], `Short too ${Date.now() % 1000}`), seen = {}, time = async (g) => (await ask(g, 'rooms.info', { room })).disappearing ?? 0
+      await ben.enter(room); await ask(ann, 'timeline.open', { room }); await ask(ann, 'rooms.change', { room, disappearing: 60 }); if (!await until(async () => (await time(ben)) === 60, 20_000)) return { there: null, seen: 'no timer' }
+      await wait(2500); ben.engine.line.set('cut')
+      try {
+        await ask(ann, 'timeline.send', { room, text: 'dinner at seven', mentions: [] }); const mine = async (text) => (await ask(ann, 'timeline.open', { room })).items.find((one) => one.text === text && one.event)?.event, event = await until(() => mine('dinner at seven'), 10_000)
+        await wait(45_000); seen.changed = (await ask(ann, 'timeline.edit', { room, event, text: 'dinner at eight', began: 'dinner at seven', mentions: [] })).error ?? 'done'; if (!await until(() => mine('dinner at eight'), 10_000)) return { there: null, seen }
+        if (!await until(async () => !(await ask(ann, 'timeline.open', { room })).items.some((one) => /^dinner/.test(one.text ?? '')), 40_000)) return { there: null, seen: 'not gone' }; seen.server = Boolean(await until(async () => c.world.ask(`select count(*) n from redactions r join events e on e.event_id = r.redacts where e.room_id = '${room}'`)[0].n >= 2, 40_000, 500)); await wait(1500); await ask(ann, 'timeline.send', { room, text: 'after that', mentions: [] })
+      } finally { ben.engine.line.set('good') }
+      if (!await until(async () => (await texts(ben)).includes('after that'), 40_000)) return { there: null, seen: 'nothing came' }
+      await wait(2500); seen.deleted = await ben.page.locator('.conversation, main').first().getByText('Message deleted').count()
+      return { there: seen.deleted > 0, seen }
+    },
+  },
+  B1765: {
+    words: 'A chat was used today, and everything in it has disappeared since. On a device that was off it stands in the list where it was weeks ago',
+    async run({ ann, ben }) {
+      const room = await c.together(ben.owner, [ann.owner], `Used today ${Date.now() % 1000}`), seen = {}, find = async () => (await ann.rooms()).find((one) => one.id === room); await ask(ben, 'timeline.open', { room }); await ask(ben, 'timeline.send', { room, text: 'from before', mentions: [] }); await ann.home(); await wait(2000)
+      await ask(ben, 'rooms.change', { room, disappearing: 10 }); if (!await until(async () => (await ask(ann, 'rooms.info', { room })).disappearing === 10, 20_000)) return { there: null, seen: 'no timer' }
+      await wait(2500); const first = (await find()).at; ann.engine.line.set('cut'); await wait(3000)
+      const now = Date.now(); try { await ask(ben, 'timeline.send', { room, text: 'soon gone', mentions: [] }); const left = async () => (await ask(ben, 'timeline.open', { room })).items.some((one) => one.text === 'soon gone'); await wait(9000); if (!await until(async () => !(await left()), 30_000)) return { there: null, seen: 'not gone' }; seen.server = Boolean(await until(async () => c.world.ask(`select count(*) n from redactions r join events e on e.event_id = r.redacts where e.room_id = '${room}'`)[0].n >= 1, 40_000, 500)); await wait(1500) } finally { ann.engine.line.set('good') }
+      seen.moved = Boolean(await until(async () => (await find()).at > now - 1500, 25_000)); const one = await find(); seen.shows = one.preview?.content; seen.by = one.at - first; return { there: !seen.moved, seen }
+    },
+  },
+  B1766: {
+    words: 'A message wasn’t sent, and the list says so with its “!”. The other one writes something that disappears, and once that is gone the list doesn’t tell of the failed message any more',
+    async run({ ann, ben }) {
+      const room = await c.together(ben.owner, [ann.owner], `Not sent ${Date.now() % 1000}`), seen = {}, { line } = ann.engine, row = async () => (await ann.rooms()).find((one) => one.id === room)?.preview; await ask(ben, 'timeline.open', { room }); await ann.enter(room)
+      line.set('toolarge')
+      try { await ask(ann, 'timeline.send', { room, text: 'never arrives', mentions: [] }); seen.failed = Boolean(await until(async () => (await row())?.state === 'failed', 20_000)) } finally { line.set('good') }
+      if (!seen.failed) return { there: null, seen: await row() }; await wait(1500); await ask(ben, 'timeline.send', { room, text: 'soon gone', mentions: [], disappearing: 10 }); await until(async () => (await row())?.content?.text === 'soon gone', 10_000); await until(async () => (await row())?.content?.text !== 'soon gone', 40_000); await wait(2500)
+      const last = await row(); Object.assign(seen, { state: last?.state, content: last?.content }); return { there: last?.state !== 'failed', seen }
+    },
+  },
+  B1767: {
+    words: 'Two people invite each other at the same moment, and one of them accepts. The other one still sees the invitation, presses “Accept” and reads that they should ask for a new one',
+    async run(_, c) {
+      const seen = {}, now = Date.now() % 10000, abe = await c.add(`abe${now}`, ['desktop']), bea = await c.add(`bea${now}`, ['desktop']), [a] = abe.gadgets, [b] = bea.gadgets, asked = async (g) => (await g.rooms())?.filter((one) => one.invited) ?? []
+      for (const g of [a, b]) g.engine.line.set('nonews'); await wait(500)
+      try { seen.start = (await Promise.all([ask(a, 'rooms.start_chat', { user: bea.user }), ask(b, 'rooms.start_chat', { user: abe.user })])).map((one) => one.error ?? 'done') } finally { for (const g of [a, b]) g.engine.line.set('good') }
+      if (!await until(async () => (await asked(a)).length && (await asked(b)).length, 30_000)) return { there: null, seen }; await wait(40_000)
+      const [theirs] = await asked(a), [mine] = await asked(b); if (!theirs || !mine) return { there: null, seen: { ...seen, theirs: !!theirs, mine: !!mine } }
+      seen.first = (await ask(a, 'rooms.accept', { room: theirs.id, from: bea.user, seen: true })).error ?? 'done'; await until(async () => (await a.rooms())?.some((one) => one.id === theirs.id && !one.invited), 15_000)
+      seen.stands = (await asked(b)).length; if (!seen.stands) return { there: false, seen }
+      const said = await ask(b, 'rooms.accept', { room: mine.id, from: abe.user, seen: true }); seen.second = said.error ?? 'done'; seen.same = said.room === theirs.id; await wait(3000); seen.left = (await asked(b)).length
+      return { there: !seen.same || seen.left > 0, seen }
+    },
+  },
+  B1768: {
+    words: 'Somebody has just made their account: the first page says that they need the other one’s address, and nobody tells them their own',
+    async run(_, c) {
+      const seen = {}, cyd = await c.add(`cyd${Date.now() % 10000}`, ['phone']), [g] = cyd.gadgets; await g.home(); await g.page.evaluate(() => { window.copied = null; navigator.clipboard.writeText = async (text) => { window.copied = text } })
+      seen.empty = await g.page.getByText('Start your first chat').isVisible(); seen.says = (await g.page.locator('.empty').innerText()).includes(cyd.user); await g.button('Copy your address').click({ timeout: 3000 }).catch(() => {}); seen.copied = await g.page.evaluate(() => window.copied) === cyd.user
+      return { there: !seen.empty ? null : !seen.says || !seen.copied, seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

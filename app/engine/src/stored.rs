@@ -481,6 +481,9 @@ impl Active {
     async fn look_at_stored(&self, room: &Room, event: &TimelineEvent) {
         let Some(id) = event.event_id() else { return };
         if is_deleted(event.raw()) {
+            if event.encryption_info().is_none() {
+                crate::ended::remember_empty(room, id).await;
+            }
             return self.forget_rest_of(room, id).await;
         }
         if event.encryption_info().is_none() {

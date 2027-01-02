@@ -2227,13 +2227,13 @@ impl EventCacheStoreIntegrationTests for DynEventCacheStore {
         assert!(relations.iter().any(|r| r.0.event_id() == Some(reaction_eid1)));
 
         // Of more edits than somebody asks for, the latest come.
-        for number in 1..=5_u32 {
+        for (number, written) in [(1, 4_u32), (2, 2), (3, 1), (4, 5), (5, 3)] {
             let edit = EventFactory::new()
                 .room(room_id)
                 .sender(User::Alice)
                 .text_msg("* comté")
                 .event_id(&EventId::parse(format!("$late{number}:matrix.org")).unwrap())
-                .server_ts(ruma::MilliSecondsSinceUnixEpoch(ruma::UInt::from(4 - number % 4)))
+                .server_ts(ruma::MilliSecondsSinceUnixEpoch(ruma::UInt::from(written)))
                 .edit(eid2, RoomMessageEventContentWithoutRelation::text_plain("comté"));
             self.save_event(room_id.into(), edit.into_event()).await.unwrap();
         }

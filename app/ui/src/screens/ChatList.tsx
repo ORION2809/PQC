@@ -1,11 +1,13 @@
 import { Archive, ArchiveRestore, BellOff, Bell, Check, Mail, MailOpen, Phone, Pin, PinOff, Search, Settings2, SquarePen, X } from 'lucide-react'
 import { type KeyboardEvent, memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { Avatar, Button, composing, Confirm, Dots, Empty, IconButton, Mark, Menu, spot, useEarly, useHold } from '../parts/basics'
+import { copy } from '../parts/Message'
 import { Offline } from '../parts/Offline'
 import { listen, run } from '../engine'
 import { gist, isAt, OVER, shortName, when } from '../format'
 import { around, direction, isCalled } from '../names'
 import { missedCall } from '../notes'
+import { passedOn } from '../notifications'
 import { searched, app, asked, attempt, connection, followed, leftOver, markedHere, ofAccount, openChat, openRoom, readReceipts, rooms, stillWaits, today, typing, useOne, useStore } from '../store'
 import type { Content, RoomSummary } from '../types'
 import { sameNames, whose, wrote } from '../whose'
@@ -399,7 +401,9 @@ function Invite({ room, onDecline }: { room: RoomSummary; onDecline: () => void 
             if (early) return
             setBusy('yes')
             const waits = stillWaits()
-            if ((await attempt(run('rooms.accept', { room: room.id, from: room.inviter?.user_id, seen: true }))) && waits()) void openChat(room.id)
+            // Both asked each other at once: then it's the chat where they are together already.
+            const done = await attempt(run<{ room?: string }>('rooms.accept', { room: room.id, from: room.inviter?.user_id, seen: true }))
+            if (done && waits()) void openChat(done.room ?? room.id)
             setBusy(null)
           }}><Check size={16} aria-hidden /> Accept</Button>
         </div>
@@ -446,6 +450,7 @@ function Skeleton() {
 }
 
 function Nothing({ filter, archived, groups, searching, short, coming, behind, failed, onNew }: { filter: Filter; archived: boolean; groups: boolean; searching: boolean; short: boolean; coming: boolean; behind: boolean; failed: boolean; onNew: () => void }) {
+  const me = useStore(app).user_id
   if (searching && failed) return <Empty icon={Search} title="The search doesn’t work right now">It’s tried again in a moment.</Empty>
   if (searching && short) return <Empty icon={Search} title="No chat has that in its name">Type one more letter, and the messages are searched too.</Empty>
   if (searching && behind) return <Empty icon={Search} title="Nothing found yet">Your messages are still being prepared for the search.</Empty>
@@ -457,8 +462,11 @@ function Nothing({ filter, archived, groups, searching, short, coming, behind, f
   if (filter === 'groups') return <Empty title="No groups yet">A chat with more than one other person stands here.</Empty>
   if (archived) return <Empty icon={Archive} title="All your chats are in the archive" />
   return (
-    <Empty icon={SquarePen} title="Start your first chat" action={<Button look="main" onClick={onNew}>New chat</Button>}>
-      You need the other person’s address. It looks like @name:server.
+    <Empty icon={SquarePen} title="Start your first chat" action={<>
+      <Button look="main" onClick={onNew}>New chat</Button>
+      {me && <button type="button" className="link" onClick={() => { passedOn(); void copy(me) }}>Copy your address</button>}
+    </>}>
+      You need the other person’s address, or they need yours{me ? <>: <span className="mono selectable">{me}</span></> : '. It looks like @name:server.'}
     </Empty>
   )
 }

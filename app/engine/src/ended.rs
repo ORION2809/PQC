@@ -102,6 +102,11 @@ const NEARLY: u64 = 10_000;
 pub(crate) async fn last_that_ended(room: &Room) -> Option<u64> {
     let now = crate::disappearing::now();
     for (id, sent, end) in newest_in(&room.client(), room.room_id()).await {
+        // The clock of this device can have been put right since that was written down.
+        let end = match &id {
+            Some(id) => end_of(room, id).await.unwrap_or(end),
+            None => end,
+        };
         if end > now {
             continue;
         }
@@ -138,9 +143,16 @@ pub(crate) async fn end_of(room: &Room, event: &EventId) -> Option<u64> {
 
 /// Gives deleted messages that had an end the same `expires_at` as before, so that the interface
 /// stops showing them then.
-pub(crate) async fn mark(room: &Room, items: impl Iterator<Item = &mut Value>) {
+///
+/// `deleted` gives all that stands empty in the chat, each with its time and who wrote it.
+pub(crate) async fn mark(
+    room: &Room,
+    items: impl Iterator<Item = &mut Value>,
+    deleted: impl Fn() -> Vec<Value>,
+) {
     // Asked for only when it's needed, and once.
     let mut lasts = None;
+    let mut others = None;
     for item in items {
         // What it answers can have ended before it. That one was emptied, and doesn't say why any more.
         if item["reply"]["content"]["kind"] == "deleted"
@@ -179,12 +191,38 @@ pub(crate) async fn mark(room: &Room, items: impl Iterator<Item = &mut Value>) {
             {
                 item["expires_at"] = json!(end);
             }
+            // Or it was a correction, which goes with the message that it changed, and nothing in it says so any more.
+            if end.is_none()
+                && let Some(first) = goes_with(item, others.get_or_insert_with(&deleted))
+            {
+                let id = first["event"].as_str();
+                let known = match id.and_then(|id| OwnedEventId::try_from(id).ok()) {
+                    Some(id) => end_of(room, &id).await,
+                    None => None,
+                };
+                end = known.or(item["deleted_at"].as_u64());
+            }
         }
         if let Some(end) = end {
             item["expires_at"] = json!(end);
         } else if !is_proven(room, &event).await {
             item["unproven"] = json!(true);
         }
+    }
+}
+
+/// A message came that had ended before this device ever saw it. In the list the chat stands where it stood on the
+/// devices that had it, and not where it was weeks ago.
+pub(crate) async fn remember_empty(room: &Room, id: &EventId) {
+    if was_open(room, id).await {
+        return;
+    }
+    let Some(times) = times_of(room, id).await else {
+        return;
+    };
+    let end = guess(&times, how_long(room, &times, &mut None).await);
+    if let (Some(end), Some(at)) = (end, times["at"].as_u64()) {
+        remember_newest(&room.client(), room.room_id(), (id, at, end)).await;
     }
 }
 
@@ -252,6 +290,20 @@ fn guess(item: &Value, lasts: Option<u64>) -> Option<u64> {
     (item["deleted_at"].as_u64()? + NEARLY >= end).then_some(end)
 }
 
+/// What the same person wrote before this, and deleted at the same moment.
+fn goes_with<'a>(item: &Value, others: &'a [Value]) -> Option<&'a Value> {
+    const AT_ONCE: u64 = 5_000;
+    let (at, deleted_at) = (item["at"].as_u64()?, item["deleted_at"].as_u64()?);
+    let first = others.iter().filter(|one| {
+        let when = one["deleted_at"].as_u64();
+        one["sender"] == item["sender"]
+            && one["event"] != item["event"]
+            && one["at"].as_u64().is_some_and(|other| other < at)
+            && when.is_some_and(|when| when.abs_diff(deleted_at) <= AT_ONCE)
+    });
+    first.max_by_key(|one| one["at"].as_u64())
+}
+
 fn end_by(item: &Value, lasts: Option<u64>) -> Option<u64> {
     item["at"].as_u64()?.checked_add(lasts?.checked_mul(1000)?)
 }
@@ -268,5 +320,22 @@ mod tests {
         assert_eq!(guess(&deleted(27_000), Some(30)), Some(31_000));
         assert_eq!(guess(&deleted(99_000), None), None);
         assert_eq!(guess(&json!({ "at": 1_000 }), Some(30)), None);
+    }
+
+    #[test]
+    fn a_correction_goes_with_its_message() {
+        let deleted = |event: &str, sender: &str, at: u64, deleted_at: u64| json!({ "event": event, "sender": sender, "at": at, "deleted_at": deleted_at });
+        let first = deleted("$first", "@ben:here", 1_000, 90_000);
+        let others = [
+            deleted("$hers", "@ann:here", 30_000, 90_000),
+            first.clone(),
+            deleted("$later", "@ben:here", 70_000, 90_100),
+            deleted("$long_ago", "@ben:here", 20_000, 40_000),
+        ];
+        let change = deleted("$change", "@ben:here", 50_000, 90_400);
+        assert_eq!(goes_with(&change, &others), Some(&first));
+        assert_eq!(goes_with(&first, &others), None);
+        let alone = deleted("$alone", "@ben:here", 50_000, 99_000);
+        assert_eq!(goes_with(&alone, &others), None);
     }
 }

@@ -51,6 +51,9 @@ function askOnce(expects = false) {
   void allowNotifications().catch(() => {})
 }
 
+/** The person gives somebody their address. */
+export const passedOn = () => askOnce(true)
+
 const unreadIn = (list: RoomSummary[]) => list.reduce((sum, room) => sum + (room.muted ? 0 : room.unread || Number(missedCall(room) !== null)), 0)
 
 /** Shows what's new while the app runs. Nothing about it leaves the device. */

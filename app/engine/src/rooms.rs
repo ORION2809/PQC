@@ -335,7 +335,15 @@ impl Engine {
                     accept(client, &room, (seen || from.is_some()).then_some(from)).await;
                 let user = match accepted {
                     Err(error) if error.code == "invitation_over" => {
+                        // Two people invited each other at once, and the other one was faster.
+                        let other = match &asker {
+                            Some(user) => chat_with(client, user).await,
+                            None => None,
+                        };
                         self.take_away(&active, room);
+                        if let Some((room, true)) = other {
+                            return Ok(Some(json!({ "room": room.room_id() })));
+                        }
                         return Err(error);
                     }
                     Err(error) if error.code == "invitation_changed" => {
@@ -3691,6 +3699,7 @@ async fn chat_with(client: &Client, user: &UserId) -> Option<(Room, bool)> {
             let at = room
                 .latest_event_timestamp()
                 .map_or(0, |at| at.get().into());
+            let at = ended::last_that_ended(&room).await.unwrap_or(0).max(at);
             if best
                 .as_ref()
                 .is_none_or(|(both, last, _)| (joined, at) > (*both, *last))
@@ -3822,6 +3831,14 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
         // A call that nobody took isn't over because of what was written after it.
         if is_missed_call(room, &value, at).await {
             value["said"] = json!(at);
+            return (value, Some(sent));
+        }
+        // Nor is what this person wrote and nobody got.
+        if ["sending", "failed"]
+            .iter()
+            .any(|state| value["state"] == *state)
+        {
+            value.get_mut("content").map(only_a_line);
             return (value, Some(sent));
         }
         let gone = json!({ "own": false, "content": { "kind": "disappeared" } });

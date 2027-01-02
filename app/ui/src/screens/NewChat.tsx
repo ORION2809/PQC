@@ -131,7 +131,7 @@ export function NewChat({ onClose }: { onClose: () => void }) {
   const [problem, setProblem] = useState<string | null>(null)
   const { people, lost, asks, more, other } = usePeople(query)
   const me = useStore(app).user_id
-  const server = useStore(app).user_id?.split(':').slice(1).join(':')
+  const server = me?.split(':').slice(1).join(':')
 
   const closed = useRef(false)
   useEffect(() => {
@@ -245,7 +245,7 @@ export function NewChat({ onClose }: { onClose: () => void }) {
         {more && !!people?.length && <p className="small-print">There are more. Type more of the name to see them.</p>}
         <SomebodyElse user={other} />
         <NobodyYet people={people} lost={lost} />
-        {people?.length === 0 && !lost && (query.trim() ? <Empty title="Nobody found">Only people you share a chat with are found by name. For anybody else, type @ and their username, or paste the full address.</Empty> : <Empty title="Who do you want to write to?">Type @ and their username, or paste an address like @name:{server}. Names only find people you already share a chat with.</Empty>)}
+        {people?.length === 0 && !lost && (query.trim() ? <Empty title="Nobody found">Only people you share a chat with are found by name. For anybody else, type @ and their username, or paste the full address.</Empty> : <Empty title="Who do you want to write to?">Type @ and their username, or paste an address like @name:{server}. Names only find people you already share a chat with.{me && ` Yours is ${me}.`}</Empty>)}
       </div>
     </Dialog>
   )

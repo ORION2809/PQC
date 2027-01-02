@@ -1082,7 +1082,7 @@ impl Engine {
                             Value::Array(items) => items.iter_mut().collect(),
                             item => vec![item],
                         });
-                ended::mark(watched.room(), new).await;
+                ended::mark(watched.room(), new, || empty_ones(&shown)).await;
                 engine.emit(
                     "timeline.changes",
                     json!({ "room": id, "session": session, "changes": changes }),
@@ -1093,7 +1093,7 @@ impl Engine {
         // The newest first.
         active.look_for_keys(room, items.iter().rev());
         remember_endings(active, room, items.iter()).await;
-        ended::mark(room, first.iter_mut()).await;
+        ended::mark(room, first.iter_mut(), || empty_ones(&items)).await;
         let open = OpenTimeline {
             timeline: timeline.clone(),
             since: Instant::now().into(),
@@ -2323,13 +2323,32 @@ fn event_json(event: &EventTimelineItem, reader: &Reader) -> Value {
         value[key] = field;
     }
     if value["kind"] == "deleted" {
-        let json = event.latest_json().map(|raw| raw.json().get());
-        let json: Option<Value> = json.and_then(|json| serde_json::from_str(json).ok());
-        let because = json.map(|json| json["unsigned"]["redacted_because"].clone());
-        value["deleted_at"] =
-            because.map_or(Value::Null, |event| event["origin_server_ts"].clone());
+        value["deleted_at"] = deleted_at(event);
     }
     value
+}
+
+fn deleted_at(event: &EventTimelineItem) -> Value {
+    let json = event.latest_json().map(|raw| raw.json().get());
+    let json: Option<Value> = json.and_then(|json| serde_json::from_str(json).ok());
+    json.map_or(Value::Null, |json| {
+        json["unsigned"]["redacted_because"]["origin_server_ts"].clone()
+    })
+}
+
+fn empty_ones(items: &eyeball_im::Vector<Arc<TimelineItem>>) -> Vec<Value> {
+    let events = items.iter().filter_map(|item| item.as_event());
+    let empty = events.filter(|event| event.content().is_redacted());
+    empty
+        .map(|event| {
+            json!({
+                "event": event.event_id(),
+                "sender": event.sender(),
+                "at": u64::from(event.timestamp().get()),
+                "deleted_at": deleted_at(event),
+            })
+        })
+        .collect()
 }
 
 /// Reactions live on the item, not in its content. This keeps the call above

@@ -149,7 +149,7 @@ export function Welcome() {
             {(id) => <input id={id} value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" maxLength={60} />}
           </Field>
         )}
-        <Field label="Username" error={wrong(['name_taken', 'bad_name'])}>
+        <Field label="Username" hint={creating ? 'It’s part of your address, by which others find you, and can’t be changed later.' : undefined} error={wrong(['name_taken', 'bad_name'])}>
           {(id) => <input id={id} value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} required />}
         </Field>
         <Field label="Password" hint={creating ? 'At least 10 characters. It never opens your messages by itself, but whoever has it sees who you write with and when, and can start over in your name. Then they could sign out your devices, and those delete their chats.' : undefined} error={wrong(['weak_password', 'wrong_password'])}>
