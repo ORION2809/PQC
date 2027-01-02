@@ -46,7 +46,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: |
           "$GITHUB_WORKSPACE"/tests/ci/fetch.sh 300 rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
-          "$GITHUB_WORKSPACE"/tests/ci/apt.sh libwebkit2gtk-4.1-dev librsvg2-dev xvfb x11-utils xclip xdotool dbus
+          "$GITHUB_WORKSPACE"/tests/ci/apt.sh libwebkit2gtk-4.1-dev librsvg2-dev xvfb x11-utils xclip xdotool dbus bubblewrap xdg-dbus-proxy
+          # Without that WebKit can't shut its pages in, as it does on a person's computer.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 > /dev/null || true
       - working-directory: app/ui
         run: npm ci && npm run build
       - working-directory: app
